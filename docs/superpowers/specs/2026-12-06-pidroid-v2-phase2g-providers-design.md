@@ -216,12 +216,18 @@ The recon could not confirm that the non-Anthropic SDKs run on QuickJS with PiDr
 - **Size, measured with esbuild's metafile:** each candidate's added bytes alone, and all passing ones together. The
   build has one output file and no code splitting (`build.mjs`, `format: "esm"`, no `splitting`), so pi-ai's lazy
   `import()`s are inlined and every byte is parsed at each boot.
-- **Budget (C15):** all added providers together may add at most **1.5 MB** to `dist/agent.mjs` (4.36 MB today, so at
-  most 5.86 MB), and at most **25%** to cold boot time on the emulator (boot `ready` time, median of 5). Over budget,
-  the candidate with the largest marginal size is dropped and the rest re-measured.
+- **Budget, in two parts (C17, C15).** Cold boot time is the emulator's boot `ready` time, median of 5.
+  - **Required first (C17):** the `openai` SDK and the `openai-completions` path that custom providers need are
+    counted first, against their own ceiling: at most **+3 MB** to `dist/agent.mjs` (4.36 MB today) and **+40%** cold
+    boot.
+  - **Optional on top (C15):** the other candidates (built-in factories, catalogs, `@google/genai`, the
+    `openai-responses` and `mistral-conversations` wrappers) together add at most **+1.5 MB** and **+25%** more,
+    measured against the build with the required part. Over it, the candidate with the largest marginal size is
+    dropped and the rest re-measured.
 - **The `openai` SDK is required.** Custom providers depend on `openai-completions`
   (`api/openai-completions.js` L1 imports `openai`). A failure there is fixed in the fetch shim inside Task 1, not
-  excluded. If it cannot be fixed in the task, the phase stops and the controller asks the owner.
+  excluded. If it cannot be fixed in the task, or the required part alone is over its ceiling (C17), the phase stops
+  and the controller asks the owner.
 - **Two-header candidates (OpenRouter).** The spike runs one `anthropic-messages` and one `openai-completions`
   OpenRouter model, and checks that each sends its own header (C1).
 - **Output.** A results table in the 2g rulings file: candidate, pass or fail with the reason, marginal and total
@@ -247,7 +253,8 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   writes it with one trailing `/` removed. `https` always; plain `http` only with `localNetwork` (C3).
 - `localNetwork`: "On my local network", as for MCP servers (2e decisions 10–11): egress may connect to private,
   loopback and link-local addresses, for this provider's route only.
-- `key`: whether the provider takes a key. The key itself is in `keys/secrets.sealed`, never here.
+- `key`: whether the provider takes a key (the form's `Takes a key` switch, C18). The key itself is in
+  `keys/secrets.sealed`, never here.
 - `models`: 0–200 entries, each a strict subset of a models.json model (D/models-configuration.md L26–58):
   - `id`: required, the widened model id rule (below), unique within the provider;
   - `name`: optional, one line, at most 64 characters, no card-unsafe character; default the id;
@@ -262,7 +269,12 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   http needs local network; the origin and path prefix are not another provider's or an MCP server's (C3); model ids
   and fields; caps.
 - **Editing the base URL drops the key** (MCP decision 12), and the user enters it again (C8). Editing models or the
-  local-network switch keeps it.
+  local-network switch keeps it. Turning `Takes a key` off and saving removes the stored key, after a confirmation
+  (C18).
+- **Save with a key (C18).** `save_custom_provider` takes the provider and an optional key. Rust checks everything
+  first (config rules and the key's rule), then writes `providers.json` atomically, then writes or removes the key in
+  the sealed secrets file. If the key write fails, the config stays saved (no rollback), the provider shows
+  `Key needed`, and the save returns that error. An empty key field keeps the saved key.
 - **Delete** removes the entry and its key in one action, the config first.
 
 ### Secret names, bindings and the secrets file
@@ -290,7 +302,8 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
 
 ### Model routes and egress
 
-- **Routes (C2).** Rust derives one route per usable provider:
+- **Routes (C2, C16).** Rust derives one route per **usable built-in** and per **saved custom provider**, usable or
+  not. A custom provider has its route from the moment it is saved, before it has models or a key:
   - `provider`: the pi-ai id;
   - `origin`: the table origin, or the custom base URL's origin;
   - `path_prefix`: none for built-ins; the base URL's path plus `/` for custom providers (`/v1/` for
@@ -301,8 +314,10 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   replaced live like `EgressSecrets`.
 - **Usable** means: a built-in whose key is stored, or a custom provider with at least one model whose key is stored
   or that takes no key.
-- **Reach.** A request matching a route needs no `net:` card; the broker allows `model:<provider>` for every usable
-  provider (`Defaults.model_providers`, already a `Vec`, `broker/capability.rs` L497, L530). A request to the route's
+- **Reach.** A request matching a route needs no `net:` card. Usability (C16) gates only the picker, boot, and the
+  broker's provider list: `model:<provider>` is allowed for every usable provider (`Defaults.model_providers`, already
+  a `Vec`, `broker/capability.rs` L497, L530). That list is replaced whole behind a lock or an atomic swap, so a live
+  change (C4) is never seen half-made (C19). A request to the route's
   origin outside its prefix or methods is an ordinary request: it needs `net:`, and gets no key.
 - **Path check (custom routes).** The prefix is compared with the path as `url::Url` serializes it. A path containing
   `%2e`, `%2f` or `%5c` (any case) never matches a route. So `/v1/../api/delete` and `/v1/%2e%2e/api/delete` do not
@@ -311,8 +326,8 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   link-local address (2e decision 11, scoped to the route instead of one URL). Without it, a custom host that resolves
   to a private address is blocked, as today. Redirects: every hop is re-checked; the key is stripped cross-origin
   (spec L405).
-- **Metering (C2, decision 8).** The budget counts every request matching a route (any provider, keyed or not), and
-  Fetch models requests. `gateway.rs` keys off routes instead of provider-marked bindings. Requests to a route's origin
+- **Metering (C2, C16, decision 8).** The budget counts every request matching a route (any provider, keyed or not,
+  usable or not), and so Fetch models requests, which use the route. `gateway.rs` keys off routes instead of provider-marked bindings. Requests to a route's origin
   outside the route are counted too, so a script cannot dodge the cap by leaving the prefix (they need `net:` anyway).
 - **Live changes (C4).** A key saved or removed, or a custom provider saved or deleted, updates bindings, routes and the
   broker's provider list at once, and calls the runtime's `setProviders` (below). No restart. An in-flight request
@@ -342,7 +357,8 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   model. Ruling Q11's "one provider, same limits" no longer holds.
 - **Codemode `models.*`** sees every registered provider (codemode rulings L20). Egress still gates reach and the
   budget, and a provider without a key gets no key. Agent docs say so.
-- **The debug model provider** (L390, L1404–1421) borrows Anthropic's base URL as today.
+- **The debug model provider** (L390, L1404–1421) follows the conversation's provider: its base URL, env name and
+  placeholder, not Anthropic's (C19).
 
 ### Models, ids and choices (Rust)
 
@@ -374,6 +390,10 @@ Before a conversation's input is admitted, and before a new conversation starts 
 2. the provider is usable, else **no key**;
 3. pi-ai lists the model (the runtime's `checkModel`, as today), else **model gone**.
 
+The conversation's provider for checks 1 and 2 is reported by the runtime (Durable's `pi.agent`), so it is not
+trusted (C19). Rust uses it only to choose a refusal. A forged provider id gains nothing: egress still enforces routes,
+bindings and the budget on every request.
+
 Each refusal is `AppError::ModelUnavailable {model_id, default, reason}`, UI code `model_unavailable`, with a fixed Rust
 text (Copy). The text names no runtime model id (final review #2). The UI opens the required picker (`withModelPick`,
 J22) with that text above it. After a pick and **Continue**, the message is sent with the new model. Nothing changes
@@ -388,13 +408,13 @@ error. **Retry** then meets check 2 and opens the picker.
 ### Fetch models (decision 4)
 
 - On a **saved** custom provider's page, **Fetch models** asks Rust to `GET <baseUrl>/models` (C9).
-- Rust sends it through egress like a runtime request: the route, the binding (the key, when the provider takes one),
-  SSRF and local-network rules, and the budget. It needs no card: the user pressed the button in trusted UI.
+- Rust sends it through egress like a runtime request: the provider's route (which exists from save, C16), the
+  binding (the key, when the provider takes one), SSRF and local-network rules, and the budget (it is metered). It needs no card: the user pressed the button in trusted UI.
 - Limits: 15 s total (pi-ai's OpenRouter timeout, `providers/openrouter.js` L13); the body at most 1 MiB; no
   redirects followed.
 - The body must be an OpenAI model list, `{"data":[{"id": "..."}...]}`. Other fields are ignored.
 - Ids failing the model id rule are dropped and counted. Duplicates and ids the provider already has are dropped. The
-  rest are sorted and cut to 500.
+  rest are sorted and cut to 200, the cap on a provider's stored models (C19).
 - The result sheet shows the ids, inside `AgentContentFrame`, each with a checkbox, none ticked. **Add** stores the
   ticked ones as models with default fields (one save, checked like any).
 - Nothing is fetched automatically. Built-in providers use pi-ai's static catalogs.
@@ -434,7 +454,8 @@ OpenAI                                   Key stored
 ollama
  Name        [ ollama ]              (fixed after Save)
  Base URL    [ http://192.168.1.20:11434/v1 ]
- API key     [ (optional) ]
+ [x] Takes a key
+ API key     [ ••••• ]               (only while Takes a key is on)
  [x] On my local network
  Models                      [ Fetch models ] [ Add model ]
    qwen2.5-coder:7b                               (framed) ✕
@@ -472,7 +493,7 @@ Choose model
 ### UI API (frb)
 
 - New: `providers() -> Vec<UiProvider>`; `set_provider_key(provider, key)` (now takes the provider);
-  `remove_provider_key(provider)`; `save_custom_provider(UiCustomProviderInput)`; `delete_custom_provider(name)`;
+  `remove_provider_key(provider)`; `save_custom_provider(UiCustomProviderInput, key: Option<String>)` (zeroized; C18); `delete_custom_provider(name)`;
   `fetch_provider_models(name) -> UiFetchedModels`; `add_provider_models(name, ids)`.
 - `UiProvider {id, name, kind, status, key_hint, origin_host, has_key, takes_key, model_count, base_url?,
   local_network?, models?}`. `UiModel` and `UiChatAgent` gain `provider` and `provider_name` (Rust text).
@@ -504,14 +525,16 @@ Choose model
 | Snackbars | `Key saved.` (unchanged, J1) / `Key removed.` / `Provider saved.` / `Provider deleted.` / `Added <n> models.` |
 | Remove key dialog | `Remove the <name> key? Conversations that use <name> will ask you to choose another model.` / `Remove`, `Cancel` |
 | Custom page: title | `Add custom provider` / `<name>` |
-| Custom page: fields | `Name`, `Base URL`, `API key (optional)`, switch `On my local network` |
+| Custom page: fields | `Name`, `Base URL`, switch `Takes a key`, `API key` (shown only while `Takes a key` is on), switch `On my local network` |
+| Takes-a-key off dialog (C18) | `Stop sending a key to <name>? The saved key is deleted.` / `Delete key`, `Cancel` |
+| Key write failed after save (C18) | `Provider saved, but the key could not be stored: <reason>. Enter it again.` |
 | Custom page: helpers | Name: `Letters, digits, - and _. Cannot be changed later.`; Base URL: `An OpenAI-compatible API, up to the part before /chat/completions. Example: http://192.168.1.20:11434/v1`; Key: `Sent only to this provider, as Authorization: Bearer. Leave empty to keep the saved key.`; Local network: `Lets PiDroid reach this URL on a private or local address.` (MCP's text) |
 | Custom page: models | `Models`; buttons `Add model`, `Fetch models`; empty `No models yet. Add a model id or fetch the list from the server.` |
 | Model form | `Model id`, `Display name (optional)`, `Context window (optional)`, switch `Accepts images` |
 | Custom page: buttons | `Save`, `Delete provider` |
 | Delete dialog | `Delete <name>? Its key and models are removed. Conversations that use it will ask you to choose another model.` / `Delete`, `Cancel` |
 | Save errors (Rust `invalid`) | `Name must be 1–32 letters, digits, - or _` / `Another custom provider is named <name>` / `A provider's name cannot be changed; delete it and add it again` / `Enter an http or https URL` / `A plain http URL needs On my local network` / `<other> already uses this server; use it, or change the URL` (C3; `<other>` a provider name or `MCP server <name>`) / `At most 16 custom providers` / `At most 200 models` / `Model id: 1–128 letters, digits and . _ : / @ ~ -` / `Another model has the id <id>` / `Display name must be one line of at most 64 characters` / `Context window must be a whole number from 1024 to 10000000` / `The key must be at most 8 KiB of visible ASCII characters` |
-| Fetch sheet | title `Models on <name>`; `From the server. Tick the ones to add.`; `<n> more not shown: id not supported`; `Showing the first 500`; buttons `Add <n>`, `Cancel`; nothing new: `The server lists no models you don't already have.` |
+| Fetch sheet | title `Models on <name>`; `From the server. Tick the ones to add.`; `<n> more not shown: id not supported`; `Showing the first 200`; buttons `Add <n>`, `Cancel`; nothing new: `The server lists no models you don't already have.` |
 | Fetch errors (Rust `failed`) | `Could not fetch models: <reason>`, reason one of `HTTP <status>`, `not an OpenAI model list`, `the answer is over 1 MiB`, `timed out`, `the daily model budget is used up`, `blocked: <egress reason>` |
 | Picker | title `Choose model`; search hint `Search models`; badge `Custom`; no match `No models match`; empty `No models. Add a key in Settings → Providers.` with button `Open Providers` |
 | Required picker reasons (Rust) | model gone: `This conversation's model is no longer available; choose another` / `The default model is no longer available; choose another` (both unchanged); no key: `This conversation's provider has no key. Add one in Settings → Providers, or choose another model.` / `The default model's provider has no key. Add one in Settings → Providers, or choose another model.`; removed: `This conversation's provider was removed; choose another model` / `The default model's provider was removed; choose another` |
@@ -550,11 +573,18 @@ Choose model
     (`U+202E`), control, `//`, leading or trailing `/` refused. Caps 1000 and 3000.
   - Boot gate: no provider → `missing_key`; a keyless custom provider with a model boots; the first key boots.
   - Fetch models against a loopback server: a good list; non-JSON; over 1 MiB; a slow server (timeout); a redirect
-    (not followed); 600 ids (cut to 500); ids with spaces or bidi (dropped and counted); duplicates. The key is in the
+    (not followed); 300 ids (cut to 200); ids with spaces or bidi (dropped and counted); duplicates. The key is in the
     request header, never in the result.
   - Keys never reach JS: after `set_provider_key`, no `ui_*` result, boot config or runtime call holds `test-key`.
+  - C16: a saved custom provider with no models (and one that takes a key with none stored) has a route: a request
+    under its prefix needs no card and is metered, one outside needs `net:`; it is not in the picker or the broker's
+    list and does not boot the core. Fetch on it is metered.
+  - C18: save with a key; switch off removes the key; empty key field keeps it; a key-rule failure saves nothing; a
+    failed key write after the config write leaves the provider saved and `Key needed` with the error; a failed config
+    write leaves the key untouched.
+  - The broker's provider list swapped during concurrent checks never reads half an update (C19).
 - **Flutter widget tests.** Providers screen with each status; built-in page save and remove (dialog); custom page
-  add, each save error shown, Fetch hidden before Save; fetch sheet with counts and ticks; picker groups, search,
+  add, each save error shown, Fetch hidden before Save, the key field shown only with `Takes a key`, the off dialog; fetch sheet with counts and ticks; picker groups, search,
   badge, empty state with **Open Providers**; required picker with each new reason; the stats-line badge; the
   default tile.
 - **Emulator journeys** (`docs/testing/user-journeys.md`; the mock model gains OpenAI `chat/completions`,
@@ -566,7 +596,8 @@ Choose model
     The mock sees `authorization: Bearer test-key` and the model id; the stats line reads `[OpenAI] …`.
   - **J38. A keyless local provider.** Add custom provider `lan`, `http://llm.test/v1`, On my local network, no key;
     Save; Fetch models; tick two; Add 2. Pick `lan`'s model in a new conversation; send; answered. Settings → Budgets
-    shows the request count up by at least 2 (fetch and turn).
+    shows the request count up by at least 2 (fetch and turn; the fetch is metered through `lan`'s route, which
+    exists from Save before `lan` has models, C16).
   - **J39. A provider loses its key: no fallback.** In J37's conversation, Settings → Providers → OpenAI → Remove
     key → Remove. Back in the conversation, Send opens the required picker with `This conversation's provider has no
     key. …`; pick an Anthropic model; Continue; sent. Then set the default to the `lan` model, delete `lan`, and start
@@ -618,7 +649,11 @@ The inputs most likely to bite, for the task reviews and the phase review:
 - **One budget for all providers** (C13).
 - **Image limits** come from pi-ai's model data for built-ins and from `Accepts images` for custom models; a wrong
   catalog entry sends an image a model refuses.
-- **The bundle grows** by up to 1.5 MB (C15), parsed at each boot.
+- **The bundle grows** by up to 3 MB for the required `openai` SDK (C17) plus up to 1.5 MB for optional providers
+  (C15), parsed at each boot.
+- **A saved custom provider is reachable before it is usable** (C16): the runtime can reach its base path without a
+  card (metered) before it has models or a key.
+- **A failed key write leaves a saved provider needing its key** (C18); the user enters it again.
 
 ## Left to the planner
 
@@ -653,7 +688,7 @@ Each was an open question. The phase proceeds on the decision as written.
    - **Decision:** a Rust table (id, name, API, origins, header slots, env, key hint, default model). Key
      destinations always come from Rust. Task 1 runs the candidates (OpenAI on `openai-responses`, the
      `openai-completions` path, Google, Mistral, xAI, Groq, OpenRouter) on QuickJS against a loopback mock; the table
-     is Anthropic plus those that pass within a 1.5 MB bundle budget (C15). OpenRouter is handled by two header slots
+     is Anthropic plus those that pass within the bundle budget (C17 for the required `openai` SDK, C15 for the rest). OpenRouter is handled by two header slots
      (C1), not excluded.
    - **Why:** origins taken from runtime data would let untrusted JS pick where a key goes; and only a real run shows
      whether the SDKs work on QuickJS with the fetch shim.
@@ -720,7 +755,7 @@ C1. **A binding has one or two header slots.**
      limiting OpenRouter to `openai-completions` is a small change.
 C2. **Model routes are separate from secret bindings.**
    - **Question:** how are keyless providers reached and metered?
-   - **Decision:** Rust derives a route per usable provider (origin, path prefix and methods for custom ones,
+   - **Decision:** Rust derives a route per usable built-in and per saved custom provider (C16) (origin, path prefix and methods for custom ones,
      local-network flag). Routes decide `model:` reach and metering; bindings decide only where a key goes.
    - **Why:** reach and metering are about the provider, not the key; this fixes keyless providers and removes
      `provider_of`'s first-match ambiguity (`egress/mod.rs` L275–285).
@@ -760,7 +795,7 @@ C8. **A custom provider's name is fixed; a base URL change drops its key.**
    - **Decision:** as MCP (2e decision 12).
    - **Why:** a key must never follow a URL change to a server the user did not enter it for.
    - **Cost if wrong:** the user re-enters the key after editing the URL.
-C9. **Fetch models only on a saved provider; 15 s, 1 MiB, 500 ids, no redirects.**
+C9. **Fetch models only on a saved provider; 15 s, 1 MiB, 200 ids (C19), no redirects.**
    - **Question:** may Fetch run on the unsaved form, and with what limits?
    - **Decision:** saved only, so the request uses the stored route and binding; the limits as stated.
    - **Why:** an unsaved URL has no route or binding, and a second path for unsaved data is more to review.
@@ -795,9 +830,47 @@ C14. **`missing_key` keeps its name and means "no provider is set up".**
      explains.
 C15. **Bundle budget: at most +1.5 MB and +25% cold boot for all new providers.**
    - **Question:** how much may the bundle grow?
-   - **Decision:** as stated, measured in Task 1; over it, drop the largest optional candidate first.
+   - **Decision:** as stated for the optional candidates, on top of the required `openai` SDK's own ceiling (C17);
+     measured in Task 1; over it, drop the largest optional candidate first.
    - **Why:** the bundle is one file parsed at every boot (no code splitting), so size is boot time and memory on the
      phone. The `openai` SDK is needed anyway (custom providers, OpenAI, xAI, Groq, OpenRouter), so the budget mainly
      prices `@google/genai`.
    - **Cost if wrong:** too tight drops Google Gemini to a later phase; too loose slows every boot. Both numbers are
      one constant in the spike's check.
+C16. **Every saved custom provider has a route; usability gates only the picker, the broker's list and boot.**
+   - **Question:** does a saved custom provider with no models, or with no key while it takes one, get a model route?
+   - **Decision:** yes, from the moment it is saved: its base-URL path limit, GET and POST, metering, and the "On my
+     local network" opening. "Usable" (at least one model, and a key when it takes one) gates only the picker, the
+     broker's `model:` list and boot. Fetch models uses that route and is metered (J38's count rises as written).
+   - **Why:** Fetch needs the route before the provider has models; one rule for every saved provider is simpler to
+     enforce and review than a route that comes and goes.
+   - **Cost if wrong:** before a provider has models, the runtime can already reach that user-configured base path
+     without a card.
+C17. **The `openai` SDK is required and has its own ceiling: +3 MB and +40% cold boot.**
+   - **Question:** custom providers need `openai-completions` (the `openai` SDK). What if it alone eats C15's budget?
+   - **Decision:** it is counted first against its own ceiling, at most +3 MB to the bundle and +40% cold boot. The
+     optional candidates then share C15's +1.5 MB and +25% on top, largest dropped first. If the required SDK alone is
+     over its ceiling, or cannot run on QuickJS even with a fetch-shim fix, the phase stops and the controller asks the
+     owner.
+   - **Why:** custom providers are a core 2g goal and cannot be dropped like an optional built-in.
+   - **Cost if wrong:** a larger bundle than C15 alone allows.
+C18. **A `Takes a key` switch; config first, then key; no rollback.**
+   - **Question:** how does a custom provider move between keyed and keyless, and what if one of the two writes fails?
+   - **Decision:** the custom form has a `Takes a key` switch. Turning it off and saving removes the stored key, after
+     a confirmation (Copy). The key field shows only while the switch is on; empty keeps the saved key.
+     `save_custom_provider` takes an optional key. Rust validates everything first, writes `providers.json`
+     atomically, then writes or removes the key in the sealed secrets file. If the key write fails, the provider stays
+     saved and shows `Key needed`, and the save returns the error.
+   - **Why:** both writes are atomic on their own; config first means a key is never stored for a provider that is not
+     saved, and a key-less saved provider is a visible, fixable state.
+   - **Cost if wrong:** a failed key write leaves a saved provider needing its key.
+C19. **Smaller points.**
+   - **Decision:**
+     - Fetch models lists at most 200 ids, the same cap as a provider's stored models (not 500).
+     - The debug model provider follows the conversation's provider (base URL, env, placeholder), not Anthropic's.
+     - `Defaults.model_providers` is replaced whole behind a lock or an atomic swap for live updates (C4).
+     - The conversation's provider used for the no-fallback checks 1–2 comes from the runtime and is not trusted; Rust
+       only picks a refusal from it, and egress still enforces routes, bindings and the budget.
+   - **Why:** a fetch list longer than the provider can store is useless; the debug provider must work for every
+     provider in the journeys; live updates must not race; untrusted input must not be mistaken for a check.
+   - **Cost if wrong:** a server with more than 200 models needs ids typed by hand for the rest.
