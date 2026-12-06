@@ -983,7 +983,13 @@ async fn turning_off_or_removing_dismisses_unreachable_notice() {
     let app = app_with(dir.path(), &model, &[("docs", &down)]).await;
     add(&app, "docs", |_| {}).await;
     in_state(&app, "docs", "failed").await;
-    assert_eq!(unreachable_notices(&app, "docs").await, 1);
+    // `mcp_status` publishes the state before it files the notice (`mcp/host.rs` `status_fn`).
+    within("the notice", async {
+        while unreachable_notices(&app, "docs").await != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 
     edit_docs(&app, |i| i.on = false).await;
     assert_eq!(unreachable_notices(&app, "docs").await, 0);
