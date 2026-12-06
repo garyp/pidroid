@@ -46,6 +46,9 @@ class _FetchModelsSheetState extends State<FetchModelsSheet> {
   String? _error;
   bool _busy = true;
 
+  /// An add is running: the sheet stays open until it ends, so the page learns the result.
+  bool _adding = false;
+
   @override
   void initState() {
     super.initState();
@@ -70,6 +73,7 @@ class _FetchModelsSheetState extends State<FetchModelsSheet> {
     ];
     setState(() {
       _busy = true;
+      _adding = true;
       _error = null;
     });
     try {
@@ -83,6 +87,7 @@ class _FetchModelsSheetState extends State<FetchModelsSheet> {
         setState(() {
           _error = errorText(e);
           _busy = false;
+          _adding = false;
         });
       }
     }
@@ -114,57 +119,65 @@ class _FetchModelsSheetState extends State<FetchModelsSheet> {
   Widget build(BuildContext context) {
     final f = _fetched;
     final n = _ticked.length;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        16,
-        16,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Models on ${widget.name}',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            if (f == null && _busy)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Center(child: CircularProgressIndicator()),
+    // While an add runs, Back and a tap outside do not close the sheet either.
+    return PopScope(
+      canPop: !_adding,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Models on ${widget.name}',
+                style: Theme.of(context).textTheme.titleLarge,
               ),
-            if (f != null) ...[
-              const Text('From the server. Tick the ones to add.'),
-              if (f.unsupported > 0)
-                Text('${f.unsupported} more not shown: id not supported'),
-              if (f.truncated) const Text('Showing the first 200'),
               const SizedBox(height: 8),
-              if (f.ids.isEmpty)
-                const Text("The server lists no models you don't already have.")
-              else
-                _list(f),
-            ],
-            if (_error case final error?) ErrorLine(error),
-            const SizedBox(height: 8),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              children: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel'),
+              if (f == null && _busy)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: CircularProgressIndicator()),
                 ),
-                if (f != null && f.ids.isNotEmpty)
-                  FilledButton(
-                    onPressed: _busy || n == 0 ? null : _add,
-                    child: Text(n == 0 ? 'Add' : 'Add $n'),
-                  ),
+              if (f != null) ...[
+                const Text('From the server. Tick the ones to add.'),
+                if (f.unsupported > 0)
+                  Text('${f.unsupported} more not shown: id not supported'),
+                if (f.truncated) const Text('Showing the first 200'),
+                const SizedBox(height: 8),
+                if (f.ids.isEmpty)
+                  const Text(
+                    "The server lists no models you don't already have.",
+                  )
+                else
+                  _list(f),
               ],
-            ),
-          ],
+              if (_error case final error?) ErrorLine(error),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: _adding
+                        ? null
+                        : () => Navigator.of(context).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  if (f != null && f.ids.isNotEmpty)
+                    FilledButton(
+                      onPressed: _busy || n == 0 ? null : _add,
+                      child: Text(n == 0 ? 'Add' : 'Add $n'),
+                    ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

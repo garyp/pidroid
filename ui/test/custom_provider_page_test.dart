@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +75,25 @@ Future<void> _pushPage(WidgetTester tester, Widget page) async {
     ),
   );
   await tester.tap(find.text('host'));
+  await tester.pumpAndSettle();
+}
+
+/// The page's row for model [text] (its frame and its delete button).
+Finder _modelRow(String text) =>
+    find.ancestor(of: find.text(text), matching: find.byType(Row)).first;
+
+Future<void> _deleteModel(WidgetTester tester, String text) async {
+  await tester.tap(
+    find.descendant(of: _modelRow(text), matching: find.byType(IconButton)),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _addModel(WidgetTester tester, String id) async {
+  await _tapText(tester, 'Add model');
+  await tester.enterText(_field('Model id'), id);
+  await tester.pump();
+  await tester.tap(find.widgetWithText(FilledButton, 'Add'));
   await tester.pumpAndSettle();
 }
 
@@ -370,10 +391,7 @@ void main() {
       tester,
       CustomProviderPage(gateway: gateway, provider: _ollama()),
     );
-    final row = find.ancestor(
-      of: find.text(_qwen.id),
-      matching: find.byKey(ValueKey('model:${_qwen.id}')),
-    );
+    final row = _modelRow(_qwen.id);
     await tester.tap(
       find.descendant(of: row, matching: find.byType(IconButton)),
     );
@@ -600,5 +618,135 @@ void main() {
     );
     await _tapText(tester, 'Cancel');
     expect(added, isNull);
+  });
+  test('format_context_window', () {
+    expect(formatContextWindow(32768), '32K');
+    expect(formatContextWindow(128000), '128K');
+    expect(formatContextWindow(131072), '128K');
+    expect(formatContextWindow(1000000), '1M');
+    expect(formatContextWindow(1048576), '1M');
+    expect(formatContextWindow(1536000), '1.5M');
+    expect(formatContextWindow(10000000), '10M');
+    expect(formatContextWindow(1024), '1K');
+  });
+
+  testWidgets('failed_save_nothing_saved_keeps_edit', (tester) async {
+    // `failed` is also Rust's catch-all (a providers.json write error): nothing saved.
+    const failed = 'Could not write providers.json: disk full';
+    final gateway = FakeGateway()
+      ..providerRows = [_ollama()]
+      ..failOnce['saveCustomProvider'] = const UiError(
+        code: 'failed',
+        message: failed,
+      );
+    await pumpPage(
+      tester,
+      CustomProviderPage(gateway: gateway, provider: _ollama()),
+    );
+    await tester.enterText(_field('Base URL'), 'https://llm.example.test/v1');
+    await tester.tap(_switch('On my local network'));
+    await tester.tap(_switch('Takes a key'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('API key'), 'test-key');
+    await _deleteModel(tester, _qwen.id);
+    await _addModel(tester, 'new-model');
+    await _save(tester);
+
+    expect(find.text(failed), findsOneWidget);
+    expect(find.text('Provider saved.'), findsNothing);
+    expect(_text(tester, 'Base URL'), 'https://llm.example.test/v1');
+    expect(_on(tester, 'On my local network'), isFalse);
+    expect(_on(tester, 'Takes a key'), isTrue);
+    expect(_text(tester, 'API key'), 'test-key');
+    expect(find.text(_qwen.id), findsNothing);
+    expect(find.text('LLaVA'), findsOneWidget);
+    expect(find.text('new-model'), findsOneWidget);
+
+    // A second Save sends the same edit.
+    await _save(tester);
+    final input = gateway.lastCustomInput!;
+    expect(input.original, 'ollama');
+    expect(input.baseUrl, 'https://llm.example.test/v1');
+    expect(input.localNetwork, isFalse);
+    expect(input.takesKey, isTrue);
+    expect(input.models.map((m) => m.id), [_llava.id, 'new-model']);
+    expect(gateway.lastCustomKey, 'test-key');
+  });
+
+  testWidgets('failed_add_nothing_saved_stays_add', (tester) async {
+    final gateway = FakeGateway()
+      ..failOnce['saveCustomProvider'] = const UiError(
+        code: 'failed',
+        message: 'Rust says no',
+      );
+    await pumpPage(tester, CustomProviderPage(gateway: gateway));
+    await tester.enterText(_field('Name'), 'hosted');
+    await tester.enterText(_field('Base URL'), 'https://llm.example.test/v1');
+    await _save(tester);
+    expect(find.text('Rust says no'), findsOneWidget);
+    expect(find.text('Add custom provider'), findsOneWidget);
+    expect(tester.widget<TextField>(_field('Name')).readOnly, isFalse);
+    expect(find.text('Fetch models'), findsNothing);
+    expect(_text(tester, 'Name'), 'hosted');
+  });
+
+  testWidgets('fetch_add_keeps_unsaved_models', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [_ollama()]
+      ..nextFetched = const UiFetchedModels(
+        ids: ['alpha-1', 'beta-2'],
+        unsupported: 0,
+        truncated: false,
+      );
+    await pumpPage(
+      tester,
+      CustomProviderPage(gateway: gateway, provider: _ollama()),
+    );
+    await _deleteModel(tester, _qwen.id);
+    await _addModel(tester, 'local-x');
+    await _tapText(tester, 'Fetch models');
+    await tester.tap(find.text('alpha-1'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Add 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Added 1 models.'), findsOneWidget);
+    // The unsaved delete and add stay; the fetched id is appended.
+    expect(find.text(_qwen.id), findsNothing);
+    expect(find.text('local-x'), findsOneWidget);
+    expect(find.text('alpha-1'), findsOneWidget);
+    await _save(tester);
+    expect(gateway.lastCustomInput!.models.map((m) => m.id), [
+      _llava.id,
+      'local-x',
+      'alpha-1',
+    ]);
+  });
+
+  testWidgets('fetch_sheet_cancel_disabled_while_adding', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [_ollama()]
+      ..nextFetched = const UiFetchedModels(
+        ids: ['alpha-1'],
+        unsupported: 0,
+        truncated: false,
+      );
+    await pumpPage(
+      tester,
+      CustomProviderPage(gateway: gateway, provider: _ollama()),
+    );
+    await _tapText(tester, 'Fetch models');
+    await tester.tap(find.text('alpha-1'));
+    await tester.pump();
+    final hold = Completer<void>();
+    gateway.hold = hold;
+    await tester.tap(find.widgetWithText(FilledButton, 'Add 1'));
+    await tester.pump();
+    final cancel = find.widgetWithText(TextButton, 'Cancel');
+    expect(tester.widget<TextButton>(cancel).onPressed, isNull);
+    gateway.hold = null;
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Added 1 models.'), findsOneWidget);
+    expect(find.text('alpha-1'), findsOneWidget);
   });
 }

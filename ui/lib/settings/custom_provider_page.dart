@@ -10,11 +10,13 @@ import '../src/rust/ui/api/types.dart';
 import 'fetch_models_sheet.dart';
 import 'settings_page.dart';
 
-/// A context window, short, as the custom page's model rows show it: whole thousands with `K`
-/// (a multiple of 1024 counts in 1024s, so `32768` is `32K` and `131072` is `128K`; otherwise
-/// in 1000s, so `128000` is `128K`), and from 1000K on, millions with `M` (`1M`, `1.5M`).
+/// A context window, short, as the custom page's model rows show it: whole thousands with `K`.
+/// A multiple of 1024 that is not a multiple of 1000 counts in 1024s (`32768` is `32K`,
+/// `131072` is `128K`); anything else in 1000s, rounded (`128000` is `128K`). From 1000K on it
+/// is millions with `M`, one decimal, a `.0` dropped (`1000000` is `1M`, `1048576` is `1M`,
+/// `1536000` is `1.5M`, `10000000` is `10M`).
 String formatContextWindow(int n) {
-  final k = n % 1024 == 0 ? n ~/ 1024 : (n / 1000).round();
+  final k = n % 1024 == 0 && n % 1000 != 0 ? n ~/ 1024 : (n / 1000).round();
   if (k < 1000) return '${k}K';
   final m = (k / 1000).toStringAsFixed(1);
   return '${m.endsWith('.0') ? m.substring(0, m.length - 2) : m}M';
@@ -77,6 +79,26 @@ class _CustomProviderPageState extends State<CustomProviderPage> {
     _models = [...?row.models];
   }
 
+  /// Whether Rust's [row] holds what [input] submitted: then a `failed` save is C18's (the
+  /// config is saved, the key is not). Rust stores the base URL without a trailing `/`.
+  static bool _holds(UiProvider row, UiCustomProviderInput input) {
+    String url(String u) => u.endsWith('/') ? u.substring(0, u.length - 1) : u;
+    final models = row.models ?? const <UiCustomModel>[];
+    return row.kind == 'custom' &&
+        row.name == input.name &&
+        url(row.baseUrl ?? '') == url(input.baseUrl) &&
+        row.takesKey == input.takesKey &&
+        row.localNetwork == input.localNetwork &&
+        models.length == input.models.length &&
+        [
+          for (var i = 0; i < models.length; i++)
+            models[i].id == input.models[i].id &&
+                models[i].name == input.models[i].name &&
+                models[i].contextWindow == input.models[i].contextWindow &&
+                models[i].images == input.models[i].images,
+        ].every((same) => same);
+  }
+
   Future<void> _save() async {
     if (_busy) return;
     final saved = _saved;
@@ -111,24 +133,44 @@ class _CustomProviderPageState extends State<CustomProviderPage> {
     } catch (e) {
       failure = e;
     }
-    // Saved, or (C18 `failed`) saved without its key: the page now edits Rust's row.
-    final savedNow =
-        failure == null || failure is UiError && failure.code == 'failed';
-    UiProvider? row;
-    if (savedNow) {
-      if (failure == null && mounted) _tell('Provider saved.');
+    if (failure == null) {
+      // Saved: the page now edits Rust's row.
+      if (mounted) _tell('Provider saved.');
       _key.clear();
+      UiProvider? row;
       try {
         row = await _row(name);
       } catch (e) {
-        failure ??= e;
+        failure = e;
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        if (row != null) _adopt(row);
+        if (failure != null) _error = errorText(failure);
+      });
+      return;
+    }
+    // Refused or failed: every field keeps its value. `failed` is also C18's "saved, but the
+    // key could not be stored"; only when Rust's row now holds exactly what was submitted is
+    // the provider saved, and then the page only learns that (Name fixed, Fetch and Delete).
+    UiProvider? row;
+    if (failure is UiError && failure.code == 'failed') {
+      try {
+        final now = await _row(name);
+        if (now != null && _holds(now, input)) row = now;
+      } catch (_) {
+        // The save's own error is the one shown.
       }
     }
     if (!mounted) return;
     setState(() {
       _busy = false;
-      if (row != null) _adopt(row);
-      if (failure != null) _error = errorText(failure);
+      if (row != null) {
+        _saved = row;
+        _key.clear();
+      }
+      _error = errorText(failure!);
     });
   }
 
@@ -172,9 +214,19 @@ class _CustomProviderPageState extends State<CustomProviderPage> {
     if (added == null || !mounted) return;
     try {
       final row = await _row(saved.name);
-      if (mounted && row != null) {
-        setState(() => _models = [...?row.models]);
-      }
+      if (!mounted || row == null) return;
+      // Merge: the ids Rust has now that it did not have before are appended; model edits
+      // not saved yet stay as they are.
+      final before = {for (final m in saved.models ?? const []) m.id};
+      final shown = {for (final m in _models) m.id};
+      setState(() {
+        _models = [
+          ..._models,
+          for (final m in row.models ?? const <UiCustomModel>[])
+            if (!before.contains(m.id) && !shown.contains(m.id)) m,
+        ];
+        _saved = row;
+      });
     } catch (e) {
       if (mounted) setState(() => _error = errorText(e));
     }
@@ -213,7 +265,7 @@ class _CustomProviderPageState extends State<CustomProviderPage> {
       if (m.contextWindow case final n?) formatContextWindow(n),
     ].join(' · ');
     return Padding(
-      key: ValueKey('model:${m.id}'),
+      key: ObjectKey(m),
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
