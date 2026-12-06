@@ -43,8 +43,9 @@ The work is mostly in Rust (a provider registry, plural model origins, bindings,
 
 1. **Providers screen.** Settings → Providers lists the built-in providers and the user's custom ones. Each has a
    status Rust words (`Key stored`, `No key`, …), a key field and **Remove**. It is the phone's `/login` + `/logout`.
-2. **Built-in providers** from a Rust-shipped table: Anthropic plus the candidates that pass the Task 1 spike
-   (OpenAI, Google Gemini, Mistral, xAI, Groq, OpenRouter), within a stated bundle budget.
+2. **Built-in providers** from a Rust-shipped table: the candidates that pass the Task 1 spike (Anthropic, OpenAI,
+   Google Gemini, Mistral, xAI, Groq, OpenRouter), within a stated bundle budget. Anthropic is one row like the others
+   (C21): no provider is required, preselected or named outside its own row.
 3. **Custom providers**, OpenAI-compatible only (Ollama, LM Studio, vLLM, LiteLLM, proxies): name, base URL, an
    optional key, and model ids. Stored and checked by Rust. An optional **Fetch models** lists the server's models for
    the user to tick.
@@ -57,9 +58,10 @@ The work is mostly in Rust (a provider registry, plural model origins, bindings,
 
 ## Non-goals
 
-- **OAuth and subscription sign-in** ("Sign in with ChatGPT", Claude subscriptions, OpenRouter OAuth;
-  D/subscriptions.md L12–26). Spec L398 and §12 L870 put OAuth later, in Rust. pi-ai's `lazyOAuth` entries stay
-  unused: PiDroid's `authContext` offers no credentials (`providers/openai.js` L13–19).
+- **OAuth in a later phase; 2g is OAuth-ready** (owner, 2026-12-06: "We definitely need OAuth support but it's ok if
+  it comes a little later"). 2g builds no sign-in flow, but every format and interface it adds takes OAuth without
+  another breaking change ([OAuth readiness](#oauth-readiness), C20). In 2g, pi-ai's `lazyOAuth` entries stay unused:
+  PiDroid's `authContext` offers no credentials (`providers/openai.js` L13–19).
 - **The virtual-model router** (spec L844): Phase 3, with on-device engines.
 - **Per-model thinking-level settings** beyond today's (conversation level and default level). Upstream's
   `modelThinkingLevels` and `thinkingBudgets` (D/settings.md L7–20) are not mirrored.
@@ -169,7 +171,7 @@ OpenRouter sends `x-api-key` for its `anthropic-messages` models and `Authorizat
 | `auths` | 1–2 header slots `(header, prefix)`, from the presets |
 | `env` | the env name pi-ai's `envApiKeyAuth` asks for (`PIAI/dist/auth/helpers.d.ts` L1–8) |
 | `key_hint` | where to get a key, plain text, never checked |
-| `default_model` | the model chosen when no default is stored (C5) |
+| `auth_methods` | the ways to authenticate (C20): 2g ships only `api_key`; each method carries its own origins, header slots and env, so the columns above are the `api_key` method's |
 
 The candidates, as pi-ai 1.8.0 defines them:
 
@@ -185,9 +187,10 @@ The candidates, as pi-ai 1.8.0 defines them:
 
 - Key hints: `console.anthropic.com`, `platform.openai.com`, `aistudio.google.com`, `console.mistral.ai`,
   `console.x.ai`, `console.groq.com`, `openrouter.ai/keys`.
-- `default_model`: Anthropic keeps `claude-haiku-5-5` (today's `ProviderConfig::anthropic()`, `agent.rs` L168–176).
-  The others take upstream's `defaultModelPerProvider` (C/model-resolver.js L9–20) for that id. A test checks each one
-  is in pi-ai's catalog.
+- **Order is display order only:** alphabetical by display name. It confers nothing: no row is a default, a fallback
+  or required (C21). There is no per-row default model (C5).
+- `ProviderConfig::anthropic()` (`agent.rs` L168–176), its `claude-haiku-5-5` built-in default, `builtinModelId`, and
+  the test hook that rewrites only `https://api.anthropic.com` go. Test hooks rewrite every shipped row's origins.
 - `ApiPreset` (`secrets/presets.rs` L6–46) gains `openai-responses` and `mistral-conversations` (both
   `authorization: Bearer `). That is data, as OD-25 intends.
 - **Task 1 decides which rows ship** (below). Rows that fail are left out of the table, not disabled.
@@ -199,7 +202,8 @@ The candidates, as pi-ai 1.8.0 defines them:
 ### Task 1: the provider spike
 
 The recon could not confirm that the non-Anthropic SDKs run on QuickJS with PiDroid's fetch shim
-(`shims/globals.js`). Task 1 finds out before any other 2g work depends on it.
+(`shims/globals.js`). Task 1 finds out before any other 2g work depends on it. Every candidate, Anthropic included,
+runs the same checks below (C21); having run before is not an exemption.
 
 - **What.** For each candidate, bundle the pi-ai factory (`@earendil-works/pi-ai/providers/<id>`) into the real agent
   bundle and run it on the real runtime (QuickJS, Rust egress, fetch shim) against a loopback mock. The test-hook
@@ -231,7 +235,7 @@ The recon could not confirm that the non-Anthropic SDKs run on QuickJS with PiDr
 - **Two-header candidates (OpenRouter).** The spike runs one `anthropic-messages` and one `openai-completions`
   OpenRouter model, and checks that each sends its own header (C1).
 - **Output.** A results table in the 2g rulings file: candidate, pass or fail with the reason, marginal and total
-  bytes, boot time. The shipped table is Anthropic plus the passing candidates within budget. Copy, journeys and tests
+  bytes, boot time. The shipped table is the passing candidates within budget, Anthropic among them only if it passes. Copy, journeys and tests
   below refer to "a second built-in"; J37 uses OpenAI, or the first passing candidate if OpenAI fails.
 
 ### Custom providers (Rust)
@@ -378,14 +382,16 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   carry the provider.
 - **Stored default.** The `agent.default` row holds the new `AgentChoice`. `policy.db` `VERSION` goes 6 → 7, so an
   older database is refused with the existing text (`policy/schema.rs` L132–146; C11).
-- **No stored default (C5):** the default is the `default_model` of the first usable built-in in table order
-  (Anthropic first), else the first model of the first usable custom provider by name, else none. This is upstream's
-  startup order, steps 3–4 (C/model-resolver.js L382–427). A stored default is never replaced.
+- **No stored default (C5):** nothing is preselected. Starting a conversation, or its first send, meets the required
+  picker with the reason `no default` (Copy), the same picker as the no-fallback path. The picker has a switch
+  `Also make this the default`, on, so one pick sets the default. Settings → Default model shows `Not set`. Upstream
+  picks the first available model instead (C/model-resolver.js L382–427, steps 3–4); PiDroid does not guess.
 
 ### No silent fallback (decision 6)
 
 Before a conversation's input is admitted, and before a new conversation starts on the default, Rust checks, in order:
 
+0. a model is chosen (the conversation's, or the stored default for a new one), else **no default**;
 1. the provider is a shipped built-in or a saved custom provider, else **provider removed**;
 2. the provider is usable, else **no key**;
 3. pi-ai lists the model (the runtime's `checkModel`, as today), else **model gone**.
@@ -493,22 +499,115 @@ Choose model
 ### UI API (frb)
 
 - New: `providers() -> Vec<UiProvider>`; `set_provider_key(provider, key)` (now takes the provider);
-  `remove_provider_key(provider)`; `save_custom_provider(UiCustomProviderInput, key: Option<String>)` (zeroized; C18); `delete_custom_provider(name)`;
+  `remove_provider_credential(provider)` (sign-out later, C20); `save_custom_provider(UiCustomProviderInput, key: Option<String>)` (zeroized; C18); `delete_custom_provider(name)`;
   `fetch_provider_models(name) -> UiFetchedModels`; `add_provider_models(name, ids)`.
-- `UiProvider {id, name, kind, status, key_hint, origin_host, has_key, takes_key, model_count, base_url?,
-  local_network?, models?}`. `UiModel` and `UiChatAgent` gain `provider` and `provider_name` (Rust text).
+- `UiProvider {id, name, kind, status: UiProviderStatus, methods, active_method?, account_label?, key_hint,
+  origin_host, has_key, takes_key, model_count, base_url?, local_network?, models?}` (C20 for the status enum and
+  methods). `UiModel` and `UiChatAgent` gain `provider` and `provider_name` (Rust text).
 - `UiSecret.provider: bool` becomes `provider: Option<String>` (the provider's display name).
-- **Error codes:** no new code. Save refusals are `invalid` with the Copy text; the three new unavailable reasons are
+- **Error codes:** no new code. Save refusals are `invalid` with the Copy text; the three new unavailable reasons (no default, no key, provider removed; OAuth later adds "sign in again") are
   `model_unavailable`; removing a provider key from the Secrets page is `provider_key`; a failed fetch is `failed`;
   over a cap is `limit`.
 
 ### AppStatus and boot gate
 
-- The core boots when at least one provider is usable. Otherwise the status stays `missing_key` (`app.rs` L221, L234):
-  the name is kept, and its meaning widens to "no provider is set up" (C14). Chat still shows `PiDroid: missing_key`.
+- The core boots when any provider is usable; no particular provider is required (C21). Otherwise the status stays
+  `missing_key` (`app.rs` L221, L234): the name is kept, and its meaning widens to "no provider is set up" (C14).
+  Chat shows `PiDroid: missing_key` and, below it, `Add a provider in Settings → Providers.` No status, error or
+  onboarding text names a provider except on that provider's own row and pages.
 - The first usable provider (a saved key, or a saved keyless custom provider with a model) boots the core, as
   `set_provider_key` does today (`app.rs` L657–685).
 - Removing the last usable provider's key does not stop the runtime. New turns meet the no-key check.
+
+### OAuth readiness
+
+The owner wants OAuth later (2026-12-06). 2g builds no sign-in, but the formats and interfaces below take it without a
+breaking change (C20).
+
+**What upstream offers (pi-ai 1.8.0).**
+
+- **Credential shapes.** `ApiKeyCredential {type: "api_key", key?, env?}` and `OAuthCredential {type: "oauth", refresh,
+  access, expires, [key]: unknown}` (PIAI/dist/auth/types.d.ts L15–30); one credential per provider id, behind a
+  `CredentialStore` whose `modify` is the only write path, so refreshes are serialized (L57–100).
+  pi-coding-agent stores the same shapes in `auth.json` and refuses others (C/auth-storage.js L195–210).
+- **Auth interface.** `OAuthAuth {name, isSubscription?, loginLabel?, login, refresh, toAuth}` (types.d.ts L220–239);
+  `toAuth` turns a credential into `{apiKey?, headers?, baseUrl?}` (`ModelAuth`, L6–10). Refresh runs when under 5
+  minutes remain, double-checked under the store lock (`auth/resolve.js` L96–116).
+- **Flows** (`auth/oauth/*.js`, loaded by `auth/oauth/load.js` through a variable specifier so bundlers cannot follow
+  them into Node-only code: `node:http` callback servers, `callback-server.js` L4–7; `node:crypto` PKCE):
+  - **Anthropic, Claude Pro/Max** (`anthropic.js`, name L233–234): auth code + PKCE, redirect to a local callback
+    `http://localhost:53692/callback` (L14–19), or **copy-code** with redirect
+    `https://platform.claude.com/oauth/code/callback`, where the user pastes the code (L20–22, L176–201). Token URL
+    `https://platform.claude.com/v1/oauth/token` (L13). `toAuth` returns the access token as `apiKey` (L253–255); the
+    Anthropic API then sends it as `Authorization: Bearer` with Claude Code identity betas, detected by the token text
+    `sk-ant-oat` (`api/anthropic-messages.js` L874–895, L966). Same origin as the key, **different header**.
+  - **OpenAI Codex** (`openai-codex.js`): auth code + PKCE on `http://localhost:1455/auth/callback` (L22), or
+    **device code** at `https://auth.openai.com/codex/device` (L23–26). Requests go to a **different origin**,
+    `https://chatgpt.com/backend-api` (`providers/openai-codex.js` L10), with a `chatgpt-account-id` header that JS
+    derives from the access token (`openai-codex.js` L244–250; `api/openai-codex-responses.js` L1297–1298).
+  - **OpenAI "Sign in with ChatGPT"** (`openai-chatgpt.js`): auth code on `http://127.0.0.1:<port>` (L19–22), a
+    dynamic client, and a stable device id (L186–193).
+  - **GitHub Copilot** (`github-copilot.js`): **device code** (L31, L162–238); `toAuth` derives the **base URL from the
+    token** (L382–387).
+  - **xAI** (`xai.js`): **device code** at `auth.x.ai` (L7–8, L159–167).
+  - **OpenRouter** (`openrouter.js`): auth code to a local callback; the result is a long-lived key
+    (`expires: Number.MAX_SAFE_INTEGER`, L100).
+  - Also present: Kimi Coding, Meta, Radius (`load.js`). Not in 1.8.0: a Google Gemini CLI or Antigravity flow.
+- pi-coding-agent's `/login` lists each provider's methods and saves the result; `/logout` removes it
+  (D/providers.md L14–18).
+
+**What 2g builds so OAuth slots in.**
+
+1. **Credential kinds in the secrets file (format 3).** An entry is sealed `{binding, credential}`, where `credential`
+   is tagged by `kind`:
+   - `{"kind":"api_key","key"}`: the only kind 2g writes;
+   - `{"kind":"oauth","method","access","refresh","expiresMs","account":{"id"?,"label"?}?,"scopes":[...]?,
+     "meta":{<string>:<string>}?}`: defined, parsed and round-trip tested in 2g, never written. `meta` holds non-secret
+     per-credential values a flow needs later (Copilot's enterprise domain, Codex's account id).
+   One credential per provider, as upstream. A later phase writes `oauth` entries with no format bump. Tokens live
+   only in Rust: the runtime sees a placeholder, as for keys.
+2. **Auth methods in the table.** Each row has `auth_methods`. 2g ships `api_key` only. The type also has
+   `oauth { flow: "auth_code_pkce" | "device_code" | "copy_code", authorize_url, token_url, client_id, scopes,
+   redirect, origins, auths }`, so a method may **override origins and header slots** (Claude: same origin, Bearer
+   header; Codex: `https://chatgpt.com`). The binding of a stored credential is built from its method's entry. A
+   route follows the active method's origins.
+3. **The binding records its method** (`method: "api_key"` in 2g), so egress knows how to treat the placeholder.
+4. **Refresh runs in Rust, never in JS.** JS would otherwise see the refresh token. In the later phase, egress, before
+   substituting an `oauth` placeholder, checks `expiresMs` with upstream's 5-minute margin: under it, it refreshes
+   first (one refresh per provider at a time, like `CredentialStore.modify`), seals the new tokens atomically, then
+   sends. A refresh refused by the provider (`invalid_grant`) marks the credential expired: the request is refused
+   with a Rust reason, the provider's status becomes `Expired`, and conversations meet a required-picker reason
+   `This conversation's provider needs you to sign in again`. A network failure refuses that request only. 2g's
+   substitution reads the credential by kind and handles `api_key` only; an `oauth` entry in a 2g build is treated
+   as no credential.
+5. **Status and API shapes that grow without breaking.** `UiProvider.status` is an enum `UiProviderStatus {NoKey,
+   KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired}`; 2g never produces the last two. `UiProvider`
+   gains `methods: Vec<UiAuthMethod {id, kind: ApiKey | OAuth, label}>`, `active_method: Option<String>` and
+   `account_label: Option<String>`. `remove_provider_key` is named **`remove_provider_credential(provider)`**, so
+   sign-out is the same call. Later sign-in adds calls (`start_sign_in(provider, method) -> UiSignIn`,
+   `finish_sign_in(id, code)`, `cancel_sign_in(id)`) and changes none.
+6. **The provider page has a `Sign in` section** that lists methods. 2g shows one row, `API key`, with the key field;
+   the layout leaves room for `Sign in with …` rows above it.
+7. **Rust-reported usability, not "has key".** "Usable" is "has a usable credential", so an `oauth` credential counts
+   later with no change to the picker, boot gate or broker list.
+
+**Phone flows, for the later phase.**
+
+- Upstream's flows are Node-only (`node:http`, `node:crypto`) and would put tokens in JS, so the later phase ports
+  each flow's protocol to Rust and Kotlin: PKCE and the token exchange in Rust; the browser in Android.
+- **Device code** (Codex device, Copilot, xAI) fits a phone best: show the code, open the verification URL in a Custom
+  Tab (`androidx.browser`, Jetpack), poll in Rust.
+- **Copy-code** (Anthropic) fits: open a Custom Tab, the user pastes the code into a trusted field.
+- **Auth code + PKCE with a loopback redirect** (Anthropic local, Codex, ChatGPT, OpenRouter) can work: Rust listens
+  on `127.0.0.1:<the flow's port>` while a Custom Tab signs in on the same device. The redirect URIs are fixed by each
+  provider's client registration, so an app-link redirect (`https://<pidroid domain>/…`) is not possible with
+  upstream's client ids.
+- **Not a fit:** flows that need a second machine or a CLI identity PiDroid does not have. Whether a third-party app may
+  use another product's client id (Claude Code's, Codex's) is a terms question for the owner before that phase.
+- **Runtime side, later:** the placeholder must still steer pi-ai. Anthropic's API picks the OAuth path by the token
+  text `sk-ant-oat`, and Codex derives `chatgpt-account-id` from the token, neither of which a placeholder carries. The
+  later phase supplies the auth shape per method in the JS adapter (headers in `ModelAuth`, the account id from
+  `meta` as non-secret config), with egress still substituting only in the method's header slots.
 
 ## Copy
 
@@ -537,6 +636,9 @@ Choose model
 | Fetch sheet | title `Models on <name>`; `From the server. Tick the ones to add.`; `<n> more not shown: id not supported`; `Showing the first 200`; buttons `Add <n>`, `Cancel`; nothing new: `The server lists no models you don't already have.` |
 | Fetch errors (Rust `failed`) | `Could not fetch models: <reason>`, reason one of `HTTP <status>`, `not an OpenAI model list`, `the answer is over 1 MiB`, `timed out`, `the daily model budget is used up`, `blocked: <egress reason>` |
 | Picker | title `Choose model`; search hint `Search models`; badge `Custom`; no match `No models match`; empty `No models. Add a key in Settings → Providers.` with button `Open Providers` |
+| Chat with no provider | `PiDroid: missing_key` / `Add a provider in Settings → Providers.` |
+| Required picker, no default (C5) | reason `No default model yet. Choose a model for this conversation.`; switch `Also make this the default` (on); Settings tile `Not set` |
+| Sign-in section (2g, C20) | section `Sign in`; one method row `API key`; no other row is shown in 2g |
 | Required picker reasons (Rust) | model gone: `This conversation's model is no longer available; choose another` / `The default model is no longer available; choose another` (both unchanged); no key: `This conversation's provider has no key. Add one in Settings → Providers, or choose another model.` / `The default model's provider has no key. Add one in Settings → Providers, or choose another model.`; removed: `This conversation's provider was removed; choose another model` / `The default model's provider was removed; choose another` |
 | Secrets page | provider key row: `Provider key: <name>`; `provider_key` refusal: `This is the <name> provider key; remove it in Settings → Providers` |
 | Stats line / default tile | `[<provider>] <model> · thinking <level>` / `<provider> · <model>` |
@@ -545,8 +647,7 @@ Choose model
 
 - **Node (`npm test`).**
   - Parity of the built-in table with pi-ai: each shipped factory's `baseUrl` origin and env name equal the row's;
-    each row's `default_model` is in its catalog (a JSON fixture of the table that the Rust build also emits, so the
-    two cannot drift).
+    the fixture is a JSON copy of the table that the Rust build also emits, so the two cannot drift.
   - Boot with several providers; a custom provider with a key and keyless; `setProviders` upsert and delete;
     `authContext.env` answers only stored keys.
   - `models()` carries `provider`, hides non-chat types (OpenRouter's image and classifier models); `agentChange`
@@ -568,10 +669,17 @@ Choose model
   - Budget: requests to a keyless custom route are counted; at the cap they are refused; Fetch models is counted and
     refused at the cap.
   - `policy.db` version 6 refused; `AgentChoice` with and without `provider`; `read_default` with a removed or keyless
-    provider gives the matching `model_unavailable` reason; C5's no-default order.
+    provider gives the matching `model_unavailable` reason; no stored default gives the `no default` reason, and a pick
+    with `Also make this the default` stores it (C5).
   - `valid_model_id`: every pi-ai catalog id passes (fixture from the catalogs); 129 characters, space, bidi
     (`U+202E`), control, `//`, leading or trailing `/` refused. Caps 1000 and 3000.
-  - Boot gate: no provider → `missing_key`; a keyless custom provider with a model boots; the first key boots.
+  - Boot gate: no provider → `missing_key`; a keyless custom provider with a model boots; the first key of any
+    shipped row boots (each row tried in turn).
+  - **Provider neutrality (C21):** a data dir with only a custom provider, and one with only a non-Anthropic built-in,
+    boots, chats against the mock, and no `UiProvider` status, `UiError` text, AppStatus text or Settings string
+    contains `Anthropic` or `anthropic`. A source check fails the build if `anthropic` appears in Rust or Dart outside
+    the table row, presets keyed by API name, and tests of that row.
+  - Tests never assume an Anthropic key: a test that needs "a keyed built-in" picks a row from the table fixture.
   - Fetch models against a loopback server: a good list; non-JSON; over 1 MiB; a slow server (timeout); a redirect
     (not followed); 300 ids (cut to 200); ids with spaces or bidi (dropped and counted); duplicates. The key is in the
     request header, never in the result.
@@ -589,22 +697,31 @@ Choose model
   default tile.
 - **Emulator journeys** (`docs/testing/user-journeys.md`; the mock model gains OpenAI `chat/completions`,
   `responses` and `models` endpoints, and the debug build rewrites each shipped origin to it).
-  - **J1 (updated):** Settings → Providers → Anthropic → paste the key; Save key. `Key saved.`; running within 20 s.
-  - **J22 (updated):** the picker shows groups; the stats line shows `[Anthropic]`.
-  - **J37. Add a second built-in key and pick its model.** Settings → Providers → OpenAI (or Task 1's first passing
-    candidate) → `test-key`; Save key; a new conversation; the picker shows the OpenAI group; pick a model; send.
-    The mock sees `authorization: Bearer test-key` and the model id; the stats line reads `[OpenAI] …`.
+  - **Journey providers (C21).** The harness names two distinct shipped rows from the table, **A** and **B**, by
+    configuration (default: the first two shipped rows that are not Anthropic, so Anthropic is never assumed).
+    Journeys never rely on a particular provider.
+  - **J1 (updated):** fresh install; Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`;
+    Settings → Providers → **A** → `test-key`; Save key. `Key saved.`; running within 20 s. A new conversation's first
+    send opens the required picker with the no-default text; pick an **A** model with `Also make this the default`
+    on; sent.
+  - **J22 (updated):** models from **A**'s catalog instead of fixed Claude ids; the picker shows groups; the stats line
+    shows `[<A>]`.
+  - **J37. Add a second built-in key and pick its model.** Settings → Providers → **B** → `test-key`; Save key; a
+    new conversation; the picker shows **B**'s group; pick a model; send. The mock sees `test-key` in **B**'s header
+    slot and the model id; the stats line reads `[<B>] …`.
   - **J38. A keyless local provider.** Add custom provider `lan`, `http://llm.test/v1`, On my local network, no key;
     Save; Fetch models; tick two; Add 2. Pick `lan`'s model in a new conversation; send; answered. Settings → Budgets
     shows the request count up by at least 2 (fetch and turn; the fetch is metered through `lan`'s route, which
     exists from Save before `lan` has models, C16).
-  - **J39. A provider loses its key: no fallback.** In J37's conversation, Settings → Providers → OpenAI → Remove
+  - **J39. A provider loses its key: no fallback.** In J37's conversation, Settings → Providers → **B** → Remove
     key → Remove. Back in the conversation, Send opens the required picker with `This conversation's provider has no
-    key. …`; pick an Anthropic model; Continue; sent. Then set the default to the `lan` model, delete `lan`, and start
+    key. …`; pick an **A** model; Continue; sent. Then set the default to the `lan` model, delete `lan`, and start
     a new conversation: the picker opens with `The default model's provider was removed; choose another`.
   - **J40. Custom provider rules.** `http://llm.test/v1` with local network off: `A plain http URL needs On my local
     network`. A model id `library/llava@q4` is accepted and shown. A base URL of `https://api.openai.com/v1`:
-    `OpenAI already uses this server; …`.
+    `OpenAI already uses this server; …` (the URL is the OpenAI row's origin, if shipped; else any shipped row's).
+  - **J41. No built-in at all.** Fresh install; add only custom provider `lan` (as J38); a conversation is answered.
+    Chat, Settings, Providers and the picker show no provider name but `lan` and the built-in rows' own names.
   - The full `ui`/`all` run at phase end, and once mid-phase after the registry and egress tasks.
 
 ## Review focus
@@ -637,9 +754,11 @@ The inputs most likely to bite, for the task reviews and the phase review:
 
 ## Known gaps
 
+- **OAuth sign-in comes in a later phase** (owner wants it). 2g's formats and APIs are ready for it (C20); the flows,
+  refresh, the per-method runtime auth shapes and the client-id terms question are that phase's work.
 - **A key reaches the provider's whole API.** A built-in route has no path limit, so a script with the placeholder can
-  call any endpoint the key allows (OpenAI files, batches). This is today's Anthropic behavior, now for more
-  providers. A per-provider path allowlist is the fix if needed.
+  call any endpoint the key allows (OpenAI files, batches). This is today's behavior for the one provider, now for
+  every provider. A per-provider path allowlist is the fix if needed.
 - **Custom providers are `openai-completions` with default compat.** A server that needs compat flags (for example no
   `developer` role, a different max-tokens field; D/models-configuration.md L107–145) cannot be fixed from the phone.
   No reasoning models and no cost for custom models: spend shows 0 for them.
@@ -669,6 +788,11 @@ The inputs most likely to bite, for the task reviews and the phase review:
 - Whether `ProviderConfig` survives as the table row type or is replaced.
 - How the mock model serves OpenAI's SSE formats (reuse pi-ai test fixtures if the package ships them).
 - The exact frb struct fields beyond those named here.
+- Rulings changed by C21: preflight P4 (key-removal tests "use Anthropic, always shipped") becomes "use the keyed
+  built-in the test set up"; P6 (the interim Anthropic boot gate in T3/T4) becomes "T3 makes the gate
+  provider-neutral (any stored provider credential); T6 refines it to usable providers".
+- Task 3 (secrets format 3) carries C20: sealed `{binding, credential}` with `kind`, the binding's `method`, the
+  `oauth` kind parsed and tested but never written.
 
 ## Decisions for the owner
 
@@ -678,7 +802,7 @@ Each was an open question. The phase proceeds on the decision as written.
    - **Question:** what should the provider UX be?
    - **Decision:** a Providers screen (`/login` + `/logout`: key entry, Rust-worded status, Remove); a picker that
      lists only usable providers' models, grouped, searchable, with a provider badge; a default that names its
-     provider. Not mirrored: OAuth, `!command`/`$ENV`, keys in config files, scoped-model cycling, the pi.dev overlay,
+     provider. Not mirrored in 2g: OAuth (later phase, 2g is OAuth-ready: C20), `!command`/`$ENV`, keys in config files, scoped-model cycling, the pi.dev overlay,
      sampling and model-override editing.
    - **Why:** upstream's model is proven and familiar to Pi users; the parts left out need a shell, a user
      environment, OAuth or a remote catalog, or are power-user editing a phone screen does badly.
@@ -688,7 +812,7 @@ Each was an open question. The phase proceeds on the decision as written.
    - **Decision:** a Rust table (id, name, API, origins, header slots, env, key hint, default model). Key
      destinations always come from Rust. Task 1 runs the candidates (OpenAI on `openai-responses`, the
      `openai-completions` path, Google, Mistral, xAI, Groq, OpenRouter) on QuickJS against a loopback mock; the table
-     is Anthropic plus those that pass within the bundle budget (C17 for the required `openai` SDK, C15 for the rest). OpenRouter is handled by two header slots
+     is the candidates that pass (Anthropic included only if it passes) within the bundle budget (C17 for the required `openai` SDK, C15 for the rest). OpenRouter is handled by two header slots
      (C1), not excluded.
    - **Why:** origins taken from runtime data would let untrusted JS pick where a key goes; and only a real run shows
      whether the SDKs work on QuickJS with the fetch shim.
@@ -735,7 +859,7 @@ Each was an open question. The phase proceeds on the decision as written.
      route on a provider origin.
    - **Why:** spec §7.5 caps model traffic "whatever JS path sends them"; a keyless provider is still model traffic.
    - **Cost if wrong:** local requests count against a cap meant for paid ones; the user raises the cap.
-9. **Out of scope:** OAuth and subscriptions; the virtual-model router; per-model thinking settings; Azure, Bedrock,
+9. **Out of scope:** OAuth sign-in (a later phase; 2g is OAuth-ready, C20); the virtual-model router; per-model thinking settings; Azure, Bedrock,
    Vertex (Non-goals, with reasons).
    - **Cost if wrong:** each is its own later phase.
 
@@ -743,7 +867,8 @@ Each was an open question. The phase proceeds on the decision as written.
 
 C0. **Names: `custom-<name>` for custom provider ids, `provider-<id>` for every provider key.**
    - **Question:** how are custom ids and key secrets kept apart from built-ins and MCP tokens?
-   - **Decision:** as stated; Anthropic's key is renamed `provider-anthropic` (the format bump makes this free).
+   - **Decision:** as stated; today's `anthropic` secret becomes `provider-anthropic`, like every row (the format bump
+     makes this free).
    - **Why:** fixed prefixes make collisions impossible by construction, with no lookup at save time.
    - **Cost if wrong:** `custom-` shows in runtime-reported data (codemode `models.*`); renaming is a constant.
 C1. **A binding has one or two header slots.**
@@ -773,12 +898,15 @@ C4. **Provider changes apply live, without restarting the runtime.**
      (`setProvider`/`deleteProvider`, models.d.ts L208–213).
    - **Why:** a restart would kill running turns; pi-ai supports upserts.
    - **Cost if wrong:** a runtime-side bug leaves a stale provider listed; egress still enforces the real state.
-C5. **With no stored default, the first usable built-in's default model is used.**
+C5. **With no stored default, nothing is preselected; the user picks** (revised for the owner's 2026-12-06 direction,
+   C21).
    - **Question:** what is the default when the user never chose one?
-   - **Decision:** table order (Anthropic first), then custom providers by name, as upstream's startup steps 3–4. A
-     stored default is never replaced; when it becomes unusable, the user is asked (decision 6).
-   - **Why:** this is a first choice, not a fallback: nothing the user chose is overridden.
-   - **Cost if wrong:** a user with only an OpenAI key starts on OpenAI's upstream default; one tap changes it.
+   - **Decision:** none. The first conversation's start or send opens the required picker with `No default model yet.
+     Choose a model for this conversation.`; its `Also make this the default` switch (on) stores the pick as the
+     default. Table order is display order only. Upstream picks the first available model (C/model-resolver.js
+     L382–427); PiDroid does not.
+   - **Why:** owner: no provider is treated differently. Any automatic choice would favor a row by its position.
+   - **Cost if wrong:** one extra pick on first use.
 C6. **The picker lists chat models only; no catalog refresh in 2g.**
    - **Question:** show OpenRouter's image and classifier models? Call `refreshModels` (`/models/user`)?
    - **Decision:** chat models only (`type` absent or `"chat"`); no `models.refresh()`.
@@ -874,3 +1002,25 @@ C19. **Smaller points.**
    - **Why:** a fetch list longer than the provider can store is useless; the debug provider must work for every
      provider in the journeys; live updates must not race; untrusted input must not be mistaken for a check.
    - **Cost if wrong:** a server with more than 200 models needs ids typed by hand for the rest.
+C20. **OAuth-ready formats and interfaces; no sign-in in 2g.**
+   - **Question:** the owner wants OAuth later. What must 2g's formats and APIs look like so it needs no breaking
+     change?
+   - **Decision:** secrets format 3 seals `{binding, credential}` with a `kind` (`api_key` written; `oauth` defined
+     with access, refresh, expiry, account, scopes and non-secret `meta`); table rows have `auth_methods`, each with its
+     own origins and header slots; bindings record their method; refresh will run in Rust inside egress
+     (refresh-then-send, `Expired` on a refused refresh); `UiProviderStatus` has `SignedIn` and `Expired`;
+     `remove_provider_credential`; the provider page has a `Sign in` section showing only `API key`.
+   - **Why:** upstream's credentials are exactly these two kinds (types.d.ts L15–30), its flows are Node-only and
+     token-exposing, so they must move to Rust; doing the shapes now avoids a second format bump.
+   - **Cost if wrong:** a later flow needs a field `meta` cannot hold, and secrets go to format 4 after all; or the 2g
+     code carries an unused variant.
+C21. **No provider is special** (owner, 2026-12-06: "Don't assume that Anthropic will always be configured with a key.
+   It shouldn't be treated any differently than any of the other providers").
+   - **Question:** where is Anthropic still special?
+   - **Decision:** nowhere outside its table row. It passes the same Task 1 checks; table order is alphabetical display
+     order only; no row has a default model (C5: the user picks); the boot gate needs any usable provider; no status,
+     error, onboarding or test text assumes it; `ProviderConfig::anthropic()`, `builtinModelId` and the
+     Anthropic-only test rewrite go; journeys use harness-chosen rows A and B and J41 runs with no built-in.
+   - **Why:** owner direction; any hard-coded provider is a silent preference and a test that breaks when it fails
+     the spike.
+   - **Cost if wrong:** one more pick on first use, and journeys that need a configured pair of rows.
