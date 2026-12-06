@@ -149,7 +149,7 @@ pub fn resolve_skill_roots(paths: &BTreeSet<String>, entries: Option<&[String]>)
     let tree = Tree::from_paths(paths);
     match entries {
         None => Resolved {
-            found: tree.scan("skills"),
+            found: tree.scan("skills").into_iter().map(str::to_owned).collect(),
             notes: Vec::new(),
         },
         Some(entries) => explicit(&tree, entries, Kind::Skills),
@@ -169,7 +169,7 @@ pub fn resolve_prompt_files(paths: &BTreeSet<String>, entries: Option<&[String]>
     let tree = Tree::from_paths(paths);
     match entries {
         None => Resolved {
-            found: tree.collect_md("prompts"),
+            found: tree.collect_md("prompts").map(str::to_owned).collect(),
             notes: Vec::new(),
         },
         Some(entries) => explicit(&tree, entries, Kind::Prompts),
@@ -207,28 +207,41 @@ impl Kind {
     }
 }
 
-/// A package's files and directories, for the scans and the globs.
+/// A package's files and directories, for the scans and the globs. Directories and roots are
+/// slices of the file paths, never copies: building the tree allocates no ancestor strings, so
+/// its cost is the paths' own length (plan 2f Task 6 fix: [`crate::pi_package`] also bounds
+/// the paths it passes).
 pub struct Tree<'a> {
-    files: &'a BTreeSet<String>,
-    dirs: BTreeSet<String>,
+    files: BTreeSet<&'a str>,
+    dirs: BTreeSet<&'a str>,
+    /// The directories holding a `SKILL.md` file.
+    roots: BTreeSet<&'a str>,
 }
 
 impl<'a> Tree<'a> {
     /// The tree of `paths` (files, `/`-separated): every proper prefix is a directory.
     pub fn from_paths(paths: &'a BTreeSet<String>) -> Self {
         let mut dirs = BTreeSet::new();
+        let mut roots = BTreeSet::new();
         for p in paths {
-            let mut at = p.as_str();
-            while let Some((parent, _)) = at.rsplit_once('/') {
-                dirs.insert(parent.to_owned());
-                at = parent;
+            if let Some(dir) = p.strip_suffix("/SKILL.md").filter(|d| !d.is_empty()) {
+                roots.insert(dir);
+            }
+            for (i, b) in p.bytes().enumerate() {
+                if b == b'/' {
+                    dirs.insert(&p[..i]);
+                }
             }
         }
-        Self { files: paths, dirs }
+        Self {
+            files: paths.iter().map(String::as_str).collect(),
+            dirs,
+            roots,
+        }
     }
 
     fn is_root(&self, dir: &str) -> bool {
-        !dir.is_empty() && self.files.contains(&format!("{dir}/SKILL.md"))
+        self.roots.contains(dir)
     }
 
     /// The prefix of paths below `dir` (`""` is the package).
@@ -238,6 +251,14 @@ impl<'a> Tree<'a> {
         } else {
             format!("{dir}/")
         }
+    }
+
+    /// The members of `set` below `dir`, in path order.
+    fn under<'s>(set: &'s BTreeSet<&'a str>, prefix: &'s str) -> impl Iterator<Item = &'a str> + 's {
+        use std::ops::Bound;
+        set.range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+            .take_while(move |p| p.starts_with(prefix))
+            .copied()
     }
 
     /// Whether `rel` (a path below a scanned directory) has a segment upstream's walks skip: a
@@ -250,18 +271,18 @@ impl<'a> Tree<'a> {
     /// `collectSkillEntries` over `dir` (`""` is the package): the skill directories in it, by
     /// path. A directory with `SKILL.md` is one and is not searched further; hidden names and
     /// `node_modules` below `dir` are skipped.
-    fn scan(&self, dir: &str) -> Vec<String> {
-        if self.is_root(dir) {
-            return vec![dir.to_owned()];
+    fn scan(&self, dir: &str) -> Vec<&'a str> {
+        if let Some(root) = self.roots.get(dir) {
+            return vec![root];
         }
         let prefix = Self::below(dir);
         let mut out = Vec::new();
-        for d in self.dirs.iter().filter(|d| d.starts_with(&prefix)) {
-            if Self::skipped(&d[prefix.len()..]) || !self.is_root(d) {
+        for d in Self::under(&self.roots, &prefix) {
+            if Self::skipped(&d[prefix.len()..]) {
                 continue;
             }
             // Not inside another skill: an ancestor below `dir` that is a root hides it.
-            let mut at = d.as_str();
+            let mut at = d;
             let mut hidden = false;
             while let Some((parent, _)) = at.rsplit_once('/') {
                 if parent.len() < dir.len() {
@@ -274,7 +295,7 @@ impl<'a> Tree<'a> {
                 at = parent;
             }
             if !hidden {
-                out.push(d.clone());
+                out.push(d);
             }
         }
         out
@@ -282,54 +303,66 @@ impl<'a> Tree<'a> {
 
     /// `collectFiles(dir, /\.md$/)`: the `.md` files below `dir`, recursively, by path, hidden
     /// names and `node_modules` below `dir` skipped.
-    fn collect_md(&self, dir: &str) -> Vec<String> {
+    fn collect_md<'s>(&'s self, dir: &str) -> impl Iterator<Item = &'a str> + 's {
+        let exists = dir.is_empty() || self.dirs.contains(dir);
         let prefix = Self::below(dir);
-        if !dir.is_empty() && !self.dirs.contains(dir) {
-            return Vec::new();
-        }
-        self.files
-            .iter()
-            .filter(|f| {
-                f.strip_prefix(&prefix)
-                    .is_some_and(|rel| !Self::skipped(rel) && rel.ends_with(".md"))
-            })
-            .cloned()
-            .collect()
+        let n = prefix.len();
+        let files: Vec<&'a str> = if exists {
+            Self::under(&self.files, &prefix)
+                .filter(|f| !Self::skipped(&f[n..]) && f.ends_with(".md"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        files.into_iter()
     }
 
-    /// The items a resolved path names (`collectFilesFromPaths`): a directory is scanned (skills)
-    /// or collected (prompts); a skill's `SKILL.md` file names its directory, a prompt file
-    /// counts when it ends `.md`; anything else names none.
-    fn resolve(&self, path: &str, kind: Kind) -> Vec<String> {
+    /// The items a resolved path names (`collectFilesFromPaths`), added to `out`: a directory
+    /// is scanned (skills) or collected (prompts); a skill's `SKILL.md` file names its
+    /// directory, a prompt file counts when it ends `.md`; anything else names none. Returns
+    /// whether it named any.
+    fn resolve(&self, path: &str, kind: Kind, out: &mut BTreeSet<&'a str>) -> bool {
+        let mut any = false;
         if path.is_empty() || self.dirs.contains(path) {
-            return match kind {
-                Kind::Skills => self.scan(path),
-                Kind::Prompts => self.collect_md(path),
-            };
-        }
-        if self.files.contains(path) {
             match kind {
                 Kind::Skills => {
-                    if let Some((dir, "SKILL.md")) = path.rsplit_once('/') {
-                        if self.is_root(dir) {
-                            return vec![dir.to_owned()];
+                    for r in self.scan(path) {
+                        any = true;
+                        out.insert(r);
+                    }
+                }
+                Kind::Prompts => {
+                    for f in self.collect_md(path) {
+                        any = true;
+                        out.insert(f);
+                    }
+                }
+            }
+        } else if let Some(file) = self.files.get(path) {
+            match kind {
+                Kind::Skills => {
+                    if let Some(dir) = file.strip_suffix("/SKILL.md") {
+                        if let Some(root) = self.roots.get(dir) {
+                            any = true;
+                            out.insert(root);
                         }
                     }
                 }
                 Kind::Prompts => {
-                    if path.ends_with(".md") {
-                        return vec![path.to_owned()];
+                    if file.ends_with(".md") {
+                        any = true;
+                        out.insert(file);
                     }
                 }
             }
         }
-        Vec::new()
+        any
     }
 }
 
-/// `addManifestEntries`: the items named by the non-pattern entries, in entry order, then
-/// filtered by the `!`, `+` and `-` patterns; returned by path, once each. An entry outside
-/// the package or matching nothing gives a note and names nothing.
+/// `addManifestEntries`: the items named by the non-pattern entries, then filtered by the `!`,
+/// `+` and `-` patterns; returned by path, once each. An entry outside the package or matching
+/// nothing gives a note and names nothing.
 fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
     let field = kind.field();
     let outside = |e: &str| Note {
@@ -341,7 +374,7 @@ fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
         text: format!("{field}: {e} matches no {}", kind.noun()),
     };
     let mut notes = Vec::new();
-    let mut all: Vec<String> = Vec::new();
+    let mut all: BTreeSet<&str> = BTreeSet::new();
     for e in entries.iter().filter(|e| !is_override(e)) {
         let Some(path) = inside(e) else {
             notes.push(outside(e));
@@ -352,25 +385,19 @@ fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
                 notes.push(none(e));
                 continue;
             };
-            let mut found = Vec::new();
+            let mut found = false;
             // Globs see visible paths only (`expandPackageGlob`, L157–164).
             for p in tree.files.iter().chain(tree.dirs.iter()) {
                 if glob.is_match(p) && !p.split('/').any(|s| s.starts_with('.')) {
-                    found.extend(tree.resolve(p, kind));
+                    found |= tree.resolve(p, kind, &mut all);
                 }
             }
             found
         } else {
-            tree.resolve(&path, kind)
+            tree.resolve(&path, kind, &mut all)
         };
-        if found.is_empty() {
+        if !found {
             notes.push(none(e));
-            continue;
-        }
-        for r in found {
-            if !all.contains(&r) {
-                all.push(r);
-            }
         }
     }
     let patterns: Vec<&str> = entries
@@ -378,6 +405,7 @@ fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
         .map(String::as_str)
         .filter(|e| is_override(e))
         .collect();
+    let all: Vec<String> = all.into_iter().map(str::to_owned).collect();
     let mut found = apply_patterns(&all, &patterns, kind, &mut notes);
     found.sort();
     found.dedup();
@@ -469,14 +497,16 @@ fn apply_patterns(
         list.iter()
             .any(|p| *p == file || (kind == Kind::Skills && p == item))
     };
-    let mut out: Vec<String> = items.iter().filter(|r| !matches_any(r)).cloned().collect();
+    let mut out: BTreeSet<&String> = items.iter().filter(|r| !matches_any(r)).collect();
     for r in items {
         if !out.contains(r) && exact(r, &force_in) {
-            out.push(r.clone());
+            out.insert(r);
         }
     }
-    out.retain(|r| !exact(r, &force_out));
-    out
+    out.into_iter()
+        .filter(|r| !exact(r, &force_out))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

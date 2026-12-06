@@ -182,7 +182,7 @@ fn skipped(p: &PackageRead) -> Vec<(String, String)> {
         .collect()
 }
 
-/// 4 + 2 bytes `npm pack` would never write but a tar can hold: not UTF-8.
+/// Two bytes `npm pack` would never write but a tar or zip can hold: not UTF-8.
 const NOT_UTF8: &[u8] = b"\xff\xfe";
 
 // ---------------------------------------------------------------- layouts
@@ -807,6 +807,167 @@ fn bad_pi_lists_not_importable() {
         assert_eq!(
             refusal(&archive),
             format!("Not a skill or Pi package: {want}")
+        );
+    }
+}
+
+// ---------------------------------------------------------------- fix round 1
+
+/// A tgz entry with a long name (GNU long-name extension), through `append_data`.
+fn long_entry(b: &mut tar::Builder<GzEncoder<Vec<u8>>>, name: &str, data: &[u8]) {
+    let mut h = Header::new_gnu();
+    h.set_size(data.len() as u64);
+    h.set_mode(0o644);
+    h.set_entry_type(EntryType::Regular);
+    b.append_data(&mut h, name, data).unwrap();
+}
+
+/// Paths outside the roots may be as long as the format allows (a zip name up to 64 KiB, a tar
+/// long name more): resolution never sees them, so the work stays linear in the archive.
+#[test]
+fn long_paths_outside_roots_bounded() {
+    let deep = |n: usize| "d/".repeat(n);
+    let started = std::time::Instant::now();
+    // tgz: 64 names of about 64 KiB and 32k segments each.
+    let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    long_entry(&mut b, "package/package.json", &manifest(None));
+    long_entry(&mut b, "package/skills/a/SKILL.md", &skill_md("a"));
+    for i in 0..64 {
+        long_entry(
+            &mut b,
+            &format!("package/dist/{}{i}.js", deep(32_000)),
+            b"1",
+        );
+    }
+    let tgz_bytes = b.into_inner().unwrap().finish().unwrap();
+    let p = package(&tgz_bytes);
+    assert_eq!(skill_names(&p), ["a"]);
+    assert!(p.skipped.is_empty(), "{:?}", skipped(&p));
+    // zip: the same, at the format's 64 KiB name limit.
+    let json = manifest(None);
+    let md = skill_md("a");
+    let names: Vec<String> = (0..64)
+        .map(|i| format!("dist/{}{i}.js", deep(32_000)))
+        .collect();
+    let mut list: Vec<(&str, &[u8])> = vec![("package.json", &json), ("skills/a/SKILL.md", &md)];
+    list.extend(names.iter().map(|n| (n.as_str(), &b"1"[..])));
+    let p = package(&zip_of(&list));
+    assert_eq!(skill_names(&p), ["a"]);
+    assert!(p.skipped.is_empty(), "{:?}", skipped(&p));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A path too long to resolve that lies under a resolved root still skips its skill with the
+/// path rule's text (cut when it would quote a long path).
+#[test]
+fn long_path_under_root_skips_skill() {
+    let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    long_entry(&mut b, "package/package.json", &manifest(None));
+    for s in ["a", "c", "ok"] {
+        long_entry(
+            &mut b,
+            &format!("package/skills/{s}/SKILL.md"),
+            &skill_md(s),
+        );
+    }
+    // 33 segments: past the resolution bound, short in bytes.
+    let deep = format!("{}x", "b/".repeat(30));
+    long_entry(&mut b, &format!("package/skills/a/{deep}"), b"1");
+    // 1100 bytes in one segment.
+    let wide = "y".repeat(1100);
+    long_entry(&mut b, &format!("package/skills/c/{wide}"), b"1");
+    let p = package(&b.into_inner().unwrap().finish().unwrap());
+    assert_eq!(skill_names(&p), ["ok"]);
+    let got = skipped(&p);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(
+        got[0],
+        (
+            "skills/a".to_string(),
+            format!("{deep}: 31 levels deep; at most 8")
+        )
+    );
+    assert_eq!(got[1].0, "skills/c");
+    assert!(got[1].1.starts_with("yyyy"), "{}", got[1].1);
+    assert!(got[1].1.ends_with('…'), "{}", got[1].1);
+    assert!(got[1].1.len() <= 1024 + '…'.len_utf8());
+}
+
+/// A zip whose end-of-central-directory record declares more than 4096 entries is refused
+/// before the zip crate parses the directory.
+#[test]
+fn zip_entry_count_checked_before_parsing() {
+    let json = manifest(None);
+    let mut zip = zip_of(&[
+        ("package.json", &json),
+        ("skills/a/SKILL.md", &skill_md("a")),
+    ]);
+    let eocd = zip
+        .windows(4)
+        .rposition(|w| w == [0x50, 0x4b, 0x05, 0x06])
+        .unwrap();
+    for at in [eocd + 8, eocd + 10] {
+        zip[at..at + 2].copy_from_slice(&5000u16.to_le_bytes());
+    }
+    assert_eq!(refusal(&zip), "The package is over 4096 entries");
+}
+
+/// The content cap crossed while `package.json` itself is read is the cap's refusal.
+#[test]
+fn content_cap_inside_package_json() {
+    let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
+    let size = (64u64 << 20) - 100_000;
+    b.append(
+        &header(b"package/dist/zeros.bin", EntryType::Regular, size, ""),
+        std::io::repeat(0).take(size),
+    )
+    .unwrap();
+    let mut json = manifest(None);
+    json.pop();
+    json.extend_from_slice(format!(", \"pad\": \"{}\"}}", "x".repeat(600_000)).as_bytes());
+    b.append(
+        &header(
+            b"package/package.json",
+            EntryType::Regular,
+            json.len() as u64,
+            "",
+        ),
+        &json[..],
+    )
+    .unwrap();
+    let archive = b.into_inner().unwrap().finish().unwrap();
+    assert_eq!(refusal(&archive), "The package is over 64 MiB uncompressed");
+}
+
+/// A root inside another resolved root is skipped: its files are the outer skill's, and are
+/// read once.
+#[test]
+fn nested_roots_skipped() {
+    for pi in [
+        json!({"skills": ["skills/a", "skills/a/b/SKILL.md"]}),
+        json!({"skills": ["**"]}),
+    ] {
+        let p = package(&tgz(vec![
+            file("package/package.json", manifest(Some(pi.clone()))),
+            file("package/skills/a/SKILL.md", skill_md("a")),
+            file("package/skills/a/b/SKILL.md", skill_md("b")),
+        ]));
+        assert_eq!(skill_names(&p), ["a"], "{pi}");
+        assert_eq!(
+            p.skills[0].snapshot.files.keys().collect::<Vec<_>>(),
+            ["SKILL.md", "b/SKILL.md"]
+        );
+        assert_eq!(
+            skipped(&p),
+            vec![(
+                "skills/a/b".to_string(),
+                "Inside another skill: skills/a".to_string()
+            )],
+            "{pi}"
         );
     }
 }

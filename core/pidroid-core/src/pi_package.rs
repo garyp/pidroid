@@ -67,6 +67,14 @@ pub const MAX_DISPLAY_NAME_CHARS: usize = 214;
 /// The most characters of a package's shown version.
 pub const MAX_DISPLAY_VERSION_CHARS: usize = 64;
 
+/// The longest path resolution sees, in bytes, and the most segments (plan 2f Task 6 fix):
+/// far above `npm pack`'s real paths (a few hundred bytes, under 20 levels), and small enough
+/// that resolving 4096 of them is cheap. A longer path is counted but never resolved.
+pub const MAX_RESOLVED_PATH_BYTES: usize = 1024;
+pub const MAX_RESOLVED_PATH_SEGMENTS: usize = 32;
+/// The longest skip reason kept, in bytes.
+const MAX_REASON_BYTES: usize = 1024;
+
 /// The plan's Copy, "Refusals".
 const NOTHING: &str = "This package has no skills or prompts PiDroid can import.";
 const OVER_COMPRESSED: &str = "The package is over 16 MiB compressed";
@@ -156,6 +164,10 @@ pub fn read_import(archive: &[u8]) -> Result<Import, ImportRefusal> {
     if archive.starts_with(&[0x1f, 0x8b]) {
         return read_package(&mut Tgz { archive }).map(Import::Package);
     }
+    // Before the zip crate parses the central directory, which it does in full.
+    if zip_declared_entries(archive) > MAX_PACKAGE_ENTRIES as u64 {
+        return Err(ImportRefusal::Refused(OVER_ENTRIES.into()));
+    }
     let zip = zip::ZipArchive::new(Cursor::new(archive)).map_err(|e| {
         ImportRefusal::NotImportable(format!("not a zip or gzip tar archive ({e})"))
     })?;
@@ -186,6 +198,49 @@ pub fn read_import(archive: &[u8]) -> Result<Import, ImportRefusal> {
         read: 0,
     })
     .map(Import::Package)
+}
+
+/// The most entries any end-of-central-directory record in `archive` declares: every EOCD
+/// signature in the last 64 KiB + 22 bytes, where zip 9.9.0 looks for one and from which it
+/// tries each candidate (`read/zip_archive.rs` L242–318: it then reads exactly the declared
+/// number of headers, L366); when a candidate may be zip64, also every zip64 EOCD record's
+/// counts anywhere in the archive (the crate searches for those too). The largest is taken,
+/// so no candidate the crate might use declares more. Linear in the archive's size.
+fn zip_declared_entries(archive: &[u8]) -> u64 {
+    const EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const EOCD64: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+    let u16_at = |i: usize| {
+        archive
+            .get(i..i + 2)
+            .map_or(0, |b| u64::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    let u64_at = |i: usize| {
+        archive
+            .get(i..i + 8)
+            .map_or(0, |b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+    };
+    let start = archive.len().saturating_sub(22 + 4 + (1 << 16));
+    let mut most = 0u64;
+    let mut zip64 = false;
+    for i in start..archive.len().saturating_sub(3) {
+        if archive[i..i + 4] == EOCD {
+            let (on_disk, total) = (u16_at(i + 8), u16_at(i + 10));
+            most = most.max(on_disk).max(total);
+            zip64 |= on_disk == 0xFFFF || total == 0xFFFF;
+            // Any other saturated field also sends the crate to zip64 (`may_be_zip64`).
+            zip64 |= archive
+                .get(i + 4..i + 20)
+                .is_some_and(|b| b.chunks(2).any(|c| c == [0xFF, 0xFF]));
+        }
+    }
+    if zip64 {
+        for i in 0..archive.len().saturating_sub(3) {
+            if archive[i..i + 4] == EOCD64 {
+                most = most.max(u64_at(i + 24)).max(u64_at(i + 32));
+            }
+        }
+    }
+    most
 }
 
 /// 2d's single skill ([`read_archive`]), with its refusal text.
@@ -238,6 +293,18 @@ struct Meta {
     size: u64,
 }
 
+impl Meta {
+    /// Whether resolution sees this entry: a path of at most [`MAX_RESOLVED_PATH_BYTES`] and
+    /// [`MAX_RESOLVED_PATH_SEGMENTS`] segments. A longer one is counted, and pass 2 still holds
+    /// it to the path rules when it lies under a resolved root.
+    fn resolvable(&self) -> bool {
+        self.path.as_deref().is_some_and(|p| {
+            p.len() <= MAX_RESOLVED_PATH_BYTES
+                && p.bytes().filter(|b| *b == b'/').count() < MAX_RESOLVED_PATH_SEGMENTS
+        })
+    }
+}
+
 /// Pass 1's result.
 struct Listing {
     entries: Vec<Meta>,
@@ -283,6 +350,7 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
         .entries
         .iter()
         .filter(|m| m.kind != EntryKind::Dir)
+        .filter(|m| m.resolvable())
         .filter_map(|m| m.path.clone())
         .collect();
     let roots = resolve_skill_roots(&paths, pi.skills.as_deref());
@@ -306,40 +374,64 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
         }));
     }
 
-    // Pass 2: only the entries under a root or equal to a prompt file.
-    let mut skills: Vec<SkillItem> = roots.found.iter().map(|r| SkillItem::new(r)).collect();
+    // Pass 2: only the entries under a root or equal to a prompt file. A root inside another
+    // found root is skipped (its files are the outer skill's), so every entry belongs to at
+    // most one skill and is copied at most once per kind.
+    let root_set: BTreeSet<&str> = roots.found.iter().map(String::as_str).collect();
+    let mut skills: Vec<SkillItem> = roots
+        .found
+        .iter()
+        .map(|r| {
+            let mut item = SkillItem::new(r);
+            if let Some(outer) = outer_root(&root_set, r) {
+                item.error = Some(format!("Inside another skill: {outer}"));
+            }
+            item
+        })
+        .collect();
     let mut prompts: Vec<PromptItem> = prompt_files
         .found
         .iter()
         .map(|p| PromptItem::new(p))
         .collect();
-    let wanted: BTreeSet<usize> = listing
-        .entries
+    let skill_at: BTreeMap<&str, usize> = roots
+        .found
         .iter()
         .enumerate()
-        .filter(|(_, m)| {
-            m.path.as_deref().is_some_and(|p| {
-                skills.iter().any(|s| s.below(p).is_some()) || prompts.iter().any(|q| q.path == p)
-            })
-        })
-        .map(|(i, _)| i)
+        .map(|(i, r)| (r.as_str(), i))
         .collect();
+    let prompt_at: BTreeMap<&str, usize> = prompt_files
+        .found
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
+    // Entry index → (its skill, its prompt), found by bounded prefix lookups.
+    let mut owners: BTreeMap<usize, (Option<usize>, Option<usize>)> = BTreeMap::new();
+    for (i, m) in listing.entries.iter().enumerate() {
+        let Some(p) = m.path.as_deref() else {
+            continue;
+        };
+        let skill = outer_root(&root_set, p).map(|r| skill_at[r]);
+        let prompt = prompt_at.get(p).copied();
+        if skill.is_some() || prompt.is_some() {
+            owners.insert(i, (skill, prompt));
+        }
+    }
+    let wanted: BTreeSet<usize> = owners.keys().copied().collect();
     source.read_wanted(&wanted, &mut |i, r| {
         let m = &listing.entries[i];
         let path = m.path.as_deref().expect("wanted entries have a path");
-        let mut live_skills: Vec<&mut SkillItem> = skills
-            .iter_mut()
-            .filter(|s| s.error.is_none() && s.below(path).is_some())
-            .collect();
-        let mut live_prompts: Vec<&mut PromptItem> = prompts
-            .iter_mut()
-            .filter(|q| q.error.is_none() && q.path == path)
-            .collect();
-        if live_skills.is_empty() && live_prompts.is_empty() {
+        let (skill, prompt) = owners[&i];
+        let mut live_skill = skill.map(|k| &mut skills[k]).filter(|s| s.error.is_none());
+        let mut live_prompt = prompt
+            .map(|k| &mut prompts[k])
+            .filter(|q| q.error.is_none());
+        if live_skill.is_none() && live_prompt.is_none() {
             return Ok(());
         }
         // Read once, to one byte past the declared size, when some item may take it.
-        let cap = if live_skills.is_empty() {
+        let cap = if live_skill.is_none() {
             MAX_TEMPLATE_BYTES as u64
         } else {
             SKILL_RULES.max_file_bytes.max(MAX_TEMPLATE_BYTES as u64)
@@ -353,10 +445,10 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
         } else {
             None
         };
-        for s in live_skills.iter_mut() {
+        if let Some(s) = live_skill.as_mut() {
             s.add(path, m, content.as_ref());
         }
-        for q in live_prompts.iter_mut() {
+        if let Some(q) = live_prompt.as_mut() {
             q.add(m, content.as_ref());
         }
         Ok(())
@@ -375,7 +467,10 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
                 names.insert(skill.name.clone());
                 out_skills.push(skill);
             }
-            Err((item, reason)) => skipped.push(Skipped { item, reason }),
+            Err((item, reason)) => skipped.push(Skipped {
+                item,
+                reason: cut_reason(reason),
+            }),
         }
     }
     let mut out_prompts: Vec<PackagePrompt> = Vec::new();
@@ -390,7 +485,10 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
                 names.insert(p.name.clone());
                 out_prompts.push(p);
             }
-            Err((item, reason)) => skipped.push(Skipped { item, reason }),
+            Err((item, reason)) => skipped.push(Skipped {
+                item,
+                reason: cut_reason(reason),
+            }),
         }
     }
     if out_skills.is_empty() && out_prompts.is_empty() && skipped.is_empty() {
@@ -404,6 +502,30 @@ fn read_package(source: &mut dyn Source) -> Result<PackageRead, ImportRefusal> {
         prompts: out_prompts,
         skipped,
     })
+}
+
+/// The outermost of `roots` that `path` lies strictly below, by prefix lookups at its first
+/// [`MAX_RESOLVED_PATH_SEGMENTS`] separators within [`MAX_RESOLVED_PATH_BYTES`] (a root is a
+/// resolvable path's directory, so it is never longer).
+fn outer_root<'r>(roots: &BTreeSet<&'r str>, path: &str) -> Option<&'r str> {
+    path.bytes()
+        .enumerate()
+        .take(MAX_RESOLVED_PATH_BYTES + 1)
+        .filter(|(_, b)| *b == b'/')
+        .take(MAX_RESOLVED_PATH_SEGMENTS)
+        .find_map(|(i, _)| roots.get(&path[..i]).copied())
+}
+
+/// An item's reason, at most [`MAX_REASON_BYTES`] (it may quote a long archive path).
+fn cut_reason(s: String) -> String {
+    if s.len() <= MAX_REASON_BYTES {
+        return s;
+    }
+    let mut end = MAX_REASON_BYTES;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
 }
 
 /// The bytes pass 2 read of one entry (to one byte past its declared size), or the read's
@@ -667,7 +789,14 @@ impl Tgz<'_> {
         let entries = ar.entries().map_err(fail)?;
         for (i, entry) in entries.enumerate() {
             let mut entry = entry.map_err(fail)?;
-            f(i, &mut entry)?;
+            // A cap crossed inside `f`'s own read (`package.json`, an item) is the cap's refusal.
+            f(i, &mut entry).map_err(|e| {
+                if over.get() {
+                    ImportRefusal::Refused(OVER_CONTENT.into())
+                } else {
+                    e
+                }
+            })?;
             if over.get() {
                 return Err(ImportRefusal::Refused(OVER_CONTENT.into()));
             }
