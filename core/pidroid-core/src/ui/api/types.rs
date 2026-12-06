@@ -340,6 +340,12 @@ pub struct UiNotice {
     /// The conversation a `RunFailed` notice retries (a visible conversation id), so the UI
     /// can ask for a model for it when its Retry is refused with `model_unavailable`.
     pub conversation_id: Option<String>,
+    /// For a `CapabilityRequired` notice that offers a grant of `net:<origin>`, the saved keys
+    /// on that origin (spec C22), from the bindings in force when the Inbox was read: names
+    /// only, card-safe, sorted, `provider-*` never listed. Empty otherwise.
+    pub uses_keys: Vec<String>,
+    /// Rust's line for [`UiNotice::uses_keys`]; `None` without keys.
+    pub keys_note: Option<String>,
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but

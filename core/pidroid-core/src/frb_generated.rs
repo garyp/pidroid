@@ -3558,6 +3558,8 @@ impl SseDecode for crate::ui::api::types::UiNotice {
         let mut var_capability = <Option<String>>::sse_decode(deserializer);
         let mut var_extension_ = <Option<String>>::sse_decode(deserializer);
         let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
+        let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
+        let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiNotice {
             id: var_id,
             at_ms: var_atMs,
@@ -3567,6 +3569,8 @@ impl SseDecode for crate::ui::api::types::UiNotice {
             capability: var_capability,
             extension: var_extension_,
             conversation_id: var_conversationId,
+            uses_keys: var_usesKeys,
+            keys_note: var_keysNote,
         };
     }
 }
@@ -4781,6 +4785,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiNotice {
             self.capability.into_into_dart().into_dart(),
             self.extension.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
+            self.uses_keys.into_into_dart().into_dart(),
+            self.keys_note.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6217,6 +6223,8 @@ impl SseEncode for crate::ui::api::types::UiNotice {
         <Option<String>>::sse_encode(self.capability, serializer);
         <Option<String>>::sse_encode(self.extension, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
+        <Vec<String>>::sse_encode(self.uses_keys, serializer);
+        <Option<String>>::sse_encode(self.keys_note, serializer);
     }
 }
 

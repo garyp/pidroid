@@ -19,6 +19,7 @@ import 'fake_gateway.dart';
 const _required = UiNotice(
   id: 7,
   atMs: 1764200000000,
+  usesKeys: [],
   kind: 'CapabilityRequired',
   title: 'PiDroid needs net:https://x.test',
   body: 'A tool was refused net:https://x.test.',
@@ -28,6 +29,7 @@ const _required = UiNotice(
 const _cap = UiNotice(
   id: 8,
   atMs: 1764200000000,
+  usesKeys: [],
   kind: 'BudgetCap',
   title: 'Daily model budget reached',
   body: 'Model requests stop until tomorrow.',
@@ -36,6 +38,7 @@ const _cap = UiNotice(
 const _runFailed = UiNotice(
   id: 9,
   atMs: 1764200000000,
+  usesKeys: [],
   kind: 'RunFailed',
   title: 'A reply was cut off',
   body: 'The reply stopped because of an error. Retry it, or dismiss.',
@@ -44,6 +47,7 @@ const _runFailed = UiNotice(
 const _faulted = UiNotice(
   id: 10,
   atMs: 1764200000000,
+  usesKeys: [],
   kind: 'ExtensionFaulted',
   title: 'An extension keeps failing',
   body:
@@ -55,6 +59,7 @@ const _faulted = UiNotice(
 const _turnedOff = UiNotice(
   id: 11,
   atMs: 1764200000000,
+  usesKeys: [],
   kind: 'ExtensionFailed',
   title: 'An extension was turned off',
   body: 'greeter 1.0.0: it used too much time or memory while loading',
@@ -273,6 +278,7 @@ void main() {
           UiNotice(
             id: 9,
             atMs: 1764200000000,
+            usesKeys: [],
             kind: 'RunFailed',
             title: 'A reply was cut off',
             body:

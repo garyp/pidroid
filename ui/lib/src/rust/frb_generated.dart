@@ -3006,8 +3006,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiNotice dco_decode_ui_notice(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return UiNotice(
       id: dco_decode_i_64(arr[0]),
       atMs: dco_decode_i_64(arr[1]),
@@ -3017,6 +3017,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       capability: dco_decode_opt_String(arr[5]),
       extension_: dco_decode_opt_String(arr[6]),
       conversationId: dco_decode_opt_String(arr[7]),
+      usesKeys: dco_decode_list_String(arr[8]),
+      keysNote: dco_decode_opt_String(arr[9]),
     );
   }
 
@@ -4512,6 +4514,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_capability = sse_decode_opt_String(deserializer);
     var var_extension_ = sse_decode_opt_String(deserializer);
     var var_conversationId = sse_decode_opt_String(deserializer);
+    var var_usesKeys = sse_decode_list_String(deserializer);
+    var var_keysNote = sse_decode_opt_String(deserializer);
     return UiNotice(
       id: var_id,
       atMs: var_atMs,
@@ -4521,6 +4525,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       capability: var_capability,
       extension_: var_extension_,
       conversationId: var_conversationId,
+      usesKeys: var_usesKeys,
+      keysNote: var_keysNote,
     );
   }
 
@@ -5946,6 +5952,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.capability, serializer);
     sse_encode_opt_String(self.extension_, serializer);
     sse_encode_opt_String(self.conversationId, serializer);
+    sse_encode_list_String(self.usesKeys, serializer);
+    sse_encode_opt_String(self.keysNote, serializer);
   }
 
   @protected

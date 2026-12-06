@@ -20,7 +20,7 @@ use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiApproval, UiGrant};
+use pidroid_core::ui::api::types::{UiApproval, UiGrant, UiNotice};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -349,4 +349,70 @@ async fn non_net_cards_have_no_note() {
     assert!(c.what.contains("/files/a.md"), "{}", c.what);
     assert!(c.uses_keys.is_empty(), "{:?}", c.uses_keys);
     assert_eq!(c.keys_note, None);
+}
+
+/// The Inbox's first notice with a key note, once there is one (`note`: whether to wait for a
+/// note or for none).
+async fn inbox_notice(app: &App, note: bool) -> UiNotice {
+    let mut rx = app.watch_inbox();
+    let inbox = within(
+        "a notice",
+        rx.wait_for(|i| {
+            i.notices
+                .iter()
+                .any(|n| n.kind == "CapabilityRequired" && n.keys_note.is_some() == note)
+        }),
+    )
+    .await
+    .unwrap()
+    .clone();
+    inbox
+        .notices
+        .iter()
+        .find(|n| n.kind == "CapabilityRequired")
+        .unwrap()
+        .clone()
+}
+
+/// A `net:` request refused for want of a chat leaves a notice that offers the grant: it names
+/// the user's key on the origin (never the provider's), and follows the bindings.
+#[tokio::test]
+async fn net_notice_names_keys_and_follows_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let svc = CustomProvider {
+        name: "svc".into(),
+        base_url: format!("{ORIGIN}/v1"),
+        local_network: false,
+        key: true,
+        models: Vec::new(),
+    };
+    app.save_custom_provider(svc, None, Some(Zeroizing::new("test-key".into())))
+        .await
+        .unwrap();
+    save_secret(&app, "svc-token", ORIGIN).await;
+    let refused = app
+        .with_agent(async |a| {
+            let args = json!({"method": "GET", "url": format!("{ORIGIN}/a"), "headers": [],
+                              "body": null});
+            a.debug_host_call("fetch_open", Message::json(args.to_string()))
+                .await
+        })
+        .await
+        .unwrap();
+    let m = refused.unwrap_err();
+    assert!(m.starts_with("CapabilityRequired:"), "{m}");
+    let n = inbox_notice(&app, true).await;
+    assert!(
+        n.capability
+            .as_deref()
+            .is_some_and(|c| c.starts_with("net:")),
+        "{n:?}"
+    );
+    assert_eq!(n.uses_keys, ["svc-token"]);
+    assert_eq!(n.keys_note.as_deref(), Some(ONE_KEY));
+    // The key removed: the Inbox is read again and the note goes.
+    remove_secret(&app, "svc-token").await;
+    let n = inbox_notice(&app, false).await;
+    assert!(n.uses_keys.is_empty(), "{:?}", n.uses_keys);
 }

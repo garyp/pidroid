@@ -275,9 +275,16 @@ pub(crate) fn origin_of(url: &Url) -> Option<String> {
 }
 
 /// The secrets egress applies: bindings with their values. Cloning shares it; [`Self::replace`]
-/// applies from the next hop of every egress holding a clone.
-#[derive(Clone, Default)]
-pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>);
+/// applies from the next hop of every egress holding a clone. `.1` is bumped on every
+/// replacement ([`Self::subscribe`]).
+#[derive(Clone)]
+pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>, Arc<watch::Sender<u64>>);
+
+impl Default for EgressSecrets {
+    fn default() -> Self {
+        Self(Arc::default(), Arc::new(watch::Sender::new(0)))
+    }
+}
 
 #[derive(Default)]
 struct SecretSet {
@@ -295,6 +302,7 @@ impl EgressSecrets {
     pub fn replace(&self, bindings: Vec<(SecretBinding, String)>) {
         let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
         *cur = Arc::new(SecretSet { bindings });
+        self.1.send_modify(|n| *n += 1);
     }
 
     /// Replaces the bindings with what `read` returns, holding the write lock while it runs,
@@ -311,11 +319,17 @@ impl EgressSecrets {
             Err(e) => (Vec::new(), Err(e)),
         };
         *cur = Arc::new(SecretSet { bindings });
+        self.1.send_modify(|n| *n += 1);
         res
     }
 
     fn current(&self) -> Arc<SecretSet> {
         self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Bumped whenever the bindings are replaced (the Inbox's key notes follow them).
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.1.subscribe()
     }
 
     /// The bindings egress applies, without their values.

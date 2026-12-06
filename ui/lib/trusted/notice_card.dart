@@ -7,6 +7,7 @@ import '../gateway/gateway.dart';
 import '../settings/extensions_page.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'keys_note.dart';
 import 'trusted_frame.dart';
 
 /// What a failed Retry shows, in the Inbox and the conversation: Rust's own refusals (`invalid`,
@@ -108,6 +109,11 @@ class _NoticeCardState extends State<NoticeCard> {
                     fontFamily: 'monospace',
                   ),
                 ),
+                // Rust's line naming the saved keys the grant lets requests use (C22).
+                if (_notice.keysNote case final note?) ...[
+                  const SizedBox(height: 8),
+                  KeysNote(note),
+                ],
               ],
             ],
           ),

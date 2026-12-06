@@ -1223,6 +1223,14 @@ class UiNotice {
   /// can ask for a model for it when its Retry is refused with `model_unavailable`.
   final String? conversationId;
 
+  /// For a `CapabilityRequired` notice that offers a grant of `net:<origin>`, the saved keys
+  /// on that origin (spec C22), from the bindings in force when the Inbox was read: names
+  /// only, card-safe, sorted, `provider-*` never listed. Empty otherwise.
+  final List<String> usesKeys;
+
+  /// Rust's line for [`UiNotice::uses_keys`]; `None` without keys.
+  final String? keysNote;
+
   const UiNotice({
     required this.id,
     required this.atMs,
@@ -1232,6 +1240,8 @@ class UiNotice {
     this.capability,
     this.extension_,
     this.conversationId,
+    required this.usesKeys,
+    this.keysNote,
   });
 
   @override
@@ -1243,7 +1253,9 @@ class UiNotice {
       body.hashCode ^
       capability.hashCode ^
       extension_.hashCode ^
-      conversationId.hashCode;
+      conversationId.hashCode ^
+      usesKeys.hashCode ^
+      keysNote.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1257,7 +1269,9 @@ class UiNotice {
           body == other.body &&
           capability == other.capability &&
           extension_ == other.extension_ &&
-          conversationId == other.conversationId;
+          conversationId == other.conversationId &&
+          usesKeys == other.usesKeys &&
+          keysNote == other.keysNote;
 }
 
 /// What [`crate::app::App::open_link`] did.

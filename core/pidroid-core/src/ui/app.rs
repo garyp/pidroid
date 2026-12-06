@@ -1637,7 +1637,7 @@ impl App {
     }
 
     /// Spawns the task that recomputes the Inbox on every change of the running agent's
-    /// approvals or notices, and reloads Home on every change of its pinned surfaces
+    /// approvals or notices, or of its secret bindings (a notice's key note, C22), and reloads Home on every change of its pinned surfaces
     /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
     /// updates). It ends once the agent's broker, policy store or surface store is gone.
     pub(crate) fn spawn_inbox(
@@ -1647,6 +1647,7 @@ impl App {
         mut surfaces: watch::Receiver<u64>,
         mut extensions: watch::Receiver<u64>,
         mut skills: watch::Receiver<u64>,
+        mut secrets: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -1659,6 +1660,7 @@ impl App {
                     notices.borrow_and_update();
                     extensions.borrow_and_update();
                     skills.borrow_and_update();
+                    secrets.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -1676,6 +1678,8 @@ impl App {
                     r = extensions.changed() => if r.is_err() { return } else { inbox = true },
                     // A skill proposal staged or answered (plan 2d Task 6).
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
+                    // A saved key added or removed: a notice's key note follows it (C22).
+                    r = secrets.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -1703,9 +1707,13 @@ impl App {
             }
         };
         let proposals = self.extension_views(agent.extensions());
+        let bindings = agent.secret_bindings();
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
-            notices: notices.iter().map(notice_view).collect(),
+            notices: notices
+                .iter()
+                .map(|n| notice_view(n, &bindings))
+                .collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
         };

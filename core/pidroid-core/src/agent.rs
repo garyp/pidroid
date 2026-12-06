@@ -1367,6 +1367,11 @@ impl Agent {
         self.settings.egress_secrets.bindings()
     }
 
+    /// Bumped whenever egress's secret bindings change.
+    pub(crate) fn secret_changes(&self) -> watch::Receiver<u64> {
+        self.settings.egress_secrets.subscribe()
+    }
+
     /// Test-only: egress applies the stored secrets plus `binding` with `value`, which skips the
     /// store's checks (a name the store refuses, say), until the next change refreshes egress.
     #[cfg(feature = "test-hooks")]

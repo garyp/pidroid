@@ -72,8 +72,9 @@ impl SecretBinding {
     }
 }
 
-/// The names a `net:` card or grant row lists (spec C22): the bindings with an origin `covers`
-/// accepts, `provider-*` left out (a provider key never rides a card: on its route it needs
+/// The names a `net:` card, grant row or notice lists (spec C22): the bindings with an origin
+/// that `covers` accepts once normalized as egress compares it ([`normalize_origin`]),
+/// `provider-*` left out (a provider key never rides a card: on its route it needs
 /// none, and off it its placeholder is refused), [card-unsafe] characters replaced by U+FFFD
 /// (2e ruling 10), sorted and deduplicated. Names only, never a value.
 ///
@@ -82,7 +83,13 @@ pub fn key_note_names(bindings: &[SecretBinding], covers: impl Fn(&str) -> bool)
     use crate::broker::capability::card_unsafe;
     let mut names: Vec<String> = bindings
         .iter()
-        .filter(|b| b.provider().is_none() && b.origins.iter().any(|o| covers(o)))
+        .filter(|b| {
+            b.provider().is_none()
+                && b.origins
+                    .iter()
+                    .filter_map(|o| normalize_origin(o))
+                    .any(|o| covers(&o))
+        })
         .map(|b| {
             b.name
                 .chars()

@@ -170,20 +170,44 @@ pub(crate) fn notice_capability(n: &Notice) -> Option<String> {
     }
 }
 
-pub(crate) fn notice_view(n: &Notice) -> UiNotice {
+/// The saved keys a `CapabilityRequired` notice's grant would let requests use (spec C22):
+/// for a notice that offers a grant of `net:<origin>` (which mints every use of the origin,
+/// [`crate::broker::Broker::grant_from_notice`]), the non-provider `bindings` on that origin.
+fn notice_keys(n: &Notice, offers_grant: bool, bindings: &[SecretBinding]) -> Vec<String> {
+    if !offers_grant || n.kind != NoticeKind::CapabilityRequired {
+        return Vec::new();
+    }
+    let Some((capability, _)) = crate::broker::notice_shows(&n.detail) else {
+        return Vec::new();
+    };
+    match crate::broker::capability::parse_capability(&capability) {
+        Ok(crate::broker::capability::ParsedCapability::Capability(Capability::Net { origin })) => {
+            key_note_names(bindings, |o| o == origin)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Notice `n`'s Inbox view; a `net:` notice's key note is read from `bindings` (the ones in
+/// force now).
+pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
     let (title, body) = notice_text(n);
+    // A capability approved only on its card is never offered for a grant (dismiss only).
+    let capability = notice_capability(n).filter(|_| {
+        !n.detail["capability"]
+            .as_str()
+            .is_some_and(crate::broker::card_only)
+    });
+    let uses_keys = notice_keys(n, capability.is_some(), bindings);
     UiNotice {
         id: n.id,
         at_ms: to_i64(n.at_ms),
         kind: n.kind.as_str().into(),
         title,
         body,
-        // A capability approved only on its card is never offered for a grant (dismiss only).
-        capability: notice_capability(n).filter(|_| {
-            !n.detail["capability"]
-                .as_str()
-                .is_some_and(crate::broker::card_only)
-        }),
+        capability,
+        keys_note: keys_note(&uses_keys),
+        uses_keys,
         extension: match n.kind {
             NoticeKind::ExtensionFaulted => n.detail["name"].as_str().map(str::to_owned),
             _ => None,
@@ -593,6 +617,52 @@ mod tests {
         assert_eq!(surface.keys_note, None);
     }
 
+    /// C22: a `net:` notice that offers a grant names the non-provider keys on its origin (an
+    /// origin stored with its default port still matches); any other notice names none.
+    #[test]
+    fn notice_view_carries_keys_note() {
+        let bindings = [
+            binding("svc-token", "https://svc.example.com:443"),
+            binding("provider-openai", "https://svc.example.com"),
+            binding("other", "https://other.test"),
+        ];
+        let params = serde_json::to_value(Params::Net {
+            method: "GET".into(),
+            url: "https://svc.example.com/a".into(),
+        })
+        .unwrap();
+        let capability = "net:https://svc.example.com";
+        let net = notice(
+            NoticeKind::CapabilityRequired,
+            json!({"capability": capability,
+                   "request": {"capability": capability, "params": params}}),
+        );
+        let v = notice_view(&net, &bindings);
+        assert!(v.capability.is_some(), "{v:?}");
+        assert_eq!(v.uses_keys, ["svc-token"]);
+        assert_eq!(
+            v.keys_note.as_deref(),
+            Some("Requests here can use your saved key svc-token.")
+        );
+        // No stored request: no grant offered, no note.
+        let old = notice(
+            NoticeKind::CapabilityRequired,
+            json!({"capability": capability}),
+        );
+        assert_eq!(notice_view(&old, &bindings).keys_note, None);
+        let fs = notice(
+            NoticeKind::CapabilityRequired,
+            json!({"capability": "fs:/files:write", "request": {
+                "capability": "fs:/files:write",
+                "params": {"kind": "fs", "path": "/files/a.md"}}}),
+        );
+        let v = notice_view(&fs, &bindings);
+        assert!(v.uses_keys.is_empty());
+        assert_eq!(v.keys_note, None);
+        let cap = notice_view(&notice(NoticeKind::BudgetCap, json!({})), &bindings);
+        assert_eq!(cap.keys_note, None);
+    }
+
     /// Settings names a subdomain grant by its registrable domain.
     #[test]
     fn subdomain_target_text() {
@@ -657,7 +727,7 @@ mod tests {
             NoticeKind::CapabilityRequired,
             json!({"capability": "fs:/files:write", "request": request}),
         );
-        let v = notice_view(&n);
+        let v = notice_view(&n, &[]);
         assert_eq!(v.title, "Permission needed");
         assert_eq!(
             v.body,
@@ -685,7 +755,7 @@ mod tests {
                 NoticeKind::CapabilityRequired,
                 json!({"capability": capability, "request": request}),
             );
-            let v = notice_view(&n);
+            let v = notice_view(&n, &[]);
             assert_eq!(v.capability, Some(format!("{capability} {covers}")));
             assert!(v.body.contains(&format!("for {covers}, or")), "{}", v.body);
             assert_eq!(text_of(&capability, Target::FsPrefix(path.into())), covers);
@@ -696,7 +766,7 @@ mod tests {
             NoticeKind::CapabilityRequired,
             json!({"capability": "fs:/files:write"}),
         );
-        let v = notice_view(&old);
+        let v = notice_view(&old, &[]);
         assert_eq!(v.capability, None);
         assert!(v.body.contains("\"fs:/files:write\""), "{}", v.body);
         let cap = notice_text(&notice(NoticeKind::BudgetCap, json!({})));
@@ -750,9 +820,12 @@ mod tests {
             json!({"name": "greeter", "version": "1.0.0", "taskId": "7"}),
         );
         assert_eq!(notice_text(&faulted).0, "An extension keeps failing");
-        assert_eq!(notice_view(&faulted).extension.as_deref(), Some("greeter"));
+        assert_eq!(
+            notice_view(&faulted, &[]).extension.as_deref(),
+            Some("greeter")
+        );
         let off = notice(NoticeKind::ExtensionFailed, json!({"name": "greeter"}));
-        assert_eq!(notice_view(&off).extension, None);
+        assert_eq!(notice_view(&off, &[]).extension, None);
         let blocked = notice_text(&notice(NoticeKind::TasksBlocked, json!({"count": 2})));
         assert_eq!(blocked.0, "Tasks are waiting for an extension");
         assert_eq!(
@@ -765,7 +838,7 @@ mod tests {
         assert_eq!(paused.0, "Background work paused");
         assert!(paused.1.contains("Keep going"), "{}", paused.1);
         assert_eq!(
-            notice_view(&notice(NoticeKind::BudgetCap, json!({}))).capability,
+            notice_view(&notice(NoticeKind::BudgetCap, json!({})), &[]).capability,
             None
         );
     }
@@ -784,16 +857,19 @@ mod tests {
             json!({"server": "docs", "reason": "\u{202e}Tap here to fix: evil.example"}),
         );
         assert_eq!(notice_text(&with_reason), want);
-        assert_eq!(notice_view(&n).kind, "McpUnreachable");
+        assert_eq!(notice_view(&n, &[]).kind, "McpUnreachable");
     }
 
     #[test]
     fn run_failed_view_names_its_conversation() {
         let failed = |id: &str| {
-            notice_view(&notice(
-                NoticeKind::RunFailed,
-                json!({"conversationId": id, "taskId": "9", "reason": "faulted"}),
-            ))
+            notice_view(
+                &notice(
+                    NoticeKind::RunFailed,
+                    json!({"conversationId": id, "taskId": "9", "reason": "faulted"}),
+                ),
+                &[],
+            )
             .conversation_id
         };
         assert_eq!(failed("2").as_deref(), Some("2"));
@@ -801,6 +877,6 @@ mod tests {
         assert_eq!(failed("1"), None);
         assert_eq!(failed("x<"), None);
         let other = notice(NoticeKind::TasksBlocked, json!({"conversationId": "2"}));
-        assert_eq!(notice_view(&other).conversation_id, None);
+        assert_eq!(notice_view(&other, &[]).conversation_id, None);
     }
 }
