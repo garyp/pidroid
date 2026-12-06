@@ -636,6 +636,10 @@ struct Settings {
     /// The saved custom providers the routes and the broker's list are built from; replaced by
     /// [`Agent::apply_providers`].
     customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
+    /// Held while the runtime is sent its provider list ([`Agent::apply_providers`],
+    /// [`Agent::sync_providers`]), so the list read last is the one sent last. `true` while the
+    /// runtime's list is out of date: its last `setProviders` failed.
+    providers_stale: tokio::sync::Mutex<bool>,
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
@@ -905,6 +909,7 @@ impl Agent {
             egress_secrets,
             model_routes,
             customs: Arc::new(std::sync::RwLock::new(registry.customs)),
+            providers_stale: tokio::sync::Mutex::new(false),
             data_dir,
             origin_rewrites: cfg.origin_rewrites,
             limits: cfg.limits,
@@ -1181,6 +1186,18 @@ impl Agent {
         self.settings.device.clone()
     }
 
+    /// A [`PrivateFetch`](crate::egress::PrivateFetch) over the current runtime's egress (every
+    /// check of a runtime fetch applies, with a body table of its own). The parts' lock is not
+    /// held after this returns.
+    pub(crate) async fn private_fetch(&self) -> Result<crate::egress::PrivateFetch, AgentError> {
+        let p = self.parts.read().await;
+        let egress = p
+            .egress
+            .as_ref()
+            .ok_or_else(|| AgentError::BadResult("no egress".into()))?;
+        Ok(egress.private_fetch())
+    }
+
     /// What [`crate::media::stage`] needs, taken from the current runtime's parts: its VFS and
     /// a [`PrivateFetch`](crate::egress::PrivateFetch) over its egress (every check of a
     /// runtime fetch applies, with a body table of its own), the broker, the converter and the
@@ -1369,7 +1386,9 @@ impl Agent {
     /// Then the runtime's providers are replaced (`setProviders` with
     /// [`Registry::boot_providers`] of the registry as it is now). No restart: an in-flight
     /// request's next hop sees the change. A runtime failure is logged, not returned: egress
-    /// already enforces the new routes and bindings, and the next boot registers the list anew.
+    /// already enforces the new routes and bindings. The runtime is then marked out of date, and
+    /// the current list is sent again before its next use of a provider
+    /// ([`Agent::sync_providers`]) or by the next apply.
     pub async fn apply_providers(&self, reg: &Registry) -> Result<(), AgentError> {
         *self
             .settings
@@ -1377,10 +1396,32 @@ impl Agent {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = reg.customs.clone();
         self.secrets().refresh()?;
-        let list = current_registry(&self.settings)?.boot_providers();
-        if let Err(e) = self.call("setProviders", json!([list])).await {
-            log::error!(target: "pidroid::agent", "setProviders: {e}");
+        let mut stale = self.settings.providers_stale.lock().await;
+        self.send_providers(&mut stale).await
+    }
+
+    /// Sends the runtime its provider list again if the last `setProviders` failed (Task 8
+    /// review: otherwise a key or provider saved meanwhile would stay unknown to the runtime
+    /// until its next boot). Called before input is admitted and before a model is chosen; a
+    /// failure is logged and tried again next time.
+    async fn sync_providers(&self) -> Result<(), AgentError> {
+        let mut stale = self.settings.providers_stale.lock().await;
+        if *stale {
+            self.send_providers(&mut stale).await?;
         }
+        Ok(())
+    }
+
+    /// `setProviders` with the current registry's list; `stale` records whether it failed.
+    async fn send_providers(&self, stale: &mut bool) -> Result<(), AgentError> {
+        let list = current_registry(&self.settings)?.boot_providers();
+        *stale = match self.call("setProviders", json!([list])).await {
+            Ok(_) => false,
+            Err(e) => {
+                log::error!(target: "pidroid::agent", "setProviders: {e}");
+                true
+            }
+        };
         Ok(())
     }
 
@@ -1868,6 +1909,7 @@ impl Agent {
                 reason,
             }
         })?;
+        self.sync_providers().await?;
         let v = self.call("createConversation", json!([choice])).await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
@@ -1879,6 +1921,7 @@ impl Agent {
     /// checked, capped and cleaned ([`crate::models::parse_models`]: models of a provider that
     /// is no shipped built-in or saved custom provider are dropped).
     pub async fn models(&self) -> Result<Vec<ModelInfo>, AgentError> {
+        self.sync_providers().await?;
         let v = self.call("models", json!([])).await?;
         parse_models(&v, &current_registry(&self.settings)?)
             .ok_or_else(|| AgentError::BadResult(format!("models: {v}")))
@@ -1909,6 +1952,7 @@ impl Agent {
     /// The runtime's `checkModel` runs check 3 as it admits the input. With no conversation
     /// shown, the runtime's own refusal stands.
     async fn admit_model(&self, conversation: Option<&str>) -> Result<(), AgentError> {
+        self.sync_providers().await?;
         let Some(id) = conversation
             .map(str::to_owned)
             .or_else(|| self.selected_conversation())
@@ -1945,6 +1989,7 @@ impl Agent {
     ) -> Result<AgentChoice, AgentError> {
         check_conversation_id(Some(id))?;
         let choice = checked(provider, model_id, thinking_level)?;
+        self.sync_providers().await?;
         let v = self
             .call("configureConversation", json!([id, choice]))
             .await?;
@@ -1968,6 +2013,7 @@ impl Agent {
         thinking_level: &str,
     ) -> Result<AgentChoice, AgentError> {
         let choice = checked(provider, model_id, thinking_level)?;
+        self.sync_providers().await?;
         let v = self.call("checkAgent", json!([choice])).await?;
         let stored = applied("checkAgent", v)?;
         store_default(&self.settings.policy, &stored)?;

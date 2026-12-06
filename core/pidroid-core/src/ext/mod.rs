@@ -30,9 +30,14 @@ pub use transpile::{transpile, TranspileCache, TranspileError};
 /// booted registry.
 pub const BUILTIN_EXTENSIONS: &str = include_str!("../../../../runtime-js/dist/builtins.json");
 
-/// Names reserved beyond [`BUILTIN_EXTENSIONS`] (plan 2a P13): the install flow's own name and
-/// the audit name of media downloads ([`PRIVATE_EXT`](crate::egress::PRIVATE_EXT), `media`).
-pub const OTHER_RESERVED_NAMES: [&str; 2] = ["extension-install", crate::egress::PRIVATE_EXT];
+/// Names reserved beyond [`BUILTIN_EXTENSIONS`] (plan 2a P13): the install flow's own name, the
+/// audit name of media downloads ([`PRIVATE_EXT`](crate::egress::PRIVATE_EXT), `media`) and that
+/// of Fetch models ([`FETCH_EXT`](crate::providers::fetch::FETCH_EXT), `fetch-models`).
+pub const OTHER_RESERVED_NAMES: [&str; 3] = [
+    "extension-install",
+    crate::egress::PRIVATE_EXT,
+    crate::providers::fetch::FETCH_EXT,
+];
 
 /// [`BUILTIN_EXTENSIONS`], parsed once. Empty (and logged) if the embedded file does not
 /// parse, which `tests/ext_manifest.rs` rules out.

@@ -367,5 +367,9 @@ name = "providers_config"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "providers_fetch"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "key_notes"
 required-features = ["test-hooks"]

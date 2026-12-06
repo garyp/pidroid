@@ -18,7 +18,8 @@ use crate::agent::{Agent, AgentError};
 use crate::app::{App, AppError, AppStatus, McpKeys};
 use crate::egress::origin_of;
 use crate::mcp::McpStore;
-use crate::providers::custom::{check_key, CustomProvider, CustomStore};
+use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
+use crate::providers::fetch::{fetch_models, FetchedModels};
 use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding, secret_name, BuiltinProvider, BUILTINS};
 use crate::ui::api::types::{UiAuthKind, UiAuthMethod, UiCustomModel, UiProvider};
@@ -138,7 +139,9 @@ impl App {
     /// needed`) and returns `Provider saved, but the key could not be stored: <reason>. Enter
     /// it again.` A running agent applies the change either way; a stopped one boots once the
     /// saved provider makes some provider usable (Decision 8), even while paused, as
-    /// [`App::set_provider_key`] does.
+    /// [`App::set_provider_key`] does. While `Failed` it first recovers as
+    /// [`App::set_provider_key`] does (or stores nothing and returns
+    /// [`AgentError::CloseTimeout`]).
     pub async fn save_custom_provider(
         self: &Arc<Self>,
         input: CustomProvider,
@@ -150,6 +153,24 @@ impl App {
             check_key(k)?;
         }
         let boot_lock = self.boot_lock.lock().await;
+        self.save_custom_locked(boot_lock, input, original, key)
+            .await
+    }
+
+    /// [`App::save_custom_provider`] once its key is checked, under `boot_lock`.
+    async fn save_custom_locked(
+        self: &Arc<Self>,
+        boot_lock: tokio::sync::MutexGuard<'_, ()>,
+        input: CustomProvider,
+        original: Option<String>,
+        key: Option<Zeroizing<String>>,
+    ) -> Result<AppStatus, AppError> {
+        if !self.clear_failed().await {
+            return Err(AgentError::CloseTimeout(
+                "failed agent still busy; provider not saved".into(),
+            )
+            .into());
+        }
         let boot = {
             let slot = self.agent.read().await;
             let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
@@ -164,6 +185,60 @@ impl App {
             self.wake();
         }
         Ok(self.status())
+    }
+
+    /// Lists saved custom provider `name`'s models from its server (spec "Fetch models", C9):
+    /// `GET <baseUrl>/models` through the running agent's egress, on the provider's route with
+    /// its key's placeholder while it takes one and the key is stored, metered, with no card
+    /// ([`crate::providers::fetch::fetch_models`]). Settings are read under `boot_lock`, which
+    /// is not held while the request runs, so the provider may be changed or deleted meanwhile:
+    /// each hop is checked against the routes current then. [`AppError::NotRunning`] while
+    /// stopped; `invalid` for a name no custom provider has; a failure is
+    /// `Could not fetch models: <reason>`.
+    pub async fn fetch_provider_models(&self, name: &str) -> Result<FetchedModels, AppError> {
+        let (fetch, provider, placeholder) = {
+            let _boot = self.boot_lock.lock().await;
+            let slot = self.agent.read().await;
+            let agent = self.running(&slot)?;
+            let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+            let store = CustomStore::open(&self.config_dir())?;
+            let provider = store
+                .get(name)
+                .cloned()
+                .ok_or_else(|| no_provider(name))?;
+            let reg = self.registry(&store, &keys)?;
+            let placeholder = (provider.key && reg.has_usable_credential(&provider.id()))
+                .then(|| provider.binding().placeholder());
+            (agent.private_fetch().await?, provider, placeholder)
+        };
+        fetch_models(&fetch, &provider, placeholder)
+            .await
+            .map_err(|reason| AppError::Failed(format!("Could not fetch models: {reason}")))
+    }
+
+    /// Adds models `ids` to saved custom provider `name`, each with default fields, in one save
+    /// checked by [`App::save_custom_provider`]'s rules (the model id rule, no duplicate, at most
+    /// 200 in all); its key is kept. The number added.
+    pub async fn add_provider_models(
+        self: &Arc<Self>,
+        name: &str,
+        ids: Vec<String>,
+    ) -> Result<u32, AppError> {
+        let boot_lock = self.boot_lock.lock().await;
+        let mut provider = CustomStore::open(&self.config_dir())?
+            .get(name)
+            .cloned()
+            .ok_or_else(|| no_provider(name))?;
+        let added = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        provider.models.extend(ids.into_iter().map(|id| CustomModel {
+            id,
+            name: None,
+            context_window: None,
+            input: None,
+        }));
+        self.save_custom_locked(boot_lock, provider, Some(name.to_owned()), None)
+            .await?;
+        Ok(added)
     }
 
     /// [`App::save_custom_provider`]'s writes, in its order: the checks, `providers.json`, then

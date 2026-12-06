@@ -1565,7 +1565,8 @@ pub struct FetchHead {
 
 /// Rust's own fetcher over an [`Egress`] ([`Egress::private_fetch`]): the runtime's policy,
 /// SSRF and redirect checks, with a body table of its own. It names no tool call (never a
-/// lease), and its audit rows and refusals carry `ext: "media"`. Dropping it aborts every body
+/// lease), and its audit rows and refusals carry `ext: "media"` ([`PrivateFetch::open`]) or the
+/// caller's own reserved name ([`PrivateFetch::open_with`]). Dropping it aborts every body
 /// still open, so a read left running on the I/O thread by a dropped caller (a media stage
 /// given up) ends instead of waiting on a stalled server.
 pub struct PrivateFetch {
@@ -1583,22 +1584,40 @@ impl Drop for PrivateFetch {
 pub(crate) const PRIVATE_EXT: &str = "media";
 
 impl PrivateFetch {
-    /// Sends `method url` (no headers, no body) and waits for the response's head.
+    /// Sends `method url` (no headers, no body), following redirects, and waits for the
+    /// response's head; audited as [`PRIVATE_EXT`].
     pub async fn open(&self, url: &str, method: &str) -> Result<FetchHead, EgressError> {
+        self.open_with(url, method, Vec::new(), true, PRIVATE_EXT)
+            .await
+    }
+
+    /// Sends `method url` with `headers` (no body) and waits for the response's head. Every
+    /// header goes through the placeholder rule as a runtime fetch's does, so a binding's
+    /// placeholder is substituted only where egress allows it. `follow_redirects: false` is the
+    /// Fetch standard's `manual` mode: a 3xx comes back as it is and nothing more is sent.
+    /// Audit rows and refusals carry `ext`.
+    pub async fn open_with(
+        &self,
+        url: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        follow_redirects: bool,
+        ext: &'static str,
+    ) -> Result<FetchHead, EgressError> {
         let a = OpenArgs {
             method: Some(method.to_owned()),
             url: url.to_owned(),
-            headers: Vec::new(),
+            headers: headers.into_iter().map(|(n, v)| json!([n, v])).collect(),
             body: None,
             request_id: None,
             call: None,
-            redirect: None,
+            redirect: (!follow_redirects).then(|| "manual".to_owned()),
         };
         let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
         self.on_io(async move {
             let who = Who {
                 call: None,
-                ext: Some(PRIVATE_EXT),
+                ext: Some(ext),
             };
             let (head, resp, budget, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
             let headers = resp

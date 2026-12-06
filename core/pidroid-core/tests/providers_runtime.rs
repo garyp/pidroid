@@ -575,6 +575,57 @@ async fn set_providers_failure_still_enforced() {
     );
 }
 
+/// Task 8 review: a failed `setProviders` is repaired without a restart. The runtime is sent the
+/// current list again before it next uses a provider (here, a new conversation on the custom
+/// provider saved while it failed), and by the next apply.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_set_providers_resent() {
+    let server = openai_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), "http://127.0.0.1:9");
+    cfg.debug_tools = true;
+    let app = app_of(cfg);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let runtime_has = |app: Arc<App>, id: &'static str| async move {
+        let seen = debug(&app, "debugBootConfig", json!([])).await;
+        seen["providers"].as_str().unwrap().contains(id)
+    };
+    let at = format!("{}/v1", server.origin());
+    debug(&app, "debugFailSetProviders", json!([true])).await;
+    within(
+        "save x",
+        app.save_custom_provider(custom("x", &at, false, &["m1"]), None, None),
+    )
+    .await
+    .unwrap();
+    assert!(!runtime_has(app.clone(), "custom-x").await);
+    debug(&app, "debugFailSetProviders", json!([false])).await;
+    chat(&app, pick("custom-x", "m1"), TEXT_ANSWER).await;
+    assert_eq!(server.requests().len(), 1);
+
+    // Failed again; the next apply (here a delete) sends the whole current list.
+    debug(&app, "debugFailSetProviders", json!([true])).await;
+    let other = openai_server().await;
+    within(
+        "save y",
+        app.save_custom_provider(
+            custom("y", &format!("{}/v1", other.origin()), false, &["m1"]),
+            None,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!runtime_has(app.clone(), "custom-y").await);
+    debug(&app, "debugFailSetProviders", json!([false])).await;
+    within("delete x", app.delete_custom_provider("x"))
+        .await
+        .unwrap();
+    assert!(runtime_has(app.clone(), "custom-y").await);
+    assert!(!runtime_has(app.clone(), "custom-x").await);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Review focus 5: a conversation on `custom-x`; `x` is deleted and added again on another
 /// server; the conversation's next turn reaches the new server only.
 #[tokio::test(flavor = "multi_thread")]

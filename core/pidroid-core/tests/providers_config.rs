@@ -1179,8 +1179,8 @@ async fn remove_provider_credential_removes_key() {
     app.shutdown().await.unwrap();
 }
 
-/// Without a running agent, the calls work on the data directory, and a key for a built-in
-/// boots the agent (Task 3's gate).
+/// Without a running agent, the calls work on the data directory; a key for a built-in boots
+/// the agent (Task 3's gate), and so does a custom provider saved usable (Task 8, Decision 8).
 #[tokio::test]
 async fn saves_while_stopped_and_key_boots() {
     let dir = tempfile::tempdir().unwrap();
@@ -1189,17 +1189,35 @@ async fn saves_while_stopped_and_key_boots() {
         within("start", app.start(false)).await,
         AppStatus::MissingKey
     );
-    app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
-        .await
-        .unwrap();
+    app.save_custom_provider(
+        CustomProvider {
+            models: Vec::new(),
+            ..keyed("x", "https://x.example")
+        },
+        None,
+        key(TEST_KEY),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         ui(&app, "custom-x").await.status,
-        UiProviderStatus::KeyStored
+        UiProviderStatus::NoModels
     );
     assert_eq!(
         app.status(),
         AppStatus::MissingKey,
-        "a custom key boots from Task 6"
+        "a custom provider without models is not usable"
+    );
+    let status = within(
+        "save usable",
+        app.save_custom_provider(keyed("x", "https://x.example"), Some("x".into()), None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, AppStatus::Running, "a usable custom provider boots");
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
     );
     let Some(row) = keyed_row() else { return };
     let status = within("key", app.set_provider_key(&row.id, TEST_KEY))
@@ -1212,5 +1230,68 @@ async fn saves_while_stopped_and_key_boots() {
         "{all:?}"
     );
     assert!(all.iter().any(|r| r.provider == row.id));
+    app.shutdown().await.unwrap();
+}
+
+/// Task 8 review: while `Failed` with the failed agent still in the slot, a custom provider save
+/// first recovers as `set_provider_key` does: the failed agent is closed and, with a usable
+/// provider, the core boots again with the saved provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn save_custom_provider_recovers_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.close_timeout = std::time::Duration::from_secs(1);
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // A resume held past the close timeout makes the shutdown time out: `Failed`, its agent
+    // left in the slot.
+    let settled = within("resumes settle", async {
+        let mut last = app.debug_resume_calls();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let now = app.debug_resume_calls();
+            if now == last && now > 0 {
+                return now;
+            }
+            last = now;
+        }
+    })
+    .await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let g = gate.clone();
+    app.with_agent(async move |a| a.debug_hold_resume(Some(g)))
+        .await
+        .unwrap();
+    app.alarm();
+    within("held resume", async {
+        while app.debug_resume_calls() < settled + 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(app.shutdown().await.is_err());
+    assert!(matches!(app.status(), AppStatus::Failed(_)), "{:?}", app.status());
+    gate.notify_one();
+
+    let saved = within(
+        "save",
+        app.save_custom_provider(
+            CustomProvider {
+                local_network: true,
+                ..provider("lan", "http://127.0.0.1:11434/v1")
+            },
+            None,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved, AppStatus::Running);
+    assert_eq!(app.status(), AppStatus::Running);
+    let ids = app
+        .with_agent(async |a| a.debug_model_providers())
+        .await
+        .unwrap();
+    assert!(ids.contains(&"custom-lan".to_string()), "{ids:?}");
     app.shutdown().await.unwrap();
 }
