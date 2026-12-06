@@ -7,7 +7,8 @@ import 'src/host_api.g.dart' as pigeon;
 export 'src/host_api.g.dart' show StagedFile;
 
 /// What the Android host (`HostChannel.kt`) does for the UI over the Pigeon `PidroidHostApi`
-/// (`pigeons/host.dart`): routes, the `/shared` folders, backup and attachments. The system
+/// (`pigeons/host.dart`): routes, the `/shared` folders, backup, attachments and saving or
+/// sharing a conversation export. The system
 /// pickers run in Kotlin (Activity Result contracts); every `Native` call runs there off the
 /// main thread.
 abstract interface class Host {
@@ -54,6 +55,19 @@ abstract interface class Host {
   /// (at most 8 files) in the host's staging directory; empty when the user backed out. Each
   /// file still needs `Gateway.importAttachment('attachments', conversationId, …)`. Throws [HostError].
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media});
+
+  /// Shows the system save picker for a [mime] file (only `text/markdown`) suggesting
+  /// [suggestedName]: the document URI, or `null` when cancelled. Throws [HostError].
+  Future<String?> pickSaveTarget(String mime, String suggestedName);
+
+  /// Copies [path] (a conversation export Rust staged: `Gateway.exportMarkdown`) to [uri],
+  /// which must be the target [pickSaveTarget] just returned (the host refuses any other, and
+  /// any file outside the export staging directory). Throws [HostError].
+  Future<void> copyToTarget(String uri, String path);
+
+  /// Shows the share chooser for [path] (a staged conversation export) as [mime]. Throws
+  /// [HostError] (`Open PiDroid to share.` when no activity is resumed).
+  Future<void> shareFile(String path, String mime);
 }
 
 /// A failed host call; [message] is for the user.
@@ -132,4 +146,16 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
   @override
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media}) =>
       _guard(() => _api.pickAttachments(media));
+
+  @override
+  Future<String?> pickSaveTarget(String mime, String suggestedName) =>
+      _guard(() => _api.pickSaveTarget(mime, suggestedName));
+
+  @override
+  Future<void> copyToTarget(String uri, String path) =>
+      _guard(() => _api.copyToTarget(uri, path));
+
+  @override
+  Future<void> shareFile(String path, String mime) =>
+      _guard(() => _api.shareFile(path, mime));
 }

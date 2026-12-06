@@ -77,6 +77,22 @@ abstract class PidroidHostApi {
   /// empty when the user backed out.
   @asyncCallback
   List<StagedFile> pickAttachments(bool media);
+
+  /// Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
+  /// `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
+  /// cancelled. [copyToTarget] writes only to the URI this returned, once.
+  @asyncCallback
+  String? pickSaveTarget(String mime, String suggestedName);
+
+  /// Copies [path], a file directly inside the cache's `export/` directory
+  /// (`ExportFiles.staged`), to [uri], the target [pickSaveTarget] just returned.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  void copyToTarget(String uri, String path);
+
+  /// Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
+  /// through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
+  /// when no activity of the app is resumed.
+  void shareFile(String path, String mime);
 }
 
 /// What the Android host pushes to the UI.

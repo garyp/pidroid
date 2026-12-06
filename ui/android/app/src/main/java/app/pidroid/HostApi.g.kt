@@ -305,6 +305,23 @@ interface PidroidHostApi {
    * empty when the user backed out.
    */
   fun pickAttachments(media: Boolean, callback: (Result<List<StagedFile>>) -> Unit)
+  /**
+   * Shows the system save picker for a [mime] file (only `text/markdown`; another type fails
+   * `Unsupported type`) suggesting [suggestedName]: the document URI, or `null` when
+   * cancelled. [copyToTarget] writes only to the URI this returned, once.
+   */
+  fun pickSaveTarget(mime: String, suggestedName: String, callback: (Result<String?>) -> Unit)
+  /**
+   * Copies [path], a file directly inside the cache's `export/` directory
+   * (`ExportFiles.staged`), to [uri], the target [pickSaveTarget] just returned.
+   */
+  fun copyToTarget(uri: String, path: String)
+  /**
+   * Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
+   * through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
+   * when no activity of the app is resumed.
+   */
+  fun shareFile(path: String, mime: String)
 
   companion object {
     /** The codec used by PidroidHostApi. */
@@ -500,6 +517,65 @@ interface PidroidHostApi {
                 reply.reply(HostApiPigeonUtils.wrapResult(data))
               }
             }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.pickSaveTarget$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val mimeArg = args[0] as String
+            val suggestedNameArg = args[1] as String
+            api.pickSaveTarget(mimeArg, suggestedNameArg) { result: Result<String?> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(HostApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(HostApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.copyToTarget$separatedMessageChannelSuffix", codec, taskQueue)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val uriArg = args[0] as String
+            val pathArg = args[1] as String
+            val wrapped: List<Any?> = try {
+              api.copyToTarget(uriArg, pathArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.shareFile$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pathArg = args[0] as String
+            val mimeArg = args[1] as String
+            val wrapped: List<Any?> = try {
+              api.shareFile(pathArg, mimeArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
           }
         } else {
           channel.setMessageHandler(null)

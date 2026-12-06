@@ -61,7 +61,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 42;
+const _expected = 43;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1057,6 +1057,20 @@ void main() {
   });
 
   journeys();
+}
+
+/// The newest `.md` file directly in [_testdocs] (J35), or `null`.
+File? _newestMarkdown() {
+  final dir = Directory(_testdocs);
+  if (!dir.existsSync()) return null;
+  final files =
+      dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.md'))
+          .toList()
+        ..sort((a, b) => a.lastModifiedSync().compareTo(b.lastModifiedSync()));
+  return files.isEmpty ? null : files.last;
 }
 
 /// The passphrase of `export_restore`'s backup (a test value).
@@ -2731,6 +2745,43 @@ void journeys() {
     if (find.widgetWithText(InputChip, 'Prompt: j34').evaluate().isNotEmpty) {
       throw StateError('the composer still holds the prompt');
     }
+  });
+
+  pidroidTest('conversation_save_markdown', (tester) async {
+    // J35 (plan 2f Task 5): J34's conversation (it holds the `write` tool row) saved as Markdown
+    // from the app bar's conversation menu to a file in the system save picker.
+    await startApp(tester);
+    await goTo(tester, 'Chat');
+    final before = _newestMarkdown()?.path;
+    await tap(tester, find.byTooltip('Conversation options'));
+    final away = _lifecycle.away;
+    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
+    await tapAway(tester, find.text('Save as Markdown…'));
+    await awayAndBack(tester, away);
+    await waitFor(
+      tester,
+      find.textContaining('Saved '),
+      timeout: const Duration(seconds: 30),
+    );
+    final saved = _newestMarkdown();
+    if (saved == null || saved.path == before) {
+      throw StateError('no new .md file in the picked folder');
+    }
+    final text = saved.readAsStringSync();
+    final name = saved.uri.pathSegments.last;
+    if (find.text('Saved $name').evaluate().isEmpty) {
+      _log(
+        'INFO conversation_save_markdown: the snackbar names another file than $name',
+      );
+    }
+    for (final want in ['**Tool `write`**', 'J34-EXPANDED']) {
+      if (!text.startsWith('# ') || !text.contains(want)) {
+        throw StateError(
+          '$name lacks $want: ${text.substring(0, text.length.clamp(0, 400))}',
+        );
+      }
+    }
+    _log('INFO conversation_save_markdown: ${text.length} characters in $name');
   });
 
   pidroidTest('budget_counts_requests', (tester) async {

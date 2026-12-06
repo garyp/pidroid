@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/shell.dart';
+import 'package:pidroid/host.dart' show HostError;
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
@@ -339,5 +340,140 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(NavigationDrawer), findsNothing);
     expect(appBarText('Trip **plans**'), findsOneWidget);
+  });
+
+  group('conversation menu', () {
+    const limit = UiError(
+      code: 'limit',
+      message: 'LimitExceeded: the conversation is over 8 MiB as Markdown',
+    );
+
+    /// The shell on Chat, showing conversation `1`, with [status].
+    Future<(FakeGateway, FakeHost)> onChat(
+      WidgetTester tester, {
+      String status = 'running',
+    }) async {
+      final gateway = FakeGateway()
+        ..current = UiStatus(status: status, service: true);
+      final host = FakeHost();
+      await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+      gateway.conversationController.add(conversation([], conversationId: '1'));
+      await openChat(tester);
+      return (gateway, host);
+    }
+
+    Future<void> choose(WidgetTester tester, String item) async {
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    String exportCall(FakeGateway gateway) =>
+        gateway.calls.singleWhere((c) => c.startsWith('exportMarkdown('));
+
+    testWidgets('conversation_menu_items', (tester) async {
+      final (gateway, _) = await onChat(tester);
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsOneWidget);
+      expect(find.text('Save as Markdown…'), findsOneWidget);
+      expect(find.text('Starting…'), findsNothing);
+      // Choosing nothing exports nothing.
+      await tester.tapAt(const Offset(5, 500));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportMarkdown')),
+        isEmpty,
+      );
+      // Only on Chat.
+      await goTo(tester, 'Home');
+      expect(find.byTooltip('Conversation options'), findsNothing);
+      await goTo(tester, 'Settings');
+      expect(find.byTooltip('Conversation options'), findsNothing);
+    });
+
+    testWidgets('menu_absent_without_conversation', (tester) async {
+      final gateway = FakeGateway()
+        ..current = const UiStatus(status: 'running', service: true);
+      await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+      await openChat(tester);
+      expect(find.byTooltip('Conversation options'), findsNothing);
+    });
+
+    testWidgets('menu_starting_when_not_running', (tester) async {
+      final (gateway, _) = await onChat(tester, status: 'starting');
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsNothing);
+      expect(find.text('Save as Markdown…'), findsNothing);
+      final item = find.ancestor(
+        of: find.text('Starting…').last,
+        matching: find.byType(PopupMenuItem<String>),
+      );
+      expect(tester.widget<PopupMenuItem<String>>(item).enabled, isFalse);
+      gateway.pushStatus(const UiStatus(status: 'running', service: true));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('save_shows_snackbar', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      host.nextSaveTarget = 'content://docs/doc/7';
+      await choose(tester, 'Save as Markdown…');
+      expect(
+        exportCall(gateway),
+        matches(
+          RegExp(r'^exportMarkdown\(1, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$'),
+        ),
+      );
+      expect(host.calls, [
+        'pickSaveTarget(text/markdown, Trip 2026-12-05.md)',
+        'copyToTarget(content://docs/doc/7, /data/cache/export/Trip 2026-12-05.md)',
+      ]);
+      expect(find.text('Saved Trip 2026-12-05.md'), findsOneWidget);
+    });
+
+    testWidgets('save_cancel_does_nothing', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await choose(tester, 'Save as Markdown…');
+      exportCall(gateway);
+      expect(host.calls, ['pickSaveTarget(text/markdown, Trip 2026-12-05.md)']);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('share_calls_host', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await choose(tester, 'Share as Markdown');
+      exportCall(gateway);
+      expect(host.calls, [
+        'shareFile(/data/cache/export/Trip 2026-12-05.md, text/markdown)',
+      ]);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('export_error_snackbar', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      // Rust refuses the export: its message, and the host is never asked.
+      gateway.failOnce['exportMarkdown'] = limit;
+      await choose(tester, 'Save as Markdown…');
+      expect(find.text(limit.message), findsOneWidget);
+      expect(host.calls, isEmpty);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // The host fails: its message.
+      host.shareError = const HostError('Open PiDroid to share.');
+      await choose(tester, 'Share as Markdown');
+      expect(find.text('Open PiDroid to share.'), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      host
+        ..nextSaveTarget = 'content://docs/doc/8'
+        ..copyError = const HostError('Not an exported file.');
+      await choose(tester, 'Save as Markdown…');
+      expect(find.text('Not an exported file.'), findsOneWidget);
+      expect(find.textContaining('Saved '), findsNothing);
+    });
   });
 }

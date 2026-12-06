@@ -167,6 +167,10 @@ pub struct AppConfig {
     /// [`App::import_attachment`] takes files directly inside it and nothing else. `None` (the
     /// default) refuses every import.
     pub attachments_staging: Option<std::path::PathBuf>,
+    /// Where [`App::export_markdown`] stages a conversation's Markdown export
+    /// (`<cache>/export`, [`crate::ui::export_md::EXPORT_STAGING_DIR`]; plan 2f Task 5): emptied
+    /// before each export. `None` (the default) refuses every export.
+    pub export_staging: Option<std::path::PathBuf>,
     /// Test-only: each boot waits for this gate before [`Agent::start`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
@@ -188,6 +192,7 @@ impl AppConfig {
             platform,
             tick: TICK,
             attachments_staging: None,
+            export_staging: None,
             #[cfg(feature = "test-hooks")]
             debug_boot_gate: None,
             #[cfg(feature = "test-hooks")]

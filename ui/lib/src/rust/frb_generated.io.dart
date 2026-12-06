@@ -237,6 +237,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiError dco_decode_ui_error(dynamic raw);
 
   @protected
+  UiExportFile dco_decode_ui_export_file(dynamic raw);
+
+  @protected
   UiExtension dco_decode_ui_extension(dynamic raw);
 
   @protected
@@ -597,6 +600,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
+
+  @protected
+  UiExportFile sse_decode_ui_export_file(SseDeserializer deserializer);
 
   @protected
   UiExtension sse_decode_ui_extension(SseDeserializer deserializer);
@@ -1032,6 +1038,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_export_file(UiExportFile self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_extension(UiExtension self, SseSerializer serializer);

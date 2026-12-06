@@ -605,6 +605,18 @@ pub struct UiTemplate {
     pub argument_hint: Option<String>,
 }
 
+/// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
+/// [`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
+/// cache's `export/` directory (Kotlin's `ExportFiles.staged` accepts nothing else),
+/// [`name`](Self::name) its file name (`<title> <yyyy-mm-dd>.md`, cleaned: the save picker's
+/// suggestion), [`bytes`](Self::bytes) its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExportFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: i64,
+}
+
 /// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
 /// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);

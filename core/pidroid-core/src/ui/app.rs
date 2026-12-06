@@ -27,12 +27,14 @@ use crate::ui::api::types::{
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
     UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiExportFile,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
 use crate::skills::SkillKey;
 use crate::ui::attachments;
+use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
 
 /// Most audit rows [`App::activity`] returns.
@@ -631,6 +633,61 @@ impl App {
     pub async fn prompt_templates(&self) -> Result<Vec<UiTemplate>, AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.prompt_templates().await?)
+    }
+
+    /// Conversation `conversation` as one Markdown file for Save and Share (plan 2f Task 5,
+    /// spec "Markdown export"), exported at `exported_at` (the phone's local time,
+    /// `yyyy-mm-dd hh:mm`, else [`AppError::Invalid`]): the runtime's `exportMarkdown`
+    /// ([`crate::agent::Agent::export_markdown`]; [`AppError::NotRunning`] without a runtime),
+    /// at most [`MAX_EXPORT_BYTES`] (checked again here: `LimitExceeded: the conversation is
+    /// over 8 MiB as Markdown`), staged as [`export_file_name`] in
+    /// [`AppConfig::export_staging`], which is emptied first. An unknown conversation is
+    /// [`AppError::Invalid`]. Trusted UI only; no host function reaches it.
+    ///
+    /// [`AppConfig::export_staging`]: crate::app::AppConfig::export_staging
+    pub async fn export_markdown(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+    ) -> Result<UiExportFile, AppError> {
+        check_conversation_id(conversation)?;
+        if !export_md::valid_exported_at(exported_at) {
+            return Err(AppError::Invalid(
+                "the export time is not yyyy-mm-dd hh:mm".into(),
+            ));
+        }
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let (title, markdown) = {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .export_markdown(conversation, exported_at)
+                .await
+                .map_err(|e| match e {
+                    AgentError::Runtime(RuntimeError::Js(m))
+                        if js_message(&m).starts_with("LimitExceeded:") =>
+                    {
+                        AppError::LimitExceeded(export_md::EXPORT_LIMIT_TEXT.into())
+                    }
+                    e => not_found(e),
+                })?
+        };
+        if markdown.len() > MAX_EXPORT_BYTES {
+            return Err(AppError::LimitExceeded(export_md::EXPORT_LIMIT_TEXT.into()));
+        }
+        let name = export_file_name(&title, &exported_at[..10]);
+        let bytes = markdown.len() as i64;
+        let (path, name) = tokio::task::spawn_blocking(move || {
+            export_md::stage(&staging, &name, &markdown).map(|p| (p, name))
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))??;
+        Ok(UiExportFile {
+            path: path.to_string_lossy().into_owned(),
+            name,
+            bytes,
+        })
     }
 
     /// Sends a surface's renderer message to the agent as a turn (plan 1d Task 16: upstream's

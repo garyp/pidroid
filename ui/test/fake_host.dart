@@ -20,6 +20,11 @@ class FakeHost implements Host {
   int? nextUptimeMs;
   List<StagedFile> nextAttachments = [];
 
+  /// What [pickSaveTarget] answers (`null`: the user cancelled).
+  String? nextSaveTarget;
+  HostError? copyError;
+  HostError? shareError;
+
   @override
   Future<String?> takeRoute() async {
     final r = pendingRoute;
@@ -93,5 +98,23 @@ class FakeHost implements Host {
   Future<List<StagedFile>> pickAttachments({required bool media}) async {
     calls.add('pickAttachments(${media ? 'media' : 'files'})');
     return nextAttachments;
+  }
+
+  @override
+  Future<String?> pickSaveTarget(String mime, String suggestedName) async {
+    calls.add('pickSaveTarget($mime, $suggestedName)');
+    return nextSaveTarget;
+  }
+
+  @override
+  Future<void> copyToTarget(String uri, String path) async {
+    calls.add('copyToTarget($uri, $path)');
+    if (copyError case final e?) throw e;
+  }
+
+  @override
+  Future<void> shareFile(String path, String mime) async {
+    calls.add('shareFile($path, $mime)');
+    if (shareError case final e?) throw e;
   }
 }

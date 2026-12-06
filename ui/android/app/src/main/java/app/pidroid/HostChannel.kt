@@ -15,24 +15,27 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import app.pidroid.core.Native
+import app.pidroid.device.DeviceProvider
 import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import io.flutter.plugin.common.BinaryMessenger
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
  * The Pigeon host API ([PidroidHostApi], `ui/pigeons/host.dart`; upstream-android-flutter.md
- * §3.1): routes, the `/shared` folders, backup and attachments. The blocking calls run on
- * Pigeon's background task queue (`@TaskQueue`); a picker's answer is staged or sent to the core
- * on [worker] and answered on the main thread. A failure answers `FlutterError("host",
+ * §3.1): routes, the `/shared` folders, backup, attachments and conversation exports. The
+ * blocking calls run on Pigeon's background task queue (`@TaskQueue`); a picker's answer is
+ * staged or sent to the core on [worker] and answered on the main thread. A failure answers `FlutterError("host",
  * <message>)`, the message being the core JSON's readable `message` (else its `error`) or the
  * exception's text; a picker the user backed out of answers `FlutterError("cancelled", …)`
- * (`pickExportTarget` answers `null`, `pickAttachments` an empty list).
+ * (`pickExportTarget` and `pickSaveTarget` answer `null`, `pickAttachments` an empty list).
  *
  * The pickers are Activity Result contracts (J2) that [MainActivity] registers in `onCreate`
- * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments]); their
- * callbacks are [onTreePicked], [onExportTarget], [onBackupPicked] and [onAttachmentsPicked].
+ * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments],
+ * [createMarkdown]); their callbacks are [onTreePicked], [onExportTarget], [onBackupPicked],
+ * [onAttachmentsPicked] and [onSaveTarget].
  * The API is set up on the engine's messenger once Flutter configures it ([attach]).
  *
  * Export picks the save target first and only then asks for the passphrase (J3). If the save
@@ -41,6 +44,10 @@ import java.util.concurrent.Executors
  * That route has no other source: an intent's route is only ever `inbox` or `chat:<id>`
  * ([deliverIntentRoute]), and `exportTo` writes only to the URI the save picker returned
  * ([exportTarget], [Routes]).
+ *
+ * A conversation's Markdown export (plan 2f Task 5) is staged by Rust in `cacheDir/export`;
+ * `copyToTarget` and `shareFile` take only such a file ([ExportFiles.staged]), and
+ * `copyToTarget` writes only to the URI the Markdown save picker just returned ([saveTarget]).
  */
 class HostChannel(private val activity: Activity) : PidroidHostApi {
     /** For blocking work: outlives a destroyed activity. */
@@ -63,6 +70,7 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
     private var pendingExport: ((Result<String?>) -> Unit)? = null
     private var pendingRestore: ((Result<Unit>) -> Unit)? = null
     private var pendingAttachments: ((Result<List<StagedFile>>) -> Unit)? = null
+    private var pendingSave: ((Result<String?>) -> Unit)? = null
 
     /** Guards [exportTarget], read on the task queue and written on the main thread. */
     private val lock = Any()
@@ -73,11 +81,19 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
      */
     private var exportTarget: String? = null
 
+    /**
+     * The save target [pickSaveTarget]'s picker returned, until a copy to it is attempted; the
+     * only URI `copyToTarget` writes to (guarded by [lock]). Not kept across a recreated
+     * activity: the Dart call that asked for it is gone with the engine.
+     */
+    private var saveTarget: String? = null
+
     lateinit var pickTree: ActivityResultLauncher<Uri?>
     lateinit var createExport: ActivityResultLauncher<String>
     lateinit var openBackup: ActivityResultLauncher<Array<String>>
     lateinit var pickMedia: ActivityResultLauncher<PickVisualMediaRequest>
     lateinit var pickDocuments: ActivityResultLauncher<Array<String>>
+    lateinit var createMarkdown: ActivityResultLauncher<String>
 
     /** Serves the API on [messenger] (the engine's). */
     fun attach(messenger: BinaryMessenger) {
@@ -185,6 +201,28 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
         if (open(callback, pendingAttachments, launch)) pendingAttachments = callback
     }
 
+    override fun pickSaveTarget(mime: String, suggestedName: String, callback: (Result<String?>) -> Unit) {
+        // One contract per type, registered in onCreate: only Markdown exports so far.
+        if (mime != MARKDOWN) return callback(Result.failure(failure("Unsupported type")))
+        if (open(callback, pendingSave) { createMarkdown.launch(suggestedName) }) pendingSave = callback
+    }
+
+    override fun copyToTarget(uri: String, path: String) {
+        synchronized(lock) {
+            if (!Routes.isPickedTarget(uri, saveTarget)) throw failure("Choose where to save the file first.")
+            // One attempt per pick.
+            saveTarget = null
+        }
+        host { copy(ExportFiles.staged(app, path), Uri.parse(uri)) }
+    }
+
+    override fun shareFile(path: String, mime: String) = host {
+        val file = ExportFiles.staged(app, path)
+        val args = JSONObject().put("realPath", file.path).put("mime", mime).put("name", file.name)
+        // The chooser starts only from the resumed activity, on this (main) thread.
+        if (!ResumedActivity.start(DeviceProvider.buildShareIntent(app, args))) throw failure("Open PiDroid to share.")
+    }
+
     /**
      * Opens a picker with [launch], unless the one [pending] answers is already up; on false,
      * [callback] is answered. The answer comes later, through the launcher's callback.
@@ -240,6 +278,20 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
         }
     }
 
+    /** `CreateDocument("text/markdown")`'s answer: the save target, or `null` when cancelled. */
+    fun onSaveTarget(uri: Uri?) {
+        val callback = pendingSave
+        pendingSave = null
+        if (callback == null) {
+            // The process died while the picker was up: no Dart call waits for it; the user saves again.
+            Log.i(TAG, "host: a save pick with no caller, dropped")
+            return
+        }
+        // A non-content URI is never a target (Routes.isPickedTarget refuses it anyway).
+        synchronized(lock) { saveTarget = uri?.toString()?.takeIf { it.startsWith("content://") } }
+        callback(Result.success(uri?.toString()))
+    }
+
     /** `OpenDocument`'s answer: stages the backup and hands over to `RestoreActivity` (this process exits). */
     fun onBackupPicked(uri: Uri?) {
         val callback = pendingRestore
@@ -293,6 +345,17 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
         null
     }
 
+    /** Writes [src] over the document at [target]; on failure the half-written document is deleted. */
+    private fun copy(src: File, target: Uri) {
+        try {
+            val out = app.contentResolver.openOutputStream(target, "wt") ?: throw HostFailure("Could not open the file to save to.")
+            out.use { o -> src.inputStream().use { it.copyTo(o) } }
+        } catch (e: Exception) {
+            Backup.discard(app, target)
+            throw e
+        }
+    }
+
     private fun export(uri: Uri, pass: String): String {
         // Backup.export deletes the target on any failure (the save picker's empty file too).
         val out = Backup.export(app, uri, pass)
@@ -339,6 +402,9 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
     companion object {
         /** The save picker's suggested name. */
         const val EXPORT_NAME = "pidroid-backup.age"
+
+        /** The one type [pickSaveTarget] saves (a conversation's Markdown export). */
+        const val MARKDOWN = "text/markdown"
 
         private const val TAG = "Pidroid"
         private const val STATE_EXPORT_TARGET = "app.pidroid.host.exportTarget"

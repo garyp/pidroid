@@ -140,6 +140,19 @@ class FakeGateway implements Gateway {
     nextSubmit,
   );
 
+  /// What [exportMarkdown] answers.
+  UiExportFile nextExportFile = const UiExportFile(
+    path: '/data/cache/export/Trip 2026-12-05.md',
+    name: 'Trip 2026-12-05.md',
+    bytes: 42,
+  );
+
+  @override
+  Future<UiExportFile> exportMarkdown(
+    String conversationId,
+    String exportedAt,
+  ) => _call('exportMarkdown($conversationId, $exportedAt)', nextExportFile);
+
   /// What [promptTemplates] answers.
   List<UiTemplate> nextTemplates = const [];
 

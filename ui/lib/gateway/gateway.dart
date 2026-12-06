@@ -87,6 +87,13 @@ abstract interface class Gateway {
   /// `AgentContentFrame`. Throws [UiError] (`not_running` while PiDroid starts).
   Future<List<UiTemplate>> promptTemplates();
 
+  /// Conversation [conversationId] as one Markdown file (plan 2f), staged by Rust in the
+  /// cache's `export/` directory (emptied first) for `Host.copyToTarget` or `Host.shareFile`.
+  /// [exportedAt] is the phone's local time, `yyyy-mm-dd hh:mm`. Throws [UiError]
+  /// (`not_running` while PiDroid starts; `invalid`; `limit`: `LimitExceeded: the conversation
+  /// is over 8 MiB as Markdown`).
+  Future<UiExportFile> exportMarkdown(String conversationId, String exportedAt);
+
   /// The skills as Settings → Skills lists them (plan 2d): name, description, source and
   /// state. The composer's picker offers those whose state is `on`. Names and descriptions are
   /// untrusted plain text: never Markdown.

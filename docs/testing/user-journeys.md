@@ -585,6 +585,18 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   expanded, upstream's `$1`, the `pidroid.user-input` entry with `template`) → mock → core
   conversation watch → UI (the user row's label).
 
+### J35. Save a conversation as Markdown
+
+- **Preconditions:** the J34 data dir; Chat shows J34's conversation (it holds the `write` tool row).
+- **Steps:** the app bar's **Conversation options** → **Save as Markdown…**; in the system save
+  picker, Show roots → `PiDroid test docs` → **SAVE** (as J18's `export_restore`).
+- **Expected:** the snackbar `Saved <name>` (`<title> <yyyy-mm-dd>.md`); the newest `.md` file in
+  the test docs folder starts with `# ` and holds `` **Tool `write`** `` and `J34-EXPANDED`.
+- **Crosses:** UI (the conversation menu) → frb `export_markdown` → JS (`exportMarkdown`, Durable's
+  raw entries) → core (8 MiB re-check, file name, `<cache>/export/` staging) → Pigeon
+  `pickSaveTarget` (`CreateDocument("text/markdown")`) → `copyToTarget` (`ExportFiles.staged`, the
+  picked URI only) → the provider's document → UI (the snackbar).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -687,6 +699,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call` |
 | J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_unreachable` |
 | J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |
+| J35 Save a conversation as Markdown | not (new in plan 2f; desktop `export_markdown.rs`, widget tests in `shell_test.dart`) | `ui:conversation_save_markdown` |
 
 ### Run notes
 

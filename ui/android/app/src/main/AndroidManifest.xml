@@ -83,9 +83,10 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":codemode" />
-        <!-- pidroid:device `share` (DeviceProvider): content URIs for files under vfs/files,
-             vfs/workspace and vfs/inbox only (res/xml/file_paths.xml), each readable only by the
-             app the user picks, through the share intent's per-URI grant. -->
+        <!-- pidroid:device `share` (DeviceProvider) and the conversation menu's Share as Markdown
+             (HostChannel.shareFile): content URIs for files under vfs/files, vfs/workspace,
+             vfs/inbox and the cache's staged export directory only (res/xml/file_paths.xml), each
+             readable only by the app the user picks, through the share intent's per-URI grant. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

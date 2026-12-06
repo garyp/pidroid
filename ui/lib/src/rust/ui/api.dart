@@ -125,6 +125,19 @@ Future<UiSubmitResult> submit({
 Future<List<UiTemplate>> promptTemplates() =>
     RustLib.instance.api.crateUiApiPromptTemplates();
 
+/// Conversation [conversation_id] as one Markdown file, staged in the cache's `export/`
+/// directory (emptied first) for the host's Save (`copyToTarget`) or Share (`shareFile`).
+/// [exported_at] is the phone's local time, `yyyy-mm-dd hh:mm`. Errors: `not_running` while
+/// PiDroid starts; `invalid` for a bad id or time, or an unknown conversation; `limit`
+/// (`LimitExceeded: the conversation is over 8 MiB as Markdown`).
+Future<UiExportFile> exportMarkdown({
+  required String conversationId,
+  required String exportedAt,
+}) => RustLib.instance.api.crateUiApiExportMarkdown(
+  conversationId: conversationId,
+  exportedAt: exportedAt,
+);
+
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
 /// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits
 /// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a

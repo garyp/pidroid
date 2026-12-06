@@ -220,6 +220,10 @@ fn init(
         cfg.cache_dir
             .join(crate::ui::attachments::STAGING_DIR),
     );
+    app_cfg.export_staging = Some(
+        cfg.cache_dir
+            .join(crate::ui::export_md::EXPORT_STAGING_DIR),
+    );
     let app = App::new(app_cfg);
     // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).
     crate::ui::api::attach(app.clone(), rt.handle().clone());

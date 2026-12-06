@@ -80,6 +80,15 @@ class RustGateway implements Gateway {
   Future<List<UiTemplate>> promptTemplates() => api.promptTemplates();
 
   @override
+  Future<UiExportFile> exportMarkdown(
+    String conversationId,
+    String exportedAt,
+  ) => api.exportMarkdown(
+    conversationId: conversationId,
+    exportedAt: exportedAt,
+  );
+
+  @override
   Future<List<UiSkill>> skills() => api.skills();
 
   @override

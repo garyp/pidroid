@@ -7,6 +7,7 @@ frb_hidden! {
     mod app;
     pub(crate) mod attachments;
     pub mod conversation;
+    pub mod export_md;
     mod inbox;
 }
 

@@ -1344,6 +1344,34 @@ impl Agent {
         crate::templates::cap_templates(&v).map_err(AgentError::BadResult)
     }
 
+    /// Conversation `conversation` as one Markdown file (plan 2f Task 5): the runtime's
+    /// `exportMarkdown` (`runtime-js/src/export-md.ts`), exported at `exported_at` (the phone's
+    /// local `yyyy-mm-dd hh:mm`, which the caller checked). Returns `(title, markdown)`, both
+    /// untrusted text; the caller re-checks the size. A non-decimal id is refused before the
+    /// runtime is called; the runtime's own refusals (`NotFound: …`, `LimitExceeded: …`) come
+    /// back as its errors.
+    pub async fn export_markdown(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+    ) -> Result<(String, String), AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self
+            .call("exportMarkdown", json!([conversation, exported_at]))
+            .await?;
+        let Value::Object(mut v) = v else {
+            return Err(AgentError::BadResult(
+                "exportMarkdown: not {title, markdown}".into(),
+            ));
+        };
+        match (v.remove("title"), v.remove("markdown")) {
+            (Some(Value::String(title)), Some(Value::String(markdown))) => Ok((title, markdown)),
+            _ => Err(AgentError::BadResult(
+                "exportMarkdown: not {title, markdown}".into(),
+            )),
+        }
+    }
+
     /// Tells the `mcp-http` built-in that Settings changed the configured MCP servers: it reads
     /// `mcp_config` again, closes and uninstalls the servers removed or changed, and starts the
     /// new ones (`mcpChanged`). Best effort: a failure is logged, and the next runtime reads the

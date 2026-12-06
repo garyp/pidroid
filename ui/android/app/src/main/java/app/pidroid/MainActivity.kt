@@ -40,6 +40,11 @@ class MainActivity : FlutterFragmentActivity() {
             host::onExportTarget,
         )
         host.openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument(), host::onBackupPicked)
+        // A conversation's Markdown export (plan 2f Task 5): Save as Markdown….
+        host.createMarkdown = registerForActivityResult(
+            ActivityResultContracts.CreateDocument(HostChannel.MARKDOWN),
+            host::onSaveTarget,
+        )
         // The composer's attach button (Task 11): the photo picker, up to the 8-attachment cap,
         // and the document picker.
         host.pickMedia = registerForActivityResult(

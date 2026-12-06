@@ -28,10 +28,10 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
-    UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink,
-    UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExportFile,
+    UiExtension, UiGrant, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
+    UiModel, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface,
+    UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -474,6 +474,18 @@ pub async fn submit(
 /// while PiDroid starts.
 pub async fn prompt_templates() -> Result<Vec<UiTemplate>, UiError> {
     run(|app| async move { app.prompt_templates().await }).await
+}
+
+/// Conversation [conversation_id] as one Markdown file, staged in the cache's `export/`
+/// directory (emptied first) for the host's Save (`copyToTarget`) or Share (`shareFile`).
+/// [exported_at] is the phone's local time, `yyyy-mm-dd hh:mm`. Errors: `not_running` while
+/// PiDroid starts; `invalid` for a bad id or time, or an unknown conversation; `limit`
+/// (`LimitExceeded: the conversation is over 8 MiB as Markdown`).
+pub async fn export_markdown(
+    conversation_id: String,
+    exported_at: String,
+) -> Result<UiExportFile, UiError> {
+    run(|app| async move { app.export_markdown(&conversation_id, &exported_at).await }).await
 }
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's

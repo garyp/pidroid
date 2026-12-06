@@ -66,6 +66,17 @@ String sendFailure(Object e) => switch (e) {
   _ => "Couldn't send that; try again.",
 };
 
+/// The type of a conversation's Markdown export (the host saves no other).
+const markdownMime = 'text/markdown';
+
+/// Now in the phone's local time as `yyyy-mm-dd hh:mm` (a Markdown export's time).
+String exportedAt([DateTime? at]) {
+  final t = at ?? DateTime.now();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year.toString().padLeft(4, '0')}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}';
+}
+
 /// A conversation id in a `chat:<id>` route (as Kotlin's `Routes` accepts it).
 final _conversationId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
@@ -369,6 +380,63 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
+  /// The conversation menu's Save as Markdown… (plan 2f): Rust exports the conversation shown
+  /// and stages the file; the system save picker (suggesting its name) picks where it goes,
+  /// then the host copies it there. Cancelling the picker does nothing.
+  Future<void> _saveMarkdown(String conversation) async {
+    try {
+      final file = await _gateway.exportMarkdown(conversation, exportedAt());
+      final target = await widget.host.pickSaveTarget(markdownMime, file.name);
+      if (target == null) return;
+      await widget.host.copyToTarget(target, file.path);
+      _tell('Saved ${file.name}');
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
+  /// The conversation menu's Share as Markdown (plan 2f): Rust exports the conversation shown
+  /// and stages the file; the host shows the share chooser for it.
+  Future<void> _shareMarkdown(String conversation) async {
+    try {
+      final file = await _gateway.exportMarkdown(conversation, exportedAt());
+      await widget.host.shareFile(file.path, markdownMime);
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
+  void _exportFailed(Object e) => switch (e) {
+    UiError(:final message) => _tell(message),
+    HostError(cancelled: true) => null,
+    HostError(:final message) => _tell(message),
+    _ => _tell('$e'),
+  };
+
+  /// The app bar's conversation menu while Chat shows a conversation: Share and Save as
+  /// Markdown, or a disabled `Starting…` while the runtime is not running.
+  List<Widget>? _actions() {
+    final current = _current;
+    if (_tab != ShellTab.chat || current == null) return null;
+    final running = _status.status == 'running';
+    return [
+      PopupMenuButton<String>(
+        tooltip: 'Conversation options',
+        onSelected: (item) => switch (item) {
+          'share' => _shareMarkdown(current),
+          'save' => _saveMarkdown(current),
+          _ => null,
+        },
+        itemBuilder: (_) => running
+            ? const [
+                PopupMenuItem(value: 'share', child: Text('Share as Markdown')),
+                PopupMenuItem(value: 'save', child: Text('Save as Markdown…')),
+              ]
+            : const [PopupMenuItem(enabled: false, child: Text('Starting…'))],
+      ),
+    ];
+  }
+
   Widget _page(ShellTab tab) => switch (tab) {
     ShellTab.home => HomePage(gateway: _gateway, host: widget.host),
     ShellTab.inbox => InboxPage(gateway: _gateway),
@@ -427,6 +495,7 @@ class _PidroidShellState extends State<PidroidShell> {
           child: const DrawerButton(),
         ),
         title: _title(),
+        actions: _actions(),
       ),
       drawer: ShellDrawer(
         gateway: _gateway,
