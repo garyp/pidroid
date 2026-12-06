@@ -284,7 +284,9 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text("${modelsText(_p.modelCount)} in PiDroid's built-in list"),
+            child: Text(
+              "${modelsText(_p.modelCount)} in PiDroid's built-in list",
+            ),
           ),
         ],
       ),
