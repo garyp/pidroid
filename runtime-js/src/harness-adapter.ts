@@ -639,14 +639,23 @@ export async function debugConfigureModel(id: string, modelId: string, provider_
  * check 0 of the no-fallback order meets it (Rust's `admit_model`). Its id.
  */
 export async function debugCreateModelless(): Promise<string> {
+  debugOnly();
   const { harness } = booted();
   const { model: _model, ...rest } = agentOptions ?? {};
   const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: rest }, BACKGROUND_CONTEXT);
   return String(c.id);
 }
 
-/** Whether `boot` ran with `debugTools` (`debugFailSetProviders` is refused otherwise). */
+/**
+ * Whether `boot` ran with `debugTools`. The provider debug exports (`debugFailSetProviders`, `debugCreateModelless`,
+ * `debugBootConfig`, `debugConfiguredModel`) are refused otherwise ([`debugOnly`]), so a release runtime answers none.
+ */
 let debugToolsOn = false;
+
+/** Throws `invalid: debug only` unless `boot` ran with `debugTools`. */
+function debugOnly(): void {
+  if (!debugToolsOn) throw new Error("invalid: debug only");
+}
 /** Test-only (`debugFailSetProviders`): `setProviders` throws before changing anything. */
 let failSetProviders = false;
 /** The boot config and the latest provider list as the runtime received them (`debugBootConfig`). */
@@ -668,12 +677,13 @@ export function setProviders(list: BootProvider[]): void {
 
 /** Test-only (`BootConfig.debugTools`): makes `setProviders` throw (`on`) or work again. */
 export function debugFailSetProviders(on: boolean): void {
-  if (!debugToolsOn) throw new Error("invalid: debug only");
+  debugOnly();
   failSetProviders = on === true;
 }
 
 /** Test-only: the boot config and the latest `setProviders` list, as JSON text, as the runtime received them. */
 export function debugBootConfig(): { boot: string | null; providers: string | null } {
+  debugOnly();
   return { boot: bootSeen ?? null, providers: providersSeen ?? null };
 }
 
@@ -783,6 +793,7 @@ async function configuredModel(conversationId?: string) {
 
 /** Test-only: the model whose image limits conversation `id` gets ([`configuredModel`]), or `null`. */
 export async function debugConfiguredModel(id: string): Promise<{ provider: string; id: string } | null> {
+  debugOnly();
   const m = await configuredModel(id);
   return m ? { provider: m.provider, id: m.id } : null;
 }

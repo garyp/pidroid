@@ -474,6 +474,29 @@ async fn unreadable_default_needs_a_pick() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// The provider debug exports answer only a runtime booted with its debug tools (final review:
+/// gate them with `debugToolsOn`); this one was not.
+#[tokio::test]
+async fn provider_debug_exports_need_debug_tools() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    for (export, args) in [
+        ("debugCreateModelless", "[]"),
+        ("debugBootConfig", "[]"),
+        ("debugConfiguredModel", r#"["2"]"#),
+        ("debugFailSetProviders", "[true]"),
+    ] {
+        let r = app
+            .with_agent(async |a| a.debug_call("agent", export, args).await)
+            .await
+            .unwrap();
+        let e = r.expect_err(export);
+        assert!(format!("{e}").contains("debug only"), "{export}: {e}");
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// A conversation whose model pi-ai no longer lists refuses input before it is admitted, until
 /// the user configures another.
 #[tokio::test]
@@ -704,7 +727,10 @@ fn ui_action(conversation: &str) -> pidroid_core::ui::api::types::UiRendererMess
 async fn admission_checks_cover_retry_and_ui_messages() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
-    let app = running(dir.path(), &server).await;
+    // `debugCreateModelless` (check 0) answers only a runtime booted with its debug tools.
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_tools = true;
+    let app = started(cfg).await;
     let model = row_models(&p()).remove(0).id;
 
     // Check 1: a removed provider.

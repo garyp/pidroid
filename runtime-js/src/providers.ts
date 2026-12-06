@@ -62,9 +62,10 @@ export function customModel(providerId: string, baseUrl: string, m: CustomModelD
 export const KEYLESS_AUTH = Object.freeze({ apiKey: "keyless", headers: Object.freeze({ Authorization: null }) });
 
 /**
- * A custom OpenAI-compatible provider (README L1346–1405): keyed, `envApiKeyAuth(name, [env])`, so `authContext.env`
- * answers `env` with the key's placeholder; keyless, an api-key auth that resolves configured with no key
- * ([`KEYLESS_AUTH`]) and asks no env name.
+ * A custom OpenAI-compatible provider (README L1346–1405): keyed, `envApiKeyAuth(name, [env])`, which returns the
+ * provider's stored credential first (`dist/auth/helpers.js` L16–19), so the key's placeholder reaches it through
+ * [`ProviderSet`]'s credential store (`authContext.env` answers nothing); keyless, an api-key auth that resolves
+ * configured with no key ([`KEYLESS_AUTH`]) and asks no env name.
  */
 export function customProvider(p: CustomProviderDef): Provider {
   const auth =
