@@ -3,7 +3,7 @@ import * as durable from "@earendil-works/pi-durable";
 import { Harness, createRegistry, AssistantEntry } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { BUILTIN_FACTORIES } from "./providers.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import * as durableTools from "@earendil-works/pi-durable/tools";
 import * as schema from "@earendil-works/pi-schema";
@@ -40,6 +40,7 @@ export {
   checkAgent,
   configureConversation,
   debugConfigureModel,
+  debugUseProviders,
   selectConversation,
   setConversationMeta,
   debugFork,
@@ -192,6 +193,6 @@ export const upstream = {
   AssistantEntry,
   SqliteStorage,
   createModels,
-  anthropicProvider,
+  BUILTIN_FACTORIES,
   BACKGROUND_CONTEXT,
 };

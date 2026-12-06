@@ -1,0 +1,57 @@
+[
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "origin": "https://api.anthropic.com",
+    "env": "ANTHROPIC_API_KEY",
+    "apis": [
+      "anthropic-messages"
+    ]
+  },
+  {
+    "id": "groq",
+    "name": "Groq",
+    "origin": "https://api.groq.com",
+    "env": "GROQ_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "mistral",
+    "name": "Mistral",
+    "origin": "https://api.mistral.ai",
+    "env": "MISTRAL_API_KEY",
+    "apis": [
+      "mistral-conversations"
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "origin": "https://api.openai.com",
+    "env": "OPENAI_API_KEY",
+    "apis": [
+      "openai-responses"
+    ]
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "origin": "https://openrouter.ai",
+    "env": "OPENROUTER_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "xai",
+    "name": "xAI",
+    "origin": "https://api.x.ai",
+    "env": "XAI_API_KEY",
+    "apis": [
+      "openai-responses"
+    ]
+  }
+]

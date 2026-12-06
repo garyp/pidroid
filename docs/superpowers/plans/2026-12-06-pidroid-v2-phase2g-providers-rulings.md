@@ -1,0 +1,128 @@
+# PiDroid v2 phase 2g: rulings
+
+Plan: [`2026-12-06-pidroid-v2-phase2g-providers.md`](2026-12-06-pidroid-v2-phase2g-providers.md). Spec:
+[`2026-12-06-pidroid-v2-phase2g-providers-design.md`](../specs/2026-12-06-pidroid-v2-phase2g-providers-design.md).
+
+## Task 1 spike
+
+Start commit 376f535 (2026-12-06). Each candidate's pi-ai 1.8.0 factory was bundled into the real agent bundle and run
+on the real runtime (QuickJS, the fetch shim, Rust egress) against a loopback mock (`origin_rewrites`), with `test-key`
+bound to the row's header and origin. Tests: `core/pidroid-core/tests/provider_spike.rs` (`spike_providers`, one
+table-driven test over every row; `spike_openrouter_two_headers`; `spike_cold_boot_ms`), `runtime-js/test/providers.test.mjs`,
+`runtime-js/test/bundle.test.mjs` `bundle_within_provider_budget`.
+
+Each run: a streamed text turn (the transcript has the answer), a tool call (`debug_count`) whose result a second request
+carries, an abort mid-stream (`Step::Gate` holds the stream; `debugAbort`), and an image input (a JPEG from the inbox;
+the request body holds its base64) when the catalog model takes images. Every request is checked: the key only in the
+row's header with its prefix (keyless: no `authorization` header and no key anywhere), never in the path, query or
+body; the audit has no `PlaceholderRefused` and no egress row to any other origin. Every row runs the same checks,
+Anthropic included (C21): the agent boots with the pre-2g provider configuration (its boot gate still needs that key
+until Task 3), then that key is removed for every other row, so each row passes on its own key and origin only.
+
+### Baseline
+
+| What | Value |
+|---|---|
+| `dist/agent.mjs` at 376f535 | **4,360,224 bytes** |
+| Desktop cold boot (release, bytecode, `Agent::start` from a fresh data dir, median of 5) | **674 ms**: the median of four runs' medians (638.4, 641.5, 706.3, 766.6 ms), interleaved with the spike builds below |
+
+Desktop boot is noisy: the same baseline binary measured 1131–1372 ms medians earlier in the session under other load.
+The builds were therefore measured interleaved, 4 rounds of (baseline, required, all, shipped), from saved test
+binaries of each build.
+
+### Results
+
+Marginal bytes: each candidate built alone on top of the required build (5,526,726 bytes in that series); totals are
+`wc -c dist/agent.mjs`.
+
+| Candidate | API(s) | Header slot(s) (C1) | Runs | Marginal bytes | Notes |
+|---|---|---|---|---|---|
+| `openai` SDK + `openai-completions` (required, C17) | openai-completions | `authorization: Bearer ` | pass (custom keyed, custom keyless) | **+1,166,663** over the baseline (`openai` 1,082,848 + `api:openai-completions` 49,583 + helpers) | No fetch-shim fix needed. Keyless needed a JS-side fix (below). |
+| Anthropic | anthropic-messages | `x-api-key` | pass | 0 (in the baseline) | Ordinary row (C21). |
+| Google Gemini | google-generative-ai | `x-goog-api-key` | **pass** | **+1,125,234** (`@google/genai` 1,067,902) | Key sent in `x-goog-api-key`, never in `?key=`. **Dropped on the budget** (largest marginal, C15). |
+| Groq | openai-completions | `authorization: Bearer ` | pass | +3,018 | Default model is text-only, so no image turn. |
+| Mistral | mistral-conversations | `authorization: Bearer ` | pass | +38,288 | Plain `fetch` + SSE, no SDK. |
+| OpenAI | openai-responses (+ openai-decisions classifiers) | `authorization: Bearer ` | pass | +85,081 | |
+| OpenRouter | anthropic-messages + openai-completions | `authorization: Bearer ` and `x-api-key` | pass (both APIs) | +335,126 | Its 412-model catalog is most of it. Each API sends only its own header (`spike_openrouter_two_headers`). |
+| xAI | openai-responses | `authorization: Bearer ` | pass | +46,617 | |
+
+Candidate marginals overlap (OpenAI and xAI share `openai-responses`; OpenRouter reuses `anthropic-messages`), so they
+sum to more than the joint figure.
+
+### Budget
+
+| Build | `dist/agent.mjs` | vs baseline | Boot medians (ms, 4 rounds) | Boot (median of medians) |
+|---|---|---|---|---|
+| Baseline (376f535) | 4,360,224 | — | 638.4, 766.6, 641.5, 706.3 | 674 |
+| Required (Anthropic + `customProvider`) | 5,526,887 | **+1,166,663** (≤ 3,000,000, C17) | 828.3, 683.2, 655.4, 814.0 | 749 (**+11%**, ≤ 40%) |
+| All passing candidates | 7,112,653 | optional **+1,585,766 over required: over C15's 1,500,000** | 739.9, 700.2, 733.3, 837.4 | 737 (−2% vs required) |
+| **Shipped** (all but Google) | **5,987,862** | optional **+460,975** over required (≤ 1,500,000); +1,627,638 over the baseline | 673.7, 721.2, 677.5, 786.8 | 699 (−7% vs required; +4% vs baseline) |
+
+- **C17 (required):** +1.17 MB and about +11% boot: within +3 MB and +40%. The phase goes on.
+- **C15 (optional):** all candidates together were 85,766 bytes over +1.5 MB; Google Gemini (largest marginal, about
+  1.1 MB, almost all `@google/genai`) was dropped. The rest add 0.46 MB. Their boot difference is below the
+  measurement noise (about ±15% between rounds of the same binary), well inside +25%.
+- **Bytes, not boot, decide on desktop:** the bundle is QuickJS bytecode, and its load is a small part of
+  `Agent::start`. Task 9 re-measures on the emulator (plan Decision 2).
+- The checks: `bundle_within_provider_budget` (bytes ≤ 4,360,224 + 3,000,000 + 1,500,000; every shipped factory, the
+  `openai` SDK and `openai-completions` in the output) and `spike_cold_boot_ms` (median ≤ 674 × 1.40 × 1.25 =
+  1179.5 ms; the shipped build measured 912.9 ms in the final run, ratio 1.35, on a loaded machine).
+
+### Shipped built-in table
+
+`runtime-js/test/fixtures/providers/builtin-table.json`, alphabetical by name (display order only, C21). Task 2's Rust
+table must equal it.
+
+| id | name | origin | env (factory) | apis | header slots (C1) |
+|---|---|---|---|---|---|
+| `anthropic` | Anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | anthropic-messages | `x-api-key` |
+| `groq` | Groq | `https://api.groq.com` | `GROQ_API_KEY` | openai-completions | `authorization: Bearer ` |
+| `mistral` | Mistral | `https://api.mistral.ai` | `MISTRAL_API_KEY` | mistral-conversations | `authorization: Bearer ` |
+| `openai` | OpenAI | `https://api.openai.com` | `OPENAI_API_KEY` | openai-responses | `authorization: Bearer ` |
+| `openrouter` | OpenRouter | `https://openrouter.ai` | `OPENROUTER_API_KEY` | anthropic-messages, openai-completions | `authorization: Bearer ` and `x-api-key` |
+| `xai` | xAI | `https://api.x.ai` | `XAI_API_KEY` | openai-responses | `authorization: Bearer ` |
+
+`runtime-js/src/providers.ts` `BUILTIN_FACTORIES` imports exactly these factories; Google's import is removed, so it is
+not bundled (adding it back later is one import and one row, if the budget allows).
+
+**Journey rows (Decision 12):** A = `groq`, B = `mistral` (the first two shipped rows that are not Anthropic). Groq is
+also the Bearer OpenAI-compatible built-in J37 uses (preflight P8).
+
+### Paths and SSE shapes per API
+
+The mock fixtures are `core/pidroid-core/tests/fixtures/providers/<api>/{text,tool}.sse` (hand-written, plan Decision
+11). Task 12's `MockServer.kt` follows these paths and shapes.
+
+| API | Path the SDK posts to (`<origin>` + ) | Key header | SSE shape |
+|---|---|---|---|
+| anthropic-messages (Anthropic) | `/v1/messages` | `x-api-key: <key>` | named events `message_start`, `content_block_start/delta/stop`, `message_delta`, `message_stop`; tool: a `tool_use` block with `input_json_delta` |
+| anthropic-messages (OpenRouter, base `https://openrouter.ai/api`) | `/api/v1/messages` | `x-api-key: <key>` | as above |
+| openai-completions (Groq, base `/openai/v1`) | `/openai/v1/chat/completions` | `authorization: Bearer <key>` | `data:` `chat.completion.chunk` objects (`choices[0].delta.content`, `delta.tool_calls[]`, `finish_reason` `stop`/`tool_calls`, `usage`), then `data: [DONE]` |
+| openai-completions (OpenRouter, base `/api/v1`) | `/api/v1/chat/completions` | `authorization: Bearer <key>` | as above |
+| openai-completions (custom, base `<baseUrl>`) | `<base path>/chat/completions` | `authorization: Bearer <key>`; keyless: none | as above |
+| openai-responses (OpenAI, xAI; base `/v1`) | `/v1/responses` | `authorization: Bearer <key>` | `event:`/`data:` pairs `response.created`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta/done`, `response.output_item.done`, `response.completed` (with `usage`); tool: a `function_call` item with `response.function_call_arguments.delta/done` |
+| mistral-conversations (Mistral) | `/v1/chat/completions` | `authorization: Bearer <key>` | `data:` chunks of the chat-completion shape (`api/mistral-conversations.js` L420–560), then `data: [DONE]` |
+| google-generative-ai (not shipped) | `/v1beta/models/<model>:streamGenerateContent?alt=sse` | `x-goog-api-key: <key>` | `data:` `{candidates:[{content:{parts:[{text}|{functionCall}]},finishReason}],usageMetadata}` |
+
+Each tool result travels back as: anthropic `tool_result`; openai-completions `{"role":"tool","tool_call_id":…}`;
+openai-responses `function_call_output`; mistral `{"role":"tool",…}`; google `functionResponse`.
+
+### Fixes and findings
+
+- **No fetch-shim fix was needed.** Every SDK (`openai` 7.59.0, `@anthropic-ai/sdk`, `@google/genai` 3.6.1) and
+  Mistral's plain `fetch` ran on QuickJS with the existing shim, including streaming and abort.
+- **Upstream's keyless pattern fails in pi-ai 1.8.0.** README L1371–1374 (`resolve: async () => ({ auth: {} })`) gives
+  every request `No API key for provider: <id>`: `openai-completions` needs a key or a non-empty `authorization` header
+  (`dist/api/openai-completions.js` L37–43, `getClientApiKey`). `customProvider` keyless therefore resolves
+  `{ apiKey: "keyless", headers: { Authorization: null } }` (`KEYLESS_AUTH`): the SDK gets a fixed non-secret key, and
+  the `null` header removes its `Authorization` header (`createClient` merges request headers into the SDK's
+  `defaultHeaders`, L472–504). The spike checks the keyless request carries no `authorization` header at all. This
+  changes the brief's `keyless resolves { auth: {} }` test to the new shape.
+- **`customModel` diverges from upstream in one field:** `maxTokens` is cut to the context window (spec Caps table);
+  upstream keeps 16384 (`provider-composer.js` L84–117; recorded case "with contextWindow 4096").
+- **No candidate sent a request anywhere but its own origin** (no identity or telemetry calls), and none put the key
+  in a URL.
+- **Boot is no longer Anthropic-specific in JS** (owner direction, C21): `boot` takes the configured provider's factory
+  from `BUILTIN_FACTORIES` instead of importing `anthropicProvider`; no runtime code outside the table names a provider.
+  Rust's boot gate still needs the pre-2g provider key (`ProviderConfig::anthropic()`) until Task 3.
+- `test_support::Recorded` gained `query` so the spike can check that no URL carries a key.

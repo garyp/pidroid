@@ -345,3 +345,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "package_import"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "provider_spike"
+required-features = ["test-hooks"]

@@ -36,6 +36,8 @@ pub enum Step {
 pub struct Recorded {
     pub method: String,
     pub path: String,
+    /// The request URI's query, without the `?` (empty when it has none).
+    pub query: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -129,6 +131,7 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
     sh.recorded.lock().unwrap().push(Recorded {
         method: parts.method.to_string(),
         path: path.clone(),
+        query: parts.uri.query().unwrap_or_default().to_string(),
         headers: parts
             .headers
             .iter()
@@ -312,6 +315,7 @@ mod tests {
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].method, "POST");
         assert_eq!(recs[0].path, "/v1/messages");
+        assert_eq!(recs[0].query, "beta=true");
         assert_eq!(recs[0].body, b"hi");
         assert!(recs[0].headers.contains(&("x-api-key".into(), "k".into())));
     }

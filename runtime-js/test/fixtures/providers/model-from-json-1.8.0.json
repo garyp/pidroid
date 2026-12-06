@@ -1,0 +1,120 @@
+{
+  "source": "@earendil-works/pi-coding-agent@1.8.0 dist/core/provider-composer.js modelFromJson",
+  "cases": [
+    {
+      "label": "id only",
+      "providerId": "custom-x",
+      "baseUrl": "http://192.168.1.20:11434/v1",
+      "input": {
+        "id": "qwen2.5-coder:7b"
+      },
+      "upstream": {
+        "id": "qwen2.5-coder:7b",
+        "name": "qwen2.5-coder:7b",
+        "api": "openai-completions",
+        "provider": "custom-x",
+        "baseUrl": "http://192.168.1.20:11434/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "contextWindow": 128000,
+        "maxTokens": 16384,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        }
+      }
+    },
+    {
+      "label": "with name",
+      "providerId": "custom-x",
+      "baseUrl": "http://192.168.1.20:11434/v1",
+      "input": {
+        "id": "library/llava@q4",
+        "name": "LLaVA"
+      },
+      "upstream": {
+        "id": "library/llava@q4",
+        "name": "LLaVA",
+        "api": "openai-completions",
+        "provider": "custom-x",
+        "baseUrl": "http://192.168.1.20:11434/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "contextWindow": 128000,
+        "maxTokens": 16384,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        }
+      }
+    },
+    {
+      "label": "with contextWindow 4096",
+      "providerId": "custom-x",
+      "baseUrl": "http://192.168.1.20:11434/v1",
+      "input": {
+        "id": "tiny",
+        "contextWindow": 4096
+      },
+      "upstream": {
+        "id": "tiny",
+        "name": "tiny",
+        "api": "openai-completions",
+        "provider": "custom-x",
+        "baseUrl": "http://192.168.1.20:11434/v1",
+        "reasoning": false,
+        "input": [
+          "text"
+        ],
+        "contextWindow": 4096,
+        "maxTokens": 16384,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        }
+      }
+    },
+    {
+      "label": "with images",
+      "providerId": "custom-x",
+      "baseUrl": "http://192.168.1.20:11434/v1",
+      "input": {
+        "id": "vision",
+        "input": [
+          "text",
+          "image"
+        ]
+      },
+      "upstream": {
+        "id": "vision",
+        "name": "vision",
+        "api": "openai-completions",
+        "provider": "custom-x",
+        "baseUrl": "http://192.168.1.20:11434/v1",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "contextWindow": 128000,
+        "maxTokens": 16384,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0
+        }
+      }
+    }
+  ]
+}

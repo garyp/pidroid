@@ -1,0 +1,97 @@
+// PiDroid's providers (plan 2g Task 1): `src/providers.ts`. The built-in table fixture (test/fixtures/providers/
+// builtin-table.json, the shipped rows, alphabetical by name) is what Rust's built-in table must equal (Task 2); here each
+// row is checked against the pi-ai factory the bundle ships. The custom-model defaults are compared with upstream's
+// `modelFromJson`, recorded from pi-coding-agent 1.8.0 by `scripts/providers-parity.mjs` (see its header).
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "providers-test-"));
+const bundled = path.join(work, "providers.mjs");
+await build({
+  entryPoints: ["src/providers.ts"],
+  outfile: bundled,
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  logLevel: "silent",
+});
+const { BUILTIN_FACTORIES, customModel, customProvider } = await import(pathToFileURL(bundled).href);
+test.after(() => fs.rmSync(work, { recursive: true, force: true }));
+
+const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
+const UPSTREAM = JSON.parse(fs.readFileSync("test/fixtures/providers/model-from-json-1.8.0.json", "utf8"));
+
+/** Resolves `provider`'s api-key auth with an env that answers `answers` and records every name asked. */
+async function resolveAuth(provider, answers = {}) {
+  const asked = [];
+  const ctx = {
+    env: async n => {
+      asked.push(n);
+      return answers[n];
+    },
+    fileExists: async () => false,
+  };
+  const result = await provider.auth.apiKey.resolve({ ctx, credential: undefined, signal: new AbortController().signal });
+  return { asked, result };
+}
+
+test("builtin_parity", async () => {
+  assert.deepEqual(TABLE.map(r => r.id), Object.keys(BUILTIN_FACTORIES), "the table lists exactly the shipped factories, in order");
+  for (const row of TABLE) {
+    const provider = BUILTIN_FACTORIES[row.id]();
+    assert.equal(provider.id, row.id);
+    assert.ok(provider.getModels().length > 0, `${row.id} has chat models`);
+    assert.equal(new URL(provider.baseUrl).origin, row.origin, `${row.id} origin`);
+    const { asked, result } = await resolveAuth(provider, { [row.env]: `pidroid-secret:provider-${row.id}` });
+    assert.ok(asked.includes(row.env), `${row.id} asks ${row.env}: ${asked}`);
+    assert.equal(result?.auth?.apiKey, `pidroid-secret:provider-${row.id}`, `${row.id} sends the placeholder as its key`);
+    // Each chat model's API is one the row lists (so its header slots cover it), and on the row's origin.
+    for (const m of provider.getModels()) {
+      assert.ok(row.apis.includes(m.api), `${row.id} model ${m.id} uses ${m.api}`);
+      assert.equal(new URL(m.baseUrl).origin, row.origin, `${row.id} model ${m.id} origin`);
+    }
+  }
+});
+
+test("table_alphabetical", () => {
+  // Display order only (C21): by name, ignoring case.
+  const names = TABLE.map(r => r.name);
+  assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })));
+  for (const row of TABLE) assert.deepEqual(Object.keys(row), ["id", "name", "origin", "env", "apis"], `${row.id}: the fixture's shape`);
+});
+
+test("custom_model_defaults_match_upstream", () => {
+  assert.equal(UPSTREAM.cases.length, 4);
+  for (const c of UPSTREAM.cases) {
+    const m = customModel(c.providerId, c.baseUrl, c.input);
+    for (const f of ["id", "name", "api", "provider", "baseUrl", "reasoning", "input", "contextWindow", "cost"]) {
+      assert.deepEqual(m[f], c.upstream[f], `${c.label}: ${f}`);
+    }
+    // The one divergence (spec Caps table): maxTokens is cut to the context window.
+    assert.equal(m.maxTokens, Math.min(c.upstream.maxTokens, c.upstream.contextWindow), `${c.label}: maxTokens`);
+  }
+});
+
+test("custom_provider_keyed_and_keyless", async () => {
+  const models = [{ id: "qwen2.5-coder:7b" }, { id: "vision", input: ["text", "image"] }];
+  const keyed = customProvider({ id: "custom-x", name: "x", baseUrl: "http://192.168.1.20:11434/v1", env: "PIDROID_PROVIDER_78", models });
+  assert.equal(keyed.id, "custom-x");
+  assert.deepEqual(keyed.getModels().map(m => [m.id, m.api, m.provider, m.baseUrl]), [
+    ["qwen2.5-coder:7b", "openai-completions", "custom-x", "http://192.168.1.20:11434/v1"],
+    ["vision", "openai-completions", "custom-x", "http://192.168.1.20:11434/v1"],
+  ]);
+  const k = await resolveAuth(keyed, { PIDROID_PROVIDER_78: "pidroid-secret:provider-custom-x" });
+  assert.deepEqual(k.asked, ["PIDROID_PROVIDER_78"]);
+  assert.equal(k.result.auth.apiKey, "pidroid-secret:provider-custom-x");
+
+  const keyless = customProvider({ id: "custom-y", name: "y", baseUrl: "http://192.168.1.20:8080/v1", models });
+  const n = await resolveAuth(keyless, { PIDROID_PROVIDER_79: "pidroid-secret:provider-custom-y" });
+  assert.deepEqual(n.asked, [], "keyless asks no env name");
+  // No key: the SDK's Authorization header is removed (src/providers.ts KEYLESS_AUTH); the fixed key is not a secret.
+  assert.deepEqual(n.result.auth, { apiKey: "keyless", headers: { Authorization: null } });
+});

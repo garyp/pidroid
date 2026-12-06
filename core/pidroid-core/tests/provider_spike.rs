@@ -1,0 +1,643 @@
+//! Phase 2g Task 1: the provider spike (spec "Task 1: the provider spike", C1, C15, C17; plan Decision 2).
+//!
+//! Each built-in provider row and a custom `openai-completions` provider (keyed and keyless) runs on the real runtime
+//! (QuickJS, the fetch shim, Rust egress) against a loopback mock: `origin_rewrites` maps the row's origin to the mock,
+//! the key `test-key` is bound to the row's header and origin, the runtime registers the provider with
+//! `debugUseProviders` (the factory the bundle ships, or `customProvider`), and `net:<origin>` is granted so the
+//! pre-2g single model origin does not matter. Every row is an ordinary row: the agent boots with the pre-2g provider
+//! configuration (its boot gate still needs that key), then that key is removed for every other row, so a row passes
+//! only on its own key and origin. Four turns per row: streamed text, a tool call and its result, an abort mid-stream,
+//! and an image input when the row's model takes images. The SSE bodies are hand-written per API
+//! (`tests/fixtures/providers/<api>/`, plan Decision 11: pi-ai 1.8.0 ships no test fixtures).
+//!
+//! `spike_cold_boot_ms` measures cold boot (desktop `Agent::start` wall time from a fresh data directory, bytecode
+//! bundle, median of 5) and asserts it against the C17 and C15 budget.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{test_config, tool_results, within};
+use pidroid_core::agent::Agent;
+use pidroid_core::broker::capability::{Capability, Mode};
+use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::egress::SecretBinding;
+use pidroid_core::policy::PolicyStore;
+use serde_json::json;
+use test_support::{Recorded, ScriptedServer, Step};
+
+/// The dummy key; never a real one.
+const KEY: &str = common::TEST_KEY;
+
+/// The answer text of every `text.sse` fixture.
+const ANSWER: &str = "Spike answer.";
+
+/// One API's wire shape in the mock: its SSE fixtures, and what a request body holds when it carries a tool result.
+struct Api {
+    name: &'static str,
+    text: &'static str,
+    tool: &'static str,
+    tool_result_marker: &'static str,
+}
+
+const ANTHROPIC_MESSAGES: Api = Api {
+    name: "anthropic-messages",
+    text: include_str!("fixtures/providers/anthropic-messages/text.sse"),
+    tool: include_str!("fixtures/providers/anthropic-messages/tool.sse"),
+    tool_result_marker: "\"tool_result\"",
+};
+const OPENAI_COMPLETIONS: Api = Api {
+    name: "openai-completions",
+    text: include_str!("fixtures/providers/openai-completions/text.sse"),
+    tool: include_str!("fixtures/providers/openai-completions/tool.sse"),
+    tool_result_marker: "\"tool_call_id\":\"call_spike\"",
+};
+const OPENAI_RESPONSES: Api = Api {
+    name: "openai-responses",
+    text: include_str!("fixtures/providers/openai-responses/text.sse"),
+    tool: include_str!("fixtures/providers/openai-responses/tool.sse"),
+    tool_result_marker: "\"function_call_output\"",
+};
+const MISTRAL_CONVERSATIONS: Api = Api {
+    name: "mistral-conversations",
+    text: include_str!("fixtures/providers/mistral-conversations/text.sse"),
+    tool: include_str!("fixtures/providers/mistral-conversations/tool.sse"),
+    tool_result_marker: "\"role\":\"tool\"",
+};
+
+/// How the row authenticates.
+#[derive(Clone, Copy)]
+enum Auth {
+    /// The key in `header`, after `prefix`, toward the row's origin; `env` is what pi-ai asks for it.
+    Keyed {
+        env: &'static str,
+        header: &'static str,
+        prefix: &'static str,
+    },
+    /// No key at all (a keyless custom provider).
+    Keyless,
+}
+
+/// One spike row: a built-in provider (by pi-ai id) or the custom provider.
+struct Row {
+    /// The label in the results; for a built-in, the pi-ai provider id (with the API when one provider has two).
+    label: &'static str,
+    /// The pi-ai provider id `debugUseProviders` registers.
+    provider: &'static str,
+    /// The row's origin; `None`: the mock's own (a custom provider at `<mock>/v1`).
+    origin: Option<&'static str>,
+    auth: Auth,
+    api: &'static Api,
+    model: &'static str,
+    /// The path the API posts to on the origin.
+    path: &'static str,
+    /// Whether `model` takes images in pi-ai's catalog (the image turn runs only then).
+    images: bool,
+    /// For the custom provider: its definition is built from the mock's origin.
+    custom: bool,
+}
+
+const fn keyed(env: &'static str, header: &'static str, prefix: &'static str) -> Auth {
+    Auth::Keyed {
+        env,
+        header,
+        prefix,
+    }
+}
+
+/// The shipped built-in rows, alphabetical by name as the table (display order only, C21), OpenRouter twice, once per
+/// API (C1); then the custom provider, keyed and keyless. Google Gemini passed too and was dropped on the budget (C15).
+const ROWS: &[Row] = &[
+    Row {
+        label: "anthropic",
+        provider: "anthropic",
+        origin: Some("https://api.anthropic.com"),
+        auth: keyed("ANTHROPIC_API_KEY", "x-api-key", ""),
+        api: &ANTHROPIC_MESSAGES,
+        model: "claude-haiku-5-5",
+        path: "/v1/messages",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "groq",
+        provider: "groq",
+        origin: Some("https://api.groq.com"),
+        auth: keyed("GROQ_API_KEY", "authorization", "Bearer "),
+        api: &OPENAI_COMPLETIONS,
+        model: "openai/gpt-oss-120b",
+        path: "/openai/v1/chat/completions",
+        images: false,
+        custom: false,
+    },
+    Row {
+        label: "mistral",
+        provider: "mistral",
+        origin: Some("https://api.mistral.ai"),
+        auth: keyed("MISTRAL_API_KEY", "authorization", "Bearer "),
+        api: &MISTRAL_CONVERSATIONS,
+        model: "mistral-medium-latest",
+        path: "/v1/chat/completions",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "openai",
+        provider: "openai",
+        origin: Some("https://api.openai.com"),
+        auth: keyed("OPENAI_API_KEY", "authorization", "Bearer "),
+        api: &OPENAI_RESPONSES,
+        model: "gpt-6.2-sol",
+        path: "/v1/responses",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "openrouter/anthropic-messages",
+        provider: "openrouter",
+        origin: Some("https://openrouter.ai"),
+        auth: keyed("OPENROUTER_API_KEY", "x-api-key", ""),
+        api: &ANTHROPIC_MESSAGES,
+        model: "anthropic/claude-fable-5",
+        path: "/api/v1/messages",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "openrouter/openai-completions",
+        provider: "openrouter",
+        origin: Some("https://openrouter.ai"),
+        auth: keyed("OPENROUTER_API_KEY", "authorization", "Bearer "),
+        api: &OPENAI_COMPLETIONS,
+        model: "moonshotai/kimi-k2.7-code",
+        path: "/api/v1/chat/completions",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "xai",
+        provider: "xai",
+        origin: Some("https://api.x.ai"),
+        auth: keyed("XAI_API_KEY", "authorization", "Bearer "),
+        api: &OPENAI_RESPONSES,
+        model: "grok-4.7",
+        path: "/v1/responses",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "custom-keyed",
+        provider: "custom-spike",
+        origin: None,
+        auth: keyed(CUSTOM_ENV, "authorization", "Bearer "),
+        api: &OPENAI_COMPLETIONS,
+        model: "spike-model",
+        path: "/v1/chat/completions",
+        images: true,
+        custom: true,
+    },
+    Row {
+        label: "custom-keyless",
+        provider: "custom-spike",
+        origin: None,
+        auth: Auth::Keyless,
+        api: &OPENAI_COMPLETIONS,
+        model: "spike-model",
+        path: "/v1/chat/completions",
+        images: true,
+        custom: true,
+    },
+];
+
+/// The custom provider's env name: `PIDROID_PROVIDER_` + the hex of its name `spike` (plan Decision 7).
+const CUSTOM_ENV: &str = "PIDROID_PROVIDER_7370696B65";
+
+/// The pre-2g configured provider's secret, removed for every other row once the agent has booted.
+const BOOT_SECRET: &str = "anthropic";
+
+fn row(label: &str) -> &'static Row {
+    ROWS.iter().find(|r| r.label == label).unwrap()
+}
+
+/// The steps of SSE answer `fixture`: one chunk per event, then the end; with `gate`, the stream holds after its first
+/// event until the gate opens.
+fn script(fixture: &str, gate: Option<Arc<tokio::sync::Notify>>) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for (i, ev) in fixture.split_inclusive("\n\n").enumerate() {
+        steps.push(Step::Chunk(ev.as_bytes().to_vec()));
+        if i == 0 {
+            if let Some(g) = &gate {
+                steps.push(Step::Gate(g.clone()));
+            }
+        }
+    }
+    steps.push(Step::End);
+    steps
+}
+
+fn ensure(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+    if ok {
+        Ok(())
+    } else {
+        Err(what())
+    }
+}
+
+/// A small JPEG in the VFS inbox of `conversation`; its VFS path.
+fn inbox_image(data_dir: &std::path::Path, conversation: &str) -> String {
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([x as u8 * 4, y as u8 * 5, 90])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let rel = format!("inbox/attachments/{conversation}/20261206-120000-spike/photo.jpg");
+    let on_disk = data_dir.join("vfs").join(&rel);
+    std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+    std::fs::write(&on_disk, &jpeg).unwrap();
+    format!("/{rel}")
+}
+
+/// A new conversation on `r`'s model, selected (so `debugAbort` reaches it).
+async fn conversation(agent: &Agent, r: &Row) -> Result<String, String> {
+    let conv = agent
+        .create_conversation()
+        .await
+        .map_err(|e| e.to_string())?;
+    agent
+        .select_conversation(&conv)
+        .await
+        .map_err(|e| e.to_string())?;
+    let args = json!([conv, r.model, r.provider]).to_string();
+    agent
+        .debug_call("agent", "debugConfigureModel", &args)
+        .await
+        .map_err(|e| format!("debugConfigureModel: {e}"))?;
+    Ok(conv)
+}
+
+/// Whether the transcript of `conv` has `text` in an assistant line.
+async fn answered(agent: &Agent, conv: &str, text: &str) -> Result<bool, String> {
+    let lines = agent
+        .transcript_of(Some(conv))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(lines
+        .iter()
+        .any(|(role, t)| role == "assistant" && t.contains(text)))
+}
+
+/// The key checks on every request the mock saw: the key only in the row's header with its prefix (keyless: no
+/// `authorization` and no key anywhere), and never in the path or query.
+fn check_requests(r: &Row, recs: &[Recorded]) -> Result<(), String> {
+    ensure(!recs.is_empty(), || "the mock saw no request".into())?;
+    for (i, rec) in recs.iter().enumerate() {
+        let url = format!("{}?{}", rec.path, rec.query);
+        ensure(!url.contains(KEY) && !rec.query.contains("key="), || {
+            format!("request {i}: key in the URL {url}")
+        })?;
+        ensure(!String::from_utf8_lossy(&rec.body).contains(KEY), || {
+            format!("request {i}: key in the body")
+        })?;
+        match r.auth {
+            Auth::Keyed { header, prefix, .. } => {
+                let want = format!("{prefix}{KEY}");
+                ensure(
+                    rec.headers.iter().any(|(k, v)| k == header && *v == want),
+                    || format!("request {i}: no `{header}: {want}` in {:?}", rec.headers),
+                )?;
+                for (k, v) in &rec.headers {
+                    ensure(k == header || !v.contains(KEY), || {
+                        format!("request {i}: key in header {k}")
+                    })?;
+                }
+            }
+            Auth::Keyless => {
+                for (k, v) in &rec.headers {
+                    ensure(k != "authorization", || {
+                        format!("request {i}: authorization header {v:?}")
+                    })?;
+                    ensure(!v.contains(KEY), || {
+                        format!("request {i}: key in header {k}")
+                    })?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The audit after the agent closed: no placeholder refusal, and egress only to `origin`.
+fn check_audit(data_dir: &std::path::Path, origin: &str) -> Result<(), String> {
+    let policy =
+        PolicyStore::open(&data_dir.join("policy/policy.db")).map_err(|e| e.to_string())?;
+    let rows = policy.audit_tail(100_000).map_err(|e| e.to_string())?;
+    for a in &rows {
+        ensure(
+            a.kind != "PlaceholderRefused" && a.kind != "PlaceholderMisuse",
+            || format!("audit {}: {}", a.kind, a.detail),
+        )?;
+        if a.kind == "Egress" {
+            ensure(a.detail["origin"] == origin, || {
+                format!("egress to another origin: {}", a.detail)
+            })?;
+        }
+    }
+    ensure(rows.iter().any(|a| a.kind == "Egress"), || {
+        "no egress audited".into()
+    })
+}
+
+/// Runs the four turns for `r`; `Err` says what failed first.
+async fn run(r: &Row) -> Result<(), String> {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let api = r.api;
+    let mut scripts = vec![
+        script(api.text, None),               // 1: text
+        script(api.tool, None),               // 2: the tool call
+        script(api.text, None),               // 2: the answer after the tool result
+        script(api.text, Some(gate.clone())), // 3: aborted mid-stream
+    ];
+    if r.images {
+        scripts.push(script(api.text, None)); // 4: image input
+    }
+    let server = ScriptedServer::start(vec![(r.path, scripts)]).await;
+    let mock = server.origin();
+    let origin = r.origin.map_or_else(|| mock.clone(), str::to_string);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &mock);
+    cfg.debug_tools = true;
+    cfg.origin_rewrites = r
+        .origin
+        .map(|o| vec![(o.to_string(), mock.clone())])
+        .unwrap_or_default();
+    let agent = within("start", Agent::start(cfg))
+        .await
+        .map_err(|e| format!("start: {e}"))?;
+
+    let outcome = turns(&agent, r, &server, &origin, dir.path()).await;
+    gate.notify_one();
+    within("close", agent.close())
+        .await
+        .map_err(|e| format!("close: {e}"))?;
+    outcome?;
+    check_requests(r, &server.requests())?;
+    check_audit(dir.path(), &origin)
+}
+
+/// Binds the row's key to its header and origin (keyed rows), removes the pre-2g provider's key for every other row,
+/// grants `net:<origin>`, and registers the provider in the runtime.
+async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
+    let mut provider = json!({"id": r.provider});
+    if let Auth::Keyed {
+        env,
+        header,
+        prefix,
+    } = r.auth
+    {
+        agent
+            .secrets()
+            .set(
+                SecretBinding {
+                    name: r.provider.into(),
+                    origins: vec![origin.to_string()],
+                    header: header.into(),
+                    prefix: prefix.into(),
+                    provider: None,
+                },
+                KEY,
+            )
+            .map_err(|e| format!("binding: {e}"))?;
+        provider["env"] = env.into();
+        provider["placeholder"] = format!("pidroid-secret:{}", r.provider).into();
+    }
+    if r.provider != BOOT_SECRET {
+        agent
+            .secrets()
+            .remove(BOOT_SECRET)
+            .map_err(|e| format!("removing the boot key: {e}"))?;
+    }
+    if r.custom {
+        let mut custom = json!({
+            "id": r.provider,
+            "name": "spike",
+            "baseUrl": format!("{origin}/v1"),
+            "models": [{"id": r.model, "input": ["text", "image"]}],
+        });
+        if let Auth::Keyed { env, .. } = r.auth {
+            custom["env"] = env.into();
+        }
+        provider["custom"] = custom;
+    }
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Net {
+                origin: origin.to_string(),
+            },
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .map_err(|e| format!("grant: {e}"))?;
+    agent
+        .debug_call(
+            "agent",
+            "debugUseProviders",
+            &json!([[provider]]).to_string(),
+        )
+        .await
+        .map_err(|e| format!("debugUseProviders: {e}"))?;
+    Ok(())
+}
+
+/// Turn 1: streamed text; the transcript has the answer.
+async fn text_turn(agent: &Agent, r: &Row) -> Result<(), String> {
+    let conv = conversation(agent, r).await?;
+    within("text", agent.submit("say it", "t1", Some(&conv)))
+        .await
+        .map_err(|e| format!("text turn: {e}"))?;
+    ensure(answered(agent, &conv, ANSWER).await?, || {
+        "text turn: no answer in the transcript".into()
+    })
+}
+
+/// The four turns (the image turn only when the model takes images), after [`setup`].
+async fn turns(
+    agent: &Agent,
+    r: &Row,
+    server: &ScriptedServer,
+    origin: &str,
+    data_dir: &std::path::Path,
+) -> Result<(), String> {
+    setup(agent, r, origin).await?;
+    text_turn(agent, r).await?;
+
+    // 2: a tool call, its result, and the answer from a second request that carries it.
+    let conv = conversation(agent, r).await?;
+    let before = server.requests().len();
+    within("tool", agent.submit("count", "t2", Some(&conv)))
+        .await
+        .map_err(|e| format!("tool turn: {e}"))?;
+    let results = tool_results(agent).await;
+    ensure(!results.is_empty(), || "tool turn: no tool result".into())?;
+    let recs = server.requests();
+    ensure(recs.len() == before + 2, || {
+        format!("tool turn: {} requests", recs.len() - before)
+    })?;
+    ensure(
+        String::from_utf8_lossy(&recs[before + 1].body).contains(r.api.tool_result_marker),
+        || {
+            format!(
+                "tool turn: the second request has no {}",
+                r.api.tool_result_marker
+            )
+        },
+    )?;
+    ensure(answered(agent, &conv, ANSWER).await?, || {
+        "tool turn: no answer after the tool".into()
+    })?;
+
+    // 3: abort mid-stream (the stream holds after its first event).
+    let conv = conversation(agent, r).await?;
+    let before = server.requests().len();
+    let submit = agent.submit("hold", "t3", Some(&conv));
+    let abort = async {
+        while server.requests().len() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        agent.debug_call("agent", "debugAbort", "[]").await
+    };
+    let (submitted, aborted) = within("abort", async { tokio::join!(submit, abort) }).await;
+    aborted.map_err(|e| format!("debugAbort: {e}"))?;
+    if let Err(e) = &submitted {
+        ensure(e.to_string().contains("abort"), || {
+            format!("abort turn: {e}")
+        })?;
+    }
+    ensure(!answered(agent, &conv, ANSWER).await?, || {
+        "abort turn: the answer finished".into()
+    })?;
+
+    // 4: image input.
+    if r.images {
+        let conv = conversation(agent, r).await?;
+        let before = server.requests().len();
+        let path = inbox_image(data_dir, &conv);
+        within(
+            "image",
+            agent.submit_with("what is this", "t4", Some(&conv), &[path]),
+        )
+        .await
+        .map_err(|e| format!("image turn: {e}"))?;
+        let recs = server.requests();
+        let body = String::from_utf8_lossy(&recs[before].body).into_owned();
+        // A JPEG's base64 starts `/9j/`.
+        ensure(body.contains("/9j/"), || {
+            "image turn: no image part in the request".into()
+        })?;
+        ensure(answered(agent, &conv, ANSWER).await?, || {
+            "image turn: no answer".into()
+        })?;
+    }
+    Ok(())
+}
+
+/// Every row, one after another; the results table is printed, and the test fails if any row fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn spike_providers() {
+    let mut failed = Vec::new();
+    for r in ROWS {
+        let res = run(r).await;
+        eprintln!(
+            "spike {:<32} {:<22} {}",
+            r.label,
+            r.api.name,
+            res.as_ref()
+                .map_or_else(|e| format!("FAIL: {e}"), |()| "pass".into())
+        );
+        if let Err(e) = res {
+            failed.push(format!("{}: {e}", r.label));
+        }
+    }
+    assert!(failed.is_empty(), "failed rows:\n{}", failed.join("\n"));
+}
+
+/// C1: OpenRouter sends `x-api-key` for its `anthropic-messages` models and `authorization: Bearer` for its
+/// `openai-completions` models on one origin; each request carries only its own header.
+#[tokio::test(flavor = "multi_thread")]
+async fn spike_openrouter_two_headers() {
+    for (label, other) in [
+        ("openrouter/anthropic-messages", "authorization"),
+        ("openrouter/openai-completions", "x-api-key"),
+    ] {
+        let r = row(label);
+        let origin = r.origin.unwrap();
+        let server = ScriptedServer::start(vec![(r.path, vec![script(r.api.text, None)])]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(dir.path(), &server.origin());
+        cfg.debug_tools = true;
+        cfg.origin_rewrites = vec![(origin.to_string(), server.origin())];
+        let agent = within("start", Agent::start(cfg)).await.unwrap();
+        let res = match setup(&agent, r, origin).await {
+            Ok(()) => text_turn(&agent, r).await,
+            Err(e) => Err(e),
+        };
+        within("close", agent.close()).await.unwrap();
+        res.unwrap_or_else(|e| panic!("{label}: {e}"));
+        let recs = server.requests();
+        check_requests(r, &recs).unwrap_or_else(|e| panic!("{label}: {e}"));
+        for rec in &recs {
+            assert!(
+                !rec.headers.iter().any(|(k, _)| k == other),
+                "{label}: carries {other}: {:?}",
+                rec.headers
+            );
+        }
+        check_audit(dir.path(), origin).unwrap_or_else(|e| panic!("{label}: {e}"));
+    }
+}
+
+/// Desktop cold boot at Task 1's start commit (376f535, `dist/agent.mjs` 4,360,224 bytes), release build: the median
+/// of four runs' medians, measured interleaved with the spike builds (rulings file, "Task 1 spike"). Desktop boot
+/// varies with machine load (the same build measured 640–1370 ms in one session), so compare on a quiet machine.
+const BASELINE_BOOT_MS: f64 = 674.0;
+/// C17: the required part (`openai` SDK, `openai-completions`) adds at most 40% cold boot over the baseline.
+const REQUIRED_BOOT_RATIO: f64 = 1.40;
+/// C15: the optional candidates add at most 25% over the build with the required part.
+const OPTIONAL_BOOT_RATIO: f64 = 1.25;
+
+/// A measurement with a budget check: the median `Agent::start` time of 5 cold boots, each from a fresh data
+/// directory, must stay within C17 and C15 together over [`BASELINE_BOOT_MS`]. Run in release:
+/// `cargo nextest run --release -p pidroid-core --features test-hooks --test provider_spike --run-ignored only
+/// -E 'test(spike_cold_boot_ms)' --no-capture`.
+#[tokio::test]
+#[ignore = "measurement; run in release with --run-ignored only --no-capture"]
+async fn spike_cold_boot_ms() {
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(dir.path(), "http://127.0.0.1:9");
+        let t0 = std::time::Instant::now();
+        let agent = within("start", Agent::start(cfg)).await.unwrap();
+        times.push(t0.elapsed().as_secs_f64() * 1000.0);
+        within("close", agent.close()).await.unwrap();
+    }
+    times.sort_by(f64::total_cmp);
+    let median = times[2];
+    let ceiling = BASELINE_BOOT_MS * REQUIRED_BOOT_RATIO * OPTIONAL_BOOT_RATIO;
+    eprintln!(
+        "spike_cold_boot_ms: median {median:.1} ms of {times:.1?}; baseline {BASELINE_BOOT_MS} ms, ratio {:.3}, ceiling {ceiling:.1} ms",
+        median / BASELINE_BOOT_MS
+    );
+    assert!(
+        median <= ceiling,
+        "cold boot {median:.1} ms is over the budget {ceiling:.1} ms (baseline {BASELINE_BOOT_MS} ms x {REQUIRED_BOOT_RATIO} x {OPTIONAL_BOOT_RATIO})"
+    );
+}

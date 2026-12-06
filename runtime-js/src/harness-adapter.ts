@@ -39,7 +39,6 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import type { ApiKeyAuth, AssistantImages, ClassifierModel, ClassifierResult, ImageModel, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import type { AgentToRendererMessage } from "@a2ui/agent";
@@ -110,6 +109,8 @@ import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
+import { BUILTIN_FACTORIES, customProvider } from "./providers.ts";
+import type { CustomProviderDef } from "./providers.ts";
 
 /**
  * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
@@ -377,15 +378,19 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   if (harness) throw new Error("already booted");
   schedulingPaused = cfg.paused === true;
   wakeRecheckMs = cfg.wakeRecheckMs ?? WAKE_RECHECK_MS;
-  // v1 bundles the Anthropic provider only (OD-30).
-  if (cfg.provider !== "anthropic") throw new Error(`unsupported provider ${cfg.provider}`);
+  // One configured provider until plan 2g Task 6; any shipped built-in (`BUILTIN_FACTORIES`).
+  const factory = BUILTIN_FACTORIES[cfg.provider];
+  if (factory === undefined) throw new Error(`unsupported provider ${cfg.provider}`);
+  debugProvidersOn = cfg.debugTools === true;
+  debugEnv.clear();
   const models = createModels({
     authContext: {
-      env: async n => (n === cfg.apiKeyEnv ? cfg.placeholder : undefined),
+      // Test-only: `debugUseProviders` adds env names it answers with their placeholders.
+      env: async n => (n === cfg.apiKeyEnv ? cfg.placeholder : debugEnv.get(n)),
       fileExists: async () => false,
     },
   });
-  models.setProvider(anthropicProvider());
+  models.setProvider(factory());
   // Test-only: a provider of a classifier and an image model, registered as a real one is (codemode `models.*`, Task 5m).
   if (cfg.debugTools === true) models.setProvider(debugModelProvider(cfg.apiKeyEnv, models.getProvider(cfg.provider)?.baseUrl));
   const registry = createRegistry();
@@ -638,10 +643,33 @@ async function checkModel(conversation: Conversation): Promise<void> {
   if (ref && !bootModels?.getModel(ref.provider, ref.modelId)) throw new Error(`ModelUnavailable: ${ref.modelId}`);
 }
 
-/** Test-only: sets conversation `id`'s stored model to `modelId` unchecked, as a model pi-ai later dropped would be. */
-export async function debugConfigureModel(id: string, modelId: string): Promise<void> {
+/**
+ * Test-only: sets conversation `id`'s stored model to `modelId` of `provider` (default: the configured one) unchecked,
+ * as a model pi-ai later dropped would be.
+ */
+export async function debugConfigureModel(id: string, modelId: string, provider_?: string): Promise<void> {
   const conversation = await conversationFor(id);
-  await conversation.configure({ model: { provider: provider(), modelId } }, BACKGROUND_CONTEXT);
+  await conversation.configure({ model: { provider: provider_ ?? provider(), modelId } }, BACKGROUND_CONTEXT);
+}
+
+/** Whether `boot` ran with `debugTools` (`debugUseProviders` is refused otherwise). */
+let debugProvidersOn = false;
+/** Env names `debugUseProviders` answers, with their placeholders. */
+const debugEnv = new Map<string, string>();
+
+/**
+ * Test-only (`BootConfig.debugTools`, the provider spike): registers each of `list` on the boot `Models`, a built-in
+ * factory by `id` (`BUILTIN_FACTORIES`) or the `custom` provider, and makes the boot `authContext.env` answer each
+ * listed `env` with its `placeholder`.
+ */
+export function debugUseProviders(list: { id: string; env?: string; placeholder?: string; custom?: CustomProviderDef }[]): void {
+  if (!debugProvidersOn || !bootModels) throw new Error("invalid: debug only");
+  for (const p of list) {
+    const factory = BUILTIN_FACTORIES[p.id];
+    if (p.custom === undefined && factory === undefined) throw new Error(`invalid: no built-in provider ${p.id}`);
+    bootModels.setProvider(p.custom === undefined ? factory!() : customProvider(p.custom));
+    if (p.env !== undefined && p.placeholder !== undefined) debugEnv.set(p.env, p.placeholder);
+  }
 }
 
 /** `choice` as `configureConversation` would apply it (Rust stores the Settings default this way). */
@@ -1415,7 +1443,7 @@ async function debugProviderPost(model: { baseUrl: string }, path: string, body:
 /**
  * Test-only (`BootConfig.debugTools`): a pi-ai provider built with `createProvider` (pi-ai 1.8.0 `dist/models.d.ts`
  * L222–263, as `typesafeProvider()` builds its classifier, `dist/providers/typesafe.js`) and registered with
- * `Models.setProvider`, as `anthropicProvider()` is: one classifier model and one image model. Its auth is api-key auth on
+ * `Models.setProvider`, as a built-in factory's provider is: one classifier model and one image model. Its auth is api-key auth on
  * the configured provider's `apiKeyEnv` (as pi-ai's `envApiKeyAuth`, `dist/auth/helpers.js` L7–30), so it gets the
  * placeholder and Rust egress swaps in the key. It POSTs to `<baseUrl>/v1/pidroid-test/{classify,images}` on the
  * configured provider's origin, the one model origin Rust egress opens, with the call's signal. A classifier reply is
