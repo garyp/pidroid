@@ -3042,9 +3042,10 @@ void journeys() {
       setText(tester, field, 'test-key');
       await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
       await waitFor(tester, find.text('Key saved.'));
-      await settledBack(tester); // Providers
+      await settledBack(tester); // the provider's page, to Providers
       await snackbarGone(tester);
     }
+    await settledBack(tester); // Providers, to Settings (it has the drawer)
     var n = 0;
     for (final row in [first, second]) {
       n++;
@@ -3073,6 +3074,7 @@ void journeys() {
     for (final row in [first, second]) {
       await removeBuiltinKey(tester, row.name);
     }
+    await settledBack(tester); // Providers, to Settings (it has the drawer)
     final left = [
       for (final p in await g.providers())
         if ((p.id == first.id || p.id == second.id) && p.hasKey) p.id,
