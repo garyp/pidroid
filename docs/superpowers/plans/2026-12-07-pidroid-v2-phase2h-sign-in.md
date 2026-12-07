@@ -864,7 +864,7 @@ These are the five failure modes the spec implies but its test list does not pin
 
 ## Entry record
 
-- Milestone (Task 12): *to be filled.*
+- Milestone (Task 12, 2026-12-07): `scripts/test.sh` PASS at c50fe1c (18m24s, Flutter and Android steps ran); `ui` 50 of 50 (failed=0, expected=50) at 172b0f7 in 15m15s, all 19 drives OK, J42 `sign_in_openrouter` passes; `lifecycle` 9 of 9 with `signInService`; `bootMs` medians bytecode 756.3 ms, pre-installed 394.0 ms, source 949.3 ms; browser `com.android.chrome` 133.0.6943.137. Fixed: the CLI's `secrets list` build break (c50fe1c), J42's links by keyboard and the drive's display size (172b0f7, the J9 picker flake's cause). Details in the rulings file, "Milestone (after Task 11)".
 - Phase end (Task 14): *to be filled.*
 
 ---
