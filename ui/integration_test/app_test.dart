@@ -493,12 +493,21 @@ Future<Finder> drawerRow(
   return row;
 }
 
-/// Scrolls the first scrollable in [within] forward until [finder] is built (a lazy list
-/// builds only what is on screen).
+/// Scrolls the first scrollable in [within] forward from its start until [finder] is built (a
+/// lazy list builds only what is on screen). A list an earlier step left scrolled (`tap`'s
+/// `ensureVisible` puts the tapped row at the top) goes back to its start first, so a row above
+/// the screen is found too.
 Future<void> scrollTo(WidgetTester tester, Finder finder, Finder within) async {
   final list = find
       .descendant(of: within, matching: find.byType(Scrollable))
       .first;
+  if (finder.evaluate().isEmpty) {
+    final position = tester.state<ScrollableState>(list).position;
+    if (position.pixels > position.minScrollExtent) {
+      position.jumpTo(position.minScrollExtent);
+      await tester.pump();
+    }
+  }
   for (var i = 0; finder.evaluate().isEmpty; i++) {
     if (i == 40) throw StateError('not found after scrolling: $finder');
     await tester.drag(list, const Offset(0, -200));
