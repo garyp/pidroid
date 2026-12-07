@@ -29,8 +29,10 @@
 //     order; the first entry is the model a boot on the row starts with), for the Rust spike's mocks;
 //   - test/fixtures/providers/builtin-skipped.json: `[{id, reason}]`, sorted by id;
 //   - ../core/pidroid-core/src/providers/builtin_table.rs: `BUILTINS`, with each row's `key_hint` from
-//     scripts/builtin-overrides.json (`{"<id>": {"keyHint"?: "<host/path>", "env"?: "<one of the row's key envs>"}}`
-//     or `{"<id>": {"skip": "<reason>"}}`; a hint or env override for an id that does not ship, or a skip for an id
+//     scripts/builtin-overrides.json (`{"<id>": {"keyHint"?: "<host/path>", "env"?: "<one of the row's key envs>",
+//     "oauth"?: ["<CONST>"]}}`; each `oauth` name is a `pub const <NAME>: OAuthMethod` of src/providers/oauth.rs and the row
+//     lists `AuthMethod::OAuth(oauth::<NAME>)` in that order before its API key
+//     or `{"<id>": {"skip": "<reason>"}}`; a hint, env or oauth override for an id that does not ship, or a skip for an id
 //     pi-ai does not have, stops the generator).
 import fs from "node:fs";
 import path from "node:path";
@@ -218,6 +220,7 @@ function rustTable(rows) {
     `// From @earendil-works/pi-ai ${PI_AI_VERSION}'s provider factories; regenerate with \`npm run gen:builtins\`.`,
     "",
     "use super::builtin::{ApiKeyMethod, AuthMethod, BuiltinProvider};",
+    "use super::oauth;",
     "",
     "/// The shipped built-ins, alphabetical by name (display order only, C21).",
     "pub const BUILTINS: &[BuiltinProvider] = &[",
@@ -228,11 +231,14 @@ function rustTable(rows) {
       `        id: ${rustStr(r.id)},`,
       `        name: ${rustStr(r.name)},`,
       `        key_hint: ${r.keyHint === undefined ? "None" : `Some(${rustStr(r.keyHint)})`},`,
-      "        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {",
-      ...rustApis(r.apis),
-      `            origin: ${rustStr(r.origin)},`,
-      `            env: ${rustStr(r.env)},`,
-      "        })],",
+      "        auth_methods: &[",
+      ...(r.oauth ?? []).map(n => `            AuthMethod::OAuth(oauth::${n}),`),
+      "            AuthMethod::ApiKey(ApiKeyMethod {",
+      ...rustApis(r.apis).map(l => `    ${l}`),
+      `                origin: ${rustStr(r.origin)},`,
+      `                env: ${rustStr(r.env)},`,
+      "            }),",
+      "        ],",
       "    },",
     );
   }
@@ -301,7 +307,7 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
   rows.sort(byName);
   skipped.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const byId = new Map(factories.map(f => [f.provider.id, f]));
-  const hinted = rows.map(r => ({ ...r, keyHint: overrides[r.id]?.keyHint }));
+  const hinted = rows.map(r => ({ ...r, keyHint: overrides[r.id]?.keyHint, oauth: overrides[r.id]?.oauth }));
   return {
     "src/providers.generated.ts": tsFactories(rows, byId),
     "test/fixtures/providers/builtin-table.json": json(rows),
@@ -311,14 +317,28 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
   };
 }
 
+/** The `pub const <NAME>: OAuthMethod` names `src/providers/oauth.rs` exports. */
+function oauthConsts() {
+  const src = fs.readFileSync(path.join(root, "../core/pidroid-core/src/providers/oauth.rs"), "utf8");
+  return [...src.matchAll(/^pub const ([A-Z0-9_]+): OAuthMethod\b/gm)].map(m => m[1]);
+}
+
 /**
- * scripts/builtin-overrides.json, checked: each entry has only `keyHint` and `env`, both plain strings, or only `skip`,
+ * scripts/builtin-overrides.json, checked: each entry has only `keyHint`, `env` (plain strings) and `oauth` (names `oauth.rs` exports), or only `skip`,
  * one of [`REASONS`].
  */
 export function readOverrides(file = path.join(root, "scripts/builtin-overrides.json")) {
   const o = JSON.parse(fs.readFileSync(file, "utf8"));
   for (const [id, v] of Object.entries(o)) {
     for (const [k, s] of Object.entries(v)) {
+      if (k === "oauth") {
+        const known = oauthConsts();
+        if (!Array.isArray(s) || s.length === 0 || s.some(n => typeof n !== "string")) {
+          throw new Error(`builtin-overrides.json ${id}: bad field ${k}`);
+        }
+        for (const n of s) if (!known.includes(n)) throw new Error(`builtin-overrides.json ${id}: unknown oauth method ${n}`);
+        continue;
+      }
       if (!["keyHint", "env", "skip"].includes(k) || typeof s !== "string" || s === "") {
         throw new Error(`builtin-overrides.json ${id}: bad field ${k}`);
       }

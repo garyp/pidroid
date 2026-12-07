@@ -5,9 +5,12 @@ mod common;
 
 use common::{keyed_row, BUILTIN_TABLE};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::providers::oauth::{CHATGPT, OPENROUTER_OAUTH, SIWC_CLIENT_ID};
+use pidroid_core::providers::registry::Registry;
 use pidroid_core::providers::{
-    builtin, builtin_binding, is_provider_secret, oauth_binding, secret_name, table_json,
-    AuthMethod, OAuthFlow, OAuthMethod, BUILTINS, PROVIDER_SECRET_PREFIX,
+    auth_origins, builtin, builtin_binding, builtin_origins, is_provider_secret, method_binding,
+    oauth_binding, row_origins, secret_name, table_json, AuthMethod, BuiltinProvider, OAuthFlow,
+    OAuthMethod, OAuthResult, Redirect, RedirectPort, TokenBody, BUILTINS, PROVIDER_SECRET_PREFIX,
 };
 use pidroid_core::secrets::ApiPreset;
 use serde_json::Value;
@@ -137,18 +140,7 @@ fn builtin_binding_shape() {
 fn oauth_method_overrides() {
     let Some(row) = keyed_row() else { return };
     let b = builtin(&row.id).unwrap();
-    let m = OAuthMethod {
-        id: "test-oauth",
-        label: "Sign in (test)",
-        flow: OAuthFlow::DeviceCode,
-        authorize_url: "https://auth.example.com/authorize",
-        token_url: "https://auth.example.com/token",
-        client_id: "test-client",
-        scopes: &["a"],
-        redirect: "http://127.0.0.1:1455/cb",
-        origins: &["https://chatgpt.com"],
-        auths: &[("authorization", "Bearer ")],
-    };
+    let m = synthetic_oauth("https://chatgpt.com");
     assert_eq!(
         oauth_binding(b, &m),
         SecretBinding {
@@ -189,4 +181,155 @@ fn key_help_text() {
         assert_eq!(b.key_help(), format!("Paste your {} API key.", b.name));
     }
     assert!(hinted.is_some() || plain.is_some(), "no built-in ships");
+}
+
+/// A synthetic OAuth method toward `origin` (the shipped table has no row whose OAuth origin
+/// differs from its API-key origin, Decision 11).
+fn synthetic_oauth(origin: &'static str) -> OAuthMethod {
+    OAuthMethod {
+        id: "test-oauth",
+        label: "Sign in (test)",
+        flow: OAuthFlow::AuthCodePkce,
+        result: OAuthResult::Tokens,
+        client_id: Some("test-client"),
+        authorize_url: "https://auth.example.com/authorize",
+        token_url: "https://auth.example.com/token",
+        scopes: &["a"],
+        required_scope: None,
+        extra_params: &[],
+        resource: None,
+        token_body: TokenBody::Form,
+        redirect: Redirect {
+            port: RedirectPort::Fixed(1455),
+            path: "/cb",
+            random_suffix: false,
+        },
+        origins: std::slice::from_ref(Box::leak(Box::new(origin))),
+        auths: &[("authorization", "Bearer ")],
+    }
+}
+
+/// Exactly OpenRouter and OpenAI list an OAuth method, before their `ApiKey` (C3: Anthropic
+/// keeps one method).
+#[test]
+fn oauth_rows() {
+    for b in BUILTINS {
+        let ids: Vec<&str> = b
+            .auth_methods
+            .iter()
+            .map(|m| match m {
+                AuthMethod::ApiKey(_) => "api_key",
+                AuthMethod::OAuth(o) => o.id,
+            })
+            .collect();
+        let want: &[&str] = match b.id {
+            "openrouter" => &["openrouter_oauth", "api_key"],
+            "openai" => &["chatgpt", "api_key"],
+            _ => &["api_key"],
+        };
+        assert_eq!(ids, want, "{}", b.id);
+        assert_eq!(b.oauth_methods().count(), want.len() - 1, "{}", b.id);
+    }
+    let openai = builtin("openai").unwrap();
+    assert!(matches!(
+        openai.method("api_key"),
+        Some(AuthMethod::ApiKey(_))
+    ));
+    assert!(matches!(
+        openai.method("chatgpt"),
+        Some(AuthMethod::OAuth(_))
+    ));
+    assert!(openai.method("nope").is_none());
+}
+
+/// Decision 11: a shipped OAuth method's binding is the row's API-key binding with its method
+/// replaced.
+#[test]
+fn table_oauth_bindings_match_api_key() {
+    for b in BUILTINS {
+        for m in b.oauth_methods() {
+            let mut want = builtin_binding(b).unwrap();
+            want.method = m.id.to_string();
+            assert_eq!(method_binding(b, m.id), Some(want), "{}", m.id);
+        }
+    }
+}
+
+#[test]
+fn method_binding_unknown_none() {
+    let openai = builtin("openai").unwrap();
+    assert_eq!(method_binding(openai, "openrouter_oauth"), None);
+    assert_eq!(method_binding(openai, "api_key"), builtin_binding(openai));
+}
+
+#[test]
+fn redirect_uris() {
+    assert_eq!(
+        CHATGPT.redirect_uri(1455, None),
+        "http://127.0.0.1:1455/auth/callback"
+    );
+    assert_eq!(
+        OPENROUTER_OAUTH.redirect_uri(41234, Some("u")),
+        "http://127.0.0.1:41234/oauth/callback/u"
+    );
+}
+
+#[test]
+fn siwc_client_id_default() {
+    if option_env!("PIDROID_OPENAI_SIWC_CLIENT_ID").is_none() {
+        assert_eq!(SIWC_CLIENT_ID, "dynamic_agent_client");
+    }
+    assert_eq!(CHATGPT.client_id, Some(SIWC_CLIENT_ID));
+    assert_eq!(OPENROUTER_OAUTH.client_id, None);
+}
+
+#[test]
+fn auth_origins_listed() {
+    let o = auth_origins();
+    assert!(o.contains(&"https://auth.openai.com".to_string()));
+    assert!(o.contains(&"https://openrouter.ai".to_string()));
+    let mut dedup = o.clone();
+    dedup.sort();
+    dedup.dedup();
+    assert_eq!(dedup.len(), o.len());
+}
+
+/// F8: a row's origins are its `api_key` origin, then each OAuth method's, once each.
+#[test]
+fn row_origins_union() {
+    let b = builtin("anthropic").unwrap();
+    let key_origin = b.api_key().unwrap().origin;
+    let methods: &'static [AuthMethod] = Box::leak(Box::new([
+        AuthMethod::OAuth(synthetic_oauth("https://chat.example.com")),
+        AuthMethod::OAuth(synthetic_oauth(key_origin)),
+        AuthMethod::ApiKey(*b.api_key().unwrap()),
+    ]));
+    let row = BuiltinProvider {
+        auth_methods: methods,
+        ..*b
+    };
+    assert_eq!(
+        row_origins(&row),
+        vec![key_origin, "https://chat.example.com"]
+    );
+    // The shipped rows list their one origin once.
+    for b in BUILTINS {
+        assert_eq!(
+            row_origins(b),
+            vec![b.api_key().unwrap().origin],
+            "{}",
+            b.id
+        );
+    }
+}
+
+#[test]
+fn taken_origins_shipped() {
+    let taken = Registry::new(Vec::new(), Vec::new()).taken_origins(None);
+    let origins: Vec<&str> = taken.iter().map(|(o, _)| o.as_str()).collect();
+    for b in BUILTINS {
+        let o = b.api_key().unwrap().origin;
+        assert_eq!(origins.iter().filter(|x| **x == o).count(), 1, "{}", b.id);
+    }
+    assert_eq!(builtin_origins().count(), taken.len());
 }

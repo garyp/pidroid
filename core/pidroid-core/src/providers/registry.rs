@@ -15,7 +15,9 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
-use super::{builtin, builtin_binding, builtin_route, BUILTINS, PROVIDER_SECRET_PREFIX};
+use super::{
+    builtin, builtin_binding, builtin_route, row_origins, BUILTINS, PROVIDER_SECRET_PREFIX,
+};
 use crate::egress::routes::ModelRoute;
 use crate::egress::SecretBinding;
 use crate::secrets::CredentialKind;
@@ -179,7 +181,11 @@ impl Registry {
     pub fn taken_origins(&self, except: Option<&str>) -> Vec<(String, String)> {
         BUILTINS
             .iter()
-            .filter_map(|b| Some((b.api_key()?.origin.to_owned(), b.name.to_owned())))
+            .flat_map(|b| {
+                row_origins(b)
+                    .into_iter()
+                    .map(|o| (o.to_owned(), b.name.to_owned()))
+            })
             .chain(
                 self.customs
                     .iter()

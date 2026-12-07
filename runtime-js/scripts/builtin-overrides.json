@@ -4,7 +4,7 @@
   "google": { "keyHint": "aistudio.google.com" },
   "groq": { "keyHint": "console.groq.com" },
   "mistral": { "keyHint": "console.mistral.ai" },
-  "openai": { "keyHint": "platform.openai.com" },
-  "openrouter": { "keyHint": "openrouter.ai/keys" },
+  "openai": { "keyHint": "platform.openai.com", "oauth": ["CHATGPT"] },
+  "openrouter": { "keyHint": "openrouter.ai/keys", "oauth": ["OPENROUTER_OAUTH"] },
   "xai": { "keyHint": "console.x.ai" }
 }

@@ -194,3 +194,39 @@ test("override_skip_honored_and_checked", async () => {
   assert.ok(isReason(REASONS.none));
   assert.equal(REASONS.none, "no chat models");
 });
+
+// Plan 2h Task 1: an override's `oauth` lists method constants `oauth.rs` exports; they come first in the row.
+test("oauth_override_emits_methods_first", async () => {
+  const files = await generate({ overrides: { openai: { oauth: ["CHATGPT"] } } });
+  const rs = files["../core/pidroid-core/src/providers/builtin_table.rs"];
+  assert.match(rs, /use super::\{[^}]*oauth[^}]*\}|use super::oauth;/);
+  const row = rs.slice(rs.indexOf('id: "openai",'), rs.indexOf('id: "openrouter",'));
+  const oauth = row.indexOf("AuthMethod::OAuth(oauth::CHATGPT)");
+  assert.ok(oauth >= 0, "the OAuth method is listed");
+  assert.ok(oauth < row.indexOf("AuthMethod::ApiKey("), "OAuth methods come before the API key");
+  // The shipped overrides give exactly these two rows a method.
+  const shipped = readOverrides();
+  assert.deepEqual(shipped.openrouter.oauth, ["OPENROUTER_OAUTH"]);
+  assert.deepEqual(shipped.openai.oauth, ["CHATGPT"]);
+});
+
+test("unknown_oauth_const_refused", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "overrides-"));
+  const f = path.join(dir, "o.json");
+  fs.writeFileSync(f, JSON.stringify({ openai: { oauth: ["NOPE"] } }));
+  assert.throws(() => readOverrides(f), /builtin-overrides\.json openai: unknown oauth method NOPE/);
+  fs.writeFileSync(f, JSON.stringify({ openai: { oauth: "CHATGPT" } }));
+  assert.throws(() => readOverrides(f), /bad field oauth/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("oauth_on_skipped_row_refused", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "overrides-"));
+  const f = path.join(dir, "o.json");
+  fs.writeFileSync(f, JSON.stringify({ "github-copilot": { skip: REASONS.account, oauth: ["CHATGPT"] } }));
+  assert.throws(() => readOverrides(f), /skip stands alone/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  // An oauth override for a row the rules skip stops the generator.
+  const skippedId = SKIPPED.find(x => x.id !== "github-copilot").id;
+  await assert.rejects(generate({ overrides: { [skippedId]: { oauth: ["CHATGPT"] } } }), new RegExp(`${skippedId}.*does not ship`));
+});

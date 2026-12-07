@@ -14,11 +14,12 @@ pub mod builtin;
 mod builtin_table;
 pub mod custom;
 pub mod fetch;
+pub mod oauth;
 pub mod registry;
 
 pub use builtin::{
     builtin, table_json, ApiKeyMethod, AuthMethod, BuiltinProvider, OAuthFlow, OAuthMethod,
-    BUILTINS,
+    OAuthResult, Redirect, RedirectPort, TokenBody, BUILTINS,
 };
 
 use crate::egress::routes::ModelRoute;
@@ -39,9 +40,53 @@ pub fn is_provider_secret(name: &str) -> bool {
         .is_some_and(|id| !id.is_empty())
 }
 
-/// Every built-in row's `api_key` origin, in table order.
+/// Every origin built-in `b` sends a credential to: its `api_key` origin, then each OAuth
+/// method's, deduplicated, in method order.
+pub fn row_origins(b: &BuiltinProvider) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let key = b.api_key().map(|m| m.origin);
+    for o in key.into_iter().chain(b.oauth_methods().flat_map(|m| m.origins.iter().copied())) {
+        if !out.contains(&o) {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// Every built-in row's origins ([`row_origins`]), deduplicated, in table order.
 pub fn builtin_origins() -> impl Iterator<Item = &'static str> {
-    BUILTINS.iter().filter_map(|b| b.api_key().map(|m| m.origin))
+    let mut out: Vec<&'static str> = Vec::new();
+    for o in BUILTINS.iter().flat_map(row_origins) {
+        if !out.contains(&o) {
+            out.push(o);
+        }
+    }
+    out.into_iter()
+}
+
+/// The origins of every listed OAuth method's authorize and token URLs, deduplicated.
+pub fn auth_origins() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in BUILTINS.iter().flat_map(|b| b.oauth_methods()) {
+        for url in [m.authorize_url, m.token_url] {
+            if let Ok(u) = url::Url::parse(url) {
+                let o = u.origin().ascii_serialization();
+                if !out.contains(&o) {
+                    out.push(o);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Where credential method `method_id` of built-in `b` goes: [`builtin_binding`] for `api_key`,
+/// [`oauth_binding`] for one of its OAuth ids, `None` for a method the row does not list.
+pub fn method_binding(b: &BuiltinProvider, method_id: &str) -> Option<SecretBinding> {
+    match b.method(method_id)? {
+        AuthMethod::ApiKey(_) => builtin_binding(b),
+        AuthMethod::OAuth(m) => Some(oauth_binding(b, m)),
+    }
 }
 
 /// Where built-in `b`'s API key goes: the secret `provider-<id>`, toward its `api_key` method's
@@ -57,7 +102,7 @@ pub fn builtin_binding(b: &BuiltinProvider) -> Option<SecretBinding> {
     })
 }
 
-/// Where an OAuth sign-in's token for built-in `b` goes (C20, a later phase): the same secret,
+/// Where an OAuth sign-in's token for built-in `b` goes (C20): the same secret,
 /// toward the method's own origins, in its own slots, recording the method.
 pub fn oauth_binding(b: &BuiltinProvider, m: &OAuthMethod) -> SecretBinding {
     SecretBinding {

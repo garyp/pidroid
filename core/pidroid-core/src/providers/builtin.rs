@@ -7,8 +7,9 @@
 //! [`table_json`] must equal it. Order is display order only, alphabetical by name: no row is a
 //! default, a fallback or required (C21).
 //!
-//! Each row lists its ways to authenticate ([`AuthMethod`], C20). 2g ships only API keys;
-//! [`OAuthMethod`] is the shape a later phase's sign-in fills in, and no row uses it yet.
+//! Each row lists its ways to authenticate ([`AuthMethod`], C20): any OAuth sign-ins
+//! ([`OAuthMethod`], defined in `oauth.rs` and named by `scripts/builtin-overrides.json`), then
+//! the API key.
 
 use serde_json::{json, Value};
 
@@ -55,21 +56,70 @@ pub enum OAuthFlow {
     CopyCode,
 }
 
-/// An OAuth sign-in (C20): defined for the formats, used by no row in 2g.
+/// What a sign-in leaves behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthResult {
+    /// A permanent API key (OpenRouter).
+    Key,
+    /// An access and refresh token pair (ChatGPT).
+    Tokens,
+}
+
+/// How the token request's body is encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenBody {
+    Form,
+    Json,
+}
+
+/// The loopback port of a sign-in's redirect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectPort {
+    Fixed(u16),
+    Any,
+}
+
+/// The loopback redirect of a sign-in: `http://127.0.0.1:<port><path>[<random suffix>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Redirect {
+    pub port: RedirectPort,
+    pub path: &'static str,
+    /// Whether a random suffix follows `path`.
+    pub random_suffix: bool,
+}
+
+/// An OAuth sign-in (C20), from pi-ai's flow of the same name (`oauth.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OAuthMethod {
     pub id: &'static str,
     pub label: &'static str,
     pub flow: OAuthFlow,
+    pub result: OAuthResult,
+    pub client_id: Option<&'static str>,
     pub authorize_url: &'static str,
     pub token_url: &'static str,
-    pub client_id: &'static str,
     pub scopes: &'static [&'static str],
-    pub redirect: &'static str,
+    /// A scope the granted ones must include.
+    pub required_scope: Option<&'static str>,
+    /// Extra authorize-URL parameters.
+    pub extra_params: &'static [(&'static str, &'static str)],
+    /// The OAuth `resource` the token is for.
+    pub resource: Option<&'static str>,
+    pub token_body: TokenBody,
+    pub redirect: Redirect,
     /// Where the access token goes and the route reaches.
     pub origins: &'static [&'static str],
     /// The `(header, prefix)` slots the token is sent in.
     pub auths: &'static [(&'static str, &'static str)],
+}
+
+impl OAuthMethod {
+    /// The redirect URI on loopback `port`, with `suffix` after the path when the method uses a
+    /// random one.
+    pub fn redirect_uri(&self, port: u16, suffix: Option<&str>) -> String {
+        let suffix = if self.redirect.random_suffix { suffix.unwrap_or("") } else { "" };
+        format!("http://127.0.0.1:{port}{}{suffix}", self.redirect.path)
+    }
 }
 
 impl ApiKeyMethod {
@@ -102,6 +152,22 @@ impl BuiltinProvider {
         self.auth_methods.iter().find_map(|m| match m {
             AuthMethod::ApiKey(k) => Some(k),
             AuthMethod::OAuth(_) => None,
+        })
+    }
+
+    /// The row's OAuth methods, in list order.
+    pub fn oauth_methods(&self) -> impl Iterator<Item = &OAuthMethod> {
+        self.auth_methods.iter().filter_map(|m| match m {
+            AuthMethod::OAuth(o) => Some(o),
+            AuthMethod::ApiKey(_) => None,
+        })
+    }
+
+    /// The method `id`: `"api_key"` is the API key method, else an OAuth method's id.
+    pub fn method(&self, id: &str) -> Option<&AuthMethod> {
+        self.auth_methods.iter().find(|m| match m {
+            AuthMethod::ApiKey(_) => id == "api_key",
+            AuthMethod::OAuth(o) => o.id == id,
         })
     }
 }
