@@ -148,9 +148,19 @@ From the SDD ledger, in task order. Each names what it changed and its cost if w
     the spec's Android host line says so. Without it, any app could put a second `MainActivity` and engine into its
     own task (task hijacking). Cost if wrong: none (with the default affinity it lands in PiDroid's own task).
 
+11. **Final review I1 (controller ruling): a cancel during the exchange wins.** Amends spec step 5 and its Testing
+    line. The exchange may finish, but nothing is stored, the sign-in ends `Cancelled` (or `Sign-in failed: no
+    browser`), and the old credential stays; a new start and shutdown cancel the same way. A cancel that comes once
+    the store has begun is too late and the sign-in ends `Done`. Test `cancel_during_exchange_stores_nothing`
+    replaces `cancel_during_exchange_still_stores`. Why: the replace dialog promises the old credential goes only
+    when sign-in succeeds, and an API key often cannot be shown again; UPCL L391's reason is about refresh, not a
+    first exchange. Cost if wrong: a cancelled OpenRouter sign-in leaves an unused key on the account (spec Known
+    gaps).
+
 ### Implementer calls for the owner (Task 6)
 
-- A cancel that arrives while the token exchange runs ends the sign-in `Done`, not `Cancelled`.
+- A cancel that arrives while the token exchange runs ends the sign-in `Done`, not `Cancelled`. Superseded by
+  ruling 11: it now ends `Cancelled` and stores nothing.
 - The Copy addition `Sign-in failed: the sign-in could not be stored` (ruling 5).
 - An exchange that finishes after the agent shut down stores the credential without restarting the agent (ruling 6).
 

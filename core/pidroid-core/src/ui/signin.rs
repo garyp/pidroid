@@ -124,7 +124,7 @@ impl App {
 
     /// Cancels sign-in `id` (`no_browser`: Kotlin could not open the URL, which fails it with
     /// `Sign-in failed: no browser`). Nothing for an unknown or ended id. An exchange already
-    /// sent still finishes and is stored.
+    /// sent still finishes, but its result is not stored (rulings, I1).
     pub fn cancel_sign_in(&self, id: &str, no_browser: bool) {
         if let Ok(session) = self.sign_in_session(id) {
             session.cancel(no_browser);

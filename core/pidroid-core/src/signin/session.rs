@@ -4,11 +4,15 @@
 //! **One owner per outcome.** The claim in [`Expect::claimed`] is shared by the listener, the
 //! paste path ([`SignInSession::finish`]), the timeout, [`SignInSession::cancel`] and app
 //! shutdown. Whoever takes it decides how the sign-in ends, and nobody else does:
-//! - a callback the listener or the paste path claims is exchanged (at most once: F5) and
-//!   stored, on a task of its own, so neither a cancel nor a closed connection abandons an
-//!   exchange already sent (spec step 5); its result is the sign-in's end;
-//! - a cancel, the timeout or shutdown that takes the claim ends the sign-in at once; one that
-//!   finds it taken leaves the outcome to its owner (a cancel still closes the listener).
+//! - a callback the listener or the paste path claims is exchanged (at most once: F5) on a task
+//!   of its own, so neither a cancel nor a closed connection abandons an exchange already sent
+//!   (spec step 5); its result is stored, unless a cancel came during it, and ends the sign-in;
+//! - a cancel, the timeout or shutdown that takes the claim ends the sign-in at once;
+//! - a cancel (a new start, shutdown, no browser) that finds the claim taken closes the listener
+//!   and records itself in the session's `cancelled`. The exchange still finishes, but its
+//!   result is not stored and the sign-in ends as that cancel says, so the old credential stays
+//!   (spec step 5 as amended, rulings I1). A cancel that comes once the store has begun is too
+//!   late: the sign-in ends `Done`. The timeout leaves the outcome to the owner.
 //!
 //! **Ending** closes the listener and every connection it accepted (C12). A callback the browser
 //! delivered gets its page first: the listener ends itself once that answer is written, and the
@@ -134,6 +138,9 @@ pub struct SignInSession {
     redirect_uri: String,
     /// `None` once ending began.
     listener: Mutex<Option<Listener>>,
+    /// A cancel that found the claim taken (rulings, I1): the claimed exchange's result is not
+    /// stored, and the sign-in ends as this says. Set at most once.
+    cancelled: OnceLock<Stop>,
     tx: watch::Sender<SignInState>,
     app: Weak<App>,
     /// The core runtime: every task of the session runs there.
@@ -214,6 +221,7 @@ impl SignInSession {
             port,
             redirect_uri,
             listener: Mutex::new(Some(listener)),
+            cancelled: OnceLock::new(),
             tx,
             app: p.app,
             rt: tokio::runtime::Handle::current(),
@@ -251,6 +259,7 @@ impl SignInSession {
             port: 1,
             redirect_uri: format!("http://127.0.0.1:1{path}"),
             listener: Mutex::new(None),
+            cancelled: OnceLock::new(),
             tx: watch::channel(SignInState::Waiting).0,
             app: Weak::new(),
             rt: tokio::runtime::Builder::new_current_thread()
@@ -290,7 +299,8 @@ impl SignInSession {
 
     /// Cancels the sign-in (`no_browser`: Kotlin found no browser, which fails it). The claim is
     /// taken before this returns, so no callback is exchanged after it; the listener closes on
-    /// the core runtime. An exchange already sent still finishes, and its result is stored.
+    /// the core runtime. An exchange already sent still finishes, but its result is not stored
+    /// (rulings, I1).
     pub fn cancel(self: &Arc<Self>, no_browser: bool) {
         let stop = if no_browser {
             Stop::NoBrowser
@@ -300,24 +310,25 @@ impl SignInSession {
         self.rt.spawn(self.end(stop));
     }
 
-    /// Ends the sign-in for `stop`. The claim is taken now, before the returned future runs.
+    /// Ends the sign-in for `stop`. The claim is taken now, before the returned future runs; a
+    /// cancel that finds it taken is recorded now too.
     pub(crate) fn end(self: &Arc<Self>, stop: Stop) -> impl Future<Output = ()> + Send + 'static {
         let owner = self.expect.try_claim();
+        if !owner && stop != Stop::TimedOut {
+            let _ = self.cancelled.set(stop);
+        }
         let me = self.clone();
         async move {
             if !owner {
-                // The claim's owner decides the outcome. A cancel still closes the listener (a
-                // browser waiting for its page gets none); the timeout leaves it to the owner.
+                // The claim's owner ends the sign-in. A cancel still closes the listener (a
+                // browser waiting for its page gets none) and has the owner skip the store;
+                // the timeout leaves it to the owner.
                 if stop != Stop::TimedOut {
                     me.close_listener().await;
                 }
                 return;
             }
-            let (state, outcome) = match stop {
-                Stop::Cancelled => (SignInState::Cancelled, "cancelled".to_owned()),
-                Stop::TimedOut => (SignInState::TimedOut, "timed_out".to_owned()),
-                Stop::NoBrowser => failure("no browser"),
-            };
+            let (state, outcome) = stopped(stop);
             me.close_listener().await;
             me.ended(state, &outcome).await;
         }
@@ -368,17 +379,25 @@ impl SignInSession {
         let (state, audit, ok) = match outcome {
             Outcome::Claimed(callback) => {
                 self.tx.send_replace(SignInState::Exchanging);
-                match self.exchange_and_store(callback).await {
-                    Ok(()) => (
-                        SignInState::Done {
-                            provider: name.to_owned(),
-                        },
-                        "ok".to_owned(),
-                        true,
-                    ),
-                    Err(reason) => {
-                        let (s, a) = failure(&reason);
-                        (s, a, false)
+                let exchanged = self.exchange(callback).await;
+                // A cancel during the exchange wins (rulings, I1): nothing is stored.
+                if let Some(&stop) = self.cancelled.get() {
+                    drop(exchanged);
+                    let (s, a) = stopped(stop);
+                    (s, a, false)
+                } else {
+                    match self.store(exchanged).await {
+                        Ok(()) => (
+                            SignInState::Done {
+                                provider: name.to_owned(),
+                            },
+                            "ok".to_owned(),
+                            true,
+                        ),
+                        Err(reason) => {
+                            let (s, a) = failure(&reason);
+                            (s, a, false)
+                        }
                     }
                 }
             }
@@ -409,12 +428,12 @@ impl SignInSession {
         ok
     }
 
-    /// Exchanges `callback`'s code and stores the credential. The Copy reason on failure.
-    async fn exchange_and_store(&self, callback: Callback) -> Result<(), String> {
+    /// Exchanges `callback`'s code for the credential to store. The Copy reason on failure.
+    async fn exchange(&self, callback: Callback) -> Result<Credential, String> {
         let app = self.app.upgrade().ok_or_else(|| NOT_STORED.to_owned())?;
         let m = self.method;
         let name = self.provider.name;
-        let credential = match m.result {
+        Ok(match m.result {
             OAuthResult::Key => {
                 let answer = exchange_key(&app.auth_http, m, &callback.code, &self.verifier)
                     .await
@@ -447,8 +466,14 @@ impl SignInSession {
                     meta: Some(BTreeMap::from([("clientId".to_owned(), issued)])),
                 })
             }
-        };
-        app.store_sign_in(self.provider, m, credential)
+        })
+    }
+
+    /// Stores an exchanged credential. The Copy reason on failure.
+    async fn store(&self, exchanged: Result<Credential, String>) -> Result<(), String> {
+        let credential = exchanged?;
+        let app = self.app.upgrade().ok_or_else(|| NOT_STORED.to_owned())?;
+        app.store_sign_in(self.provider, self.method, credential)
             .await
             .map_err(|e| {
                 log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
@@ -488,6 +513,15 @@ impl SignInSession {
         if let Some(listener) = listener {
             listener.close().await;
         }
+    }
+}
+
+/// The state and audit outcome of a sign-in ended by `stop`.
+fn stopped(stop: Stop) -> (SignInState, String) {
+    match stop {
+        Stop::Cancelled => (SignInState::Cancelled, "cancelled".to_owned()),
+        Stop::TimedOut => (SignInState::TimedOut, "timed_out".to_owned()),
+        Stop::NoBrowser => failure("no browser"),
     }
 }
 

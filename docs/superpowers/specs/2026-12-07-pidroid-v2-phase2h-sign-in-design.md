@@ -208,8 +208,11 @@ running one (C14). A sign-in goes through these steps:
    - the verifier and `state` are zeroized;
    - Kotlin's service is stopped.
 
-   Code that has been sent always finishes. An exchange already sent is not abandoned on cancel, and its result is
-   stored. UPCL L391 gives the same rule for refresh.
+   Code that has been sent always finishes: an exchange already sent is not abandoned on cancel. But a cancel during
+   the exchange wins (amended at the final review, rulings I1): the exchange may finish, nothing is stored, the
+   sign-in ends `Cancelled`, and the old credential stays. A new start and shutdown cancel the same way. UPCL L391's
+   rule (store what was sent) is about refresh, where dropping a sent request loses a rotated refresh token; a first
+   exchange has no such cost.
 6. **Progress** reaches Flutter through `watch_sign_in(id, sink: StreamSink<UiSignInState>)`. The states are
    `Waiting`, `Exchanging`, `Done`, `Failed{reason}`, `Cancelled` and `TimedOut`. The stream follows the house
    pattern (`watch_status`, `ui/api/mod.rs` L346).
@@ -372,7 +375,8 @@ No headers or account id are needed. This satisfies 2g's last OAuth bullet (C6).
     a busy port 1455 gives the Copy text.
   - Exchange before the page (C20): the browser's request is answered only after the exchange. A good exchange gives
     200 and the success page; a failed exchange (the mock's 5xx, a missing scope) gives 502 and the failure page.
-  - The 5-minute timeout (`tokio::time::pause`), cancel, and cancel during an exchange (the result is still stored).
+  - The 5-minute timeout (`tokio::time::pause`), cancel, and cancel during an exchange (it finishes, but
+    nothing is stored, it ends `Cancelled`, and the old credential stays).
   - Exchange checks: no `id_token`, a missing scope, `expires_in` ≤ 0, no issued `client_id`, and an OpenRouter
     answer without `key`.
   - Refresh:
@@ -469,6 +473,8 @@ No headers or account id are needed. This satisfies 2g's last OAuth bullet (C6).
   (developer.android.com/work/versions/android-17); paste covers that case. Whether loopback is exempt from
   `ACCESS_LOCAL_NETWORK` for targetSdk 37 is reported only by secondary sources, so the journeys check it.
 - **The OpenRouter key outlives sign-out** on the user's account (Copy says so).
+- **A sign-in cancelled during its exchange can leave an unused key or grant at the provider.** The exchange finishes
+  but its result is dropped (step 5, rulings I1); for OpenRouter that is a key on the user's account they never see.
 - **A token reaches the provider's whole API,** the same as a key (2g Known gaps).
 - **Only one sign-in can run at a time.**
 

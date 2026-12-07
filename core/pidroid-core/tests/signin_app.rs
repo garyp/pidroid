@@ -685,10 +685,14 @@ async fn cancel_no_browser() {
     e.app.shutdown().await.unwrap();
 }
 
-/// An exchange already sent is not abandoned on cancel: its result is stored.
+/// A cancel during the exchange wins (rulings, I1): the exchange already sent finishes, but
+/// nothing is stored, the sign-in ends `Cancelled`, and the old credential stays.
 #[tokio::test(flavor = "multi_thread")]
-async fn cancel_during_exchange_still_stores() {
+async fn cancel_during_exchange_stores_nothing() {
     let e = env().await;
+    within("key", e.app.set_provider_key("openai", "test-key"))
+        .await
+        .unwrap();
     e.mock
         .arm_oauth(OAuthArm::Stall(Duration::from_millis(300)));
     let s = start(&e.app, "openai", "chatgpt").await;
@@ -697,12 +701,17 @@ async fn cancel_during_exchange_still_stores() {
     let browser = tokio::spawn(async move { get(&href).await.map(|(status, _)| status) });
     until(&mut rx, |s| *s == SignInState::Exchanging).await;
     e.app.cancel_sign_in(&s.id, false);
-    // The exchange decides the outcome; the browser's connection may be closed meanwhile.
-    assert_eq!(end_of(&mut rx).await, done("OpenAI"));
+    // The browser's connection may be closed meanwhile.
+    assert_eq!(end_of(&mut rx).await, SignInState::Cancelled);
     let _ = browser.await.unwrap();
-    assert_eq!(provider(&e.app, "openai").await.status_text, "Signed in");
+    assert_eq!(e.mock.oauth_exchanges(), 1, "the exchange already sent was abandoned");
+    let p = provider(&e.app, "openai").await;
+    assert_eq!(p.status_text, "Key stored");
+    assert_eq!(p.active_method.as_deref(), Some("api_key"));
     assert!(port_free(redirect_port(&s)));
     e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(e.dir.path());
+    assert_eq!(rows.last().unwrap().2, "cancelled");
 }
 
 /// C14: one sign-in at a time; a new start cancels the running one.
