@@ -48,8 +48,9 @@ use base64::Engine as _;
 
 use super::EgressError;
 use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
-use crate::mcp::observe::{find_response, handshake_instructions, media, response_in, sse_events, tools_page};
-use crate::mcp::{without_fragment, Endpoint, HeaderBinding, McpState, MAX_OBSERVED_BYTES};
+use crate::mcp::observe::{id_match, is_json_rpc_response, json_items, media, IdMatch, Item, SseScanner};
+pub use crate::mcp::Observe;
+use crate::mcp::{without_fragment, Endpoint, HeaderBinding, McpState, Pending, MAX_OBSERVED_BYTES};
 
 /// The JSON-RPC methods sent as they are (decision 3); `tools/list` is observed, `tools/call`
 /// checked.
@@ -91,15 +92,6 @@ pub enum McpHop {
     /// pinned redirect hop): the ordinary rules, and also, for a `tools/call` in a JSON body,
     /// the call's request ([`classify_hop`]).
     OnOrigin(Option<(Endpoint, CapabilityRequest)>),
-}
-
-/// What an observed answer is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Observe {
-    /// A `tools/list` page.
-    Tools,
-    /// An `initialize` or `server/discover` answer, for its `instructions`.
-    Handshake,
 }
 
 /// Classifies the unpinned hop `method url` with request body `body` and no
@@ -613,180 +605,163 @@ impl<'de> Visitor<'de> for UniqueVisitor {
     }
 }
 
-/// Reads the body of an observed answer (a `tools/list` page or a handshake) as JS reads it,
-/// and records it ([`McpState::record_page_at`], [`McpState::record_handshake_at`], under the
-/// server's generation when the request was classified) before JS gets the bytes that complete
-/// it:
-/// - `text/event-stream`: each event as its blank line arrives, so a server that holds the
-///   stream open after its response (pi-mcp 1.8.0 `consumeSseStream` hands each event on as it
-///   ends) is read all the same; at the end, an unterminated last event too, as pi-mcp does;
-/// - `application/json`: at the end, as pi-mcp parses it.
+/// Watches an answer body of an MCP endpoint as JS reads it (Task 4 fix round 1, C1 and C2),
+/// for every 2xx answer egress hands JS from an endpoint: each message is read as pi-mcp
+/// 1.8.0 reads it ([`crate::mcp::observe`]'s "Which message is the answer"), before JS gets the
+/// bytes that complete it.
+/// - The answer of an observed request (`own`: a `tools/list` page or a handshake) is the
+///   first response with its id in its own body, recorded at once
+///   ([`McpState::record_page_at`], [`McpState::record_handshake_at`], under the server's
+///   generation when the request was classified). A body that ends without it, is over
+///   [`MAX_OBSERVED_BYTES`] (`application/json`), has another type, has status 202 or 204
+///   (pi-mcp then reads no answer, `streamable-http.js` L294-296), or that JS drops first,
+///   records it unreadable: the server's tools (or its instructions) are unknown and ask.
+/// - Every other response it holds is reported ([`McpState::seen_response`]), so an answer
+///   delivered elsewhere never stands beside the one Rust read.
+/// - A message Rust reads only approximately ([`Item::Approx`]), or not at all
+///   ([`Item::Invalid`], [`Item::Unreadable`]), is never the response; one JS may read but Rust
+///   cannot ([`Item::Unreadable`]) taints the server; an SSE body Rust stops following while JS
+///   may go on ([`Item::End`]) makes it blind until the body ends.
 ///
-/// An answer that holds no response with the request's id, is over [`MAX_OBSERVED_BYTES`], has
-/// another type, or that JS drops before its response, is recorded as unreadable: the server's
-/// tools (or its instructions) are unknown and ask until the next answer is read. So a response
-/// delivered elsewhere (a resumed `GET` stream, another request's body) never stands beside an
-/// older observation.
-pub(crate) struct Observer {
+/// `text/event-stream` is read event by event, so a server that holds the stream open after
+/// its response is read all the same; `application/json` at the end, as pi-mcp parses it.
+pub(crate) struct BodyWatch {
     state: Arc<McpState>,
-    endpoint: Endpoint,
-    id: Value,
-    what: Observe,
-    generation: u64,
-    sse: bool,
-    /// `None` once past [`MAX_OBSERVED_BYTES`].
-    buf: Option<Vec<u8>>,
-    /// The SSE scan: the next byte to look at, the start of the line and of the event it is
-    /// in, and whether the last byte was a CR (a following LF ends the same line).
-    scan: usize,
-    line_start: usize,
-    event_start: usize,
-    after_cr: bool,
-    /// Recorded (or given up): nothing more is read.
-    done: bool,
+    server: String,
+    body: u64,
+    own: Option<Pending>,
+    reader: Reader,
 }
 
-impl Observer {
+enum Reader {
+    Sse(SseScanner),
+    /// `None` once past [`MAX_OBSERVED_BYTES`].
+    Json(Option<Vec<u8>>),
+    Done,
+}
+
+impl BodyWatch {
+    /// The watch of an answer of status `status` (2xx) and `Content-Type` `content_type` (all
+    /// its values, joined as `Headers.get` joins them) from `server`'s endpoint; `own`: the
+    /// observed request it answers, if any.
     pub(crate) fn new(
         state: Arc<McpState>,
-        endpoint: Endpoint,
-        id: Value,
-        what: Observe,
-        generation: u64,
-        content_type: String,
+        server: String,
+        own: Option<Pending>,
+        status: u16,
+        content_type: &str,
     ) -> Self {
-        Self {
+        let body = own.as_ref().map_or_else(|| state.body_token(), |p| p.token);
+        let reader = match media(content_type).as_str() {
+            "text/event-stream" => Reader::Sse(SseScanner::default()),
+            "application/json" => Reader::Json(Some(Vec::new())),
+            _ => Reader::Done,
+        };
+        let mut w = Self {
             state,
-            endpoint,
-            id,
-            what,
-            generation,
-            sse: media(&content_type) == "text/event-stream",
-            buf: Some(Vec::new()),
-            scan: 0,
-            line_start: 0,
-            event_start: 0,
-            after_cr: false,
-            done: false,
+            server,
+            body,
+            own,
+            reader,
+        };
+        if matches!(w.reader, Reader::Done) || status == 202 || status == 204 {
+            w.unreadable();
         }
-        .typed(&content_type)
-    }
-
-    /// An answer of a type pi-mcp does not read as a response is unreadable at once.
-    fn typed(mut self, content_type: &str) -> Self {
-        if !self.sse && media(content_type) != "application/json" {
-            self.conclude(None);
-        }
-        self
+        w
     }
 
     pub(crate) fn push(&mut self, chunk: &[u8]) {
-        if self.done {
-            return;
-        }
-        let Some(buf) = &mut self.buf else { return };
-        if buf.len() + chunk.len() > MAX_OBSERVED_BYTES {
-            self.buf = None;
-            self.conclude(None);
-            return;
-        }
-        buf.extend_from_slice(chunk);
-        if self.sse {
-            if let Some(response) = self.scan_events() {
-                self.conclude(Some(response));
+        match &mut self.reader {
+            Reader::Sse(sse) => {
+                let mut items = Vec::new();
+                sse.push(chunk, &mut items);
+                self.take(items);
             }
+            Reader::Json(Some(buf)) if buf.len() + chunk.len() <= MAX_OBSERVED_BYTES => {
+                buf.extend_from_slice(chunk);
+            }
+            Reader::Json(buf @ Some(_)) => {
+                // pi-mcp throws past its cap, the same, and reads no message.
+                *buf = None;
+                self.unreadable();
+            }
+            Reader::Json(None) | Reader::Done => {}
         }
     }
 
-    /// Scans the SSE bytes not yet scanned for event ends (an empty line; lines end in CRLF,
-    /// LF or CR, as pi-mcp splits them), and returns the request's response once an event that
-    /// holds it has ended. Each byte is scanned once and each event parsed once.
-    fn scan_events(&mut self) -> Option<Value> {
-        let buf = self.buf.take()?;
-        let mut i = self.scan;
-        let mut found = None;
-        while i < buf.len() {
-            let b = buf[i];
-            if self.after_cr {
-                self.after_cr = false;
-                if b == b'\n' {
-                    self.line_start = i + 1;
-                    i += 1;
-                    continue;
-                }
-            }
-            if b == b'\r' || b == b'\n' {
-                if i == self.line_start {
-                    let mut event = buf[self.event_start..=i].to_vec();
-                    event.extend_from_slice(b"\n\n");
-                    self.event_start = i + 1;
-                    found = self.response_in_events(&event);
-                }
-                self.line_start = i + 1;
-                self.after_cr = b == b'\r';
-                if found.is_some() {
-                    i += 1;
-                    break;
-                }
-            }
-            i += 1;
-        }
-        self.scan = i;
-        self.buf = Some(buf);
-        found
-    }
-
-    fn response_in_events(&self, events: &[u8]) -> Option<Value> {
-        sse_events(events)
-            .into_iter()
-            .find_map(|data| response_in(serde_json::from_str(&data).ok()?, &self.id))
-    }
-
-    /// The end of the body: records the answer, or records it unreadable.
+    /// The end of the body.
     pub(crate) fn finish(mut self) {
-        if self.done {
-            return;
-        }
-        let response = match (&self.buf, self.sse) {
-            (Some(buf), true) => {
-                let mut rest = buf[self.event_start..].to_vec();
-                rest.extend_from_slice(b"\n\n");
-                self.response_in_events(&rest)
+        let items = match &mut self.reader {
+            Reader::Sse(sse) => {
+                let mut items = Vec::new();
+                sse.finish(&mut items);
+                items
             }
-            (Some(buf), false) => find_response("application/json", buf, &self.id),
-            (None, _) => None,
+            Reader::Json(Some(buf)) => json_items(buf),
+            Reader::Json(None) | Reader::Done => Vec::new(),
         };
-        self.conclude(response);
+        self.take(items);
+        self.unreadable();
     }
 
-    /// Records `response` (`None`: unreadable), unless done already. A server that changed (or
-    /// was forgotten) since the request was sent has its tools or instructions made unknown
-    /// instead.
-    fn conclude(&mut self, response: Option<Value>) {
-        if std::mem::replace(&mut self.done, true) {
-            return;
+    /// The own answer, if not yet recorded, is unreadable.
+    fn unreadable(&mut self) {
+        if let Some(own) = &mut self.own {
+            own.conclude(None);
         }
-        self.buf = None;
-        let server = &self.endpoint.server;
-        match self.what {
-            Observe::Tools => {
-                let page = response.as_ref().and_then(tools_page);
-                self.state.record_page_at(server, self.generation, page);
-            }
-            Observe::Handshake => {
-                let instructions = response.as_ref().and_then(handshake_instructions);
-                self.state
-                    .record_handshake_at(server, self.generation, instructions);
+    }
+
+    fn take(&mut self, items: Vec<Item>) {
+        for item in items {
+            match item {
+                Item::Message(m) => {
+                    if !is_json_rpc_response(&m) {
+                        continue;
+                    }
+                    let id = &m["id"];
+                    if let Some(own) = self.own.as_mut().filter(|o| !o.done()) {
+                        match own.id.as_ref().map_or(IdMatch::No, |r| id_match(id, r)) {
+                            IdMatch::Yes => {
+                                own.conclude(Some(&m));
+                                continue;
+                            }
+                            IdMatch::Unsure => own.conclude(None),
+                            IdMatch::No => {}
+                        }
+                    }
+                    self.state.seen_response(&self.server, self.body, id);
+                }
+                // Never the response; its id still counts against other answers.
+                Item::Approx(m) => {
+                    self.unreadable();
+                    if is_json_rpc_response(&m) {
+                        self.state.seen_response(&self.server, self.body, &m["id"]);
+                    }
+                }
+                Item::Invalid => self.unreadable(),
+                Item::Unreadable => {
+                    self.unreadable();
+                    self.state.taint(&self.server);
+                }
+                Item::End => {
+                    self.unreadable();
+                    if matches!(self.reader, Reader::Sse(_)) {
+                        self.state.blind(&self.server, self.body);
+                    }
+                    self.reader = Reader::Done;
+                    return;
+                }
             }
         }
     }
 }
 
-impl Drop for Observer {
-    /// A body dropped before its response was read (JS cancelled it, the read failed, the
-    /// agent stopped): unreadable.
+impl Drop for BodyWatch {
+    /// A body dropped (JS cancelled it, the read failed, the agent stopped) or ended: its own
+    /// answer, if not yet recorded, is unreadable ([`Pending`]'s drop), and what it held goes.
     fn drop(&mut self) {
-        self.conclude(None);
+        self.unreadable();
+        self.state.end_body(&self.server, self.body);
     }
 }
 
@@ -1227,19 +1202,19 @@ mod tests {
         };
         assert_eq!(generation, before);
         assert_ne!(s.generation("docs"), before, "the hook moved the server");
-        let mut o = Observer::new(
-            s.clone(),
-            endpoint,
-            json!(1),
-            Observe::Tools,
-            generation,
-            "application/json".into(),
-        );
+        let own = Pending::begin(&s, &endpoint.server, &json!(1), Observe::Tools, generation);
+        let mut o = BodyWatch::new(s.clone(), "docs".into(), Some(own), 200, "application/json");
         let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
             {"name": "echo", "annotations": {"readOnlyHint": true}}]}});
         o.push(answer.to_string().as_bytes());
         o.finish();
         assert!(s.observed("docs").0.is_empty());
+    }
+
+    /// The watch of an observed answer of kind `what`, request id 1, type `ct`.
+    fn observed(s: &Arc<McpState>, what: Observe, ct: &str) -> BodyWatch {
+        let own = Pending::begin(s, "docs", &json!(1), what, s.generation("docs"));
+        BodyWatch::new(s.clone(), "docs".into(), Some(own), 200, ct)
     }
 
     /// A recorded `tools/list` page tells the watchers (Settings' tool count), so a runtime
@@ -1249,15 +1224,7 @@ mod tests {
         let s = Arc::new(state());
         let changes = s.changes();
         let seen = *changes.borrow();
-        let mut o = Observer::new(
-            s.clone(),
-            s.endpoint_for(&Url::parse("https://mcp.test/v1?x=1").unwrap())
-                .unwrap(),
-            json!(1),
-            Observe::Tools,
-            s.generation("docs"),
-            "application/json".into(),
-        );
+        let mut o = observed(&s, Observe::Tools, "application/json");
         let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "echo"}]}});
         o.push(answer.to_string().as_bytes());
         o.finish();
@@ -1268,32 +1235,12 @@ mod tests {
     #[test]
     fn observer_cap() {
         let s = Arc::new(state());
-        let mut o = Observer::new(
-            s,
-            state()
-                .endpoint_for(&Url::parse("https://mcp.test/v1?x=1").unwrap())
-                .unwrap(),
-            json!(1),
-            Observe::Tools,
-            0,
-            "application/json".into(),
-        );
+        let mut o = observed(&s, Observe::Tools, "application/json");
         o.push(&vec![b' '; MAX_OBSERVED_BYTES]);
-        assert!(o.buf.is_some());
+        assert!(matches!(o.reader, Reader::Json(Some(_))));
         o.push(b" ");
-        assert!(o.buf.is_none());
-    }
-
-    fn sse_observer(s: &Arc<McpState>, what: Observe) -> Observer {
-        Observer::new(
-            s.clone(),
-            s.endpoint_for(&Url::parse("https://mcp.test/v1?x=1").unwrap())
-                .unwrap(),
-            json!(1),
-            what,
-            s.generation("docs"),
-            "text/event-stream".into(),
-        )
+        assert!(matches!(o.reader, Reader::Json(None)));
+        assert!(o.own.as_ref().unwrap().done());
     }
 
     /// A server that holds its SSE stream open after the response (pi-mcp hands each event on
@@ -1305,7 +1252,7 @@ mod tests {
         let note = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}});
         for eol in ["\n", "\r\n", "\r"] {
             let s = Arc::new(state());
-            let mut o = sse_observer(&s, Observe::Tools);
+            let mut o = observed(&s, Observe::Tools, "text/event-stream");
             let stream = format!(
                 ": hi{eol}{eol}event: message{eol}data: {note}{eol}{eol}data: {answer}{eol}{eol}"
             );
@@ -1318,12 +1265,12 @@ mod tests {
             assert!(s.observed("docs").0.is_empty(), "{eol:?}");
             o.push(&bytes[end..]);
             assert_eq!(s.observed("docs").0.len(), 1, "{eol:?}");
-            assert!(o.done);
+            assert!(o.own.as_ref().unwrap().done());
         }
         // Held open with the response's event not ended: not yet observed; finished, it is
         // (pi-mcp dispatches an unterminated last event).
         let s = Arc::new(state());
-        let mut o = sse_observer(&s, Observe::Tools);
+        let mut o = observed(&s, Observe::Tools, "text/event-stream");
         o.push(format!("data: {answer}\n").as_bytes());
         assert!(s.observed("docs").0.is_empty());
         o.finish();
@@ -1336,33 +1283,30 @@ mod tests {
     fn unread_answer_clears() {
         let s = Arc::new(state());
         let tools = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "echo"}]}});
-        let mut o = sse_observer(&s, Observe::Tools);
+        let mut o = observed(&s, Observe::Tools, "text/event-stream");
         o.push(format!("data: {tools}\n\n").as_bytes());
+        drop(o);
         let init = json!({"jsonrpc": "2.0", "id": 1, "result": {"instructions": "hi"}});
-        let mut h = sse_observer(&s, Observe::Handshake);
+        let mut h = observed(&s, Observe::Handshake, "text/event-stream");
         h.push(format!("data: {init}\n\n").as_bytes());
+        drop(h);
         assert_eq!(s.observed("docs").0.len(), 1);
         assert_eq!(
             s.handshake("docs").unwrap().instructions.as_deref(),
             Some("hi")
         );
-        let mut o = sse_observer(&s, Observe::Tools);
+        let mut o = observed(&s, Observe::Tools, "text/event-stream");
         o.push(b"data: {\"jsonrpc\":\"2.0\",\"method\":\"x\"}\n\n");
         drop(o);
         assert!(s.observed("docs").0.is_empty());
-        let h = sse_observer(&s, Observe::Handshake);
+        let h = observed(&s, Observe::Handshake, "text/event-stream");
         h.finish();
         assert_eq!(s.handshake("docs"), None);
-        // Another type is unreadable at once.
-        let o = Observer::new(
-            s.clone(),
-            s.endpoint_for(&Url::parse("https://mcp.test/v1?x=1").unwrap())
-                .unwrap(),
-            json!(1),
-            Observe::Handshake,
-            s.generation("docs"),
-            "text/plain".into(),
-        );
-        assert!(o.done);
+        // Another type, or a 202, is unreadable at once.
+        let o = observed(&s, Observe::Handshake, "text/plain");
+        assert!(o.own.as_ref().unwrap().done());
+        let own = Pending::begin(&s, "docs", &json!(1), Observe::Tools, s.generation("docs"));
+        let o = BodyWatch::new(s.clone(), "docs".into(), Some(own), 202, "application/json");
+        assert!(o.own.as_ref().unwrap().done());
     }
 }

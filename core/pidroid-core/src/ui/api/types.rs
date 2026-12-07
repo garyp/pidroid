@@ -957,7 +957,7 @@ pub struct UiMcpTool {
     pub description_more: u32,
     /// It runs without asking now: the server marks it read-only, "Allow read-only tools
     /// without asking" is on, and the tool and the instructions match their pins.
-    pub read_only: bool,
+    pub auto_allowed: bool,
 }
 
 /// An MCP server as the add or edit sheet saves it ([`crate::app::App::save_mcp_server`]).

@@ -488,8 +488,9 @@ async fn read_only_from_json_and_sse_tools_list() {
         let dir = tempfile::tempdir().unwrap();
         let agent = docs_agent(dir.path(), &server, |_| {}).await;
         let echo = call_body(90, "echo", json!({"text": "hi"}));
-        // Opened, never read: not observed.
-        open(
+        // Opened, never read: not observed, and while it is open (pending, fix round 1 C2)
+        // nothing of the server runs without asking.
+        let unread = open(
             &agent,
             "POST",
             ENDPOINT,
@@ -514,6 +515,19 @@ async fn read_only_from_json_and_sse_tools_list() {
         refused(post(&agent, &echo, None).await, "CapabilityRequired");
         if opt_in {
             opt_in_docs(&agent, dir.path());
+            refused(post(&agent, &echo, None).await, "CapabilityRequired");
+        }
+        agent
+            .debug_host_call(
+                "fetch_abort",
+                Message::json(json!({"id": unread["id"]}).to_string()),
+            )
+            .await
+            .unwrap();
+        // Dropped unread, it counts as unreadable: the tools ask until listed again.
+        refused(post(&agent, &echo, None).await, "CapabilityRequired");
+        list_all(&agent).await;
+        if opt_in {
             let (_, text) = post(&agent, &echo, None)
                 .await
                 .unwrap_or_else(|e| panic!("{case}: {e}"));

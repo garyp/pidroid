@@ -3506,7 +3506,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       titleMore: dco_decode_u_32(arr[2]),
       description: dco_decode_String(arr[3]),
       descriptionMore: dco_decode_u_32(arr[4]),
-      readOnly: dco_decode_bool(arr[5]),
+      autoAllowed: dco_decode_bool(arr[5]),
     );
   }
 
@@ -5257,14 +5257,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_titleMore = sse_decode_u_32(deserializer);
     var var_description = sse_decode_String(deserializer);
     var var_descriptionMore = sse_decode_u_32(deserializer);
-    var var_readOnly = sse_decode_bool(deserializer);
+    var var_autoAllowed = sse_decode_bool(deserializer);
     return UiMcpTool(
       name: var_name,
       title: var_title,
       titleMore: var_titleMore,
       description: var_description,
       descriptionMore: var_descriptionMore,
-      readOnly: var_readOnly,
+      autoAllowed: var_autoAllowed,
     );
   }
 
@@ -6968,7 +6968,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.titleMore, serializer);
     sse_encode_String(self.description, serializer);
     sse_encode_u_32(self.descriptionMore, serializer);
-    sse_encode_bool(self.readOnly, serializer);
+    sse_encode_bool(self.autoAllowed, serializer);
   }
 
   @protected

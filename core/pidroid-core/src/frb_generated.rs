@@ -4089,14 +4089,14 @@ impl SseDecode for crate::ui::api::types::UiMcpTool {
         let mut var_titleMore = <u32>::sse_decode(deserializer);
         let mut var_description = <String>::sse_decode(deserializer);
         let mut var_descriptionMore = <u32>::sse_decode(deserializer);
-        let mut var_readOnly = <bool>::sse_decode(deserializer);
+        let mut var_autoAllowed = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiMcpTool {
             name: var_name,
             title: var_title,
             title_more: var_titleMore,
             description: var_description,
             description_more: var_descriptionMore,
-            read_only: var_readOnly,
+            auto_allowed: var_autoAllowed,
         };
     }
 }
@@ -5531,7 +5531,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiMcpTool {
             self.title_more.into_into_dart().into_dart(),
             self.description.into_into_dart().into_dart(),
             self.description_more.into_into_dart().into_dart(),
-            self.read_only.into_into_dart().into_dart(),
+            self.auto_allowed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7283,7 +7283,7 @@ impl SseEncode for crate::ui::api::types::UiMcpTool {
         <u32>::sse_encode(self.title_more, serializer);
         <String>::sse_encode(self.description, serializer);
         <u32>::sse_encode(self.description_more, serializer);
-        <bool>::sse_encode(self.read_only, serializer);
+        <bool>::sse_encode(self.auto_allowed, serializer);
     }
 }
 

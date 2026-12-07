@@ -85,7 +85,6 @@ form_urlencoded = { workspace = true }
 mime_guess = { workspace = true }
 time = { workspace = true }
 # The `text/event-stream` form of an MCP `tools/list` answer egress observes (plan 2e Task 4).
-sse-stream = { workspace = true }
 flutter_rust_bridge = { workspace = true }
 # The sign-in loopback callback listener (plan 2h Task 4, spec C23).
 hyper = { workspace = true }

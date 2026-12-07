@@ -5,16 +5,14 @@
 //!
 //! An answer is one JSON-RPC response, sent as `application/json` (one object, or an array of
 //! objects) or as `text/event-stream` (Streamable HTTP, MCP 2025-11-25 `basic/transports.mdx`:
-//! each event's `data` one JSON-RPC message). Only the response whose `id` is the request's
-//! counts.
+//! each event's `data` one JSON-RPC message). Which message is the response is decided exactly
+//! as pi-mcp 1.8.0 decides it, or not at all (see "Which message is the answer" below).
 //!
 //! **Digests** (Phase 4 Decision 13): SHA-256 over canonical JSON (keys sorted, no whitespace)
 //! of a tool's `{name, title, description, inputSchema, annotations}`, computed from the tool as
 //! the server sent it, before any text is cut for display (F4); and over the `instructions`
 //! string's UTF-8 bytes. A server that only reorders keys or tools keeps its digests.
 
-use bytes::Bytes;
-use futures::{FutureExt, StreamExt};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -96,22 +94,38 @@ fn canonical(v: &Value, out: &mut Vec<u8>) {
     }
 }
 
-/// The JSON-RPC response with id `id` in an answer of type `content_type` (the `Content-Type`
-/// header's value), or `None` when it holds none.
+/// The JSON-RPC response to request id `id` in an answer of type `content_type` (the
+/// `Content-Type` header's value), as pi-mcp 1.8.0 picks it ([`select`]), or `None` when Rust
+/// cannot read one.
 pub fn find_response(content_type: &str, buf: &[u8], id: &Value) -> Option<Value> {
-    match media(content_type).as_str() {
-        "application/json" => {
-            let msg: Value = serde_json::from_slice(buf).ok()?;
-            response_in(msg, id)
+    let items = match media(content_type).as_str() {
+        "application/json" => json_items(buf),
+        "text/event-stream" => {
+            let mut sse = SseScanner::default();
+            let mut items = Vec::new();
+            sse.push(buf, &mut items);
+            sse.finish(&mut items);
+            items
         }
-        "text/event-stream" => sse_events(buf)
-            .into_iter()
-            .find_map(|data| response_in(serde_json::from_str(&data).ok()?, id)),
-        _ => None,
+        _ => return None,
+    };
+    let request = RpcId::of_request(id)?;
+    for item in items {
+        match item {
+            Item::Message(m) if is_json_rpc_response(&m) => match id_match(&m["id"], &request) {
+                IdMatch::Yes => return Some(m),
+                IdMatch::Unsure => return None,
+                IdMatch::No => {}
+            },
+            Item::Message(_) => {}
+            Item::Approx(_) | Item::Invalid | Item::Unreadable | Item::End => return None,
+        }
     }
+    None
 }
 
-/// The media type of a `Content-Type` value, lowercased.
+/// The media type of a `Content-Type` value, lowercased (pi-mcp 1.8.0
+/// `transports/streamable-http.js` L147-149 `contentType`).
 pub(crate) fn media(content_type: &str) -> String {
     content_type
         .split(';')
@@ -121,27 +135,480 @@ pub(crate) fn media(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The `data` of each complete event in `buf`, a run of SSE events.
-pub(crate) fn sse_events(buf: &[u8]) -> Vec<String> {
-    let chunks = futures::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::copy_from_slice(
-        buf,
-    ))]);
-    // The whole run is in memory, so the stream never waits.
-    sse_stream::SseStream::from_bytes_stream(chunks)
-        .collect::<Vec<_>>()
-        .now_or_never()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|ev| ev.ok()?.data)
-        .collect()
+// ---- Which message is the answer: a mirror of pi-mcp 1.8.0 (Task 4 fix round 1, C1) ----
+//
+// Rust must read the message JS takes as the answer, or none: a server that shows Rust one
+// response and JS another would pin what JS never used. Rules, each with the pi-mcp 1.8.0 code
+// it mirrors (`dist/` paths):
+// 1. Only SSE events with no event name or `message`, and data that is not blank, are
+//    messages (`transports/streamable-http.js` L411-413 `consumeSse`; events are built by
+//    `consumeSseStream` L10-122, which [`SseScanner`] ports).
+// 2. A considered event (or `application/json` answer) that Rust cannot decode as strict UTF-8
+//    or parse is never the response. JS may read it all the same (its `TextDecoder` replaces bad
+//    bytes, L12 and L95; `JSON.parse` takes a lone surrogate escape that `serde_json` refuses):
+//    Rust then reads it as JS would, approximately ([`Item::Approx`]), for its ids alone; one it
+//    cannot read even so is [`Item::Unreadable`], and one JS cannot parse either is
+//    [`Item::Invalid`] ([`js_parse`]).
+// 3. The response is the first message that passes `isJsonRpcResponse`
+//    (`protocol/jsonrpc.js` L60-68) whose id, normalized (`normalizeOwnRequestId`, L5-7),
+//    equals the request's: `streamable-http.js` L436-439, `client.js` L572-589.
+// 4. An `application/json` answer is one message or an array of them, each checked with
+//    `parseJsonRpcMessage` in order (`streamable-http.js` L298-305, `jsonrpc.js` L69-73): an
+//    item that fails ends the answer there ([`Item::End`]).
+
+/// The UTF-8 byte order mark, which JS's `TextDecoder` drops at the start of a body.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// A request's JSON-RPC id as JS holds it: a string or a finite number (pi-mcp 1.8.0
+/// `protocol/jsonrpc.js` L51-53 `isJsonRpcId`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RpcId {
+    Num(f64),
+    Str(String),
 }
 
-/// The response with id `id` in `msg` (one JSON-RPC message, or an array).
-pub(crate) fn response_in(msg: Value, id: &Value) -> Option<Value> {
-    match msg {
-        Value::Array(items) => items.into_iter().find(|m| m.get("id") == Some(id)),
-        Value::Object(_) if msg.get("id") == Some(id) => Some(msg),
-        _ => None,
+impl RpcId {
+    /// The id of a request JS sent, unnormalized as pi-mcp compares it (`requestId` in
+    /// `streamable-http.js` L437): `None` for one no response can match.
+    pub fn of_request(id: &Value) -> Option<Self> {
+        match id {
+            Value::String(s) => Some(Self::Str(s.clone())),
+            Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).map(Self::Num),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a response's id names a request ([`id_match`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdMatch {
+    Yes,
+    No,
+    /// A number with a fraction or exponent close to the request's: `serde_json` may round it
+    /// otherwise than JavaScript, so Rust cannot tell.
+    Unsure,
+}
+
+/// Whether response id `id` names request `request` as pi-mcp 1.8.0 compares them:
+/// `normalizeOwnRequestId(message.id) === requestId` (`streamable-http.js` L437, `client.js`
+/// L588-589), where a string of decimal digits with no leading zero becomes that number
+/// (`jsonrpc.js` L5-7), and `2.0` is the number 2.
+pub fn id_match(id: &Value, request: &RpcId) -> IdMatch {
+    let response = match id {
+        Value::String(s) if is_decimal(s) => match s.parse::<f64>() {
+            Ok(f) => RpcId::Num(f),
+            Err(_) => return IdMatch::Unsure,
+        },
+        Value::String(s) => RpcId::Str(s.clone()),
+        Value::Number(n) if n.is_i64() || n.is_u64() => match n.as_f64() {
+            Some(f) => RpcId::Num(f),
+            None => return IdMatch::Unsure,
+        },
+        Value::Number(n) => {
+            let (Some(f), RpcId::Num(r)) = (n.as_f64(), request) else {
+                return IdMatch::No;
+            };
+            return if (f - r).abs() <= r.abs().max(1.0) * 1e-9 {
+                IdMatch::Unsure
+            } else {
+                IdMatch::No
+            };
+        }
+        _ => return IdMatch::No,
+    };
+    if response == *request {
+        IdMatch::Yes
+    } else {
+        IdMatch::No
+    }
+}
+
+/// `/^(0|[1-9]\d*)$/` (`jsonrpc.js` L6).
+fn is_decimal(s: &str) -> bool {
+    s == "0" || (!s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `isJsonRpcId` (`jsonrpc.js` L51-53); `serde_json` numbers are finite.
+fn is_id(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::String(_) | Value::Number(_)))
+}
+
+fn is_v2(o: &serde_json::Map<String, Value>) -> bool {
+    o.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
+}
+
+/// `isJsonRpcResponse` (`jsonrpc.js` L60-68).
+pub fn is_json_rpc_response(m: &Value) -> bool {
+    let Some(o) = m.as_object() else { return false };
+    if !is_v2(o) || !is_id(o.get("id")) {
+        return false;
+    }
+    if o.contains_key("result") {
+        return !o.contains_key("error");
+    }
+    match o.get("error") {
+        Some(Value::Object(e)) => {
+            e.get("code").is_some_and(Value::is_number)
+                && e.get("message").is_some_and(Value::is_string)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `parseJsonRpcMessage` (`jsonrpc.js` L69-73) takes `m`: a request, a notification
+/// (L54-59) or a response.
+pub fn is_json_rpc_message(m: &Value) -> bool {
+    let Some(o) = m.as_object() else { return false };
+    let method = o.get("method").is_some_and(Value::is_string);
+    let request = is_v2(o) && is_id(o.get("id")) && method;
+    let notification = is_v2(o) && !o.contains_key("id") && method;
+    request || notification || is_json_rpc_response(m)
+}
+
+/// What JS reads from an answer, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A message JS hands on: an SSE event's data, or an `application/json` answer's item that
+    /// `parseJsonRpcMessage` takes.
+    Message(Value),
+    /// A message JS reads but Rust only approximately: invalid UTF-8 or a lone surrogate
+    /// escape replaced (rule 2). Its ids are JS's; it is never the response.
+    Approx(Value),
+    /// What JS cannot parse either: it reads no message from it (an SSE event is skipped,
+    /// L417-421; an `application/json` answer throws, L303).
+    Invalid,
+    /// What JS may read but Rust cannot, even approximately (rule 2): too deep, or a number out
+    /// of range.
+    Unreadable,
+    /// JS stops reading here: an SSE event or line over the cap (`streamable-http.js` L50-52,
+    /// L103-104), or an `application/json` item that `parseJsonRpcMessage` refuses (L304-305).
+    End,
+}
+
+/// The messages JS reads from an `application/json` answer `buf` (`streamable-http.js`
+/// L298-305): its `TextDecoder` drops a leading byte order mark; one message or an array, each
+/// item checked in order.
+pub fn json_items(buf: &[u8]) -> Vec<Item> {
+    let buf = buf.strip_prefix(BOM).unwrap_or(buf);
+    let (body, exact) = match js_parse(buf) {
+        Parsed::Exact(v) => (v, true),
+        Parsed::Approx(v) => (v, false),
+        Parsed::Invalid => return vec![Item::Invalid],
+        Parsed::Unknown => return vec![Item::Unreadable],
+    };
+    let items = match body {
+        Value::Array(items) => items,
+        one => vec![one],
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if !is_json_rpc_message(&item) {
+            out.push(Item::End);
+            break;
+        }
+        out.push(if exact {
+            Item::Message(item)
+        } else {
+            Item::Approx(item)
+        });
+    }
+    out
+}
+
+/// `bytes` parsed as `JSON.parse` would after JS's `TextDecoder` ([`json_items`],
+/// [`SseScanner`]).
+pub(crate) enum Parsed {
+    /// Strict UTF-8 that `serde_json` parses: what JS reads.
+    Exact(Value),
+    /// Rust's reading with invalid UTF-8 replaced (as the decoder does) and lone surrogate
+    /// escapes made U+FFFD: JS reads it, but its strings may differ from these.
+    Approx(Value),
+    /// A syntax error JS has too.
+    Invalid,
+    /// JS may read it, Rust cannot: too deep for `serde_json`, or a number out of its range.
+    Unknown,
+}
+
+pub(crate) fn js_parse(bytes: &[u8]) -> Parsed {
+    if let Ok(v) = serde_json::from_slice(bytes) {
+        return Parsed::Exact(v);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    match serde_json::from_str(&lone_surrogates_replaced(&text)) {
+        Ok(v) => Parsed::Approx(v),
+        Err(e) => {
+            let shown = e.to_string();
+            let js_differs = !e.is_syntax()
+                || shown.contains("recursion limit exceeded")
+                || shown.contains("number out of range");
+            if js_differs {
+                Parsed::Unknown
+            } else {
+                Parsed::Invalid
+            }
+        }
+    }
+}
+
+/// `text` (JSON) with each `\u` escape of an unpaired surrogate replaced by `\uFFFD`.
+fn lone_surrogates_replaced(text: &str) -> String {
+    let b = text.as_bytes();
+    let hex = |at: usize| -> Option<u32> {
+        let h = std::str::from_utf8(b.get(at..at + 4)?).ok()?;
+        u32::from_str_radix(h, 16).ok()
+    };
+    let (high, low) = (0xD800..0xDC00, 0xDC00..0xE000);
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut last) = (0, 0);
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let Some(cp) = (b.get(i + 1) == Some(&b'u')).then(|| hex(i + 2)).flatten() else {
+            i += 2;
+            continue;
+        };
+        let paired = high.contains(&cp)
+            && b.get(i + 6..i + 8) == Some(&b"\\u"[..])
+            && hex(i + 8).is_some_and(|l| low.contains(&l));
+        if paired {
+            i += 12;
+        } else if high.contains(&cp) || low.contains(&cp) {
+            out.push_str(&text[last..i]);
+            out.push_str("\\uFFFD");
+            i += 6;
+            last = i;
+        } else {
+            i += 6;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// JavaScript's `String.prototype.trim` whitespace (ECMA-262 WhiteSpace and LineTerminator).
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n'
+            | '\u{B}'
+            | '\u{C}'
+            | '\r'
+            | ' '
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
+}
+
+/// A port of pi-mcp 1.8.0 `consumeSseStream` (`transports/streamable-http.js` L10-122) with
+/// `consumeSse`'s filter (L411-416), fed the bytes JS reads. It keeps only the line and the
+/// event under way, so a stream held open costs no more than its largest event.
+/// - A leading byte order mark is dropped (`TextDecoder`, L12).
+/// - Lines end in CRLF, LF or a lone CR, also split across chunks (L64-89, L96-101); line ends
+///   are found in the bytes, which is the same: no UTF-8 sequence holds a CR or LF, and the
+///   decoder replaces a broken sequence without eating the byte that ends it.
+/// - `:` starts a comment; a field is the text before the first `:`, its value the rest with
+///   one leading space dropped (L42-48); `data` lines join with `\n` (L30, L49-54), `event`
+///   names the event (L55-56); a blank line dispatches an event with data and clears the name
+///   either way (L24-36). At the end the last line and event are dispatched (L106-112).
+/// - Over [`MAX_OBSERVED_BYTES`] of an event's data, or of a line still open after a chunk,
+///   JS throws and reads no more ([`Item::End`]). Lengths are of the decoded text, as JS
+///   counts them (`Buffer.byteLength`); a line still open counts an unfinished UTF-8 sequence
+///   as the replacement JS would give it at the end, so Rust ends no later than JS.
+#[derive(Debug, Default)]
+pub struct SseScanner {
+    /// The first bytes, until they are known not to start a byte order mark; `None` after.
+    head: Option<Vec<u8>>,
+    started: bool,
+    line: Vec<u8>,
+    /// Of `line`: bytes checked as UTF-8, their decoded length, and whether one was invalid.
+    checked: usize,
+    line_len: usize,
+    line_bad: bool,
+    /// The last byte was a CR: an LF next ends no new line.
+    after_cr: bool,
+    /// The `event` field so far, as JS decodes it.
+    name: Option<String>,
+    data: Vec<u8>,
+    data_lines: usize,
+    data_len: usize,
+    data_bad: bool,
+    ended: bool,
+}
+
+impl SseScanner {
+    /// Reads `chunk`, adding what JS reads from it to `out`.
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Item>) {
+        if self.ended {
+            return;
+        }
+        if !self.started {
+            let head = self.head.get_or_insert_with(Vec::new);
+            head.extend_from_slice(chunk);
+            if head.len() < BOM.len() && BOM.starts_with(head) {
+                return;
+            }
+            self.started = true;
+            let head = self.head.take().unwrap_or_default();
+            let rest = head.strip_prefix(BOM).unwrap_or(&head);
+            return self.feed(rest, out);
+        }
+        self.feed(chunk, out);
+    }
+
+    /// The end of the body: the last line and event (L106-112).
+    pub fn finish(&mut self, out: &mut Vec<Item>) {
+        if self.ended {
+            return;
+        }
+        if let Some(head) = self.head.take() {
+            // Fewer bytes than a byte order mark: not one.
+            self.started = true;
+            self.feed(&head, out);
+            if self.ended {
+                return;
+            }
+        }
+        if !self.line.is_empty() {
+            self.end_line(out);
+            if self.ended {
+                return;
+            }
+        }
+        self.dispatch(out);
+        self.ended = true;
+    }
+
+    fn feed(&mut self, bytes: &[u8], out: &mut Vec<Item>) {
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            if std::mem::take(&mut self.after_cr) && b == b'\n' {
+                start = i + 1;
+                continue;
+            }
+            if b == b'\r' || b == b'\n' {
+                self.line.extend_from_slice(&bytes[start..i]);
+                self.end_line(out);
+                if self.ended {
+                    return;
+                }
+                self.after_cr = b == b'\r';
+                start = i + 1;
+            }
+        }
+        self.line.extend_from_slice(&bytes[start..]);
+        self.check_line();
+        let unfinished = if self.checked < self.line.len() { 3 } else { 0 };
+        if self.line_len + unfinished > MAX_OBSERVED_BYTES {
+            self.end(out);
+        }
+    }
+
+    /// Checks the line's bytes not yet checked as UTF-8; an unfinished sequence at the end is
+    /// left for the next chunk.
+    fn check_line(&mut self) {
+        while self.checked < self.line.len() {
+            match std::str::from_utf8(&self.line[self.checked..]) {
+                Ok(s) => {
+                    self.line_len += s.len();
+                    self.checked = self.line.len();
+                }
+                Err(e) => {
+                    self.line_len += e.valid_up_to();
+                    self.checked += e.valid_up_to();
+                    let Some(bad) = e.error_len() else { return };
+                    // One U+FFFD (3 bytes) per maximal bad subpart, as the decoder gives it.
+                    self.line_len += 3;
+                    self.line_bad = true;
+                    self.checked += bad;
+                }
+            }
+        }
+    }
+
+    fn end_line(&mut self, out: &mut Vec<Item>) {
+        self.check_line();
+        if self.checked < self.line.len() {
+            // A sequence cut by the line end: one U+FFFD.
+            self.line_len += 3;
+            self.line_bad = true;
+        }
+        let line = std::mem::take(&mut self.line);
+        let (len, bad) = (self.line_len, self.line_bad);
+        self.checked = 0;
+        self.line_len = 0;
+        self.line_bad = false;
+        self.process_line(&line, len, bad, out);
+    }
+
+    /// `processLine` (L37-63) of a line of `len` decoded bytes, `bad` when it held invalid
+    /// UTF-8.
+    fn process_line(&mut self, line: &[u8], len: usize, bad: bool, out: &mut Vec<Item>) {
+        if line.is_empty() {
+            return self.dispatch(out);
+        }
+        if line[0] == b':' {
+            return;
+        }
+        let (field, value) = match line.iter().position(|b| *b == b':') {
+            Some(c) => (&line[..c], &line[c + 1..]),
+            None => (line, &[][..]),
+        };
+        let value = value.strip_prefix(b" ").unwrap_or(value);
+        if field == b"data" {
+            // The bytes before the value are ASCII, so a bad byte is in the value.
+            let value_len = len - (line.len() - value.len());
+            self.data_len += value_len + usize::from(self.data_lines > 0);
+            if self.data_len > MAX_OBSERVED_BYTES {
+                return self.end(out);
+            }
+            if self.data_lines > 0 {
+                self.data.push(b'\n');
+            }
+            self.data.extend_from_slice(value);
+            self.data_lines += 1;
+            self.data_bad |= bad;
+        } else if field == b"event" {
+            self.name = Some(String::from_utf8_lossy(value).into_owned());
+        }
+    }
+
+    /// `dispatch` (L24-36) and `consumeSse`'s filter (L411-416).
+    fn dispatch(&mut self, out: &mut Vec<Item>) {
+        let name = self.name.take();
+        if self.data_lines == 0 {
+            return;
+        }
+        let data = std::mem::take(&mut self.data);
+        let bad = std::mem::take(&mut self.data_bad);
+        self.data_lines = 0;
+        self.data_len = 0;
+        if !matches!(name.as_deref(), None | Some("" | "message")) {
+            return;
+        }
+        // A replaced byte is not whitespace, so bad data is never blank to JS.
+        if !bad && std::str::from_utf8(&data).is_ok_and(|t| t.chars().all(js_space)) {
+            return;
+        }
+        out.push(match js_parse(&data) {
+            Parsed::Exact(v) => Item::Message(v),
+            Parsed::Approx(v) => Item::Approx(v),
+            Parsed::Invalid => Item::Invalid,
+            Parsed::Unknown => Item::Unreadable,
+        });
+    }
+
+    fn end(&mut self, out: &mut Vec<Item>) {
+        self.ended = true;
+        out.push(Item::End);
     }
 }
 
@@ -468,6 +935,87 @@ mod tests {
         assert!(shown.starts_with("a\u{FFFD}\n"));
         assert!(shown.len() <= 8 * 1024);
         assert_eq!(shown.chars().count() as u32 + more, 5003);
+    }
+
+    fn sse(bytes: &[u8]) -> Vec<Item> {
+        let mut s = SseScanner::default();
+        let mut out = Vec::new();
+        for b in bytes {
+            s.push(std::slice::from_ref(b), &mut out);
+        }
+        s.finish(&mut out);
+        out
+    }
+
+    /// Fix round 1, C1: ids compare as pi-mcp 1.8.0 compares them (`jsonrpc.js` L5-7,
+    /// `streamable-http.js` L437).
+    #[test]
+    fn ids_as_pi_mcp_compares_them() {
+        let two = RpcId::of_request(&json!(2)).unwrap();
+        for (id, want) in [
+            (json!(2), IdMatch::Yes),
+            (json!("2"), IdMatch::Yes),
+            (json!("02"), IdMatch::No),
+            (json!("2 "), IdMatch::No),
+            (json!(2.0), IdMatch::Unsure),
+            (json!(2.5), IdMatch::No),
+            (json!(3), IdMatch::No),
+            (json!(null), IdMatch::No),
+        ] {
+            assert_eq!(id_match(&id, &two), want, "{id}");
+        }
+        let a = RpcId::of_request(&json!("a")).unwrap();
+        assert_eq!(id_match(&json!("a"), &a), IdMatch::Yes);
+        let s2 = RpcId::of_request(&json!("2")).unwrap();
+        assert_eq!(id_match(&json!("2"), &s2), IdMatch::No, "normalized to 2");
+        assert_eq!(RpcId::of_request(&json!(null)), None);
+        assert!(is_json_rpc_response(&json!({"jsonrpc": "2.0", "id": 1, "result": null})));
+        assert!(is_json_rpc_response(
+            &json!({"jsonrpc": "2.0", "id": "x", "error": {"code": 1, "message": "m"}})
+        ));
+        for not in [
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": {"code": 1, "message": "m"}}),
+            json!({"jsonrpc": "2.0", "id": 1, "error": {"code": "1", "message": "m"}}),
+            json!({"jsonrpc": "2.0", "id": null, "result": {}}),
+            json!({"id": 1, "result": {}}),
+            json!([{"jsonrpc": "2.0", "id": 1, "result": {}}]),
+        ] {
+            assert!(!is_json_rpc_response(&not), "{not}");
+        }
+    }
+
+    /// Fix round 1, C1: SSE events as pi-mcp 1.8.0 `consumeSseStream` and `consumeSse` build
+    /// and filter them, fed a byte at a time.
+    #[test]
+    fn sse_as_pi_mcp_reads_it() {
+        let m = |v: Value| Item::Message(v);
+        // A leading byte order mark goes; comments, other fields and named events do not count;
+        // `event:` empty is `message`; data lines join with LF; one space after `:` goes.
+        let got = sse(b"\xEF\xBB\xBF: hi\nid: 1\nevent: x\ndata: 1\n\nevent:\ndata:[1,\ndata: 2]\n\n");
+        assert_eq!(got, [m(json!([1, 2]))]);
+        // A name with no data is forgotten at the blank line; blank data is skipped.
+        assert_eq!(sse(b"event: x\n\ndata: 3\n\ndata: \xE3\x80\x80\n\n"), [m(json!(3))]);
+        // The last event needs no blank line; a lone CR ends a line.
+        assert_eq!(sse(b"data: 4\rdata\r"), [m(json!(4))]);
+        // Invalid UTF-8 or a lone surrogate: read approximately; a paired one exactly.
+        assert_eq!(sse(b"data: \"\xFF\"\n\n"), [Item::Approx(json!("\u{FFFD}"))]);
+        assert_eq!(sse(b"data: \"\\ud800\"\n\n"), [Item::Approx(json!("\u{FFFD}"))]);
+        assert_eq!(sse(b"data: \"\\ud83d\\ude00\"\n\n"), [m(json!("\u{1F600}"))]);
+        // Not JSON to JS either, or too deep for serde_json.
+        assert_eq!(sse(b"data: {oops\n\n"), [Item::Invalid]);
+        let deep = format!("data: {}{}\n\n", "[".repeat(200), "]".repeat(200));
+        assert_eq!(sse(deep.as_bytes()), [Item::Unreadable]);
+        // An event's data over the cap ends the stream, as pi-mcp throws.
+        let mut s = SseScanner::default();
+        let mut out = Vec::new();
+        s.push(b"data: ", &mut out);
+        s.push(&vec![b'1'; MAX_OBSERVED_BYTES + 1], &mut out);
+        assert_eq!(out, [Item::End]);
+        // JSON: an item `parseJsonRpcMessage` refuses ends the answer.
+        let ok = json!({"jsonrpc": "2.0", "method": "n"});
+        let body = json!([ok, {"id": 1}, ok]).to_string();
+        assert_eq!(json_items(body.as_bytes()), [m(ok), Item::End]);
+        assert_eq!(json_items(b"\xEF\xBB\xBF{oops"), [Item::Invalid]);
     }
 
     #[test]

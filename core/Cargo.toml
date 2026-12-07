@@ -56,7 +56,6 @@ rustix = { version = "=1.1.6", features = ["fs", "process", "time"] }
 ipnet = "=2.12.2"
 walkdir = "=2.5.1"
 # Parses MCP `tools/list` answers sent as `text/event-stream` (plan 2e Task 4, egress observation).
-sse-stream = "=0.3.0"
 # Unified source diffs on the extension install card (plan 2a Task 8).
 similar = "=3.2.1"
 form_urlencoded = "=1.2.3"

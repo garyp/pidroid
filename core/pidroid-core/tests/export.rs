@@ -1531,3 +1531,59 @@ async fn providers_json_round_trips() {
         |e| matches!(e, ExportError::UnsafeArchive(_)),
     );
 }
+
+/// Task 4 fix round 1, M5: `config/mcp.json` is restored with each server's read-only
+/// auto-allow off and its pins gone (they are digests of what a server showed the user on the
+/// exporting device, and an archive is untrusted); the rest of the server is kept.
+#[tokio::test]
+async fn mcp_restore_drops_read_only_auto() {
+    use pidroid_core::mcp::{McpPins, McpServer, McpStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let server = McpServer {
+        name: "docs".into(),
+        url: "https://mcp.example.com/mcp".into(),
+        description: "The docs".into(),
+        on: true,
+        local_network: false,
+        read_only_auto: true,
+        pins: Some(McpPins {
+            tools: [("search".to_string(), [7u8; 32])].into(),
+            instructions: Some([9u8; 32]),
+        }),
+        auth: None,
+    };
+    McpStore::open(&root.join("config"))
+        .unwrap()
+        .save(server.clone(), None)
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let archived = entries(&decrypt(&out))
+        .into_iter()
+        .find(|(p, _, _)| p == "config/mcp.json")
+        .map(|(_, _, d)| d)
+        .unwrap();
+    let archived: serde_json::Value = serde_json::from_slice(&archived).unwrap();
+    assert_eq!(archived["servers"][0]["readOnlyAuto"], true, "{archived}");
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    let restored = McpStore::open(&dest.join("config")).unwrap().servers();
+    assert_eq!(
+        restored,
+        vec![McpServer {
+            read_only_auto: false,
+            pins: None,
+            ..server
+        }]
+    );
+}

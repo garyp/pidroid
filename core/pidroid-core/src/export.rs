@@ -11,8 +11,9 @@
 //! vfs/inbox/**         the attachments, `inbox/attachments/<conversation id>/…` (format 2)
 //! config/instructions.md   the user's instructions, when set (at most 32 KiB)
 //! config/skills.json       the skills' review record, when any (at most 1 MiB; crate::skills)
-//! config/mcp.json          the MCP servers, when any (at most 64 KiB; crate::mcp); their
-//!                          tokens are secrets, so a restored server needs its token again
+//! config/mcp.json          the MCP servers, when any (at most 2 MiB; crate::mcp); their
+//!                          tokens are secrets, so a restored server needs its token again,
+//!                          and their read-only auto-allow is not restored
 //! config/providers.json    the custom providers, when any (at most 256 KiB;
 //!                          crate::providers::custom); their keys are secrets, so a restored
 //!                          provider that takes a key needs it again
@@ -776,10 +777,23 @@ fn stage(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&staging.join(SKILLS_RECORD))(e)),
     }
-    // So must the MCP servers.
+    // So must the MCP servers. Read-only auto-allow is not restored (Task 4 fix round 1, M5):
+    // its pins are digests of what a server showed the user on the device that exported, and
+    // an archive is untrusted, so each restored server asks until the user allows it here.
     match std::fs::read(staging.join(MCP_CONFIG)) {
-        Ok(bytes) => crate::mcp::config::check_config(&bytes)
-            .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?,
+        Ok(bytes) => {
+            crate::mcp::config::check_config(&bytes)
+                .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+            let mut store = crate::mcp::McpStore::open(&staging.join(CONFIG))
+                .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+            for s in store.servers() {
+                if s.read_only_auto || s.pins.is_some() {
+                    store
+                        .set_read_only_auto(&s.name, None)
+                        .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+                }
+            }
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&staging.join(MCP_CONFIG))(e)),
     }
@@ -941,7 +955,7 @@ fn check_entry(
         return unsafe_("the skills record is over 1 MiB");
     }
     if rel == MCP_CONFIG && size > MAX_CONFIG_BYTES as u64 {
-        return unsafe_("mcp.json is over 64 KiB");
+        return unsafe_("mcp.json is over 2 MiB");
     }
     if rel == PROVIDERS_CONFIG && size > MAX_PROVIDERS_BYTES as u64 {
         return unsafe_("providers.json is over 256 KiB");

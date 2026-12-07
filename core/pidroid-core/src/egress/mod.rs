@@ -111,9 +111,10 @@
 //! endpoint. A model route marked "On my local network" lifts the SSRF filter in the same way,
 //! for the connect of a hop matching that route only. A server's token (the secret
 //! `mcp-<name>`) is substituted only on an unpinned hop to that exact endpoint URL while the
-//! server is on, and dropped on any later hop elsewhere. A `tools/list` answer is also read as
-//! JS reads it ([`mcp::Observer`]), so the tools the server itself marks read-only become the
-//! broker's read-only defaults.
+//! server is on, and dropped on any later hop elsewhere. Every 2xx answer from an endpoint is
+//! also read as JS reads it ([`mcp::BodyWatch`]): the `tools/list` and handshake answers, so
+//! the read-only tools the user allowed run without asking while they match their pins, and
+//! any response delivered elsewhere.
 //!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
 //! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
@@ -159,7 +160,7 @@ use crate::host_args::{self, lenient};
 use crate::mcp::{Endpoint, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
-use mcp::{McpHop, Observer};
+use mcp::{BodyWatch, McpHop};
 use routes::{EgressRoutes, ModelRoute};
 
 /// The request header that names the provider a model request is for (Phase 2i): JS puts it on every custom
@@ -402,9 +403,12 @@ struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>, bool);
 struct McpUse {
     /// The endpoint is "On my local network": its connect skips the SSRF filter.
     local_network: bool,
-    /// A `tools/list` or a handshake: `(endpoint, JSON-RPC id, what, generation)`, observed on
-    /// the way to JS.
-    list: Option<(Endpoint, Value, mcp::Observe, u64)>,
+    /// The endpoint's server: a 2xx answer's body is watched ([`BodyWatch`]).
+    server: String,
+    /// A `tools/list` or a handshake: its answer, pending from classification (C2). Dropped
+    /// with the hop (an error, a redirect followed, a status that is not 2xx), it is recorded
+    /// unreadable.
+    list: Option<crate::mcp::Pending>,
 }
 
 /// The checked, immutable policy plus the client and open bodies.
@@ -454,7 +458,7 @@ impl Bodies {
         &self,
         resp: reqwest::Response,
         budget: Option<Arc<ModelBudget>>,
-        observer: Option<Observer>,
+        observer: Option<BodyWatch>,
     ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (cancel, _) = watch::channel(false);
@@ -559,7 +563,7 @@ struct OpenBody {
     /// Counts the bytes read, for a response from a provider origin.
     budget: Option<Arc<ModelBudget>>,
     /// Reads an MCP `tools/list` answer as JS reads it; taken at the end of the body.
-    observer: Mutex<Option<Observer>>,
+    observer: Mutex<Option<BodyWatch>>,
 }
 
 pub struct Egress {
@@ -1195,6 +1199,7 @@ impl Inner {
         let use_of = |e: &Endpoint, list| {
             Some(McpUse {
                 local_network: e.local_network,
+                server: e.server.clone(),
                 list,
             })
         };
@@ -1214,7 +1219,13 @@ impl Inner {
                 what,
                 generation,
             } => {
-                let list = Some((endpoint.clone(), id, what, generation));
+                let list = Some(crate::mcp::Pending::begin(
+                    &self.mcp,
+                    &endpoint.server,
+                    &id,
+                    what,
+                    generation,
+                ));
                 return Ok(HopOrigin(
                     origin,
                     metered,
@@ -1413,7 +1424,7 @@ impl Inner {
             Value,
             reqwest::Response,
             Option<Arc<ModelBudget>>,
-            Option<Observer>,
+            Option<BodyWatch>,
         ),
         EgressError,
     > {
@@ -1523,20 +1534,24 @@ impl Inner {
             "url": req.url.as_str(),
             "headers": headers,
         });
-        let observer = match origin.3.and_then(|m| m.list) {
-            Some((endpoint, id, what, generation)) if status.is_success() => {
+        // Every 2xx answer from an endpoint is watched (C2); an observed request's answer that
+        // is not 2xx, or whose hop was redirected, was recorded unreadable when its hop went.
+        let observer = match origin.3.take() {
+            Some(m) if status.is_success() => {
+                // All values, joined as `Headers.get` joins them for pi-mcp.
                 let content_type = resp
                     .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
+                    .get_all(reqwest::header::CONTENT_TYPE)
+                    .iter()
                     .map(|v| latin1(v.as_bytes()))
-                    .unwrap_or_default();
-                Some(Observer::new(
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Some(BodyWatch::new(
                     self.mcp.clone(),
-                    endpoint,
-                    id,
-                    what,
-                    generation,
-                    content_type,
+                    m.server,
+                    m.list,
+                    status.as_u16(),
+                    &content_type,
                 ))
             }
             _ => None,

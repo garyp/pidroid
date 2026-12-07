@@ -345,7 +345,7 @@ class _McpServerViewState extends State<McpServerView>
                     if (t.titleMore > 0) _MoreNote(t.titleMore, what: 'title'),
                     if (t.descriptionMore > 0) _MoreNote(t.descriptionMore),
                     Text(
-                      t.readOnly
+                      t.autoAllowed
                           ? 'Runs without asking (the server marks it read-only)'
                           : s.readOnlyTools.contains(t.name)
                           ? 'Asks first (the server marks it read-only)'

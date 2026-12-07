@@ -1794,6 +1794,8 @@ impl App {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        // Held from the read to the write of `mcp.json` (fix round 1, M1), never across an await.
+        let store_lock = self.mcp_state.lock_store();
         let mut store = McpStore::open(&self.config_dir())?;
         let old = original_name.as_deref().and_then(|o| store.get(o)).cloned();
         let takes_token =
@@ -1845,6 +1847,7 @@ impl App {
             keys.remove_token(&secret)?;
         }
         store.commit_prepared(prepared)?;
+        drop(store_lock);
         if let (Some(t), Some(b)) = (&token, mcp::binding(&saved)) {
             keys.set_token(b, t, saved.local_network)?;
         }
@@ -1870,8 +1873,10 @@ impl App {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let store_lock = self.mcp_state.lock_store();
         let mut store = McpStore::open(&self.config_dir())?;
         let gone = store.remove(name)?;
+        drop(store_lock);
         keys.remove_token(&mcp::secret_name(&gone.name))?;
         self.mcp_state
             .replace_endpoints(mcp::endpoints(&store.servers()));
@@ -2007,7 +2012,7 @@ impl McpView {
             tools: observed
                 .into_iter()
                 .map(|t| UiMcpTool {
-                    read_only: auto.contains(&t.name),
+                    auto_allowed: auto.contains(&t.name),
                     name: t.name,
                     title: t.title.unwrap_or_default(),
                     title_more: t.title_more,

@@ -39,14 +39,14 @@ UiMcpServer server(
   skipped: skipped,
 );
 
-/// A tool that runs without asking now (`readOnly`: Rust's verdict).
+/// A tool that runs without asking now (`autoAllowed`: Rust's verdict).
 const readTool = UiMcpTool(
   name: 'lookup',
   title: 'Look up',
   titleMore: 0,
   description: 'Finds things',
   descriptionMore: 0,
-  readOnly: true,
+  autoAllowed: true,
 );
 const writeTool = UiMcpTool(
   name: 'post',
@@ -54,7 +54,7 @@ const writeTool = UiMcpTool(
   titleMore: 0,
   description: 'Posts things',
   descriptionMore: 0,
-  readOnly: false,
+  autoAllowed: false,
 );
 
 Future<void> pumpPage(WidgetTester tester, FakeGateway gateway) async {
@@ -120,7 +120,7 @@ void main() {
       titleMore: 0,
       description: '',
       descriptionMore: 0,
-      readOnly: false,
+      autoAllowed: false,
     );
     final gateway = FakeGateway()
       ..nextMcpServers = [
@@ -188,7 +188,7 @@ void main() {
       titleMore: 0,
       description: 'Finds',
       descriptionMore: 44,
-      readOnly: false,
+      autoAllowed: false,
     );
     final gateway = FakeGateway()
       ..nextMcpServers = [

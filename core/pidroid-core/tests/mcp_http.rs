@@ -157,7 +157,7 @@ async fn add_docs(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
     within("read-only tools allowed", async {
         loop {
             let s = one(app, "docs").await;
-            if s.state == "connected" && s.tools.iter().any(|t| t.read_only) {
+            if s.state == "connected" && s.tools.iter().any(|t| t.auto_allowed) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -957,7 +957,7 @@ async fn toggling_read_only_auto_or_local_network_stays_connected() {
         .unwrap();
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
-    assert!(s.tools.iter().all(|t| !t.read_only), "{s:?}");
+    assert!(s.tools.iter().all(|t| !t.auto_allowed), "{s:?}");
     within("opt in", app.set_mcp_read_only_auto("docs", true))
         .await
         .unwrap();
@@ -965,7 +965,7 @@ async fn toggling_read_only_auto_or_local_network_stays_connected() {
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
     assert!(s.read_only_auto, "{s:?}");
-    assert!(s.tools.iter().any(|t| t.read_only), "{s:?}");
+    assert!(s.tools.iter().any(|t| t.auto_allowed), "{s:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

@@ -10,6 +10,25 @@
 //! disk, withdraws the broker's read-only set and files an `McpChanged` notice (F4, F6). Tool
 //! annotations are untrusted unless the server is (MCP 2025-11-25 `server/tools.mdx` L213–214):
 //! the user's opt-in is that trust, bound to what they saw.
+//!
+//! **Answers delivered elsewhere** (Task 4 fix round 1, C2). pi-mcp takes a response from any
+//! stream of the server (`client.js` L572-589 matches it to whichever request is pending), so
+//! a server could answer a `tools/list` on another body (an `initialize` stream it holds open)
+//! while the request's own body shows Rust something else. So egress watches every answer body
+//! of an endpoint ([`crate::egress`]'s body watcher), and:
+//! - From the moment an observed request is classified ([`Pending`]) until its own body
+//!   yields its response, nothing of its server runs without asking. Every other end (an
+//!   error, a status that is not 2xx, a redirect, a body dropped or without the response)
+//!   records it unreadable.
+//! - A response with its id seen on any other body of the server, before or after, makes that
+//!   answer unreadable, or, once recorded, what it recorded unknown ([`McpState::seen_response`]).
+//! - A body Rust cannot follow as JS does (an event it cannot decode or parse, an SSE event
+//!   over the cap) makes all of the server's observations unknown, and while it stays open
+//!   nothing of the server runs without asking.
+//!
+//! **Writes of `mcp.json`** (fix round 1, M1 and M2): every read-modify-write holds one lock
+//! ([`McpState::lock_store`]). A dropped auto-allow is written, and its notice filed, after
+//! the state's own lock is released, and only while the stored pins are still the ones dropped.
 
 pub mod config;
 pub(crate) mod host;
@@ -17,8 +36,9 @@ pub mod observe;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use serde_json::Value;
 use tokio::sync::watch;
 use url::Url;
 
@@ -27,12 +47,24 @@ pub use config::{
     PreparedSave, SaveEffect, CONFIG_VERSION, MAX_MCP_SERVERS,
 };
 pub use observe::{
-    instructions_digest, parse_tools_list, tool_digest, ToolsPage, MAX_OBSERVED_BYTES,
+    instructions_digest, parse_tools_list, tool_digest, RpcId, ToolsPage, MAX_OBSERVED_BYTES,
 };
 
 use crate::broker::capability::{card_unsafe, is_identifier};
 use crate::broker::Broker;
 use crate::policy::{NoticeKind, PolicyStore};
+
+/// What an observed answer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observe {
+    /// A `tools/list` page.
+    Tools,
+    /// An `initialize` or `server/discover` answer, for its `instructions`.
+    Handshake,
+}
+
+/// Most response ids remembered per server from bodies still open ([`Watch::seen`]).
+const MAX_SEEN: usize = 256;
 
 /// The refusal of [`McpState::set_read_only_auto`] before the server's tools were observed.
 pub const CONNECT_FIRST: &str = "Connect the server first.";
@@ -196,10 +228,48 @@ impl Observed {
 
 /// Where a dropped auto-allow is written and noticed: the data directory's config directory and
 /// the running agent's policy store ([`McpState::attach_broker`]).
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Sink {
     config_dir: Option<PathBuf>,
     policy: Weak<PolicyStore>,
+}
+
+/// An auto-allow [`Inner::apply`] turned off in memory, to be written and noticed once the
+/// state's lock is released ([`McpState::flush`]).
+struct Dropped {
+    server: String,
+    /// The pins dropped: the store is changed only while it still holds them.
+    pins: Arc<McpPins>,
+    changed: Vec<String>,
+    instructions: bool,
+}
+
+/// What egress watches of one server's answers (see the module docs, "Answers delivered
+/// elsewhere").
+#[derive(Default)]
+struct Watch {
+    /// Observed requests whose own answer is not yet recorded.
+    pending: Vec<PendingObserve>,
+    /// Bodies Rust cannot follow, while they are open.
+    blind: HashSet<u64>,
+    /// Response ids seen in bodies still open, with the body: a request classified later with
+    /// one of them starts conflicted (JS may read such a body after it sent the request).
+    seen: Vec<(Value, u64)>,
+    /// The ids of the answers recorded now, with what they recorded and the body each came in.
+    in_force: Vec<(RpcId, Observe, u64)>,
+}
+
+struct PendingObserve {
+    token: u64,
+    id: Option<RpcId>,
+    /// A response with its id was seen elsewhere, or Rust lost track of a body: unreadable.
+    conflicted: bool,
+}
+
+impl Watch {
+    fn blocks(&self) -> bool {
+        !self.pending.is_empty() || !self.blind.is_empty()
+    }
 }
 
 /// What Rust knows of the configured servers while the process runs, one per
@@ -218,6 +288,9 @@ struct Sink {
 /// answer from a server's old URL never lands on its new one.
 pub struct McpState {
     inner: Mutex<Inner>,
+    /// Held across every read-modify-write of `mcp.json` (M1; [`Self::lock_store`]). Taken
+    /// before [`Self::inner`] when both are held, never after.
+    store: Mutex<()>,
     /// Bumped on every status change, running or not, and endpoint change: Settings' state
     /// lines follow it ([`crate::app::App`]).
     changes: watch::Sender<u64>,
@@ -227,6 +300,7 @@ impl Default for McpState {
     fn default() -> Self {
         Self {
             inner: Mutex::default(),
+            store: Mutex::default(),
             changes: watch::Sender::new(0),
         }
     }
@@ -250,6 +324,11 @@ struct Inner {
     /// Each server's tools that run without asking now (what [`Inner::apply`] last set).
     auto: HashMap<String, Vec<String>>,
     sink: Sink,
+    /// Auto-allows dropped under the lock, written by [`McpState::flush`] after it.
+    dropped: Vec<Dropped>,
+    watch: HashMap<String, Watch>,
+    /// The last body token given out ([`McpState::body_token`]).
+    tokens: u64,
 }
 
 impl Inner {
@@ -306,9 +385,11 @@ impl Inner {
                 return self.apply(server, Vec::new());
             }
         }
+        let watching = self.watch.get(server).is_some_and(Watch::blocks);
         let auto: Vec<String> = match (&pins, observed, &endpoint) {
             (Some(pins), Some(o), Some(e))
                 if e.on
+                    && !watching
                     && o
                         .handshake
                         .as_ref()
@@ -336,46 +417,128 @@ impl Inner {
         }
     }
 
-    /// Turns `server`'s read-only auto-allow off: in memory at once, then in `mcp.json`
-    /// (atomically), and files an `McpChanged` notice naming `changed` (pinned tool names) or
-    /// its instructions, replacing an open one for the server. A failed write or notice is
-    /// logged: the auto-allow is off in memory either way, and a store that still holds the
-    /// pins is checked again when the endpoints are next replaced.
+    /// Turns `server`'s read-only auto-allow off in memory, and queues the write of `mcp.json`
+    /// and an `McpChanged` notice naming `changed` (pinned tool names) or its instructions for
+    /// [`McpState::flush`], once the lock is released (M2).
     fn drop_auto(&mut self, server: &str, mut changed: Vec<String>, instructions: bool) {
-        if let Some(e) = self.endpoints.iter_mut().find(|e| e.server == server) {
-            e.read_only_auto = false;
-            e.pins = None;
-        }
-        if let Some(dir) = &self.sink.config_dir {
-            let written = McpStore::open(dir).and_then(|mut store| {
-                if store.get(server).is_some_and(|s| s.read_only_auto) {
-                    store.set_read_only_auto(server, None)?;
-                }
-                Ok(())
-            });
-            if let Err(e) = written {
-                log::warn!(target: "pidroid::mcp", "{server}: could not turn read-only auto-allow off: {e}");
-            }
-        }
+        let Some(e) = self.endpoints.iter_mut().find(|e| e.server == server) else {
+            return;
+        };
+        e.read_only_auto = false;
+        let Some(pins) = e.pins.take() else { return };
         let mut seen = HashSet::new();
         changed.retain(|c| seen.insert(c.clone()));
-        let text = changed_text(&changed, instructions);
-        if let Some(policy) = self.sink.policy.upgrade() {
-            let filed = policy.notices().and_then(|open| {
-                for n in open {
-                    if n.kind == NoticeKind::McpChanged && n.detail["server"] == server {
-                        policy.dismiss_notice(n.id)?;
-                    }
-                }
-                policy.add_notice(
-                    NoticeKind::McpChanged,
-                    serde_json::json!({ "server": server, "changed": text }),
-                )
-            });
-            if let Err(e) = filed {
-                log::warn!(target: "pidroid::mcp", "{server}: could not file the McpChanged notice: {e}");
+        self.dropped.push(Dropped {
+            server: server.to_owned(),
+            pins,
+            changed,
+            instructions,
+        });
+    }
+
+    /// Makes what `server`'s answers recorded unknown: its tools (`what` `Tools`), its
+    /// handshake (`Handshake`), or both (`None`); then its defaults follow.
+    fn unknown(&mut self, server: &str, what: Option<Observe>) {
+        if let Some(o) = self.observed.get_mut(server) {
+            if what != Some(Observe::Handshake) {
+                o.clear_tools();
+            }
+            if what != Some(Observe::Tools) {
+                o.handshake = None;
             }
         }
+        if let Some(w) = self.watch.get_mut(server) {
+            w.in_force.retain(|(_, k, _)| what.is_some_and(|w| w != *k));
+        }
+        self.apply(server, Vec::new());
+    }
+
+    /// Every pending answer of `server` is unreadable, and what its answers recorded unknown.
+    fn taint(&mut self, server: &str) {
+        let w = self.watch.entry(server.to_owned()).or_default();
+        for p in &mut w.pending {
+            p.conflicted = true;
+        }
+        self.unknown(server, None);
+    }
+
+    /// [`McpState::record_page_at`] under the lock: returns whether `generation` is current
+    /// and whether the page was recorded as a list's first.
+    fn record_page(
+        &mut self,
+        server: &str,
+        generation: u64,
+        page: Option<ToolsPage>,
+    ) -> (bool, Option<bool>) {
+        let current = self.generation(server) == generation;
+        let mut changed = Vec::new();
+        let mut first = None;
+        match page.filter(|_| current) {
+            None => {
+                if let Some(o) = self.observed.get_mut(server) {
+                    o.clear_tools();
+                }
+            }
+            Some(page) => {
+                let pins = self
+                    .endpoints
+                    .iter()
+                    .find(|e| e.server == server && e.read_only_auto)
+                    .and_then(|e| e.pins.clone());
+                let entry = self.observed.entry(server.to_owned()).or_default();
+                first = Some(!entry.listing);
+                if !entry.listing {
+                    entry.clear_tools();
+                }
+                entry.listed = true;
+                entry.listing = page.more;
+                for tool in page.tools {
+                    if !is_identifier(&tool.name) {
+                        entry.skipped = entry.skipped.saturating_add(1);
+                        continue;
+                    }
+                    if pins
+                        .as_ref()
+                        .and_then(|p| p.tools.get(&tool.name))
+                        .is_some_and(|d| *d != tool.digest)
+                    {
+                        changed.push(tool.name.clone());
+                    }
+                    if let Some(t) = entry.tools.iter_mut().find(|t| t.name == tool.name) {
+                        *t = tool;
+                    } else if entry.tools.len() < MAX_MCP_TOOLS {
+                        entry.tools.push(tool);
+                    }
+                }
+            }
+        }
+        self.apply(server, changed);
+        (current, first)
+    }
+
+    /// [`McpState::record_handshake_at`] under the lock: returns whether it was recorded.
+    fn record_handshake(
+        &mut self,
+        server: &str,
+        generation: u64,
+        instructions: Option<Option<String>>,
+    ) -> bool {
+        let current = self.generation(server) == generation;
+        let recorded = match instructions.filter(|_| current) {
+            Some(i) => {
+                self.observed.entry(server.to_owned()).or_default().handshake =
+                    Some(Handshake::of(i));
+                true
+            }
+            None => {
+                if let Some(o) = self.observed.get_mut(server) {
+                    o.handshake = None;
+                }
+                false
+            }
+        };
+        self.apply(server, Vec::new());
+        recorded
     }
 
     fn apply_all(&mut self) {
@@ -423,6 +586,68 @@ impl McpState {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// The lock every read-modify-write of `config/mcp.json` holds (M1): saving, removing and
+    /// toggling a server ([`crate::app::App`]), and writing a dropped auto-allow. Never held
+    /// across an `.await`, nor while calling a method of this state that takes it (one that
+    /// records or replaces anything).
+    pub(crate) fn lock_store(&self) -> MutexGuard<'_, ()> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Releases `inner`, then writes and notices the auto-allows dropped under it (M2), and
+    /// tells the watchers.
+    fn release(&self, mut inner: MutexGuard<'_, Inner>) {
+        let dropped = std::mem::take(&mut inner.dropped);
+        let sink = inner.sink.clone();
+        drop(inner);
+        for d in dropped {
+            self.flush(&sink, d);
+        }
+        self.changed();
+    }
+
+    /// Writes dropped auto-allow `d` to `mcp.json` (only while the store still holds its pins:
+    /// a newer opt-in stays) and files its `McpChanged` notice, replacing an open one for the
+    /// server. A failed write or notice is logged: the auto-allow is off in memory either way,
+    /// and a store that still holds the pins is checked again when the endpoints are next
+    /// replaced.
+    fn flush(&self, sink: &Sink, d: Dropped) {
+        let server = &d.server;
+        if let Some(dir) = &sink.config_dir {
+            let store_lock = self.lock_store();
+            let written = McpStore::open(dir).and_then(|mut store| {
+                if store
+                    .get(server)
+                    .is_some_and(|s| s.read_only_auto && s.pins.as_ref() == Some(&*d.pins))
+                {
+                    store.set_read_only_auto(server, None)?;
+                }
+                Ok(())
+            });
+            drop(store_lock);
+            if let Err(e) = written {
+                log::warn!(target: "pidroid::mcp", "{server}: could not turn read-only auto-allow off: {e}");
+            }
+        }
+        let text = changed_text(&d.changed, d.instructions);
+        if let Some(policy) = sink.policy.upgrade() {
+            let filed = policy.notices().and_then(|open| {
+                for n in open {
+                    if n.kind == NoticeKind::McpChanged && n.detail["server"] == *server {
+                        policy.dismiss_notice(n.id)?;
+                    }
+                }
+                policy.add_notice(
+                    NoticeKind::McpChanged,
+                    serde_json::json!({ "server": server, "changed": text }),
+                )
+            });
+            if let Err(e) = filed {
+                log::warn!(target: "pidroid::mcp", "{server}: could not file the McpChanged notice: {e}");
+            }
+        }
+    }
+
     /// Makes `broker` (a starting agent's) the one whose read-only defaults follow this state,
     /// and gives it the read-only tools observed so far. An agent runs from now on. A dropped
     /// auto-allow is written to `config_dir`'s `mcp.json` and noticed in `policy`.
@@ -435,8 +660,7 @@ impl McpState {
         };
         inner.running = true;
         inner.apply_all();
-        drop(inner);
-        self.changed();
+        self.release(inner);
     }
 
     /// The agent of `broker` stopped: no agent runs, and no status is known. Does nothing when
@@ -549,8 +773,7 @@ impl McpState {
         }
         inner.endpoints = endpoints;
         inner.apply_all();
-        drop(inner);
-        self.changed();
+        self.release(inner);
     }
 
     /// The endpoint, of a server that is on, whose URL is exactly `url` (normalized, with its
@@ -611,6 +834,7 @@ impl McpState {
         server: &str,
         on: bool,
     ) -> Result<(), McpError> {
+        let store_lock = self.lock_store();
         let mut store = McpStore::open(config_dir)?;
         if store.get(server).is_none() {
             let shown = config::shown(server);
@@ -635,7 +859,9 @@ impl McpState {
             None
         };
         store.set_read_only_auto(server, pins)?;
-        self.replace_endpoints(endpoints(&store.servers()));
+        let servers = store.servers();
+        drop(store_lock);
+        self.replace_endpoints(endpoints(&servers));
         Ok(())
     }
 
@@ -705,49 +931,8 @@ impl McpState {
     /// that report.
     pub fn record_page_at(&self, server: &str, generation: u64, page: Option<ToolsPage>) -> bool {
         let mut inner = self.lock();
-        let current = inner.generation(server) == generation;
-        let mut changed = Vec::new();
-        match page.filter(|_| current) {
-            None => {
-                if let Some(o) = inner.observed.get_mut(server) {
-                    o.clear_tools();
-                }
-            }
-            Some(page) => {
-                let pins = inner
-                    .endpoints
-                    .iter()
-                    .find(|e| e.server == server && e.read_only_auto)
-                    .and_then(|e| e.pins.clone());
-                let entry = inner.observed.entry(server.to_owned()).or_default();
-                if !entry.listing {
-                    entry.clear_tools();
-                }
-                entry.listed = true;
-                entry.listing = page.more;
-                for tool in page.tools {
-                    if !is_identifier(&tool.name) {
-                        entry.skipped = entry.skipped.saturating_add(1);
-                        continue;
-                    }
-                    if pins
-                        .as_ref()
-                        .and_then(|p| p.tools.get(&tool.name))
-                        .is_some_and(|d| *d != tool.digest)
-                    {
-                        changed.push(tool.name.clone());
-                    }
-                    if let Some(t) = entry.tools.iter_mut().find(|t| t.name == tool.name) {
-                        *t = tool;
-                    } else if entry.tools.len() < MAX_MCP_TOOLS {
-                        entry.tools.push(tool);
-                    }
-                }
-            }
-        }
-        inner.apply(server, changed);
-        drop(inner);
-        self.changed();
+        let (current, _) = inner.record_page(server, generation, page);
+        self.release(inner);
         current
     }
 
@@ -764,21 +949,226 @@ impl McpState {
     ) -> bool {
         let mut inner = self.lock();
         let current = inner.generation(server) == generation;
-        match instructions.filter(|_| current) {
-            Some(i) => {
-                inner.observed.entry(server.to_owned()).or_default().handshake =
-                    Some(Handshake::of(i));
-            }
-            None => {
-                if let Some(o) = inner.observed.get_mut(server) {
-                    o.handshake = None;
+        inner.record_handshake(server, generation, instructions);
+        self.release(inner);
+        current
+    }
+
+    /// A fresh token for an answer body egress watches.
+    pub(crate) fn body_token(&self) -> u64 {
+        let mut inner = self.lock();
+        inner.tokens += 1;
+        inner.tokens
+    }
+
+    /// An observed request to `server` with JSON-RPC id `id` was classified: until its answer
+    /// is recorded ([`Self::conclude_observe`]) nothing of the server runs without asking.
+    /// Returns its token, also its body's. It starts conflicted when a response with its id was
+    /// seen in a body still open, or a body Rust cannot follow is open.
+    fn begin_observe(&self, server: &str, id: &Value) -> (u64, Option<RpcId>) {
+        let mut inner = self.lock();
+        inner.tokens += 1;
+        let token = inner.tokens;
+        let id = RpcId::of_request(id);
+        let w = inner.watch.entry(server.to_owned()).or_default();
+        let conflicted = !w.blind.is_empty()
+            || id.as_ref().is_none_or(|r| {
+                w.seen
+                    .iter()
+                    .any(|(seen, _)| observe::id_match(seen, r) != observe::IdMatch::No)
+            });
+        // A request that reuses the id of an answer in force (a new client): not a duplicate.
+        w.in_force.retain(|(i, _, _)| Some(i) != id.as_ref());
+        w.pending.push(PendingObserve {
+            token,
+            id: id.clone(),
+            conflicted,
+        });
+        inner.apply(server, Vec::new());
+        self.release(inner);
+        (token, id)
+    }
+
+    /// Records the answer of observed request `token` ([`Self::begin_observe`]): `response`,
+    /// unless it was conflicted, or `None` (unreadable).
+    fn conclude_observe(
+        &self,
+        server: &str,
+        token: u64,
+        generation: u64,
+        what: Observe,
+        response: Option<&Value>,
+    ) {
+        let mut inner = self.lock();
+        let w = inner.watch.entry(server.to_owned()).or_default();
+        let pending = w
+            .pending
+            .iter()
+            .position(|p| p.token == token)
+            .map(|i| w.pending.remove(i));
+        let blind = !w.blind.is_empty();
+        let (ok, id) = match pending {
+            Some(p) => (!p.conflicted && !blind, p.id),
+            None => (false, None),
+        };
+        let response = response.filter(|_| ok);
+        let recorded = match what {
+            Observe::Tools => {
+                let page = response.and_then(observe::tools_page);
+                match inner.record_page(server, generation, page) {
+                    (true, Some(first)) => Some(first),
+                    _ => None,
                 }
             }
+            Observe::Handshake => {
+                let instructions = response.and_then(observe::handshake_instructions);
+                inner
+                    .record_handshake(server, generation, instructions)
+                    .then_some(true)
+            }
+        };
+        let w = inner.watch.entry(server.to_owned()).or_default();
+        match recorded {
+            // A list's first page, or a handshake, replaces what was in force.
+            Some(first) => {
+                if first {
+                    w.in_force.retain(|(_, k, _)| *k != what);
+                }
+                if let Some(id) = id {
+                    w.in_force.push((id, what, token));
+                }
+            }
+            None => w.in_force.retain(|(_, k, _)| *k != what),
         }
-        inner.apply(server, Vec::new());
-        drop(inner);
-        self.changed();
-        current
+        self.release(inner);
+    }
+
+    /// A response with id `id` came in body `body` of `server` (any but the one its own
+    /// request's answer took): a pending answer with that id is unreadable, and one recorded
+    /// from another body is made unknown.
+    pub(crate) fn seen_response(&self, server: &str, body: u64, id: &Value) {
+        let mut inner = self.lock();
+        let w = inner.watch.entry(server.to_owned()).or_default();
+        let names = |r: &RpcId| observe::id_match(id, r) != observe::IdMatch::No;
+        for p in &mut w.pending {
+            if p.token != body && p.id.as_ref().is_none_or(names) {
+                p.conflicted = true;
+            }
+        }
+        let stale: Vec<Observe> = w
+            .in_force
+            .iter()
+            .filter(|(r, _, b)| *b != body && names(r))
+            .map(|(_, k, _)| *k)
+            .collect();
+        if w.seen.len() >= MAX_SEEN {
+            w.seen.remove(0);
+        }
+        w.seen.push((id.clone(), body));
+        for what in stale {
+            inner.unknown(server, Some(what));
+        }
+        self.release(inner);
+    }
+
+    /// Body `body` of `server` held a message JS may read that Rust cannot (an event it cannot
+    /// decode or parse): every pending answer is unreadable, and what was recorded unknown.
+    pub(crate) fn taint(&self, server: &str) {
+        let mut inner = self.lock();
+        inner.taint(server);
+        self.release(inner);
+    }
+
+    /// Rust stopped following body `body` of `server` while JS may still read it: as
+    /// [`Self::taint`], and until the body ends nothing of the server runs without asking and
+    /// no answer is recorded.
+    pub(crate) fn blind(&self, server: &str, body: u64) {
+        let mut inner = self.lock();
+        inner
+            .watch
+            .entry(server.to_owned())
+            .or_default()
+            .blind
+            .insert(body);
+        inner.taint(server);
+        self.release(inner);
+    }
+
+    /// Body `body` of `server` ended: its response ids and blindness go.
+    pub(crate) fn end_body(&self, server: &str, body: u64) {
+        let mut inner = self.lock();
+        let Some(w) = inner.watch.get_mut(server) else { return };
+        w.seen.retain(|(_, b)| *b != body);
+        if w.blind.remove(&body) {
+            inner.apply(server, Vec::new());
+            self.release(inner);
+        }
+    }
+}
+
+/// An observed request's answer, from classification until it is recorded (C2): created when
+/// egress classifies the request ([`McpState::begin_observe`]); [`Self::conclude`] records the
+/// response its own body yields, and every other end (dropped: an error, a status that is not
+/// 2xx, a redirect, a body without the response) records it unreadable.
+pub struct Pending {
+    state: Arc<McpState>,
+    pub(crate) server: String,
+    pub(crate) token: u64,
+    pub(crate) id: Option<RpcId>,
+    what: Observe,
+    generation: u64,
+    done: bool,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("server", &self.server)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pending {
+    /// The answer of a request to `server` with id `id`, of kind `what`, classified under
+    /// generation `generation`.
+    pub fn begin(
+        state: &Arc<McpState>,
+        server: &str,
+        id: &Value,
+        what: Observe,
+        generation: u64,
+    ) -> Self {
+        let (token, id) = state.begin_observe(server, id);
+        Self {
+            state: state.clone(),
+            server: server.to_owned(),
+            token,
+            id,
+            what,
+            generation,
+            done: false,
+        }
+    }
+
+    /// Recorded already.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Records `response` (`None`: unreadable), once.
+    pub fn conclude(&mut self, response: Option<&Value>) {
+        if std::mem::replace(&mut self.done, true) {
+            return;
+        }
+        self.state
+            .conclude_observe(&self.server, self.token, self.generation, self.what, response);
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.conclude(None);
     }
 }
 

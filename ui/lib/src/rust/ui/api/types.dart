@@ -1291,7 +1291,7 @@ class UiMcpTool {
 
   /// It runs without asking now: the server marks it read-only, "Allow read-only tools
   /// without asking" is on, and the tool and the instructions match their pins.
-  final bool readOnly;
+  final bool autoAllowed;
 
   const UiMcpTool({
     required this.name,
@@ -1299,7 +1299,7 @@ class UiMcpTool {
     required this.titleMore,
     required this.description,
     required this.descriptionMore,
-    required this.readOnly,
+    required this.autoAllowed,
   });
 
   @override
@@ -1309,7 +1309,7 @@ class UiMcpTool {
       titleMore.hashCode ^
       description.hashCode ^
       descriptionMore.hashCode ^
-      readOnly.hashCode;
+      autoAllowed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1321,7 +1321,7 @@ class UiMcpTool {
           titleMore == other.titleMore &&
           description == other.description &&
           descriptionMore == other.descriptionMore &&
-          readOnly == other.readOnly;
+          autoAllowed == other.autoAllowed;
 }
 
 /// A staged media file in the app cache: Flutter shows the file at `path` (an image already
