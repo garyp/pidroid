@@ -729,8 +729,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** J43's data dir and conversation.
 - **Steps:** debug op `mockArmOAuth` `expires_in` 60, then sign in with ChatGPT as in J43 (the same method: no replace
-  dialog). `mockArmOAuth` `invalid_grant`. Open J43's conversation and send `hello expired`, then send again.
-  Providers → OpenAI. Reset `expires_in` to 3600, sign in again; send in the same conversation.
+  dialog). `mockArmOAuth` `invalid_grant`. Open J43's conversation and send `hello expired`, then send again and
+  `Cancel` the required picker. Providers → OpenAI. Reset `expires_in` to 3600, sign in again; send in the same conversation.
 - **Expected:** the first turn fails with Rust's `sign_in_expired` text (`OpenAI needs you to sign in again in
   Settings → Providers.`), which proves the refresh was refused and the stored sign-in dropped; the second Send opens
   the required picker with `This conversation's provider needs you to sign in again.`; OpenAI's status is `Sign in
@@ -742,7 +742,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** J44's data dir (OpenRouter and OpenAI signed in).
 - **Steps:** Settings → Providers → OpenRouter → `Sign out`; the dialog shows `Sign out of OpenRouter?` and the line
   that the key stays on the OpenRouter account; `Sign out`. OpenAI → `Sign out` (no key line) → `Sign out`. Then open
-  J42's and J43's conversations and send in each.
+  J42's and J43's conversations and send in each (`Cancel` closes each required picker).
 - **Expected:** `Signed out of OpenRouter.` and `Signed out of OpenAI.`; both statuses `No key`; each conversation opens
   the required picker with `This conversation's provider has no key. Add one in Settings → Providers, or choose
   another model.` No built-in credential is left for `export_restore`.

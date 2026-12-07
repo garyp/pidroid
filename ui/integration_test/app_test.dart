@@ -345,6 +345,17 @@ Future<void> closeSheet(WidgetTester tester) async {
   );
 }
 
+/// Closes the required model picker with its `Cancel` (a required sheet has no barrier tap or
+/// drag: `model_picker.dart` `_showSheet`).
+Future<void> cancelRequiredPicker(WidgetTester tester) async {
+  await tap(tester, inSheet(find.widgetWithText(TextButton, 'Cancel')));
+  await waitUntil(
+    tester,
+    () => find.byType(BottomSheet).evaluate().isEmpty,
+    'the required picker closed',
+  );
+}
+
 /// The pending approval card that shows [text], once it shows.
 Future<Finder> cardWith(WidgetTester tester, String text) async {
   final card = find.ancestor(
@@ -3905,7 +3916,7 @@ void journeys() {
         find.text("This conversation's provider needs you to sign in again."),
       ),
     );
-    await closeSheet(tester);
+    await cancelRequiredPicker(tester);
     await openSettings(tester, 'Providers');
     await waitFor(
       tester,
@@ -3999,7 +4010,7 @@ void journeys() {
           ),
         ),
       );
-      await closeSheet(tester);
+      await cancelRequiredPicker(tester);
     }
   });
 
