@@ -688,8 +688,10 @@ C16. **No account label.** pi-ai does not read the `id_token`'s profile data (`O
    Reading it would mean parsing a JWT for personal data that PiDroid does not need. **Cost if wrong:** the user
    cannot see which ChatGPT account is signed in. `account_label` exists for later use.
 C17. **`install_id` is one value per install, in `policy.db` settings.** SIWC requires a stable UUID for each
-   installation (L185–191). It is not secret, and a backup or restore carries it with `policy.db`. **Cost if wrong:**
-   a restored install presents the old install's id to OpenAI.
+   installation (L185–191). It is not secret. A restore clears `policy.db`'s `settings` table (`export.rs` L812), so
+   a restored install makes a fresh id at its next ChatGPT sign-in; two installs never present one id (corrected by
+   the plan's pre-flight ruling F19, plan Decision 20). **Cost if wrong:** OpenAI sees a restored device as a new
+   installation.
 C18. **Return to the app through `pidroid://sign-in-done`, handled by an activity with no UI that ignores data.**
    **Cost if wrong:** any page can bring PiDroid to the front, which does no harm. If the tab is not in PiDroid's task,
    it stays open behind PiDroid.
