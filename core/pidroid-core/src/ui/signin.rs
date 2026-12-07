@@ -156,12 +156,17 @@ impl App {
     /// any credential it had (C14), as [`App::set_provider_key`] stores a key: applied live to a
     /// running agent; otherwise the stopped core boots, unless the app is paused (shut down,
     /// or stopped by the user).
+    ///
+    /// `cancelled` is the sign-in session's cancel, read right before the write with no `.await`
+    /// between: a sign-in cancelled by then stores nothing and this returns `Ok(false)`. A cancel
+    /// after it is too late (rulings 11). `Ok(true)`: the credential was stored.
     pub(crate) async fn store_sign_in(
         self: &Arc<Self>,
         b: &'static BuiltinProvider,
         m: &'static OAuthMethod,
         credential: Credential,
-    ) -> Result<(), AppError> {
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<bool, AppError> {
         let boot = {
             let _boot = self.boot_lock.lock().await;
             if !self.clear_failed().await {
@@ -177,6 +182,10 @@ impl App {
                 let binding = method_binding(b, m.id).ok_or_else(|| {
                     AppError::Invalid(format!("{} has no sign-in method {}", b.name, m.id))
                 })?;
+                // No `.await` between this check and the write.
+                if cancelled() {
+                    return Ok(false);
+                }
                 keys.put_credential(binding, credential)?;
                 self.apply(slot.as_ref(), &customs, &keys).await?;
                 slot.is_none() && self.status() != AppStatus::Paused
@@ -189,7 +198,20 @@ impl App {
         if boot {
             self.wake();
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Test-only: holds `boot_lock` from the call until `release` is notified, telling `locked`
+    /// once it is held.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_hold_boot_lock(
+        &self,
+        locked: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) {
+        let _boot = self.boot_lock.lock().await;
+        locked.notify_one();
+        release.notified().await;
     }
 
     /// Records a `SignIn` audit row (Decision 15) through the current policy store (F2). A

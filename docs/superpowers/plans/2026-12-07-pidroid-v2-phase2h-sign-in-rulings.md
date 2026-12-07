@@ -162,11 +162,11 @@ From the SDD ledger, in task order. Each names what it changed and its cost if w
 - A cancel that arrives while the token exchange runs ends the sign-in `Done`, not `Cancelled`. Superseded by
   ruling 11: it now ends `Cancelled` and stores nothing.
 - The Copy addition `Sign-in failed: the sign-in could not be stored` (ruling 5).
-- An exchange that finishes after the agent shut down stores the credential without restarting the agent (ruling 6).
+- An exchange that finishes after the agent shut down stores the credential without restarting the agent (ruling 6). Superseded by ruling 11: shutdown cancels, and nothing is stored.
 
 ## Plan decisions at phase end
 
-Decisions 1–20 of the plan stand as written; the phase changed none. Two details were added during the tasks:
+Decisions 1–20 of the plan stand as written; the phase changed none except Decision 18's Copy list (below). Two details were added during the tasks:
 Decision 18's Copy list gained `Sign-in failed: the sign-in could not be stored` (ruling 5 above), and the Android
 host's return flags gained `FLAG_ACTIVITY_NEW_TASK` (ruling 10, outside the Decisions).
 

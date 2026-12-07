@@ -704,11 +704,56 @@ async fn cancel_during_exchange_stores_nothing() {
     // The browser's connection may be closed meanwhile.
     assert_eq!(end_of(&mut rx).await, SignInState::Cancelled);
     let _ = browser.await.unwrap();
-    assert_eq!(e.mock.oauth_exchanges(), 1, "the exchange already sent was abandoned");
+    assert_eq!(
+        e.mock.oauth_exchanges(),
+        1,
+        "the exchange already sent was abandoned"
+    );
     let p = provider(&e.app, "openai").await;
     assert_eq!(p.status_text, "Key stored");
     assert_eq!(p.active_method.as_deref(), Some("api_key"));
     assert!(port_free(redirect_port(&s)));
+    e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(e.dir.path());
+    assert_eq!(rows.last().unwrap().2, "cancelled");
+}
+
+/// A cancel after the exchange but before the store (here: while the store waits for
+/// `boot_lock`) wins (2h ruling 11): nothing is stored and the sign-in ends `Cancelled`.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_before_store_stores_nothing() {
+    let e = env().await;
+    let s = start(&e.app, "openrouter", "openrouter_oauth").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    // Hold `boot_lock` so the store waits behind it once the exchange is done.
+    let (locked, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let app = e.app.clone();
+    let (l, r) = (locked.clone(), release.clone());
+    let hold = tokio::spawn(async move { app.debug_hold_boot_lock(l, r).await });
+    within("lock held", locked.notified()).await;
+    let browser = tokio::spawn(async move { get(&href).await.map(|(status, _)| status) });
+    within("exchange", async {
+        while e.mock.oauth_exchanges() < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // Let the finished exchange reach the store, parked on `boot_lock`.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    e.app.cancel_sign_in(&s.id, false);
+    release.notify_one();
+    hold.await.unwrap();
+    assert_eq!(end_of(&mut rx).await, SignInState::Cancelled);
+    let _ = browser.await.unwrap();
+    let p = provider(&e.app, "openrouter").await;
+    assert_ne!(
+        p.status_text, "Key stored",
+        "the cancelled sign-in stored a key"
+    );
     e.app.shutdown().await.unwrap();
     let (rows, _) = audit(e.dir.path());
     assert_eq!(rows.last().unwrap().2, "cancelled");

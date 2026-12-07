@@ -11,8 +11,11 @@
 //! - a cancel (a new start, shutdown, no browser) that finds the claim taken closes the listener
 //!   and records itself in the session's `cancelled`. The exchange still finishes, but its
 //!   result is not stored and the sign-in ends as that cancel says, so the old credential stays
-//!   (spec step 5 as amended, rulings I1). A cancel that comes once the store has begun is too
-//!   late: the sign-in ends `Done`. The timeout leaves the outcome to the owner.
+//!   (spec step 5 as amended, rulings I1). The cancel is read once more right before the
+//!   credential is written, with no `.await` between (rulings 11), so one that comes during the
+//!   `boot_lock` wait still wins. The only window left is the synchronous write after that
+//!   read: a cancel then is too late, and the sign-in ends `Done`. The timeout leaves the
+//!   outcome to the owner.
 //!
 //! **Ending** closes the listener and every connection it accepted (C12). A callback the browser
 //! delivered gets its page first: the listener ends itself once that answer is written, and the
@@ -387,13 +390,18 @@ impl SignInSession {
                     (s, a, false)
                 } else {
                     match self.store(exchanged).await {
-                        Ok(()) => (
+                        Ok(true) => (
                             SignInState::Done {
                                 provider: name.to_owned(),
                             },
                             "ok".to_owned(),
                             true,
                         ),
+                        // A cancel came before the write: nothing was stored.
+                        Ok(false) => {
+                            let (s, a) = stopped(self.cancelled.get().copied().unwrap_or(Stop::Cancelled));
+                            (s, a, false)
+                        }
                         Err(reason) => {
                             let (s, a) = failure(&reason);
                             (s, a, false)
@@ -469,12 +477,15 @@ impl SignInSession {
         })
     }
 
-    /// Stores an exchanged credential. The Copy reason on failure.
-    async fn store(&self, exchanged: Result<Credential, String>) -> Result<(), String> {
+    /// Stores an exchanged credential: `Ok(false)` when a cancel came before the write. The Copy
+    /// reason on failure.
+    async fn store(&self, exchanged: Result<Credential, String>) -> Result<bool, String> {
         let credential = exchanged?;
         let app = self.app.upgrade().ok_or_else(|| NOT_STORED.to_owned())?;
-        app.store_sign_in(self.provider, self.method, credential)
-            .await
+        app.store_sign_in(self.provider, self.method, credential, || {
+            self.cancelled.get().is_some()
+        })
+        .await
             .map_err(|e| {
                 log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
                 NOT_STORED.to_owned()
