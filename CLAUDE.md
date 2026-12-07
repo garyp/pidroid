@@ -61,3 +61,9 @@
 - When a phase finishes, plan the next one and start it without waiting for the owner to review the spec or plan.
   Decide open questions yourself, record each decision and the question behind it, and present them to the owner at
   the end of the phase.
+
+## Advice from Fable in Phase 4 (owner, 2026-12-07)
+
+- During Phase 4 planning and review, consult a subagent on the `fable` model when it would help, especially to
+  weigh the importance and priority of risks and open issues (§9 rows, deferred review minors, adversarial findings).
+- Fable advises; the controller stays the owner and decision maker. Record its advice and the ruling taken.
