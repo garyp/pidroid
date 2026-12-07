@@ -114,9 +114,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
 
   @protected
-  UiSignInState dco_decode_box_autoadd_ui_sign_in_state(dynamic raw);
-
-  @protected
   UiSkillReview dco_decode_box_autoadd_ui_skill_review(dynamic raw);
 
   @protected
@@ -564,11 +561,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  UiSignInState sse_decode_box_autoadd_ui_sign_in_state(
     SseDeserializer deserializer,
   );
 
@@ -1097,12 +1089,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_ui_sign_in_state(
-    UiSignInState self,
     SseSerializer serializer,
   );
 

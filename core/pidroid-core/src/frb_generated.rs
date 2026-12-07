@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1944354554;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -553018156;
 
 // Section: executor
 
@@ -2245,40 +2245,6 @@ fn wire__crate__ui__api__types__ui_live_default_impl(
             move |context| {
                 transform_result_sse::<_, ()>((move || {
                     let output_ok = Ok::<_, ()>(crate::ui::api::types::UiLive::default())?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__ui__api__types__ui_sign_in_state_is_terminal_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "ui_sign_in_state_is_terminal",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_that = <crate::ui::api::types::UiSignInState>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, ()>((move || {
-                    let output_ok =
-                        Ok::<_, ()>(crate::ui::api::types::UiSignInState::is_terminal(&api_that))?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -4755,24 +4721,18 @@ fn pde_ffi_dispatcher_primary_impl(
         ),
         59 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
         60 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__ui__api__types__ui_sign_in_state_is_terminal_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        63 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4786,7 +4746,7 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         9 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

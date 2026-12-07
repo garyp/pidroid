@@ -1042,7 +1042,7 @@ pub struct UiSignInState {
 
 impl UiSignInState {
     /// Whether the sign-in has ended.
-    pub fn is_terminal(&self) -> bool {
+    pub(crate) fn is_terminal(&self) -> bool {
         !matches!(
             self.phase,
             UiSignInPhase::Waiting | UiSignInPhase::Exchanging
