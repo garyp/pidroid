@@ -68,6 +68,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<UiLive> dco_decode_StreamSink_ui_live_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<UiSignInState> dco_decode_StreamSink_ui_sign_in_state_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<UiStatus> dco_decode_StreamSink_ui_status_Sse(dynamic raw);
 
   @protected
@@ -107,6 +112,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
+
+  @protected
+  UiSignInState dco_decode_box_autoadd_ui_sign_in_state(dynamic raw);
 
   @protected
   UiSkillReview dco_decode_box_autoadd_ui_skill_review(dynamic raw);
@@ -400,6 +408,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSecret dco_decode_ui_secret(dynamic raw);
 
   @protected
+  UiSignIn dco_decode_ui_sign_in(dynamic raw);
+
+  @protected
+  UiSignInPhase dco_decode_ui_sign_in_phase(dynamic raw);
+
+  @protected
+  UiSignInState dco_decode_ui_sign_in_state(dynamic raw);
+
+  @protected
   UiSkill dco_decode_ui_skill(dynamic raw);
 
   @protected
@@ -493,6 +510,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<UiSignInState> sse_decode_StreamSink_ui_sign_in_state_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<UiStatus> sse_decode_StreamSink_ui_status_Sse(
     SseDeserializer deserializer,
   );
@@ -542,6 +564,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiSignInState sse_decode_box_autoadd_ui_sign_in_state(
     SseDeserializer deserializer,
   );
 
@@ -891,6 +918,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSecret sse_decode_ui_secret(SseDeserializer deserializer);
 
   @protected
+  UiSignIn sse_decode_ui_sign_in(SseDeserializer deserializer);
+
+  @protected
+  UiSignInPhase sse_decode_ui_sign_in_phase(SseDeserializer deserializer);
+
+  @protected
+  UiSignInState sse_decode_ui_sign_in_state(SseDeserializer deserializer);
+
+  @protected
   UiSkill sse_decode_ui_skill(SseDeserializer deserializer);
 
   @protected
@@ -996,6 +1032,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_ui_sign_in_state_Sse(
+    RustStreamSink<UiSignInState> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_ui_status_Sse(
     RustStreamSink<UiStatus> self,
     SseSerializer serializer,
@@ -1055,6 +1097,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_sign_in_state(
+    UiSignInState self,
     SseSerializer serializer,
   );
 
@@ -1495,6 +1543,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_secret(UiSecret self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_sign_in(UiSignIn self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_sign_in_phase(
+    UiSignInPhase self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_sign_in_state(
+    UiSignInState self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_skill(UiSkill self, SseSerializer serializer);

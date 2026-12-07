@@ -981,3 +981,137 @@ impl std::fmt::Debug for UiMcpServerInput {
             .finish_non_exhaustive()
     }
 }
+
+/// A started sign-in (plan Decision 6): Kotlin opens `url`. The URL holds `state` and the PKCE
+/// challenge, never the verifier; it is never logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct UiSignIn {
+    pub id: String,
+    pub url: String,
+    pub provider_name: String,
+    /// The method row's label, e.g. `Sign in with ChatGPT`.
+    pub method_label: String,
+    /// When the sign-in times out, in ms since the Unix epoch.
+    pub expires_at_ms: i64,
+}
+
+impl std::fmt::Debug for UiSignIn {
+    /// Never shows the URL.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiSignIn")
+            .field("id", &self.id)
+            .field("url", &"<redacted>")
+            .field("provider_name", &self.provider_name)
+            .field("method_label", &self.method_label)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+impl From<crate::signin::session::SignInStart> for UiSignIn {
+    fn from(s: crate::signin::session::SignInStart) -> Self {
+        Self {
+            id: s.id,
+            url: s.url,
+            provider_name: s.provider_name,
+            method_label: s.method_label,
+            expires_at_ms: s.expires_at_ms,
+        }
+    }
+}
+
+/// Where a sign-in stands (a unit enum: the bridge has no data enums).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSignInPhase {
+    Waiting,
+    Exchanging,
+    Done,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+/// A sign-in's phase and its Rust-worded message (`None` while it is still running).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSignInState {
+    pub phase: UiSignInPhase,
+    /// `Signed in to <provider>.`, `Sign-in cancelled.`, `Sign-in failed: <reason>` (also for a
+    /// timeout); `None` for `Waiting` and `Exchanging`.
+    pub message: Option<String>,
+}
+
+impl UiSignInState {
+    /// Whether the sign-in has ended.
+    pub fn is_terminal(&self) -> bool {
+        !matches!(
+            self.phase,
+            UiSignInPhase::Waiting | UiSignInPhase::Exchanging
+        )
+    }
+}
+
+impl From<crate::signin::session::SignInState> for UiSignInState {
+    fn from(s: crate::signin::session::SignInState) -> Self {
+        use crate::signin::session::SignInState as S;
+        let (phase, message) = match s {
+            S::Waiting => (UiSignInPhase::Waiting, None),
+            S::Exchanging => (UiSignInPhase::Exchanging, None),
+            S::Done { provider } => (
+                UiSignInPhase::Done,
+                Some(format!("Signed in to {provider}.")),
+            ),
+            S::Failed { reason } => (UiSignInPhase::Failed, Some(reason)),
+            S::Cancelled => (UiSignInPhase::Cancelled, Some("Sign-in cancelled.".into())),
+            S::TimedOut => (
+                UiSignInPhase::TimedOut,
+                Some("Sign-in failed: timed out".into()),
+            ),
+        };
+        Self { phase, message }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signin::session::SignInState as S;
+
+    #[test]
+    fn ui_sign_in_state_messages() {
+        let cases = [
+            (S::Waiting, UiSignInPhase::Waiting, None),
+            (S::Exchanging, UiSignInPhase::Exchanging, None),
+            (
+                S::Done {
+                    provider: "OpenAI".into(),
+                },
+                UiSignInPhase::Done,
+                Some("Signed in to OpenAI."),
+            ),
+            (
+                S::Failed {
+                    reason: "Sign-in failed: no browser".into(),
+                },
+                UiSignInPhase::Failed,
+                Some("Sign-in failed: no browser"),
+            ),
+            (
+                S::Cancelled,
+                UiSignInPhase::Cancelled,
+                Some("Sign-in cancelled."),
+            ),
+            (
+                S::TimedOut,
+                UiSignInPhase::TimedOut,
+                Some("Sign-in failed: timed out"),
+            ),
+        ];
+        for (state, phase, message) in cases {
+            let terminal = state.is_terminal();
+            let ui = UiSignInState::from(state);
+            assert_eq!(ui.phase, phase);
+            assert_eq!(ui.message.as_deref(), message);
+            assert_eq!(ui.is_terminal(), terminal);
+        }
+    }
+}

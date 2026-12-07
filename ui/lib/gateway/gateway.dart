@@ -193,6 +193,23 @@ abstract interface class Gateway {
   /// (`invalid`: past 200 models, a bad or duplicate id, an unknown provider).
   Future<int> addProviderModels(String name, List<String> ids);
 
+  /// Starts signing in to built-in [provider] with its OAuth [method], ending any running
+  /// sign-in; returns the authorize URL for the host to open (never log it). Throws [UiError]
+  /// (`invalid`: an unknown provider or method; `failed`: `Sign-in failed: <reason>`).
+  Future<UiSignIn> startSignIn(String provider, String method);
+
+  /// Sign-in [id]'s state, then each change; the stream ends after a terminal state. Throws
+  /// [UiError] (`invalid`) for an unknown or ended id.
+  Stream<UiSignInState> watchSignIn(String id);
+
+  /// The paste fallback: completes sign-in [id] with the address the browser ended on. Throws
+  /// [UiError] (`failed`: `Sign-in failed: the pasted address is not this sign-in's`).
+  Future<void> finishSignIn(String id, String callbackUrl);
+
+  /// Cancels sign-in [id]; [noBrowser]: the host could not open the URL (Rust then words the
+  /// failure). Nothing for an unknown or ended id.
+  void cancelSignIn(String id, {bool noBrowser = false});
+
   /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`
   /// it comes from (`pidroid:surface` data updates address it by this), and
   /// `input.conversationId` the conversation, when known. Throws [UiError] (`invalid`: not the

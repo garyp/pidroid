@@ -173,6 +173,21 @@ class RustGateway implements Gateway {
       api.addProviderModels(name: name, ids: ids);
 
   @override
+  Future<UiSignIn> startSignIn(String provider, String method) =>
+      api.startSignIn(provider: provider, method: method);
+
+  @override
+  Stream<UiSignInState> watchSignIn(String id) => api.watchSignIn(id: id);
+
+  @override
+  Future<void> finishSignIn(String id, String callbackUrl) =>
+      api.finishSignIn(id: id, callbackUrl: callbackUrl);
+
+  @override
+  void cancelSignIn(String id, {bool noBrowser = false}) =>
+      api.cancelSignIn(id: id, noBrowser: noBrowser);
+
+  @override
   Future<String> pinSurface(UiSurfaceInput input) =>
       api.pinSurface(input: input);
 

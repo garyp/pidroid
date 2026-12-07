@@ -227,6 +227,35 @@ Future<int> addProviderModels({
   required List<String> ids,
 }) => RustLib.instance.api.crateUiApiAddProviderModels(name: name, ids: ids);
 
+/// Starts signing in to built-in provider `provider` with its OAuth method `method`, ending any
+/// running sign-in; returns the authorize URL for Kotlin to open. `invalid`: an unknown provider
+/// or a method that is not a sign-in. `failed` carries `Sign-in failed: <reason>` (a busy port).
+Future<UiSignIn> startSignIn({
+  required String provider,
+  required String method,
+}) => RustLib.instance.api.crateUiApiStartSignIn(
+  provider: provider,
+  method: method,
+);
+
+/// Sign-in `id`'s state, then each change; the stream ends after a terminal state. `invalid`:
+/// an unknown or ended id.
+Stream<UiSignInState> watchSignIn({required String id}) =>
+    RustLib.instance.api.crateUiApiWatchSignIn(id: id);
+
+/// The paste fallback: completes sign-in `id` with the address the browser ended on. `failed`
+/// with `Sign-in failed: the pasted address is not this sign-in's` (the sign-in keeps waiting).
+Future<void> finishSignIn({required String id, required String callbackUrl}) =>
+    RustLib.instance.api.crateUiApiFinishSignIn(
+      id: id,
+      callbackUrl: callbackUrl,
+    );
+
+/// Cancels sign-in `id`; `no_browser`: Kotlin could not open the URL (the sign-in then fails
+/// with `Sign-in failed: no browser`). Nothing for an unknown or ended id.
+void cancelSignIn({required String id, required bool noBrowser}) =>
+    RustLib.instance.api.crateUiApiCancelSignIn(id: id, noBrowser: noBrowser);
+
 /// Pins a surface last on Home; returns its id.
 Future<String> pinSurface({required UiSurfaceInput input}) =>
     RustLib.instance.api.crateUiApiPinSurface(input: input);
@@ -415,7 +444,8 @@ class UiError implements FrbException {
   /// removed from Secrets; remove it in Providers), `limit`, `refused` (surface media no grant allows; the message is
   /// the capability), `model_unavailable` (the default model or the conversation's cannot be
   /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
-  /// the message is the reason, and the user picks another) or `failed`.
+  /// the message is the reason, and the user picks another) or `failed` (a sign-in failure carries
+  /// `Sign-in failed: <reason>`).
   final String code;
   final String message;
 

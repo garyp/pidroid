@@ -376,6 +376,48 @@ class FakeGateway implements Gateway {
     return ids.length;
   }
 
+  /// Sign-in states pushed by tests; [watchSignIn] listens to it.
+  final signInStates = StreamController<UiSignInState>.broadcast(sync: true);
+
+  /// The next [startSignIn] result.
+  UiSignIn signInStart = const UiSignIn(
+    id: 'signin-1',
+    url: 'https://example.test/authorize',
+    providerName: 'OpenAI',
+    methodLabel: 'Sign in with ChatGPT',
+    expiresAtMs: 1,
+  );
+
+  /// When set, [startSignIn] / [finishSignIn] throw it.
+  UiError? startSignInError;
+  UiError? finishSignInError;
+
+  @override
+  Future<UiSignIn> startSignIn(String provider, String method) async {
+    await _call('startSignIn($provider, $method)', null);
+    final e = startSignInError;
+    if (e != null) throw e;
+    return signInStart;
+  }
+
+  @override
+  Stream<UiSignInState> watchSignIn(String id) {
+    calls.add('watchSignIn($id)');
+    return signInStates.stream;
+  }
+
+  @override
+  Future<void> finishSignIn(String id, String callbackUrl) async {
+    await _call('finishSignIn($id, $callbackUrl)', null);
+    final e = finishSignInError;
+    if (e != null) throw e;
+  }
+
+  @override
+  void cancelSignIn(String id, {bool noBrowser = false}) {
+    calls.add('cancelSignIn($id, noBrowser: $noBrowser)');
+  }
+
   /// Every [pinSurface] input, in order.
   final pinned = <UiSurfaceInput>[];
 

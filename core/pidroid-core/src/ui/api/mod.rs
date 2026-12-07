@@ -34,8 +34,8 @@ use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiCustomProviderInput,
     UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
     UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -107,7 +107,8 @@ pub struct UiError {
     /// removed from Secrets; remove it in Providers), `limit`, `refused` (surface media no grant allows; the message is
     /// the capability), `model_unavailable` (the default model or the conversation's cannot be
     /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
-    /// the message is the reason, and the user picks another) or `failed`.
+    /// the message is the reason, and the user picks another) or `failed` (a sign-in failure carries
+    /// `Sign-in failed: <reason>`).
     pub code: String,
     pub message: String,
 }
@@ -631,6 +632,43 @@ pub async fn fetch_provider_models(name: String) -> Result<UiFetchedModels, UiEr
 /// `invalid` past 200 models, for a bad or duplicate id or an unknown provider.
 pub async fn add_provider_models(name: String, ids: Vec<String>) -> Result<u32, UiError> {
     run(|app| async move { app.add_provider_models(&name, ids).await }).await
+}
+
+/// Starts signing in to built-in provider `provider` with its OAuth method `method`, ending any
+/// running sign-in; returns the authorize URL for Kotlin to open. `invalid`: an unknown provider
+/// or a method that is not a sign-in. `failed` carries `Sign-in failed: <reason>` (a busy port).
+pub async fn start_sign_in(provider: String, method: String) -> Result<UiSignIn, UiError> {
+    run(|app| async move {
+        app.start_sign_in(&provider, &method)
+            .await
+            .map(UiSignIn::from)
+    })
+    .await
+}
+
+/// Sign-in `id`'s state, then each change; the stream ends after a terminal state. `invalid`:
+/// an unknown or ended id.
+pub fn watch_sign_in(id: String, sink: StreamSink<UiSignInState>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_sign_in(&id)?;
+    spawn_pump(rx, move |s| {
+        let s = UiSignInState::from(s);
+        let terminal = s.is_terminal();
+        sink.add(s).is_ok() && !terminal
+    })
+}
+
+/// The paste fallback: completes sign-in `id` with the address the browser ended on. `failed`
+/// with `Sign-in failed: the pasted address is not this sign-in's` (the sign-in keeps waiting).
+pub async fn finish_sign_in(id: String, callback_url: String) -> Result<(), UiError> {
+    run(|app| async move { app.finish_sign_in(&id, &callback_url).await }).await
+}
+
+/// Cancels sign-in `id`; `no_browser`: Kotlin could not open the URL (the sign-in then fails
+/// with `Sign-in failed: no browser`). Nothing for an unknown or ended id.
+#[frb(sync)]
+pub fn cancel_sign_in(id: String, no_browser: bool) -> Result<(), UiError> {
+    attached()?.app.cancel_sign_in(&id, no_browser);
+    Ok(())
 }
 
 /// Pins a surface last on Home; returns its id.
