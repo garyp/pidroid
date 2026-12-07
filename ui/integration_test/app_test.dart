@@ -3918,12 +3918,17 @@ void journeys() {
     );
     await cancelRequiredPicker(tester);
     await openSettings(tester, 'Providers');
+    // The list builds only the rows on screen: OpenAI is below the first screenful.
+    final providers = find.byType(ProvidersPage);
+    final tile = find.descendant(
+      of: providers,
+      matching: find.widgetWithText(ListTile, name),
+    );
+    await waitFor(tester, providers, timeout: const Duration(seconds: 5));
+    await scrollTo(tester, tile, providers);
     await waitFor(
       tester,
-      find.descendant(
-        of: find.widgetWithText(ListTile, name),
-        matching: find.text('Sign in again'),
-      ),
+      find.descendant(of: tile, matching: find.text('Sign in again')),
     );
     await openProvider(tester, name);
     await waitFor(
