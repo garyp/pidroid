@@ -708,6 +708,30 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
         },
         Message::default(),
     );
+    match case {
+        // Closes its input and stays up, silent: the core's next write fails.
+        "close-stdin" => {
+            drop(input);
+            // `input` is a copy: fd 0 is the pipe's other read end.
+            // SAFETY: closes the process's own stdin, which nothing else here uses.
+            unsafe { libc::close(0) };
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+        // Leaves a grandchild holding its output (in its process group), then stays silent:
+        // only a kill of the whole group ends that output.
+        "fork-hold"
+            if std::process::Command::new("/bin/sleep")
+                .arg("1000")
+                .stdin(std::process::Stdio::null())
+                .spawn()
+                .is_err() =>
+        {
+            exit_now();
+        }
+        _ => {}
+    }
     let mut broke = false;
     loop {
         let Ok((msg, _)) = read_runtime::<RuntimeCore>(&mut input) else {
@@ -759,6 +783,46 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
                 });
                 let _ = write_frame(&mut output, &head["msg"], &[]);
             }
+            // Host calls without end (`-big`: each with 8 MiB of buffers), never reading the
+            // core's replies.
+            "host-flood" | "host-flood-big" => {
+                let name = host.first().cloned().unwrap_or_default();
+                let bufs = if case == "host-flood-big" {
+                    vec![vec![0u8; 8 << 20]]
+                } else {
+                    Vec::new()
+                };
+                for n in 1u64.. {
+                    send(
+                        RuntimeChild::HostCall {
+                            id: n,
+                            name: name.clone(),
+                        },
+                        Message {
+                            json: "[]".into(),
+                            bufs: bufs.clone(),
+                        },
+                    );
+                }
+            }
+            // Blames an extension the core never loaded.
+            "foreign-culprit" => {
+                send(
+                    RuntimeChild::Limit {
+                        culprit: Some("ghost@1.0.0".into()),
+                    },
+                    Message::default(),
+                );
+                send(
+                    RuntimeChild::CallReply {
+                        id,
+                        result: Err(WireRuntimeError::CpuBudgetExceeded),
+                    },
+                    Message::default(),
+                );
+            }
+            // Never answers (after `close-stdin`/`fork-hold`'s set-up).
+            "fork-hold" => {}
             _ => exit_now(),
         }
     }

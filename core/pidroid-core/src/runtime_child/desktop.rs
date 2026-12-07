@@ -31,8 +31,9 @@ pub(crate) fn beside_current_exe(name: &str) -> PathBuf {
 }
 
 /// Starts `exe` with `args`: no environment, cwd `/`, stderr discarded (an untrusted child must
-/// not fill a pipe or the core's log), its address space capped at `memory` bytes; frames on its
-/// stdin and stdout.
+/// not fill a pipe or the core's log), its address space capped at `memory` bytes, in a process
+/// group of its own; frames on its stdin and stdout. The kill ends the whole group, so nothing
+/// the child forked keeps its pipes open.
 #[cfg(unix)]
 pub(crate) fn spawn_capped(exe: &Path, args: &[&str], memory: u64) -> Result<ChildProcess, String> {
     use std::fs::File;
@@ -46,7 +47,8 @@ pub(crate) fn spawn_capped(exe: &Path, args: &[&str], memory: u64) -> Result<Chi
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .process_group(0);
     // SAFETY: the closure runs in the forked child before exec; it only makes one setrlimit
     // system call (async-signal-safe) and allocates nothing.
     unsafe {
@@ -67,6 +69,10 @@ pub(crate) fn spawn_capped(exe: &Path, args: &[&str], memory: u64) -> Result<Chi
     let from_child = File::from(OwnedFd::from(child.stdout.take().expect("piped stdout")));
     let pid = child.id();
     Ok(ChildProcess::new(to_child, from_child, Some(pid), move || {
+        // The group's id is the child's pid, which stays taken until the wait below reaps it.
+        if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
         let _ = child.kill();
         let _ = child.wait();
     }))

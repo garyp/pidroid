@@ -511,3 +511,251 @@ async fn remote_spawn_failure_does_not_start_agent() {
         assert!(!thread_alive("pidroid-js"), "an in-process runtime started");
     }
 }
+
+/// This process's resident memory, in bytes.
+fn rss() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let kb: usize = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap();
+    kb * 1024
+}
+
+/// `h`: never answers (and takes buffers).
+fn stuck_host() -> HostTable {
+    let f: pidroid_core::runtime::HostFn = Arc::new(|_| futures::future::pending().boxed());
+    HashMap::from([("h".to_string(), f)])
+}
+
+/// `h`: answers 1 MiB at once.
+fn big_reply_host() -> HostTable {
+    HashMap::from([(
+        "h".to_string(),
+        json_host_fn(|_: String| async move { Ok(format!("\"{}\"", "x".repeat(MIB))) }.boxed()),
+    )])
+}
+
+/// Many runtime calls at once (as `deliverApproval` and `waitingChanged` run during a turn) reach
+/// the child in id order: every one answers, and the child is the same live process after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_requests_keep_the_child() {
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    rt.load_module(
+        "m",
+        "export async function f(x){ const [r] = await __host.h(JSON.stringify(x)); return JSON.parse(r) }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    for round in 0..5 {
+        let calls: Vec<_> = (0..200)
+            .map(|i| {
+                let rt = rt.clone();
+                tokio::spawn(async move { rt.call("m", "f", format!("[{i}]").into()).await })
+            })
+            .collect();
+        for (i, call) in calls.into_iter().enumerate() {
+            let out = within("call", call).await.unwrap();
+            assert_eq!(out.map(|m| m.json), Ok(i.to_string()), "round {round}");
+        }
+    }
+    assert!(alive(pid));
+    assert_eq!(factory.last_pid(), Some(pid));
+    assert_eq!(rt.limit_culprit(), None);
+    rt.shutdown().await;
+}
+
+/// A hostile child's flood (host calls without end, or replies it never reads) is killed at the
+/// core's caps, and the core's memory stays bounded.
+async fn flood_kills(case: &str, host: HostTable) {
+    let before = rss();
+    let factory = hostile(case);
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), host, Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    let t0 = Instant::now();
+    let res = within(case, rt.call("m", "f", "[]".into())).await;
+    assert_eq!(res, Err(RuntimeError::Poisoned), "{case}");
+    assert!(t0.elapsed() < Duration::from_secs(8), "{case}: {:?}", t0.elapsed());
+    gone(pid).await;
+    let grew = rss().saturating_sub(before);
+    assert!(grew < 400 * MIB, "{case}: the core grew {} MiB", grew / MIB);
+    rt.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_call_flood_kills() {
+    flood_kills("host-flood", stuck_host()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_call_bytes_flood_kills() {
+    flood_kills("host-flood-big", stuck_host()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_not_reading_replies_kills() {
+    flood_kills("host-flood", big_reply_host()).await;
+}
+
+/// A host function that panics answers the JS call with an error, and the runtime goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn panicking_host_function_answers_error() {
+    let host: HostTable = HashMap::from([(
+        "h".to_string(),
+        json_host_fn(|_: String| async move { panic!("boom") }.boxed()),
+    )]);
+    let rt = remote()
+        .spawn(limits(64 * MIB, 2000), host, Arc::new(NoModules))
+        .unwrap();
+    rt.load_module(
+        "m",
+        "export async function f(){ try { await __host.h('[]'); return 'answered' } catch (e) { return String(e) } }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let out = within("f", rt.call("m", "f", "[]".into())).await.unwrap();
+    assert!(out.json.contains("host function failed"), "{}", out.json);
+    assert_eq!(rt.call("m", "f", "[]".into()).await.unwrap().json, out.json);
+    rt.shutdown().await;
+}
+
+/// A culprit the child names that is no extension this runtime loaded counts as no culprit.
+#[tokio::test(flavor = "multi_thread")]
+async fn foreign_culprit_is_no_culprit() {
+    let rt = hostile("foreign-culprit")
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let err = within("f", rt.call("m", "f", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::CpuBudgetExceeded);
+    assert_eq!(rt.limit_culprit(), Some(None));
+    rt.shutdown().await;
+}
+
+/// A cancelled request leaves nothing in flight: its (longer) wall no longer delays the kill of a
+/// silent child.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_request_leaves_no_wall() {
+    let factory = hostile("silent");
+    let lim = RuntimeLimits {
+        trusted_load_slice: Duration::from_secs(8),
+        ..limits(64 * MIB, 100)
+    };
+    let rt = factory
+        .spawn(lim, echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let load = rt.load_bytecode("agent", b"", Trust::Bundled);
+    assert!(tokio::time::timeout(Duration::from_millis(200), load)
+        .await
+        .is_err());
+    let t0 = Instant::now();
+    let res = within("silent call", rt.call("m", "f", "[]".into())).await;
+    assert_eq!(res, Err(RuntimeError::Poisoned));
+    assert!(
+        t0.elapsed() < Duration::from_secs(14),
+        "killed after {:?}",
+        t0.elapsed()
+    );
+    rt.shutdown().await;
+}
+
+/// The child's reply to a request the core cancelled is dropped, not a breach: the runtime goes
+/// on (the agent's close cancels its background calls this way).
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_request_reply_is_dropped() {
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    rt.load_module(
+        "m",
+        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let call = rt.call("m", "wait", "[300]".into());
+    assert!(tokio::time::timeout(Duration::from_millis(50), call)
+        .await
+        .is_err());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rt.call("m", "wait", "[1]".into()).await.unwrap().json, "1");
+    assert!(alive(pid));
+    rt.shutdown().await;
+}
+
+/// A write the child cannot take (it closed its input) kills it at once, not at the wall.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_write_kills() {
+    let factory = hostile("close-stdin");
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    within("the child's stdin closing", async {
+        while Path::new(&format!("/proc/{pid}/fd/0")).exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let t0 = Instant::now();
+    let res = within("call", rt.call("m", "f", "[]".into())).await;
+    assert_eq!(res, Err(RuntimeError::Poisoned));
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    gone(pid).await;
+    rt.shutdown().await;
+}
+
+/// The processes in process group `pgid`.
+fn group_members(pgid: u32) -> Vec<u32> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                // Fields after the command's closing parenthesis: state, ppid, pgrp.
+                stat.rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse::<u32>().ok())
+                    == Some(pgid)
+            })
+        })
+        .collect()
+}
+
+/// Shutdown kills the child's whole process group: a grandchild holding the child's output
+/// cannot keep the core's reader (and so the shutdown) waiting.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_kills_the_process_group() {
+    let factory = hostile("fork-hold");
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    within("the grandchild", async {
+        while group_members(pid).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let t0 = Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), rt.shutdown())
+        .await
+        .expect("shutdown waited on the grandchild");
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    within("the group's death", async {
+        while !group_members(pid).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}

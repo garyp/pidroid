@@ -12,19 +12,29 @@
 //! kill) makes every request in flight, and every later one, fail [`RuntimeError::Poisoned`],
 //! so the agent discards the runtime and reopens the Harness in a fresh one. There is no
 //! fallback to an in-process runtime.
+//!
+//! The core's memory stays bounded whatever the child sends: host calls in flight are capped
+//! ([`MAX_HOST_CALLS`], [`MAX_HOST_BYTES`]), and so is what waits to be written to the child
+//! ([`MAX_QUEUED_FRAMES`], [`MAX_QUEUED_BYTES`]); over either cap the child is killed. Host calls
+//! start in the order the child sent them and run together on one task, as they run on the
+//! engine thread in process.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
 use pidroid_runtime::runtime::{
-    AgentRuntime, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory, RuntimeLimits,
+    AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory, RuntimeLimits,
     Trust,
 };
 use pidroid_runtime::wire::{
-    check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireRuntimeError,
+    check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireModule,
+    WireRuntimeError,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -45,6 +55,28 @@ pub fn remote_wall(slice: Duration) -> Duration {
 const NO_CHILD: &str = "the runtime child could not start";
 /// Most bytes of an error text the core sends the child.
 const MAX_ERROR_BYTES: usize = 32 << 10;
+/// Most bytes of a module or export name the core sends the child (it must fit a header).
+const MAX_NAME_BYTES: usize = 4 << 10;
+/// Most host calls of one child in flight at once; one more kills the child.
+pub const MAX_HOST_CALLS: usize = 256;
+/// Most bytes of host-call arguments one child may have in flight (two messages at
+/// `boundary.rs`'s caps); more kills the child.
+pub const MAX_HOST_BYTES: usize = 128 << 20;
+/// Most frames waiting to be written to one child; one more kills the child.
+pub const MAX_QUEUED_FRAMES: usize = 1024;
+/// Most bytes waiting to be written to one child; more kills the child (it is not reading).
+pub const MAX_QUEUED_BYTES: usize = 128 << 20;
+
+/// A frame for the writer thread, with the bytes it counts against [`MAX_QUEUED_BYTES`].
+type Frame = (RuntimeCore, Message, usize);
+
+/// A host call for the dispatcher: its id, the function, the arguments and their size.
+struct HostJob {
+    id: u64,
+    f: HostFn,
+    body: Message,
+    bytes: usize,
+}
 
 /// Makes runtimes that run in a child process each ([`RemoteRuntime`]). Set it on
 /// `AgentConfig::runtime_factory`; a spawn that fails fails the agent's start (or restart):
@@ -133,10 +165,14 @@ impl RuntimeFactory for RemoteFactory {
             trusted_load_ms: ms(limits.trusted_load_slice),
             host: names,
         };
-        let (out_tx, out_rx) = std::sync::mpsc::channel::<(RuntimeCore, Message)>();
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<Frame>();
+        let (jobs_tx, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             out: Mutex::new(Some(out_tx)),
+            queued_frames: AtomicUsize::new(0),
+            queued_bytes: AtomicUsize::new(0),
             pending: Mutex::default(),
+            cancelled: Mutex::default(),
             next_id: AtomicU64::new(1),
             dead: AtomicBool::new(false),
             culprit: Mutex::new(None),
@@ -144,16 +180,22 @@ impl RuntimeFactory for RemoteFactory {
             killer: Mutex::new(Some(killer)),
             last_seen: Mutex::new(Instant::now()),
             host: Mutex::new(Some(host)),
+            jobs: Mutex::new(Some(jobs_tx)),
+            host_held: Mutex::new((0, 0)),
             host_tasks: Mutex::new(tokio::task::JoinSet::new()),
+            extensions: Mutex::default(),
             modules,
             tasks,
             limits,
             threads: Mutex::default(),
         });
         let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let writer = std::thread::Builder::new()
-            .name("pidroid-rt-out".into())
-            .spawn(move || write_loop(to_child, out_rx));
+        let writer = {
+            let inner = inner.clone();
+            std::thread::Builder::new()
+                .name("pidroid-rt-out".into())
+                .spawn(move || write_loop(&inner, to_child, out_rx))
+        };
         let reader = {
             let inner = inner.clone();
             std::thread::Builder::new()
@@ -168,7 +210,12 @@ impl RuntimeFactory for RemoteFactory {
             }
         };
         *inner.threads.lock().unwrap_or_else(|e| e.into_inner()) = vec![writer, reader];
-        inner.send(start, Message::default());
+        inner
+            .host_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn_on(dispatch(inner.clone(), jobs_rx), &inner.tasks);
+        let _ = inner.send(start, Message::default());
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         let started = match started_rx.recv_timeout(left) {
             Ok(res) => res,
@@ -199,9 +246,15 @@ struct Pending {
 
 /// What a [`RemoteRuntime`] shares with its reader thread.
 struct Inner {
-    /// Frames for the writer thread; `None` once shut down.
-    out: Mutex<Option<std::sync::mpsc::Sender<(RuntimeCore, Message)>>>,
+    /// Frames for the writer thread; `None` once shut down. Held while a request takes its id
+    /// and is queued, so requests reach the child in id order.
+    out: Mutex<Option<std::sync::mpsc::Sender<Frame>>>,
+    /// Frames and bytes queued for the writer and not yet written.
+    queued_frames: AtomicUsize,
+    queued_bytes: AtomicUsize,
     pending: Mutex<HashMap<u64, Pending>>,
+    /// Requests dropped before their reply: a later reply to one is dropped, not a breach.
+    cancelled: Mutex<HashSet<u64>>,
     /// The core's request ids; `Start` is 0.
     next_id: AtomicU64,
     /// Set once the child is dead or killed: every request fails `Poisoned`.
@@ -214,8 +267,15 @@ struct Inner {
     last_seen: Mutex<Instant>,
     /// The host functions; taken at shutdown, so they go with the runtime.
     host: Mutex<Option<HostTable>>,
-    /// The host calls running for the child.
+    /// Host calls for the dispatcher; `None` once shut down.
+    jobs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<HostJob>>>,
+    /// Host calls in flight (queued or running) and the bytes of their arguments.
+    host_held: Mutex<(usize, usize)>,
+    /// The dispatcher, which runs the child's host calls.
     host_tasks: Mutex<tokio::task::JoinSet<()>>,
+    /// The installed extensions (`name@version`) whose modules this runtime loaded: the only
+    /// culprits the child may name.
+    extensions: Mutex<HashSet<String>>,
     modules: Arc<dyn ModuleSource>,
     /// Where host calls run.
     tasks: tokio::runtime::Handle,
@@ -225,11 +285,28 @@ struct Inner {
 }
 
 impl Inner {
-    /// Queues a frame for the child; dropped once shut down or dead.
-    fn send(&self, msg: RuntimeCore, body: Message) {
-        if let Some(out) = self.out.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = out.send((msg, body));
+    /// Queues a frame for the child (dropped once shut down); `false` when the queue is over
+    /// its caps, and the caller kills the child.
+    #[must_use]
+    fn send(&self, msg: RuntimeCore, body: Message) -> bool {
+        match self.out.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(out) => self.enqueue(out, msg, body),
+            None => true,
         }
+    }
+
+    fn enqueue(&self, out: &std::sync::mpsc::Sender<Frame>, msg: RuntimeCore, body: Message) -> bool {
+        let bytes = frame_bytes(&msg, &body);
+        let frames = self.queued_frames.fetch_add(1, Ordering::SeqCst) + 1;
+        let queued = self.queued_bytes.fetch_add(bytes, Ordering::SeqCst) + bytes;
+        if frames > MAX_QUEUED_FRAMES || queued > MAX_QUEUED_BYTES {
+            self.queued_frames.fetch_sub(1, Ordering::SeqCst);
+            self.queued_bytes.fetch_sub(bytes, Ordering::SeqCst);
+            log::warn!(target: "pidroid::runtime", "the runtime child is not reading ({frames} frames, {queued} bytes queued); killing it");
+            return false;
+        }
+        let _ = out.send((msg, body, bytes));
+        true
     }
 
     /// Kills the child (once) and fails every request in flight with `Poisoned`. Blocking:
@@ -244,6 +321,7 @@ impl Inner {
         }
         // Dropping the reply senders fails their requests with `Poisoned`.
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// [`Inner::die`] off the async threads.
@@ -269,17 +347,31 @@ impl Inner {
         }
         let lens: Vec<usize> = body.bufs.iter().map(Vec::len).collect();
         check_message(body.json.len(), &lens).map_err(RuntimeError::Js)?;
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = oneshot::channel();
-        {
-            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if self.dead.load(Ordering::SeqCst) {
+        // The id is taken and the frame queued under `out`'s lock: ids reach the child in order.
+        let (id, queued) = {
+            let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(out) = out.as_ref() else {
                 return Err(RuntimeError::Poisoned);
-            }
-            pending.insert(id, Pending { reply: tx, wall });
+            };
+            let id = {
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if self.dead.load(Ordering::SeqCst) {
+                    return Err(RuntimeError::Poisoned);
+                }
+                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+                pending.insert(id, Pending { reply: tx, wall });
+                id
+            };
+            (id, self.enqueue(out, make(id), body))
+        };
+        // A request dropped before its reply leaves nothing in flight.
+        let _guard = PendingGuard { inner: self, id };
+        if !queued {
+            self.die_async().await;
+            return Err(RuntimeError::Poisoned);
         }
         let sent = Instant::now();
-        self.send(make(id), body);
         // Silence counts from the last frame, or from this request if it came later; the wall
         // is the longest of the requests in flight (a bundled load may hold the engine for its
         // whole slice while a shorter request waits).
@@ -312,12 +404,13 @@ impl Inner {
     fn handle(self: &Arc<Self>, msg: RuntimeChild, body: Message, last_id: &mut u64) -> Result<(), String> {
         match msg {
             RuntimeChild::CallReply { id, result } => {
-                let pending = self
-                    .pending
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id)
-                    .ok_or_else(|| format!("a reply to request {id}, which is not in flight"))?;
+                let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                let Some(pending) = pending else {
+                    if self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                        return Ok(());
+                    }
+                    return Err(format!("a reply to request {id}, which is not in flight"));
+                };
                 let res = result.map(|()| body).map_err(|e| match e {
                     WireRuntimeError::HeapExhausted => RuntimeError::HeapExhausted,
                     WireRuntimeError::CpuBudgetExceeded => RuntimeError::CpuBudgetExceeded,
@@ -340,51 +433,170 @@ impl Inner {
                     Some(Err(name)) => return Err(format!("a call to host function {name:?}, which is not listed")),
                     Some(Ok(f)) => f,
                 };
-                let inner = self.clone();
-                let mut tasks = self.host_tasks.lock().unwrap_or_else(|e| e.into_inner());
-                while tasks.try_join_next().is_some() {}
-                tasks.spawn_on(
-                    async move {
-                        let res = f(body).await;
-                        let (result, reply) = match res {
-                            Ok(m) => {
-                                let lens: Vec<usize> = m.bufs.iter().map(Vec::len).collect();
-                                match check_message(m.json.len(), &lens) {
-                                    Ok(()) => (Ok(()), m),
-                                    Err(e) => (Err(e), Message::default()),
-                                }
-                            }
-                            Err(e) => (Err(bounded(e)), Message::default()),
-                        };
-                        inner.send(RuntimeCore::HostReply { id, result }, reply);
-                    },
-                    &self.tasks,
-                );
+                let bytes = body.json.len() + body.bufs.iter().map(Vec::len).sum::<usize>();
+                {
+                    let mut held = self.host_held.lock().unwrap_or_else(|e| e.into_inner());
+                    if held.0 + 1 > MAX_HOST_CALLS || held.1 + bytes > MAX_HOST_BYTES {
+                        return Err(format!(
+                            "{} host calls ({} bytes) in flight, over the caps",
+                            held.0 + 1,
+                            held.1 + bytes
+                        ));
+                    }
+                    held.0 += 1;
+                    held.1 += bytes;
+                }
+                if let Some(jobs) = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let _ = jobs.send(HostJob { id, f, body, bytes });
+                }
             }
             RuntimeChild::Resolve { id, base, name } => {
                 next_child_id(last_id, id)?;
-                let resolve = std::panic::AssertUnwindSafe(|| self.modules.resolve(&base, &name));
-                let result = std::panic::catch_unwind(resolve)
-                    .unwrap_or_else(|_| Err("module source failed".to_string()));
-                self.send(RuntimeCore::Resolved { id, result }, Message::default());
+                let resolve = AssertUnwindSafe(|| self.modules.resolve(&base, &name));
+                let result = match std::panic::catch_unwind(resolve) {
+                    Ok(Ok(name)) if name.len() > MAX_NAME_BYTES => {
+                        Err(format!("the resolved name is over {MAX_NAME_BYTES} bytes"))
+                    }
+                    Ok(res) => res.map_err(bounded),
+                    Err(_) => Err("module source failed".to_string()),
+                };
+                if !self.send(RuntimeCore::Resolved { id, result }, Message::default()) {
+                    return Err("the reply queue is over its caps".into());
+                }
             }
             RuntimeChild::Load { id, name } => {
                 next_child_id(last_id, id)?;
-                let mut result = wire_module(self.modules.as_ref(), &name);
-                if let Ok(pidroid_runtime::wire::WireModule::Source(s)) = &result {
+                let mut result = wire_module(self.modules.as_ref(), &name).map_err(bounded);
+                if let Ok(WireModule::Source(s)) = &result {
                     if let Err(e) = check_message(s.len(), &[]) {
-                        result = Err(format!("the module is too large to send: {e}"));
+                        result = Err(bounded(format!("the module is too large to send: {e}")));
                     }
                 }
-                self.send(RuntimeCore::ModuleReply { id, result }, Message::default());
+                if result.is_ok() {
+                    self.loaded(&name);
+                }
+                if !self.send(RuntimeCore::ModuleReply { id, result }, Message::default()) {
+                    return Err("the reply queue is over its caps".into());
+                }
             }
             RuntimeChild::Limit { culprit } => {
+                // Only an extension this runtime loaded can be the culprit.
+                let culprit = culprit.filter(|c| {
+                    self.extensions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains(c)
+                });
                 *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(culprit);
             }
             RuntimeChild::Alive => {}
         }
         Ok(())
     }
+}
+
+impl Inner {
+    /// Notes module `name` as loaded: an installed extension's (`ext:<name>@<version>/…`) makes
+    /// `<name>@<version>` a culprit the child may name.
+    fn loaded(&self, name: &str) {
+        if let Some(key) = name
+            .strip_prefix("ext:")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(key, _)| key)
+        {
+            self.extensions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.to_string());
+        }
+    }
+
+    /// One host call done: its share of the caps is free again.
+    fn host_done(&self, bytes: usize) {
+        let mut held = self.host_held.lock().unwrap_or_else(|e| e.into_inner());
+        held.0 = held.0.saturating_sub(1);
+        held.1 = held.1.saturating_sub(bytes);
+    }
+}
+
+/// When its request is dropped before the reply (cancelled), moves it from the requests in
+/// flight (whose walls count) to the cancelled ones (whose reply is dropped).
+struct PendingGuard<'a> {
+    inner: &'a Inner,
+    id: u64,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.remove(&self.id).is_some() && !self.inner.dead.load(Ordering::SeqCst) {
+            self.inner
+                .cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(self.id);
+        }
+    }
+}
+
+/// The bytes a frame carries (its body and text), counted against [`MAX_QUEUED_BYTES`].
+fn frame_bytes(msg: &RuntimeCore, body: &Message) -> usize {
+    let text = match msg {
+        RuntimeCore::LoadModule { source, .. } => source.len(),
+        RuntimeCore::ModuleReply {
+            result: Ok(WireModule::Source(s)),
+            ..
+        } => s.len(),
+        _ => 0,
+    };
+    body.json.len() + body.bufs.iter().map(Vec::len).sum::<usize>() + text
+}
+
+/// Runs the child's host calls: each starts in the order the child sent it, and they run
+/// together on this one task (as on the engine thread in process). A host function that panics
+/// answers an error. A reply the queue cannot take kills the child.
+async fn dispatch(inner: Arc<Inner>, mut jobs: tokio::sync::mpsc::UnboundedReceiver<HostJob>) {
+    let mut running = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            biased;
+            job = jobs.recv() => match job {
+                Some(job) => running.push(run_host(job)),
+                None => return,
+            },
+            Some((id, bytes, res)) = running.next(), if !running.is_empty() => {
+                inner.host_done(bytes);
+                let (result, reply) = match res {
+                    Ok(m) => {
+                        let lens: Vec<usize> = m.bufs.iter().map(Vec::len).collect();
+                        match check_message(m.json.len(), &lens) {
+                            Ok(()) => (Ok(()), m),
+                            Err(e) => (Err(e), Message::default()),
+                        }
+                    }
+                    Err(e) => (Err(bounded(e)), Message::default()),
+                };
+                if !inner.send(RuntimeCore::HostReply { id, result }, reply) {
+                    inner.die_async().await;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// One host call; a panic in the function is an error answer.
+async fn run_host(job: HostJob) -> (u64, usize, Result<Message, String>) {
+    const FAILED: &str = "the host function failed";
+    let HostJob { id, f, body, bytes } = job;
+    let res = match std::panic::catch_unwind(AssertUnwindSafe(|| f(body))) {
+        Ok(fut) => AssertUnwindSafe(fut)
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(FAILED.to_string())),
+        Err(_) => Err(FAILED.to_string()),
+    };
+    (id, bytes, res)
 }
 
 /// A child request id must be new: each larger than the last.
@@ -408,11 +620,18 @@ fn bounded(mut text: String) -> String {
     text
 }
 
-/// Writes the queued frames to the child until the queue closes or the pipe breaks (the reader
-/// sees the child's end and kills it).
-fn write_loop(mut to: File, frames: std::sync::mpsc::Receiver<(RuntimeCore, Message)>) {
-    for (msg, body) in frames {
-        if write_runtime(&mut to, msg, &body).is_err() {
+/// Writes the queued frames to the child until the queue closes; a write that fails kills the
+/// child.
+fn write_loop(inner: &Inner, mut to: File, frames: std::sync::mpsc::Receiver<Frame>) {
+    for (msg, body, bytes) in frames {
+        let res = write_runtime(&mut to, msg, &body);
+        inner.queued_frames.fetch_sub(1, Ordering::SeqCst);
+        inner.queued_bytes.fetch_sub(bytes, Ordering::SeqCst);
+        if let Err(e) = res {
+            if !inner.dead.load(Ordering::SeqCst) {
+                log::warn!(target: "pidroid::runtime", "cannot write to the runtime child: {e}; killing it");
+            }
+            inner.die();
             return;
         }
     }
@@ -466,6 +685,16 @@ pub struct RemoteRuntime {
     inner: Arc<Inner>,
 }
 
+/// Refuses a name too long to send in a frame's header.
+fn short(name: &str) -> Result<String, RuntimeError> {
+    if name.len() > MAX_NAME_BYTES {
+        return Err(RuntimeError::Js(format!(
+            "a module or export name is over {MAX_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(name.to_string())
+}
+
 impl RemoteRuntime {
     fn wall(&self, trust: Trust) -> Duration {
         remote_wall(match trust {
@@ -483,11 +712,12 @@ impl AgentRuntime for RemoteRuntime {
         source: String,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        let name = name.to_string();
+        let name = short(name)?;
         let bundled = trust == Trust::Bundled;
         if let Err(e) = check_message(source.len(), &[]) {
             return Err(RuntimeError::Js(e));
         }
+        self.inner.loaded(&name);
         self.inner
             .request(self.wall(trust), Message::default(), move |id| {
                 RuntimeCore::LoadModule {
@@ -509,7 +739,7 @@ impl AgentRuntime for RemoteRuntime {
         _bytecode: &'static [u8],
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        let name = name.to_string();
+        let name = short(name)?;
         let bundled = trust == Trust::Bundled;
         self.inner
             .request(self.wall(trust), Message::default(), move |id| {
@@ -525,8 +755,8 @@ impl AgentRuntime for RemoteRuntime {
         export: &str,
         args: Message,
     ) -> Result<Message, RuntimeError> {
-        let module = module.to_string();
-        let export = export.to_string();
+        let module = short(module)?;
+        let export = short(export)?;
         self.inner
             .request(self.wall(Trust::Untrusted), args, move |id| RuntimeCore::Call {
                 id,
@@ -540,7 +770,7 @@ impl AgentRuntime for RemoteRuntime {
     /// and every host call still running, so nothing the runtime held outlives it.
     async fn shutdown(&self) {
         let inner = self.inner.clone();
-        inner.send(RuntimeCore::Shutdown, Message::default());
+        let _ = inner.send(RuntimeCore::Shutdown, Message::default());
         // Closing the queue ends the writer once it has written what is queued.
         inner.out.lock().unwrap_or_else(|e| e.into_inner()).take();
         inner.die_async().await;
@@ -553,6 +783,7 @@ impl AgentRuntime for RemoteRuntime {
         .await;
         let host = inner.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(host);
+        inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
         let mut tasks = std::mem::take(&mut *inner.host_tasks.lock().unwrap_or_else(|e| e.into_inner()));
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
@@ -573,6 +804,7 @@ impl Drop for RemoteRuntime {
         self.inner.out.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner.die();
         self.inner.host.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.inner
             .host_tasks
             .lock()
