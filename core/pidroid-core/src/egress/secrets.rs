@@ -22,7 +22,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{origin_of, EgressError};
+use super::{origin_of, EgressError, PROVIDER_TAG};
 
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
@@ -195,6 +195,9 @@ pub struct PreparedRequest {
     pub url: Url,
     pub headers: Vec<PreparedHeader>,
     pub body: Option<Vec<u8>>,
+    /// The provider the request names in its tag header ([`PROVIDER_TAG`]), removed from
+    /// `headers` by the first hop's check ([`hop_claim`]); later hops keep it. Never sent.
+    pub provider_tag: Option<String>,
 }
 
 /// The placeholder found at the first marker in `hay` (`pidroid-secret:` plus the name
@@ -234,6 +237,98 @@ pub(super) fn check_provider_keys(
         }
     }
     Ok(())
+}
+
+/// A hop's claim (Phase 2i spec "The request names its provider"): the provider whose keys it
+/// carries and the provider its tag names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Claim {
+    /// The one provider whose key the hop carries, kept from an earlier hop or about to be
+    /// substituted.
+    pub key: Option<String>,
+    /// The provider the request's tag names ([`PreparedRequest::provider_tag`]).
+    pub tag: Option<String>,
+}
+
+/// The `CapabilityDenied` texts of claim refusals, after `<origin>: ` (spec Copy).
+const NAMES_TWO: &str = "names two providers";
+const NOT_THE_KEYS: &str = " does not match the key of ";
+
+/// Whether `e` refuses a hop's claim ([`hop_claim`]): audited as a refused tag header.
+pub(super) fn is_claim_refusal(e: &EgressError) -> bool {
+    matches!(e, EgressError::CapabilityDenied(m)
+        if m.ends_with(&format!(": {NAMES_TWO}")) || m.contains(NOT_THE_KEYS))
+}
+
+/// Reads the claim of `req`'s hop, before any value is read. Removes every tag header
+/// ([`PROVIDER_TAG`], any case) into `req.provider_tag`, so the tag is never sent; a hop
+/// without one keeps the tag an earlier hop read. Refuses, in this order:
+/// - the keys of two providers (`PlaceholderMisuse`, Q3). A header is provider `p`'s key when
+///   it was substituted with `p`'s key on an earlier hop, or it is unsent and a binding of `p`
+///   fills it (as [`check_provider_keys`] reads it);
+/// - two tag headers, or one that is not a single provider id (`names two providers`);
+/// - a tag that is not the key's provider (`provider <T> does not match the key of <K>`).
+pub(super) fn hop_claim(
+    req: &mut PreparedRequest,
+    bindings: &[(SecretBinding, String)],
+) -> Result<Claim, EgressError> {
+    let mut tags = Vec::new();
+    req.headers.retain(|h| {
+        let tag = h.name.eq_ignore_ascii_case(PROVIDER_TAG);
+        if tag {
+            tags.push(h.value.clone());
+        }
+        !tag
+    });
+    let origin = origin_of(&req.url).unwrap_or_else(|| "null".into());
+    let mut key: Option<&str> = None;
+    for h in &req.headers {
+        let provider = match (&h.secret_origins, &h.provider_key) {
+            (Some(_), Some(p)) => Some(p.as_str()),
+            (Some(_), None) => None,
+            (None, _) => bindings.iter().find_map(|(b, _)| {
+                b.slot_for(&h.name, &h.value).and_then(|_| b.provider())
+            }),
+        };
+        match (key, provider) {
+            (_, None) => {}
+            (None, Some(p)) => key = Some(p),
+            (Some(k), Some(p)) if k == p => {}
+            (Some(_), Some(p)) => {
+                return Err(misuse(
+                    format!(
+                        "{PLACEHOLDER_MARKER}{}",
+                        crate::providers::secret_name(p)
+                    ),
+                    format!("header:{}", h.name),
+                    "carries the keys of two providers",
+                ));
+            }
+        }
+    }
+    match tags.as_slice() {
+        [] => {}
+        [t] if !t.is_empty() && !t.contains(',') && !t.chars().any(char::is_whitespace) => {
+            req.provider_tag = Some(t.clone());
+        }
+        _ => {
+            return Err(EgressError::CapabilityDenied(format!(
+                "{origin}: {NAMES_TWO}"
+            )))
+        }
+    }
+    let claim = Claim {
+        key: key.map(str::to_owned),
+        tag: req.provider_tag.clone(),
+    };
+    if let (Some(k), Some(t)) = (&claim.key, &claim.tag) {
+        if k != t {
+            return Err(EgressError::CapabilityDenied(format!(
+                "{origin}: provider {t}{NOT_THE_KEYS}{k}"
+            )));
+        }
+    }
+    Ok(claim)
 }
 
 /// A refusal for a placeholder found at `place` (`"body"`, `"url"`, `"header:<name>"`,
@@ -394,6 +489,7 @@ mod tests {
                 .map(|(n, v)| PreparedHeader::new(*n, *v))
                 .collect(),
             body: body.map(<[u8]>::to_vec),
+            provider_tag: None,
         }
     }
 
@@ -500,5 +596,128 @@ mod tests {
             None,
         );
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));
+    }
+
+    /// Provider `p`'s key in `authorization: Bearer` and `q`'s in `x-api-key`, both bound to
+    /// `https://m.test`.
+    fn two_bindings() -> Vec<(SecretBinding, String)> {
+        let b = |provider: &str, header: &str, prefix: &str| {
+            (
+                SecretBinding {
+                    name: format!("provider-{provider}"),
+                    origins: vec!["https://m.test".into()],
+                    auths: vec![slot(header, prefix)],
+                    method: "api_key".into(),
+                },
+                "sk-secret".into(),
+            )
+        };
+        vec![
+            b("p", "authorization", "Bearer "),
+            b("q", "x-api-key", ""),
+        ]
+    }
+
+    /// A header substituted on an earlier hop: provider `provider`'s key, its value kept.
+    fn kept(name: &str, provider: &str) -> PreparedHeader {
+        PreparedHeader {
+            secret_origins: Some(vec!["https://m.test".into()]),
+            provider_key: Some(provider.into()),
+            ..PreparedHeader::new(name, "sk-secret")
+        }
+    }
+
+    fn claim_err(r: Result<Claim, EgressError>) -> EgressError {
+        let e = r.unwrap_err();
+        assert!(!e.to_string().contains("sk-secret"), "{e}");
+        e
+    }
+
+    #[test]
+    fn hop_claim_keys() {
+        let b = two_bindings();
+        let url = "https://m.test/v1/x";
+        let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
+        let q_fresh = ("x-api-key", "pidroid-secret:provider-q");
+        // No keyed header: no key.
+        let mut r = req(url, &[("x-other", "v")], None);
+        assert_eq!(hop_claim(&mut r, &b).unwrap(), Claim::default());
+        // A fresh placeholder of `p` beside a kept key of `p`.
+        let mut r = req(url, &[p_fresh], None);
+        r.headers.push(kept("x-kept", "p"));
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!(c.key.as_deref(), Some("p"));
+        assert_eq!(c.tag, None);
+        // A fresh placeholder of `p` beside a kept key of `q`.
+        let mut r = req(url, &[p_fresh], None);
+        r.headers.push(kept("x-kept", "q"));
+        match claim_err(hop_claim(&mut r, &b)) {
+            EgressError::PlaceholderMisuse { place, detail } => {
+                assert_eq!(place, "header:x-kept");
+                assert_eq!(
+                    detail,
+                    "pidroid-secret:provider-q carries the keys of two providers"
+                );
+            }
+            e => panic!("{e:?}"),
+        }
+        // Two fresh placeholders, `p`'s and `q`'s.
+        let mut r = req(url, &[p_fresh, q_fresh], None);
+        match claim_err(hop_claim(&mut r, &b)) {
+            EgressError::PlaceholderMisuse { place, detail } => {
+                assert_eq!(place, "header:x-api-key");
+                assert_eq!(
+                    detail,
+                    "pidroid-secret:provider-q carries the keys of two providers"
+                );
+            }
+            e => panic!("{e:?}"),
+        }
+        // Nothing was substituted: no value is read.
+        assert!(r.headers.iter().all(|h| h.secret_origins.is_none()));
+    }
+
+    #[test]
+    fn hop_claim_tag() {
+        let b = two_bindings();
+        let url = "https://m.test/v1/x";
+        let mut r = req(url, &[("X-PiDroid-Provider", "custom-a"), ("x-other", "v")], None);
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!(c.tag.as_deref(), Some("custom-a"));
+        assert_eq!(c.key, None);
+        assert_eq!(r.provider_tag.as_deref(), Some("custom-a"));
+        let names: Vec<&str> = r.headers.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["x-other"]);
+        // A later hop: no header, the request's tag kept.
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!(c.tag.as_deref(), Some("custom-a"));
+        assert_eq!(r.provider_tag.as_deref(), Some("custom-a"));
+        // Two headers (any case), an empty value, a list: not one provider.
+        for headers in [
+            vec![("x-pidroid-provider", "a"), ("X-PIDROID-PROVIDER", "a")],
+            vec![("x-pidroid-provider", "")],
+            vec![("x-pidroid-provider", "a, b")],
+            vec![("x-pidroid-provider", "a,b")],
+            vec![("x-pidroid-provider", "a b")],
+        ] {
+            let mut r = req(url, &headers, None);
+            assert_eq!(
+                claim_err(hop_claim(&mut r, &b)),
+                EgressError::CapabilityDenied("https://m.test: names two providers".into()),
+                "{headers:?}"
+            );
+        }
+        // Key `p` with tag `p` passes; with tag `q` it is refused.
+        let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
+        let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "p")], None);
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!((c.key.as_deref(), c.tag.as_deref()), (Some("p"), Some("p")));
+        let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "q")], None);
+        assert_eq!(
+            claim_err(hop_claim(&mut r, &b)),
+            EgressError::CapabilityDenied(
+                "https://m.test: provider q does not match the key of p".into()
+            )
+        );
     }
 }

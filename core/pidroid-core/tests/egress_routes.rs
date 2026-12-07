@@ -15,7 +15,7 @@ use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, Syst
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
-use pidroid_core::policy::{PolicyStore, RecordingSink};
+use pidroid_core::policy::{AuditKind, PolicyStore, RecordingSink};
 use pidroid_core::providers::{builtin, builtin_route, secret_name};
 use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
@@ -86,6 +86,16 @@ const FETCH: &str = r#"export async function f(method, url, headers, call) {
   } catch (e) {
     return { error: String(e.message) };
   }
+}
+/** The same request through the global `fetch` shim: `{status}`, or `{error}`. */
+export async function g(method, url, headers) {
+  try {
+    const res = await fetch(url, { method, headers });
+    await res.text();
+    return { status: res.status };
+  } catch (e) {
+    return { error: String(e.message) };
+  }
 }"#;
 
 struct Fixture {
@@ -94,6 +104,7 @@ struct Fixture {
     broker: Arc<Broker>,
     routes: EgressRoutes,
     budget: Arc<ModelBudget>,
+    audit: Arc<RecordingSink>,
 }
 
 #[derive(Default)]
@@ -127,12 +138,13 @@ async fn fixture(s: Setup) -> Fixture {
         })
         .unwrap();
     let routes = EgressRoutes::new(s.routes);
+    let audit = Arc::new(RecordingSink::default());
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: EgressSecrets::new(s.bindings),
         model_routes: routes.clone(),
         origin_rewrites: s.rewrites,
         budget: Some(budget.clone()),
-        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker.clone())
+        ..EgressConfig::new(audit.clone(), broker.clone())
     }));
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), egress.clone().host_fns()).unwrap();
     rt.load_module("t", FETCH.into()).await.unwrap();
@@ -142,6 +154,7 @@ async fn fixture(s: Setup) -> Fixture {
         broker,
         routes,
         budget,
+        audit,
     }
 }
 
@@ -158,6 +171,32 @@ impl Fixture {
 
     async fn fetch(&self, method: &str, url: &str, headers: Value) -> Value {
         self.fetch_as(method, url, headers, None).await
+    }
+
+    /// The request through the runtime's global `fetch` (its `Headers` and `Request`), not
+    /// `fetch_open` itself.
+    async fn shim_fetch(&self, method: &str, url: &str, headers: Value) -> Value {
+        let args = json!([method, url, headers]).to_string();
+        let out =
+            tokio::time::timeout(Duration::from_secs(20), self.rt.call("t", "g", args.into()))
+                .await
+                .expect("fetch did not finish within 20 s")
+                .unwrap();
+        serde_json::from_str(&out.json).unwrap()
+    }
+
+    /// The `place` of each `PlaceholderRefused` audit row, in order.
+    fn refused_places(&self) -> Vec<String> {
+        self.audit
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match &e.kind {
+                AuditKind::PlaceholderRefused { place, .. } => Some(place.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn requests(&self) -> u64 {
@@ -791,5 +830,107 @@ async fn saved_custom_provider_key_only_under_its_prefix() {
     assert_eq!(
         authorizations(&server),
         [Some("Bearer test-key".to_string())]
+    );
+}
+
+/// Phase 2i (Q3): one request carries the keys of one provider. `custom-p` and `custom-q` share
+/// an origin; a request with both keys is refused before anything is sent, whatever its path.
+#[tokio::test]
+async fn two_providers_keys_refused() {
+    let server = ScriptedServer::start(vec![("/p/a", ok(1)), ("/q/a", ok(1))]).await;
+    let route = |provider: &str, prefix: &str| ModelRoute {
+        provider: provider.into(),
+        ..custom_route(prefix)
+    };
+    let mut q_key = key_binding("custom-q", CUSTOM_ORIGIN);
+    q_key.0.auths = vec![AuthSlot {
+        header: "x-api-key".into(),
+        prefix: String::new(),
+    }];
+    let f = fixture(Setup {
+        providers: vec!["custom-p".into(), "custom-q".into()],
+        bindings: vec![key_binding("custom-p", CUSTOM_ORIGIN), q_key],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![route("custom-p", "/p/"), route("custom-q", "/q/")],
+        ..Setup::default()
+    })
+    .await;
+    let url = |p: &str| format!("{CUSTOM_ORIGIN}{p}");
+    let p_key = json!(["authorization", "Bearer pidroid-secret:provider-custom-p"]);
+    let q_key = json!(["x-api-key", "pidroid-secret:provider-custom-q"]);
+    let m = refused(
+        &f.fetch("POST", &url("/p/a"), json!([p_key, q_key])).await,
+        "PlaceholderMisuse",
+    );
+    assert!(m.contains("carries the keys of two providers"), "{m}");
+    assert!(server.requests().is_empty());
+    assert_eq!(f.refused_places(), ["header:x-api-key"]);
+    // Each key alone, with its own tag, on its own prefix.
+    let p_alone = json!([p_key, ["x-pidroid-provider", "custom-p"]]);
+    assert_eq!(passed(&f.fetch("POST", &url("/p/a"), p_alone).await), 200);
+    let q_alone = json!([q_key, ["x-pidroid-provider", "custom-q"]]);
+    assert_eq!(passed(&f.fetch("POST", &url("/q/a"), q_alone).await), 200);
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(
+        authorizations(&server),
+        [Some("Bearer test-key".into()), None]
+    );
+    let x_api_key = reqs[1].headers.iter().find(|(k, _)| k == "x-api-key");
+    assert_eq!(x_api_key.map(|(_, v)| v.as_str()), Some(KEY));
+}
+
+/// Whether `r` carries the provider tag, in any case.
+fn has_tag(r: &test_support::Recorded) -> bool {
+    r.headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("x-pidroid-provider"))
+}
+
+/// Phase 2i (Review Focus 2): the tag is read in any case and never sent; two tags are refused
+/// before anything is sent, and audited. Through the runtime's global `fetch` too, whose
+/// `Headers` keeps the tag for egress to read.
+#[tokio::test]
+async fn tag_case_and_repeats() {
+    let server = ScriptedServer::start(vec![("/p/a", ok(2))]).await;
+    let f = fixture(Setup {
+        providers: vec!["custom-p".into()],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![ModelRoute {
+            provider: "custom-p".into(),
+            ..custom_route("/p/")
+        }],
+        ..Setup::default()
+    })
+    .await;
+    let url = format!("{CUSTOM_ORIGIN}/p/a");
+    let one = json!([["X-PiDroid-Provider", "custom-p"]]);
+    assert_eq!(passed(&f.fetch("POST", &url, one.clone()).await), 200);
+    assert_eq!(passed(&f.shim_fetch("POST", &url, one).await), 200);
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs.iter().all(|r| !has_tag(r)), "the tag was sent");
+    assert!(f.refused_places().is_empty());
+
+    let two = json!([
+        ["x-pidroid-provider", "custom-p"],
+        ["X-PIDROID-PROVIDER", "custom-p"]
+    ]);
+    let m = refused(
+        &f.fetch("POST", &url, two.clone()).await,
+        "CapabilityDenied",
+    );
+    assert_eq!(
+        m,
+        "CapabilityDenied: https://custom.test: names two providers"
+    );
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
+    // The shim's `Headers` keeps both (`append`), so egress sees two.
+    refused(&f.shim_fetch("POST", &url, two).await, "CapabilityDenied");
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        f.refused_places(),
+        ["header:x-pidroid-provider", "header:x-pidroid-provider"]
     );
 }

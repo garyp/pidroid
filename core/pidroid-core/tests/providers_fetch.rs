@@ -253,7 +253,8 @@ fn auth_of(r: &test_support::Recorded) -> Option<&str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Phase 2i: every fetch names its provider in the tag header, keyed or keyless.
+/// Phase 2i: every fetch names its provider in the tag header, keyed or keyless (`fetch.rs`
+/// sends it); egress reads it and strips it, so both fetches pass and no server sees it.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_sends_tag() {
     let s = server(list(&["a"])).await;
@@ -263,23 +264,17 @@ async fn fetch_sends_tag() {
         let got = fixture(p, None).run().await.unwrap();
         assert_eq!(got.ids, ["a"]);
     }
-    let tags: Vec<_> = s
-        .requests()
-        .iter()
-        .map(|r| {
-            r.headers
+    let reqs = s.requests();
+    assert_eq!(reqs.len(), 2);
+    for r in &reqs {
+        assert!(
+            !r.headers
                 .iter()
-                .find(|(k, _)| k == "x-pidroid-provider")
-                .map(|(_, v)| v.clone())
-        })
-        .collect();
-    assert_eq!(
-        tags,
-        [
-            Some("custom-keyless".to_owned()),
-            Some("custom-keyed".to_owned())
-        ]
-    );
+                .any(|(k, _)| k.eq_ignore_ascii_case("x-pidroid-provider")),
+            "the tag was sent: {:?}",
+            r.headers
+        );
+    }
 }
 
 /// C26: a 301 to a relative path, and a 308 to an absolute URL, on the same server are followed.

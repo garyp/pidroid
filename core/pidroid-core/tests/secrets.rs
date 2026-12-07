@@ -668,6 +668,7 @@ fn presets_bind() {
             "Bearer pidroid-secret:k",
         )],
         body: None,
+        provider_tag: None,
     };
     check_and_substitute(&mut req, &[(b, "v".into())]).unwrap();
     assert_eq!(req.headers[0].value, "Bearer v");
@@ -742,6 +743,7 @@ fn request(headers: &[(&str, &str)]) -> PreparedRequest {
             .map(|(n, v)| PreparedHeader::new(*n, *v))
             .collect(),
         body: None,
+        provider_tag: None,
     }
 }
 

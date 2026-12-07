@@ -19,11 +19,13 @@ use pidroid_core::egress::{check_and_substitute, PreparedHeader, PreparedRequest
 use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use pidroid_core::providers::auth_origins;
+use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::runtime::Message;
 use pidroid_core::secrets::{Credential, OAuthCredential, SecretStore, SECRETS_FILE};
 use pidroid_core::signin::session::SignInState;
 use serde_json::{json, Value};
 use test_support::mock_provider::{MockProvider, OAuthArm, MOCK_TEST_CLIENT_ID};
+use zeroize::Zeroizing;
 
 const SECRET: &str = "provider-openai";
 const PLACEHOLDER: &str = "Bearer pidroid-secret:provider-openai";
@@ -645,6 +647,7 @@ fn expired_entry_has_no_egress_value() {
         url: url::Url::parse("https://api.openai.com/v1/models").unwrap(),
         headers: vec![PreparedHeader::new("authorization", PLACEHOLDER)],
         body: None,
+        provider_tag: None,
     };
     let err = check_and_substitute(&mut req, &values)
         .unwrap_err()
@@ -764,4 +767,76 @@ async fn misuse_beside_slot_refused_before_refresh() {
     let body = places.iter().filter(|p| *p == "body").count();
     let header = places.iter().filter(|p| p.starts_with("header:")).count();
     assert_eq!((body, header), (2, 2), "{places:?}");
+}
+
+/// Phase 2i: a keyed custom provider `custom-x` saved on the mock's origin (its key `test-key`).
+async fn save_keyed_custom(e: &Env) {
+    let p = CustomProvider {
+        name: "x".into(),
+        base_url: format!("{}/v1", e.mock.origin()),
+        local_network: true,
+        key: true,
+        models: vec![CustomModel {
+            id: "m".into(),
+            name: None,
+            context_window: None,
+            input: None,
+        }],
+    };
+    within(
+        "save",
+        e.app
+            .save_custom_provider(p, None, Some(Zeroizing::new("test-key".into()))),
+    )
+    .await
+    .unwrap();
+}
+
+/// Phase 2i (Q3, pre-flight F1): the OpenAI sign-in's placeholder beside another provider's key is
+/// refused before the token is read, so a sign-in under the refresh margin is not renewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_keys_refused_before_refresh() {
+    let e = env().await;
+    save_keyed_custom(&e).await;
+    expire_in(&e, 60_000);
+    let served = e.mock.served();
+    let err = fetch(
+        &e,
+        json!({"method": "GET", "url": "https://api.openai.com/v1/models",
+               "headers": [["authorization", PLACEHOLDER],
+                           ["authorization", "Bearer pidroid-secret:provider-custom-x"]],
+               "body": null}),
+        vec![],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    assert!(err.contains("carries the keys of two providers"), "{err}");
+    assert_eq!(e.mock.oauth_refreshes(), 0);
+    assert_eq!(e.mock.served(), served);
+    e.app.shutdown().await.unwrap();
+}
+
+/// Phase 2i: the OpenAI sign-in's placeholder with another provider's tag is refused before the
+/// token is read, so a sign-in under the refresh margin is not renewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn conflicting_tag_refused_before_refresh() {
+    let e = env().await;
+    save_keyed_custom(&e).await;
+    expire_in(&e, 60_000);
+    let served = e.mock.served();
+    let err = fetch(
+        &e,
+        json!({"method": "GET", "url": "https://api.openai.com/v1/models",
+               "headers": [["authorization", PLACEHOLDER], ["x-pidroid-provider", "custom-x"]],
+               "body": null}),
+        vec![],
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("CapabilityDenied:"), "{err}");
+    assert!(err.contains("does not match the key of"), "{err}");
+    assert_eq!(e.mock.oauth_refreshes(), 0);
+    assert_eq!(e.mock.served(), served);
+    e.app.shutdown().await.unwrap();
 }

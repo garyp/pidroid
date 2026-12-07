@@ -138,6 +138,7 @@ use tokio::sync::{oneshot, watch};
 use url::Url;
 
 pub(crate) use secrets::tokens_method;
+use secrets::Claim;
 pub use secrets::{
     check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
     SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
@@ -869,12 +870,18 @@ impl Inner {
         });
     }
 
-    /// Audits a placeholder refusal for a request to `origin`; passes `e` through.
+    /// Audits a placeholder refusal, or a refusal of the hop's claim (as a refused tag header,
+    /// pre-flight F4), for a request to `origin`; passes `e` through.
     fn audit_refusal(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
-        if let EgressError::PlaceholderMisuse { place, .. } = &e {
+        let place = match &e {
+            EgressError::PlaceholderMisuse { place, .. } => Some(place.clone()),
+            e if secrets::is_claim_refusal(e) => Some(format!("header:{PROVIDER_TAG}")),
+            _ => None,
+        };
+        if let Some(place) = place {
             self.audit(ext, AuditKind::PlaceholderRefused {
                 origin: origin.to_string(),
-                place: place.clone(),
+                place,
             });
         }
         e
@@ -951,6 +958,12 @@ impl Inner {
         } else {
             &set.bindings
         };
+        // The claim and the placeholder rules first, with no value (a dry run): a misused
+        // placeholder or a refused claim is refused and audited as such, and never starts a
+        // sign-in's refresh. The tag header leaves `req` here, before any header is indexed.
+        let _claim = self
+            .check_placeholders(req, bindings, &on_route)
+            .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
         // The headers that will carry an MCP token: pinned to this URL from now on.
         let token_headers: Vec<(usize, String)> = req
             .headers
@@ -974,10 +987,6 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
-        // The placeholder rules first, with no value (a dry run): a misused placeholder is
-        // refused and audited as such, and never starts a sign-in's refresh.
-        self.check_placeholders(req, bindings, &on_route)
-            .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
         // An expired sign-in (an empty value, C5) is refused as such: its provider has no model
         // route any more.
         let expired = bindings
@@ -1027,15 +1036,17 @@ impl Inner {
         Ok(hop)
     }
 
-    /// The route rule for provider keys and the placeholder rule of [`check_and_substitute`]
-    /// for `req`, run on a copy of its headers with a stand-in for every value (no secret is
-    /// read, and `req` is left as it is).
+    /// The hop's claim ([`secrets::hop_claim`], on `req` itself: its tag header is removed),
+    /// then the route rule for provider keys and the placeholder rule of
+    /// [`check_and_substitute`] for `req`, run on a copy of its headers with a stand-in for
+    /// every value (no secret is read, and `req` is otherwise left as it is).
     fn check_placeholders(
         &self,
         req: &mut PreparedRequest,
         bindings: &[(SecretBinding, String)],
         on_route: &impl Fn(&str) -> bool,
-    ) -> Result<(), EgressError> {
+    ) -> Result<Claim, EgressError> {
+        let claim = secrets::hop_claim(req, bindings)?;
         let stand_in: Vec<(SecretBinding, String)> = bindings
             .iter()
             .map(|(b, _)| (b.clone(), "-".to_owned()))
@@ -1046,6 +1057,7 @@ impl Inner {
             url: req.url.clone(),
             headers: req.headers.clone(),
             body: req.body.take(),
+            provider_tag: req.provider_tag.clone(),
         };
         // An expired sign-in (an empty value) lost its route with its provider: it is refused
         // `sign_in_expired` next, not as off its route.
@@ -1057,7 +1069,7 @@ impl Inner {
         let checked = secrets::check_provider_keys(&dry, &routed, on_route)
             .and_then(|()| check_and_substitute(&mut dry, &stand_in));
         req.body = dry.body.take();
-        checked
+        checked.map(|()| claim)
     }
 
     /// `bindings` with the current access token ([`TokenSource::access`]) of each sign-in whose
@@ -1365,6 +1377,7 @@ impl Inner {
             url,
             headers,
             body,
+            provider_tag: None,
         };
         // Registered before the first await, so a `fetch_abort` sent after this call finds it.
         let cancel = match a.request_id.as_deref() {
@@ -1868,6 +1881,7 @@ mod tests {
             url: Url::parse(url).unwrap(),
             headers: Vec::new(),
             body: None,
+            provider_tag: None,
         }
     }
 
