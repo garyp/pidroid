@@ -3642,20 +3642,23 @@ void journeys() {
       for (final p in rows)
         if (p.kind == 'builtin') p.name,
     ];
-    // Providers: `lan` under Custom; the built-in rows keep their own names.
-    await waitFor(
+    // Providers: `lan` under Custom; the built-in rows keep their own names. The list is
+    // longer than the screen: each row is scrolled to (from the list's start).
+    await scrollTo(
       tester,
       find.descendant(
         of: find.byType(ProvidersPage),
         matching: find.widgetWithText(ListTile, 'lan'),
       ),
+      find.byType(ProvidersPage),
     );
-    await waitFor(
+    await scrollTo(
       tester,
       find.descendant(
         of: find.byType(ProvidersPage),
         matching: find.widgetWithText(ListTile, builtins.first),
       ),
+      find.byType(ProvidersPage),
     );
     await settledBack(tester); // Providers
     await snackbarGone(tester);
