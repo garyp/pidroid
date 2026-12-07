@@ -82,7 +82,13 @@ fn budget_audits(dir: &std::path::Path, level: &str) -> usize {
 
 /// One raw `fetch_open` through the agent's host table; `Err` is what JS would see.
 async fn fetch(agent: &Agent, method: &str, url: &str) -> Result<u64, String> {
-    let args = json!({"method": method, "url": url, "headers": [], "body": null});
+    // Phase 2i (Q16): a keyless request to a provider's route names its provider, by the tag.
+    let headers = if url.starts_with(ANTHROPIC) {
+        json!([["x-pidroid-provider", keyed_row().unwrap().id]])
+    } else {
+        json!([])
+    };
+    let args = json!({"method": method, "url": url, "headers": headers, "body": null});
     let out = agent
         .debug_host_call("fetch_open", Message::json(args.to_string()))
         .await?;
