@@ -466,6 +466,8 @@ async fn lookalikes_never_leak() {
         format!("pidroid%2Dsecret%3A{name}"),
         format!("pidroid\u{2010}secret:{name}"),
     ];
+    // Each is a model request on the key's own route, naming its provider (Phase 2i, Q16): the
+    // one place a real placeholder would be substituted.
     let v = run(
         egress(&id, &[&a], &[&a]),
         &a,
@@ -473,9 +475,11 @@ async fn lookalikes_never_leak() {
         &format!(
             r#"const out = [];
                for (const value of {})
-                 out.push(await open({{ url: a + "/l", headers: [["x-api-key", value]] }}));
+                 out.push(await open({{ url: a + "/l",
+                   headers: [["x-api-key", value], ["x-pidroid-provider", {}]] }}));
                return out;"#,
-            json!(lookalikes)
+            json!(lookalikes),
+            json!(id)
         ),
     )
     .await;

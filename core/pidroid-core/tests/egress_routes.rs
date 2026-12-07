@@ -1193,3 +1193,53 @@ async fn redirect_off_route_refused() {
     );
     assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
 }
+
+/// Phase 2i: a pinned hop is on no route, so a redirect into a local-network device that names
+/// a provider is refused `has no route for this request` (audited, no card filed, nothing sent
+/// there), even where that provider has a route on the device's origin.
+#[tokio::test]
+async fn pinned_hop_tag_refused() {
+    let lan = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let lan_origin = format!(
+        "http://lan.test:{}",
+        lan.origin().rsplit(':').next().unwrap()
+    );
+    let server = ScriptedServer::start(vec![(
+        "/v1/a",
+        vec![vec![Step::Redirect(307, format!("{lan_origin}/v1/x"))]],
+    )])
+    .await;
+    let on_lan = ModelRoute {
+        origin: lan_origin.clone(),
+        local_network: true,
+        ..custom_route("/v1/")
+    };
+    let f = fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![custom_route("/v1/"), on_lan],
+        ..Setup::default()
+    })
+    .await;
+    f.egress
+        .debug_set_dns("lan.test", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    // A live call, so the redirect hop into the device is pinned (a local-network hop).
+    let call = f.lease_net_once("t1", CUSTOM_ORIGIN);
+    let v = f
+        .fetch_as(
+            "GET",
+            &format!("{CUSTOM_ORIGIN}/v1/a"),
+            json!([tag(CUSTOM)]),
+            Some(&call),
+        )
+        .await;
+    let m = refused(&v, "CapabilityDenied");
+    assert_eq!(
+        m,
+        format!("CapabilityDenied: {lan_origin}: provider custom-x has no route for this request")
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(lan.requests().is_empty());
+    assert!(f.broker.pending().unwrap().is_empty(), "no card is filed");
+    assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
+}
