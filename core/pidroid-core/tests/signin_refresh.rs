@@ -755,18 +755,24 @@ async fn misuse_beside_slot_refused_before_refresh() {
     assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
     assert_eq!(e.mock.oauth_refreshes(), 1);
     e.app.shutdown().await.unwrap();
+    let places = refused_places(&e);
+    let body = places.iter().filter(|p| *p == "body").count();
+    let header = places.iter().filter(|p| p.starts_with("header:")).count();
+    assert_eq!((body, header), (2, 2), "{places:?}");
+}
+
+/// The `place` of each `PlaceholderRefused` audit row in `e`'s data dir, once its app is shut
+/// down.
+fn refused_places(e: &Env) -> Vec<String> {
     let dd = Arc::new(DataDir::open(e.dir.path().to_path_buf()).unwrap());
-    let places: Vec<String> = PolicyStore::in_data_dir(dd)
+    PolicyStore::in_data_dir(dd)
         .unwrap()
         .audit_tail(10_000)
         .unwrap()
         .into_iter()
         .filter(|r| r.kind == "PlaceholderRefused")
         .map(|r| r.detail["place"].as_str().unwrap().to_string())
-        .collect();
-    let body = places.iter().filter(|p| *p == "body").count();
-    let header = places.iter().filter(|p| p.starts_with("header:")).count();
-    assert_eq!((body, header), (2, 2), "{places:?}");
+        .collect()
 }
 
 /// Phase 2i: a keyed custom provider `custom-x` saved on the mock's origin (its key `test-key`).
@@ -815,6 +821,7 @@ async fn two_keys_refused_before_refresh() {
     assert_eq!(e.mock.oauth_refreshes(), 0);
     assert_eq!(e.mock.served(), served);
     e.app.shutdown().await.unwrap();
+    assert_eq!(refused_places(&e), ["header:authorization"]);
 }
 
 /// Phase 2i: the OpenAI sign-in's placeholder with another provider's tag is refused before the
@@ -839,4 +846,5 @@ async fn conflicting_tag_refused_before_refresh() {
     assert_eq!(e.mock.oauth_refreshes(), 0);
     assert_eq!(e.mock.served(), served);
     e.app.shutdown().await.unwrap();
+    assert_eq!(refused_places(&e), ["header:x-pidroid-provider"]);
 }

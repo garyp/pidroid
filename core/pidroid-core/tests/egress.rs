@@ -313,14 +313,16 @@ async fn header_substituted() {
     )])
     .await;
     let o = server.origin();
+    // An origin no model route has: a plain secret, sent by `net:` (Phase 2i, Q16).
+    let plain = "https://api.plain.test";
     let v = run(
         host(
-            &[ANTHROPIC],
-            vec![binding(&[ANTHROPIC], "x-api-key", "")],
-            vec![(ANTHROPIC.into(), o.clone())],
+            &[plain],
+            vec![binding(&[plain], "x-api-key", "")],
+            vec![(plain.into(), o.clone())],
         ),
         &o,
-        r#"const res = await fetch("https://api.anthropic.com/v1/messages", {
+        r#"const res = await fetch("https://api.plain.test/v1/messages", {
              method: "POST",
              headers: { "X-Api-Key": "pidroid-secret:anthropic", "content-type": "application/json" },
              body: "{}",
@@ -337,7 +339,7 @@ async fn header_substituted() {
         .collect();
     assert_eq!(key, vec![&("x-api-key".to_string(), SECRET.to_string())]);
     assert_eq!(reqs[0].body, b"{}");
-    assert_eq!(v["url"], json!("https://api.anthropic.com/v1/messages"));
+    assert_eq!(v["url"], json!("https://api.plain.test/v1/messages"));
     assert_eq!(v["text"], json!("ok"));
 }
 
@@ -1702,11 +1704,16 @@ async fn removed_provider_key_closes_route() {
         .await
         .unwrap();
     let origin = builtin(&row.id).unwrap().api_key().unwrap().origin;
-    let fetch = || {
+    // A keyless model request names its provider in the tag (Phase 2i, Q16).
+    let fetch = |tagged: bool| {
+        let headers = match tagged {
+            true => json!([["x-pidroid-provider", row.id]]),
+            false => json!([]),
+        };
         let args = json!({
             "method": "GET",
             "url": format!("{origin}/v1/models"),
-            "headers": [],
+            "headers": headers,
             "body": null,
         });
         let agent = &agent;
@@ -1717,11 +1724,21 @@ async fn removed_provider_key_closes_route() {
         }
     };
     let model = json!({"kind": "model", "provider": row.id});
-    fetch().await.unwrap();
+    fetch(true).await.unwrap();
     assert_eq!(gate(&agent, "t1", json!([model])).await["verdict"], "allow");
 
     agent.secrets().remove(&secret_name(&row.id)).unwrap();
-    let err = fetch().await.unwrap_err();
+    // Naming the provider: it has no route now.
+    let err = fetch(true).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "CapabilityDenied: {origin}: provider {} is not configured",
+            row.id
+        )
+    );
+    // Naming none: an ordinary request to the origin, which needs `net:`.
+    let err = fetch(false).await.unwrap_err();
     assert!(err.starts_with("CapabilityRequired:"), "{err}");
     assert!(err.contains(&format!("net:{origin}")), "{err}");
     assert_eq!(gate(&agent, "t2", json!([model])).await["verdict"], "deny");

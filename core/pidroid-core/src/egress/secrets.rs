@@ -250,18 +250,9 @@ pub(super) struct Claim {
     pub tag: Option<String>,
 }
 
-/// The `CapabilityDenied` texts of claim refusals, after `<origin>: ` (spec Copy).
-const NAMES_TWO: &str = "names two providers";
-const NOT_THE_KEYS: &str = " does not match the key of ";
-
-/// Whether `e` refuses a hop's claim ([`hop_claim`]): audited as a refused tag header.
-pub(super) fn is_claim_refusal(e: &EgressError) -> bool {
-    matches!(e, EgressError::CapabilityDenied(m)
-        if m.ends_with(&format!(": {NAMES_TWO}")) || m.contains(NOT_THE_KEYS))
-}
-
 /// Reads the claim of `req`'s hop, before any value is read. Refuses a placeholder in a tag
-/// header (`PlaceholderMisuse`) first. Removes every tag header
+/// header (`PlaceholderMisuse` at `header:x-pidroid-provider`, whatever case it was sent in)
+/// first. Removes every tag header
 /// ([`PROVIDER_TAG`], any case) into `req.provider_tag`, so the tag is never sent; a hop
 /// without one keeps the tag an earlier hop read. Refuses, in this order:
 /// - the keys of two providers (`PlaceholderMisuse`, Q3). A header is provider `p`'s key when
@@ -269,6 +260,9 @@ pub(super) fn is_claim_refusal(e: &EgressError) -> bool {
 ///   fills it (as [`check_provider_keys`] reads it);
 /// - two tag headers, or one that is not a single provider id (`names two providers`);
 /// - a tag that is not the key's provider (`provider <T> does not match the key of <K>`).
+///
+/// Every refusal but a `PlaceholderMisuse` is `CapabilityDenied`, a refusal of the claim
+/// itself; the caller audits it as such.
 pub(super) fn hop_claim(
     req: &mut PreparedRequest,
     bindings: &[(SecretBinding, String)],
@@ -279,12 +273,11 @@ pub(super) fn hop_claim(
             .eq_ignore_ascii_case(PROVIDER_TAG)
             .then(|| placeholder_in(h.value.as_bytes()))
             .flatten()
-            .map(|p| (p, h.name.clone()))
     });
-    if let Some((p, name)) = tag_misuse {
+    if let Some(p) = tag_misuse {
         return Err(misuse(
             p,
-            format!("header:{name}"),
+            format!("header:{PROVIDER_TAG}"),
             "is not allowed in the provider tag",
         ));
     }
@@ -329,7 +322,7 @@ pub(super) fn hop_claim(
         }
         _ => {
             return Err(EgressError::CapabilityDenied(format!(
-                "{origin}: {NAMES_TWO}"
+                "{origin}: names two providers"
             )))
         }
     }
@@ -340,7 +333,7 @@ pub(super) fn hop_claim(
     if let (Some(k), Some(t)) = (&claim.key, &claim.tag) {
         if k != t {
             return Err(EgressError::CapabilityDenied(format!(
-                "{origin}: provider {t}{NOT_THE_KEYS}{k}"
+                "{origin}: provider {t} does not match the key of {k}"
             )));
         }
     }
@@ -727,7 +720,7 @@ mod tests {
         let mut r = req(url, &[("X-PiDroid-Provider", "pidroid-secret:provider-p")], None);
         match claim_err(hop_claim(&mut r, &b)) {
             EgressError::PlaceholderMisuse { place, detail } => {
-                assert_eq!(place, "header:X-PiDroid-Provider");
+                assert_eq!(place, "header:x-pidroid-provider");
                 assert_eq!(
                     detail,
                     "pidroid-secret:provider-p is not allowed in the provider tag"

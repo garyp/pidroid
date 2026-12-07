@@ -8,13 +8,19 @@
 //! **Each hop**, in order: the placeholder rule (refused before any grant is checked), then the
 //! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
 //!
-//! **The origin rule** (spec §7.3, plan 2g). A hop is reachable when either:
-//! - it is unpinned and matches a current model route ([`routes::ModelRoute::matches`]: the
-//!   route's origin, a method and path it allows, no encoded `.`, `/` or `\` under a prefix),
-//!   and `model:<route provider>` is allowed (checked first, so model requests never ask for
-//!   `net:`); or
-//! - `net:<origin>` with the hop's `{method, url}` is authorized. A request to a route's origin
-//!   outside the route goes this way too.
+//! **The origin rule** (spec §7.3, plan 2g, Phase 2i). A hop names its provider `P` by the key
+//! it carries, else by its tag ([`PROVIDER_TAG`]); it is never attributed by its address, since
+//! several providers' routes may share an origin. A hop is reachable when either:
+//! - it is unpinned, names `P`, and matches one of `P`'s current model routes
+//!   ([`routes::choose_route`]; [`routes::ModelRoute::matches`]: the route's origin, a method
+//!   and path it allows, no encoded `.`, `/` or `\` under a prefix), and `model:<P>` is allowed
+//!   (checked first, so model requests never ask for `net:`); or
+//! - it names no provider and `net:<origin>` with the hop's `{method, url}` is authorized. A
+//!   request to a route's origin outside every route goes this way too.
+//!
+//! A hop that names `P` but is on none of `P`'s routes (pinned hops included), or that names no
+//! provider but matches some route, is refused `CapabilityDenied` and audited as a refused tag
+//! header, whatever `net:` allows.
 //!
 //! **A provider's key goes only on its route.** The placeholder of a binding marked
 //! `provider = Some(p)` is refused (`PlaceholderMisuse`, before any grant is checked) on a hop
@@ -870,20 +876,25 @@ impl Inner {
         });
     }
 
-    /// Audits a placeholder refusal, or a refusal of the hop's claim (as a refused tag header,
-    /// pre-flight F4), for a request to `origin`; passes `e` through.
+    /// Audits a placeholder refusal for a request to `origin`; passes `e` through.
     fn audit_refusal(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
-        let place = match &e {
-            EgressError::PlaceholderMisuse { place, .. } => Some(place.clone()),
-            e if secrets::is_claim_refusal(e) => Some(format!("header:{PROVIDER_TAG}")),
-            _ => None,
-        };
-        if let Some(place) = place {
+        if let EgressError::PlaceholderMisuse { place, .. } = &e {
             self.audit(ext, AuditKind::PlaceholderRefused {
                 origin: origin.to_string(),
-                place,
+                place: place.clone(),
             });
         }
+        e
+    }
+
+    /// Audits a refusal of the hop's claim (who it names, or its route) as a refused tag
+    /// header, at the tag's own name (pre-flight F4); passes `e` through. Called only where
+    /// a claim is refused, so a refusal is known as one by where it is made, never by its text.
+    fn refuse_claim(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
+        self.audit(ext, AuditKind::PlaceholderRefused {
+            origin: origin.to_string(),
+            place: format!("header:{PROVIDER_TAG}"),
+        });
         e
     }
 
@@ -961,8 +972,12 @@ impl Inner {
         // The claim and the placeholder rules first, with no value (a dry run): a misused
         // placeholder or a refused claim is refused and audited as such, and never starts a
         // sign-in's refresh. The tag header leaves `req` here, before any header is indexed.
-        let _claim = self
-            .check_placeholders(req, bindings, &on_route)
+        // A misused placeholder is audited at its place, any other claim refusal at the tag's.
+        let claim = secrets::hop_claim(req, bindings).map_err(|e| match e {
+            EgressError::PlaceholderMisuse { .. } => self.audit_refusal(who.ext, &origin, e),
+            e => self.refuse_claim(who.ext, &origin, e),
+        })?;
+        self.check_placeholders(req, bindings, &on_route)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
         // The headers that will carry an MCP token: pinned to this URL from now on.
         let token_headers: Vec<(usize, String)> = req
@@ -1011,7 +1026,16 @@ impl Inner {
             }
         }
         let hop = self
-            .authorize_hop(req, origin, &routes, auths, who, pin, cancelled.as_deref_mut())
+            .authorize_hop(
+                req,
+                origin,
+                &routes,
+                &claim,
+                auths,
+                who,
+                pin,
+                cancelled.as_deref_mut(),
+            )
             .await?;
         // A body to an endpoint goes as exactly `application/json`, so the server decodes the
         // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
@@ -1036,17 +1060,15 @@ impl Inner {
         Ok(hop)
     }
 
-    /// The hop's claim ([`secrets::hop_claim`], on `req` itself: its tag header is removed),
-    /// then the route rule for provider keys and the placeholder rule of
-    /// [`check_and_substitute`] for `req`, run on a copy of its headers with a stand-in for
-    /// every value (no secret is read, and `req` is otherwise left as it is).
+    /// The route rule for provider keys and the placeholder rule of [`check_and_substitute`]
+    /// for `req`, run on a copy of its headers with a stand-in for every value (no secret is
+    /// read, and `req` is left as it is).
     fn check_placeholders(
         &self,
         req: &mut PreparedRequest,
         bindings: &[(SecretBinding, String)],
         on_route: &impl Fn(&str) -> bool,
-    ) -> Result<Claim, EgressError> {
-        let claim = secrets::hop_claim(req, bindings)?;
+    ) -> Result<(), EgressError> {
         let stand_in: Vec<(SecretBinding, String)> = bindings
             .iter()
             .map(|(b, _)| (b.clone(), "-".to_owned()))
@@ -1069,7 +1091,7 @@ impl Inner {
         let checked = secrets::check_provider_keys(&dry, &routed, on_route)
             .and_then(|()| check_and_substitute(&mut dry, &stand_in));
         req.body = dry.body.take();
-        checked.map(|()| claim)
+        checked
     }
 
     /// `bindings` with the current access token ([`TokenSource::access`]) of each sign-in whose
@@ -1134,15 +1156,18 @@ impl Inner {
     }
 
     /// The origin rule for the hop to `origin`, against `routes` (the model routes current when
-    /// the hop was readied). A fresh [`Authorized`] is added to `auths`. A pinned local-network hop (`pin`) is authorized only
-    /// by its own card's lease; a pinned same-origin hop by the `net:` rule, and either connects
-    /// to its pinned address.
+    /// the hop was readied) and the hop's `claim`: the hop's route is its claimed provider's
+    /// ([`Self::claimed_route`]), checked before the MCP endpoint rule. A fresh [`Authorized`]
+    /// is added to `auths`. A pinned local-network hop (`pin`) is authorized only by its own
+    /// card's lease; a pinned same-origin hop by the `net:` rule, and either connects to its
+    /// pinned address.
     #[allow(clippy::too_many_arguments)]
     async fn authorize_hop(
         &self,
         req: &PreparedRequest,
         origin: String,
         routes: &[ModelRoute],
+        claim: &Claim,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
@@ -1150,6 +1175,7 @@ impl Inner {
     ) -> Result<HopOrigin, EgressError> {
         // Every hop to a route's origin is metered, however it is authorized.
         let metered = routes.iter().any(|r| r.origin == origin);
+        let route = self.claimed_route(req, &origin, routes, claim, pin, who.ext)?;
         // An MCP endpoint's URL: configuring the server is the grant; its body is checked
         // instead (decisions 3 and 11). Elsewhere on a configured server's origin (a pinned
         // hop included) the ordinary rules apply, and a `tools/call` in the body is asked too.
@@ -1200,7 +1226,7 @@ impl Inner {
         };
         let cancel = cancelled.as_deref_mut();
         let hop = self
-            .authorize_origin(req, origin, metered, routes, auths, who, pin, cancel)
+            .authorize_origin(req, origin, metered, route, auths, who, pin, cancel)
             .await?;
         if let Some((_, call)) = also {
             self.ask(&call, who, None, cancelled).await?;
@@ -1208,15 +1234,61 @@ impl Inner {
         Ok(hop)
     }
 
+    /// The model route of the hop to `origin` (spec "The request names its provider", Q16):
+    /// the route of the provider `P` its `claim` names (its key's provider, else its tag's),
+    /// chosen by [`routes::choose_route`], never by the hop's address alone.
+    /// - `P` named and on one of its routes: that route.
+    /// - `P` named and on none: refused `provider <P> is not configured` when `P` has no route
+    ///   in `routes`, else `provider <P> has no route for this request`.
+    /// - `P` named on a pinned hop (on no route): refused `provider <P> has no route for this
+    ///   request`.
+    /// - No provider named, on an unpinned hop that some route matches: refused `a model
+    ///   request names no provider`.
+    /// - No provider named otherwise: `None`, and the hop goes by `net:`.
+    ///
+    /// Each refusal is `CapabilityDenied`, audited as a refused tag header.
+    fn claimed_route<'r>(
+        &self,
+        req: &PreparedRequest,
+        origin: &str,
+        routes: &'r [ModelRoute],
+        claim: &Claim,
+        pin: Option<HopPin>,
+        ext: Option<&str>,
+    ) -> Result<Option<&'r ModelRoute>, EgressError> {
+        let refuse = |why: String| {
+            let e = EgressError::CapabilityDenied(format!("{origin}: {why}"));
+            self.refuse_claim(ext, origin, e)
+        };
+        let named = claim.key.as_deref().or(claim.tag.as_deref());
+        let Some(provider) = named else {
+            let on_route = pin.is_none() && routes.iter().any(|r| r.matches(&req.method, &req.url));
+            return match on_route {
+                true => Err(refuse("a model request names no provider".into())),
+                false => Ok(None),
+            };
+        };
+        let no_route = || refuse(format!("provider {provider} has no route for this request"));
+        if pin.is_some() {
+            return Err(no_route());
+        }
+        match routes::choose_route(routes, &req.method, &req.url, provider) {
+            Some(route) => Ok(Some(route)),
+            None if routes.iter().any(|r| r.provider == provider) => Err(no_route()),
+            None => Err(refuse(format!("provider {provider} is not configured"))),
+        }
+    }
+
     /// The `net:`/`model:` part of [`Self::authorize_hop`]: everything but the MCP endpoint
-    /// rule. `metered`: `origin` is a route's; `routes`: the routes this hop is checked against.
+    /// rule. `metered`: `origin` is a route's; `route`: the hop's claimed route
+    /// ([`Self::claimed_route`]), `None` on a pinned hop.
     #[allow(clippy::too_many_arguments)]
     async fn authorize_origin(
         &self,
         req: &PreparedRequest,
         origin: String,
         metered: bool,
-        routes: &[ModelRoute],
+        route: Option<&ModelRoute>,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
@@ -1243,11 +1315,7 @@ impl Inner {
             auths.push(auth);
             return Ok(HopOrigin(origin, metered, Some(ip), None, false));
         }
-        // An unpinned hop on a model route: `model:<provider>`, never `net:`.
-        let route = pin
-            .is_none()
-            .then(|| routes.iter().find(|r| r.matches(&req.method, &req.url)))
-            .flatten();
+        // An unpinned hop on its claimed provider's route: `model:<provider>`, never `net:`.
         if let Some(route) = route {
             let model = CapabilityRequest::new(
                 Capability::Model {

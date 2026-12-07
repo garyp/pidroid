@@ -264,9 +264,13 @@ async fn fetch_sends_tag() {
         let got = fixture(p, None).run().await.unwrap();
         assert_eq!(got.ids, ["a"]);
     }
-    let reqs = s.requests();
-    assert_eq!(reqs.len(), 2);
-    for r in &reqs {
+    assert_eq!(s.requests().len(), 2);
+    assert_untagged(&s);
+}
+
+/// Asserts no request `s` received carries the provider tag, in any case.
+fn assert_untagged(s: &ScriptedServer) {
+    for r in &s.requests() {
         assert!(
             !r.headers
                 .iter()
@@ -292,6 +296,8 @@ async fn same_server_redirect_followed() {
     assert_eq!(got.ids, ["a"]);
     let paths: Vec<_> = s.requests().into_iter().map(|r| r.path).collect();
     assert_eq!(paths, [MODELS, "/v1/models/"]);
+    // The tag is stripped on the redirect hop too.
+    assert_untagged(&s);
 
     let s = ScriptedServer::start_with(|origin| {
         vec![
@@ -308,6 +314,8 @@ async fn same_server_redirect_followed() {
     .await;
     let got = fixture(provider(&s, false, &[]), None).run().await.unwrap();
     assert_eq!(got.ids, ["b"]);
+    assert_eq!(s.requests().len(), 2);
+    assert_untagged(&s);
 }
 
 #[tokio::test(flavor = "multi_thread")]

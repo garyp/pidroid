@@ -456,7 +456,7 @@ async fn local_network_route_only() {
     f.egress
         .debug_set_dns("llm.lan", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
     let v = f
-        .fetch("GET", &format!("{origin}/v1/models"), json!([]))
+        .fetch("GET", &format!("{origin}/v1/models"), json!([tag(CUSTOM)]))
         .await;
     assert_eq!(passed(&v), 200);
 
@@ -491,7 +491,7 @@ async fn private_address_without_flag_blocked() {
     f.egress
         .debug_set_dns("llm.lan", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
     let v = f
-        .fetch("GET", &format!("{origin}/v1/models"), json!([]))
+        .fetch("GET", &format!("{origin}/v1/models"), json!([tag(CUSTOM)]))
         .await;
     refused(&v, "SsrfBlocked");
     assert!(server.requests().is_empty());
@@ -515,7 +515,11 @@ async fn keyless_route_metered() {
     let f = keyless(&server, 2).await;
     for n in 1..=2 {
         let v = f
-            .fetch("GET", &format!("{CUSTOM_ORIGIN}/v1/models"), json!([]))
+            .fetch(
+                "GET",
+                &format!("{CUSTOM_ORIGIN}/v1/models"),
+                json!([tag(CUSTOM)]),
+            )
             .await;
         assert_eq!(passed(&v), 200);
         assert_eq!(f.requests(), n);
@@ -528,9 +532,10 @@ async fn route_requests_refused_at_cap() {
     let server = ScriptedServer::start(vec![("/v1/models", ok(3))]).await;
     let f = keyless(&server, 2).await;
     let url = format!("{CUSTOM_ORIGIN}/v1/models");
-    assert_eq!(passed(&f.fetch("GET", &url, json!([])).await), 200);
-    assert_eq!(passed(&f.fetch("POST", &url, json!([])).await), 200);
-    refused(&f.fetch("GET", &url, json!([])).await, "BudgetExceeded");
+    let h = json!([tag(CUSTOM)]);
+    assert_eq!(passed(&f.fetch("GET", &url, h.clone()).await), 200);
+    assert_eq!(passed(&f.fetch("POST", &url, h.clone()).await), 200);
+    refused(&f.fetch("GET", &url, h).await, "BudgetExceeded");
     assert_eq!(server.requests().len(), 2);
     assert_eq!(f.requests(), 2);
 }
@@ -703,19 +708,22 @@ async fn route_removed_between_hops() {
         })
         .await;
         let url = format!("{CUSTOM_ORIGIN}/v1/a");
-        let (v, ()) = tokio::join!(f.fetch("GET", &url, json!([])), async {
+        let h = json!([tag(CUSTOM)]);
+        let (v, ()) = tokio::join!(f.fetch("GET", &url, h), async {
             seen.notified().await;
             // The first hop was sent through the route; it is gone before the second.
             f.routes.replace(vec![]);
             release.notify_one();
         });
-        if granted {
-            assert_eq!(passed(&v), 200);
-            assert_eq!(*paths.lock().unwrap(), ["/v1/a", "/v1/b"]);
-        } else {
-            refused(&v, "CapabilityRequired");
-            assert_eq!(*paths.lock().unwrap(), ["/v1/a"]);
-        }
+        // The redirect hop still names its provider, which has no route now: refused whatever
+        // `net:` allows (Phase 2i), never sent by `net:` as an unnamed request.
+        let m = refused(&v, "CapabilityDenied");
+        assert_eq!(
+            m,
+            "CapabilityDenied: https://custom.test: provider custom-x is not configured"
+        );
+        assert_eq!(*paths.lock().unwrap(), ["/v1/a"]);
+        assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
         // Only the first hop (under the route) was metered.
         assert_eq!(f.requests(), 1, "granted: {granted}");
     }
@@ -934,8 +942,9 @@ async fn tag_case_and_repeats() {
         ["header:x-pidroid-provider", "header:x-pidroid-provider"]
     );
 
-    // A placeholder in the tag is a misplaced placeholder: refused, nothing sent, audited.
-    let misuse = json!([["x-pidroid-provider", "pidroid-secret:provider-custom-p"]]);
+    // A placeholder in the tag is a misplaced placeholder: refused, nothing sent, audited at the
+    // tag's normalized name whatever case it was sent in.
+    let misuse = json!([["X-PiDroid-Provider", "pidroid-secret:provider-custom-p"]]);
     let m = refused(&f.fetch("POST", &url, misuse).await, "PlaceholderMisuse");
     assert!(m.contains("pidroid-secret:provider-custom-p"), "{m}");
     assert_eq!(server.requests().len(), 2);
@@ -947,4 +956,240 @@ async fn tag_case_and_repeats() {
             "header:x-pidroid-provider"
         ]
     );
+}
+
+/// `provider`'s route: [`custom_route`] `prefix` on [`CUSTOM_ORIGIN`].
+fn route_of(provider: &str, prefix: &str) -> ModelRoute {
+    ModelRoute {
+        provider: provider.into(),
+        ..custom_route(prefix)
+    }
+}
+
+/// The tag header naming `provider`.
+fn tag(provider: &str) -> Value {
+    json!(["x-pidroid-provider", provider])
+}
+
+/// Phase 2i (A1, P3): a keyless hop is checked as the provider its tag names, whichever other
+/// route on the origin also matches it.
+#[tokio::test]
+async fn keyless_hop_checked_as_its_tag() {
+    let server = ScriptedServer::start(vec![("/v1/team/x", ok(2))]).await;
+    let url = format!("{CUSTOM_ORIGIN}/v1/team/x");
+    for (named, other) in [("custom-a", "custom-b"), ("custom-b", "custom-a")] {
+        for (providers, passes) in [(named, true), (other, false)] {
+            let f = fixture(Setup {
+                providers: vec![providers.into()],
+                rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+                routes: vec![
+                    route_of("custom-a", "/v1/"),
+                    route_of("custom-b", "/v1/team/"),
+                ],
+                ..Setup::default()
+            })
+            .await;
+            let v = f.fetch("GET", &url, json!([tag(named)])).await;
+            if passes {
+                assert_eq!(passed(&v), 200, "{named} with {providers}");
+            } else {
+                let m = refused(&v, "CapabilityDenied");
+                assert!(m.contains(&format!("model:{named}")), "{m}");
+            }
+        }
+    }
+    assert_eq!(server.requests().len(), 2);
+}
+
+/// Phase 2i (Q16): a keyless request on a route that names no provider is refused, never
+/// attributed by its address; one to an origin no route has goes by `net:` as before.
+#[tokio::test]
+async fn keyless_untagged_refused() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let other = ScriptedServer::start(vec![("/x", ok(1))]).await;
+    let f = fixture(Setup {
+        providers: vec!["custom-a".into(), "custom-b".into()],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![
+            route_of("custom-a", "/v1/"),
+            route_of("custom-b", "/v1/team/"),
+        ],
+        net: vec![CUSTOM_ORIGIN.into(), other.origin()],
+        ..Setup::default()
+    })
+    .await;
+    let m = refused(
+        &f.fetch("GET", &format!("{CUSTOM_ORIGIN}/v1/x"), json!([]))
+            .await,
+        "CapabilityDenied",
+    );
+    assert_eq!(
+        m,
+        "CapabilityDenied: https://custom.test: a model request names no provider"
+    );
+    assert!(server.requests().is_empty());
+    assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
+    assert_eq!(f.requests(), 0);
+    let v = f
+        .fetch("GET", &format!("{}/x", other.origin()), json!([]))
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(other.requests().len(), 1);
+}
+
+/// Phase 2i (Q1, Q2, F4): a tag that names an unconfigured provider, or a provider none of
+/// whose routes this request is on, is refused before anything is sent (whatever `net:`
+/// allows), and audited as a refused tag header.
+#[tokio::test]
+async fn tag_refusals() {
+    let server = ScriptedServer::start(vec![("/other", ok(1))]).await;
+    let other = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let f = fixture(Setup {
+        providers: vec!["custom-a".into(), "custom-zz".into()],
+        rewrites: vec![
+            (CUSTOM_ORIGIN.into(), server.origin()),
+            ("https://other.test".into(), other.origin()),
+        ],
+        routes: vec![route_of("custom-a", "/v1/")],
+        net: vec![CUSTOM_ORIGIN.into(), "https://other.test".into()],
+        ..Setup::default()
+    })
+    .await;
+    let cases = [
+        (
+            "custom-zz",
+            format!("{CUSTOM_ORIGIN}/v1/x"),
+            "https://custom.test: provider custom-zz is not configured",
+        ),
+        (
+            "custom-a",
+            format!("{CUSTOM_ORIGIN}/other"),
+            "https://custom.test: provider custom-a has no route for this request",
+        ),
+        (
+            "custom-a",
+            "https://other.test/v1/x".into(),
+            "https://other.test: provider custom-a has no route for this request",
+        ),
+    ];
+    for (n, (named, url, text)) in cases.iter().enumerate() {
+        let m = refused(
+            &f.fetch("GET", url, json!([tag(named)])).await,
+            "CapabilityDenied",
+        );
+        assert_eq!(m, format!("CapabilityDenied: {text}"));
+        assert_eq!(f.refused_places(), vec!["header:x-pidroid-provider"; n + 1]);
+    }
+    assert!(server.requests().is_empty());
+    assert!(other.requests().is_empty());
+}
+
+/// Phase 2i (A1): a keyed hop is checked as its key's provider, not by the route its address
+/// also matches.
+#[tokio::test]
+async fn keyed_hop_checked_as_its_provider() {
+    let server = ScriptedServer::start(vec![("/v1/team/x", ok(1))]).await;
+    let url = format!("{CUSTOM_ORIGIN}/v1/team/x");
+    for (providers, passes) in [("custom-a", true), ("custom-b", false)] {
+        let f = fixture(Setup {
+            providers: vec![providers.into()],
+            bindings: vec![key_binding("custom-a", CUSTOM_ORIGIN)],
+            rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+            // `custom-b`'s route first: an address-chosen route would be its.
+            routes: vec![
+                route_of("custom-b", "/v1/team/"),
+                route_of("custom-a", "/v1/"),
+            ],
+            ..Setup::default()
+        })
+        .await;
+        let v = f.fetch("POST", &url, placeholder("custom-a")).await;
+        if passes {
+            assert_eq!(passed(&v), 200);
+        } else {
+            let m = refused(&v, "CapabilityDenied");
+            assert!(m.contains("model:custom-a"), "{m}");
+        }
+    }
+    assert_eq!(
+        authorizations(&server),
+        [Some("Bearer test-key".to_string())]
+    );
+}
+
+/// Spec Review focus 1: a keyed hop takes its own provider's route, so it never connects to a
+/// local address through another provider's "On my local network" route on the same origin.
+#[tokio::test]
+async fn keyed_hop_never_takes_local_flag() {
+    let server = ScriptedServer::start(vec![("/v1/models", ok(1))]).await;
+    let port = server.origin().rsplit(':').next().unwrap().to_string();
+    let origin = format!("http://llm.lan:{port}");
+    let p = ModelRoute {
+        provider: "custom-p".into(),
+        origin: origin.clone(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    };
+    let q = ModelRoute {
+        provider: "custom-q".into(),
+        origin: origin.clone(),
+        path_prefix: Some("/v1/".into()),
+        methods: Some(vec!["GET".into(), "POST".into()]),
+        local_network: true,
+    };
+    let f = fixture(Setup {
+        providers: vec!["custom-p".into(), "custom-q".into()],
+        bindings: vec![key_binding("custom-p", &origin)],
+        routes: vec![p, q],
+        ..Setup::default()
+    })
+    .await;
+    f.egress
+        .debug_set_dns("llm.lan", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    let url = format!("{origin}/v1/models");
+    let m = refused(
+        &f.fetch("GET", &url, placeholder("custom-p")).await,
+        "SsrfBlocked",
+    );
+    assert!(m.contains("llm.lan -> 127.0.0.1"), "{m}");
+    assert!(server.requests().is_empty());
+    let v = f.fetch("GET", &url, json!([tag("custom-q")])).await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(authorizations(&server), [None]);
+}
+
+/// Phase 2i: a redirect hop keeps the request's provider; a hop off that provider's routes is
+/// refused, even onto another provider's route on the same origin.
+#[tokio::test]
+async fn redirect_off_route_refused() {
+    let server = ScriptedServer::start(vec![
+        ("/p/a", vec![vec![Step::Redirect(307, "/q/b".into())]]),
+        ("/q/b", ok(1)),
+    ])
+    .await;
+    let f = fixture(Setup {
+        providers: vec!["custom-p".into(), "custom-q".into()],
+        bindings: vec![key_binding("custom-p", CUSTOM_ORIGIN)],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![route_of("custom-p", "/p/"), route_of("custom-q", "/q/")],
+        ..Setup::default()
+    })
+    .await;
+    let mut headers = placeholder("custom-p");
+    headers.as_array_mut().unwrap().push(tag("custom-p"));
+    let m = refused(
+        &f.fetch("POST", &format!("{CUSTOM_ORIGIN}/p/a"), headers)
+            .await,
+        "CapabilityDenied",
+    );
+    assert_eq!(
+        m,
+        "CapabilityDenied: https://custom.test: provider custom-p has no route for this request"
+    );
+    assert_eq!(
+        authorizations(&server),
+        [Some("Bearer test-key".to_string())]
+    );
+    assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
 }
