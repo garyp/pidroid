@@ -34,7 +34,7 @@
 - [Upstream: what exists for this](#upstream-what-exists-for-this)
 - [Approaches](#approaches)
 - [Design](#design): [D1 Roles](#d1-agent-roles) · [D2 The subagent tool](#d2-the-subagent-tool) ·
-  [D3 Capabilities and approvals](#d3-capabilities-and-approvals) · [D4 Budgets](#d4-budgets-and-spend-caps) ·
+  [D3 Capabilities and approvals](#d3-capabilities-and-approvals) · [D4 Limits and spend](#d4-limits-and-spend) ·
   [D5 Cancellation](#d5-cancellation) · [D6 What the user sees](#d6-what-the-user-sees) ·
   [D7 Stored formats](#d7-stored-formats-and-versions)
 - [Security](#security) · [Review focus](#review-focus) · [Testing](#testing) · [Risks](#risks)
@@ -61,7 +61,8 @@ Rust-side narrowing, the limits, Stop, and the screens.
    ceiling (Rust, as a filter). Nothing in a role can widen either.
 3. **Roles the user has consented to.** A role's prompt starts conversations and its model spends money, so a role is
    used only after the user has reviewed its exact text, as skills are (`CORE/skills.rs` L1–L12).
-4. **Bounded spend per subagent and per parent run,** on top of Rust's daily cap.
+4. **Same lifecycle as the main agent.** A subagent runs for as many turns as it needs and compacts when its context
+   grows; spend is bounded only by Rust's daily cap and Stop (owner, 2026-12-07, [Q10](#decisions)).
 5. **Stop that works:** for the parent turn, and for one child.
 6. **Visible:** each subagent shows its role, task, status and spend in the parent transcript and opens to its own
    transcript.
@@ -100,12 +101,12 @@ Rust-side narrowing, the limits, Stop, and the screens.
 | A role as agent state | `AgentState` `{model, thinkingLevel, extensions, tools, modelTools, instructions, maxTurns, compaction}` (`PDH` L483–L524); a reviewer conversation built from exactly these (`EX/27` L80–L93); a mode that narrows `tools` (`EX/26` L63–L64) | A role is an `AgentChange` plus PiDroid's ceiling and limits |
 | Role file format | Markdown with front matter `name`, `description`, `tools`, `model`; body = prompt; omitted model inherits (`PCA/…/subagent/README.md` L125–L146; `agents.ts` L11–L19, L43–L60) | Same keys, plus PiDroid's ([D1](#d1-agent-roles)) |
 | Trust of role files | Pi loads only user-level agents by default and asks before project-local ones: "repo-controlled prompts" (`PCA/…/subagent/README.md` L55–L65) | PiDroid's equivalent is review by hash ([D1](#d1-agent-roles)) |
-| Turn limit | `maxTurns`; the run ends `unanswered` with `turn_limit`; children inherit it (`README` L508; `PDH` L510–L516) | Per role |
-| Spend per conversation | `pi.usage` per conversation, `harness.usage()` sums them (`README` L1015–L1021; `PD/dist/harness/usage.d.ts` L5–L12; `PDH` L961) | Budget guard and display |
-| Ending a run after a round | `afterTools` hook tasks completing `{terminate: true}` (`PDH` L1041–L1047, L1083–L1085) | Token budget ([D4](#d4-budgets-and-spend-caps)) |
+| Turn limit | `maxTurns`; unset means no limit; children inherit the owner's agent (`README` L506, L508; `PD/dist/harness/generation.js` L1011, L1038) | **Not set** on a subagent (owner, 2026-12-07) |
+| Compaction in a child | Automatic compaction is a harness setting, on by default (`DEFAULT_COMPACTION_POLICY.enabled: true`, `PD/dist/harness/agent.js` L11–L16, `resolveSettings` L49), read for every conversation at the threshold check (`PD/dist/harness/compaction.js` L140, L203–L217); a per-conversation `compaction` is stored in the agent and a task-owned child copies it (`agent.js` L175–L186; `README` L710–L757, "Children and forks inherit it") | **Nothing to set**: a child compacts exactly as the main agent does. PiDroid passes no `compaction` to the harness settings (`RJ/harness-adapter.ts` L445), so the Durable defaults apply to both |
+| Spend per conversation | `pi.usage` per conversation, `harness.usage()` sums them (`README` L1015–L1021; `PD/dist/harness/usage.d.ts` L5–L12; `PDH` L961) | Display only (the row's tokens) |
 | Blocking a call | `beforeTool` → `{block}`; nested calls carry `parent` (`README` L773, L786–L817; `PDH` L1087–L1092) | Role guard ([D2](#d2-the-subagent-tool)) |
 | **A tool result can add enabled tools** | `ToolControl.addTools` (`PDH` L137–L139) appends to an array `tools` (`PD/dist/harness/agent.js` L71–L101, applied in `generation.js` L1007–L1016); `tool_search` uses it (`README` L453) | **A widening path a role must close** ([D2](#d2-the-subagent-tool)) |
-| No budget, role registry or depth limit in Durable | grep of `PDH`, `PDT` for `budget`, `maxCost`, `maxTokens` finds only thinking budgets (`PDH` L587–L588) | PiDroid designs these |
+| No spend budget, role registry or depth limit in Durable | grep of `PDH`, `PDT` for `budget`, `maxCost`, `maxTokens` finds only thinking budgets (`PDH` L587–L588) | PiDroid designs the role registry and depth; it adds no spend budget (owner, 2026-12-07) |
 
 ## Approaches
 
@@ -128,13 +129,11 @@ rejected in [Anti-goals](#anti-goals).
 
 ### How spend is bounded
 
-| | Turns only | **Turns + token guard + fan-out caps** | Rust per-subagent cap |
-|---|---|---|---|
-| Mechanism | `maxTurns` (Durable) | plus a guard reading the child's `pi.usage` after each round, and caps on live and per-run subagents | Rust counts requests per subagent |
-| Feasible | Yes | Yes, all upstream primitives | **No:** Rust cannot tell which conversation a model request is for (`SPEC` L335–L338) |
-| Gap | A 20-round child with a 150k-token context spends 3M tokens | One response past the budget | — |
-
-**Picked: the middle column,** with Rust's daily cap (`CORE/gateway.rs` L1–L13; `P4` W7) as the only boundary.
+**Picked (owner, 2026-12-07): no per-subagent or per-reply budget.** Subagents follow the main agent's lifecycle:
+no `maxTurns`, no token check, compaction when the context is long. The boundaries are Rust's daily cap
+(`CORE/gateway.rs` L1-L13; `P4` W7), which counts every request whatever conversation made it, and Stop. The earlier
+draft's turns-only, turns plus token guard, and Rust per-subagent options are dropped. (Rust could not count per
+subagent anyway: it cannot tell which conversation a model request is for, `SPEC` L335-L338.)
 
 ## Design
 
@@ -150,8 +149,6 @@ tools: read, grep, find, ls           # Pi's key. The child's enabled tools, ∩
 model: anthropic/claude-sonnet-4-5    # Pi's key. Optional; omitted = the parent's current model and thinking level
 thinking: medium                      # optional
 capabilities: fs:/workspace:read, fs:/files:read   # the ceiling. Omitted: no ceiling of its own
-max-turns: 20                         # optional; default 20, at most 50
-max-tokens: 1000000                   # optional; default 1,000,000, at most 5,000,000
 ---
 You review ... (the body becomes the child's `instructions`, PDH L509)
 ```
@@ -171,8 +168,8 @@ You review ... (the body becomes the child's `instructions`, PDH L509)
 - **Review.** As skills (`CORE/skills.rs` L1–L12): Rust hashes the file and keeps `config/roles.json`, outside the VFS
   and written only by the trusted UI. Settings → Roles shows each role, its prompt, its model and its ceiling **in
   Rust's words** ("Can read files in Workspace and Files. Cannot use the network, write, or use device features."), and
-  a Review button. Reviewing stores, per digest, the parsed role: the `AgentChange` fields, the ceiling, the limits and
-  the display name. A changed file shows "Changed since review" and is not offered until reviewed again.
+  a Review button. Reviewing stores, per digest, the parsed role: the `AgentChange` fields, the ceiling and the display
+  name. A changed file shows "Changed since review" and is not offered until reviewed again.
 - **Discovery by the runtime.** A host function `roles_list` returns the reviewed, on roles with digest, parsed fields
   and body, from the same read the hash was computed over (the `skills_check` pattern, `CORE/skills.rs` L13–L19).
   The runtime never parses role files itself.
@@ -193,7 +190,8 @@ subagent({ task: string, role?: string, title?: string })   // task ≤ 32 KiB; 
 
 **Start** (one `api.commit`, the `EX/43` L67–L73 shape):
 1. `scanConversations({ownerTaskId: api.taskId}, 1)`; if found, reuse it (rerun after a crash).
-2. Check the limits ([D4](#d4-budgets-and-spend-caps)); on a breach, return an error result and create nothing.
+2. Check the depth ([D4](#d4-limits-and-spend)): a subagent cannot start one; on a breach, return an error result and
+   create nothing.
 3. Resolve the role from `roles_list` (default `general`). Unknown or unreviewed: error result
    `Unknown role "<name>". Roles: …`. A model the role names that has no configured route: error result
    `Role "<name>" uses <model>, which is not set up`.
@@ -202,19 +200,18 @@ subagent({ task: string, role?: string, title?: string })   // task ≤ 32 KiB; 
    - `tools`: an **array**, the role's list ∩ the parent's enabled tools, minus `subagent`. With no list in the role:
      the parent's enabled tools minus `subagent`;
    - `extensions`: the parent's selection plus `pidroid.role-guard`;
-   - `instructions`: the role body; `model`/`thinkingLevel` if set; `maxTurns`: the role's.
-5. Write `pidroid.node {kind: "subagent", title, role, ceiling, requestId: "subagent:<taskId>", run}` (`run` is the
-   parent's `pi.live.run.first`, for the per-run cap).
+   - `instructions`: the role body; `model`/`thinkingLevel` if set. **Not set:** `maxTurns` and `compaction`, so the child keeps what it copied from the
+     parent (no turn limit; compaction by the harness settings, as the parent's, `README` L506, L710-L757).
+5. Write `pidroid.node {kind: "subagent", title, role, ceiling, requestId: "subagent:<taskId>"}`.
 6. `api.details({conversationId})` for the UI (`EX/21` L83), then `submit({type: "input", content: task,
    requestId: "subagent:<taskId>", notify: {taskId: api.taskId, key: "answered"}})` and park on
    `SubmissionSettled.key("answered")`.
 
 **Wake.** Read the settled record (`PDT` L495–L540):
 - `done`: the answer entry's text blocks, cut at **64 KiB** with "… (cut; the full answer is in the subagent's
-  conversation)". If the child's node has `stopped: "max_tokens"`, prefix "Stopped at its token budget; partial
-  answer:" and mark the result `isError`.
-- `unanswered`: an error result `Subagent ended: <reason>` (`aborted` reads "stopped by the user"; `turn_limit` reads
-  "reached its turn limit (n)").
+  conversation)".
+- `unanswered`: an error result `Subagent ended: <reason>` (`aborted` reads "stopped by the user"; a model error reads
+  its detail, e.g. "Compaction failed: …", `README` L759).
 
 The tool returns **no `usage`**: `harness.usage()` already sums the child (`PDH` L961), so passing it up would count it
 twice (`README` L391 says the same of nested calls).
@@ -225,7 +222,6 @@ twice (`README` L391 says the same of nested calls).
   (`agent.js` L77–L101): a tool result, `tool_search`'s or an extension's, can append names to an array `tools`, and
   the guard blocks them anyway. Block text: `Not available to role <name>`.
 - `beforeTool` blocks `subagent` in every subagent node (depth 1, belt and braces with step 4).
-- `afterTools` runs the token budget ([D4](#d4-budgets-and-spend-caps)).
 - Against compromised extension code the guard is advisory, as every runtime check is (`SPEC` L331–L333); Rust's
   ceiling is the backstop.
 
@@ -260,25 +256,25 @@ allows it. The chain is at most two digests: a role chat's and, inside it, its s
 - **Never wider.** The chain only intersects. `general` has no ceiling, so a `general` child of a `reviewer` chat
   keeps the reviewer ceiling. A runtime that omits the chain gets the runtime-wide grants it already has.
 - **Starting a subagent needs no card.** It reaches nothing the parent cannot, and its spend is bounded by
-  [D4](#d4-budgets-and-spend-caps).
+  [D4](#d4-limits-and-spend).
 
-### D4. Budgets and spend caps
+### D4. Limits and spend
 
 | Limit | Value (default / max) | Enforced by | Holds against |
 |---|---|---|---|
 | Daily requests and bytes to model origins | 300 / 100 MiB (`P4` W7), every path | Rust gateway (`CORE/gateway.rs`) | Everything |
-| Turns per subagent run | role `max-turns`, 20 / 50 | Durable `maxTurns` (`README` L508) | Injected model |
-| Tokens per subagent | role `max-tokens`, 1,000,000 / 5,000,000, summed `totalTokens` over the child's `pi.usage.models` | Role guard `afterTools`: a hook task completes `{terminate: true}` and writes `pidroid.node.stopped = "max_tokens"` in its commit | Injected model; overshoot of at most one response |
-| Live subagents per parent conversation | 4 | `subagent` tool, counting live owned children (`scanConversations({ownerConversationId})` + `harness.getTask`) | Injected model |
-| Subagents per parent run | 12 | `subagent` tool, counting children whose `pidroid.node.run` is the current run | Injected model |
 | Depth | 1 | Step 4 and the guard | Injected model |
 
-- A breach of the live or per-run cap returns an error result (`Too many subagents: at most 4 at once; wait for one to
-  finish` / `… 12 in one reply`). Nothing is created.
-- A continue of the child after its owner ends (`TREE` F1) gets a fresh turn count (`README` L508). The token budget
-  counts the child's lifetime, so continuing a child stopped at its budget stops again after one round.
-- **Shown:** the tool row shows turns `n/max` and tokens (and cost when the catalog has a price) from the child's
-  `pi.live.run.turns` and `pi.usage`. Settings → Budget is unchanged: Rust's daily counts already include children.
+- **No per-subagent turn or token limit, and no per-reply count** (owner, 2026-12-07; [Q10](#decisions)). A subagent
+  runs like the main agent: as many turns as it needs, compacting when its context grows (the harness's automatic
+  compaction applies to the child as to the parent; see [Upstream](#upstream-what-exists-for-this)). Spend is bounded by
+  Rust's daily cap and by Stop.
+- **No limit on subagents running at once** (owner, 2026-12-07: "drop the 4-at-once limit too"). **Depth 1 stays**
+  (a subagent cannot start its own): it is a scope limit, not a spend guard, and nothing else depends on removing it.
+- A `subagent` call from inside a subagent returns an error result (`Subagents cannot start subagents`). Nothing is
+  created.
+- **Shown (visibility for Stop):** the tool row shows turns (a count, no maximum) and tokens (and cost when the catalog has a price) from the child's
+  `pi.live.run.turns` and `pi.usage`, so the user can see a long run and stop it. Settings → Budget is unchanged: Rust's daily counts already include children.
 
 ### D5. Cancellation
 
@@ -311,7 +307,7 @@ PiDroid has no per-conversation Stop today (`P70` P8, defect 4). This phase adds
 - **New conversation sheet:** "New conversation as …" lists reviewed roles with their descriptions. A role chat shows
   its role chip in the header and the ceiling line under it.
 - **Settings → Roles:** built-in and user roles, each with state (reviewed, changed since review, unusable: <reason>),
-  on/off, Review (the full file, the model, the ceiling in Rust's words, the limits) and Open file.
+  on/off, Review (the full file, the model, the ceiling in Rust's words) and Open file.
 - **Model's view:** a `roles` prompt section lists the reviewed, on roles (`name: description`, at most 20 roles,
   2 KiB), date-granular like `P70` P15 so it does not defeat prompt caching (`README` L482).
 
@@ -321,8 +317,7 @@ PiDroid has no per-conversation Stop today (`P70` P8, defect 4). This phase adds
 |---|---|---|
 | `config/roles.json` `{"version":1,"roles":{"<name>":{"on":bool,"reviewed":{"<digest>":{parsed role}}}}}` | 1 | Refused at boot: "delete the data directory" (as `config/skills.json`, `CORE/skills.rs` L9–L12) |
 | Role files (`/files/agents/*.md`) | No version key; the parser is strict ([D1](#d1-agent-roles)) | A key whose meaning changes gets a new name; the old name becomes unknown and the role unusable until edited. No reinterpretation |
-| `pidroid.node` new optional fields `role`, `ceiling`, `run`, `stopped` | 7-0's version | Optional fields need no bump (`P70` P5) |
-| Durable task kind for the budget hook task `pidroid.role-guard.stop` | 1 | Pre-release: bump and refuse old data (`TREE` R13) |
+| `pidroid.node` new optional fields `role`, `ceiling` | 7-0's version | Optional fields need no bump (`P70` P5) |
 
 ## Security
 
@@ -334,7 +329,7 @@ The boundary is unchanged: Rust is the only one, and the runtime, now in `:runti
 | Injected child model reaches a capability outside its role | Rust denies outside `grants ∩ chain`, without a card |
 | Injected parent model widens a child | Role keys only narrow; `tools` is intersected with the parent's; the chain only grows |
 | Injected model plants a role for later | Writing `/files/agents` needs `fs:/files:write` (ask, `SPEC` L350), and the file is inert until the user reviews it in Settings |
-| Spend runaway through fan-out | [D4](#d4-budgets-and-spend-caps); the daily cap is the boundary |
+| Spend runaway through fan-out or long runs | No per-subagent budget by the owner's decision (2026-12-07); the daily cap and Stop are the boundary |
 | Card attribution is spoofed | The asker line is advisory and styled so; the grant still equals the card's parameters (`P4` class B) |
 | Compromised runtime omits or forges the chain | It gets no more than its runtime-wide grants; a forged digest is unknown and denied. Accepted (`SPEC` L331–L338); closed in Phase 11 |
 | Hostile frames in the new host calls (`roles_list`, the `roles` field, Stop, row fields) | Size caps and decoders under class E's `decoders_never_panic` (`P4` L546–L563) |
@@ -360,10 +355,11 @@ phase end, after exporting the Flutter and Android `PATH`.
 - **Rust:** role parser (table tests, proptest over front matter); `roles.json` version refusal; ceiling intersection
   per capability family; `broker_check` with chains of 0, 1, 2 and 3 digests and unknown ones; asker on cards and
   default Once; class E for `roles_list` and the new fields; class G for `config/roles.json`; class H: a scripted model
-  that calls `subagent` 20 times in one round and in a loop hits the caps, and the daily cap still holds.
+  that calls `subagent` 20 times in one round and in a loop starts that many children, and the daily cap still holds.
 - **runtime-js (`npm test`, faux provider):** the tool's start, wake, cut answer, error mapping, reuse on rerun;
-  `tools` intersection; the guard against `addTools` and nested codemode calls; the token budget's terminate and
-  `stopped`; the live and per-run caps; depth 1; `usage` not returned.
+  `tools` intersection; the guard against `addTools` and nested codemode calls; a child that runs past 20 rounds is
+  not cut off (no `maxTurns` on the child) and compacts when its context passes the threshold (faux provider with a small
+  context window); depth 1; `usage` not returned.
 - **Flutter:** subagent row states, child page Stop and crumb, card asker line, Roles page, the sheet.
 - **Journeys** (numbers provisional; they start after 7-0's J52–J53, `P70` P16):
 
@@ -375,7 +371,7 @@ phase end, after exporting the Flutter and Android `PATH`.
 | J57 | Kill while a child waits on a card | The process is killed with the card open; after restart, one child, one card; Allow completes the run (`lifecycle` suite) |
 | J58 | Stop | Stop on the parent aborts the child and withdraws its card; Stop on a second run's child returns "stopped by the user" and the parent continues |
 | J59 | Roles in Settings and a role chat | Review a user role; "New conversation as" it; edit the file; it shows "Changed since review" and is not offered |
-| J60 | Limits | A scripted model hits `max-turns`, then the live cap; the row and the parent's text say which |
+| J60 | Limits | A scripted model runs a child for more than 20 rounds with no cutoff and the row's turns keep counting, and several children run at once with no cap; a child's own `subagent` call is refused; Stop ends a long child |
 
 ## Risks
 
@@ -383,13 +379,14 @@ phase end, after exporting the Flutter and Android `PATH`.
 |---|---|---|---|
 | R1 | Ceilings and the guard are advisory against compromised runtime code | Medium (accepted in `SPEC` §7.3) | Narrow-only; unknown digests denied; Phase 11 moves the check to Rust-derived identity |
 | R2 | Standing grants (1 hour, Always) minted from a child's card are runtime-wide | Medium | Once is the default on a child's card; the asker line says who asked |
-| R3 | Fan-out eats the daily cap: 4 children × 20 turns is 80 of 300 requests | Medium | Per-run cap 12; the 80% alert (`SPEC` L744); the row shows spend |
-| R4 | Token budget overshoots by one response; tokens are not money | Low | Bounded by one response; cost shown where the catalog prices it |
+| R3 | Fan-out and long child runs eat the daily cap: with no per-subagent limit, one child can use many of the 300 requests (owner's decision, 2026-12-07) | Medium | Accepted: the daily cap (`SPEC` L744 80% alert), Stop, and the row's turns and tokens |
+| R4 | A child's compaction fails (`Compaction failed: …`, `README` L759) and the run ends `unanswered` | Low | The parent gets an error result with the reason; the child can be opened and continued |
 | R5 | Review friction: every edit of a user role needs a new review | Low | It is the point; built-ins need none |
 | R6 | A role naming a model whose provider was removed fails at use | Low | Clear error result; Settings shows "model not set up" |
 | R7 | `discoveryCatalog` (unreleased) would let a child start with only the APIs it needs; building PiDroid's own would duplicate it | Low | Not built; adopt when Durable releases it (re-check before the plan) |
 | R8 | The `pi.live` v4 change on upstream `main` alters the retry fields the row reads | Low | Read only `run.turns` and status; re-check on upgrade |
 | R9 | Rust's record of reviewed digests grows | Low | Cap 256, oldest unused first; an evicted digest denies its old nodes, which the user can re-review |
+| R10 | Many children at once load the phone (memory, the one task-graph watch, rows, cards) | Low | Accepted by the owner's decision; one throttled watch (Q17); Stop; revisit if a journey shows jank |
 
 ## Decisions
 
@@ -399,15 +396,15 @@ Each records the question and the decision. "TREE OQ-n" are the shared design's 
 |---|---|---|
 | Q1 | Where does a role's ceiling come from: runtime strings or a Rust record? | **Rust's review record, named by digest** ([Approaches](#approaches)). Changes `TREE` F5's "runtime sends the ceiling". |
 | Q2 | Must a role be reviewed before use? | **Yes, by hash, as skills.** Built-ins are reviewed by construction. |
-| Q3 | Role file location and format? | **`/files/agents/<name>.md`, Pi's keys plus `thinking`, `capabilities`, `max-turns`, `max-tokens`; strict parser in Rust** (`TREE` OQ-7, extended). |
+| Q3 | Role file location and format? | **`/files/agents/<name>.md`, Pi's keys plus `thinking`, `capabilities`; strict parser in Rust** (`TREE` OQ-7, extended). |
 | Q4 | Which built-in roles? | **`general` (default), `reviewer`, `researcher`.** Prompts are the planner's. |
 | Q5 | Default subagent role when the model names none? | **`general`**: the parent's tools minus `subagent`, no ceiling of its own. |
 | Q6 | Do child cards default to Once? | **Yes**; other scopes stay available (`TREE` F5). |
-| Q7 | Does starting a subagent need a card? | **No.** It reaches nothing the parent cannot; limits bound spend. |
+| Q7 | Does starting a subagent need a card? | **No.** It reaches nothing the parent cannot; the daily cap and Stop bound spend. |
 | Q8 | How are `control.addTools` and nested calls kept inside a role? | **A `beforeTool` guard** checking the role's tool list as written at creation. |
 | Q9 | Agent-proposed roles (`propose_role`)? | **Deferred.** The agent may write a file (one card); the user reviews it in Settings. |
-| Q10 | Per-subagent budget? | **`max-turns` 20 (max 50) and `max-tokens` 1,000,000 (max 5,000,000)**, plus Rust's daily cap. |
-| Q11 | Fan-out limits? | **4 live per parent conversation, 12 per parent run, depth 1** (`TREE` OQ-6, OQ-16 adjusted: 12 per run is new). |
+| Q10 | Per-subagent budget? | **None. Owner decision, 2026-12-07.** The owner asked: "why do subagents need to be limited to 20 turns and 1M tokens? can't we allow them to follow the same lifecycle as the main agent (run for as many turns as needed, and compact when context gets too long)?" and, asked whether a safety net beyond the daily cap and Stop was wanted, answered: "yes, change it; daily cap and Stop are enough". So no `max-turns`, no `max-tokens`, no `afterTools` token guard. A child inherits the parent's agent (no `maxTurns`) and compacts by the harness settings, as the main agent does (`README` L506, L710-L757; `PD/dist/harness/agent.js` L11-L16, L175-L186). The row still shows turns and tokens. |
+| Q11 | Fan-out limits? | **None on count; depth 1 only** (`TREE` OQ-6, OQ-16 superseded). Owner decision, 2026-12-07: the 12-per-reply count was dropped with Q10 ("daily cap and Stop are enough"), then "drop the 4-at-once limit too". Depth 1 stays: a subagent cannot start its own, a scope limit and not a spend guard. |
 | Q12 | Chain or parallel modes in the tool? | **No**; several calls in one round run in parallel. |
 | Q13 | Answer size returned to the parent? | **64 KiB**, with a pointer to the child's conversation. |
 | Q14 | Return the child's usage in the tool result? | **No**: it would be counted twice in `harness.usage()`. |
@@ -424,7 +421,7 @@ The owner may want to change these; each is a constant or a small UI choice.
 
 1. **Roles need a review in Settings** before use, and again after every edit (Q2).
 2. **Built-in roles** `general`, `reviewer` and `researcher` (Q4).
-3. **Limits:** 20 turns and 1M tokens per subagent; 4 at once and 12 per reply (Q10, Q11).
+3. **Limits:** no per-subagent turn or token limit and no per-reply count and no at-once limit (owner, 2026-12-07); only depth 1 stays (Q10, Q11).
 4. **A child's approval card starts on Once** (Q6).
 5. **A Stop button on every conversation** while it runs (Q16).
 6. **The agent cannot propose a role** in this phase (Q9).
@@ -437,8 +434,8 @@ The owner may want to change these; each is a constant or a small UI choice.
   the fork commit, so a fork of a role chat keeps its ceiling (Durable already keeps `pi.agent` as of the entry,
   `README` L506); and the `pidroid.role-guard` selection, which a fork inherits with `pi.agent`.
 - **Phase 9 (scheduling):** the **role record and chain** (a schedule's `role` resolves through `roles_list` and its
-  digest goes into the occurrence node's `ceiling`); the **limits** (`max-turns`, `max-tokens` apply to each scheduled
-  run); **child cards' asker line**, extended with `kind: "scheduled"`; the **subagent tool's create-and-submit
+  digest goes into the occurrence node's `ceiling`); the **limits** (depth 1 applies to each scheduled
+  run; a scheduled run follows the main agent's lifecycle too); **child cards' asker line**, extended with `kind: "scheduled"`; the **subagent tool's create-and-submit
   steps**, behind the background anchor and reporter for background subagents (`TREE` Phase 9 item 6); and the
   **notice rule**: background work is the case Q15 leaves open, so Phase 9 extends `run_failed`/`scheduled_run_done`
   to file a notice against the listed top-level ancestor.
