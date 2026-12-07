@@ -742,8 +742,8 @@ async fn offline_command(data: PathBuf, command: Command) -> Result<(), String> 
             let store = SecretStore::open(dir.secrets_file(), Arc::new(cipher), policy);
             match command {
                 Command::SecretsList => {
-                    for (b, kind) in store.list().map_err(|e| format!("secrets: {e}"))? {
-                        println!("{}", secret_json(&b, kind));
+                    for (b, state) in store.list().map_err(|e| format!("secrets: {e}"))? {
+                        println!("{}", secret_json(&b, state.kind));
                     }
                 }
                 Command::SecretsSet {
