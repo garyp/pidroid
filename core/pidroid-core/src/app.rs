@@ -124,7 +124,7 @@ use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::PolicyStore;
-use crate::secrets::{CredentialKind, SecretStore};
+use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
 use crate::ui::api::types::{UiMcpServerInput, UiMcpTool};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
@@ -310,6 +310,8 @@ pub enum UnavailableReason {
     NoKey,
     /// Check 1: the provider is no shipped built-in and no saved custom provider.
     ProviderRemoved,
+    /// Check 2: the provider's sign-in expired (its refresh was refused).
+    SignInExpired,
 }
 
 /// Checks 1 and 2 of the no-fallback order for provider `provider` (a runtime-reported or
@@ -321,6 +323,9 @@ pub(crate) fn provider_check(
 ) -> Result<(), UnavailableReason> {
     if !crate::models::valid_provider_id(provider, reg) {
         return Err(UnavailableReason::ProviderRemoved);
+    }
+    if reg.is_expired(provider) {
+        return Err(UnavailableReason::SignInExpired);
     }
     if !reg.usable().iter().any(|p| p == provider) {
         return Err(UnavailableReason::NoKey);
@@ -379,6 +384,12 @@ fn model_unavailable_text(reason: UnavailableReason, default: bool) -> &'static 
         }
         (UnavailableReason::ProviderRemoved, false) => {
             "This conversation's provider was removed; choose another model"
+        }
+        (UnavailableReason::SignInExpired, true) => {
+            "The default model's provider needs you to sign in again."
+        }
+        (UnavailableReason::SignInExpired, false) => {
+            "This conversation's provider needs you to sign in again."
         }
     }
 }
@@ -1960,8 +1971,8 @@ impl<'a> McpKeys<'a> {
         })
     }
 
-    /// Every stored secret's binding with its credential's kind. Never values.
-    pub(crate) fn list(&self) -> Result<Vec<(SecretBinding, CredentialKind)>, AppError> {
+    /// Every stored secret's binding with its credential's state. Never values.
+    pub(crate) fn list(&self) -> Result<Vec<(SecretBinding, CredentialState)>, AppError> {
         let list = match self {
             Self::Agent(a) => a.secrets().list(),
             Self::Offline { secrets, .. } => secrets.list(),
@@ -1974,7 +1985,7 @@ impl<'a> McpKeys<'a> {
         Ok(self
             .list()?
             .into_iter()
-            .filter(|(_, kind)| *kind == CredentialKind::ApiKey)
+            .filter(|(_, st)| st.kind == CredentialKind::ApiKey)
             .map(|(b, _)| (b.name.clone(), b))
             .collect())
     }
@@ -1983,6 +1994,20 @@ impl<'a> McpKeys<'a> {
     /// here; the write that follows reports it.
     fn binding_of(&self, name: &str) -> Option<SecretBinding> {
         self.bindings().ok()?.remove(name)
+    }
+
+    /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).
+    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
+    pub(crate) fn put_credential(
+        &self,
+        binding: SecretBinding,
+        credential: Credential,
+    ) -> Result<(), AppError> {
+        let put = match self {
+            Self::Agent(a) => a.secrets().put_credential(binding, credential),
+            Self::Offline { secrets, .. } => secrets.put_credential(binding, credential),
+        };
+        Ok(put.map_err(AgentError::from)?)
     }
 
     pub(crate) fn set_token(

@@ -249,7 +249,15 @@ mod tests {
             .iter()
             .filter(|b| keyed.contains(&b.id))
             .filter_map(crate::providers::builtin_binding)
-            .map(|b| (b, crate::secrets::CredentialKind::ApiKey))
+            .map(|b| {
+                (
+                    b,
+                    crate::secrets::CredentialState {
+                        kind: crate::secrets::CredentialKind::ApiKey,
+                        expired: false,
+                    },
+                )
+            })
             .collect();
         Registry::new(
             vec![CustomProvider {

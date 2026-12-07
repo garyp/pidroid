@@ -647,6 +647,71 @@ async fn runtime_provider_untrusted() {
     assert!(bodies(&server).is_empty(), "a request reached the provider");
 }
 
+/// C20: a default, or a conversation, on a provider whose sign-in expired is refused with the
+/// sign-in-again reason, and nothing reaches the provider.
+#[tokio::test]
+async fn expired_default_reason() {
+    use pidroid_core::datadir::DataDir;
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    // OpenAI's ChatGPT sign-in expired, as a refused refresh leaves it.
+    let id = "openai";
+    assert_ne!(p(), id, "the fixture's provider must stay usable");
+    {
+        let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+        let secrets = pidroid_core::secrets::SecretStore::open(
+            dd.secrets_file(),
+            common::test_cipher(dir.path()),
+            policy,
+        );
+        let b = pidroid_core::providers::builtin(id).unwrap();
+        secrets
+            .put_credential(
+                pidroid_core::providers::oauth_binding(b, &pidroid_core::providers::oauth::CHATGPT),
+                pidroid_core::secrets::Credential::Oauth(
+                    pidroid_core::secrets::OAuthCredential::expired_shape("chatgpt", None),
+                ),
+            )
+            .unwrap();
+    }
+    put_default(
+        dir.path(),
+        &format!(r#"{{"provider":"{id}","modelId":"gpt-test","thinkingLevel":"off"}}"#),
+    );
+    let app = running(dir.path(), &server).await;
+    assert_eq!(
+        unavailable(app.new_conversation(None).await),
+        (
+            "gpt-test".to_owned(),
+            true,
+            UnavailableReason::SignInExpired
+        )
+    );
+    assert_eq!(
+        ui_error(app.new_conversation(None).await).1,
+        "The default model's provider needs you to sign in again."
+    );
+    force_model(&app, FIRST, "gpt-test", id).await;
+    assert_eq!(
+        unavailable(app.submit_text("hi", vec![]).await),
+        (
+            "gpt-test".to_owned(),
+            false,
+            UnavailableReason::SignInExpired
+        )
+    );
+    assert_eq!(
+        ui_error(app.submit_text("hi", vec![]).await).1,
+        "This conversation's provider needs you to sign in again."
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert!(bodies(&server).is_empty(), "a request reached the provider");
+}
+
 /// Spec C5: with a key and no stored default nothing is guessed. `new_conversation(None)` is
 /// refused with the no-default reason and creates nothing; a conversation started with an
 /// explicit pick stores no default; once a default is set, `new_conversation(None)` uses it.

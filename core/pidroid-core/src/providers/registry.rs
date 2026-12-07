@@ -6,21 +6,25 @@
 //! **Usable** (spec "Model routes and egress", C16): a built-in with a usable credential, or a
 //! custom provider with at least one model whose key is stored or that takes none. **Routed**
 //! (Decision 3): a built-in with a usable credential, and every saved custom provider, usable or
-//! not. A usable credential is an API key (C20; an `oauth` entry is no credential in 2g, plan
-//! Decision 16) bound exactly as the provider binds its key now: one bound elsewhere (a
-//! restore, a key whose base URL changed, a secret set by hand) is not that provider's.
+//! not. A usable credential is a stored one whose binding is exactly the row's binding for its
+//! method (`method_binding`) and whose kind fits that method: an API key for `api_key` and for
+//! an OAuth method that yields a key, an `oauth` entry of that method for one that yields
+//! tokens; and not expired. One bound elsewhere (a restore, a key whose base URL changed, a
+//! secret set by hand, a method the row does not list) is not that provider's.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
 use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
+use super::builtin::{AuthMethod, OAuthResult};
 use super::{
-    builtin, builtin_binding, builtin_route, row_origins, BUILTINS, PROVIDER_SECRET_PREFIX,
+    builtin, builtin_binding, builtin_route, method_binding, row_origins, BUILTINS,
+    PROVIDER_SECRET_PREFIX,
 };
 use crate::egress::routes::ModelRoute;
 use crate::egress::SecretBinding;
-use crate::secrets::CredentialKind;
+use crate::secrets::{CredentialKind, CredentialState};
 
 /// A provider's state for Settings (Copy, "Provider statuses"; Decision 9 for custom ones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +39,9 @@ pub enum ProviderStatus {
     KeyNeeded,
     /// A custom provider without models.
     NoModels,
-    /// Signed in (C20; a later phase, never in 2g).
+    /// Signed in through an OAuth method (C20).
     SignedIn,
-    /// The sign-in expired (C20; a later phase, never in 2g).
+    /// The sign-in expired and needs doing again (C20).
     Expired,
 }
 
@@ -56,27 +60,34 @@ impl ProviderStatus {
     }
 }
 
+/// A provider's counted credential: the method it was stored for and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCredential {
+    pub method: String,
+    pub state: CredentialState,
+}
+
 /// The providers and their credentials.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
     /// The saved custom providers, by name.
     pub customs: Vec<CustomProvider>,
-    /// Provider id → the kind of its stored credential, for credentials bound as the provider
-    /// binds them.
-    pub credentials: BTreeMap<String, CredentialKind>,
+    /// Provider id → its stored credential, for credentials bound as the provider binds them.
+    pub credentials: BTreeMap<String, ProviderCredential>,
 }
 
 impl Registry {
     /// The registry of `customs` and the stored secrets `stored` ([`crate::secrets::SecretStore::list`]):
-    /// a `provider-<id>` entry counts for a shipped built-in or a saved custom provider `<id>`;
-    /// an API key only when its binding is the provider's own. Other entries are ignored.
+    /// a `provider-<id>` entry counts for a shipped built-in or a saved custom provider `<id>`
+    /// when its binding is the one the provider gives that method and its kind fits the method.
+    /// Other entries are ignored.
     pub fn new(
         mut customs: Vec<CustomProvider>,
-        stored: Vec<(SecretBinding, CredentialKind)>,
+        stored: Vec<(SecretBinding, CredentialState)>,
     ) -> Self {
         customs.sort_by(|a, b| a.name.cmp(&b.name));
         let mut credentials = BTreeMap::new();
-        for (binding, kind) in stored {
+        for (binding, state) in stored {
             let Some(id) = binding
                 .name
                 .strip_prefix(PROVIDER_SECRET_PREFIX)
@@ -84,17 +95,34 @@ impl Registry {
             else {
                 continue;
             };
-            let own = match builtin(id) {
-                Some(b) => builtin_binding(b),
-                None => customs.iter().find(|c| c.id() == id).map(|c| c.binding()),
-            };
-            let Some(own) = own else { continue };
-            let counts = match kind {
-                CredentialKind::ApiKey => own == binding,
-                CredentialKind::Oauth => true,
+            let counts = match builtin(id) {
+                Some(b) => {
+                    method_binding(b, &binding.method).as_ref() == Some(&binding)
+                        && match b.method(&binding.method) {
+                            Some(AuthMethod::ApiKey(_)) => state.kind == CredentialKind::ApiKey,
+                            Some(AuthMethod::OAuth(m)) => match m.result {
+                                OAuthResult::Key => state.kind == CredentialKind::ApiKey,
+                                OAuthResult::Tokens => state.kind == CredentialKind::Oauth,
+                            },
+                            None => false,
+                        }
+                }
+                None => {
+                    state.kind == CredentialKind::ApiKey
+                        && customs
+                            .iter()
+                            .find(|c| c.id() == id)
+                            .is_some_and(|c| c.binding() == binding)
+                }
             };
             if counts {
-                credentials.insert(id.to_owned(), kind);
+                credentials.insert(
+                    id.to_owned(),
+                    ProviderCredential {
+                        method: binding.method.clone(),
+                        state,
+                    },
+                );
             }
         }
         Self {
@@ -109,9 +137,19 @@ impl Registry {
         self.customs.iter().find(|c| c.id() == id)
     }
 
-    /// Whether provider `id` has a credential egress sends: an API key in 2g.
+    /// Whether provider `id` has a counted credential that is not expired.
     pub fn has_usable_credential(&self, id: &str) -> bool {
-        self.credentials.get(id) == Some(&CredentialKind::ApiKey)
+        self.credentials.get(id).is_some_and(|c| !c.state.expired)
+    }
+
+    /// Whether provider `id`'s sign-in expired: counted, and needing a new sign-in.
+    pub fn is_expired(&self, id: &str) -> bool {
+        self.credentials.get(id).is_some_and(|c| c.state.expired)
+    }
+
+    /// The method of provider `id`'s counted credential.
+    pub fn active_method(&self, id: &str) -> Option<&str> {
+        self.credentials.get(id).map(|c| c.method.as_str())
     }
 
     /// The usable providers: built-ins in table order, then custom providers by name.
@@ -149,11 +187,16 @@ impl Registry {
     /// stored` / `No key needed`.
     pub fn status(&self, id: &str) -> Option<ProviderStatus> {
         let keyed = self.has_usable_credential(id);
-        if builtin(id).is_some() {
-            return Some(if keyed {
-                ProviderStatus::KeyStored
-            } else {
-                ProviderStatus::NoKey
+        if let Some(b) = builtin(id) {
+            let cred = self.credentials.get(id);
+            let oauth = cred.is_some_and(|c| {
+                matches!(b.method(&c.method), Some(AuthMethod::OAuth(_)))
+            });
+            return Some(match cred {
+                Some(c) if oauth && c.state.expired => ProviderStatus::Expired,
+                Some(_) if oauth => ProviderStatus::SignedIn,
+                Some(_) if keyed => ProviderStatus::KeyStored,
+                _ => ProviderStatus::NoKey,
             });
         }
         let c = self.custom(id)?;

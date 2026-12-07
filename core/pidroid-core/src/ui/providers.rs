@@ -374,20 +374,32 @@ fn no_provider(id: &str) -> AppError {
 /// Every provider of `reg` for Settings, built-ins first. `counts` is the running agent's model
 /// count per provider id (a built-in's `model_count`; empty while stopped).
 fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider> {
-    let methods = vec![UiAuthMethod {
+    let api_key = || UiAuthMethod {
         id: API_KEY_METHOD.into(),
         kind: UiAuthKind::ApiKey,
         label: "API key".into(),
-    }];
+    };
     let row =
         |id: String, name: String, kind: &str, origin: &str, takes_key: bool, model_count: u32| {
+            // A built-in's OAuth methods in table order, then `API key`; a custom one has the
+            // key alone.
+            let methods: Vec<UiAuthMethod> = builtin(&id)
+                .into_iter()
+                .flat_map(|b| b.oauth_methods())
+                .map(|m| UiAuthMethod {
+                    id: m.id.into(),
+                    kind: UiAuthKind::OAuth,
+                    label: m.label.into(),
+                })
+                .chain(std::iter::once(api_key()))
+                .collect();
             let status = reg.status(&id).expect("a provider of the registry");
             let has_key = reg.has_usable_credential(&id);
             UiProvider {
                 status: status.into(),
                 status_text: status.text().into(),
-                methods: methods.clone(),
-                active_method: has_key.then(|| API_KEY_METHOD.into()),
+                methods,
+                active_method: reg.active_method(&id).map(Into::into),
                 account_label: None,
                 key_hint: None,
                 key_help: None,

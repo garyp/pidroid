@@ -88,7 +88,7 @@ use crate::runtime::{
 use crate::providers::custom::{CustomProvider, CustomStore};
 use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
-use crate::secrets::{CredentialKind, SecretCipher, SecretError, SecretStore};
+use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
 use crate::ui::api::types::{UiConversationMeta, UiTemplate};
@@ -184,18 +184,6 @@ pub fn store_provider_key(
     Ok(())
 }
 
-/// The [`Registry`] of the saved custom providers `customs` and the secrets egress holds
-/// (`bindings`: API keys only, an `oauth` entry being no credential); a blank key counts as
-/// none.
-fn registry_of(customs: Vec<CustomProvider>, bindings: &[(SecretBinding, String)]) -> Registry {
-    let stored = bindings
-        .iter()
-        .filter(|(_, v)| !v.trim().is_empty())
-        .map(|(b, _)| (b.clone(), CredentialKind::ApiKey))
-        .collect();
-    Registry::new(customs, stored)
-}
-
 /// The [`Registry`] as it is now: `settings`' saved custom providers and the credentials
 /// stored, as [`Registry::new`] counts them.
 fn current_registry(settings: &Settings) -> Result<Registry, AgentError> {
@@ -219,8 +207,8 @@ pub struct AgentSecrets<'a> {
 }
 
 impl AgentSecrets<'_> {
-    /// Every binding with its credential's kind, by name. Never values.
-    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialKind)>, SecretError> {
+    /// Every binding with its credential's state, by name. Never values.
+    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialState)>, SecretError> {
         self.store.list()
     }
 
@@ -240,6 +228,16 @@ impl AgentSecrets<'_> {
         set.and(self.refresh())
     }
 
+    /// [`SecretStore::put_credential`], then refreshes egress.
+    pub fn put_credential(
+        &self,
+        binding: SecretBinding,
+        credential: Credential,
+    ) -> Result<(), SecretError> {
+        let put = self.store.put_credential(binding, credential);
+        put.and(self.refresh())
+    }
+
     /// [`SecretStore::remove`], then refreshes egress.
     pub fn remove(&self, name: &str) -> Result<(), SecretError> {
         let removed = self.store.remove(name);
@@ -255,13 +253,23 @@ impl AgentSecrets<'_> {
         self.live.replace_with(|| {
             let read = self.store.bindings_with_values();
             match &read {
-                Ok(bindings) => {
+                Ok(_) => {
                     let customs = self
                         .customs
                         .read()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
-                    apply_registry(&registry_of(customs, bindings), self.routes, self.broker);
+                    match self.store.list() {
+                        Ok(stored) => apply_registry(
+                            &Registry::new(customs, stored),
+                            self.routes,
+                            self.broker,
+                        ),
+                        Err(_) => {
+                            self.routes.replace(Vec::new());
+                            self.broker.set_model_providers(Vec::new());
+                        }
+                    }
                 }
                 Err(_) => {
                     self.routes.replace(Vec::new());
@@ -840,10 +848,11 @@ impl Agent {
         // Any usable provider boots (C21, Decision 8); none is required. An unreadable
         // `providers.json` fails the start rather than leave a provider's reach unknown.
         let bindings = secrets.bindings_with_values()?;
+        let stored = secrets.list()?;
         let customs = CustomStore::open(&data_dir.config_dir())?
             .providers()
             .to_vec();
-        let registry = registry_of(customs, &bindings);
+        let registry = Registry::new(customs, stored);
         if registry.usable().is_empty() {
             return Err(AgentError::MissingSecret);
         }

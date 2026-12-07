@@ -172,8 +172,12 @@ async fn whitespace_key_is_missing() {
         matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
         "{res:?}"
     );
-    // A blank one is stored, but start treats it as missing.
-    store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, "  ").unwrap();
+    // A blank one is refused too (the registry counts every stored key), so start finds none.
+    let res = store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, "  ");
+    assert!(
+        matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
+        "{res:?}"
+    );
     let res = Agent::start(cfg).await;
     assert!(
         matches!(res, Err(AgentError::MissingSecret)),

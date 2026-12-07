@@ -69,19 +69,42 @@ pub trait SecretCipher: Send + Sync {
     fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError>;
 }
 
-/// A stored credential (C20), tagged by `kind`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A stored credential (C20), tagged by `kind`. `Debug` is by hand: no secret prints (C22).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Credential {
-    /// A key the user entered: the only kind this build writes.
+    /// A key the user entered, or one a sign-in created (OpenRouter).
     ApiKey { key: Zeroizing<String> },
-    /// An OAuth sign-in's tokens (a later phase); parsed, never written, never sent.
+    /// An OAuth sign-in's tokens.
     Oauth(OAuthCredential),
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ApiKey { .. } => f
+                .debug_struct("ApiKey")
+                .field("key", &REDACTED)
+                .finish(),
+            Self::Oauth(c) => f.debug_tuple("Oauth").field(c).finish(),
+        }
+    }
+}
+
+/// What `Debug` prints in place of a secret.
+struct Redacted;
+const REDACTED: Redacted = Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 /// An OAuth sign-in's tokens (C20; upstream pi-ai `OAuthCredential`, `dist/auth/types.d.ts`
 /// L15–30): the access and refresh tokens, the access token's expiry, and non-secret details.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` is by hand: the tokens print as `<redacted>` (C22).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OAuthCredential {
     /// The auth method's id in the provider's row.
@@ -94,6 +117,41 @@ pub struct OAuthCredential {
     pub scopes: Option<Vec<String>>,
     /// Non-secret per-credential values a flow needs (an enterprise domain, an account id).
     pub meta: Option<BTreeMap<String, String>>,
+}
+
+impl std::fmt::Debug for OAuthCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthCredential")
+            .field("method", &self.method)
+            .field("access", &REDACTED)
+            .field("refresh", &REDACTED)
+            .field("expires_ms", &self.expires_ms)
+            .field("account", &self.account)
+            .field("scopes", &self.scopes)
+            .field("meta", &self.meta)
+            .finish()
+    }
+}
+
+impl OAuthCredential {
+    /// The shape a sign-in leaves when its refresh was refused for good (C20): no tokens, so
+    /// nothing is sent, and the registry reports `Sign in again`. Keeps `meta`.
+    pub fn expired_shape(method: &str, meta: Option<BTreeMap<String, String>>) -> Self {
+        Self {
+            method: method.to_string(),
+            access: Zeroizing::new(String::new()),
+            refresh: Zeroizing::new(String::new()),
+            expires_ms: 0,
+            account: None,
+            scopes: None,
+            meta,
+        }
+    }
+
+    /// Whether this is the expired shape's kind of entry: no refresh token to renew with.
+    fn is_expired(&self) -> bool {
+        self.refresh.is_empty()
+    }
 }
 
 /// Who signed in, as the provider names them.
@@ -117,6 +175,24 @@ impl Credential {
         match self {
             Self::ApiKey { .. } => CredentialKind::ApiKey,
             Self::Oauth(_) => CredentialKind::Oauth,
+        }
+    }
+}
+
+/// A stored credential's kind and whether it needs a new sign-in. Never a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialState {
+    pub kind: CredentialKind,
+    /// An `Oauth` entry with an empty refresh token (the expired shape).
+    pub expired: bool,
+}
+
+impl Credential {
+    /// The kind and expiry, without the secrets.
+    pub fn state(&self) -> CredentialState {
+        CredentialState {
+            kind: self.kind(),
+            expired: matches!(self, Self::Oauth(c) if c.is_expired()),
         }
     }
 }
@@ -157,20 +233,96 @@ impl SecretStore {
         self.store(binding, value, false)
     }
 
-    /// Test-only (plan Decision 16): stores `credential` of any kind, as [`Self::set`] does an API
-    /// key. No other API writes an `oauth` credential in 2g.
+    /// Stores `credential` of any kind under `binding.name`, in place of any entry of that name,
+    /// validated and with origins normalized as [`Self::set`] does, and audits `SecretChanged`.
+    pub fn put_credential(
+        &self,
+        binding: SecretBinding,
+        credential: Credential,
+    ) -> Result<(), SecretError> {
+        let binding = prepare(binding, &credential)?;
+        self.write_entry(binding, credential)
+    }
+
+    /// Test-only: [`Self::put_credential`].
     #[cfg(feature = "test-hooks")]
     pub fn debug_put_credential(
         &self,
         binding: SecretBinding,
         credential: Credential,
     ) -> Result<(), SecretError> {
-        let value = match &credential {
-            Credential::ApiKey { key } => key.as_str(),
-            Credential::Oauth(c) => c.access.as_str(),
+        self.put_credential(binding, credential)
+    }
+
+    /// Opens the one entry `name`: its binding and credential, `None` when absent.
+    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
+    pub(crate) fn credential(
+        &self,
+        name: &str,
+    ) -> Result<Option<(SecretBinding, Credential)>, SecretError> {
+        let entries = file::read_entries(&self.path)?;
+        let Some(entry) = entries.get(name) else {
+            return Ok(None);
         };
-        validate(&binding, value, false)?;
-        self.write_entry(binding, credential)
+        let e = self.open_entry(name, entry)?;
+        Ok(Some((e.binding, e.credential)))
+    }
+
+    /// Test-only: [`Self::credential`].
+    #[cfg(feature = "test-hooks")]
+    pub fn credential_for_test(
+        &self,
+        name: &str,
+    ) -> Result<Option<(SecretBinding, Credential)>, SecretError> {
+        self.credential(name)
+    }
+
+    /// Test-only: [`Self::replace_if`].
+    #[cfg(feature = "test-hooks")]
+    pub fn replace_if_for_test(
+        &self,
+        binding: SecretBinding,
+        new: Credential,
+        keep: impl FnOnce(Option<&Credential>) -> bool,
+    ) -> Result<bool, SecretError> {
+        self.replace_if(binding, new, keep)
+    }
+
+    /// Under the write lock, reads the entry `binding.name`, asks `keep` about its credential
+    /// (`None` when absent) and writes `new` only when `keep` says so. Returns whether it wrote.
+    /// Validates and normalizes as [`Self::put_credential`]; audits only when it wrote.
+    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
+    pub(crate) fn replace_if(
+        &self,
+        binding: SecretBinding,
+        new: Credential,
+        keep: impl FnOnce(Option<&Credential>) -> bool,
+    ) -> Result<bool, SecretError> {
+        let binding = prepare(binding, &new)?;
+        let name = binding.name.clone();
+        let entry = Entry {
+            binding,
+            credential: new,
+        };
+        let plain = Zeroizing::new(serde_json::to_vec(&entry).expect("entries serialize"));
+        drop(entry);
+        let sealed = self.cipher.seal(&plain, name.as_bytes())?;
+        let synced = {
+            let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let mut entries = file::read_entries(&self.path)?;
+            let current = match entries.get(&name) {
+                Some(e) => Some(self.open_entry(&name, e)?.credential),
+                None => None,
+            };
+            if !keep(current.as_ref()) {
+                return Ok(false);
+            }
+            entries.insert(name.clone(), STANDARD.encode(sealed));
+            file::replace(&self.path, &file::encode(entries))?;
+            file::sync_dir(&self.path)
+        };
+        self.audit(name, false);
+        synced.map(|()| true)
     }
 
     /// [`Self::set`] for a server the user marked as on their local network (an MCP server's
@@ -244,27 +396,32 @@ impl SecretStore {
         synced
     }
 
-    /// Every binding with its credential's kind, by name. Never values: bindings are sealed with
-    /// their credentials, so this opens each entry, and the credential is dropped (zeroized)
-    /// once its kind is read.
-    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialKind)>, SecretError> {
+    /// Every binding with its credential's state, by name. Never values: bindings are sealed
+    /// with their credentials, so this opens each entry, and the credential is dropped
+    /// (zeroized) once its state is read.
+    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialState)>, SecretError> {
         file::read_entries(&self.path)?
             .into_iter()
             .map(|(name, entry)| {
                 let e = self.open_entry(&name, &entry)?;
-                Ok((e.binding, e.credential.kind()))
+                Ok((e.binding, e.credential.state()))
             })
             .collect()
     }
 
-    /// Every API key binding with its opened key, by name, for egress. An `oauth` entry is no
-    /// credential in this build (plan Decision 16): left out, so its placeholder is refused.
+    /// Every binding with its opened value, by name, for egress: an API key's key, an `oauth`
+    /// entry's access token (Decision 4). The expired shape has none, so it is left out and its
+    /// placeholder is refused.
     pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError> {
         let mut out = Vec::new();
         for (name, entry) in file::read_entries(&self.path)? {
             let e = self.open_entry(&name, &entry)?;
-            if let Credential::ApiKey { key } = e.credential {
-                out.push((e.binding, key.to_string()));
+            let value = match &e.credential {
+                Credential::ApiKey { key } => key.to_string(),
+                Credential::Oauth(c) => c.access.to_string(),
+            };
+            if !value.is_empty() {
+                out.push((e.binding, value));
             }
         }
         Ok(out)
@@ -324,6 +481,25 @@ fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
     Ok(())
 }
 
+/// Validates `credential` under `binding` and returns the binding with bare origins. The expired
+/// shape (an `oauth` with no tokens) is valid; an empty API key is not.
+fn prepare(mut binding: SecretBinding, credential: &Credential) -> Result<SecretBinding, SecretError> {
+    match credential {
+        Credential::ApiKey { key } => validate(&binding, key, false)?,
+        Credential::Oauth(c) if c.access.is_empty() && c.refresh.is_empty() && c.expires_ms == 0 => {
+            // Validate the shape of the binding with a stand-in value; no token is stored.
+            validate(&binding, "-", false)?
+        }
+        Credential::Oauth(c) => validate(&binding, &c.access, false)?,
+    }
+    binding.origins = binding
+        .origins
+        .iter()
+        .filter_map(|o| normalized_origin(o))
+        .collect();
+    Ok(binding)
+}
+
 /// Refuses a binding egress could not apply as written, or a value that cannot be sent in a
 /// header. Messages name the binding, never the value. `local_network`: plain `http` origins
 /// are allowed ([`SecretStore::set_on_local_network`]).
@@ -374,9 +550,9 @@ fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), S
         {
             return invalid(format!("prefix {:?} is not allowed", slot.prefix));
         }
-        if value.is_empty() || HeaderValue::from_str(&format!("{}{value}", slot.prefix)).is_err() {
+        if value.trim().is_empty() || HeaderValue::from_str(&format!("{}{value}", slot.prefix)).is_err() {
             return invalid(format!(
-                "the value of {:?} is empty or not a valid header value",
+                "the value of {:?} is blank or not a valid header value",
                 b.name
             ));
         }

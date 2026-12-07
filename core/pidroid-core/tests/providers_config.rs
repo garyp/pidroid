@@ -15,13 +15,15 @@ use std::sync::Arc;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::routes::ModelRoute;
+use pidroid_core::egress::SecretBinding;
 use pidroid_core::mcp::McpError;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::custom::{
     normalize_base_url, CustomModel, CustomProvider, CustomStore, ProvidersError,
 };
-use pidroid_core::providers::registry::Registry;
-use pidroid_core::providers::{builtin, builtin_binding};
+use pidroid_core::providers::oauth::CHATGPT;
+use pidroid_core::providers::registry::{ProviderStatus, Registry};
+use pidroid_core::providers::{builtin, builtin_binding, method_binding, oauth_binding};
 use pidroid_core::secrets::{Credential, OAuthCredential, SecretCipher, SecretError, SecretStore};
 use pidroid_core::ui::api::types::{
     UiAuthKind, UiAuthMethod, UiMcpServerInput, UiProvider, UiProviderStatus,
@@ -1010,8 +1012,10 @@ async fn oauth_credential_not_usable() {
     );
 }
 
+/// Settings' methods: a built-in's OAuth methods in table order, then `API key`; a row without
+/// one, and every custom provider, has `API key` alone.
 #[tokio::test]
-async fn methods_api_key_only() {
+async fn ui_methods_order() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path()).await;
     app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
@@ -1020,20 +1024,125 @@ async fn methods_api_key_only() {
     app.save_custom_provider(keyed("y", "https://y.example"), None, None)
         .await
         .unwrap();
-    let api_key = UiAuthMethod {
-        id: "api_key".into(),
-        kind: UiAuthKind::ApiKey,
-        label: "API key".into(),
+    let method = |id: &str, kind, label: &str| UiAuthMethod {
+        id: id.into(),
+        kind,
+        label: label.into(),
     };
+    let api_key = method("api_key", UiAuthKind::ApiKey, "API key");
     let list = app.providers().await.unwrap();
-    assert!(list.len() >= 2);
-    for p in list {
-        assert_eq!(p.methods, [api_key.clone()], "{}", p.id);
+    for p in &list {
+        match p.id.as_str() {
+            "openai" => assert_eq!(
+                p.methods,
+                [
+                    method("chatgpt", UiAuthKind::OAuth, "Sign in with ChatGPT"),
+                    api_key.clone()
+                ]
+            ),
+            "openrouter" => assert_eq!(
+                p.methods,
+                [
+                    method(
+                        "openrouter_oauth",
+                        UiAuthKind::OAuth,
+                        "Sign in with OpenRouter"
+                    ),
+                    api_key.clone()
+                ]
+            ),
+            _ => assert_eq!(p.methods, [api_key.clone()], "{}", p.id),
+        }
         let active = p.has_key.then(|| "api_key".to_string());
         assert_eq!(p.active_method, active, "{}", p.id);
         assert_eq!(p.account_label, None);
     }
+    let anthropic = list.iter().find(|p| p.id == "anthropic").unwrap();
+    assert_eq!(anthropic.methods, [api_key]);
     app.shutdown().await.unwrap();
+}
+
+/// A `Registry` of `customs`-free state with `credential` stored under `binding`.
+fn registry_with(binding: SecretBinding, credential: Credential) -> Registry {
+    let dir = tempfile::tempdir().unwrap();
+    let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+    let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy);
+    secrets.put_credential(binding, credential).unwrap();
+    Registry::new(Vec::new(), secrets.list().unwrap())
+}
+
+fn chatgpt_tokens(refresh: &str) -> Credential {
+    Credential::Oauth(OAuthCredential {
+        method: "chatgpt".into(),
+        access: Zeroizing::new("test-access".into()),
+        refresh: Zeroizing::new(refresh.into()),
+        expires_ms: i64::MAX,
+        account: None,
+        scopes: None,
+        meta: None,
+    })
+}
+
+#[test]
+fn signed_in_credential_counted() {
+    let b = builtin("openai").unwrap();
+    let reg = registry_with(oauth_binding(b, &CHATGPT), chatgpt_tokens("test-refresh"));
+    let s = reg.status("openai").unwrap();
+    assert_eq!((s, s.text()), (ProviderStatus::SignedIn, "Signed in"));
+    assert!(reg.has_usable_credential("openai"));
+    assert!(!reg.is_expired("openai"));
+    assert_eq!(reg.active_method("openai"), Some("chatgpt"));
+    let route = reg.routes().into_iter().find(|r| r.provider == "openai");
+    assert_eq!(route.unwrap().origin, "https://api.openai.com");
+    assert!(reg.routed().contains(&"openai".to_string()));
+}
+
+#[test]
+fn openrouter_key_from_sign_in() {
+    let b = builtin("openrouter").unwrap();
+    let reg = registry_with(
+        method_binding(b, "openrouter_oauth").unwrap(),
+        Credential::ApiKey {
+            key: Zeroizing::new(TEST_KEY.into()),
+        },
+    );
+    assert_eq!(reg.status("openrouter"), Some(ProviderStatus::SignedIn));
+    assert!(reg.has_usable_credential("openrouter"));
+    assert_eq!(reg.active_method("openrouter"), Some("openrouter_oauth"));
+}
+
+#[test]
+fn expired_credential() {
+    let b = builtin("openai").unwrap();
+    let reg = registry_with(
+        oauth_binding(b, &CHATGPT),
+        Credential::Oauth(OAuthCredential::expired_shape("chatgpt", None)),
+    );
+    let s = reg.status("openai").unwrap();
+    assert_eq!((s, s.text()), (ProviderStatus::Expired, "Sign in again"));
+    assert!(reg.is_expired("openai"));
+    assert!(!reg.has_usable_credential("openai"));
+    assert!(reg.routes().iter().all(|r| r.provider != "openai"));
+    assert!(!reg.routed().contains(&"openai".to_string()));
+}
+
+/// A method the row does not list, or a kind that does not fit the method, counts for nothing.
+#[test]
+fn unlisted_method_ignored() {
+    let anthropic = builtin("anthropic").unwrap();
+    let mut b = builtin_binding(anthropic).unwrap();
+    b.method = "chatgpt".into();
+    let reg = registry_with(b.clone(), chatgpt_tokens("test-refresh"));
+    assert_eq!(reg.status("anthropic"), Some(ProviderStatus::NoKey));
+    let reg = registry_with(
+        b,
+        Credential::ApiKey {
+            key: Zeroizing::new(TEST_KEY.into()),
+        },
+    );
+    assert_eq!(reg.status("anthropic"), Some(ProviderStatus::NoKey));
+    assert!(!reg.has_usable_credential("anthropic"));
 }
 
 /// C16 and Decision 3: a saved custom provider has its route, and `model:` for it is allowed,

@@ -13,8 +13,9 @@ use pidroid_core::egress::{
 use pidroid_core::mcp::{McpAuth, McpServer};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::{
-    ApiPreset, Credential, CredentialKind, FileKeyCipher, KeyWrapper, OAuthAccount,
-    OAuthCredential, PlainKey, SecretCipher, SecretError, SecretStore, KEY_FILE, SECRETS_FILE,
+    ApiPreset, Credential, CredentialKind, CredentialState, FileKeyCipher, KeyWrapper,
+    OAuthAccount, OAuthCredential, PlainKey, SecretCipher, SecretError, SecretStore, KEY_FILE,
+    SECRETS_FILE,
 };
 use zeroize::Zeroizing;
 
@@ -48,8 +49,14 @@ fn binding(name: &str) -> SecretBinding {
 }
 
 /// `b` listed as an API key.
-fn key(b: SecretBinding) -> (SecretBinding, CredentialKind) {
-    (b, CredentialKind::ApiKey)
+fn key(b: SecretBinding) -> (SecretBinding, CredentialState) {
+    (
+        b,
+        CredentialState {
+            kind: CredentialKind::ApiKey,
+            expired: false,
+        },
+    )
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -898,10 +905,10 @@ fn oauth_credential_round_trip() {
     assert!(serde_json::from_value::<Credential>(extra).is_err());
 }
 
-/// Decision 16: an `oauth` entry is listed as such, but egress gets no value for it: its
-/// placeholder is refused like an unbound one. The file still reopens.
+/// Decision 4: an `oauth` entry is listed as such and egress gets its access token as the value,
+/// so its placeholder substitutes like a key's. The file reopens.
 #[test]
-fn oauth_entry_is_no_credential() {
+fn oauth_in_bindings_with_values() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
@@ -911,21 +918,238 @@ fn oauth_entry_is_no_credential() {
         .unwrap();
     assert_eq!(
         store.list().unwrap(),
-        vec![key(binding("k")), (binding("o"), CredentialKind::Oauth)]
+        vec![
+            key(binding("k")),
+            (
+                binding("o"),
+                CredentialState {
+                    kind: CredentialKind::Oauth,
+                    expired: false
+                }
+            )
+        ]
     );
     let values = store.bindings_with_values_for_test().unwrap();
-    assert_eq!(values, vec![(binding("k"), VALUE.to_string())]);
-    let mut r = request(&[("x-api-key", "pidroid-secret:o")]);
-    let err = check_and_substitute(&mut r, &values)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.starts_with("PlaceholderMisuse: pidroid-secret:o"),
-        "{err}"
+    assert_eq!(
+        values,
+        vec![
+            (binding("k"), VALUE.to_string()),
+            (binding("o"), "test-access".to_string())
+        ]
     );
-    assert!(!err.contains("test-access"), "{err}");
+    let mut r = request(&[("x-api-key", "pidroid-secret:o")]);
+    check_and_substitute(&mut r, &values).unwrap();
+    assert_eq!(r.headers[0].value, "test-access");
     let (_policy, reopened) = store_at(root, "keys");
     assert_eq!(reopened.list().unwrap().len(), 2);
+}
+
+/// C20: the expired shape (no tokens) is a valid credential, listed as expired, and gives egress
+/// no value; an empty API key is still refused.
+#[test]
+fn expired_shape_validates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let meta = BTreeMap::from([("clientId".to_string(), "c".to_string())]);
+    store
+        .put_credential(
+            binding("provider-openai"),
+            Credential::Oauth(OAuthCredential::expired_shape("chatgpt", Some(meta))),
+        )
+        .unwrap();
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].1,
+        CredentialState {
+            kind: CredentialKind::Oauth,
+            expired: true
+        }
+    );
+    assert!(store.bindings_with_values_for_test().unwrap().is_empty());
+}
+
+#[test]
+fn empty_api_key_still_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let empty = Credential::ApiKey {
+        key: Zeroizing::new(String::new()),
+    };
+    assert!(matches!(
+        store.put_credential(binding("k"), empty),
+        Err(SecretError::InvalidBinding(_))
+    ));
+    assert!(matches!(
+        store.set(binding("k"), ""),
+        Err(SecretError::InvalidBinding(_))
+    ));
+    assert!(store.list().unwrap().is_empty());
+}
+
+/// `list` reports kind and expiry, never a value.
+#[test]
+fn list_reports_state_no_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    store.set(binding("a"), "MARK-KEY").unwrap();
+    store
+        .put_credential(
+            binding("b"),
+            Credential::Oauth(OAuthCredential {
+                access: Zeroizing::new("MARK-ACCESS".into()),
+                refresh: Zeroizing::new("MARK-REFRESH".into()),
+                ..match oauth(false) {
+                    Credential::Oauth(c) => c,
+                    _ => unreachable!(),
+                }
+            }),
+        )
+        .unwrap();
+    let out = format!("{:?} {:#?}", store.list().unwrap(), store.list().unwrap());
+    for marker in ["MARK-KEY", "MARK-ACCESS", "MARK-REFRESH"] {
+        assert!(!out.contains(marker), "{out}");
+    }
+}
+
+/// An API key entry replaced by an `oauth` one under the same name: the file holds one entry.
+#[test]
+fn put_credential_replaces_atomically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("provider-openai"), VALUE).unwrap();
+    store
+        .put_credential(binding("provider-openai"), oauth(true))
+        .unwrap();
+    assert_eq!(sealed_json(root)["secrets"].as_object().unwrap().len(), 1);
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].1.kind, CredentialKind::Oauth);
+    assert!(!root.join("keys").read_dir().unwrap().any(|e| e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .contains("tmp")));
+}
+
+/// C22: no marker of a secret reaches `Debug` output, plain or pretty.
+#[test]
+fn debug_output_redacts_tokens() {
+    let o = OAuthCredential {
+        method: "m".into(),
+        access: Zeroizing::new("MARK-ACCESS".into()),
+        refresh: Zeroizing::new("MARK-REFRESH".into()),
+        expires_ms: 1,
+        account: None,
+        scopes: None,
+        meta: None,
+    };
+    let values: Vec<String> = vec![
+        format!(
+            "{:?}",
+            Credential::ApiKey {
+                key: Zeroizing::new("MARK-KEY".into())
+            }
+        ),
+        format!(
+            "{:#?}",
+            Credential::ApiKey {
+                key: Zeroizing::new("MARK-KEY".into())
+            }
+        ),
+        format!("{:?}", Credential::Oauth(o.clone())),
+        format!("{:#?}", Credential::Oauth(o.clone())),
+        format!("{o:?}"),
+        format!("{o:#?}"),
+    ];
+    for out in values {
+        for marker in ["MARK-KEY", "MARK-ACCESS", "MARK-REFRESH"] {
+            assert!(!out.contains(marker), "{out}");
+        }
+        assert!(out.contains("<redacted>"), "{out}");
+    }
+}
+
+/// F1: `credential` opens one entry with its meta; an absent name is `None`.
+#[test]
+fn credential_reads_one_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let meta = BTreeMap::from([("clientId".to_string(), "c".to_string())]);
+    let cred = Credential::Oauth(OAuthCredential {
+        meta: Some(meta.clone()),
+        ..match oauth(false) {
+            Credential::Oauth(c) => c,
+            _ => unreachable!(),
+        }
+    });
+    store
+        .put_credential(binding("provider-openai"), cred.clone())
+        .unwrap();
+    store.set(binding("other"), VALUE).unwrap();
+    let (b, got) = store
+        .credential_for_test("provider-openai")
+        .unwrap()
+        .unwrap();
+    assert_eq!(b.name, "provider-openai");
+    assert_eq!(got, cred);
+    assert!(store.credential_for_test("absent").unwrap().is_none());
+}
+
+/// F1: `replace_if` decides under the write lock.
+#[test]
+fn replace_if_compares_under_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    let store = Arc::new(store);
+    let b = || binding("provider-openai");
+    store.set(b(), VALUE).unwrap();
+    // `keep` false: untouched.
+    assert!(!store
+        .replace_if_for_test(b(), oauth(false), |_| false)
+        .unwrap());
+    assert_eq!(store.list().unwrap()[0].1.kind, CredentialKind::ApiKey);
+    // `keep` sees the current credential; true writes.
+    let seen = store
+        .replace_if_for_test(
+            b(),
+            oauth(false),
+            |c| matches!(c, Some(Credential::ApiKey { key }) if key.as_str() == VALUE),
+        )
+        .unwrap();
+    assert!(seen);
+    assert_eq!(store.list().unwrap()[0].1.kind, CredentialKind::Oauth);
+    // Removed first: `keep` sees `None`.
+    store.remove("provider-openai").unwrap();
+    let mut saw_none = false;
+    assert!(store
+        .replace_if_for_test(b(), oauth(false), |c| {
+            saw_none = c.is_none();
+            true
+        })
+        .unwrap());
+    assert!(saw_none);
+    // A `remove` that starts while `keep` runs waits for the write.
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let remover = {
+        let (store, barrier) = (store.clone(), barrier.clone());
+        std::thread::spawn(move || {
+            barrier.wait();
+            store.remove("provider-openai").unwrap();
+        })
+    };
+    let wrote = store
+        .replace_if_for_test(b(), oauth(true), |_| {
+            barrier.wait();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            true
+        })
+        .unwrap();
+    assert!(wrote);
+    remover.join().unwrap();
+    assert!(store.list().unwrap().is_empty());
 }
 
 /// `set` writes the `api_key` kind; the sealed entry is `{binding, credential}`.

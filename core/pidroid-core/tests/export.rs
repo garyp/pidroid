@@ -18,7 +18,9 @@ use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::{builtin, builtin_binding};
-use pidroid_core::secrets::{ApiPreset, CredentialKind, SecretStore, KEY_FILE, SECRETS_FILE};
+use pidroid_core::secrets::{
+    ApiPreset, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
+};
 use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;
 use test_support::{ScriptedServer, Step};
@@ -634,7 +636,13 @@ async fn restore_keeps_device_secrets() {
     let secrets = SecretStore::open(dir.secrets_file(), cipher, policy);
     assert_eq!(
         secrets.list().unwrap(),
-        vec![(binding, CredentialKind::ApiKey)]
+        vec![(
+            binding,
+            CredentialState {
+                kind: CredentialKind::ApiKey,
+                expired: false
+            }
+        )]
     );
 }
 
