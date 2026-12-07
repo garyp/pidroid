@@ -64,7 +64,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 50;
+const _expected = 53;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1233,6 +1233,61 @@ Future<UiProvider> journeyB() async {
 /// The conversation `provider_second_builtin` (J37) made (`provider_no_fallback` opens it
 /// again).
 String? _j37Conversation;
+
+/// The conversations `sign_in_openrouter` (J42) and `sign_in_chatgpt` (J43) made (J44 and J45
+/// open them again).
+String? _j42Conversation;
+String? _j43Conversation;
+
+/// A mock OAuth server arm (`mockArmOAuth`, a test-hooks op): see `jni/debug.rs`.
+Future<void> mockArmOAuth(String arm, {int? expiresIn}) async {
+  final out = await _debug.invokeMethod<String>('debugCall', {
+    'op': 'mockArmOAuth',
+    'args': jsonEncode({'arm': arm, 'expiresIn': ?expiresIn}),
+  });
+  if (out == null || out.contains('"error"')) {
+    throw StateError('mockArmOAuth $arm: $out');
+  }
+}
+
+/// Opens the conversation [id], titled [title] by its first message, from the drawer.
+Future<void> openConversationById(
+  WidgetTester tester,
+  String id,
+  String title,
+) async {
+  await openDrawer(tester);
+  await tap(tester, await drawerRow(tester, title, exact: true));
+  await waitUntil(tester, () => _conv?.conversationId == id, '"$title" shown');
+  await drawerClosed(tester);
+}
+
+/// On a provider's page: `Sign in with ChatGPT` through the browser (the mock's `Allow`, the
+/// listener's success page, `Return to PiDroid`), then `Signed in to <name>.` and the method's
+/// status `Signed in`. Frames are pumped by time while the waiting sheet shows. J42 shows why
+/// the links are pressed, not tapped.
+Future<void> signInWithChatGpt(WidgetTester tester, String name) async {
+  final away = _lifecycle.away;
+  drive(
+    'press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
+    'press Return to PiDroid',
+  );
+  await tapAway(tester, find.widgetWithText(ListTile, 'Sign in with ChatGPT'));
+  await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+  await waitFor(
+    tester,
+    find.text('Signed in to $name.'),
+    timeout: const Duration(seconds: 30),
+  );
+  await waitFor(
+    tester,
+    find.descendant(
+      of: find.widgetWithText(ListTile, 'Sign in with ChatGPT'),
+      matching: find.text('Signed in'),
+    ),
+  );
+  await snackbarGone(tester);
+}
 
 const _journeyA = String.fromEnvironment(
   'PIDROID_JOURNEY_A',
@@ -3418,7 +3473,7 @@ void journeys() {
 
   // Plan 2g Task 15 and plan 2h: providers and sign-in (J37–J45). They run last before the
   // budget and export checks: J39 changes the default, J41 removes every built-in key, and
-  // J42–J45 leave no built-in credential behind (export_restore's continuation assumes J41's
+  // J45 signs out of both sign-in providers, leaving no built-in credential behind (export_restore's continuation assumes J41's
   // providers).
 
   pidroidTest('provider_second_builtin', (tester) async {
@@ -3719,9 +3774,8 @@ void journeys() {
   pidroidTest('sign_in_openrouter', (tester) async {
     // J42: sign in with OpenRouter in the browser (a Custom Tab on the mock's `/auth` page,
     // rewritten to the test-support server in the debug build), back through `Return to
-    // PiDroid`; a turn on an OpenRouter model answers with the key the exchange made. Until
-    // J45 signs out of both providers (plan 2h Task 13), this journey signs out of
-    // OpenRouter at its end, so the export check still sees J41's providers.
+    // PiDroid`; a turn on an OpenRouter model answers with the key the exchange made. J45 signs
+    // out of both providers.
     final g = RustGateway();
     final row = (await g.providers()).firstWhere((p) => p.id == 'openrouter');
     final name = row.name;
@@ -3766,26 +3820,187 @@ void journeys() {
       statsBadge(name),
       timeout: const Duration(seconds: 10),
     );
+    _j42Conversation = _conv!.conversationId;
     final before = _answers().length;
-    await send(tester, 'hello');
+    await send(tester, 'hello openrouter');
     // The mock checked the key its `/api/v1/auth/keys` exchange issued.
     await waitAnswer(tester, before, 'auth ok');
-    // Signed out again (moves to J45 with plan 2h Task 13).
+  });
+
+  pidroidTest('sign_in_chatgpt', (tester) async {
+    // J43: sign in with ChatGPT. The first attempt is cancelled from the waiting sheet (the
+    // browser is sent Back first): the cancel frees port 1455, so the second start binds it
+    // again. The second attempt goes through the browser; a turn on an OpenAI model answers
+    // with the access token the mock issued.
+    final g = RustGateway();
+    final row = (await g.providers()).firstWhere((p) => p.id == 'openai');
+    final name = row.name;
+    await startApp(tester);
     await openSettings(tester, 'Providers');
     await openProvider(tester, name);
-    await tap(tester, find.widgetWithText(OutlinedButton, 'Sign out'));
-    await tap(
+    var away = _lifecycle.away;
+    drive('expect Allow ; back');
+    await tapAway(
       tester,
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.widgetWithText(FilledButton, 'Sign out'),
+      find.widgetWithText(ListTile, 'Sign in with ChatGPT'),
+    );
+    await awayAndBack(tester, away);
+    await waitFor(tester, find.text('Waiting for $name in your browser…'));
+    await tap(tester, find.widgetWithText(TextButton, 'Cancel'));
+    await waitFor(tester, find.text('Sign-in cancelled.'));
+    await snackbarGone(tester);
+    await signInWithChatGpt(tester, name);
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    final model = (await listedModels(tester, row.id)).first;
+    await openNewConversation(tester);
+    _j43Conversation = _conv!.conversationId;
+    await openModelPicker(tester);
+    await pickModel(tester, model, model.thinkingLevels.first);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      statsBadge(name),
+      timeout: const Duration(seconds: 10),
+    );
+    final before = _answers().length;
+    await send(tester, 'hello chatgpt');
+    await waitAnswer(tester, before, 'auth ok');
+  });
+
+  pidroidTest('sign_in_expired_again', (tester) async {
+    // J44: a sign-in whose access token is already due (`expires_in` 60 is inside the five
+    // minute margin) and whose refresh the server refuses (`invalid_grant`): the turn fails with
+    // `sign_in_expired`, the runtime drops the provider at its next input, so Send opens the
+    // required picker with the sign-in reason, and OpenAI's status reads `Sign in again`.
+    // Signing in again (the same method: no replace dialog) restores it.
+    final g = RustGateway();
+    final row = (await g.providers()).firstWhere((p) => p.id == 'openai');
+    final name = row.name;
+    final id = _j43Conversation;
+    if (id == null) throw StateError('J43 made no conversation');
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    await openProvider(tester, name);
+    await mockArmOAuth('expires_in', expiresIn: 60);
+    await signInWithChatGpt(tester, name);
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    await mockArmOAuth('invalid_grant');
+    await openConversationById(tester, id, 'hello chatgpt');
+    final before = _answers().length;
+    await send(tester, 'hello expired');
+    // The refused request's text (Rust's `sign_in_expired`) in the failed run.
+    await waitFor(
+      tester,
+      find.textContaining(
+        'needs you to sign in again in Settings → Providers.',
+      ),
+      timeout: const Duration(seconds: 60),
+    );
+    await send(tester, 'hello again');
+    await waitFor(
+      tester,
+      inSheet(
+        find.text("This conversation's provider needs you to sign in again."),
       ),
     );
-    await waitFor(tester, find.text('Signed out of $name.'));
-    final after = (await g.providers()).firstWhere((p) => p.id == row.id);
-    if (after.hasKey) throw StateError('$name still holds a credential');
+    await closeSheet(tester);
+    await openSettings(tester, 'Providers');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.widgetWithText(ListTile, name),
+        matching: find.text('Sign in again'),
+      ),
+    );
+    await openProvider(tester, name);
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Sign in with ChatGPT'),
+        matching: find.text('Sign in again'),
+      ),
+    );
+    // Later sign-ins last an hour again.
+    await mockArmOAuth('expires_in', expiresIn: 3600);
+    await signInWithChatGpt(tester, name);
     await settledBack(tester); // the provider's page
-    await snackbarGone(tester);
+    await settledBack(tester); // Providers
+    await openConversationById(tester, id, 'hello chatgpt');
+    await send(tester, 'hello renewed');
+    await waitAnswer(tester, before, 'auth ok');
+  });
+
+  pidroidTest('sign_out_both', (tester) async {
+    // J45: signs out of both sign-in providers, so no built-in credential is left for the
+    // export check; J42's and J43's conversations ask for another model.
+    final g = RustGateway();
+    final rows = await g.providers();
+    final names = [
+      (rows.firstWhere((p) => p.id == 'openrouter').name, true),
+      (rows.firstWhere((p) => p.id == 'openai').name, false),
+    ];
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    for (final (name, extra) in names) {
+      await openProvider(tester, name);
+      await tap(tester, find.widgetWithText(OutlinedButton, 'Sign out'));
+      final dialog = find.byType(AlertDialog);
+      await waitFor(
+        tester,
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('Sign out of $name?'),
+        ),
+      );
+      final line = find.descendant(
+        of: dialog,
+        matching: find.textContaining('delete it at openrouter.ai/keys'),
+      );
+      if ((line.evaluate().isNotEmpty) != extra) {
+        throw StateError(
+          'the $name dialog ${extra ? 'lacks' : 'holds'} the key line',
+        );
+      }
+      await tap(
+        tester,
+        find.descendant(
+          of: dialog,
+          matching: find.widgetWithText(FilledButton, 'Sign out'),
+        ),
+      );
+      await waitFor(tester, find.text('Signed out of $name.'));
+      await settledBack(tester); // the provider's page
+      await snackbarGone(tester);
+    }
+    for (final (name, _) in names) {
+      await waitFor(
+        tester,
+        find.descendant(
+          of: find.widgetWithText(ListTile, name),
+          matching: find.text('No key'),
+        ),
+      );
+    }
+    for (final (id, title) in [
+      (_j42Conversation, 'hello openrouter'),
+      (_j43Conversation, 'hello chatgpt'),
+    ]) {
+      if (id == null) throw StateError('no conversation for "$title"');
+      await openConversationById(tester, id, title);
+      await send(tester, 'hello signed out');
+      await waitFor(
+        tester,
+        inSheet(
+          find.text(
+            "This conversation's provider has no key. Add one in Settings → Providers, or "
+            'choose another model.',
+          ),
+        ),
+      );
+      await closeSheet(tester);
+    }
   });
 
   pidroidTest('budget_counts_requests', (tester) async {

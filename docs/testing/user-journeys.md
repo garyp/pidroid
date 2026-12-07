@@ -708,13 +708,45 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
   `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
   and `DRIVE` taps `Return to PiDroid`. The two links are reached by keyboard (`press`: Tab, then Enter): Chrome
-  reports a web node's bounds in CSS pixels from the web view's corner, so a tap at them misses. Then a new conversation, pick an OpenRouter model, and send `hello`.
-  Until plan 2h Task 13 moves it into J45, the journey ends by signing out of OpenRouter (`Sign out` → `Sign out`),
-  so the export check still sees J41's providers.
-- **Expected:** `Signed in to OpenRouter.`; the status is `Signed in`; the answer holds `auth ok`. After the sign-out,
-  `Signed out of OpenRouter.` and OpenRouter holds no credential.
+  reports a web node's bounds in CSS pixels from the web view's corner, so a tap at them misses. Then a new conversation, pick an OpenRouter model, and send `hello openrouter`.
+  The journey ends signed in; J45 signs out.
+- **Expected:** `Signed in to OpenRouter.`; the status is `Signed in`; the answer holds `auth ok`.
 - **Crosses:** UI → frb → core (session, listener, exchange) → Android (`SignInService`, Custom Tab,
   `SignInReturnActivity`) → Chrome → mock.
+
+### J43. Sign in with ChatGPT
+
+- **Preconditions:** J42's data dir (OpenRouter signed in; OpenAI has no credential).
+- **Steps:** Settings → Providers → OpenAI → `Sign in with ChatGPT`. `DRIVE` waits for the mock's `Allow` and
+  presses Back, so the app returns with the waiting sheet open; tap `Cancel`. Start again; `DRIVE` presses `Allow`,
+  then `Return to PiDroid` (as J42). Then a new conversation, an OpenAI model, send `hello chatgpt`.
+- **Expected:** `Sign-in cancelled.`, and the cancel frees port 1455 (the second start succeeds); `Signed in to
+  OpenAI.`; the status is `Signed in`; the answer holds `auth ok`.
+- **Crosses:** UI → frb → core (session, fixed-port listener, token exchange, refresh) → Android (`SignInService`,
+  Custom Tab, `SignInReturnActivity`) → Chrome → mock.
+
+### J44. A sign-in that expires again
+
+- **Preconditions:** J43's data dir and conversation.
+- **Steps:** debug op `mockArmOAuth` `expires_in` 60, then sign in with ChatGPT as in J43 (the same method: no replace
+  dialog). `mockArmOAuth` `invalid_grant`. Open J43's conversation and send `hello expired`, then send again.
+  Providers → OpenAI. Reset `expires_in` to 3600, sign in again; send in the same conversation.
+- **Expected:** the first turn fails with Rust's `sign_in_expired` text (`OpenAI needs you to sign in again in
+  Settings → Providers.`), which proves the refresh was refused and the stored sign-in dropped; the second Send opens
+  the required picker with `This conversation's provider needs you to sign in again.`; OpenAI's status is `Sign in
+  again`; after the new sign-in it is `Signed in` and a new send answers `auth ok`.
+- **Crosses:** UI → frb → core (refresh, the expired shape, egress refusal, the required picker) → mock (debug op).
+
+### J45. Sign out of both
+
+- **Preconditions:** J44's data dir (OpenRouter and OpenAI signed in).
+- **Steps:** Settings → Providers → OpenRouter → `Sign out`; the dialog shows `Sign out of OpenRouter?` and the line
+  that the key stays on the OpenRouter account; `Sign out`. OpenAI → `Sign out` (no key line) → `Sign out`. Then open
+  J42's and J43's conversations and send in each.
+- **Expected:** `Signed out of OpenRouter.` and `Signed out of OpenAI.`; both statuses `No key`; each conversation opens
+  the required picker with `This conversation's provider has no key. Add one in Settings → Providers, or choose
+  another model.` No built-in credential is left for `export_restore`.
+- **Crosses:** UI → frb → core (sign-out, the registry) → the required picker.
 
 ## Coverage
 
@@ -849,6 +881,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_rules` |
 | J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_only` (every built-in key removed in place of a fresh install) |
 | J42 Sign in with OpenRouter | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_openrouter` |
+| J43 Sign in with ChatGPT | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_chatgpt` |
+| J44 A sign-in that expires again | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_expired_again` |
+| J45 Sign out of both | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_out_both` |
 
 ### Run notes
 

@@ -10,7 +10,7 @@ use ::jni::objects::{JObject, JString};
 use ::jni::EnvUnowned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use test_support::mock_provider::{MockProvider, MOCK_PORT};
+use test_support::mock_provider::{MockProvider, OAuthArm, MOCK_PORT};
 
 use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
@@ -304,6 +304,29 @@ fn image_prepare(core: &Core, a: ImagePrepareArgs) -> Result<Value, String> {
     Ok(reply)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthArmArgs {
+    arm: String,
+    expires_in: Option<i64>,
+}
+
+fn oauth_arm(a: OAuthArmArgs) -> Result<OAuthArm, String> {
+    Ok(match a.arm.as_str() {
+        "invalid_grant" => OAuthArm::InvalidGrant,
+        "not_eligible" => OAuthArm::NotEligible,
+        "missing_scope" => OAuthArm::MissingScope,
+        "missing_id_token" => OAuthArm::MissingIdToken,
+        "no_refresh_token" => OAuthArm::NoRefreshToken,
+        "server_error" => OAuthArm::ServerError,
+        "expires_in" => OAuthArm::ExpiresIn(
+            a.expires_in
+                .ok_or("mockArmOAuth: expires_in needs expiresIn")?,
+        ),
+        other => return Err(format!("mockArmOAuth: unknown arm {other:?}")),
+    })
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
@@ -312,6 +335,16 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
             m.arm_stall();
             json!({})
         }),
+        // The mock OAuth server's next token-route behavior (plan 2h): `arm` is one of
+        // `invalid_grant`, `not_eligible`, `missing_scope`, `missing_id_token`, `no_refresh_token`,
+        // `server_error`, `expires_in` (with `expiresIn` seconds).
+        "mockArmOAuth" => {
+            let arm = oauth_arm(parse(op, args)?)?;
+            with_mock(|m| {
+                m.arm_oauth(arm);
+                json!({})
+            })
+        }
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
         "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),
