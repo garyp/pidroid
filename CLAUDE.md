@@ -67,3 +67,8 @@
 - During Phase 4 planning and review, consult a subagent on the `fable` model when it would help, especially to
   weigh the importance and priority of risks and open issues (§9 rows, deferred review minors, adversarial findings).
 - Fable advises; the controller stays the owner and decision maker. Record its advice and the ruling taken.
+
+## Copy and error messages (owner, 2026-12-07)
+
+- Add or change user-facing text, including error messages, whenever needed, without owner approval. Ask the owner
+  only when there is a specific reason their input is needed (e.g. legal, brand or policy wording).
