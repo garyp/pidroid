@@ -1412,3 +1412,38 @@ async fn save_custom_provider_recovers_failed() {
     assert!(ids.contains(&"custom-lan".to_string()), "{ids:?}");
     app.shutdown().await.unwrap();
 }
+
+/// `boot_providers` tells the runtime how a signed-in built-in's credential arrives (C19): `oauth` for tokens,
+/// `api_key` for a key (an OpenRouter sign-in is a key), and neither placeholder nor kind once expired.
+#[test]
+fn boot_providers_credential_kind() {
+    let entry = |reg: &Registry, id: &str| {
+        reg.boot_providers()
+            .into_iter()
+            .find(|p| p["id"] == id)
+            .unwrap()
+    };
+    let openai = builtin("openai").unwrap();
+    let reg = registry_with(oauth_binding(openai, &CHATGPT), chatgpt_tokens("test-refresh"));
+    let p = entry(&reg, "openai");
+    assert_eq!(p["credential"], "oauth");
+    assert_eq!(p["placeholder"], "pidroid-secret:provider-openai");
+
+    let router = builtin("openrouter").unwrap();
+    let reg = registry_with(
+        method_binding(router, "openrouter_oauth").unwrap(),
+        Credential::ApiKey {
+            key: Zeroizing::new(TEST_KEY.into()),
+        },
+    );
+    let p = entry(&reg, "openrouter");
+    assert_eq!(p["credential"], "api_key");
+    assert!(p["placeholder"].is_string());
+
+    let reg = registry_with(
+        oauth_binding(openai, &CHATGPT),
+        Credential::Oauth(OAuthCredential::expired_shape("chatgpt", None)),
+    );
+    let p = entry(&reg, "openai");
+    assert!(p.get("placeholder").is_none() && p.get("credential").is_none() && p.get("env").is_none());
+}

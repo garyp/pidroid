@@ -93,6 +93,8 @@ export type BootProvider = {
   kind: "builtin" | "custom";
   env?: string;
   placeholder?: string;
+  /** How the placeholder reaches pi-ai (C19): an OpenRouter-style key, or a sign-in's token (stub OAuth flows). Absent: `api_key`. */
+  credential?: "api_key" | "oauth";
   baseUrl?: string;
   name?: string;
   models?: CustomModelDef[];
@@ -115,19 +117,31 @@ const READ_ONLY = "read-only: provider keys are stored in Settings → Providers
  */
 export class ProviderSet {
   readonly models: MutableModels;
+  /** The credential store pi-ai reads (read-only to pi-ai; Rust owns the secrets). */
+  readonly credentials: CredentialStore;
   /** Provider id → the placeholder of its stored key. */
   #placeholders = new Map<string, string>();
+  /** Provider id → how its placeholder is stored: `oauth` is a signed-in token pi-ai never refreshes (`oauth-stubs.ts`). */
+  #kinds = new Map<string, "api_key" | "oauth">();
   /** Registered custom provider id → its definition as last applied (JSON), to skip unchanged ones. */
   #customs = new Map<string, string>();
 
   constructor() {
     const placeholders = this.#placeholders;
+    const kinds = this.#kinds;
+    // An `oauth` credential is the placeholder as the access token, valid forever: pi-ai refreshes only when
+    // `Date.now() + 5 min >= expires` (`dist/auth/resolve.js` L96–105), so no JS refresh ever runs; Rust refreshes
+    // and egress substitutes the real token.
+    const read = (id: string): Credential | undefined => {
+      const key = placeholders.get(id);
+      if (key === undefined) return undefined;
+      return kinds.get(id) === "oauth"
+        ? ({ type: "oauth", access: key, refresh: "", expires: Number.MAX_SAFE_INTEGER } satisfies Credential)
+        : ({ type: "api_key", key } satisfies Credential);
+    };
     const credentials: CredentialStore = {
-      read: async id => {
-        const key = placeholders.get(id);
-        return key === undefined ? undefined : ({ type: "api_key", key } satisfies Credential);
-      },
-      list: async () => [...placeholders.keys()].map(providerId => ({ providerId, type: "api_key" as const })),
+      read: async id => read(id),
+      list: async () => [...placeholders.keys()].map(providerId => ({ providerId, type: kinds.get(providerId) ?? ("api_key" as const) })),
       modify: async () => {
         throw new Error(READ_ONLY);
       },
@@ -135,6 +149,7 @@ export class ProviderSet {
         throw new Error(READ_ONLY);
       },
     };
+    this.credentials = credentials;
     this.models = createModels({ credentials, authContext: { env: n => this.env(n), fileExists: async () => false } });
   }
 
@@ -150,10 +165,14 @@ export class ProviderSet {
     const customs = new Map<string, { def: CustomProviderDef; json: string }>();
     const builtins: string[] = [];
     const placeholders = new Map<string, string>();
+    const kinds = new Map<string, "api_key" | "oauth">();
     for (const p of list) {
       if (typeof p?.id !== "string") throw new Error("invalid: a provider needs an id");
       if (p.placeholder !== undefined && p.placeholder !== `pidroid-secret:provider-${p.id}`) {
         throw new Error(`invalid: bad placeholder for ${p.id}`);
+      }
+      if (p.credential !== undefined && p.credential !== "api_key" && p.credential !== "oauth") {
+        throw new Error(`invalid: bad credential for ${p.id}`);
       }
       if (p.kind === "builtin") {
         if (!Object.hasOwn(BUILTIN_FACTORIES, p.id)) throw new Error(`invalid: no built-in provider ${p.id}`);
@@ -173,7 +192,10 @@ export class ProviderSet {
       } else {
         throw new Error(`invalid: bad provider kind for ${p.id}`);
       }
-      if (p.placeholder !== undefined) placeholders.set(p.id, p.placeholder);
+      if (p.placeholder !== undefined) {
+        placeholders.set(p.id, p.placeholder);
+        kinds.set(p.id, p.credential ?? "api_key");
+      }
     }
     for (const id of builtins) {
       if (this.models.getProvider(id) === undefined) this.models.setProvider(BUILTIN_FACTORIES[id]!());
@@ -190,7 +212,9 @@ export class ProviderSet {
       this.#customs.set(id, json);
     }
     this.#placeholders.clear();
+    this.#kinds.clear();
     for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
+    for (const [id, kind] of kinds) this.#kinds.set(id, kind);
   }
 
   /** The ambient env pi-ai's resolvers ask: nothing. Keys are stored credentials (see the class doc). */

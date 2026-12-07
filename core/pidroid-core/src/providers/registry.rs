@@ -250,6 +250,12 @@ impl Registry {
             if self.has_usable_credential(b.id) {
                 p["env"] = json!(m.env);
                 p["placeholder"] = json!(builtin_binding(b)?.placeholder());
+                // How pi-ai gets it (C19): tokens arrive as an `oauth` credential, a key (an OpenRouter
+                // sign-in's too) as an `api_key`.
+                p["credential"] = json!(match self.credentials.get(b.id).map(|c| c.state.kind) {
+                    Some(CredentialKind::Oauth) => "oauth",
+                    _ => "api_key",
+                });
             }
             Some(p)
         });

@@ -10,6 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import http from "node:http";
+import { spawn } from "node:child_process";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "providers-test-"));
 const bundled = path.join(work, "providers.mjs");
@@ -19,6 +21,21 @@ for (const [entry, outfile] of [["src/providers.ts", bundled], ["@earendil-works
 }
 const { BUILTIN_FACTORIES, ProviderSet, chatModels, customModel, customProvider, resolveChoice } = await import(pathToFileURL(bundled).href);
 const { createModels, createProvider } = await import(pathToFileURL(modelsBundled).href);
+const stubsBundled = path.join(work, "oauth-stubs.mjs");
+// One bundle holds the stubs and pi-ai's loaders, so the loaders are the module instance the stubs registered on.
+await build({
+  stdin: {
+    contents: `export * from "./src/oauth-stubs.ts"; export * from "./node_modules/@earendil-works/pi-ai/dist/auth/oauth/load.js";`,
+    resolveDir: path.resolve("."),
+  },
+  outfile: stubsBundled,
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  logLevel: "silent",
+});
+const stubs = await import(pathToFileURL(stubsBundled).href);
+const { SIGN_IN_ELSEWHERE, installOAuthStubs } = stubs;
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));
 
 const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
@@ -219,4 +236,151 @@ test("shared_env_names_get_own_placeholders", async () => {
   // With only the first keyed, the second resolves nothing (never the first's placeholder).
   set.apply([entries[0], { ...entries[1], placeholder: undefined, ...(entries[1].kind === "builtin" ? { env: undefined } : {}) }]);
   assert.equal((await set.models.getAuth(entries[1].id))?.auth?.apiKey, undefined);
+});
+
+/** The runtime bundle's resolution (build.mjs L18–25, L190–198): Node built-ins are aliased to src/node-shims, so a `node:` import left in the output is one the runtime would not have. */
+const SHIMS = Object.fromEntries(
+  fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
+    const n = f.slice(0, -3).replace(/__/g, "/");
+    const p = path.resolve("src/node-shims", f);
+    return [[`node:${n}`, p], [n, p]];
+  }),
+);
+const RUNTIME_LIKE = {
+  platform: "neutral",
+  mainFields: ["module", "main"],
+  conditions: ["import", "default"],
+  alias: SHIMS,
+  inject: ["src/node-shims/buffer-inject.ts"],
+};
+
+const OPENAI_OAUTH = { id: "openai", kind: "builtin", env: "OPENAI_API_KEY", placeholder: "pidroid-secret:provider-openai", credential: "oauth" };
+
+test("oauth_stub_flows_load_no_node_module", async () => {
+  // One bundle of the stubs and the providers, so the spawned process imports only what the runtime would.
+  const script = path.join(work, "oauth-turn.mjs");
+  await build({
+    ...RUNTIME_LIKE,
+    stdin: {
+      contents: `
+        import { ProviderSet, chatModels } from "${path.resolve("src/providers.ts")}";
+        import { installOAuthStubs } from "${path.resolve("src/oauth-stubs.ts")}";
+        Object.defineProperty(process.versions, "node", { value: nodeVersion, configurable: true });
+        installOAuthStubs();
+        const set = new ProviderSet();
+        set.apply([${JSON.stringify(OPENAI_OAUTH)}]);
+        const classifiers = chatModels(set.models).filter(m => m.provider === "openai" && /classifier/i.test(m.id));
+        const model = set.models.getModels("openai").find(m => m.type === undefined || m.type === "chat");
+        const base = process.argv[2];
+        const out = { classifiers: classifiers.length, model: model.id };
+        try {
+          const stream = set.models.streamSimple({ ...model, baseUrl: base }, { messages: [{ role: "user", content: "hi", timestamp: 0 }] });
+          const msg = await stream.result();
+          out.stop = msg.stopReason;
+          out.error = msg.errorMessage;
+        } catch (e) { out.thrown = String(e); }
+        console.log(JSON.stringify(out));
+      `,
+      resolveDir: path.resolve("."),
+      loader: "ts",
+    },
+    outfile: script,
+    bundle: true,
+    format: "esm",
+    logLevel: "silent",
+    // QuickJS has no \`process.versions.node\`; pi-ai's env-api-keys then skips its Node-only fs/os/path imports. Hide it
+    // while the bundle's modules initialise (they run before the body), so the log shows only what the OAuth path imports.
+    banner: { js: "const nodeVersion = process.versions.node; Object.defineProperty(process.versions, 'node', { value: undefined, configurable: true });" },
+  });
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const ev = o => res.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
+      const resp = { id: "r1", object: "response", status: "completed", model: "m", output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] }], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
+      ev({ type: "response.created", response: { ...resp, status: "in_progress", output: [] } });
+      ev({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: "m1", role: "assistant", status: "in_progress", content: [] } });
+      ev({ type: "response.content_part.added", output_index: 0, item_id: "m1", content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
+      ev({ type: "response.output_text.delta", output_index: 0, item_id: "m1", content_index: 0, delta: "ok" });
+      ev({ type: "response.output_item.done", output_index: 0, item: resp.output[0] });
+      ev({ type: "response.completed", response: resp });
+      res.end();
+    });
+  });
+  await new Promise(r => server.listen(0, "127.0.0.1", r));
+  const log = path.join(work, "specifiers.log");
+  fs.writeFileSync(log, "");
+  try {
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "./test/fixtures/oauth-hook.mjs", script, `http://127.0.0.1:${server.address().port}/v1`], {
+        env: { ...process.env, PIDROID_RESOLVE_LOG: log },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", d => (stdout += d));
+      child.stderr.on("data", d => (stderr += d));
+      child.on("error", reject);
+      child.on("close", code => (code === 0 ? resolve(stdout) : reject(new Error(`exit ${code}: ${stderr}`))));
+    });
+    const result = JSON.parse(out.trim().split("\n").pop());
+    assert.equal(result.thrown, undefined);
+    assert.equal(result.error, undefined, "the turn raised no error (the stub's throwing refresh was not reached)");
+    assert.equal(result.stop, "stop");
+    assert.equal(result.classifiers, 0, "no classifier model for an oauth openai");
+    assert.deepEqual(seen, ["Bearer pidroid-secret:provider-openai"]);
+    const specifiers = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+    assert.ok(specifiers.length > 0, "the hook recorded imports");
+    const bad = specifiers.filter(s => /auth\/oauth\/(?!load)/.test(s) || s.startsWith("node:"));
+    assert.deepEqual(bad, [], "no flow module and no node: module was imported");
+  } finally {
+    server.close();
+  }
+});
+
+test("stub_login_refresh_throw", async () => {
+  const { loadOpenAIChatGPTOAuth } = stubs;
+  installOAuthStubs();
+  const flow = await loadOpenAIChatGPTOAuth();
+  assert.equal(flow.name, "OpenAI (ChatGPT subscription)");
+  await assert.rejects(flow.login(), { message: SIGN_IN_ELSEWHERE });
+  await assert.rejects(flow.refresh({}), { message: SIGN_IN_ELSEWHERE });
+  assert.deepEqual(await flow.toAuth({ access: "pidroid-secret:provider-openai" }), { apiKey: "pidroid-secret:provider-openai" });
+});
+
+test("other_stub_throws", async () => {
+  const load = stubs;
+  installOAuthStubs();
+  const keys = { loadAnthropicOAuth: "anthropic", loadOpenAICodexOAuth: "openaiCodex", loadGitHubCopilotOAuth: "githubCopilot", loadOpenRouterOAuth: "openrouter", loadKimiCodingOAuth: "kimiCoding", loadMetaOAuth: "meta", loadXaiOAuth: "xai", loadRadiusOAuth: "radius" };
+  for (const [fn, key] of Object.entries(keys)) {
+    const flow = await load[fn]({ name: "n", gateway: "g" });
+    for (const method of ["login", "refresh", "toAuth"]) {
+      await assert.rejects(flow[method]({}), { message: `no sign-in flow ${key} in PiDroid` }, `${key}.${method}`);
+    }
+  }
+});
+
+test("bad_credential_refused", () => {
+  const set = new ProviderSet();
+  assert.throws(() => set.apply([{ ...OPENAI_OAUTH, credential: "token" }]), /^Error: invalid: bad credential for openai$/);
+  assert.equal(set.models.getProvider("openai"), undefined, "a bad entry changes nothing");
+});
+
+test("api_key_credential_unchanged", async () => {
+  const set = new ProviderSet();
+  set.apply([{ ...OPENAI_OAUTH, credential: undefined }, { ...OPENAI_OAUTH, id: "anthropic", placeholder: "pidroid-secret:provider-anthropic", credential: "api_key" }]);
+  assert.deepEqual(await set.credentials.read("openai"), { type: "api_key", key: "pidroid-secret:provider-openai" });
+  assert.deepEqual(await set.credentials.read("anthropic"), { type: "api_key", key: "pidroid-secret:provider-anthropic" });
+  assert.deepEqual(await set.credentials.list(), [
+    { providerId: "openai", type: "api_key" },
+    { providerId: "anthropic", type: "api_key" },
+  ]);
+});
+
+test("oauth_credential_reads_placeholder_never_expiring", async () => {
+  const set = new ProviderSet();
+  set.apply([OPENAI_OAUTH]);
+  assert.deepEqual(await set.credentials.read("openai"), { type: "oauth", access: "pidroid-secret:provider-openai", refresh: "", expires: Number.MAX_SAFE_INTEGER });
+  assert.deepEqual(await set.credentials.list(), [{ providerId: "openai", type: "oauth" }]);
 });

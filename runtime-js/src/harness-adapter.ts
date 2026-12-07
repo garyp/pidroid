@@ -110,6 +110,7 @@ import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
+import { installOAuthStubs } from "./oauth-stubs.ts";
 import { ProviderSet, chatModels, resolveChoice } from "./providers.ts";
 import type { AgentChoice, BootProvider, ModelInfo } from "./providers.ts";
 
@@ -376,6 +377,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   wakeRecheckMs = cfg.wakeRecheckMs ?? WAKE_RECHECK_MS;
   // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
   // checks and egress decide what is used.
+  installOAuthStubs();
   const set = new ProviderSet();
   set.apply(cfg.providers);
   const models = set.models;
