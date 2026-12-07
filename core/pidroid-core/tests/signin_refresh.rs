@@ -655,3 +655,113 @@ fn expired_entry_has_no_egress_value() {
     );
     assert_eq!(req.headers[0].value, PLACEHOLDER);
 }
+
+/// Fix round 1: the close waits for a refresh in flight, which still stores, so the data
+/// directory is free when it returns and an immediate reopen succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_during_refresh_then_reopen() {
+    let e = env().await;
+    expire_in(&e, FOUR_MIN_MS);
+    // Longer than the data directory's lock wait (1 s).
+    e.mock
+        .arm_oauth(OAuthArm::Stall(Duration::from_millis(3000)));
+    // A request of its own (no turn), aborted once its refresh is sent, so nothing holds the
+    // agent and it closes at once while the refresh stalls.
+    let args = json!({"method": "GET", "url": "https://api.openai.com/v1/models",
+                      "headers": [["authorization", PLACEHOLDER]], "body": null,
+                      "requestId": "close-me"});
+    let app = e.app.clone();
+    let open = tokio::spawn(async move {
+        app.with_agent(async |a| {
+            a.debug_host_call("fetch_open", Message::json(args.to_string()))
+                .await
+                .map(|_| ())
+        })
+        .await
+    });
+    until_refreshes(&e, 1).await;
+    e.app
+        .with_agent(async |a| {
+            a.debug_host_call(
+                "fetch_abort",
+                Message::json(json!({"requestId": "close-me"}).to_string()),
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let err = within("open", open).await.unwrap().unwrap().unwrap_err();
+    assert!(err.starts_with("Aborted:"), "{err}");
+    within("shutdown", e.app.shutdown()).await.unwrap();
+    // The close returned once the refresh had stored.
+    let c = stored(&e).unwrap();
+    assert_eq!(c.refresh.as_str(), "mock-refresh-2");
+    assert_eq!(c.access.as_str(), "mock-access-2");
+    assert_eq!(
+        within("reopen", e.app.app_opened()).await,
+        AppStatus::Running
+    );
+    let answer = turn(&e).await.unwrap();
+    assert!(answer.contains("(auth ok)"), "{answer}");
+    assert_eq!(e.mock.oauth_refreshes(), 1);
+    e.app.shutdown().await.unwrap();
+}
+
+/// Fix round 1: a placeholder in its slot and also elsewhere is refused `PlaceholderMisuse` and
+/// audited, and starts no refresh, whether the sign-in is about to expire or expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn misuse_beside_slot_refused_before_refresh() {
+    let e = env().await;
+    expire_in(&e, FOUR_MIN_MS);
+    let api = "https://api.openai.com/v1/models";
+    let in_body = || {
+        (
+            json!({"method": "POST", "url": api,
+                   "headers": [["authorization", PLACEHOLDER]], "body": {"$buf": 0}}),
+            vec![b"{\"k\":\"pidroid-secret:provider-openai\"}".to_vec()],
+        )
+    };
+    let twice = json!({"method": "GET", "url": api,
+        "headers": [["authorization", PLACEHOLDER],
+                    ["x-api-key", "pidroid-secret:provider-openai"]], "body": null});
+    let served = e.mock.served();
+    let (args, bufs) = in_body();
+    let err = fetch(&e, args, bufs).await.unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    let err = fetch(&e, twice.clone(), vec![]).await.unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    assert_eq!(e.mock.oauth_refreshes(), 0);
+    assert_eq!(e.mock.served(), served);
+    // Expired: in its slot alone it is `sign_in_expired`; beside a misuse, still misuse.
+    e.mock.arm_oauth(OAuthArm::InvalidGrant);
+    let err = fetch(
+        &e,
+        json!({"method": "GET", "url": api, "headers": [["authorization", PLACEHOLDER]],
+               "body": null}),
+        vec![],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, EXPIRED);
+    assert_eq!(e.mock.oauth_refreshes(), 1);
+    let (args, bufs) = in_body();
+    let err = fetch(&e, args, bufs).await.unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    let err = fetch(&e, twice, vec![]).await.unwrap_err();
+    assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+    assert_eq!(e.mock.oauth_refreshes(), 1);
+    e.app.shutdown().await.unwrap();
+    let dd = Arc::new(DataDir::open(e.dir.path().to_path_buf()).unwrap());
+    let places: Vec<String> = PolicyStore::in_data_dir(dd)
+        .unwrap()
+        .audit_tail(10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == "PlaceholderRefused")
+        .map(|r| r.detail["place"].as_str().unwrap().to_string())
+        .collect();
+    let body = places.iter().filter(|p| *p == "body").count();
+    let header = places.iter().filter(|p| p.starts_with("header:")).count();
+    assert_eq!((body, header), (2, 2), "{places:?}");
+}

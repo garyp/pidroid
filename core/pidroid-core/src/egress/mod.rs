@@ -909,11 +909,14 @@ impl Inner {
         // The model routes this hop is checked against, for its key and its reach. A provider's
         // key goes only on an unpinned hop matching one of that provider's routes.
         let routes = self.routes.current();
+        // The hop's method and URL, owned so the rule does not borrow `req` (its body moves in
+        // the placeholder dry run below).
+        let (hop_method, hop_url) = (req.method.clone(), req.url.clone());
         let on_route = |provider: &str| {
             pin.is_none()
                 && routes
                     .iter()
-                    .any(|r| r.provider == provider && r.matches(&req.method, &req.url))
+                    .any(|r| r.provider == provider && r.matches(&hop_method, &hop_url))
         };
         // A token or key substituted on an earlier hop goes only where it may go now (fix
         // round 2; 2g Task 2 fix round 1).
@@ -968,8 +971,12 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
-        // An expired sign-in (an empty value, C5) is refused as such before anything else: its
-        // provider has no model route any more.
+        // The placeholder rules first, with no value (a dry run): a misused placeholder is
+        // refused and audited as such, and never starts a sign-in's refresh.
+        self.check_placeholders(req, bindings, &on_route)
+            .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
+        // An expired sign-in (an empty value, C5) is refused as such: its provider has no model
+        // route any more.
         let expired = bindings
             .iter()
             .filter(|(b, v)| v.is_empty() && fills_slot(req, b, &origin))
@@ -1015,6 +1022,39 @@ impl Inner {
                 .await?;
         }
         Ok(hop)
+    }
+
+    /// The route rule for provider keys and the placeholder rule of [`check_and_substitute`]
+    /// for `req`, run on a copy of its headers with a stand-in for every value (no secret is
+    /// read, and `req` is left as it is).
+    fn check_placeholders(
+        &self,
+        req: &mut PreparedRequest,
+        bindings: &[(SecretBinding, String)],
+        on_route: &impl Fn(&str) -> bool,
+    ) -> Result<(), EgressError> {
+        let stand_in: Vec<(SecretBinding, String)> = bindings
+            .iter()
+            .map(|(b, _)| (b.clone(), "-".to_owned()))
+            .collect();
+        // The body is moved, not copied, into the dry run and back.
+        let mut dry = PreparedRequest {
+            method: req.method.clone(),
+            url: req.url.clone(),
+            headers: req.headers.clone(),
+            body: req.body.take(),
+        };
+        // An expired sign-in (an empty value) lost its route with its provider: it is refused
+        // `sign_in_expired` next, not as off its route.
+        let routed: Vec<(SecretBinding, String)> = bindings
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(b, _)| (b.clone(), "-".to_owned()))
+            .collect();
+        let checked = secrets::check_provider_keys(&dry, &routed, on_route)
+            .and_then(|()| check_and_substitute(&mut dry, &stand_in));
+        req.body = dry.body.take();
+        checked
     }
 
     /// `bindings` with the current access token ([`TokenSource::access`]) of each sign-in whose

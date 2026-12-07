@@ -70,6 +70,25 @@ pub struct Refresher {
     on_change: Arc<dyn Fn() + Send + Sync>,
     /// One lock per secret name, created on first use.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Backoff>>>>,
+    /// Refreshes spawned and not yet ended ([`Refresher::settle`]).
+    in_flight: Arc<tokio::sync::watch::Sender<usize>>,
+}
+
+/// Counts one spawned refresh in [`Refresher::in_flight`] until it is dropped (the refresh
+/// ended, or its runtime dropped it).
+struct InFlight(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl InFlight {
+    fn new(count: &Arc<tokio::sync::watch::Sender<usize>>) -> Self {
+        count.send_modify(|n| *n += 1);
+        Self(count.clone())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
 }
 
 impl Refresher {
@@ -93,7 +112,19 @@ impl Refresher {
             core,
             on_change,
             locks: Mutex::new(HashMap::new()),
+            in_flight: Arc::new(tokio::sync::watch::Sender::new(0)),
         })
+    }
+
+    /// Waits until no spawned refresh is running, at most `bound`; whether none is. A refresh
+    /// holds the store, and through it the data directory's lock, so [`crate::agent::Agent::close`]
+    /// waits here: the refresh still completes and stores (F3), and the directory is free when
+    /// the close returns. Call once no request can start a refresh any more (egress is shut).
+    pub async fn settle(&self, bound: std::time::Duration) -> bool {
+        let mut rx = self.in_flight.subscribe();
+        tokio::time::timeout(bound, rx.wait_for(|n| *n == 0))
+            .await
+            .is_ok_and(|r| r.is_ok())
     }
 
     fn now_ms(&self) -> u64 {
@@ -259,7 +290,12 @@ impl TokenSource for Refresher {
             let guard = self.lock_for(&binding.name).lock_owned().await;
             // Spawned, not awaited in place: dropping this request does not cancel the refresh,
             // and the task outlives the agent's egress runtime (F3).
-            let task = self.core.spawn(me.renew(binding.clone(), row, m, guard));
+            let counted = InFlight::new(&self.in_flight);
+            let renew = me.renew(binding.clone(), row, m, guard);
+            let task = self.core.spawn(async move {
+                let _counted = counted;
+                renew.await
+            });
             task.await.unwrap_or_else(|e| {
                 Err(EgressError::Network(format!(
                     "the sign-in renewal stopped: {e}"

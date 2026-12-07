@@ -689,8 +689,9 @@ struct Settings {
     budget: Arc<ModelBudget>,
     /// The sealed secrets in `policy`, shared with the sign-in refresher (its one write lock).
     secrets: Arc<SecretStore>,
-    /// Gives egress each sign-in's access token, renewed before it expires (C5).
-    tokens: Arc<dyn TokenSource>,
+    /// Gives egress each sign-in's access token, renewed before it expires (C5);
+    /// [`Agent::close`] waits for its refreshes in flight.
+    tokens: Arc<Refresher>,
     /// Home's pinned surfaces (`db/surfaces.db`), the store's one read-write connection.
     /// Declared before `data_dir`, so it closes before the lock is released. Shared with the
     /// `surface_update` host function of every runtime.
@@ -989,7 +990,7 @@ impl Agent {
                 ))
             }
         };
-        let tokens: Arc<dyn TokenSource> = Refresher::new(
+        let tokens = Refresher::new(
             secrets.clone(),
             auth_http,
             policy.clone(),
@@ -2245,6 +2246,13 @@ impl Agent {
         };
         let parts_closed = close_parts(&mut p).await;
         drop(p);
+        // A sign-in refresh in flight holds the store, and through its policy store the data
+        // directory: it completes and stores (F3), and is waited for, so the directory is free
+        // on return. Egress is shut, so none starts after this; bounded by the exchange timeout.
+        let bound = crate::providers::oauth::EXCHANGE_TIMEOUT + Duration::from_secs(5);
+        if !self.settings.tokens.settle(bound).await {
+            log::error!(target: "pidroid::agent", "a sign-in refresh did not end within {bound:?}");
+        }
         // Dropping `self` drops the settings' `DataDir`; with storage closed it was the last.
         drop(self);
         closed.and(parts_closed)
@@ -2633,7 +2641,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         dns_overrides: settings.dns_overrides.clone(),
         budget: Some(settings.budget.clone()),
         mcp: settings.mcp.clone(),
-        tokens: Some(settings.tokens.clone()),
+        tokens: Some(settings.tokens.clone() as Arc<dyn TokenSource>),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     let sqlite = Arc::new(
