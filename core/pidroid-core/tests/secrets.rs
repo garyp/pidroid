@@ -980,7 +980,11 @@ fn expired_shape_validates() {
             expired: true
         }
     );
-    assert!(store.bindings_with_values_for_test().unwrap().is_empty());
+    // Egress gets the binding with no value (plan 2h Decision 4, Task 7): never sent, and its
+    // placeholder is refused `sign_in_expired`.
+    let values = store.bindings_with_values_for_test().unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].1, "");
 }
 
 #[test]

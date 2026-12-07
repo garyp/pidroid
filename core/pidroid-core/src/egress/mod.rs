@@ -137,6 +137,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 use url::Url;
 
+pub(crate) use secrets::tokens_method;
 pub use secrets::{
     check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
     SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
@@ -215,6 +216,43 @@ pub enum EgressError {
     /// A request to an MCP endpoint that PiDroid does not send ([`mcp::classify`]).
     #[error("McpRefused: {0}")]
     McpRefused(String),
+    /// A sign-in's refresh was refused for good (C5): the user signs in again. Holds the whole
+    /// Copy text ([`EgressError::sign_in_expired`]).
+    #[error("sign_in_expired: {0}")]
+    SignInExpired(String),
+    /// A sign-in could not be renewed this time (a network failure, a timeout, a 5xx, an answer
+    /// not understood): only this request is refused (C5). Holds the whole Copy text
+    /// ([`EgressError::sign_in_refresh_failed`]).
+    #[error("sign_in_refresh_failed: {0}")]
+    SignInRefreshFailed(String),
+}
+
+impl EgressError {
+    /// `sign_in_expired: <name> needs you to sign in again in Settings → Providers.` (Copy).
+    pub fn sign_in_expired(name: &str) -> Self {
+        Self::SignInExpired(format!(
+            "{name} needs you to sign in again in Settings → Providers."
+        ))
+    }
+
+    /// `sign_in_refresh_failed: Could not renew the <name> sign-in: <reason>. Try again.` (Copy).
+    pub fn sign_in_refresh_failed(name: &str, reason: &str) -> Self {
+        Self::SignInRefreshFailed(format!(
+            "Could not renew the {name} sign-in: {reason}. Try again."
+        ))
+    }
+}
+
+/// Where egress gets the access token of a sign-in whose method gives tokens
+/// ([`crate::providers::OAuthResult::Tokens`]): it renews one that is about to expire first
+/// (C5, plan Decision 3). Implemented by [`crate::signin::refresh::Refresher`].
+pub trait TokenSource: Send + Sync {
+    /// The access token to send for `binding` now, or why the request is refused
+    /// ([`EgressError::SignInExpired`], [`EgressError::SignInRefreshFailed`]).
+    fn access<'a>(
+        &'a self,
+        binding: &'a SecretBinding,
+    ) -> futures::future::BoxFuture<'a, Result<zeroize::Zeroizing<String>, EgressError>>;
 }
 
 impl From<CapabilityError> for EgressError {
@@ -250,6 +288,9 @@ pub struct EgressConfig {
     pub budget: Option<Arc<ModelBudget>>,
     /// The configured MCP endpoints, and where observed `tools/list` answers are recorded.
     pub mcp: Arc<McpState>,
+    /// Gives the access token of each sign-in whose method gives tokens, renewed when it is
+    /// about to expire (C5). `None`: the value in [`Self::secrets`] is sent as it is.
+    pub tokens: Option<Arc<dyn TokenSource>>,
 }
 
 impl EgressConfig {
@@ -266,6 +307,7 @@ impl EgressConfig {
             audit,
             budget: None,
             mcp: Arc::default(),
+            tokens: None,
         }
     }
 }
@@ -373,6 +415,8 @@ struct Inner {
     header_timeout: Duration,
     audit: Arc<dyn AuditSink>,
     budget: Option<Arc<ModelBudget>>,
+    /// [`EgressConfig::tokens`].
+    tokens: Option<Arc<dyn TokenSource>>,
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -567,6 +611,7 @@ impl Egress {
                 header_timeout: cfg.header_timeout,
                 audit: cfg.audit,
                 budget: cfg.budget,
+                tokens: cfg.tokens,
                 pending: Mutex::new(HashMap::new()),
                 bodies: Bodies::new(),
             }),
@@ -648,6 +693,18 @@ impl Egress {
             .boxed()
         })
     }
+}
+
+/// Whether `b`'s placeholder fills one of its slots in a header of `req` not yet substituted,
+/// on a hop to `origin`, one of `b`'s origins.
+fn fills_slot(req: &PreparedRequest, b: &SecretBinding, origin: &str) -> bool {
+    req.headers
+        .iter()
+        .any(|h| h.secret_origins.is_none() && b.slot_for(&h.name, &h.value).is_some())
+        && b.origins
+            .iter()
+            .filter_map(|o| secrets::normalize_origin(o))
+            .any(|o| o == origin)
 }
 
 /// The TLS client config every egress client shares: ring + webpki roots, `h2` and `http/1.1`.
@@ -911,9 +968,24 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
+        // An expired sign-in (an empty value, C5) is refused as such before anything else: its
+        // provider has no model route any more.
+        let expired = bindings
+            .iter()
+            .filter(|(b, v)| v.is_empty() && fills_slot(req, b, &origin))
+            .find_map(|(b, _)| secrets::tokens_method(b));
+        if let Some((row, _)) = expired {
+            return Err(EgressError::sign_in_expired(row.name));
+        }
         secrets::check_provider_keys(req, bindings, on_route)
-            .and_then(|()| check_and_substitute(req, bindings))
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
+        // A sign-in's token is read (and renewed if it is about to expire) only for a slot it
+        // fills toward one of its origins; any other use is refused below without a refresh.
+        let fresh = self
+            .fresh_tokens(req, bindings, &origin, cancelled.as_deref_mut())
+            .await?;
+        let bindings = fresh.as_deref().unwrap_or(bindings);
+        check_and_substitute(req, bindings).map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
         for (i, name) in token_headers {
             if req.headers[i].secret_origins.is_some() {
                 req.headers[i].mcp_token = Some((here.clone(), name));
@@ -943,6 +1015,41 @@ impl Inner {
                 .await?;
         }
         Ok(hop)
+    }
+
+    /// `bindings` with the current access token ([`TokenSource::access`]) of each sign-in whose
+    /// method gives tokens and whose placeholder fills one of its slots in `req`, toward
+    /// `origin`, one of its origins (plan Decision 3); `None` when there is none (or no token
+    /// source). The wait ends `Aborted` when `cancelled` turns `true`; a refresh under way goes
+    /// on without this request (C5).
+    async fn fresh_tokens(
+        &self,
+        req: &PreparedRequest,
+        bindings: &[(SecretBinding, String)],
+        origin: &str,
+        mut cancelled: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Option<Vec<(SecretBinding, String)>>, EgressError> {
+        let Some(tokens) = &self.tokens else {
+            return Ok(None);
+        };
+        let mut out: Option<Vec<(SecretBinding, String)>> = None;
+        for (i, (b, _)) in bindings.iter().enumerate() {
+            if secrets::tokens_method(b).is_none() || !fills_slot(req, b, origin) {
+                continue;
+            }
+            let access = tokens.access(b);
+            let value = match cancelled.as_deref_mut() {
+                Some(rx) => tokio::select! {
+                    v = access => v?,
+                    _ = rx.wait_for(|c| *c) => {
+                        return Err(EgressError::Aborted("fetch was aborted".into()))
+                    }
+                },
+                None => access.await?,
+            };
+            out.get_or_insert_with(|| bindings.to_vec())[i].1 = value.as_str().to_owned();
+        }
+        Ok(out)
     }
 
     /// [`Broker::ask`] for `req` of `who`, the wait ended by `cancelled` turning `true`

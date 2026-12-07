@@ -2,7 +2,8 @@
 //! callback listener (C12, C20).
 //!
 //! Rust is the only security boundary (§7.3): the verifier, `state` and the code never leave it.
-//! [`session`] runs one sign-in; `ui/signin.rs` holds the `App` calls.
+//! [`session`] runs one sign-in; `ui/signin.rs` holds the `App` calls. [`refresh`] renews a
+//! ChatGPT sign-in's tokens inside egress (C5).
 
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ pub mod exchange;
 pub mod listener;
 pub mod pages;
 pub mod pkce;
+pub mod refresh;
 pub mod session;
 
 /// The `settings` key of the install id (C17).

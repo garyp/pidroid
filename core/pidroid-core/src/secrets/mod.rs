@@ -258,7 +258,6 @@ impl SecretStore {
     }
 
     /// Opens the one entry `name`: its binding and credential, `None` when absent.
-    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
     pub(crate) fn credential(
         &self,
         name: &str,
@@ -294,7 +293,6 @@ impl SecretStore {
     /// Under the write lock, reads the entry `binding.name`, asks `keep` about its credential
     /// (`None` when absent) and writes `new` only when `keep` says so. Returns whether it wrote.
     /// Validates and normalizes as [`Self::put_credential`]; audits only when it wrote.
-    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
     pub(crate) fn replace_if(
         &self,
         binding: SecretBinding,
@@ -411,19 +409,20 @@ impl SecretStore {
     }
 
     /// Every binding with its opened value, by name, for egress: an API key's key, an `oauth`
-    /// entry's access token (Decision 4). The expired shape has none, so it is left out and its
-    /// placeholder is refused.
+    /// entry's access token (Decision 4). An expired `oauth` entry (no refresh token: the
+    /// expired shape, or any entry without one) is listed with an empty value, whatever access
+    /// token it still holds: egress never sends an empty value, and its token source refuses
+    /// the placeholder `sign_in_expired` (C5).
     pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError> {
         let mut out = Vec::new();
         for (name, entry) in file::read_entries(&self.path)? {
             let e = self.open_entry(&name, &entry)?;
             let value = match &e.credential {
                 Credential::ApiKey { key } => key.to_string(),
+                Credential::Oauth(c) if c.is_expired() => String::new(),
                 Credential::Oauth(c) => c.access.to_string(),
             };
-            if !value.is_empty() {
-                out.push((e.binding, value));
-            }
+            out.push((e.binding, value));
         }
         Ok(out)
     }

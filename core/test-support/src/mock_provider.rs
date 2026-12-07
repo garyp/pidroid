@@ -215,6 +215,8 @@ pub(crate) struct State {
     served: AtomicU64,
     stall_armed: AtomicBool,
     stall_ms: AtomicU64,
+    /// The next model request is answered 401 ([`MockProvider::arm_model_401`]).
+    unauthorized_armed: AtomicBool,
     oauth: oauth::OAuthState,
 }
 
@@ -246,6 +248,7 @@ impl MockProvider {
             served: AtomicU64::new(0),
             stall_armed: AtomicBool::new(false),
             stall_ms: AtomicU64::new(STALL_MS),
+            unauthorized_armed: AtomicBool::new(false),
             oauth: oauth::OAuthState::default(),
         });
         let (stop, stopped) = oneshot::channel::<()>();
@@ -285,6 +288,17 @@ impl MockProvider {
     /// `refresh_token` grants so far, answered or not.
     pub fn oauth_refreshes(&self) -> u64 {
         self.state.oauth.refreshes()
+    }
+
+    /// The live access tokens and OpenRouter keys model requests carried, in order.
+    pub fn oauth_bearers(&self) -> Vec<String> {
+        self.state.oauth.bearers()
+    }
+
+    /// The next model request, of any API, is answered `401` with an OpenAI-style
+    /// `invalid_api_key` error (once).
+    pub fn arm_model_401(&self) {
+        self.state.unauthorized_armed.store(true, Ordering::SeqCst);
     }
 
     /// Every access token, refresh token and OpenRouter key issued (for the no-exposure tests).
@@ -424,6 +438,14 @@ fn model(
     body: &str,
 ) -> Resp {
     state.served.fetch_add(1, Ordering::SeqCst);
+    if state
+        .unauthorized_armed
+        .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let err = r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error","code":"invalid_api_key"}}"#;
+        return reply(401, Some("application/json"), &[], err.into());
+    }
     if fail_this(state, api, body) {
         let err = if api == Api::AnthropicMessages {
             r#"{"type":"error","error":{"type":"api_error","message":"mock failure"}}"#

@@ -1107,6 +1107,15 @@ impl App {
         // The new runtime shows the conversation the UI showed last (if it still exists).
         let mut cfg = self.cfg.agent.clone();
         cfg.conversation = self.submit_target();
+        // The agent's sign-in refresher posts through the app's client and runs each refresh
+        // on the core runtime, which outlives the agent (F3).
+        cfg.auth_http = Some(self.auth_http.clone());
+        cfg.core_runtime = Some(
+            self.rt
+                .get()
+                .cloned()
+                .unwrap_or_else(tokio::runtime::Handle::current),
+        );
         let started = Agent::start(cfg).await;
         let mut inbox_changes = None;
         *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);

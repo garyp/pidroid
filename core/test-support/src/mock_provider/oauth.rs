@@ -90,6 +90,8 @@ struct Inner {
     n_key: u64,
     exchanges: u64,
     refreshes: u64,
+    /// The live tokens model requests carried ([`OAuthState::bearers`]).
+    bearers: Vec<String>,
 }
 
 /// What the OAuth routes keep between requests.
@@ -119,22 +121,44 @@ impl OAuthState {
 
     /// Whether the request carries a live access token or key (`Authorization: Bearer <t>`, or the
     /// token in `x-api-key`).
+    /// Each live one is recorded ([`OAuthState::bearers`]).
     pub(crate) fn bearer_live(&self, headers: &HashMap<String, String>) -> bool {
-        let s = self.0.lock().unwrap();
-        let live = |t: &str| s.access.contains(t) || s.keys.contains(t);
-        headers
-            .get("authorization")
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(live)
-            || headers.get("x-api-key").is_some_and(|v| live(v))
+        let mut s = self.0.lock().unwrap();
+        let candidates = [
+            headers
+                .get("authorization")
+                .and_then(|v| v.strip_prefix("Bearer ")),
+            headers.get("x-api-key").map(String::as_str),
+        ];
+        let found = candidates
+            .into_iter()
+            .flatten()
+            .find(|t| s.access.contains(*t) || s.keys.contains(*t))
+            .map(str::to_string);
+        match found {
+            Some(t) => {
+                s.bearers.push(t);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Takes the first armed arm `pick` accepts.
     fn take(&self, pick: impl Fn(&OAuthArm) -> bool) -> Option<OAuthArm> {
-        let mut s = self.0.lock().unwrap();
-        let i = s.arms.iter().position(pick)?;
-        Some(s.arms.remove(i))
+        take_in(&mut self.0.lock().unwrap(), pick)
     }
+
+    /// The live access tokens and keys model requests carried, in order.
+    pub(crate) fn bearers(&self) -> Vec<String> {
+        self.0.lock().unwrap().bearers.clone()
+    }
+}
+
+/// [`OAuthState::take`] under a guard the caller holds.
+fn take_in(s: &mut Inner, pick: impl Fn(&OAuthArm) -> bool) -> Option<OAuthArm> {
+    let i = s.arms.iter().position(pick)?;
+    Some(s.arms.remove(i))
 }
 
 /// Answers an OAuth route, or None when `path` is not one.
@@ -311,7 +335,8 @@ async fn pre_arms(state: &OAuthState) -> Option<Resp> {
     }
 }
 
-/// `POST /api/accounts/oauth/token`.
+/// `POST /api/accounts/oauth/token`. After the stall and error arms, the request is answered under
+/// one lock guard, so two requests spending one code or refresh token cannot both succeed.
 async fn token(state: &OAuthState, body: &str) -> Resp {
     let f = params(body);
     let get = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
@@ -343,18 +368,14 @@ async fn token(state: &OAuthState, body: &str) -> Resp {
             {
                 return invalid_grant();
             }
-            drop(s);
-            let skip = state.take(|a| *a == OAuthArm::MissingIdToken).is_some();
-            s = state.0.lock().unwrap();
+            let skip = take_in(&mut s, |a| *a == OAuthArm::MissingIdToken).is_some();
             (!skip, true)
         }
         "refresh_token" => {
             if !s.refresh.contains(get("refresh_token")) {
                 return invalid_grant();
             }
-            drop(s);
-            let keep = state.take(|a| *a == OAuthArm::NoRefreshToken).is_some();
-            s = state.0.lock().unwrap();
+            let keep = take_in(&mut s, |a| *a == OAuthArm::NoRefreshToken).is_some();
             if !keep {
                 s.refresh.remove(get("refresh_token"));
             }
@@ -362,9 +383,7 @@ async fn token(state: &OAuthState, body: &str) -> Resp {
         }
         _ => return bad_request("unsupported grant_type"),
     };
-    drop(s);
-    let no_scope = state.take(|a| *a == OAuthArm::MissingScope).is_some();
-    let mut s = state.0.lock().unwrap();
+    let no_scope = take_in(&mut s, |a| *a == OAuthArm::MissingScope).is_some();
     s.n_access += 1;
     let access = format!("mock-access-{}", s.n_access);
     s.access.insert(access.clone());

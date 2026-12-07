@@ -65,6 +65,8 @@ use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
 use crate::egress::routes::EgressRoutes;
+use crate::egress::TokenSource;
+use crate::signin::refresh::Refresher;
 use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
@@ -287,6 +289,49 @@ fn apply_registry(reg: &Registry, routes: &EgressRoutes, broker: &Broker) {
     broker.set_model_providers(reg.routed());
 }
 
+/// [`Agent::secrets`] of `settings`.
+fn agent_secrets(settings: &Settings) -> AgentSecrets<'_> {
+    AgentSecrets {
+        store: &settings.secrets,
+        live: &settings.egress_secrets,
+        routes: &settings.model_routes,
+        broker: &settings.broker,
+        customs: &settings.customs,
+    }
+}
+
+/// What the sign-in refresher's `on_change` reaches: the agent's settings, set once the agent
+/// exists, held weakly so a refresh that outlives the agent (F3) changes nothing.
+type AgentRef = Weak<Settings>;
+
+/// The refresher's `on_change`: a renewed or expired sign-in was stored. Egress's secrets, the
+/// model routes and the broker's provider list are reloaded at once, as
+/// [`AgentSecrets::refresh`] does after any credential change. The runtime's provider list is
+/// marked out of date, so it is sent again (an expired sign-in's provider and placeholder leave
+/// it) before the runtime next admits input or chooses a model ([`Agent::sync_providers`]), not
+/// in the middle of a run: Durable retries the refused request, and each retry is refused
+/// `sign_in_expired` (or `sign_in_refresh_failed`) by egress, so the run ends with that reason
+/// rather than `Provider is not configured`. A 401 from a model API never comes here (C15).
+fn credentials_changed(
+    agent: Arc<std::sync::OnceLock<AgentRef>>,
+    core: tokio::runtime::Handle,
+) -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(move || {
+        let Some(settings) = agent.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Err(e) = agent_secrets(&settings).refresh() {
+            log::error!(target: "pidroid::agent", "reloading secrets after a sign-in renewal: {e}");
+        }
+        let settings = Arc::downgrade(&settings);
+        core.spawn(async move {
+            if let Some(settings) = settings.upgrade() {
+                *settings.providers_stale.lock().await = true;
+            }
+        });
+    })
+}
+
 #[derive(Clone)]
 pub struct AgentConfig {
     /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
@@ -402,6 +447,13 @@ pub struct AgentConfig {
     /// Test-only: an image download's deadline instead of [`crate::media::IMAGE_FETCH_TIMEOUT`] (30 s).
     #[cfg(feature = "test-hooks")]
     pub debug_image_fetch_timeout: Option<Duration>,
+    /// The sign-in HTTP client the refresher posts through ([`crate::signin::refresh`]): an
+    /// [`crate::app::App`] hands its own (F3). `None`: the agent builds one at start.
+    pub auth_http: Option<Arc<crate::egress::auth_http::AuthHttp>>,
+    /// The runtime each sign-in refresh runs on, so it outlives the agent's egress (F3): an
+    /// [`crate::app::App`] hands its core runtime's. `None`: the runtime [`Agent::start`] runs
+    /// on.
+    pub core_runtime: Option<tokio::runtime::Handle>,
     /// Test-only: the converter's deadline for a model image instead of
     /// [`crate::images::PREPARE_TIMEOUT`] (10 s).
     #[cfg(feature = "test-hooks")]
@@ -437,6 +489,8 @@ impl AgentConfig {
             device: None,
             conversation: None,
             cache_dir: std::env::temp_dir(),
+            auth_http: None,
+            core_runtime: None,
             #[cfg(feature = "test-hooks")]
             debug_media_cache_bytes: None,
             #[cfg(feature = "test-hooks")]
@@ -633,8 +687,10 @@ struct Settings {
     mcp: Arc<McpState>,
     /// The model budget over `policy`; shared by every runtime's egress.
     budget: Arc<ModelBudget>,
-    /// The sealed secrets in `policy`.
-    secrets: SecretStore,
+    /// The sealed secrets in `policy`, shared with the sign-in refresher (its one write lock).
+    secrets: Arc<SecretStore>,
+    /// Gives egress each sign-in's access token, renewed before it expires (C5).
+    tokens: Arc<dyn TokenSource>,
     /// Home's pinned surfaces (`db/surfaces.db`), the store's one read-write connection.
     /// Declared before `data_dir`, so it closes before the lock is released. Shared with the
     /// `surface_update` host function of every runtime.
@@ -844,7 +900,11 @@ impl Agent {
         boot_phase("resources");
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
-        let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
+        let secrets = Arc::new(SecretStore::open(
+            data_dir.secrets_file(),
+            cfg.cipher,
+            policy.clone(),
+        ));
         // Any usable provider boots (C21, Decision 8); none is required. An unreadable
         // `providers.json` fails the start rather than leave a provider's reach unknown.
         let bindings = secrets.bindings_with_values()?;
@@ -911,7 +971,34 @@ impl Agent {
             .replace_endpoints(crate::mcp::endpoints(&mcp_store.servers()));
         cfg.mcp.attach_broker(&broker);
         let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
+        // The sign-in refresher (C5); its `on_change` reaches the agent once it exists.
+        let agent_ref: Arc<std::sync::OnceLock<AgentRef>> = Arc::default();
+        let core = cfg
+            .core_runtime
+            .unwrap_or_else(tokio::runtime::Handle::current);
+        let auth_http = match cfg.auth_http {
+            Some(h) => h,
+            None => {
+                #[cfg(feature = "test-hooks")]
+                let dns = cfg.debug_dns_overrides.clone();
+                #[cfg(not(feature = "test-hooks"))]
+                let dns = Vec::new();
+                Arc::new(crate::egress::auth_http::AuthHttp::new(
+                    cfg.origin_rewrites.clone(),
+                    dns,
+                ))
+            }
+        };
+        let tokens: Arc<dyn TokenSource> = Refresher::new(
+            secrets.clone(),
+            auth_http,
+            policy.clone(),
+            cfg.clock.clone(),
+            core.clone(),
+            credentials_changed(agent_ref.clone(), core),
+        );
         let settings = Settings {
+            tokens,
             mcp: cfg.mcp,
             diag: Diag::new(policy.clone(), HARNESS_DB),
             policy,
@@ -1044,6 +1131,7 @@ impl Agent {
         boot_phase("after_boot");
         let settings = Arc::new(settings);
         let parts = Arc::new(RwLock::new(parts));
+        let _ = agent_ref.set(Arc::downgrade(&settings));
         let recovery = tokio::spawn(recover(
             settings.diag.clone(),
             Arc::downgrade(&settings),
@@ -1389,13 +1477,7 @@ impl Agent {
     /// The sealed secrets (core-only, like grants). A change applies to egress from its next
     /// hop.
     pub fn secrets(&self) -> AgentSecrets<'_> {
-        AgentSecrets {
-            store: &self.settings.secrets,
-            live: &self.settings.egress_secrets,
-            routes: &self.settings.model_routes,
-            broker: &self.settings.broker,
-            customs: &self.settings.customs,
-        }
+        agent_secrets(&self.settings)
     }
 
     /// Applies the providers of `reg` (a key saved or removed, a provider saved or deleted, C4):
@@ -2551,6 +2633,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         dns_overrides: settings.dns_overrides.clone(),
         budget: Some(settings.budget.clone()),
         mcp: settings.mcp.clone(),
+        tokens: Some(settings.tokens.clone()),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     let sqlite = Arc::new(

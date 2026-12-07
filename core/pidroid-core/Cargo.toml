@@ -406,3 +406,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "signin_app"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_refresh"
+required-features = ["test-hooks"]

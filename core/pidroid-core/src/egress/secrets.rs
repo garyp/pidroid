@@ -9,6 +9,13 @@
 //!
 //! The substring `pidroid-secret:` anywhere else (method, URL, any other header name or value,
 //! body) refuses the request with `PlaceholderMisuse` before any byte is sent.
+//!
+//! A sign-in whose method gives tokens (`chatgpt`, [`tokens_method`]) is substituted by the same
+//! rule; its value is the access token. Before the substitution egress asks its
+//! [`TokenSource`](super::TokenSource) for that token, only for a slot the placeholder fills
+//! toward one of the binding's origins, and the source renews a token that is about to expire
+//! (C5). An expired sign-in (no refresh token) has an empty value in egress, which is never
+//! sent: its source refuses it `sign_in_expired`, and without a source it is `PlaceholderMisuse`.
 
 use std::fmt;
 
@@ -69,6 +76,26 @@ impl SecretBinding {
         self.name
             .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
             .filter(|_| crate::providers::is_provider_secret(&self.name))
+    }
+}
+
+/// The built-in row and OAuth method of `b` when it is a sign-in whose method gives tokens
+/// ([`crate::providers::OAuthResult::Tokens`]): the secret `provider-<id>` of a built-in row that
+/// lists `b.method` as such a method.
+pub(crate) fn tokens_method(
+    b: &SecretBinding,
+) -> Option<(
+    &'static crate::providers::BuiltinProvider,
+    &'static crate::providers::OAuthMethod,
+)> {
+    let row = crate::providers::builtin(b.provider()?)?;
+    match row.method(&b.method)? {
+        crate::providers::AuthMethod::OAuth(m)
+            if matches!(m.result, crate::providers::OAuthResult::Tokens) =>
+        {
+            Some((row, m))
+        }
+        _ => None,
     }
 }
 
@@ -307,6 +334,10 @@ pub fn check_and_substitute(
                 ),
             ));
         };
+        // An expired sign-in's binding has no value; nothing is ever sent in its place.
+        if secret.is_empty() {
+            return Err(misuse(p, format!("header:{}", h.name), "has no value"));
+        }
         h.value = format!("{}{}", slot.prefix, secret);
         h.secret_origins = Some(origins);
         h.provider_key = b.provider().map(str::to_string);
