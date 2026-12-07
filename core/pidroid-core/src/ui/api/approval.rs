@@ -1,7 +1,9 @@
 //! The trusted approval channel's only entry from the UI: the user's answer to a pending
 //! approval card. The runtime has no path here (spec §7.3).
 
-use crate::broker::ApprovalAnswer;
+use flutter_rust_bridge::frb;
+
+use crate::broker::{ApprovalAnswer, GrantScope};
 use crate::ui::api::types::{UiReach, UiScope};
 use crate::ui::api::{run, UiError};
 
@@ -10,6 +12,8 @@ use crate::ui::api::{run, UiError};
 /// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
 /// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
 /// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
+/// The site button with Once answers for 1 hour, as the card's `site_label` says
+/// ([`answer_of`]).
 pub async fn answer_approval(
     id: String,
     allow: bool,
@@ -23,11 +27,17 @@ pub async fn answer_approval(
     .await
 }
 
-/// The broker's answer for a card's button.
-fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer {
+/// The broker's answer for a card's button. The site button never answers Once (W3 C4): with
+/// Once selected it answers for 1 hour, which the card states with its `site_label`
+/// ([`crate::broker::SITE_FOR_HOUR`]), so what is shown is what is granted.
+#[frb(ignore)]
+pub fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer {
     match (allow, reach) {
         (true, UiReach::Page) => ApprovalAnswer::Allow(scope.into()),
-        (true, UiReach::Site) => ApprovalAnswer::AllowSite(scope.into()),
+        (true, UiReach::Site) => match scope {
+            UiScope::Once => ApprovalAnswer::AllowSite(GrantScope::OneHour),
+            s => ApprovalAnswer::AllowSite(s.into()),
+        },
         (true, UiReach::SiteAndSubdomains) => ApprovalAnswer::AllowSubdomains(scope.into()),
         (false, _) => ApprovalAnswer::Deny(scope.into()),
     }
@@ -36,7 +46,6 @@ fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::GrantScope;
 
     #[test]
     fn answer_of_each_reach() {
@@ -67,6 +76,19 @@ mod tests {
                 ApprovalAnswer::Deny(GrantScope::OneHour),
             ),
         ];
+        assert_eq!(
+            answer_of(true, UiScope::Once, UiReach::Site),
+            ApprovalAnswer::AllowSite(GrantScope::OneHour),
+            "the site button never answers Once"
+        );
+        assert_eq!(
+            answer_of(true, UiScope::Once, UiReach::Page),
+            ApprovalAnswer::Allow(GrantScope::Once)
+        );
+        assert_eq!(
+            answer_of(true, UiScope::Always, UiReach::Site),
+            ApprovalAnswer::AllowSite(GrantScope::Always)
+        );
         for (allow, reach, want) in cases {
             assert_eq!(
                 answer_of(allow, UiScope::OneHour, reach),

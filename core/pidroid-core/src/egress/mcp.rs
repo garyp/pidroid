@@ -17,10 +17,11 @@
 //!   `notifications/progress`, and `tools/list`. The answers to `tools/list`, `initialize` and
 //!   `server/discover` requests are observed ([`Observer`]), whatever their params.
 //! - `tools/call` is the capability `mcp:<server>/<params.name>` with
-//!   `Params::Mcp { args: params.arguments }` (`{}` when absent), asked of the broker for the
-//!   fetch's tool call: a lease of exactly those arguments, a lasting grant or the server's own
-//!   read-only mark allows it; otherwise it asks on the call's card, or is refused when the
-//!   fetch names no call.
+//!   `Params::Mcp { args: params.arguments }` (`{}` when absent) and `args_text` the body's
+//!   raw text of `params.arguments` (W3 C4: the card shows it, a lease matches on it), asked of
+//!   the broker for the fetch's tool call: a lease of exactly that text, a lasting grant or
+//!   the server's own read-only mark allows it; otherwise it asks on the call's card, or is
+//!   refused when the fetch names no call.
 //! - Every other method is refused `McpRefused`.
 //! - The headers MCP 2026-07-28 (the stateless revision) mirrors from the body must mirror it
 //!   ([`check_mirrors`]): `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, in any letter case, each
@@ -40,6 +41,7 @@ use std::sync::Arc;
 use reqwest::Method;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -269,7 +271,8 @@ fn at_endpoint(
         Some(m) if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint)),
         Some("tools/list") => Ok(observed(Observe::Tools)),
         Some("tools/call") => {
-            let req = call_request(&endpoint, &msg)?;
+            // `body` parsed above: it is this one message's text.
+            let req = call_request(&endpoint, &msg, body.unwrap_or_default())?;
             Ok(McpHop::Call(endpoint, req))
         }
         Some(other) => Err(not_sent(other)),
@@ -313,7 +316,7 @@ fn on_origin(
         v => std::slice::from_ref(v),
     };
     let mut call = None;
-    for msg in msgs {
+    for (i, msg) in msgs.iter().enumerate() {
         let Value::Object(msg) = msg else {
             continue;
         };
@@ -338,7 +341,16 @@ fn on_origin(
                         ))
                     }
                 };
-                let req = call_request(&endpoint, msg)?;
+                // The message's own text: the body, or its item `i` in a batch.
+                let req = match &parsed {
+                    Value::Array(_) => {
+                        let items: Vec<Box<RawValue>> =
+                            serde_json::from_slice(body).map_err(|_| refused())?;
+                        let item = items.get(i).ok_or_else(refused)?;
+                        call_request(&endpoint, msg, item.get().as_bytes())?
+                    }
+                    _ => call_request(&endpoint, msg, body)?,
+                };
                 single_server = Some(endpoint.server.clone());
                 call = Some((endpoint, req));
             }
@@ -506,11 +518,22 @@ fn not_sent(method: &str) -> EgressError {
     ))
 }
 
-/// The capability request of the `tools/call` `msg` to `endpoint`'s server.
+/// The capability request of the `tools/call` `msg` to `endpoint`'s server; `text` is the
+/// message's own JSON text, whose raw `params.arguments` is the request's `args_text` (W3 C4):
+/// what the card shows and a lease matches on is what the server receives.
 fn call_request(
     endpoint: &Endpoint,
     msg: &Map<String, Value>,
+    text: &[u8],
 ) -> Result<CapabilityRequest, EgressError> {
+    #[derive(Deserialize)]
+    struct RawMsg {
+        params: Option<RawParams>,
+    }
+    #[derive(Deserialize)]
+    struct RawParams {
+        arguments: Option<Box<RawValue>>,
+    }
     let params = msg.get("params");
     let name = params
         .and_then(|p| p.get("name"))
@@ -530,12 +553,18 @@ fn call_request(
             ))
         }
     };
+    let raw: RawMsg = serde_json::from_slice(text)
+        .map_err(|_| EgressError::McpRefused(NOT_ONE_MESSAGE.into()))?;
+    let args_text = match raw.params.and_then(|p| p.arguments) {
+        Some(t) => t,
+        None => RawValue::from_string("{}".into()).expect("valid JSON"),
+    };
     CapabilityRequest::new(
         Capability::Mcp {
             server: endpoint.server.clone(),
             tool: name.to_owned(),
         },
-        Params::Mcp { args },
+        Params::Mcp { args, args_text },
     )
     .map_err(|e| EgressError::McpRefused(e.0))
 }
@@ -552,7 +581,7 @@ fn shown(s: &str) -> String {
 /// `bytes` as one JSON value in which no object repeats a key, else `None`. Parsers disagree
 /// on which of two equal keys wins, so a message with one is refused rather than checked as
 /// one reading and sent to a server that takes the other.
-fn parse_unique(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn parse_unique(bytes: &[u8]) -> Option<Value> {
     let mut de = serde_json::Deserializer::from_slice(bytes);
     let Unique(v) = Unique::deserialize(&mut de).ok()?;
     de.end().ok()?;
@@ -1087,7 +1116,7 @@ mod tests {
             panic!()
         };
         assert_eq!(req.capability().to_string(), "mcp:docs/echo");
-        assert_eq!(req.params(), &Params::Mcp { args: json!({}) });
+        assert_eq!(req.params(), &Params::mcp(json!({})));
         refused(post(
             &s,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":[1]}}"#,

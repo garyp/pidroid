@@ -398,12 +398,7 @@ async fn tools_call_args_bound_to_card() {
         card
     });
     assert_eq!(card.request.capability().to_string(), "mcp:docs/echo");
-    assert_eq!(
-        card.request.params(),
-        &Params::Mcp {
-            args: json!({"text": "b"})
-        }
-    );
+    assert_eq!(card.request.params(), &Params::mcp(json!({"text": "b"})));
     assert_eq!(
         message(&res.unwrap().1)["result"]["content"][0]["text"],
         "b"
@@ -435,12 +430,7 @@ async fn declared_args_differ_asks_for_real_args() {
             .unwrap();
         card
     });
-    assert_eq!(
-        card.request.params(),
-        &Params::Mcp {
-            args: json!({"text": "b"})
-        }
-    );
+    assert_eq!(card.request.params(), &Params::mcp(json!({"text": "b"})));
     refused(res, "CapabilityDenied");
     assert!(server.calls().is_empty());
     assert!(server.requests().is_empty());
@@ -1059,9 +1049,7 @@ async fn tools_call_on_other_path_of_origin_is_checked() {
     assert_eq!(cards[0].request.capability().to_string(), "mcp:docs/echo");
     assert_eq!(
         cards[0].request.params(),
-        &Params::Mcp {
-            args: json!({"text": "x"})
-        }
+        &Params::mcp(json!({"text": "x"}))
     );
     refused(res, "CapabilityDenied");
     // Other methods, and JSON that does not parse, are refused there too.

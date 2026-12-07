@@ -415,44 +415,22 @@ fn mcp_params_args_roundtrip() {
             tool: "search".into()
         }
     );
-    assert_eq!(
-        *r.params(),
-        Params::Mcp {
-            args: serde_json::json!({"q": "x"})
-        }
-    );
+    assert_eq!(*r.params(), Params::mcp(serde_json::json!({"q": "x"})));
     assert!(convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":3}"#).is_err());
     // Absent arguments are `{}`, never capability scope.
     let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
-    assert_eq!(
-        *r.params(),
-        Params::Mcp {
-            args: serde_json::json!({})
-        }
-    );
+    assert_eq!(*r.params(), Params::mcp(serde_json::json!({})));
     // Built directly, the arguments must be an object too.
     let cap = Capability::Mcp {
         server: "docs".into(),
         tool: "search".into(),
     };
-    assert!(CapabilityRequest::new(
-        cap.clone(),
-        Params::Mcp {
-            args: serde_json::json!([1])
-        }
-    )
-    .is_err());
-    assert!(CapabilityRequest::new(
-        cap,
-        Params::Mcp {
-            args: serde_json::json!({})
-        }
-    )
-    .is_ok());
+    assert!(CapabilityRequest::new(cap.clone(), Params::mcp(serde_json::json!([1]))).is_err());
+    assert!(CapabilityRequest::new(cap, Params::mcp(serde_json::json!({}))).is_ok());
 }
 
-/// The card's `arguments`: compact JSON, cut at 2000 characters with `…`, card-unsafe
-/// characters replaced.
+/// The card's `arguments`: compact JSON, cut at 2000 characters with `… (<n> characters)`,
+/// card-unsafe characters replaced.
 #[test]
 fn card_shows_arguments_cut() {
     use pidroid_core::broker::capability::{card_fields, Params};
@@ -462,7 +440,7 @@ fn card_shows_arguments_cut() {
                 server: "docs".into(),
                 tool: "search".into(),
             },
-            Params::Mcp { args },
+            Params::mcp(args),
         )
         .unwrap()
     };
@@ -480,9 +458,13 @@ fn card_shows_arguments_cut() {
         card_description(&short),
         "Call the tool search on the MCP server docs"
     );
+    // Cut at 2000 characters, saying so (W3 C4): `… (<n> characters)`.
     let long = field(&req(serde_json::json!({ "q": "a".repeat(5000) })));
-    assert_eq!(long.chars().count(), 2000);
-    assert!(long.ends_with('…'), "{long}");
+    assert!(long.ends_with("… (5008 characters)"), "{long}");
+    assert_eq!(
+        long.chars().count(),
+        2000 + "… (5008 characters)".chars().count()
+    );
     assert!(long.starts_with(r#"{"q":"aaa"#));
     let bidi = field(&req(serde_json::json!({ "q": "a\u{202E}b" })));
     assert!(!bidi.contains('\u{202E}'), "{bidi:?}");

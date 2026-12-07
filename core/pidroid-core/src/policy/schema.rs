@@ -18,8 +18,9 @@ use super::PolicyError;
 /// `pinned_ip`, the card of a redirect hop to a device on the user's local network. 7 (plan 2g):
 /// `approvals.uses_keys`, the saved keys a `net` card names (C22, Task 6), and the rest of 2g's
 /// stored-format changes with it: the `agent.default` setting names its provider
-/// (`{provider, modelId, thinkingLevel}`, Task 7).
-pub(crate) const VERSION: i64 = 7;
+/// (`{provider, modelId, thinkingLevel}`, Task 7). 8 (Phase 4 Task 6): an `mcp` request's
+/// stored params carry `args_text`, the arguments' source text (approvals and grants).
+pub(crate) const VERSION: i64 = 8;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"

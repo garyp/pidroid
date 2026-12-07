@@ -74,7 +74,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 7);
+    assert_eq!(v, 8);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -133,7 +133,7 @@ fn version_6_refused() {
     let err = PolicyStore::open(&path).err().expect("version 6 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 6, but this build reads only version 7; \
+        "policy data corrupt: policy.db has schema version 6, but this build reads only version 8; \
          there is no migration before release, so delete the data directory and start again"
     );
     // Its version and rows are as they were (opening it may switch the journal to WAL first).

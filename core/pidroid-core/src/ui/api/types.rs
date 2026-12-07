@@ -299,8 +299,10 @@ pub struct UiApproval {
     /// Where [`UiApproval::what_host`] starts in [`UiApproval::what`], in UTF-16 code units (a
     /// Dart `String` index); 0 without one. Rust places it: the UI never searches the line.
     pub what_host_at: i64,
-    /// The detail fields under the line: a `net` request's URL (`url`, shown unlabelled), a
-    /// device action's fields (labelled; a link's `origin` bold). Empty for other kinds.
+    /// The detail fields under the line: a `net` request's URL (`url`, shown unlabelled;
+    /// `<url> (<pinned IP>)` on a hop pinned to a device on the local network), a device
+    /// action's fields (labelled; a link's `origin` bold), an MCP call's `arguments` (their
+    /// source text, compact). Empty for other kinds.
     pub fields: Vec<UiField>,
     /// The agent's explanation, shown apart under "The agent says".
     pub agent_says: Option<String>,
@@ -316,6 +318,11 @@ pub struct UiApproval {
     /// The registrable domain "Allow site and subdomains" covers, when the card offers it
     /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
     pub domain: Option<String>,
+    /// Rust's text for the site button while the duration selector shows Once: `Allow site
+    /// for 1 hour` on a card whose Once a site answer does not take (`answer_approval` answers
+    /// the site button with Once as 1 hour). `None` when the button uses the selector's
+    /// duration (no site button, or no Once on the card).
+    pub site_label: Option<String>,
     /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
     /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
     /// every other card.

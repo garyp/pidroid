@@ -250,7 +250,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         what_tool_at: at(p.what_tool.start),
         what_host,
         what_host_at,
-        fields: card_details(&p.request)
+        fields: card_details(&p.request, p.pinned_ip)
             .into_iter()
             .map(|(name, value)| UiField {
                 name: name.into(),
@@ -263,6 +263,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         site_allowed: p.site_allowed,
         local_network: p.local_network,
         domain: p.domain.clone(),
+        site_label: p.site_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
     }
@@ -333,7 +334,9 @@ fn target_text(g: &Grant) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         // As the approval card shows them: compact, card-safe, cut.
-        Target::Exact(Params::Mcp { args }) => crate::broker::capability::card_arguments(args),
+        Target::Exact(Params::Mcp { args_text, .. }) => {
+            crate::broker::capability::card_arguments(args_text)
+        }
     }
 }
 
@@ -408,6 +411,8 @@ mod tests {
             domain: None,
             local_network: false,
             uses_keys: Vec::new(),
+            pinned_ip: None,
+            site_label: None,
         }
     }
 
@@ -425,7 +430,7 @@ mod tests {
             },
         )
         .unwrap();
-        let w = crate::broker::capability::card_what("\u{1F4E6}fetch", &request, false);
+        let w = crate::broker::capability::card_what("\u{1F4E6}fetch", &request, None);
         let v = approval_view(&PendingApproval {
             request,
             what: w.text,

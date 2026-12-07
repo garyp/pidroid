@@ -2113,12 +2113,12 @@ fn mcp(args: serde_json::Value) -> CapabilityRequest {
             server: "docs".into(),
             tool: "search".into(),
         },
-        Params::Mcp { args },
+        Params::mcp(args),
     )
     .unwrap()
 }
 
-/// Plan 2e decision 2: "Once" covers exactly the card's arguments (key order aside); "Always"
+/// Plan 2e decision 2: "Once" covers exactly the card's arguments (as text; built from a `Value`, key order aside); "Always"
 /// covers the tool with any arguments.
 #[test]
 fn once_exact_args_lasting_any() {

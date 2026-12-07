@@ -1376,7 +1376,7 @@ async fn pending_what_and_details() {
         .into_iter()
         .map(|p| {
             let bold = p.what_host.clone().map(|r| p.what[r].to_owned());
-            let details = pidroid_core::broker::capability::card_details(&p.request);
+            let details = pidroid_core::broker::capability::card_details(&p.request, p.pinned_ip);
             (p.task_id, p.what, bold, details)
         })
         .collect();
@@ -1402,15 +1402,17 @@ async fn pending_what_and_details() {
         ),
         (
             "local",
-            "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
-            Some("192.168.1.5"),
-            url("http://192.168.1.5/admin"),
+            "web_fetch wants to open a page on a device on your local network: \
+             192.168.1.5 (192.168.1.5)",
+            Some("192.168.1.5 (192.168.1.5)"),
+            url("http://192.168.1.5/admin (192.168.1.5)"),
         ),
         (
             "pinned",
-            "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
-            Some("192.168.1.5"),
-            url("http://192.168.1.5/admin"),
+            "web_fetch wants to open a page on a device on your local network: \
+             192.168.1.5 (192.168.1.5)",
+            Some("192.168.1.5 (192.168.1.5)"),
+            url("http://192.168.1.5/admin (192.168.1.5)"),
         ),
     ]
     .map(|(t, w, h, d)| (t.to_owned(), w.to_owned(), h.map(str::to_owned), d));

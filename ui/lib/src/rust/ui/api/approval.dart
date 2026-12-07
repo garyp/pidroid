@@ -10,13 +10,15 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `answer_of`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `answer_of`
 
 /// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
 /// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
 /// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
 /// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
 /// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
+/// The site button with Once answers for 1 hour, as the card's `site_label` says
+/// ([`answer_of`]).
 Future<void> answerApproval({
   required String id,
   required bool allow,

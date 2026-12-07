@@ -6,8 +6,10 @@
 //! use, converted from the schema's [`wire`] types after validation and normalization.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock, RwLock};
 
+use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::wire;
@@ -168,7 +170,7 @@ fn identifier(what: &str, s: &str) -> Result<String, CapabilityParseError> {
 /// Whether the trusted approval card must not show `c`: a control character (Cc), a Unicode
 /// format character (Cf: bidi overrides, zero-width characters, …) or a line or paragraph
 /// separator (Zl, Zp). Each could make the card read differently from what it holds.
-pub(crate) fn card_unsafe(c: char) -> bool {
+pub fn card_unsafe(c: char) -> bool {
     use unicode_general_category::{get_general_category, GeneralCategory as G};
     c.is_control()
         || matches!(
@@ -274,7 +276,7 @@ pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseErro
 
 /// The parameters of one use of a capability. Stored (grants, approvals) as JSON tagged by
 /// `kind`: `{"kind":"fs","path":…}`.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Params {
     None,
@@ -294,11 +296,97 @@ pub enum Params {
     },
     /// An MCP tool call's arguments (an object; `{}` when absent on the wire). Only Rust builds
     /// an `mcp` request with [`Params::None`] (capability scope).
-    /// [`Target::Exact`](super::Target::Exact) compares the `Value`s, so key order does not
-    /// matter (plan 2e decision 2).
+    ///
+    /// `args_text` is their source text as sent (W3 C4, "shown equals granted"): the
+    /// `tools/call` body's raw `arguments` (egress), or the gate declaration's raw `args`;
+    /// [`CapabilityRequest::new`] keeps it compact ([`compact_json`]) and checks that it holds
+    /// no repeated key and reads as `args`. The card shows it ([`card_arguments`]), so an
+    /// integer no `f64` holds shows as written, and [`Target::Exact`](super::Target::Exact)
+    /// compares it: a "Once" lease covers exactly the text its card showed, key order
+    /// included. Stored as a JSON string, so no number in it is ever re-read as a float.
     Mcp {
         args: Value,
+        #[serde(with = "raw_text")]
+        args_text: Box<RawValue>,
     },
+}
+
+impl PartialEq for Params {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) => true,
+            (Self::Fs { path: a }, Self::Fs { path: b }) => a == b,
+            (
+                Self::Net { method: m, url: u },
+                Self::Net {
+                    method: m2,
+                    url: u2,
+                },
+            ) => m == m2 && u == u2,
+            (Self::Device { args: a }, Self::Device { args: b }) => a == b,
+            // The text decides (a lease matches on it); `args` is what it reads as.
+            (
+                Self::Mcp {
+                    args: a,
+                    args_text: t,
+                },
+                Self::Mcp {
+                    args: b,
+                    args_text: t2,
+                },
+            ) => t.get() == t2.get() && a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Params {
+    /// The `mcp` parameters of arguments `args` (an object), with `args` as `serde_json`
+    /// writes them as their text: for a request Rust builds itself, or a test.
+    pub fn mcp(args: Value) -> Self {
+        let args_text = serde_json::value::to_raw_value(&args).expect("a Value serializes");
+        Self::Mcp { args, args_text }
+    }
+}
+
+/// `Params::Mcp::args_text` stored as a JSON string of its text.
+mod raw_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use serde_json::value::RawValue;
+
+    #[allow(clippy::borrowed_box)]
+    pub fn serialize<S: Serializer>(v: &Box<RawValue>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(v.get())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Box<RawValue>, D::Error> {
+        RawValue::from_string(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// JSON text `s` without the whitespace between its tokens: the strings, numbers and escapes
+/// as written (no value is parsed). `s` is valid JSON.
+pub(crate) fn compact_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let (mut in_string, mut escaped) = (false, false);
+    for c in s.chars() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if !matches!(c, ' ' | '\t' | '\n' | '\r') {
+            if c == '"' {
+                in_string = true;
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A validated request: a capability and the parameters of one use. Its fields are private,
@@ -349,11 +437,19 @@ impl CapabilityRequest {
                 })?;
                 Params::Device { args }
             }
-            (Capability::Mcp { .. }, Params::Mcp { args }) => {
+            (Capability::Mcp { .. }, Params::Mcp { args, args_text }) => {
                 if !args.is_object() {
                     return Err(err(format!("{name} arguments must be an object")));
                 }
-                Params::Mcp { args }
+                // The card shows the text: it must read one way only, and as `args`.
+                let text = compact_json(args_text.get());
+                if crate::egress::mcp::parse_unique(text.as_bytes()).as_ref() != Some(&args) {
+                    return Err(err(format!(
+                        "{name} arguments repeat a key or do not match their text"
+                    )));
+                }
+                let args_text = RawValue::from_string(text).map_err(|e| err(e.to_string()))?;
+                Params::Mcp { args, args_text }
             }
             (
                 Capability::Secret { .. }
@@ -473,12 +569,42 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                     server: identifier("MCP server", &server)?,
                     tool: identifier("MCP tool", &tool)?,
                 },
-                Params::Mcp {
-                    args: Value::Object(args),
-                },
+                Params::mcp(Value::Object(args)),
             ),
         };
         Self::new(capability, params)
+    }
+}
+
+impl CapabilityRequest {
+    /// A request from its wire JSON text `text` (the gate's declaration, as the runtime wrote
+    /// it), as [`TryFrom`] converts it, except that an `mcp` request's `args_text` is the
+    /// declaration's raw `args` (`{}` when absent), so its card shows them as written.
+    pub(crate) fn from_wire_text(text: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct RawArgs {
+            args: Option<Box<RawValue>>,
+        }
+        let w: wire::CapabilityRequest = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let wire::CapabilityRequest::Mcp { server, tool, args } = w else {
+            return Self::try_from(w).map_err(|e| e.to_string());
+        };
+        let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let args_text = match raw.args {
+            Some(t) => t,
+            None => RawValue::from_string("{}".into()).expect("valid JSON"),
+        };
+        Self::new(
+            Capability::Mcp {
+                server: identifier("MCP server", &server).map_err(|e| e.to_string())?,
+                tool: identifier("MCP tool", &tool).map_err(|e| e.to_string())?,
+            },
+            Params::Mcp {
+                args: Value::Object(args),
+                args_text,
+            },
+        )
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -663,8 +789,8 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
         (Capability::Model { provider }, _) => vec![("provider", provider.clone())],
         (Capability::Mcp { server, tool }, params) => {
             let mut f = vec![("server", server.clone()), ("tool", tool.clone())];
-            if let Params::Mcp { args } = params {
-                f.push(("arguments", card_arguments(args)));
+            if let Params::Mcp { args_text, .. } = params {
+                f.push(("arguments", card_arguments(args_text)));
             }
             f
         }
@@ -674,17 +800,19 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
 /// Most characters of an MCP call's `arguments` on its card, `…` included.
 pub const CARD_ARGUMENTS_CHARS: usize = 2000;
 
-/// An MCP call's arguments as its card shows them (plan 2e "Caps and values"): compact JSON,
-/// [card-unsafe](card_unsafe) characters replaced by U+FFFD, and past
-/// [`CARD_ARGUMENTS_CHARS`] cut to that many characters, the last one `…`.
-pub fn card_arguments(args: &Value) -> String {
-    let json = args.to_string();
+/// An MCP call's arguments as its card shows them (W3 C4): their source text `args_text`,
+/// compacted without parsing a value ([`compact_json`]: an integer no `f64` holds shows as
+/// written, an escape as written), [card-unsafe](card_unsafe) characters replaced by U+FFFD,
+/// and past [`CARD_ARGUMENTS_CHARS`] cut there, with `… (<n> characters)` after it (as a
+/// device text, [`crate::device`]).
+pub fn card_arguments(args_text: &RawValue) -> String {
+    let json = compact_json(args_text.get());
     let shown = |c: char| if card_unsafe(c) { '\u{FFFD}' } else { c };
-    if json.chars().count() <= CARD_ARGUMENTS_CHARS {
-        return json.chars().map(shown).collect();
+    let n = json.chars().count();
+    let mut out: String = json.chars().take(CARD_ARGUMENTS_CHARS).map(shown).collect();
+    if n > CARD_ARGUMENTS_CHARS {
+        out.push_str(&format!("… ({n} characters)"));
     }
-    let mut out: String = json.chars().take(CARD_ARGUMENTS_CHARS - 1).map(shown).collect();
-    out.push('…');
     out
 }
 
@@ -788,9 +916,11 @@ pub struct CardWhat {
 
 /// The card's one line, "`<tool>` wants to …", and the places of the tool and of the host in
 /// it. The places are Rust's, so a host that also appears earlier in the line (a tool named
-/// like it) is never the part shown bold. `local` is a hop to a device on the local network,
-/// or any hop pinned to one: the line says so.
-pub fn card_what(tool: &str, req: &CapabilityRequest, local: bool) -> CardWhat {
+/// like it) is never the part shown bold. `pinned` is the address egress pinned a hop to a
+/// device on the local network to (or any hop pinned to one): the line says so, and names the
+/// host `<host> (<pinned IP>)`.
+pub fn card_what(tool: &str, req: &CapabilityRequest, pinned: Option<IpAddr>) -> CardWhat {
+    let local = pinned.is_some();
     let with_host = |lead: String, host: &str| {
         let start = lead.len();
         (format!("{lead}{host}"), Some(start..start + host.len()))
@@ -802,6 +932,10 @@ pub fn card_what(tool: &str, req: &CapabilityRequest, local: bool) -> CardWhat {
                 .as_ref()
                 .and_then(card_host)
                 .unwrap_or_else(|| url.clone());
+            let host = match pinned {
+                Some(ip) => pinned_text(&host, ip),
+                None => host,
+            };
             let action = if method == "GET" {
                 "open a page on".to_owned()
             } else {
@@ -834,19 +968,34 @@ pub fn card_what(tool: &str, req: &CapabilityRequest, local: bool) -> CardWhat {
     }
 }
 
+/// `<text> (<ip>)`: a host or URL with the address egress pinned its hop to (Copy, W3 C4).
+fn pinned_text(text: &str, ip: IpAddr) -> String {
+    format!("{text} ({ip})")
+}
+
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
-/// the URL, once; a `device` request its [`card_fields`] but `op` (the line names the action);
-/// an `mcp` request with arguments its `arguments` (the line names the server and tool);
-/// every other kind none (the line says it all).
-pub fn card_details(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
+/// the URL, once (`<url> (<pinned IP>)` on a hop pinned to `pinned`); a `device` request its
+/// [`card_fields`] but `op` (the line names the action); an `mcp` request with arguments its
+/// `arguments` (the line names the server and tool); every other kind none (the line says it
+/// all).
+pub fn card_details(
+    req: &CapabilityRequest,
+    pinned: Option<IpAddr>,
+) -> Vec<(&'static str, String)> {
     match (&req.capability, &req.params) {
-        (Capability::Net { .. }, Params::Net { url, .. }) => vec![("url", url.clone())],
+        (Capability::Net { .. }, Params::Net { url, .. }) => vec![(
+            "url",
+            match pinned {
+                Some(ip) => pinned_text(url, ip),
+                None => url.clone(),
+            },
+        )],
         (Capability::Device { .. }, _) => card_fields(req)
             .into_iter()
             .filter(|(name, _)| *name != "op")
             .collect(),
-        (Capability::Mcp { .. }, Params::Mcp { args }) => {
-            vec![("arguments", card_arguments(args))]
+        (Capability::Mcp { .. }, Params::Mcp { args_text, .. }) => {
+            vec![("arguments", card_arguments(args_text))]
         }
         _ => vec![],
     }
@@ -874,8 +1023,8 @@ mod tests {
     }
 
     /// The line and its bold part; the tool's range always holds the tool, at the start.
-    fn what(tool: &str, req: &CapabilityRequest, local: bool) -> (String, Option<String>) {
-        let w = card_what(tool, req, local);
+    fn what(tool: &str, req: &CapabilityRequest, pinned: Option<&str>) -> (String, Option<String>) {
+        let w = card_what(tool, req, pinned.map(|ip| ip.parse().unwrap()));
         assert_eq!(w.tool, 0..tool.len(), "{}", w.text);
         assert_eq!(&w.text[w.tool.clone()], tool);
         let bold = w.host.map(|r| w.text[r].to_owned());
@@ -888,34 +1037,35 @@ mod tests {
         let google = get("https://www.google.com/search?q=x");
         let cases = [
             (
-                what("web_fetch", &google, false),
+                what("web_fetch", &google, None),
                 "web_fetch wants to open a page on www.google.com",
                 Some("www.google.com"),
             ),
             (
-                what("web_fetch", &net("https://api.example.com/v1", "post"), false),
+                what("web_fetch", &net("https://api.example.com/v1", "post"), None),
                 "web_fetch wants to send a POST request to api.example.com",
                 Some("api.example.com"),
             ),
             (
-                what("web_fetch", &get("http://192.168.1.5/admin"), true),
-                "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
-                Some("192.168.1.5"),
+                what("web_fetch", &get("http://nas.example/admin"), Some("192.168.1.5")),
+                "web_fetch wants to open a page on a device on your local network: \
+                 nas.example (192.168.1.5)",
+                Some("nas.example (192.168.1.5)"),
             ),
             (
-                what("web_fetch", &net("http://192.168.1.5/x", "PUT"), true),
+                what("web_fetch", &net("http://192.168.1.5/x", "PUT"), Some("192.168.1.5")),
                 "web_fetch wants to send a PUT request to a device on your local network: \
-                 192.168.1.5",
-                Some("192.168.1.5"),
+                 192.168.1.5 (192.168.1.5)",
+                Some("192.168.1.5 (192.168.1.5)"),
             ),
             // An explicit port is part of the host; a default one is not.
             (
-                what("fetch", &get("https://example.com:8443/a"), false),
+                what("fetch", &get("https://example.com:8443/a"), None),
                 "fetch wants to open a page on example.com:8443",
                 Some("example.com:8443"),
             ),
             (
-                what("fetch", &get("https://example.com:443/a"), false),
+                what("fetch", &get("https://example.com:443/a"), None),
                 "fetch wants to open a page on example.com",
                 Some("example.com"),
             ),
@@ -929,7 +1079,7 @@ mod tests {
                         Params::None,
                     )
                     .unwrap(),
-                    false,
+                    None,
                 ),
                 "fetch wants to connect to https://a.example",
                 Some("https://a.example"),
@@ -947,7 +1097,7 @@ mod tests {
                         },
                     )
                     .unwrap(),
-                    false,
+                    None,
                 ),
                 "write wants to write files at /files/notes.md",
                 None,
@@ -964,7 +1114,7 @@ mod tests {
                         },
                     )
                     .unwrap(),
-                    false,
+                    None,
                 ),
                 "open_url wants to use the device action intents.open",
                 None,
@@ -980,11 +1130,14 @@ mod tests {
     /// named like the host keeps its name plain (preflight P19).
     #[test]
     fn card_what_bolds_the_host_not_the_tool() {
-        let w = card_what("nas", &get("http://nas/"), true);
+        let w = card_what("nas", &get("http://nas/"), Some("10.0.0.9".parse().unwrap()));
         let line = w.text;
-        assert_eq!(line, "nas wants to open a page on a device on your local network: nas");
+        assert_eq!(
+            line,
+            "nas wants to open a page on a device on your local network: nas (10.0.0.9)"
+        );
         let range = w.host.unwrap();
-        assert_eq!(&line[range.clone()], "nas");
+        assert_eq!(&line[range.clone()], "nas (10.0.0.9)");
         assert_eq!(range.end, line.len());
         assert_eq!(w.tool, 0..3);
     }
@@ -992,7 +1145,7 @@ mod tests {
     #[test]
     fn card_details_fields() {
         assert_eq!(
-            card_details(&get("https://www.google.com/search?q=x")),
+            card_details(&get("https://www.google.com/search?q=x"), None),
             [("url", "https://www.google.com/search?q=x".to_owned())]
         );
         let origin_only = CapabilityRequest::new(
@@ -1002,7 +1155,11 @@ mod tests {
             Params::None,
         )
         .unwrap();
-        assert_eq!(card_details(&origin_only), []);
+        assert_eq!(card_details(&origin_only, None), []);
+        assert_eq!(
+            card_details(&get("http://nas.example/a"), Some("fd00::7".parse().unwrap())),
+            [("url", "http://nas.example/a (fd00::7)".to_owned())]
+        );
         let link = CapabilityRequest::new(
             Capability::Device {
                 op: DeviceOp::IntentsOpen,
@@ -1013,7 +1170,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            card_details(&link),
+            card_details(&link, None),
             [
                 ("scheme", "https".to_owned()),
                 ("origin", "https://example.com".to_owned()),
@@ -1030,6 +1187,51 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(card_details(&write), []);
+        assert_eq!(card_details(&write, None), []);
+    }
+
+    #[test]
+    fn compact_json_keeps_strings_and_numbers() {
+        let spaced = "{ \"a b\" : [ 1 ,\n 1000000000000000000000000000001 ] ,\t\
+                      \"c\":\"x\\\" y\\\\\" }";
+        assert_eq!(
+            compact_json(spaced),
+            "{\"a b\":[1,1000000000000000000000000000001],\"c\":\"x\\\" y\\\\\"}"
+        );
+    }
+
+    #[test]
+    fn mcp_text_must_read_as_args() {
+        let cap = Capability::Mcp {
+            server: "docs".into(),
+            tool: "search".into(),
+        };
+        let raw = |t: &str| RawValue::from_string(t.into()).unwrap();
+        let ok = CapabilityRequest::new(
+            cap.clone(),
+            Params::Mcp {
+                args: json!({"n": 1e30}),
+                args_text: raw("{ \"n\" : 1000000000000000000000000000001 }"),
+            },
+        )
+        .unwrap();
+        let Params::Mcp { args_text, .. } = ok.params() else {
+            panic!()
+        };
+        assert_eq!(args_text.get(), "{\"n\":1000000000000000000000000000001}");
+        for (args, text) in [
+            (json!({"n": 2}), "{\"n\":1,\"n\":2}"),
+            (json!({"n": 1}), "{\"n\":2}"),
+            (json!({"n": 1}), "[1]"),
+        ] {
+            assert!(CapabilityRequest::new(
+                cap.clone(),
+                Params::Mcp {
+                    args,
+                    args_text: raw(text)
+                }
+            )
+            .is_err());
+        }
     }
 }

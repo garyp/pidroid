@@ -1,6 +1,7 @@
 //! Approvals: the `beforeTool` gate, answers from the trusted channel, and their delivery
 //! (spec §7.3 "Approvals").
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -13,7 +14,7 @@ use super::capability::{
 };
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
 use super::{
-    site, wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, StoredPin, Target, LEASE_MS,
+    site, Broker, BrokerError, GrantScope, GrantSpec, HopPin, StoredPin, Target, LEASE_MS,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
@@ -83,7 +84,19 @@ pub struct PendingApproval {
     /// when the card is filed and stored with it, so the card says what it said when the user
     /// first saw it. Empty for every other capability.
     pub uses_keys: Vec<String>,
+    /// The address egress pinned the hop to, for a hop pinned to a device on the local network
+    /// (`local_network` or not; stored on the approval): [`PendingApproval::what`] and the
+    /// card's `url` name the host as `<host> (<pinned IP>)` (W3 C4). `None` otherwise.
+    pub pinned_ip: Option<IpAddr>,
+    /// The site button's text when the card's "Once" would not apply to a site answer
+    /// ([`SITE_FOR_HOUR`]: the trusted UI answers the site button with Once selected as
+    /// `AllowSite(OneHour)`, [`crate::ui::api::approval::answer_of`]); `None` when the button
+    /// answers with the duration selected (no site button, or no "Once" on the card).
+    pub site_label: Option<String>,
 }
+
+/// The site button's text on a card whose "Once" a site answer does not take (Copy, W3 C4).
+pub const SITE_FOR_HOUR: &str = "Allow site for 1 hour";
 
 /// The built-in tool with which the agent asks for a capability. Its call does nothing but
 /// ask, so a lease on it (`Allow(Once)`, ruling O9) would end unused with that call:
@@ -631,6 +644,16 @@ impl Broker {
                 return Ok(Err(BrokerError::OnceNotAllowed(id.0.clone())));
             }
             let request = request_from_json(&rj)?;
+            // The button the answer came from, for the audit row (a site answer and a page
+            // answer told apart).
+            let button = match answer {
+                ApprovalAnswer::Deny(_) => "deny",
+                ApprovalAnswer::AllowSite(_) => "site",
+                ApprovalAnswer::AllowSubdomains(_) => "domain",
+                ApprovalAnswer::Allow(_) if local => "once",
+                ApprovalAnswer::Allow(_) if site_allowed(&request) => "page",
+                ApprovalAnswer::Allow(_) => "allow",
+            };
             if local && (site || scope != GrantScope::Once) {
                 return Ok(Err(BrokerError::InvalidGrant(format!(
                     "approval {} is for a device on your local network: allow it once or deny it",
@@ -701,12 +724,16 @@ impl Broker {
                 };
                 insert_grant(tx, &spec, now, Some(id))?;
             }
-            Ok(Ok(Answered {
-                id: id.clone(),
-                task_id,
-                allow,
-            }))
+            Ok(Ok((
+                Answered {
+                    id: id.clone(),
+                    task_id,
+                    allow,
+                },
+                button,
+            )))
         })??;
+        let (answered, button) = answered;
         self.changed();
         self.answered(id);
         self.policy.record(AuditEvent {
@@ -715,6 +742,7 @@ impl Broker {
                 id: id.0.clone(),
                 decision: decision.into(),
                 scope: scope.as_str().into(),
+                answer: button.into(),
             },
         });
         Ok(answered)
@@ -725,7 +753,7 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip IS NOT NULL, uses_keys FROM approvals WHERE answer IS NULL \
+                 pinned_ip, uses_keys FROM approvals WHERE answer IS NULL \
                  ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -737,13 +765,20 @@ impl Broker {
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, bool>(6)?,
-                    r.get::<_, bool>(7)?,
+                    r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local, pinned, keys) = row?;
+                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys) = row?;
                 let request = request_from_json(&rj)?;
+                let pinned_ip = match pinned_ip {
+                    Some(ip) => Some(ip.parse::<IpAddr>().map_err(|e| {
+                        PolicyError::Corrupt(format!("approval {id}'s pinned_ip: {e}"))
+                    })?),
+                    None => None,
+                };
+                let pinned = pinned_ip.is_some();
                 let uses_keys = match keys {
                     Some(k) => serde_json::from_str(&k).map_err(|e| {
                         PolicyError::Corrupt(format!("approval {id}'s uses_keys: {e}"))
@@ -760,10 +795,14 @@ impl Broker {
                     ),
                     None => card_description(&request),
                 };
-                let what = card_what(&tool, &request, local || pinned);
+                let what = card_what(&tool, &request, pinned_ip);
+                let once_allowed = tool != REQUEST_GRANT;
+                let site = !local && site_allowed(&request);
                 Ok(PendingApproval {
-                    once_allowed: tool != REQUEST_GRANT,
-                    site_allowed: !local && site_allowed(&request),
+                    once_allowed,
+                    site_allowed: site,
+                    site_label: (site && once_allowed).then(|| SITE_FOR_HOUR.to_owned()),
+                    pinned_ip,
                     domain: subdomain_offer(&request, local, pinned)
                         .as_deref()
                         .and_then(site::domain_of),
@@ -912,7 +951,9 @@ fn normalize_agent_says(s: &str) -> Option<String> {
 struct CheckArgs {
     task_id: String,
     tool: String,
-    requests: Vec<Value>,
+    /// Kept as their text: an `mcp` request's card shows its `args` as written
+    /// ([`CapabilityRequest::from_wire_text`]).
+    requests: Vec<Box<serde_json::value::RawValue>>,
     agent_says: Option<String>,
 }
 
@@ -1024,9 +1065,7 @@ impl Broker {
         }
         let mut reqs = Vec::with_capacity(args.requests.len());
         for r in args.requests {
-            let parsed = serde_json::from_value::<wire::CapabilityRequest>(r)
-                .map_err(|e| e.to_string())
-                .and_then(|w| CapabilityRequest::try_from(w).map_err(|e| e.to_string()));
+            let parsed = CapabilityRequest::from_wire_text(r.get());
             match parsed {
                 Ok(req) => reqs.push(req),
                 Err(detail) => {
@@ -1093,7 +1132,7 @@ impl Broker {
 mod tests {
     use super::*;
     use crate::broker::capability::Defaults;
-    use crate::broker::SystemClock;
+    use crate::broker::{wire, SystemClock};
     use crate::policy::PolicyStore;
 
     fn broker(dir: &std::path::Path) -> Arc<Broker> {

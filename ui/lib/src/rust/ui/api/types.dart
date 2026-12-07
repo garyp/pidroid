@@ -73,8 +73,10 @@ class UiApproval {
   /// Dart `String` index); 0 without one. Rust places it: the UI never searches the line.
   final PlatformInt64 whatHostAt;
 
-  /// The detail fields under the line: a `net` request's URL (`url`, shown unlabelled), a
-  /// device action's fields (labelled; a link's `origin` bold). Empty for other kinds.
+  /// The detail fields under the line: a `net` request's URL (`url`, shown unlabelled;
+  /// `<url> (<pinned IP>)` on a hop pinned to a device on the local network), a device
+  /// action's fields (labelled; a link's `origin` bold), an MCP call's `arguments` (their
+  /// source text, compact). Empty for other kinds.
   final List<UiField> fields;
 
   /// The agent's explanation, shown apart under "The agent says".
@@ -95,6 +97,12 @@ class UiApproval {
   /// The registrable domain "Allow site and subdomains" covers, when the card offers it
   /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
   final String? domain;
+
+  /// Rust's text for the site button while the duration selector shows Once: `Allow site
+  /// for 1 hour` on a card whose Once a site answer does not take (`answer_approval` answers
+  /// the site button with Once as 1 hour). `None` when the button uses the selector's
+  /// duration (no site button, or no Once on the card).
+  final String? siteLabel;
 
   /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
   /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
@@ -121,6 +129,7 @@ class UiApproval {
     required this.siteAllowed,
     required this.localNetwork,
     this.domain,
+    this.siteLabel,
     required this.usesKeys,
     this.keysNote,
   });
@@ -142,6 +151,7 @@ class UiApproval {
       siteAllowed.hashCode ^
       localNetwork.hashCode ^
       domain.hashCode ^
+      siteLabel.hashCode ^
       usesKeys.hashCode ^
       keysNote.hashCode;
 
@@ -165,6 +175,7 @@ class UiApproval {
           siteAllowed == other.siteAllowed &&
           localNetwork == other.localNetwork &&
           domain == other.domain &&
+          siteLabel == other.siteLabel &&
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote;
 }

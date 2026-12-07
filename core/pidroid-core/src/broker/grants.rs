@@ -199,9 +199,19 @@ fn params_from_json(v: &Value) -> Result<Params, PolicyError> {
         Ok(Params::Device { args }) if !args.is_object() => Err(corrupt(format!(
             "bad params {v}: device args must be an object"
         ))),
-        Ok(Params::Mcp { args }) if !args.is_object() => Err(corrupt(format!(
+        Ok(Params::Mcp { args, .. }) if !args.is_object() => Err(corrupt(format!(
             "bad params {v}: mcp args must be an object"
         ))),
+        // As [`CapabilityRequest::new`] stores it: compact, one reading, and read as `args`.
+        Ok(Params::Mcp { args, args_text })
+            if super::capability::compact_json(args_text.get()) != args_text.get()
+                || crate::egress::mcp::parse_unique(args_text.get().as_bytes()).as_ref()
+                    != Some(&args) =>
+        {
+            Err(corrupt(format!(
+                "bad params {v}: mcp args_text does not read as its args"
+            )))
+        }
         Ok(p) => Ok(p),
         Err(e) => Err(corrupt(format!("bad params {v}: {e}"))),
     }

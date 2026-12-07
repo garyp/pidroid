@@ -61,6 +61,10 @@ pub enum AuditKind {
         id: String,
         decision: String,
         scope: String,
+        /// The card's button (W3 C4): `"page"` (Allow on a page card), `"site"`, `"domain"`
+        /// (site and subdomains), `"once"` (Allow once on a local-network card), `"allow"`
+        /// (Allow on any other card) or `"deny"`.
+        answer: String,
     },
     Budget {
         metric: String,
