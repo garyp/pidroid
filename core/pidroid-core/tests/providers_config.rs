@@ -1424,7 +1424,10 @@ fn boot_providers_credential_kind() {
             .unwrap()
     };
     let openai = builtin("openai").unwrap();
-    let reg = registry_with(oauth_binding(openai, &CHATGPT), chatgpt_tokens("test-refresh"));
+    let reg = registry_with(
+        oauth_binding(openai, &CHATGPT),
+        chatgpt_tokens("test-refresh"),
+    );
     let p = entry(&reg, "openai");
     assert_eq!(p["credential"], "oauth");
     assert_eq!(p["placeholder"], "pidroid-secret:provider-openai");
@@ -1445,5 +1448,7 @@ fn boot_providers_credential_kind() {
         Credential::Oauth(OAuthCredential::expired_shape("chatgpt", None)),
     );
     let p = entry(&reg, "openai");
-    assert!(p.get("placeholder").is_none() && p.get("credential").is_none() && p.get("env").is_none());
+    assert!(
+        p.get("placeholder").is_none() && p.get("credential").is_none() && p.get("env").is_none()
+    );
 }
