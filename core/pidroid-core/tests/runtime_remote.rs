@@ -759,3 +759,63 @@ async fn shutdown_kills_the_process_group() {
     })
     .await;
 }
+
+/// A child that refuses to start leaves nothing behind: the spawn fails, the child is killed, the
+/// writer thread ends, and the runtime (with its host functions) is dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_start_releases_everything() {
+    let factory = hostile("bad-start");
+    let marker = Arc::new(());
+    let held = marker.clone();
+    let f: pidroid_core::runtime::HostFn = Arc::new(move |_| {
+        let _ = &held;
+        futures::future::pending().boxed()
+    });
+    let host = HashMap::from([("h".to_string(), f)]);
+    let err = factory
+        .spawn(limits(64 * MIB, 2000), host, Arc::new(NoModules))
+        .err()
+        .expect("the start fails");
+    assert!(
+        matches!(&err, RuntimeError::Js(e) if e.starts_with("the runtime child could not start")),
+        "{err:?}"
+    );
+    let pid = factory.last_pid();
+    within("the release", async {
+        while !factory.last_released()
+            || thread_alive("pidroid-rt-out")
+            || thread_alive("pidroid-rt-in")
+            || Arc::strong_count(&marker) > 1
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if let Some(pid) = pid {
+        gone(pid).await;
+    }
+}
+
+/// Over `MAX_CANCELLED` cancelled requests awaiting a (silent) child kill it: the set of
+/// cancelled ids cannot grow without bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_many_cancelled_requests_kill() {
+    let factory = hostile("silent");
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    for n in 0..=pidroid_core::runtime_child::MAX_CANCELLED {
+        assert!(rt.call("m", "f", "[]".into()).now_or_never().is_none(), "{n}");
+        // Paced so the queue to the child (which reads) never nears its own cap.
+        if n % 256 == 255 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    gone(pid).await;
+    assert_eq!(
+        rt.call("m", "f", "[]".into()).await,
+        Err(RuntimeError::Poisoned)
+    );
+    rt.shutdown().await;
+}

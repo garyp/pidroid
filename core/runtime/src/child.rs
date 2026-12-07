@@ -700,11 +700,17 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
             exit_now();
         }
     }
+    // `bad-start` refuses to start (its input stays open, so the core's writer stays up).
+    let started = if case == "bad-start" {
+        Err(WireRuntimeError::Js("no".into()))
+    } else {
+        Ok(())
+    };
     send_to(
         &mut output,
         RuntimeChild::CallReply {
             id: 0,
-            result: Ok(()),
+            result: started,
         },
         Message::default(),
     );
@@ -822,7 +828,7 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
                 );
             }
             // Never answers (after `close-stdin`/`fork-hold`'s set-up).
-            "fork-hold" => {}
+            "fork-hold" | "bad-start" => {}
             _ => exit_now(),
         }
     }

@@ -62,6 +62,8 @@ pub const MAX_HOST_CALLS: usize = 256;
 /// Most bytes of host-call arguments one child may have in flight (two messages at
 /// `boundary.rs`'s caps); more kills the child.
 pub const MAX_HOST_BYTES: usize = 128 << 20;
+/// Most cancelled requests whose reply is still awaited; one more kills the child.
+pub const MAX_CANCELLED: usize = 4096;
 /// Most frames waiting to be written to one child; one more kills the child.
 pub const MAX_QUEUED_FRAMES: usize = 1024;
 /// Most bytes waiting to be written to one child; more kills the child (it is not reading).
@@ -115,6 +117,13 @@ impl RemoteFactory {
             }
             None => false,
         }
+    }
+
+    /// Test-only: whether everything of the last runtime this started (or failed to start) is
+    /// gone.
+    #[cfg(feature = "test-hooks")]
+    pub fn last_released(&self) -> bool {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).strong_count() == 0
     }
 
     /// Test-only: the pid of the last runtime's child, when the spawner knows it.
@@ -189,6 +198,13 @@ impl RuntimeFactory for RemoteFactory {
             limits,
             threads: Mutex::default(),
         });
+        // Until the runtime is handed out, a failed start releases everything: the threads and
+        // the dispatcher hold `inner` and wait on senders it holds.
+        let mut guard = StartGuard(Some(inner.clone()));
+        #[cfg(feature = "test-hooks")]
+        {
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&inner);
+        }
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let writer = {
             let inner = inner.clone();
@@ -204,8 +220,9 @@ impl RuntimeFactory for RemoteFactory {
         };
         let (writer, reader) = match (writer, reader) {
             (Ok(w), Ok(r)) => (w, r),
-            _ => {
-                inner.die();
+            (writer, reader) => {
+                // The guard releases `inner`; a thread that did start ends with it.
+                drop((writer, reader));
                 return Err(RuntimeError::Js(format!("{NO_CHILD}: no thread")));
             }
         };
@@ -224,17 +241,24 @@ impl RuntimeFactory for RemoteFactory {
             ))),
         };
         if let Err(e) = started {
-            inner.die();
             return Err(match e {
                 RuntimeError::Js(e) if e.starts_with(NO_CHILD) => RuntimeError::Js(e),
                 e => RuntimeError::Js(format!("{NO_CHILD}: {e}")),
             });
         }
-        #[cfg(feature = "test-hooks")]
-        {
-            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&inner);
-        }
+        guard.0 = None;
         Ok(Arc::new(RemoteRuntime { inner }))
+    }
+}
+
+/// Releases a runtime whose start failed ([`Inner::release`]).
+struct StartGuard(Option<Arc<Inner>>);
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if let Some(inner) = self.0.take() {
+            inner.release();
+        }
     }
 }
 
@@ -324,6 +348,20 @@ impl Inner {
         self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
+    /// Ends everything the runtime holds, so nothing keeps `self` alive: closes the queues
+    /// (ending the writer and the dispatcher), kills the child (ending the reader), drops the
+    /// host functions and aborts the host calls.
+    fn release(&self) {
+        self.out.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.die();
+        self.host.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.host_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .abort_all();
+    }
+
     /// [`Inner::die`] off the async threads.
     async fn die_async(self: &Arc<Self>) {
         let inner = self.clone();
@@ -366,7 +404,7 @@ impl Inner {
             (id, self.enqueue(out, make(id), body))
         };
         // A request dropped before its reply leaves nothing in flight.
-        let _guard = PendingGuard { inner: self, id };
+        let _guard = PendingGuard { inner: self.clone(), id };
         if !queued {
             self.die_async().await;
             return Err(RuntimeError::Poisoned);
@@ -521,22 +559,36 @@ impl Inner {
 
 /// When its request is dropped before the reply (cancelled), moves it from the requests in
 /// flight (whose walls count) to the cancelled ones (whose reply is dropped).
-struct PendingGuard<'a> {
-    inner: &'a Inner,
+/// Past [`MAX_CANCELLED`] the child is killed (off the async threads).
+struct PendingGuard {
+    inner: Arc<Inner>,
     id: u64,
 }
 
-impl Drop for PendingGuard<'_> {
+impl Drop for PendingGuard {
     fn drop(&mut self) {
         let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.remove(&self.id).is_some() && !self.inner.dead.load(Ordering::SeqCst) {
-            self.inner
-                .cancelled
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(self.id);
+        if pending.remove(&self.id).is_none() || self.inner.dead.load(Ordering::SeqCst) {
+            return;
+        }
+        drop(pending);
+        let mut cancelled = self.inner.cancelled.lock().unwrap_or_else(|e| e.into_inner());
+        if !note_cancelled(&mut cancelled, self.id) {
+            drop(cancelled);
+            log::warn!(target: "pidroid::runtime", "over {MAX_CANCELLED} cancelled requests await the runtime child; killing it");
+            let inner = self.inner.clone();
+            inner.tasks.clone().spawn_blocking(move || inner.die());
         }
     }
+}
+
+/// Records cancelled request `id`; `false` when the set is full (the child is then killed).
+fn note_cancelled(cancelled: &mut HashSet<u64>, id: u64) -> bool {
+    if cancelled.len() >= MAX_CANCELLED {
+        return false;
+    }
+    cancelled.insert(id);
+    true
 }
 
 /// The bytes a frame carries (its body and text), counted against [`MAX_QUEUED_BYTES`].
@@ -801,14 +853,22 @@ impl AgentRuntime for RemoteRuntime {
 impl Drop for RemoteRuntime {
     /// The last handle gone: the child is killed, and the host calls still running end.
     fn drop(&mut self) {
-        self.inner.out.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.inner.die();
-        self.inner.host.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.inner
-            .host_tasks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .abort_all();
+        self.inner.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_set_is_capped() {
+        let mut set = HashSet::new();
+        for id in 0..MAX_CANCELLED as u64 {
+            assert!(note_cancelled(&mut set, id));
+        }
+        assert!(!note_cancelled(&mut set, u64::MAX));
+        assert_eq!(set.len(), MAX_CANCELLED);
+        assert!(!set.contains(&u64::MAX));
     }
 }
