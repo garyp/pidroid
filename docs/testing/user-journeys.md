@@ -707,7 +707,22 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-06, run.cloud API 36, plan 2f Task 10, at 56b2ab5): `ui` 44 of 44 (failed=0, expected=44), all 18
+Last runs (2026-12-06/07, run.cloud API 36, plan 2g Task 17, the phase end): `ui` 49 of 49 (failed=0, expected=49)
+at 2dec854 in 14m27s, all 18 drives OK; J1 (`set_key_boots`), J22 and J37–J41 (`provider_second_builtin`,
+`provider_custom_keyless`, `provider_no_fallback`, `provider_custom_rules`, `provider_custom_only`) pass; rows A
+`ant-ling`, B `baseten`. `all` 44 of 44 (failed=0) at 8b33957 in 4m43s, both drives OK. `perf` 5 of 5: `bootMs`
+medians of 5, bytecode 749.5 ms, pre-installed 397.4 ms, source 917.0 ms. `scripts/test.sh` passed at 8b33957 (15m30s)
+with the Flutter and Android steps; `dist/agent/` 7,236,874 bytes in 35 modules (entry 4,147,893). Earlier runs of
+the task: two `ui` runs stopped at drive 14 on the known J9 `plan.txt` picker flake (both on emulators whose picker
+laid out wider: `Show roots` at x 0.055, not 0.068) and passed unchanged on re-run. J37–J41 failed on their first
+emulator runs: `tap`'s `ensureVisible` leaves a list scrolled with the tapped row at its top, and `scrollTo` only
+scrolled forward, so a row above the screen (Settings → Providers after Budgets, the Default model tile, Ant Ling and
+`lan` on Providers) was never found; `scrollTo` now starts from the list's top and J39/J41 scroll to those rows
+(5478253, 23de617, 2dec854). The first `all` run got 36 of 44: since 2g a fresh install shows no conversation (no
+default model, C5), so the turn self-tests failed with `no conversation is shown`; `storeTestKey` now opens one on
+the keyed row (debug op `ensureConversation`, 8b33957). `scripts/test.sh`'s first run failed once in
+`skills::app_publishes_skills_and_test_hook_approves`, a race with the boot scan (cc8cd12).
+Before (2026-12-06, run.cloud API 36, plan 2f Task 10, at 56b2ab5): `ui` 44 of 44 (failed=0, expected=44), all 18
 drives OK, J34, J35 and J36 pass; its first run stopped at drive 14 on the known J9 picker flake and was re-run once.
 `all` 44 of 44 (failed=0), both drives OK. `scripts/test.sh` passed with the Flutter and Android steps.
 Before (2026-12-06, run.cloud API 36, plan 2f Task 8): `ui` 44 of 44 (failed=0, expected=44), all 18 drives OK;

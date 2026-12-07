@@ -340,3 +340,92 @@ The fix wave after the final whole-branch review (`.superpowers/sdd/2026-12-06-p
    now throw `invalid: debug only` like `debugFailSetProviders` unless boot had `debugTools`. **Question:** gate every
    `debug*` export? **Decision:** only these, the ones the review's triage names (T7, T8); the older debug exports
    predate 2g, are reached only by Rust test hooks through the entry, and many tests call them without debug tools.
+
+## Phase end (Task 17)
+
+Run from the evening of 2026-12-06 to 02:04 UTC on 2026-12-07 on branch `claude/fervent-cannon-lvas0s`, from 5a91009; final commit
+**8b33957**. Flutter 3.50.1 on PATH, `ANDROID_HOME` and the NDK exported, so `scripts/test.sh` ran its Flutter and
+Android steps.
+
+### Results
+
+- **`scripts/test.sh`:** PASS at 8b33957 in 15m30s (01:48–02:04 UTC). runtime-js 287 pass; `cargo fmt` clean; core
+  without test hooks 198/198; workspace with test hooks 1468 passed, 3 skipped; doctests ok; Flutter format and analyze
+  clean, 396 tests passed; frb and Pigeon output fresh; Android unit tests and both x86_64 APKs BUILD SUCCESSFUL; the
+  device build has no test-hook entry points, the release libraries are stripped. (Also PASS at cc8cd12, 20m29s.)
+- **Emulator `ui`** (run.cloud, API 36): `SELFTEST DONE passed=49 failed=0 expected=49` at 2dec854 in 14m27s
+  (01:21–01:36 UTC), all 18 drives OK. J1 `set_key_boots`, J22 (`model_picker_reaches_model`,
+  `model_unavailable_requires_pick`, `settings_default_model`) and J37–J41 (`provider_second_builtin`,
+  `provider_custom_keyless`, `provider_no_fallback`, `provider_custom_rules`, `provider_custom_only`) passed.
+- **Emulator `all`:** `SELFTEST DONE passed=44 failed=0 expected=44` at 8b33957 in 4m43s (01:41–01:46 UTC), both drives
+  OK; every suite (core, saf, notify, device, html, images, restore, lifecycle) passed.
+- **Journey rows:** A = `ant-ling`, B = `baseten` (both `openai-completions`; the `app_test.dart` defaults).
+- **Bundle (`dist/agent/`, records, C23):** 35 modules, **7,236,874 bytes**: entry `agent.mjs` **4,147,893**, 34 chunks
+  3,088,981; `manifest.json` 1,287 more. (Task 16 recorded 7,256,220 bytes in 35 files, entry 4,167,239, before the fix wave's table changes.)
+- **Built-in table:** 43 factories, **30 shipped, 13 skipped** (`builtin-skipped.json`); `builtin_table.rs` 9,851 bytes,
+  `providers.generated.ts` 4,017 bytes.
+- **`bootMs`** (suite `perf`, median of 5 cold starts of this build's debug APK, run.cloud API 36, 8b33957, 01:46–01:48
+  UTC; a record, Decision 2):
+
+  | Measure | Median (ms) | Max (ms) | Milestone (f6850ad) |
+  |---|---|---|---|
+  | `boot_bytecode` (fresh data dir, resources unpacked) | 749.5 | 757.7 | 754.8 |
+  | `boot_bytecode_preinstalled` | 397.4 | 438.1 | 397.5 |
+  | `boot_source` | 917.0 | 972.8 | 1147.3 |
+
+  Phases of the bytecode boot: resources 351.1 ms, `load` 382.6 ms, `js_boot` 9.4 ms. Lazy chunks left the bytecode
+  boot where it was (within 6 ms) and cut the source boot by 230 ms, most likely because the source path no
+  longer compiles the API modules and SDKs at boot. Plan 1d's figures (2026-11-28): bytecode 722.0, pre-installed 369.5, source 886.5 ms.
+
+### Failures found and fixed
+
+1. `skills::app_publishes_skills_and_test_hook_approves` timed out in the first `scripts/test.sh` run (listed did not
+   finish within 120 s). The test pushed its own one-row listing right after the start, racing `primeSkills`' boot scan;
+   when the scan's push (built-in `a2ui` and `demo`) landed after it, the listing held two rows. Reproduced every time
+   with a 2 s pause after the push; the test now waits for the scan's listing first (cc8cd12).
+2. J38 `provider_custom_keyless` and J41 `provider_custom_only` failed on their first emulator run with `not found
+   after scrolling` (`Providers` in Settings after Budgets; `Ant Ling` in Providers after Add custom provider).
+   `tap`'s `tester.ensureVisible` scrolls the tapped row to the top of its list even when it is on screen (checked in a
+   scratch widget test: after `ensureVisible(row5)`, `row2` is no longer found), and `scrollTo` only dragged forward.
+   `scrollTo` now jumps to the list's start first (5478253). J39 failed next on the Default model tile, above the
+   screen after its Providers tap (J40 and J41 then failed on the `lan` J39 had not deleted); J39 and J41 scroll to it
+   (23de617). J41 waited for `lan` and the first built-in at once, which are never on one screen; it scrolls to each
+   (2dec854). Journey code only; the app is unchanged.
+3. The first `all` run got 36 of 44: `turn_against_mock`, `codemode_spin_responsive`,
+   `notification_answer_reaches_core`, `active_turn_arms_heartbeat`, `idle_stops_service`, `codemode_kill_replay`,
+   `kill_resume_via_alarm`, `user_stop_pauses` failed with `invalid: no conversation is shown`. Since 2g a fresh install
+   stores no default model and boot shows no conversation (C5); the native self-tests submit with `Native.submit` / the
+   debug `turn`, which need one. `storeTestKey` now calls a new debug op, `ensureConversation` (`jni/debug.rs`,
+   test-hooks only): with none shown it opens a conversation on the first model pi-ai lists for the row
+   `Native.setProviderKey` keys, at its first level; no default is stored (8b33957). The `all` suite had not run on an
+   emulator in 2g before this task.
+
+### Flakes
+
+- Drive 14 (J9, `attachments_pick_and_send`: `pick plan.txt` in the system picker) failed in `ui` runs 1 and 5 with
+  `"plan.txt" still shows after 3 taps`; the app then waited in the background until run.cloud's 10 min inactivity
+  timeout ended the session. It passed unchanged in runs 2, 3, 4 and 6. Both failures were on emulators whose picker
+  laid out wider (`Show roots` tapped at x 0.0550, `plan.txt` at 0.5565) than the passing ones (0.0679–0.0681, 0.6889);
+  run.cloud reports the same `model: pixel` for both. An environment flake (the known J9 picker flake), recorded, not
+  changed.
+
+### Rulings and owner items of the phase
+
+Decided in the phase and still open to the owner (the plan's "Still for the owner": Decisions 1–4, 12, 15, 21–24),
+plus these items from the tasks:
+
+1. **Product change (002cb93, milestone):** with no stored default, the first send in an empty shell opens the required
+   picker (C5). Decided by the milestone run.
+2. **Claude-specific journey assertion relaxed (f6850ad):** tool-failure journeys check the runtime's failed tool call,
+   not the mock's `Tool error:` text, which `openai-completions` rows cannot carry.
+3. **Qwen Token Plan Individual rows dropped (f862c78):** one origin, one owner; the earlier row in pi-ai's order ships.
+4. **Keyless Fetch models stops an off-route same-server redirect** even with a `net:` grant (Final review fixes 1).
+5. **Only the 2g provider debug exports need `debugTools`** (Final review fixes 5).
+6. **Bundle size and boot are records** (C23, C24): the desktop boot showed no win from lazy chunks; on the emulator the
+   bytecode boot is unchanged and the source boot is 230 ms faster. Whether to keep the chunks is the owner's call.
+7. **Deferred minors on the owner list** (final review triage): T3 zeroize serde feature, T5 `spike_each_row` time,
+   T7 the CLI cannot set the default model, T9 the network-failure wording of Fetch models, T14 the picker's default
+   switch for reasons other than no default.
+8. **Task 17:** the native self-tests now open their own conversation through a debug op (8b33957), test code only.
+   The `ui` run still hangs to the inactivity timeout when a drive fails while the app is in the background (milestone
+   concern 3), which made each J9 flake cost 20 minutes.
