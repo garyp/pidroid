@@ -2,7 +2,7 @@
 //! sockets on port 0.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ use pidroid_core::signin::listener::{
 };
 use pidroid_core::signin::pages::{error_page, success_page};
 use pidroid_core::signin::pkce::{challenge_of, pkce, random_token, uuid_v4};
+use pidroid_core::signin::MAX_CONNECTIONS;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use zeroize::Zeroizing;
@@ -23,11 +24,15 @@ const FAILURE: &str = "Sign-in did not finish. Return to PiDroid to try again.";
 
 /// What the listener handed to `complete`.
 #[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<Outcome>>>);
+struct Seen(Arc<Mutex<Vec<Outcome>>>, Arc<AtomicUsize>);
 
 impl Seen {
     fn len(&self) -> usize {
         self.0.lock().unwrap().len()
+    }
+    /// Completions that ran to their end.
+    fn finished(&self) -> usize {
+        self.1.load(Ordering::SeqCst)
     }
     fn take(&self) -> Vec<Outcome> {
         std::mem::take(&mut *self.0.lock().unwrap())
@@ -50,6 +55,7 @@ fn complete(seen: &Seen, delay: Duration, result: bool) -> Complete {
         async move {
             seen.0.lock().unwrap().push(o);
             tokio::time::sleep(delay).await;
+            seen.1.fetch_add(1, Ordering::SeqCst);
             result
         }
         .boxed()
@@ -579,4 +585,187 @@ async fn unsent_body_does_not_hold_listener_open() {
         matches!(&got[..], [Outcome::ProviderError(e)] if e == "access_denied"),
         "{got:?}"
     );
+}
+
+/// Fix round 1, item 1: a client that disconnects during the exchange does not cancel it.
+#[tokio::test]
+async fn client_disconnect_does_not_cancel_complete() {
+    let seen = Seen::default();
+    let l = start(
+        expect_with(Some(STATE), true),
+        &seen,
+        Duration::from_millis(300),
+        true,
+    )
+    .await;
+    let mut s = TcpStream::connect(("127.0.0.1", l.port())).await.unwrap();
+    s.write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\n\r\n", good_target()).as_bytes())
+        .await
+        .unwrap();
+    // Wait until the completion has started, then go away before its sleep ends.
+    let t0 = Instant::now();
+    while seen.len() == 0 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "complete never started"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(s);
+    wait_ended(&l).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(seen.finished(), 1, "the exchange was abandoned");
+    assert_eq!(seen.len(), 1);
+}
+
+/// Fix round 1, item 1: `close()` does not cancel a running completion either.
+#[tokio::test]
+async fn close_does_not_cancel_complete() {
+    let seen = Seen::default();
+    let l = start(
+        expect_with(Some(STATE), true),
+        &seen,
+        Duration::from_millis(300),
+        true,
+    )
+    .await;
+    let mut s = TcpStream::connect(("127.0.0.1", l.port())).await.unwrap();
+    s.write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\n\r\n", good_target()).as_bytes())
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    while seen.len() == 0 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "complete never started"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    l.close().await;
+    assert!(ended(&l));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(seen.finished(), 1, "the exchange was abandoned");
+}
+
+/// Fix round 1, item 2a: a matching `error=` after the claim gets 409 and no completion.
+#[tokio::test]
+async fn error_after_claim_409() {
+    let seen = Seen::default();
+    let expect = expect_with(Some(STATE), true);
+    let paste = Expect {
+        claimed: expect.claimed.clone(),
+        ..expect_with(Some(STATE), true)
+    };
+    let l = start(expect, &seen, Duration::ZERO, true).await;
+    assert!(paste.try_claim_for_test());
+    let a = get(
+        l.port(),
+        &format!("{PATH}?error=access_denied&state={STATE}"),
+    )
+    .await;
+    assert_eq!(a.status, 409);
+    assert_eq!(seen.len(), 0);
+    assert!(!ended(&l));
+}
+
+/// Fix round 1, item 2b: request 33 after the claim gets 429 and does not end the listener.
+#[tokio::test]
+async fn request_cap_after_claim_keeps_listener() {
+    let seen = Seen::default();
+    let expect = expect_with(Some(STATE), true);
+    let paste = Expect {
+        claimed: expect.claimed.clone(),
+        ..expect_with(Some(STATE), true)
+    };
+    let l = start(expect, &seen, Duration::ZERO, true).await;
+    assert!(paste.try_claim_for_test());
+    for i in 1..=32 {
+        assert_eq!(get(l.port(), "/flood").await.status, 404, "request {i}");
+    }
+    assert_eq!(get(l.port(), "/flood").await.status, 429);
+    assert_eq!(get(l.port(), "/flood").await.status, 429);
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+}
+
+/// Fix round 1, item 3: at most MAX_CONNECTIONS open at once; the next socket is closed at once.
+#[tokio::test]
+async fn connections_capped() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    let mut idle = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    // Let the listener accept them all.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut over = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let _ = over
+        .write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\n\r\n", good_target()).as_bytes())
+        .await;
+    let mut buf = Vec::new();
+    let r = tokio::time::timeout(Duration::from_secs(2), over.read_to_end(&mut buf))
+        .await
+        .expect("the socket over the cap is closed at once");
+    assert!(r.is_err() || buf.is_empty(), "answered over the cap");
+    assert_eq!(seen.len(), 0);
+    // Freed permits make room again.
+    drop(idle);
+    let t0 = Instant::now();
+    loop {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let _ = s
+            .write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\n\r\n", good_target()).as_bytes())
+            .await;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf)).await;
+        if !buf.is_empty() {
+            assert_eq!(parse(&buf).status, 200);
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(3), "permits never freed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    wait_ended(&l).await;
+}
+
+/// Fix round 1, item 4: when `close()` returns, the fixed port can be bound again at once.
+#[tokio::test]
+async fn close_frees_fixed_port() {
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    for _ in 0..2 {
+        let seen = Seen::default();
+        let l = Listener::bind(
+            port,
+            expect_with(Some(STATE), true),
+            "Example".into(),
+            complete(&seen, Duration::ZERO, true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(l.port(), port);
+        // An idle preconnect must not keep anything open past close().
+        let mut idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        l.close().await;
+        assert!(ended(&l));
+        // Synchronously, with no await in between that would let an aborted task finish late:
+        // on Linux a second listener on the port fails while the first is still open.
+        std::net::TcpListener::bind(("127.0.0.1", port)).expect("port free right after close");
+        let mut b = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), idle.read_to_end(&mut b))
+            .await
+            .expect("idle socket closed by close()");
+        // The next round binds the same port again: that fails (AddrInUse) while the first
+        // listener is still open.
+        drop(l);
+    }
+    // The port is free after the second close as well.
+    tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .expect("port free right after close");
 }

@@ -10,13 +10,14 @@
 //!   fallback (F5);
 //! - the listener closes, with every connection it accepted (UPCL L29; `OA/callback-server.js`
 //!   L136–144), at every exit: a claimed callback's answer, a provider error, the request cap,
-//!   [`Listener::close`] and drop.
+//!   [`Listener::close`] and drop;
+//! - at most [`MAX_CONNECTIONS`] connections are open at once.
 
 use std::convert::Infallible;
 use std::fmt;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -28,13 +29,13 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use zeroize::Zeroizing;
 
 use super::pages::{error_page, success_page};
 use super::pkce::ct_eq;
-use super::{MAX_HEAD, MAX_REQUESTS, READ_TIMEOUT};
+use super::{MAX_CONNECTIONS, MAX_HEAD, MAX_REQUESTS, READ_TIMEOUT};
 
 /// What a callback must carry to belong to this sign-in.
 pub struct Expect {
@@ -175,7 +176,8 @@ fn shown_error(e: &str) -> bool {
 /// The session's completion (F5). The listener calls it at most once per sign-in, after taking
 /// the claim, and answers the browser only once it returns: `true` gives 200 and the success
 /// page, `false` 502 and the error page. A `ProviderError` always gets 400 and the error page.
-/// [`Listener::close`] (and drop) drops a completion still running.
+/// The completion runs on a task of its own: neither a client that disconnects nor
+/// [`Listener::close`] cancels it, so an exchange already sent always finishes.
 pub type Complete = Arc<dyn Fn(Outcome) -> BoxFuture<'static, bool> + Send + Sync>;
 
 struct Shared {
@@ -183,6 +185,8 @@ struct Shared {
     provider: String,
     complete: Complete,
     requests: AtomicU32,
+    /// One permit per open connection ([`MAX_CONNECTIONS`]).
+    conns: Arc<Semaphore>,
     /// Asks the accept task to close everything.
     end: Notify,
     ended: watch::Sender<bool>,
@@ -192,7 +196,7 @@ struct Shared {
 pub struct Listener {
     port: u16,
     shared: Arc<Shared>,
-    task: JoinHandle<()>,
+    task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Listener {
@@ -211,11 +215,16 @@ impl Listener {
             provider,
             complete,
             requests: AtomicU32::new(0),
+            conns: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             end: Notify::new(),
             ended,
         });
         let task = tokio::spawn(accept(listener, shared.clone()));
-        Ok(Listener { port, shared, task })
+        Ok(Listener {
+            port,
+            shared,
+            task: Mutex::new(Some(task)),
+        })
     }
 
     /// The bound port.
@@ -228,16 +237,25 @@ impl Listener {
         self.shared.ended.subscribe()
     }
 
-    /// Stops accepting and closes every connection (their tasks are aborted).
-    pub fn close(&self) {
-        self.task.abort();
+    /// Stops accepting and closes every connection (their tasks are aborted). When it returns,
+    /// the port is free and every accepted socket is closed. A completion still running is not
+    /// cancelled.
+    pub async fn close(&self) {
+        self.shared.end.notify_one();
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
+            // The accept task drops the listener and shuts its connections down, then returns.
+            let _ = task.await;
+        }
         self.shared.ended.send_replace(true);
     }
 }
 
 impl Drop for Listener {
+    /// Asks the accept task to close everything; it does so at once, without waiting for this
+    /// drop. Use [`Self::close`] to wait until the port is free.
     fn drop(&mut self) {
-        self.close();
+        self.shared.end.notify_one();
     }
 }
 
@@ -256,8 +274,14 @@ async fn accept(listener: TcpListener, shared: Arc<Shared>) {
             _ = shared.end.notified() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    conns.spawn(connection(stream, shared.clone()));
                     while conns.try_join_next().is_some() {}
+                    // At most MAX_CONNECTIONS open at once; past that a new socket is closed at
+                    // once, so no local app can use up the process's descriptors.
+                    let Ok(permit) = shared.conns.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
+                    conns.spawn(connection(stream, shared.clone(), permit));
                 }
                 // Out of descriptors and the like: do not spin.
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -285,7 +309,7 @@ impl Drop for EndOnDrop {
     }
 }
 
-async fn connection(stream: TcpStream, shared: Arc<Shared>) {
+async fn connection(stream: TcpStream, shared: Arc<Shared>, _permit: OwnedSemaphorePermit) {
     let _ = stream.set_nodelay(true);
     let terminal = Arc::new(AtomicBool::new(false));
     let _end = EndOnDrop {
@@ -319,7 +343,7 @@ async fn handle(
         // been sent always finishes.
         if shared.expect.try_claim() {
             terminal.store(true, Ordering::SeqCst);
-            (shared.complete)(Outcome::TooManyRequests).await;
+            run_complete(&shared, Outcome::TooManyRequests).await;
         }
         return Ok(answer(StatusCode::TOO_MANY_REQUESTS, error_page()));
     }
@@ -335,7 +359,7 @@ async fn handle(
                 return Ok(answer(StatusCode::CONFLICT, error_page()));
             }
             terminal.store(true, Ordering::SeqCst);
-            (shared.complete)(outcome).await;
+            run_complete(&shared, outcome).await;
             answer(StatusCode::BAD_REQUEST, error_page())
         }
         Ok(callback) => {
@@ -343,13 +367,22 @@ async fn handle(
                 return Ok(answer(StatusCode::CONFLICT, error_page()));
             }
             terminal.store(true, Ordering::SeqCst);
-            if (shared.complete)(Outcome::Claimed(callback)).await {
+            if run_complete(&shared, Outcome::Claimed(callback)).await {
                 answer(StatusCode::OK, success_page(&shared.provider))
             } else {
                 answer(StatusCode::BAD_GATEWAY, error_page())
             }
         }
     })
+}
+
+/// Runs the completion on its own task. Hyper drops a handler whose client went away, and
+/// [`Listener::close`] aborts the connections; neither may abandon an exchange already sent.
+/// A completion that panics counts as `false`.
+async fn run_complete(shared: &Shared, outcome: Outcome) -> bool {
+    tokio::spawn((shared.complete)(outcome))
+        .await
+        .unwrap_or(false)
 }
 
 fn answer(status: StatusCode, page: String) -> Response<Full<Bytes>> {
