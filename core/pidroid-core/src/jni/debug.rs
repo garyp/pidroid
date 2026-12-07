@@ -135,6 +135,13 @@ struct BootArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct StallArgs {
+    #[serde(default)]
+    ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TurnArgs {
     text: String,
 }
@@ -331,10 +338,18 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
         "mockServed" => with_mock(|m| json!({ "served": m.served() })),
-        "mockArmStall" => with_mock(|m| {
-            m.arm_stall();
-            json!({})
-        }),
+        // `ms` (optional) sets the stall's length; the default is `STALL_MS` (10 s). Phase 4 Task 1's
+        // `runtime_child_importance` holds one turn for 12 minutes with it.
+        "mockArmStall" => {
+            let a: StallArgs = parse(op, args)?;
+            with_mock(|m| {
+                match a.ms {
+                    Some(ms) => m.arm_stall_for(std::time::Duration::from_millis(ms)),
+                    None => m.arm_stall(),
+                }
+                json!({})
+            })
+        }
         // The mock OAuth server's next token-route behavior (plan 2h): `arm` is one of
         // `invalid_grant`, `not_eligible`, `missing_scope`, `missing_id_token`, `no_refresh_token`,
         // `server_error`, `expires_in` (with `expiresIn` seconds).

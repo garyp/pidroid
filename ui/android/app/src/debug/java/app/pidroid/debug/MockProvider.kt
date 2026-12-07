@@ -14,13 +14,16 @@ class MockProvider private constructor(val origin: String) {
     /** Model requests the mock has served so far, of every API. */
     fun served(): Long = op("mockServed").getLong("served")
 
-    /** The next request whose text holds [STALL_MARKER] stalls [STALL_MS] after its first text delta. */
-    fun armStall() {
-        op("mockArmStall")
+    /**
+     * The next request whose text holds [STALL_MARKER] stalls [ms] (default [STALL_MS]) after its
+     * first text delta.
+     */
+    fun armStall(ms: Long? = null) {
+        op("mockArmStall", if (ms == null) JSONObject() else JSONObject().put("ms", ms))
     }
 
-    private fun op(name: String): JSONObject {
-        val out = JSONObject(DebugNative.debugCall(name, "{}"))
+    private fun op(name: String, args: JSONObject = JSONObject()): JSONObject {
+        val out = JSONObject(DebugNative.debugCall(name, args.toString()))
         check(!out.has("error")) { "$name: ${out.getString("error")}" }
         return out
     }

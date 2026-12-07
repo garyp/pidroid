@@ -1,0 +1,112 @@
+# Phase 4 runtime split: M5 lifecycle probe (measured 2026-12-07)
+
+## Verdict
+
+**M5 FAILED on the emulator under the brief's strict criterion. The failure is by one adj point, and AOSP
+does it on purpose.** In both runs the isolated child stayed alive for all 11 minutes, under both flags.
+At every sample its `oom_score_adj` was the main process's **plus one** (201 against 200). Adding
+`BIND_IMPORTANT` did not change that. Decision 9 applies: the owner and the Pixel (README item 38) decide.
+
+## What is measured
+
+Self-test `runtime_child_importance`, suite `splitprobe` (not in `all`), run with
+`scripts/emulator-selftest.sh splitprobe`:
+
+1. A stalled mock turn (`mockArmStall` with `ms` = 12 min) keeps `AgentService` in the foreground.
+   No run needed a re-arm: each held one turn (`turns 1`).
+2. Three `RuntimeService` instances (`android:isolatedProcess="true"`, `:runtime`) are bound with
+   `bindIsolatedService`:
+   - `child`: `RuntimeClient.BIND_FLAGS` = `BIND_AUTO_CREATE` (1). This is the one judged.
+   - `important`: `BIND_AUTO_CREATE or BIND_IMPORTANT` (65). This is the brief's fallback.
+   - `control`: `BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE` (257), as codemode's binding.
+3. Each process reads its own `/proc/self/oom_score_adj` (the children through `IRuntime.probe()`).
+   The test logs one reading in the foreground, then `DRIVE home`, then one sample a minute for 11
+   minutes. One `DRIVE memwarn` (`runcloud android simulate-memory-warning`) follows the minute-5 sample.
+4. **Pass:** `child` is alive at every sample (same pid, no `DeadObjectException`), and its adj is at most
+   the main process's at every sample after Home.
+
+## Results
+
+Device: run.cloud emulator, Android 16 / API 36, `sdk_gphone64_x86_64`, debug APK (x86_64).
+
+### Run A (fresh emulator `3c5dc729`)
+
+| | fg | m1 | m2 | m3 | m4 | m5 | m6 | m7 | m8 | m9 | m10 | m11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main | 0 | 50 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 |
+| child (`BIND_AUTO_CREATE`) | 100 | 100 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| important (`+BIND_IMPORTANT`) | 1 | 51 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| control (`+BIND_NOT_PERCEPTIBLE`) | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 |
+
+At m1 the main process was still at 50 (`PERCEPTIBLE_RECENT_FOREGROUND_APP_ADJ`, just after Home).
+The plain child was held at 100 (`VISIBLE_APP_ADJ`) and the `BIND_IMPORTANT` child at 51.
+
+### Run B (fresh emulator `bf924b57`)
+
+| | fg | m1 | m2 | m3 | m4 | m5 | m6 | m7 | m8 | m9 | m10 | m11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main | 0 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 |
+| child (`BIND_AUTO_CREATE`) | 100 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| important (`+BIND_IMPORTANT`) | 1 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| control (`+BIND_NOT_PERCEPTIBLE`) | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 |
+
+### Summary
+
+| | Run A | Run B |
+|---|---|---|
+| Minutes alive: child / important / control | 11 / 11 / 11 | 11 / 11 / 11 |
+| Child adj above main's | 11 of 11 samples (+50 at m1, +1 after) | 11 of 11 samples (+1) |
+| Flag that passes the strict criterion | none | none |
+| `AgentService` running at every sample | yes (importance 125, `IMPORTANCE_FOREGROUND_SERVICE`) | yes |
+| Effect of the memory warning | none seen (no adj change, no kill) | none seen |
+
+An earlier run (emulator `6521b0b5`) used the first version of the test, which stopped at the first
+bad sample. It read `child=201 main=200` at m1, the same result.
+
+## Why: AOSP gives a bound isolated process its client's adj plus one
+
+AOSP `services/core/java/com/android/server/am/OomAdjuster.java` sets a bound service's adj in
+`computeServiceHostOomAdjLSP`. The file was read from the `aosp-mirror/platform_frameworks_base`
+`main` branch on 2026-12-07. It matches every value measured here:
+
+- `clientAdj >= PERCEPTIBLE_APP_ADJ` gives `newAdj = clientAdj` (200 for a foreground-service
+  client). Then the isolated-process rule applies:
+  `if (newAdj == clientAdj && app.isolated) { // Make bound isolated processes have slightly worse score than their client
+  newAdj = clientAdj + 1; }`. That gives 201.
+- `BIND_IMPORTANT` or `BIND_ABOVE_CLIENT` gives `newAdj = clientAdj` when
+  `clientAdj >= PERSISTENT_SERVICE_ADJ` (-700, always true for an app). The same `+1` then gives 201,
+  so `BIND_IMPORTANT` cannot help while the app is in the background. It changes the result only
+  while the client is visible or in the foreground (1 against 100, and 51 against 100, in the runs
+  above).
+- `BIND_NOT_PERCEPTIBLE` with `clientAdj <= PERCEPTIBLE_APP_ADJ` gives `PERCEPTIBLE_LOW_APP_ADJ`
+  (250). That is the control's value.
+- With `clientAdj < PERCEPTIBLE_APP_ADJ` and no other flag, the result is
+  `max(clientAdj, VISIBLE_APP_ADJ)`. That is the child's 100 while the app was in the foreground
+  (adj 0) and at Run A's m1 (adj 50).
+
+The `Context` reference agrees. `BIND_NOT_FOREGROUND` says a bound service "will still be raised
+to at least the same memory priority as the client". `BIND_IMPORTANT` "should be brought to the
+foreground process level when the client is" and otherwise does not help. Source:
+developer.android.com/reference/android/content/Context.
+
+So no bind flag can meet "child adj ≤ main adj" for an isolated child of a background
+foreground-service app on API 36. The criterion is one point stricter than the platform allows.
+
+## What the one point means (for the owner's ruling, not decided here)
+
+- The child is not demoted to a lower band. It stays in the perceptible band (201 < 225/250),
+  50 points above the control's 250, which lmkd reclaims earlier. It lived through all 11 minutes
+  and the memory warning in both runs.
+- When lmkd kills by adj (highest first), the child (201) dies just before the main process
+  (200) at a pressure level that would reach the main process anyway. The core then sees the child
+  die (closed pipes), and its own process is next in line. This reading comes from lmkd's
+  general design. lmkd's source was not checked in this task, because the mirror could not be
+  reached from this session.
+- The emulator shows no real memory pressure: the memory warning changed nothing. Item 38 in
+  `ui/android/README.md` (Pixel, `deviceidle force-idle` for 10 minutes) is the real-device check.
+
+## Pixel (owner)
+
+| Device | Child alive 11 min | adj series | Control | Notes |
+|---|---|---|---|---|
+| Pixel (owner's device) | pending | pending | pending | README item 38 |

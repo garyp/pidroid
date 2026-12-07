@@ -119,6 +119,14 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":codemode" />
+        <!-- The JS runtime (Phase 4): Pi Durable and pi-ai on QuickJS in an isolated process
+             (no permissions, no app data, only the Service API), bound only by RuntimeClient,
+             without BIND_NOT_PERCEPTIBLE (Decision 2). Task 1 serves only the M5 lifecycle probe. -->
+        <service
+            android:name=".runtime.RuntimeService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":runtime" />
         <!-- pidroid:device `share` (DeviceProvider) and the conversation menu's Share as Markdown
              (HostChannel.shareFile): content URIs for files under vfs/files, vfs/workspace,
              vfs/inbox and the cache's staged export directory only (res/xml/file_paths.xml), each

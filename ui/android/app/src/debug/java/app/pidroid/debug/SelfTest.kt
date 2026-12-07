@@ -44,6 +44,7 @@ import app.pidroid.notify.ApprovalReceiver
 import app.pidroid.notify.AwakeNotifier
 import app.pidroid.notify.AwakeReceiver
 import app.pidroid.restore.Restore
+import app.pidroid.runtime.RuntimeClient
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
 import org.json.JSONObject
@@ -190,6 +191,9 @@ object SelfTest {
         // A probe, not part of `all` (report only): which other formats MediaMetadataRetriever
         // decodes, and PNG vs JPEG for the decoded HEIF pixels.
         MMR_PROBE to listOf("mmr_formats_probe" to ::mmrFormatsProbe),
+        // A probe, not part of `all` (Phase 4 Task 1, M5): whether the isolated runtime child,
+        // bound without BIND_NOT_PERCEPTIBLE, keeps the foreground AgentService's importance.
+        SPLIT_PROBE to listOf("runtime_child_importance" to ::runtimeChildImportance),
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
@@ -287,9 +291,14 @@ object SelfTest {
     private const val PERF = "perf"
     private const val HTML_PERF = "htmlperf"
     private const val MMR_PROBE = "mmrprobe"
+    private const val SPLIT_PROBE = "splitprobe"
 
     private fun testsOf(suite: String) =
-        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF && it != MMR_PROBE }.values.flatten() else suites[suite]
+        if (suite == "all") {
+            suites.filterKeys { it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE }.values.flatten()
+        } else {
+            suites[suite]
+        }
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -837,6 +846,133 @@ object SelfTest {
             added.any { it.firstOrNull() == "assistant" }
         }
         check(added == want) { "transcript since the Stop: $added, not $want" }
+    }
+
+    // --- suite splitprobe (Phase 4 Task 1, the M5 lifecycle probe) ---
+
+    /** How long `runtime_child_importance` polls the child after Home, one sample a minute. */
+    private const val PROBE_MINUTES = 11
+
+    /** The minute after Home at which `runtime_child_importance` sends one memory warning. */
+    private const val MEMWARN_MINUTE = 5
+
+    /** How long the probe's mock turn holds `AgentService` in the foreground. */
+    private const val PROBE_STALL_MS = 12 * 60_000L
+
+    /** This process's `/proc/self/oom_score_adj`. */
+    private fun ownAdj(): Int = File("/proc/self/oom_score_adj").readText().trim().toInt()
+
+    /** This process's `ActivityManager.RunningAppProcessInfo.importance`. */
+    private fun ownImportance(): Int =
+        ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance
+
+    /** `IRuntime.probe()`'s `"<pid> <oom_score_adj>"`. */
+    private fun probeOf(b: RuntimeClient.Bound): Pair<Int, Int> =
+        b.service.probe().trim().split(' ').let { it[0].toInt() to it[1].toInt() }
+
+    /**
+     * M5 (Phase 4 Task 1): a stalled mock turn holds `AgentService` in the foreground for 12
+     * minutes (re-armed, with a new turn, at any minute it has ended early). Three
+     * [RuntimeService] instances are bound and probed against this process's own
+     * `oom_score_adj`: `child` with [RuntimeClient.BIND_FLAGS] (no `BIND_NOT_PERCEPTIBLE`, the one
+     * judged), `important` with `BIND_AUTO_CREATE or BIND_IMPORTANT` (the brief's fallback) and
+     * `control` with `BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE` (as codemode's). Then the driver
+     * presses Home and each is probed once a minute for [PROBE_MINUTES] minutes, with one memory
+     * warning at minute [MEMWARN_MINUTE]. Passes when `child` is alive at every sample (same pid,
+     * no `DeadObjectException`: `child killed after <m> min`) and its adj is at most the main
+     * process's at every sample after Home; the other two are logged, not judged. All samples are
+     * taken before the verdict, and `adj_series` lines record them for the perf file.
+     */
+    private fun runtimeChildImportance(ctx: Ctx) {
+        val name = "runtime_child_importance"
+        storeTestKey()
+        var turn: Thread? = null
+        var turns = 0
+        fun startTurn() {
+            mock().armStall(PROBE_STALL_MS)
+            turns++
+            turn = thread(name = "selftest-probe-turn-$turns") {
+                try {
+                    call("turn", JSONObject().put("text", MockProvider.STALL_MARKER))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "the probe's turn ended: $e")
+                }
+            }
+        }
+        startTurn()
+        waitFor(10_000, "AgentService in the foreground during the turn") { AgentService.running }
+        val variants = linkedMapOf(
+            "child" to RuntimeClient.BIND_FLAGS,
+            "important" to (Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT),
+            "control" to (Context.BIND_AUTO_CREATE or Context.BIND_NOT_PERCEPTIBLE),
+        )
+        val bound = linkedMapOf<String, RuntimeClient.Bound>()
+        try {
+            for ((v, flags) in variants) bound[v] = RuntimeClient.bind(ctx.context, "runtime_probe_$v", flags)
+            Thread.sleep(2_000) // the adj follows the bind
+            val pids = bound.mapValues { probeOf(it.value).first }
+            info(
+                name,
+                "foreground: main adj ${ownAdj()} importance ${ownImportance()}; " +
+                    bound.entries.joinToString(" ") { (v, b) -> "$v(flags=${variants[v]}) pid ${pids[v]} adj ${probeOf(b).second}" },
+            )
+            Log.i(TAG, "DRIVE ${System.currentTimeMillis()} home")
+            waitFor(30_000, "the app out of the foreground after Home") {
+                ownImportance() > ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            }
+            val home = SystemClock.elapsedRealtime()
+            val series = variants.keys.associateWith { mutableListOf<String>() }
+            val mains = mutableListOf<Int>()
+            val dead = mutableMapOf<String, Int>()
+            val above = mutableListOf<String>()
+            for (minute in 1..PROBE_MINUTES) {
+                val due = home + minute * 60_000L
+                while (SystemClock.elapsedRealtime() < due) Thread.sleep((due - SystemClock.elapsedRealtime()).coerceIn(1, 1_000))
+                if (turn?.isAlive != true) {
+                    info(name, "minute $minute: the turn ended early; re-arming the stall with a new turn")
+                    startTurn()
+                    waitFor(10_000, "AgentService in the foreground again") { AgentService.running }
+                }
+                val main = ownAdj()
+                mains += main
+                val parts = mutableListOf("main=$main")
+                for ((v, b) in bound) {
+                    if (v in dead) {
+                        parts += "$v=dead"
+                        series[v]!! += "dead"
+                        continue
+                    }
+                    val sample = try {
+                        probeOf(b)
+                    } catch (e: android.os.DeadObjectException) {
+                        null
+                    }
+                    if (sample == null || sample.first != pids[v]) {
+                        // Dead, or restarted by BIND_AUTO_CREATE under a new pid: either way killed.
+                        dead[v] = minute - 1
+                        info(name, "$v killed after ${minute - 1} min" + (sample?.let { " (restarted as pid ${it.first})" } ?: ""))
+                        parts += "$v=dead"
+                        series[v]!! += "dead"
+                        continue
+                    }
+                    parts += "$v=${sample.second}"
+                    series[v]!! += "${sample.second}"
+                    if (v == "child" && sample.second > main) above += "m$minute ${sample.second}>$main"
+                }
+                info(name, "sample m$minute ${parts.joinToString(" ")} svc=${AgentService.running} imp=${ownImportance()}")
+                if (minute == MEMWARN_MINUTE) Log.i(TAG, "DRIVE ${System.currentTimeMillis()} memwarn")
+            }
+            info(name, "adj_series main: ${mains.joinToString(",")} (turns $turns)")
+            for ((v, s) in series) {
+                info(name, "adj_series $v flags=${variants[v]} alive=${dead[v] ?: PROBE_MINUTES} min: ${s.joinToString(",")}")
+            }
+            dead["child"]?.let { throw IllegalStateException("child killed after $it min") }
+            check(above.isEmpty()) {
+                "child (flags ${RuntimeClient.BIND_FLAGS}) adj above main's at ${above.size} of $PROBE_MINUTES samples: ${above.joinToString("; ")}"
+            }
+        } finally {
+            bound.values.forEach { it.close() }
+        }
     }
 
     // --- codemode (plan 2c Task 11): suites core and lifecycle ---

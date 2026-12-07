@@ -2,7 +2,7 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf
+#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
@@ -21,7 +21,7 @@
 #
 # Fail-fast (journey audit Part 2): the run stops at once, prints the rest of the log and the app's
 # last lines, deletes the emulator and exits 1 on the first DRIVE-FAIL, the first `FAIL` line, a
-# crash of the app, or QUIET_S seconds (default 60; 300 for perf, htmlperf and mmrprobe) with no
+# crash of the app, or QUIET_S seconds (default 60; 300 for perf, htmlperf, mmrprobe and splitprobe) with no
 # new test line. KEEP_GOING=1 skips the stop on a `FAIL` line, running to DONE to count every
 # failure (a DRIVE-FAIL, a crash or the silence still stop the run).
 #
@@ -40,7 +40,7 @@
 # Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
 # `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the native restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
-# `open <url>` and `sleep <s>`. Before each command that sends input, a system error dialog of
+# `open <url>`, `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
 # another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the
 # drive instead (`close_error_dialog`).
 #
@@ -103,7 +103,10 @@ echo "asset $ASSET" >&2
 echo "== create the emulator ==" >&2
 # The default inactivity timeout (60 s) is too short: no input reaches the device while the
 # native suites run (only drives send any), and the ui suite can go minutes without a drive.
-EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inactivity-timeout 10m --json | node -e '
+# splitprobe goes up to 11 minutes with only two drives (Home, then a memory warning at minute 5).
+INACTIVITY=10m
+if [ "$SUITE" = splitprobe ]; then INACTIVITY=20m; fi
+EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inactivity-timeout "$INACTIVITY" --json | node -e '
   const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const id = j.id ?? j.sessionId ?? j.session?.id;
   if (!id) { console.error("no session id in " + JSON.stringify(j)); process.exit(1); }
@@ -456,6 +459,7 @@ drive() {
       upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;
       open) "$RC" android open-url --id "$EMU" "$arg" >&2 ;;
       sleep) sleep "$arg" ;;
+      memwarn) "$RC" android simulate-memory-warning "$EMU" >&2 ;;
       *)
         echo "DRIVE-FAIL $n: unknown command \"$cmd\"" | tee -a "$DRIVE_LOG" >&2
         return 1 ;;
@@ -548,9 +552,9 @@ STREAM_ENDED=
 # a pump waits for ever). About twice the longest gap measured in passing runs (2026-12-07, with
 # the debug 10 s heartbeat; drives excluded): 28 s in `ui`, 11 s in `all`. The line at the end of
 # each run prints the run's own longest gap. The measurement suites (perf, htmlperf, mmrprobe)
-# were not measured and keep 300 s. Keep it under run.cloud's 10-minute idle end.
+# were not measured and keep 300 s, as does splitprobe (one sample a minute). Keep it under run.cloud's 10-minute idle end.
 case "$SUITE" in
-  perf | htmlperf | mmrprobe) QUIET_S="${QUIET_S:-300}" ;;
+  perf | htmlperf | mmrprobe | splitprobe) QUIET_S="${QUIET_S:-300}" ;;
   *) QUIET_S="${QUIET_S:-60}" ;;
 esac
 LAST_LINE=$SECONDS
