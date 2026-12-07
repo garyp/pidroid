@@ -28,6 +28,7 @@ use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::app::{App, AppConfig, AppError, AppStatus};
 use crate::broker::{SystemClock, Target};
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
+use crate::runtime_child::ProcessSandbox;
 use crate::secrets::FileKeyCipher;
 use bridge::AndroidBridge;
 
@@ -45,6 +46,10 @@ struct Core {
     /// The debug build's in-app mock provider, if init was given one.
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     mock_origin: Option<String>,
+    /// The agent's sandbox (`AgentConfig::sandbox`): the self-tests read the last job's child
+    /// pid from it (`extTests`).
+    #[cfg(feature = "test-hooks")]
+    sandbox: Arc<ProcessSandbox>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -209,6 +214,10 @@ fn init(
     agent.converter = bridge.clone();
     // Codemode scripts: each in a fresh isolated `CodemodeService` process (codemode.rs).
     agent.codemode_spawner = Arc::new(bridge.codemode_spawner());
+    // Extensions' tests: each sandbox job in a fresh isolated `RuntimeService` process
+    // (runtime_child, Phase 4 Task 7).
+    let sandbox = Arc::new(ProcessSandbox::new(Arc::new(bridge.runtime_spawner())));
+    agent.sandbox = sandbox.clone();
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
     // Surface media are staged in `<cacheDir>/media/` (media.rs).
@@ -280,6 +289,8 @@ fn init(
         app,
         bridge,
         mock_origin: cfg.mock_origin,
+        #[cfg(feature = "test-hooks")]
+        sandbox,
     };
     if CORE.set(core).is_err() {
         unreachable!("CORE is set only under INIT");

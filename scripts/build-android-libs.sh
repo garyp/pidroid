@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b) and
-# libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) for the Android app
+# Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b),
+# libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) and
+# libpidroid_runtime.so (the JS runtime's isolated processes, Phase 4 Task 7) for the Android app
 # (called by the Gradle tasks buildRustDebug and buildRustRelease; see ui/android/README.md).
 #
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #
-# <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so and
-# <abi>/libpidroid_codemode.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so,
+# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so; <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
 # no features (the device build). Both are --release builds.
 set -euo pipefail
@@ -72,3 +73,9 @@ cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-convert --lib --f
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-codemode --lib --features jni
+# The JS runtime's child library, likewise apart: pidroid-core links pidroid-runtime without its
+# `jni` feature, and only this build enables it. Never `test-hooks`, in either APK: the hostile
+# modes stay desktop-only (preflight F9).
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni

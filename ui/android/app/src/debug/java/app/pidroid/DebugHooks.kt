@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -174,6 +177,38 @@ object DebugHooks {
             .put("pid", Process.myPid())
             .put("isolated", Process.isIsolated())
             .put("net", net)
+            .put("data", data)
+            .toString()
+    }
+
+    /**
+     * The extra of a self-test's bind of `RuntimeService` (`runtime_child_isolated`, suite
+     * `core`): the app's data dir, which the service's process tries to open.
+     */
+    const val RUNTIME_ISOLATION_EXTRA = "app.pidroid.debug.runtimeIsolation"
+
+    /**
+     * `RuntimeService.onBind`, in the runtime child's own process (Phase 4 Task 7, preflight F9):
+     * for a bind carrying [RUNTIME_ISOLATION_EXTRA], what the process can reach, as JSON `{uid,
+     * pid, isolated, data}`: its UID and pid, `Process.isIsolated()` and the outcome of
+     * `open(2)` on the extra's directory (`opened`, or the errno's name, such as `EACCES`). The
+     * service then writes this text to its `serve` output instead of serving. Null for any other
+     * bind.
+     */
+    fun runtimeIsolationReport(intent: Intent): String? {
+        val dataDir = intent.getStringExtra(RUNTIME_ISOLATION_EXTRA) ?: return null
+        val data = try {
+            Os.close(Os.open(dataDir, OsConstants.O_RDONLY, 0))
+            "opened"
+        } catch (e: ErrnoException) {
+            OsConstants.errnoName(e.errno) ?: "errno ${e.errno}"
+        } catch (e: Exception) {
+            "refused: $e"
+        }
+        return JSONObject()
+            .put("uid", Process.myUid())
+            .put("pid", Process.myPid())
+            .put("isolated", Process.isIsolated())
             .put("data", data)
             .toString()
     }

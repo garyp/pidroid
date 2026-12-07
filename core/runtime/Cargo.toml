@@ -22,6 +22,11 @@ engine = ["dep:rquickjs", "dep:sha2", "dep:url", "dep:form_urlencoded", "dep:get
 # `bundle::BUNDLE_CHUNK_SOURCES`) and the probes pidroid-core's test hooks load. The source is
 # the engine's to run, so it turns the engine on.
 test-hooks = ["engine"]
+# The JNI entry of libpidroid_runtime.so (Phase 4 Task 7), loaded by Android's isolated
+# `RuntimeService`. Only that library's own build enables it (scripts/build-android-libs.sh
+# builds it apart from pidroid-core), so the exported symbol never reaches libpidroid_core.so.
+# It never includes `test-hooks`: the device library has no hostile mode.
+jni = ["engine", "dep:jni"]
 
 # The child process of `ProcessSandbox` (pidroid-core's `runtime_child`): `pidroid-runtime sandbox`
 # serves one sandbox job over `wire` frames on stdin and stdout (Phase 4 Task 5). With `test-hooks`,
@@ -61,3 +66,4 @@ serde_json = { workspace = true }
 # rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's
 # libclang (set LIBCLANG_PATH). Host builds keep the bundled bindings.
 rquickjs = { workspace = true, features = ["bindgen"], optional = true }
+jni = { workspace = true, optional = true }

@@ -204,8 +204,9 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
 
 /// `extTests {}`: the shipped `ask-before-sharing` example's own suite (`/resources/examples/
 /// extensions/ask-before-sharing`, as unpacked at start) through the agent's `ExtTests`, the
-/// zero-capability sandbox included: `{passed, failed, ms}` (counts and the run's time), or
-/// `{refused}` when the run itself failed.
+/// zero-capability sandbox included: `{passed, failed, ms, pid}` (counts, the run's time and the
+/// last job's child pid as `ProcessSandbox` recorded it, or null), or `{refused}` when the run
+/// itself failed. The pid is the child's own report (`IRuntime.probe`): test evidence only.
 fn ext_tests(core: &Core) -> Result<Value, String> {
     let dir = core
         .app
@@ -222,7 +223,12 @@ fn ext_tests(core: &Core) -> Result<Value, String> {
         )
         .map_err(|e| e.to_string())?;
     Ok(match res {
-        Ok(r) => json!({ "passed": r.passed_count, "failed": r.failed_count, "ms": r.ms }),
+        Ok(r) => json!({
+            "passed": r.passed_count,
+            "failed": r.failed_count,
+            "ms": r.ms,
+            "pid": core.sandbox.last_pid(),
+        }),
         Err(e) => json!({ "refused": e.to_string() }),
     })
 }

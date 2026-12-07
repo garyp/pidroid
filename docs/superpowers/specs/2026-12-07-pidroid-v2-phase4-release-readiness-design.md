@@ -392,6 +392,14 @@ See [Deferred review minors triage](#deferred-review-minors-triage).
     guard (`RT/mod.rs` L162–166) moves to the child.
   - Every child frame is hostile input: size caps per frame and per `Message` (`boundary.rs` limits), unknown ids
     refused, and a protocol violation kills the child.
+  - **Frame format** (as built, `pidroid_runtime::wire`, Phase 4 Tasks 5 and 7; Part A uses it today): a `u32`
+    little-endian length `N` of the rest of the frame (≤ `MAX_FRAME_BYTES`, 16 MiB), then a second `u32`
+    little-endian length `H` of the JSON header (≤ `MAX_HEADER_BYTES`, 64 KiB), then the `H` header bytes
+    `{"msg": …, "bufs": [<each buffer's length>]}`, then the buffers back to back. The buffer lengths must add up
+    to `N − 4 − H`. On Android the same frames cross the two pipes that `RuntimeClient.spawn` creates and passes to
+    `IRuntime.serve(in ParcelFileDescriptor input, in ParcelFileDescriptor output, int kind)` (kind 0 is a sandbox
+    job). The child gets one end of each pipe, and Kotlin detaches the core's ends for Rust
+    (`AndroidRuntimeSpawner`).
 - **Android.** A `RuntimeService` (`isolatedProcess="true"`, `process=":runtime"`) is bound by a `RuntimeClient` like
   `CodemodeClient`, once per runtime generation. It is bound from the core's process, so while `AgentService` (FGS)
   runs the child shares its importance (to verify, M5). A child's death is a runtime discard: the core reopens the

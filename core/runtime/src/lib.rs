@@ -11,3 +11,6 @@ pub mod runtime;
 #[cfg(feature = "engine")]
 pub mod shims;
 pub mod wire;
+
+#[cfg(all(feature = "jni", target_os = "android"))]
+mod android;

@@ -3224,6 +3224,7 @@ dependencies = [
  "form_urlencoded",
  "futures",
  "getrandom 0.4.3",
+ "jni",
  "libc",
  "log",
  "rquickjs",

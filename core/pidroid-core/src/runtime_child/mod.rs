@@ -4,7 +4,8 @@
 //!
 //! - **desktop, the CLI and tests:** [`DesktopSpawner`], the `pidroid-runtime` binary of the
 //!   `pidroid-runtime` crate, which never depends on this one;
-//! - **Android:** an isolated service (Task 7).
+//! - **Android:** a fresh isolated `RuntimeService` process per child (Task 7, `jni/bridge.rs`
+//!   `AndroidRuntimeSpawner`), killed by unbinding it.
 //!
 //! Every frame from the child is untrusted: one over a cap, one that does not parse, one out of
 //! protocol (an unknown or reused id, a frame the protocol does not allow at that point) and
@@ -114,8 +115,8 @@ impl Drop for Killer {
 
 /// The sandbox in a child process: each job in a fresh `pidroid-runtime sandbox` child that
 /// holds no host function. The core answers the child's imports from [`SandboxJob::modules`]
-/// and kills the child at [`SandboxLimits::wall`](pidroid_runtime::runtime::SandboxLimits),
-/// on any breach, and once it has its result.
+/// and kills the child at [`SandboxLimits::wall`](pidroid_runtime::runtime::SandboxLimits)
+/// (counted from the spawn, which it covers), on any breach, and once it has its result.
 pub struct ProcessSandbox {
     spawner: Arc<dyn RuntimeSpawner>,
     /// Test-only: the last child's pid ([`ProcessSandbox::last_pid`]).
@@ -234,9 +235,16 @@ impl SandboxRuntime for ProcessSandbox {
         if !host.is_empty() {
             return Err(SandboxError::Start(NO_HOST_FUNCTIONS.into()));
         }
+        // The wall covers the spawn too: Android's spawn binds a service, which may never
+        // connect. A child its spawn hands back after the wall is dropped with the abandoned
+        // task's output, which kills it ([`Killer`]'s drop).
+        let deadline = tokio::time::Instant::now() + limits.wall;
+        let timed_out = || SandboxError::TimedOut(limits.wall.as_secs());
         let spawner = self.spawner.clone();
-        let child = tokio::task::spawn_blocking(move || spawner.spawn(ChildKind::Sandbox))
+        let spawning = tokio::task::spawn_blocking(move || spawner.spawn(ChildKind::Sandbox));
+        let child = tokio::time::timeout_at(deadline, spawning)
             .await
+            .map_err(|_| timed_out())?
             .map_err(|e| SandboxError::Start(e.to_string()))?
             .map_err(SandboxError::Start)?;
         #[cfg(feature = "test-hooks")]
@@ -261,10 +269,10 @@ impl SandboxRuntime for ProcessSandbox {
         let driving = tokio::task::spawn_blocking(move || {
             drive(to_child, from_child, frame, args.bufs, modules)
         });
-        let res = match tokio::time::timeout(limits.wall, driving).await {
+        let res = match tokio::time::timeout_at(deadline, driving).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(stopped()),
-            Err(_) => Err(SandboxError::TimedOut(limits.wall.as_secs())),
+            Err(_) => Err(timed_out()),
         };
         // Done, a breach or the wall: the child is never reused. Killing it also ends a driver
         // still blocked on its pipes.

@@ -28,6 +28,9 @@ object DebugHooks {
     /** A codemode child only ever serves scripts. */
     fun codemodeIsolationReport(intent: Intent): String? = null
 
+    /** A runtime child only ever serves the runtime. */
+    fun runtimeIsolationReport(intent: Intent): String? = null
+
     /** The isolated converter never fails on purpose. */
     fun convertCrashMidCall(input: ByteArray): Boolean = false
 }

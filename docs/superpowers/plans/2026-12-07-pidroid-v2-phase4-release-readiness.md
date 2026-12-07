@@ -260,7 +260,7 @@ for client registrations.
 | Arming delay | 600 ms (tunable 500–800 after a feel test; `DESIGN` "Left to the planner") |
 | Spend cap defaults | 300 requests, 100 MiB (`104_857_600` bytes) a day; 80 % alert unchanged |
 | Part A wall | `SANDBOX_WALL` 30 s, enforced by kill in the core; report ≤ `MAX_REPORT_BYTES` (1 MiB) |
-| Frames (`pidroid_runtime::wire`) | `u32` LE length, then a JSON header (≤ 64 KiB) and the message's buffers, whose lengths the header lists; whole frame ≤ `MAX_FRAME_BYTES` = 16 MiB; one `Message` ≤ `boundary.rs`'s limits |
+| Frames (`pidroid_runtime::wire`) | `u32` LE length of the rest, then a `u32` LE header length, then a JSON header (≤ 64 KiB) and the message's buffers, whose lengths the header lists; whole frame ≤ `MAX_FRAME_BYTES` = 16 MiB; one `Message` ≤ `boundary.rs`'s limits |
 | Child memory | desktop `RLIMIT_AS` 768 MiB (the 256 MiB agent heap or the 128 MiB sandbox heap, plus the engine and bundle) |
 | Gates (emulator, provisional) | M2 added ≤ 16 ms (median and p95, both runs); M7 added ≤ 50 ms (≤ 100 after batching); M5 pass |
 | Long-reply turn | 2,000 SSE chunks; turn T as `DESIGN` (200 chunks, 3 tool calls, 100 chunks) |

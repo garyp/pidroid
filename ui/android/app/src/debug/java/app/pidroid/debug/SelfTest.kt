@@ -44,7 +44,9 @@ import app.pidroid.notify.ApprovalReceiver
 import app.pidroid.notify.AwakeNotifier
 import app.pidroid.notify.AwakeReceiver
 import app.pidroid.restore.Restore
+import app.pidroid.runtime.IRuntime
 import app.pidroid.runtime.RuntimeClient
+import app.pidroid.runtime.RuntimeService
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,6 +122,8 @@ object SelfTest {
             // Codemode's isolated child processes (plan 2c Task 11).
             "codemode_child_isolated" to ::codemodeChildIsolated,
             "codemode_spin_responsive" to ::codemodeSpinResponsive,
+            // The JS runtime's isolated process (Phase 4 Task 7).
+            "runtime_child_isolated" to ::runtimeChildIsolated,
         ),
         // `all` runs suites in this order. A test that ends its process continues at the
         // next start (resumePending), which then runs the tests after it.
@@ -1095,6 +1099,70 @@ object SelfTest {
     }
 
     /**
+     * Suite `core`: the JS runtime's child process is sandboxed (Phase 4 Task 7, preflight F9).
+     * The test binds the app's own `RuntimeService` (the manifest entry extension tests run in)
+     * with the debug-only extra [DebugHooks.RUNTIME_ISOLATION_EXTRA]; on [IRuntime.serve] that
+     * process reports, instead of serving, its UID, pid, whether it is isolated and the errno of
+     * an open of the app's data dir, which the app itself lists. Pass: an isolated process under
+     * a UID and pid not the app's, and that open refused with `EACCES` or `ENOENT` (on API 36 the
+     * dir is not visible to the child at all).
+     */
+    private fun runtimeChildIsolated(ctx: Ctx) {
+        val app = ctx.context
+        val dataDir = app.dataDir
+        check(dataDir.list() != null) { "the app cannot list its own data dir ${dataDir.path}" }
+        val connected = CompletableFuture<IRuntime>()
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                connected.complete(IRuntime.Stub.asInterface(binder))
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                connected.completeExceptionally(IllegalStateException("disconnected"))
+            }
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        val intent = Intent(app, RuntimeService::class.java)
+            .putExtra(DebugHooks.RUNTIME_ISOLATION_EXTRA, dataDir.path)
+        try {
+            check(app.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, "runtimeprobe${SystemClock.uptimeMillis()}", executor, conn)) {
+                "bindIsolatedService refused"
+            }
+            val service = connected.get(10, TimeUnit.SECONDS)
+            val (inRead, inWrite) = ParcelFileDescriptor.createPipe()
+            val (outRead, outWrite) = ParcelFileDescriptor.createPipe()
+            inWrite.close()
+            try {
+                service.serve(inRead, outWrite, 0)
+            } finally {
+                inRead.close()
+                outWrite.close()
+            }
+            val text = ParcelFileDescriptor.AutoCloseInputStream(outRead).use { it.readBytes().decodeToString() }
+            val report = JSONObject(text.ifEmpty { "{}" })
+            info("runtime_child_isolated", "app uid ${Process.myUid()} pid ${Process.myPid()}; child $report")
+            check(report.optBoolean("isolated")) { "the child is not an isolated process: $report" }
+            check(report.getInt("uid") != Process.myUid() && report.getInt("pid") != Process.myPid()) {
+                "the child runs as the app: $report"
+            }
+            // API 36 hides other apps' data dirs from an isolated process (app data isolation:
+            // its mount namespace has no such path), so the open fails ENOENT, as
+            // `codemode_child_isolated`'s does; EACCES where the path is visible. Anything else
+            // (it opened) fails.
+            check(report.getString("data") in setOf("EACCES", "ENOENT")) {
+                "the child's open of the app's data dir was not refused (EACCES or ENOENT): $report"
+            }
+        } finally {
+            try {
+                app.unbindService(conn)
+            } catch (e: IllegalArgumentException) {
+                // Never bound.
+            }
+            executor.shutdown()
+        }
+    }
+
+    /**
      * Suite `core`: the measurements (debug op `codemodeProbe`, logged as
      * `codemode_spawn_ms=`, `codemode_roundtrip_ms=`, `codemode_reference_ms=`,
      * `codemode_stop_ms=`), then a turn whose script spins in native work
@@ -1957,16 +2025,22 @@ object SelfTest {
 
     /**
      * The entry criterion of plan 2b (spec 7.8): the shipped `ask-before-sharing` example's own
-     * suite runs in the zero-capability sandbox within 10 s. Logs `ext_tests_ms=<n> passed=<p>
-     * failed=<f>`.
+     * suite runs in the zero-capability sandbox within 10 s, in the isolated `:runtime` process
+     * (Phase 4 Task 7): the job's child pid, as Rust's `ProcessSandbox` recorded it, is set and
+     * is not the app's. The pid is the child's own report, so it shows only where the job ran;
+     * `runtime_child_isolated` is the isolation evidence. Logs `ext_tests_ms=<n> passed=<p>
+     * failed=<f> pid=<child>`.
      */
     private fun extTestsInSandbox(ctx: Ctx) {
         val out = call("extTests", JSONObject())
         check(!out.has("refused")) { "extTests: $out" }
         val (passed, failed, ms) = Triple(out.getInt("passed"), out.getInt("failed"), out.getLong("ms"))
-        Log.i(TAG, "ext_tests_ms=$ms passed=$passed failed=$failed")
+        val pid = if (out.isNull("pid")) null else out.getInt("pid")
+        Log.i(TAG, "ext_tests_ms=$ms passed=$passed failed=$failed pid=$pid")
         check(failed == 0 && passed == 2 && ms < 10_000) { "extTests: $out" }
-        info("ext_tests_in_sandbox", "ext_tests_ms=$ms passed=$passed failed=$failed")
+        check(pid != null) { "the job ran in no child process the core saw: $out" }
+        check(pid != Process.myPid()) { "the job ran in the app's process ($pid): $out" }
+        info("ext_tests_in_sandbox", "ext_tests_ms=$ms passed=$passed failed=$failed pid=$pid app=${Process.myPid()}")
     }
 
     /**

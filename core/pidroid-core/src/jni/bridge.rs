@@ -6,7 +6,8 @@
 //! in the isolated `ConvertService` ([`Converter`]: `convert`), and `pidroid:device`'s
 //! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`), and codemode's child
 //! processes ([`AndroidCodemodeSpawner`]: `codemodeSpawn`, `codemodeKill`, Kotlin's
-//! `CodemodeClient`).
+//! `CodemodeClient`), and the JS runtime's ([`AndroidRuntimeSpawner`]: `runtimeSpawn`,
+//! `runtimeKill`, Kotlin's `RuntimeClient`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
@@ -28,6 +29,7 @@ use serde_json::{json, Value};
 use crate::broker::PendingApproval;
 use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::device::{Device, DeviceOp};
+use crate::runtime_child::{ChildKind, RuntimeSpawner};
 use crate::convert::{ConvertError, Converter, Op};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
@@ -595,6 +597,97 @@ impl CodemodeSpawner for AndroidCodemodeSpawner {
         let (vm, bridge) = (self.vm.clone(), self.bridge.clone());
         Ok(ChildProcess::new(to_child, from_child, None, move || {
             codemode_kill(&vm, &bridge, handle)
+        }))
+    }
+}
+
+/// The JS runtime's child processes on Android (Phase 4 Task 7): each spawn binds a new isolated
+/// `RuntimeService` process (`HostBridge.runtimeSpawn`, Kotlin's `RuntimeClient.spawn`, instance
+/// `sandbox_<n>`), which serves the child over two pipes Kotlin detaches for Rust. Killing one
+/// closes Rust's write end first (the child exits at the end of its input), then unbinds it
+/// (`HostBridge.runtimeKill`), and the system kills the isolated process. The pid Kotlin returns
+/// is the child's own report (`IRuntime.probe`): test evidence only, never signalled.
+pub struct AndroidRuntimeSpawner {
+    vm: JavaVM,
+    bridge: Arc<Global<JObject<'static>>>,
+}
+
+impl AndroidBridge {
+    /// The runtime spawner over the same `HostBridge` (`AgentConfig::sandbox`'s `ProcessSandbox`).
+    pub fn runtime_spawner(&self) -> AndroidRuntimeSpawner {
+        AndroidRuntimeSpawner {
+            vm: self.vm.clone(),
+            bridge: self.bridge.clone(),
+        }
+    }
+}
+
+/// `kind` as `IRuntime.serve` takes it.
+fn runtime_kind(kind: ChildKind) -> i32 {
+    match kind {
+        ChildKind::Sandbox => 0,
+        ChildKind::Runtime => 1,
+    }
+}
+
+/// `HostBridge.runtimeKill(handle)`: unbinds the service; logged, never fails the caller.
+fn runtime_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
+    let killed = upcall(vm, |env| {
+        env.call_method(
+            bridge.as_ref(),
+            jni_str!("runtimeKill"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(handle)],
+        )
+        .map(drop)
+        .map_err(|e| caught(env, e))
+    });
+    if let Err(e) = killed {
+        log::warn!("runtimeKill({handle}): {e}");
+    }
+}
+
+impl RuntimeSpawner for AndroidRuntimeSpawner {
+    /// `HostBridge.runtimeSpawn(kind)`: `[handle, readFd, writeFd, pid]` (pid -1 when the child
+    /// did not report one). Blocks while the service binds.
+    fn spawn(&self, kind: ChildKind) -> Result<ChildProcess, String> {
+        let ids = upcall(&self.vm, |env| {
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("runtimeSpawn"),
+                    jni_sig!("(I)[I"),
+                    &[JValue::Int(runtime_kind(kind))],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("runtimeSpawn returned null".to_string());
+            }
+            let ids = JIntArray::cast_local(env, out).map_err(|e| caught(env, e))?;
+            let len = ids.len(env).map_err(|e| caught(env, e))?;
+            if len != 4 {
+                return Err(format!("runtimeSpawn returned {len} numbers, not 4"));
+            }
+            let mut out = [0i32; 4];
+            ids.get_region(env, 0, &mut out)
+                .map_err(|e| caught(env, e))?;
+            Ok(out)
+        })
+        .map_err(|e| format!("runtimeSpawn: {e}"))?;
+        let [handle, read_fd, write_fd, pid] = ids;
+        if read_fd < 0 || write_fd < 0 {
+            runtime_kill(&self.vm, &self.bridge, handle);
+            return Err(format!("runtimeSpawn returned bad descriptors {ids:?}"));
+        }
+        // SAFETY: Kotlin detached both descriptors for this call (`ParcelFileDescriptor.detachFd`)
+        // and keeps no copy, so these files own them.
+        let (from_child, to_child) =
+            unsafe { (File::from_raw_fd(read_fd), File::from_raw_fd(write_fd)) };
+        let pid = u32::try_from(pid).ok().filter(|p| *p > 0);
+        let (vm, bridge) = (self.vm.clone(), self.bridge.clone());
+        Ok(ChildProcess::new(to_child, from_child, pid, move || {
+            runtime_kill(&vm, &bridge, handle)
         }))
     }
 }

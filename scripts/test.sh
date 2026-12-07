@@ -235,6 +235,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_convert.so >/dev/null
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_codemode.so >/dev/null
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_runtime.so >/dev/null
 
   echo "== android: the device build's library has no test-hook entry points =="
   so="$(mktemp)"
@@ -312,12 +313,43 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
       exit 1
     fi
   done
+  # The JS runtime's child runs only in its isolated processes (Phase 4 Task 7): its library has
+  # the JNI entry and nothing of pidroid-core, libpidroid_core.so exports no entry of its, and the
+  # release library has no hostile mode (preflight F9: those are desktop test hooks only).
+  if grep Java_app_pidroid_runtime_ <<<"$syms"; then
+    echo "FAIL: libpidroid_core.so exports the runtime child's JNI entry" >&2
+    exit 1
+  fi
+  rtl="$(mktemp)"
+  dbgrtl="$(mktemp)"
+  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv" "$cm" "$dbgcm" "$rtl" "$dbgrtl"' EXIT
+  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_runtime.so >"$rtl"
+  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_runtime.so >"$dbgrtl"
+  # The positive checks: the entry and the serve loop are in the runtime's own library.
+  "$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_runtime_RuntimeNative_serve >/dev/null
+  "$nm" -C "$dbgrtl" | grep 'pidroid_runtime::child::serve_sandbox' >/dev/null
+  for lib in "$rtl" "$dbgrtl"; do
+    if "$nm" -C "$lib" 2>/dev/null | grep 'pidroid_core::' >/dev/null ||
+       grep -a -q 'pidroid-core/src/' "$lib"; then
+      echo "FAIL: libpidroid_runtime.so contains pidroid-core ($lib)" >&2
+      exit 1
+    fi
+  done
+  # The hostile modes' case names (`pidroid-runtime hostile <case>`, runtime/src/child.rs).
+  hostile='stall-mid-frame|eof-mid-frame|oversize-frame|reused-id|request-with-buffers'
+  for lib in "$rtl" "$dbgrtl"; do
+    if "$nm" -C "$lib" 2>/dev/null | grep 'serve_hostile' >/dev/null ||
+       grep -a -q -E "$hostile" "$lib"; then
+      echo "FAIL: libpidroid_runtime.so has the test hooks' hostile mode ($lib)" >&2
+      exit 1
+    fi
+  done
   echo "== android: the release build's libraries are stripped, the debug build's are not =="
   # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
   has_symtab() {
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -S "$1" | grep -E '[.]symtab' >/dev/null
   }
-  for lib in "$so" "$conv" "$cm"; do
+  for lib in "$so" "$conv" "$cm" "$rtl"; do
     if has_symtab "$lib"; then
       echo "FAIL: a release library keeps its symbol table ($lib)" >&2
       exit 1
@@ -326,6 +358,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   has_symtab "$dbg"
   has_symtab "$dbgconv"
   has_symtab "$dbgcm"
+  has_symtab "$dbgrtl"
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

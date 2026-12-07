@@ -18,7 +18,8 @@ use pidroid_core::runtime::{
     SandboxRuntime,
 };
 use pidroid_core::runtime_child::{
-    DesktopSpawner, ProcessSandbox, NO_HOST_FUNCTIONS, STOPPED_UNEXPECTEDLY,
+    ChildKind, ChildProcess, DesktopSpawner, ProcessSandbox, RuntimeSpawner, NO_HOST_FUNCTIONS,
+    STOPPED_UNEXPECTEDLY,
 };
 use pidroid_runtime::wire::{
     read_frame, read_message, write_frame, write_message, SandboxChild, SandboxCore, WireModule,
@@ -396,5 +397,51 @@ proptest! {
         let mut framed = (noise.len() as u32).to_le_bytes().to_vec();
         framed.extend_from_slice(&noise);
         let _ = read_message::<SandboxChild>(&mut framed.as_slice());
+    }
+}
+
+/// A spawner whose bind never connects in time: it blocks for `delay`, then hands back a child
+/// whose kill sets `killed` (Task 7 carry: the bind is under the job's wall).
+struct SlowSpawner {
+    delay: Duration,
+    killed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RuntimeSpawner for SlowSpawner {
+    fn spawn(&self, _kind: ChildKind) -> Result<ChildProcess, String> {
+        std::thread::sleep(self.delay);
+        let (a, b) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+        let file =
+            |s: std::os::unix::net::UnixStream| std::fs::File::from(std::os::fd::OwnedFd::from(s));
+        let killed = self.killed.clone();
+        Ok(ChildProcess::new(file(a), file(b), None, move || {
+            killed.store(true, std::sync::atomic::Ordering::SeqCst)
+        }))
+    }
+}
+
+/// Rust ends the job at its wall when the spawn (Android's service bind) does not return, and
+/// kills the child the spawn hands back late.
+#[tokio::test]
+async fn spawn_under_wall() {
+    let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sb = ProcessSandbox::new(Arc::new(SlowSpawner {
+        delay: Duration::from_secs(3),
+        killed: killed.clone(),
+    }));
+    let mut j = job("export const main = () => 1;", "[]");
+    j.limits.wall = Duration::from_secs(1);
+    let t0 = Instant::now();
+    let res = sb.run(j).await;
+    let took = t0.elapsed();
+    assert_eq!(res, Err(SandboxError::TimedOut(1)));
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    let t1 = Instant::now();
+    while !killed.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(
+            t1.elapsed() < Duration::from_secs(10),
+            "the late child was never killed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

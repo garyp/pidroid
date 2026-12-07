@@ -9,6 +9,7 @@ import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.AwakeNotifier
+import app.pidroid.runtime.RuntimeClient
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
 import app.pidroid.shared.SafTrees
@@ -88,6 +89,18 @@ class HostBridge(context: Context) {
     /** Kills the codemode process [handle] by unbinding it ([CodemodeClient.kill]). */
     fun codemodeKill(handle: Int) {
         CodemodeClient.kill(handle)
+    }
+
+    /**
+     * A fresh isolated `RuntimeService` process serving one child of [kind] (Phase 4 Task 7,
+     * [RuntimeClient.spawn]): `[handle, readFd, writeFd, pid]`; Rust owns both descriptors, and
+     * the pid is the child's own report. Blocks while the service binds.
+     */
+    fun runtimeSpawn(kind: Int): IntArray = RuntimeClient.spawn(context, kind)
+
+    /** Kills the runtime process [handle] by unbinding it ([RuntimeClient.kill]). */
+    fun runtimeKill(handle: Int) {
+        RuntimeClient.kill(handle)
     }
 
     /**

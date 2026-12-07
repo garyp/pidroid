@@ -509,8 +509,9 @@ Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_ex
 cases the only expected failures), `turn_against_mock` and `resources_unpack` (a first-start unpack of the
 bundled `/resources` archive into a scratch directory; logs `resources_unpack_ms=<n>`) and
 `ext_tests_in_sandbox` (the shipped `ask-before-sharing` example's own suite in the
-zero-capability sandbox; logs `ext_tests_ms=<n> passed=<p> failed=<f>`; passes with 2 passed,
-0 failed and under 10,000 ms). Then `codemode_child_isolated` (a debug-only extra on the bind
+zero-capability sandbox, in a fresh isolated `RuntimeService` process (Phase 4); logs
+`ext_tests_ms=<n> passed=<p> failed=<f> pid=<child>`; passes with 2 passed, 0 failed, under
+10,000 ms and a child pid that is set and not the app's). Then `codemode_child_isolated` (a debug-only extra on the bind
 intent makes the real `CodemodeService` child report, over its `open` pipe, its uid, pid,
 `Process.isIsolated()`, a socket connect to the mock and an open of a file in the app's data
 dir: isolated, its own uid and pid, both refused) and `codemode_spin_responsive` (the debug op
@@ -519,7 +520,11 @@ dir: isolated, its own uid and pid, both refused) and `codemode_spin_responsive`
 filtered and stringified, compute time as the host counts it) and `codemode_stop_ms` (from
 `stop` to the child gone, under 500 ms); then the mock's `CODEMODE_SPIN_MARKER` runs an endless
 script: 20 `Native.status()` calls each answer under 250 ms, and the script ends at
-`CODEMODE_COMPUTE_MS` plus at most 2 s with its compute error).
+`CODEMODE_COMPUTE_MS` plus at most 2 s with its compute error). Last, `runtime_child_isolated`
+(a debug-only extra on the bind intent makes the real `RuntimeService` child report, over its
+`serve` output pipe, its uid, pid, `Process.isIsolated()` and the errno of an open of the app's
+data dir: isolated, its own uid and pid, and the open refused, `EACCES` or `ENOENT`; API 36 gives `ENOENT`,
+since the app's data dir is not visible to an isolated process).
 
 Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,

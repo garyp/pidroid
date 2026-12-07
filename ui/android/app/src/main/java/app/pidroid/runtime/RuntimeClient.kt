@@ -5,13 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
 import java.io.Closeable
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The app side of the JS runtime's isolated process (Phase 4): one [RuntimeService] process per
@@ -23,6 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * bound service is "raised to at least the same memory priority as the client (so that its
  * process will not be killable in any situation where the client is not killable)". Task 1's
  * self-test `runtime_child_importance` (suite `splitprobe`) measures that on the emulator (M5).
+ *
+ * Task 7: [spawn] binds a fresh process per child (an extension test job), serves it over two
+ * pipes ([IRuntime.serve]) and hands Rust the core's ends; [kill] unbinds it.
  *
  * [Bound.close] unbinds; the system then kills the isolated process (AOSP `OomAdjuster`:
  * "isolated not needed").
@@ -37,6 +43,46 @@ object RuntimeClient {
     const val BIND_TIMEOUT_MS = 10_000L
 
     private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "runtime-binding") }
+    private val instances = AtomicInteger()
+    private val spawned = ConcurrentHashMap<Int, Bound>()
+
+    /**
+     * A fresh [RuntimeService] process serving one child of [kind] (0: a sandbox job, Rust's
+     * `ChildKind::Sandbox`), bound under a new instance name (`sandbox_<n>`) with [BIND_FLAGS]:
+     * `[handle, readFd, writeFd, pid]`, where Rust (`jni/bridge.rs` `AndroidRuntimeSpawner`)
+     * reads the child's frames from `readFd`, writes its own to `writeFd` and owns both. `pid` is
+     * the child's own report ([IRuntime.probe], -1 when it is not a number): test evidence only,
+     * nothing signals it. Blocks while the service binds (at most [BIND_TIMEOUT_MS]); throws when
+     * it cannot start. [kill] unbinds it.
+     */
+    fun spawn(context: Context, kind: Int): IntArray {
+        val handle = instances.incrementAndGet()
+        // `bindIsolatedService` accepts only `[a-zA-Z0-9_.]+` (AOSP ActivityManagerService).
+        val bound = bind(context, "sandbox_$handle")
+        spawned[handle] = bound
+        try {
+            val pid = bound.service.probe().substringBefore(' ').toIntOrNull() ?: -1
+            val (inRead, inWrite) = ParcelFileDescriptor.createPipe()
+            val (outRead, outWrite) = ParcelFileDescriptor.createPipe()
+            try {
+                // The service detaches its own copies; this process's copies close here.
+                inRead.use { input -> outWrite.use { output -> bound.service.serve(input, output, kind) } }
+            } catch (e: Throwable) {
+                inWrite.close()
+                outRead.close()
+                throw e
+            }
+            return intArrayOf(handle, outRead.detachFd(), inWrite.detachFd(), pid)
+        } catch (e: Throwable) {
+            kill(handle)
+            throw e
+        }
+    }
+
+    /** Unbinds [handle]'s service, if still bound; the system then kills its process. */
+    fun kill(handle: Int) {
+        spawned.remove(handle)?.close()
+    }
 
     /** A bound [RuntimeService] process; [close] unbinds it (once). */
     class Bound(val service: IRuntime, private val unbind: () -> Unit) : Closeable {
