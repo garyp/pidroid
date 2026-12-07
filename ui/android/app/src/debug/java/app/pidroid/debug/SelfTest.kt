@@ -856,6 +856,13 @@ object SelfTest {
     /** The minute after Home at which `runtime_child_importance` sends one memory warning. */
     private const val MEMWARN_MINUTE = 5
 
+    /**
+     * How far above the main process's adj the runtime child may sit (ruling, Task 1 fix round 1):
+     * AOSP 16's `OomAdjuster` adds one for a bound isolated process ("Make bound isolated
+     * processes have slightly worse score than their client").
+     */
+    private const val ISOLATED_ADJ_MARGIN = 1
+
     /** How long the probe's mock turn holds `AgentService` in the foreground. */
     private const val PROBE_STALL_MS = 12 * 60_000L
 
@@ -880,8 +887,12 @@ object SelfTest {
      * presses Home and each is probed once a minute for [PROBE_MINUTES] minutes, with one memory
      * warning at minute [MEMWARN_MINUTE]. Passes when `child` is alive at every sample (same pid,
      * no `DeadObjectException`: `child killed after <m> min`) and its adj is at most the main
-     * process's at every sample after Home; the other two are logged, not judged. All samples are
-     * taken before the verdict, and `adj_series` lines record them for the perf file.
+     * process's plus [ISOLATED_ADJ_MARGIN] at every sample after Home (the controller's ruling,
+     * Task 1 fix round 1: AOSP 16's `OomAdjuster` gives a bound isolated process its client's adj
+     * plus one, so "at most the main's" cannot hold on API 36). The strict comparison is still
+     * logged (`strict` line). The other two are logged, not judged. All samples are taken before
+     * the verdict, and `adj_series` lines record them for the perf file. The stalled turn is
+     * released at the end (`releaseStall`), so it does not outlive the test.
      */
     private fun runtimeChildImportance(ctx: Ctx) {
         val name = "runtime_child_importance"
@@ -910,11 +921,12 @@ object SelfTest {
         try {
             for ((v, flags) in variants) bound[v] = RuntimeClient.bind(ctx.context, "runtime_probe_$v", flags)
             Thread.sleep(2_000) // the adj follows the bind
-            val pids = bound.mapValues { probeOf(it.value).first }
+            val first = bound.mapValues { probeOf(it.value) }
+            val pids = first.mapValues { it.value.first }
             info(
                 name,
                 "foreground: main adj ${ownAdj()} importance ${ownImportance()}; " +
-                    bound.entries.joinToString(" ") { (v, b) -> "$v(flags=${variants[v]}) pid ${pids[v]} adj ${probeOf(b).second}" },
+                    first.entries.joinToString(" ") { (v, p) -> "$v(flags=${variants[v]}) pid ${p.first} adj ${p.second}" },
             )
             Log.i(TAG, "DRIVE ${System.currentTimeMillis()} home")
             waitFor(30_000, "the app out of the foreground after Home") {
@@ -924,7 +936,8 @@ object SelfTest {
             val series = variants.keys.associateWith { mutableListOf<String>() }
             val mains = mutableListOf<Int>()
             val dead = mutableMapOf<String, Int>()
-            val above = mutableListOf<String>()
+            val above = mutableListOf<String>() // child adj > main adj (strict, logged)
+            val beyond = mutableListOf<String>() // child adj > main adj + margin (judged)
             for (minute in 1..PROBE_MINUTES) {
                 val due = home + minute * 60_000L
                 while (SystemClock.elapsedRealtime() < due) Thread.sleep((due - SystemClock.elapsedRealtime()).coerceIn(1, 1_000))
@@ -958,6 +971,7 @@ object SelfTest {
                     parts += "$v=${sample.second}"
                     series[v]!! += "${sample.second}"
                     if (v == "child" && sample.second > main) above += "m$minute ${sample.second}>$main"
+                    if (v == "child" && sample.second > main + ISOLATED_ADJ_MARGIN) beyond += "m$minute ${sample.second}>$main+$ISOLATED_ADJ_MARGIN"
                 }
                 info(name, "sample m$minute ${parts.joinToString(" ")} svc=${AgentService.running} imp=${ownImportance()}")
                 if (minute == MEMWARN_MINUTE) Log.i(TAG, "DRIVE ${System.currentTimeMillis()} memwarn")
@@ -966,12 +980,24 @@ object SelfTest {
             for ((v, s) in series) {
                 info(name, "adj_series $v flags=${variants[v]} alive=${dead[v] ?: PROBE_MINUTES} min: ${s.joinToString(",")}")
             }
+            info(
+                name,
+                "strict (child adj <= main adj): " +
+                    if (above.isEmpty()) "met at every sample" else "not met at ${above.size} of $PROBE_MINUTES samples: ${above.joinToString("; ")}",
+            )
             dead["child"]?.let { throw IllegalStateException("child killed after $it min") }
-            check(above.isEmpty()) {
-                "child (flags ${RuntimeClient.BIND_FLAGS}) adj above main's at ${above.size} of $PROBE_MINUTES samples: ${above.joinToString("; ")}"
+            check(beyond.isEmpty()) {
+                "child (flags ${RuntimeClient.BIND_FLAGS}) adj above main's + $ISOLATED_ADJ_MARGIN at ${beyond.size} of $PROBE_MINUTES samples: ${beyond.joinToString("; ")}"
             }
         } finally {
             bound.values.forEach { it.close() }
+            // End the stalled turn: it would otherwise hold AgentService for the rest of its 12 minutes.
+            try {
+                mock().releaseStall()
+                turn?.join(30_000)
+            } catch (e: Throwable) {
+                Log.w(TAG, "releasing the probe's turn: $e")
+            }
         }
     }
 

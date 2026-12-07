@@ -409,15 +409,17 @@ build unless it says otherwise:
     is under `CODEMODE_COMPUTE_MS`, and stop under 500 ms). `codemode_child_isolated`,
     `codemode_spin_responsive` and `codemode_kill_replay` pass. Then ask the agent for a script
     that writes a file and check the card shows under the script's `Run script` row.
-38. **Runtime split (Phase 4, M5):** `selftest/splitprobe` on the Pixel (about 12 minutes:
-    `runtime_child_importance` presses Home itself through the driver, so on the Pixel press Home
-    by hand when `DRIVE … home` shows, and skip the `memwarn` drive). Once it has logged its first
-    `sample` line, run `adb shell dumpsys deviceidle force-idle`, wait 10 minutes while it runs,
-    then `adb shell dumpsys deviceidle unforce`. **Pass:** the child lives (no `child killed
-    after <m> min`, the same pid at every `sample`). Its adj was the main's plus one on the
-    emulator (AOSP's rule for bound isolated processes; see the perf file), so record the adj too:
-    the `adj_series` lines (main, child, important, control) go in
-    `docs/perf/2026-12-07-phase4-split.md`.
+38. **Runtime split (Phase 4, M5):** `selftest/splitprobe` on the Pixel (about 12 minutes).
+    Record the Pixel's Android version first (`adb shell getprop ro.build.version.release` and
+    `ro.build.version.sdk`): the child's extra adj point is Android 16 behaviour (see the perf
+    file), so an older Pixel may show the child equal to the main. `runtime_child_importance`
+    presses Home through the run's driver, so on the Pixel press Home by hand within 30 s of
+    `DRIVE … home` (the test waits 30 s for it), and skip the `memwarn` drive. Once it has logged
+    its first `sample` line, run `adb shell dumpsys deviceidle force-idle`, wait 10 minutes while
+    it runs, then `adb shell dumpsys deviceidle unforce`. **Pass:** the child lives (no `child
+    killed after <m> min`, the same pid at every `sample`) and its adj is at most the main's plus
+    one (the ruling in the perf file). Record the Android version, the `adj_series` lines (main,
+    child, important, control) and the `strict` line in `docs/perf/2026-12-07-phase4-split.md`.
     This item also covers Task 11's `selftest/perf` `turn_times` on the Pixel (Task 11 adds its
     pass line).
 

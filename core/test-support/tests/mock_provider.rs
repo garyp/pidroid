@@ -957,6 +957,28 @@ fn stall_holds_after_the_first_text_delta() {
     assert!(t0.elapsed() < std::time::Duration::from_millis(400));
 }
 
+/// A long stall ends early on `release_stall` (Phase 4 Task 1's probe ends its 12-minute turn so).
+#[test]
+fn release_stall_ends_a_stall_in_progress() {
+    let mock = std::sync::Arc::new(MockProvider::start(0).unwrap());
+    mock.arm_stall_for(std::time::Duration::from_secs(60));
+    let (path, body) = model_request(Api::AnthropicMessages, "pidroid-stall-once");
+    let m = mock.clone();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        m.release_stall();
+    });
+    let t0 = std::time::Instant::now();
+    let r = request(&mock.origin(), "POST", &path, &[], &body);
+    releaser.join().unwrap();
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(!text_of(Api::AnthropicMessages, &r.body).is_empty());
+}
+
 /// Release builds do not link the mock: `pidroid-core`'s normal dependencies hold `test-support`
 /// only with `test-hooks`.
 #[test]

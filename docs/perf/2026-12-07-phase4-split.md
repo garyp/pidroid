@@ -7,6 +7,13 @@ does it on purpose.** In both runs the isolated child stayed alive for all 11 mi
 At every sample its `oom_score_adj` was the main process's **plus one** (201 against 200). Adding
 `BIND_IMPORTANT` did not change that. Decision 9 applies: the owner and the Pixel (README item 38) decide.
 
+**Ruling (controller, Task 1 fix round 1): M5 passes on the emulator, provisionally.** The plan's
+Step 4 defines failure as "neither keeps the child alive", and the child lived. "Child adj ≤ main
+adj" cannot be met on API 36 by AOSP design, so the criterion becomes **"alive, with adj ≤ main + 1"**,
+which `splitprobe` now judges. It still logs the strict comparison. Pixel item 38 (memory pressure,
+Doze) remains the real check. Cost if wrong: under pressure, lmkd may kill `:runtime` just before the
+main process, and a turn fails.
+
 ## What is measured
 
 Self-test `runtime_child_importance`, suite `splitprobe` (not in `all`), run with
@@ -63,6 +70,23 @@ The plain child was held at 100 (`VISIBLE_APP_ADJ`) and the `BIND_IMPORTANT` chi
 An earlier run (emulator `6521b0b5`) used the first version of the test, which stopped at the first
 bad sample. It read `child=201 main=200` at m1, the same result.
 
+### Run C, under the ruled criterion (fresh emulator `d077499f`, fix round 1)
+
+| | fg | m1 | m2 | m3 | m4 | m5 | m6 | m7 | m8 | m9 | m10 | m11 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| main | 0 | 50 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 | 200 |
+| child (`BIND_AUTO_CREATE`) | 100 | 100 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| important (`+BIND_IMPORTANT`) | 1 | 51 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
+| control (`+BIND_NOT_PERCEPTIBLE`) | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 |
+
+**FAIL under "alive, adj ≤ main + 1", at m1 only** (`m1 100>50+1`). All three instances stayed
+alive for 11 minutes, and the stalled turn was released at the end. At m1 the main process was
+still at 50 (`PERCEPTIBLE_RECENT_FOREGROUND_APP_ADJ`, just after Home). For a client below
+`PERCEPTIBLE_APP_ADJ`, AOSP holds a plain-bound child at `max(clientAdj, VISIBLE_APP_ADJ)` = 100
+(the `else` branch below), so it cannot be within one point of the main. Run A shows the same m1;
+Run B's m1 was already 200. **Under this criterion the result depends on timing.** The controller
+has to rule on how to treat the minute after Home (see the task report, fix round 1).
+
 ## Why: AOSP gives a bound isolated process its client's adj plus one
 
 AOSP `services/core/java/com/android/server/am/OomAdjuster.java` sets a bound service's adj in
@@ -92,6 +116,15 @@ developer.android.com/reference/android/content/Context.
 So no bind flag can meet "child adj ≤ main adj" for an isolated child of a background
 foreground-service app on API 36. The criterion is one point stricter than the platform allows.
 
+**The +1 is Android 16 behaviour.** The rule is found by the reviewer and checked again here on
+2026-12-07 in the same mirror. The block (`newAdj = clientAdj + 1` under "Make bound isolated
+processes have slightly worse score than their client") is in `OomAdjuster.java` on
+`android16-release` (line 2980) and `main` (line 2955). It is absent from `android15-release` and
+`android14-release`. `OomAdjusterModernImpl.java` has no such rule on `android15-release` or
+`android16-release`. So a Pixel on Android 15 or earlier would likely show the child **equal** to
+the main process (200 against 200), and one on Android 16 the +1 measured here. Item 38 records
+the Pixel's Android version for this reason.
+
 ## What the one point means (for the owner's ruling, not decided here)
 
 - The child is not demoted to a lower band. It stays in the perceptible band (201 < 225/250),
@@ -107,6 +140,6 @@ foreground-service app on API 36. The criterion is one point stricter than the p
 
 ## Pixel (owner)
 
-| Device | Child alive 11 min | adj series | Control | Notes |
-|---|---|---|---|---|
-| Pixel (owner's device) | pending | pending | pending | README item 38 |
+| Device | Android version (API) | Child alive 11 min | adj series | Control | Notes |
+|---|---|---|---|---|---|
+| Pixel (owner's device) | pending | pending | pending | pending | README item 38 |

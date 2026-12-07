@@ -22,6 +22,11 @@ class MockProvider private constructor(val origin: String) {
         op("mockArmStall", if (ms == null) JSONObject() else JSONObject().put("ms", ms))
     }
 
+    /** Ends a stall in progress now; its reply then finishes as usual. */
+    fun releaseStall() {
+        op("mockReleaseStall")
+    }
+
     private fun op(name: String, args: JSONObject = JSONObject()): JSONObject {
         val out = JSONObject(DebugNative.debugCall(name, args.toString()))
         check(!out.has("error")) { "$name: ${out.getString("error")}" }

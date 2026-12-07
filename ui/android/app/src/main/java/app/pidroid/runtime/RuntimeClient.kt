@@ -64,10 +64,16 @@ object RuntimeClient {
 
     /**
      * Binds a [RuntimeService] process under [instance] (letters, digits, `_` and `.` only, as
-     * `bindIsolatedService` requires) with [flags] (the self-test's control passes others), and
-     * blocks until it is connected (at most [BIND_TIMEOUT_MS]); throws when it cannot start.
+     * `bindIsolatedService` requires) with [BIND_FLAGS], and blocks until it is connected (at
+     * most [BIND_TIMEOUT_MS]); throws when it cannot start.
      */
-    fun bind(context: Context, instance: String, flags: Int = BIND_FLAGS): Bound {
+    fun bind(context: Context, instance: String): Bound = bind(context, instance, BIND_FLAGS)
+
+    /**
+     * [bind] with other [flags]: only the self-test passes them (`runtime_child_importance`'s
+     * `BIND_IMPORTANT` and `BIND_NOT_PERCEPTIBLE` comparisons). The app always binds [BIND_FLAGS].
+     */
+    fun bind(context: Context, instance: String, flags: Int): Bound {
         val app = context.applicationContext
         val conn = Connection(instance)
         val unbound = AtomicBoolean(false)

@@ -353,6 +353,11 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         // The mock OAuth server's next token-route behavior (plan 2h): `arm` is one of
         // `invalid_grant`, `not_eligible`, `missing_scope`, `missing_id_token`, `no_refresh_token`,
         // `server_error`, `expires_in` (with `expiresIn` seconds).
+        // Ends a stall in progress now (Phase 4 Task 1: the probe's 12-minute turn, in `finally`).
+        "mockReleaseStall" => with_mock(|m| {
+            m.release_stall();
+            json!({})
+        }),
         "mockArmOAuth" => {
             let arm = oauth_arm(parse(op, args)?)?;
             with_mock(|m| {

@@ -95,7 +95,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinSet;
 
 /// A fixed port, so the debug APK's origin is the same in every process.
@@ -215,6 +215,8 @@ pub(crate) struct State {
     served: AtomicU64,
     stall_armed: AtomicBool,
     stall_ms: AtomicU64,
+    /// Ends the stalls in progress early ([`MockProvider::release_stall`]).
+    stall_release: Arc<Notify>,
     /// The next model request is answered 401 ([`MockProvider::arm_model_401`]).
     unauthorized_armed: AtomicBool,
     oauth: oauth::OAuthState,
@@ -248,6 +250,7 @@ impl MockProvider {
             served: AtomicU64::new(0),
             stall_armed: AtomicBool::new(false),
             stall_ms: AtomicU64::new(STALL_MS),
+            stall_release: Arc::new(Notify::new()),
             unauthorized_armed: AtomicBool::new(false),
             oauth: oauth::OAuthState::default(),
         });
@@ -318,6 +321,12 @@ impl MockProvider {
             .stall_ms
             .store(pause.as_millis() as u64, Ordering::SeqCst);
         self.state.stall_armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends every stall in progress now (the reply then goes on as usual) and disarms the next.
+    pub fn release_stall(&self) {
+        self.state.stall_armed.store(false, Ordering::SeqCst);
+        self.state.stall_release.notify_waiters();
     }
 }
 
@@ -479,6 +488,7 @@ fn model(
     let pause = Duration::from_millis(state.stall_ms.load(Ordering::SeqCst));
     let events = events(&script);
     let (tx, rx) = mpsc::channel::<Bytes>(64);
+    let release = state.stall_release.clone();
     tokio::spawn(async move {
         let mut stalled = false;
         for ev in events {
@@ -492,7 +502,10 @@ fn model(
                     "mock: stalling {} ms after the first text delta",
                     pause.as_millis()
                 );
-                tokio::time::sleep(pause).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(pause) => {}
+                    _ = release.notified() => log::info!("mock: stall released"),
+                }
             }
         }
     });
