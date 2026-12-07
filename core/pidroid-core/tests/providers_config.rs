@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{config_without_key, keyed_row, other_row, test_cipher, test_config, within};
+use common::{
+    config_without_key, keyed_row, other_row, shared_rows, test_cipher, test_config, within,
+};
 use common::{Unwritable, TEST_KEY};
 
 use std::path::Path;
@@ -533,6 +535,29 @@ async fn shared_origin_rules() {
     {
         Err(AppError::Mcp(McpError::Invalid(m))) => assert_eq!(m, taken("a")),
         other => panic!("{other:?}"),
+    }
+    app.shutdown().await.unwrap();
+}
+
+/// Review focus 6: an MCP server on the origin two shipped rows share
+/// ([`common::shared_rows`]) is refused naming the first of them, the same each time.
+#[tokio::test]
+async fn mcp_on_shared_origin_names_first_row() {
+    let Some((first, _)) = shared_rows() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let url = format!("{}/mcp", first.origin);
+    let taken = format!(
+        "{} already uses this server; use it, or change the URL",
+        first.name
+    );
+    for _ in 0..2 {
+        match app.save_mcp_server(mcp_input("shared", &url)).await {
+            Err(AppError::Mcp(McpError::Invalid(m))) => assert_eq!(m, taken),
+            other => panic!("{other:?}"),
+        }
     }
     app.shutdown().await.unwrap();
 }

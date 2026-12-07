@@ -863,6 +863,71 @@ async fn classify_each_row() {
     assert!(failed.is_empty(), "failed rows:\n{}", failed.join("\n"));
 }
 
+/// Review focus 7: a key-only row ([`common::key_only_rows`]) serves codemode. Keyed through the
+/// app, a script's `models.getAvailableOfType("classifier", <row id>)` lists the row's classifier
+/// ([`common::row_models`]); with its key removed it lists nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn key_only_row_classifier_available() {
+    let _serial = SERIAL.lock().await;
+    for row in common::key_only_rows() {
+        let classifiers: Vec<String> = common::row_models(&row.id)
+            .into_iter()
+            .filter(|m| m.kind == "classifier")
+            .map(|m| m.id)
+            .collect();
+        assert!(!classifiers.is_empty(), "{}: no classifier", row.id);
+        let code = format!(
+            r#"const listed = await models.getAvailableOfType("classifier", {id});
+text(JSON.stringify({{ available: listed.map(m => `${{m.provider}}/${{m.id}}`) }}));"#,
+            id = json!(row.id),
+        );
+        let call = codemode_sse(&code);
+        let server = server(&[&call, HELLO, &call]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(AppConfig::new(
+            test_config(dir.path(), &server.origin()),
+            RecordingPlatform::new(),
+        ));
+        assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+        within("key", app.set_provider_key(&row.id, TEST_KEY))
+            .await
+            .unwrap();
+        let available = |n: usize| {
+            let app = app.clone();
+            async move {
+                let results = app_results(&app).await;
+                let text = results
+                    .get(n)
+                    .unwrap_or_else(|| panic!("no result {n}: {results:?}"));
+                assert!(text.starts_with("Script completed"), "{text}");
+                script_json(text, "available")["available"].clone()
+            }
+        };
+        within("keyed", app.submit_text("list", vec![]))
+            .await
+            .unwrap();
+        let listed = available(0).await;
+        for id in &classifiers {
+            assert!(
+                listed
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("{}/{id}", row.id))),
+                "{}: {id} not in {listed}",
+                row.id
+            );
+        }
+        within("remove", app.remove_provider_credential(&row.id))
+            .await
+            .unwrap();
+        within("unkeyed", app.submit_text("list again", vec![]))
+            .await
+            .unwrap();
+        assert_eq!(available(1).await, json!([]), "{}", row.id);
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+}
+
 // ---- Plan 2c Task 6: codemode's nested calls ask on the card ----
 //
 // A script's `tools.web_fetch(...)` is a nested call: it goes through the same `beforeTool` gate,

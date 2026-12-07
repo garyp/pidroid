@@ -14,20 +14,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use common::{
-    chat_path, chat_rows, config_without_key, keyed_row, other_row, row_models, script,
-    test_config, text_sse, tool_call_sse, within, Row, TEST_KEY, TEXT_ANSWER,
+    chat_path, chat_rows, config_without_default, config_without_key, key_only_rows, keyed_row,
+    other_row, row_models, script, shared_rows, test_config, text_sse, tool_call_sse, within, Row,
+    TEST_KEY, TEXT_ANSWER,
 };
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus, UnavailableReason};
+use pidroid_core::egress::AuthSlot;
 use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::providers::{builtin, builtin_binding};
+use pidroid_core::secrets::ApiPreset;
 use pidroid_core::ui::api::UiError;
 use pidroid_core::ui::export_md::EXPORT_STAGING_DIR;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::{Recorded, ScriptedServer, Step};
 use zeroize::Zeroizing;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -878,4 +881,355 @@ text(JSON.stringify(v.answers));"#;
     );
     assert!(builtin_server.requests().is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Phase 2i: shared origins and key-only rows ----
+
+/// The `(header, prefix)` slot a key goes in for `api` (its preset).
+fn api_slot(api: &str) -> AuthSlot {
+    ApiPreset::from_api(api)
+        .unwrap_or_else(|| panic!("no preset for {api}"))
+        .slot()
+}
+
+/// The value of header `name` (any case) in `r`, if sent.
+fn header<'a>(r: &'a Recorded, name: &str) -> Option<&'a str> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// `r` carries `own` in `slot` only (no other header, nor its URL or body, holds it) and never
+/// `other`.
+#[track_caller]
+fn carries_only(r: &Recorded, slot: &AuthSlot, own: &str, other: &str, what: &str) {
+    assert_eq!(
+        header(r, &slot.header),
+        Some(format!("{}{own}", slot.prefix).as_str()),
+        "{what}: {:?}",
+        r.headers
+    );
+    let holding: Vec<_> = r.headers.iter().filter(|(_, v)| v.contains(own)).collect();
+    assert_eq!(holding.len(), 1, "{what}: {own} in {holding:?}");
+    let url_body = format!(
+        "{}?{} {}",
+        r.path,
+        r.query,
+        String::from_utf8_lossy(&r.body)
+    );
+    for v in [own, other] {
+        assert!(!url_body.contains(v), "{what}: {v} in the URL or body");
+    }
+    assert!(
+        r.headers.iter().all(|(_, v)| !v.contains(other)),
+        "{what}: {other} in {:?}",
+        r.headers
+    );
+}
+
+/// The path of model `m`'s base URL, without a trailing `/`.
+fn base_path(m: &common::RowModel) -> String {
+    let base = url::Url::parse(&m.base_url).expect("a model base URL");
+    base.path().trim_end_matches('/').to_owned()
+}
+
+/// A server answering each of `rows`' first model in its wire format, every request.
+async fn rows_server(rows: &[&Row]) -> ScriptedServer {
+    let mut routes: Vec<(&'static str, Vec<Vec<Step>>)> = Vec::new();
+    for row in rows {
+        let m = row_models(&row.id).remove(0);
+        let path: &'static str = Box::leak(chat_path(&m).into_boxed_str());
+        if !routes.iter().any(|(p, _)| *p == path) {
+            routes.push((path, vec![script(text_sse(&m.api))]));
+        }
+    }
+    ScriptedServer::start(routes).await
+}
+
+/// Preflight F14: the two shipped rows on one origin ([`common::shared_rows`]), keyed through the
+/// app with distinct values, each answer a conversation on their first model; each row's requests
+/// are on its own model's base path and carry only its own value, in its API's slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_origin_rows_keep_their_keys() {
+    let Some((rx, ry)) = shared_rows() else {
+        return;
+    };
+    let server = rows_server(&[&rx, &ry]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
+    rewrite(&mut cfg, &rx, &server);
+    let app = app_of(cfg);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    for (row, value) in [(&rx, "key-x"), (&ry, "key-y")] {
+        within("key", app.set_provider_key(&row.id, value))
+            .await
+            .unwrap();
+    }
+    let mut seen = 0;
+    for (row, own, other) in [(&rx, "key-x", "key-y"), (&ry, "key-y", "key-x")] {
+        let m = row_models(&row.id).remove(0);
+        chat(&app, pick(&row.id, &m.id), TEXT_ANSWER).await;
+        let reqs = server.requests();
+        let mine = &reqs[seen..];
+        seen = reqs.len();
+        assert!(!mine.is_empty(), "{}: no request", row.id);
+        let slot = api_slot(&m.api);
+        let prefix = format!("{}/", base_path(&m));
+        for r in mine {
+            assert!(
+                r.path.starts_with(&prefix),
+                "{}: {} is not on {prefix}",
+                row.id,
+                r.path
+            );
+            carries_only(r, &slot, own, other, &row.id);
+        }
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// J47's checks (P6): two custom providers on one base URL, one keyless and one keyed, each
+/// answer a conversation; only the keyed one's request carries its key, neither carries the
+/// provider tag, and Fetch models on the keyless one lists the mock's models.
+#[tokio::test(flavor = "multi_thread")]
+async fn customs_share_base_url() {
+    const BASE: &str = "http://llm.test/v1";
+    let server = ScriptedServer::start(vec![
+        (
+            "/v1/chat/completions",
+            vec![script(text_sse("openai-completions"))],
+        ),
+        (
+            "/v1/models",
+            vec![vec![
+                Step::Header("content-type", "application/json".into()),
+                Step::Chunk(
+                    json!({"object": "list", "data": [
+                        {"id": "m1", "object": "model"},
+                        {"id": "lan-a", "object": "model"},
+                        {"id": "lan-b", "object": "model"},
+                    ]})
+                    .to_string()
+                    .into_bytes(),
+                ),
+                Step::End,
+            ]],
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
+    cfg.origin_rewrites
+        .push(("http://llm.test".into(), server.origin()));
+    let app = app_of(cfg);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    within(
+        "save one",
+        app.save_custom_provider(custom("one", BASE, false, &["m1"]), None, None),
+    )
+    .await
+    .unwrap();
+    within(
+        "save two",
+        app.save_custom_provider(
+            custom("two", BASE, true, &["m2"]),
+            None,
+            Some(Zeroizing::new(TEST_KEY.to_owned())),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.status(), AppStatus::Running);
+    chat(&app, pick("custom-one", "m1"), TEXT_ANSWER).await;
+    chat(&app, pick("custom-two", "m2"), TEXT_ANSWER).await;
+    let reqs = server.requests();
+    let of = |model: &str| -> Vec<&Recorded> {
+        reqs.iter()
+            .filter(|r| serde_json::from_slice::<Value>(&r.body).is_ok_and(|b| b["model"] == model))
+            .collect()
+    };
+    let (one, two) = (of("m1"), of("m2"));
+    assert!(!one.is_empty() && !two.is_empty(), "{reqs:?}");
+    assert_eq!(one.len() + two.len(), reqs.len(), "{reqs:?}");
+    let bearer = format!("Bearer {TEST_KEY}");
+    for r in &two {
+        assert_eq!(
+            header(r, "authorization"),
+            Some(bearer.as_str()),
+            "{:?}",
+            r.headers
+        );
+    }
+    for r in &one {
+        assert_eq!(header(r, "authorization"), None, "{:?}", r.headers);
+    }
+    for r in &reqs {
+        assert_eq!(header(r, "x-pidroid-provider"), None, "{:?}", r.headers);
+        assert!(
+            r.headers
+                .iter()
+                .all(|(_, v)| !v.contains("pidroid-secret:")),
+            "a placeholder was sent: {:?}",
+            r.headers
+        );
+    }
+    let fetched = within("fetch", app.fetch_provider_models("one"))
+        .await
+        .unwrap();
+    assert_eq!(fetched.ids, ["lan-a", "lan-b"]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review focus 1: a custom provider on the keyed built-in's origin and model base path, with its
+/// own key and local network off; a conversation on each keeps the two keys apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_on_builtin_origin_keeps_keys_apart() {
+    const CUSTOM_KEY: &str = "custom-key";
+    let row = keyed_row().expect("a keyed row ships");
+    let m = row_models(&row.id).remove(0);
+    let row_path: &'static str = Box::leak(chat_path(&m).into_boxed_str());
+    let base = format!("{}{}", row.origin, base_path(&m));
+    let custom_path: &'static str =
+        Box::leak(format!("{}/chat/completions", base_path(&m)).into_boxed_str());
+    let server = ScriptedServer::start(vec![
+        (row_path, vec![script(text_sse(&m.api))]),
+        (custom_path, vec![script(text_sse("openai-completions"))]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
+    rewrite(&mut cfg, &row, &server);
+    let app = app_of(cfg);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
+    let mut mine = custom("mine", &base, true, &["m1"]);
+    mine.local_network = false;
+    within(
+        "save",
+        app.save_custom_provider(mine, None, Some(Zeroizing::new(CUSTOM_KEY.to_owned()))),
+    )
+    .await
+    .unwrap();
+    chat(&app, pick(&row.id, &m.id), TEXT_ANSWER).await;
+    let seen = server.requests().len();
+    assert!(seen > 0);
+    chat(&app, pick("custom-mine", "m1"), TEXT_ANSWER).await;
+    let reqs = server.requests();
+    let slot = api_slot(&m.api);
+    for r in &reqs[..seen] {
+        assert_eq!(r.path, row_path);
+        carries_only(r, &slot, TEST_KEY, CUSTOM_KEY, &row.id);
+    }
+    assert!(reqs.len() > seen, "no request from mine");
+    let bearer = api_slot("openai-completions");
+    for r in &reqs[seen..] {
+        assert_eq!(r.path, custom_path);
+        carries_only(r, &bearer, CUSTOM_KEY, TEST_KEY, "mine");
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review focus 5: with both shared-origin rows keyed, removing the first row's key leaves the
+/// second's: a new turn on the second answers with its key; a turn on the first is refused with
+/// the no-key reason before any request.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_one_shared_row_key_leaves_other() {
+    let Some((rx, ry)) = shared_rows() else {
+        return;
+    };
+    let server = rows_server(&[&rx, &ry]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_without_key(dir.path(), "http://127.0.0.1:9");
+    rewrite(&mut cfg, &rx, &server);
+    let app = app_of(cfg);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    for (row, value) in [(&rx, "key-x"), (&ry, "key-y")] {
+        within("key", app.set_provider_key(&row.id, value))
+            .await
+            .unwrap();
+    }
+    let (mx, my) = (row_models(&rx.id).remove(0), row_models(&ry.id).remove(0));
+    let first = chat(&app, pick(&rx.id, &mx.id), TEXT_ANSWER).await;
+    let second = chat(&app, pick(&ry.id, &my.id), TEXT_ANSWER).await;
+    within("remove", app.remove_provider_credential(&rx.id))
+        .await
+        .unwrap();
+    let before = server.requests().len();
+    assert_eq!(
+        app.selected_conversation().as_deref(),
+        Some(second.as_str())
+    );
+    let out = within("second turn", app.submit_text("again", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let reqs = server.requests();
+    assert!(reqs.len() > before, "the second row's turn sent nothing");
+    let slot = api_slot(&my.api);
+    for r in &reqs[before..] {
+        carries_only(r, &slot, "key-y", "key-x", &ry.id);
+    }
+    let before = reqs.len();
+    within("open", app.open_conversation(&first)).await.unwrap();
+    let refused = app.submit_text("again", vec![]).await;
+    assert_eq!(UiError::from(refused.unwrap_err()).message, NO_KEY);
+    assert_eq!(
+        unavailable(app.submit_text("again", vec![]).await).1,
+        UnavailableReason::NoKey
+    );
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "a request from the keyless row"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review focus 7 (R2): a key-only row ([`common::key_only_rows`]), keyed with no default model
+/// set, adds no model to the picker, and a new conversation still needs a model chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn key_only_row_never_chats() {
+    const NO_DEFAULT: &str = "No default model yet. Choose a model for this conversation.";
+    for row in key_only_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_of(config_without_default(dir.path(), "http://127.0.0.1:9"));
+        assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+        within("key", app.set_provider_key(&row.id, TEST_KEY))
+            .await
+            .unwrap();
+        let ids: Vec<String> = row_models(&row.id).into_iter().map(|m| m.id).collect();
+        assert!(!ids.is_empty(), "{}: no models", row.id);
+        let listed: Vec<_> = app
+            .models()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.provider == row.id || ids.contains(&m.id))
+            .map(|m| format!("{}/{}", m.provider, m.id))
+            .collect();
+        assert!(listed.is_empty(), "{}: the picker lists {listed:?}", row.id);
+        let refused = app.new_conversation(None).await;
+        assert_eq!(
+            UiError::from(refused.unwrap_err()).message,
+            NO_DEFAULT,
+            "{}",
+            row.id
+        );
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
 }
