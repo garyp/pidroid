@@ -620,7 +620,7 @@ fn params_json(p: &Params) -> Value {
         Params::None => Value::Null,
         Params::Fs { path } => json!({ "path": path }),
         Params::Net { method, url } => json!({ "method": method, "url": url }),
-        Params::Device { args } | Params::Mcp { args } => json!({ "args": args }),
+        Params::Device { args } | Params::Mcp { args, .. } => json!({ "args": args }),
     }
 }
 
