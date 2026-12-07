@@ -22,6 +22,10 @@ use crate::secrets::Credential;
 use crate::signin::install_id;
 use crate::signin::session::{Params, SignInSession, SignInStart, SignInState, Stop};
 
+/// How often a busy fixed port is tried in all, [`BIND_RETRY`] apart (about 1 s).
+const BIND_TRIES: u32 = 10;
+const BIND_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl App {
     /// Starts signing in to built-in `provider` with its OAuth method `method`, ending any
     /// running sign-in first (C14). Binds the loopback listener (the method's fixed port, else
@@ -73,7 +77,20 @@ impl App {
             now_ms: i64::try_from(self.cfg.agent.clock.now_ms()).unwrap_or(i64::MAX),
             app: self.me.clone(),
         };
-        let (session, start) = SignInSession::start(params).await.map_err(|e| {
+        // A fixed port may still be closing after a sign-in that just ended through the browser
+        // (its listener closes once the page is written): try again briefly before calling it
+        // busy (fix round 1 ruling).
+        let mut tries = 1;
+        let started = loop {
+            match SignInSession::start(params.clone()).await {
+                Err(_) if port != 0 && tries < BIND_TRIES => {
+                    tries += 1;
+                    tokio::time::sleep(BIND_RETRY).await;
+                }
+                other => break other,
+            }
+        };
+        let (session, start) = started.map_err(|e| {
             log::warn!(target: "pidroid::signin", "binding the sign-in listener on port {port}: {e}");
             AppError::Failed(if port == 0 {
                 "Sign-in failed: the network failed".to_owned()

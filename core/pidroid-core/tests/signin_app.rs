@@ -930,3 +930,32 @@ async fn timeout_does_not_end_a_claimed_exchange() {
     assert_eq!(end_of(&mut rx).await, done("OpenRouter"));
     e.app.shutdown().await.unwrap();
 }
+
+/// Fix round 1: a sign-in that just ended through the browser may still be closing its fixed
+/// port; a new sign-in on that port at once retries the bind briefly and succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_on_fixed_port_after_browser_end() {
+    let port = {
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let e = env_with(DebugSignIn {
+        port: Some(port),
+        ..debug_sign_in()
+    })
+    .await;
+    // Each round's sign-in ends through the browser, and the next starts on the same port as
+    // soon as `Done` is published, while the listener is still answering the browser.
+    let mut s = start(&e.app, "openai", "chatgpt").await;
+    for _ in 0..6 {
+        assert_eq!(redirect_port(&s), port);
+        let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+        let href = allow(&s).await;
+        let browser = tokio::spawn(async move { get(&href).await.map(|(status, _)| status) });
+        assert_eq!(end_of(&mut rx).await, done("OpenAI"));
+        s = start(&e.app, "openai", "chatgpt").await;
+        assert_eq!(browser.await.unwrap().unwrap(), 200);
+    }
+    e.app.cancel_sign_in(&s.id, false);
+    e.app.shutdown().await.unwrap();
+}

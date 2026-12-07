@@ -102,6 +102,7 @@ pub(crate) enum Stop {
 }
 
 /// What [`SignInSession::start`] needs.
+#[derive(Clone)]
 pub(crate) struct Params {
     pub provider: &'static BuiltinProvider,
     pub method: &'static OAuthMethod,
