@@ -77,17 +77,24 @@ protocol to Rust and opens the browser from Kotlin. As in 2g, tokens live only i
   which holds `state` and the PKCE challenge but never the verifier.
 - **Dependencies.**
   - **Rust:** no new crate. `sha2`, `base64`, `getrandom`, `reqwest`, `url` and `tokio` are already dependencies of
-    `pidroid-core`. `hyper` is already a workspace dependency (`core/Cargo.toml` L36, used by `test-support`), so
-    `pidroid-core` only adds `hyper.workspace = true`.
+    `pidroid-core`. `hyper`, `hyper-util` and `http-body-util` are already workspace dependencies (`core/Cargo.toml`
+    L36–38, used by `test-support`), so `pidroid-core` adds `hyper.workspace = true`, `hyper-util.workspace = true`
+    and `http-body-util.workspace = true` (C23).
   - **Android:** `androidx.browser:browser:1.10.0` (Jetpack, which `CLAUDE.md` allows).
   - **Dart and npm:** nothing new.
 - **Upstream first.** Each flow's wire protocol is upstream's, cited per constant. The redirect, port, path, scopes,
   parameters, body encoding and checks are the same as in `OA/openai-chatgpt.js` and `OA/openrouter.js`. PKCE is
   upstream's: a 32-byte verifier and an S256 challenge (`OA/pkce.js` L19–30). The 1.8.0 fix that closes every
-  callback connection is ported too (UPCL L29; `OA/callback-server.js` L136–144). Two differences are deliberate:
+  callback connection is ported too (UPCL L29; `OA/callback-server.js` L136–144). For both methods the listener
+  follows upstream's shared callback server (`OA/callback-server.js` L43–77), as C20 sets out. These differences are
+  deliberate:
   - PiDroid stores the real expiry and applies one 5-minute margin, where upstream stores the expiry minus
     3 minutes (`OA/openai-chatgpt.js` L25–26, L151; `PIAI/auth/resolve.js` L96–116);
-  - PiDroid sends its own `agent_name_hint`, `PiDroid` (C2).
+  - PiDroid sends its own `agent_name_hint`, `PiDroid` (C2);
+  - for SIWC, the listener follows the shared server rather than SIWC's own server in `OA/openai-chatgpt.js`
+    L73–101. SIWC's server reads `?error=` before it checks `state` (L80–85), and it answers 200 before the exchange
+    (L95–96, L233–235). PiDroid checks `state` first, `?error=` included, and runs the exchange before it answers
+    (C20).
 - **Testing cadence** (`CLAUDE.md`). Each task runs its focused tests. The full `scripts/test.sh` and the emulator
   journeys run once mid-phase, after the Rust flows and refresh, and again at phase end. No real account or key is
   used: all tests run against the mock (C9).
@@ -156,7 +163,7 @@ The method constants live in a hand-written module, `providers/oauth.rs`, with a
 | Authorize | `https://openrouter.ai/auth?callback_url&code_challenge&code_challenge_method=S256` (`OA/openrouter.js` L16, L116–121) | `https://auth.openai.com/api/accounts/authorize` with `client_id`, `agent_name_hint=PiDroid`, `ext_agent_host_id=urn:uuid:<install id>`, `response_type=code`, `redirect_uri`, `resource`, `scope`, `state`, `code_challenge`, `S256`, `nonce` (L16, L204–217) |
 | Exchange | `POST https://openrouter.ai/api/v1/auth/keys`, JSON `{code, code_verifier, code_challenge_method}`, 30 s timeout; the answer must have a `key` string (L17, L19, L52–95) | `POST https://auth.openai.com/api/accounts/oauth/token`, form `grant_type=authorization_code, client_id=<issued>, code, code_verifier, redirect_uri, resource` (L17, L156–164); the answer must hold `id_token`, `access_token`, `refresh_token`, `scope` including `chatgpt.tokens.use.direct`, and `expires_in` > 0 (L136–170) |
 | Redirect | `http://127.0.0.1:<any>/oauth/callback/<random UUID>`; no `state` (L105–110) | `http://127.0.0.1:1455/auth/callback`, a fixed port; the callback must carry `code`, a matching `state` and the issued `client_id` (L19–22, L30–43) |
-| Client id | none | build-time `PIDROID_OPENAI_SIWC_CLIENT_ID` (C2); the issued id is stored in `meta.clientId` |
+| Client id | none | upstream's fixed `dynamic_agent_client` (L13, L206), which the build variable `PIDROID_OPENAI_SIWC_CLIENT_ID` can override (C2); the issued id is stored in `meta.clientId` |
 | Refresh | none: the key does not expire (L96–101) | form `grant_type=refresh_token, client_id=<issued>, refresh_token, resource` (L172–184) |
 | Origins and slots | `https://openrouter.ai`, both 2g slots (C1 of 2g) | `https://api.openai.com`, `Authorization: Bearer` (`PIAI/providers/openai.js` L12–23: `toAuth` gives `apiKey`) |
 
@@ -166,18 +173,28 @@ A new `signin` module in `pidroid-core` runs **one sign-in at a time per app**. 
 running one (C14). A sign-in goes through these steps:
 
 1. **`start_sign_in(provider, method) -> UiSignIn {id, url, provider_name, method_label, expires_at_ms}`.**
-   - Rust checks that the method is listed. A method whose build has no client id is not listed (C2).
+   - Rust checks that the method is listed. Both shipped methods are always listed (C2).
    - Rust generates the PKCE verifier and challenge, `state` (32 random bytes, base64url) and `nonce`.
    - Rust binds the listener, builds the authorize URL from the table and returns it. Kotlin opens the URL.
    - If port 1455 is busy, the call fails with the Copy text. Upstream fails the same way (L197–203).
-2. **The listener** (C12) is hyper http1 on `127.0.0.1`. It accepts only GET on the exact path. On a wrong path, a
-   missing or mismatched `state` (SIWC) or a missing `code`, it answers 400 and keeps waiting. On a valid callback it
-   answers 200 with Rust's static success page and stops accepting.
-   - An `error` parameter ends the sign-in as failed. The value is shown only when it matches `[a-z_]{1,64}`, so a
-   Free plan shows `not_eligible`.
+2. **The listener** (C12, C20) is hyper http1 on `127.0.0.1`. It checks each request in the order of upstream's
+   shared server (`OA/callback-server.js` L43–77):
+   1. A method other than GET, or a path other than the exact one, gets **404**, and the sign-in keeps waiting
+      (L44–46). For OpenRouter the exact path includes the random suffix.
+   2. For SIWC, a `state` that is missing or does not match gets **400**, and the sign-in keeps waiting (L50–53).
+      This check comes before everything else, `?error=` included, so a forged `?error=` with no `state` cannot end
+      a sign-in. OpenRouter sends no `state`; its random path stands in for it.
+   3. A callback that arrives after one has been claimed gets 409 (L54–57).
+   4. An `error` parameter ends the sign-in as failed and gets 400 (L58–63). Its value is shown only when it matches
+      `[a-z_]{1,64}`, so a Free plan shows `not_eligible`.
+   5. A missing `code` gets 400, and the sign-in keeps waiting (L64–68). For SIWC, a missing issued `client_id` also
+      gets 400 (`OA/openai-chatgpt.js` L39–41).
+   6. Otherwise the callback is claimed, and step 3 runs **while the browser waits**. A successful exchange is
+      answered with **200** and the success page; a failed one with **502** and the failure page (L69–77). Then the
+      listener stops accepting.
 3. **Exchange** runs in Rust's sign-in client (C15). The exchange checks (table) are applied. Any failure is reported
    as `HTTP <status>` or an OAuth `error` code. A response body is never shown or logged, because it can echo a
-   token.
+   token. With the paste fallback (step 7) there is no browser waiting, so no page is sent.
 4. **Store, atomically replacing any stored credential of that provider:**
    - OpenRouter is stored as `Credential::ApiKey`, with the binding method `openrouter_oauth`. The key must pass
      `set_provider_key`'s key rule.
@@ -224,6 +241,24 @@ these cases:
   the binding's slots (`Authorization: Bearer`) toward `https://api.openai.com`. A placeholder anywhere else is still
   `PlaceholderMisuse`.
 
+### Registry and secrets changes (Rust, C21)
+
+2g's registry knows only `api_key` bindings. 2h changes it in four places. **None of them changes a stored format**:
+the secrets file stays at format 3, and the sealed `{binding, credential}` entries keep their shape (C8).
+
+- **`Registry::new`** (`providers/registry.rs` L86–89) compares a stored binding with `builtin_binding`
+  (`providers/mod.rs` L50–57), which is built only from the row's `api_key` method. It must accept a credential whose
+  binding matches **any** of the row's methods (its method id, origins and slots). Otherwise a signed-in credential
+  is ignored.
+- **`Registry::status`** (L148–155) must produce `SignedIn` for a usable credential of an OAuth-kind method, and
+  `Expired` for an `oauth` credential with an empty `refresh`.
+- **`SecretStore::list`** (`secrets/mod.rs` L250–258) returns `(SecretBinding, CredentialKind)`. It must also tell
+  whether an `oauth` credential is expired, for example with a `CredentialState { kind, expired }`. It still returns
+  no value.
+- **Validation** (`secrets/mod.rs`, the value check at L377) refuses an empty value. It must accept the expired shape:
+  an `oauth` credential with empty `access` and `refresh` and `expiresMs: 0`. An `api_key` with an empty key is still
+  refused.
+
 ### Origins and routes (C3 of 2g)
 
 Both shipped methods use the same origin as their row's API-key method, so a route follows the active method with no
@@ -237,14 +272,31 @@ change.
 - **Auth hosts are not routes.** `auth.openai.com` is neither a provider origin nor a route, and it has no binding.
   Only Rust's sign-in client calls it. A runtime request there needs a `net:` card and carries no credential.
 
-### Runtime side (JS)
+### Runtime side (JS, C19)
 
-- `Registry::boot_providers` adds a non-secret field `credential: "api_key" | "oauth"` to each keyed provider. The
-  adapter's `ProviderSet` gives pi-ai a credential of that `type`. The placeholder stands in for the secret, as it
-  does for keys. pi-ai then filters OpenAI's classifier models for OAuth by itself (`PIAI/providers/openai.js`
-  L22–23).
-- No headers or account id are needed. SIWC's `toAuth` is `{apiKey: access}` (`OA/openai-chatgpt.js` L258–260),
-  which is the same shape as a key. This satisfies 2g's last OAuth bullet (C6).
+An `oauth` credential cannot be handed to pi-ai as it stands. pi-ai's `resolveStoredOAuth` calls `oauth.toAuth`
+through `lazyOAuth` (`PIAI/auth/helpers.js` L38–51). `lazyOAuth` dynamically imports `openai-chatgpt.js`
+(`OA/load.js` L18–21, L37–40), which is Node-only (`node:http`, `node:crypto`). pi-ai also refreshes in JS when
+`expires` is less than 5 minutes away (`PIAI/auth/resolve.js` L96–105), and PiDroid's `ProviderSet.modify` throws
+`READ_ONLY` (`runtime-js/src/providers.ts` L102, L131–132). The adapter therefore does three things:
+
+- **Register stub flows through upstream's bundle hook.** At boot the adapter calls
+  `registerBundledOAuthFlowLoaders` (`OA/load.js` L22–26). This is the hook pi-ai's own bundled builds use
+  (`PIAI/lazy-oauth.js` L1–11; `PIAI/bun-oauth.js` L4–13). Every loader returns a PiDroid stub, so no
+  `auth/oauth/*.js` module is ever imported.
+  - The stub for the shipped oauth method (`openaiChatGPT`) has `toAuth(credential)` return
+    `{apiKey: credential.access}`, which is the placeholder. It is the same shape as upstream's `toAuth`
+    (`OA/openai-chatgpt.js` L258–260), so the placeholder is sent as the bearer key.
+  - Its `login` and `refresh` throw `sign-in and refresh run in Settings → Providers`.
+  - The stubs for every other flow throw on every call, because no other flow ships.
+- **Report the credential with a far-future expiry.** `Registry::boot_providers` adds a non-secret field
+  `credential: "api_key" | "oauth"` to each keyed provider. `ProviderSet` reports an `oauth` provider as
+  `{type: "oauth", access: <placeholder>, refresh: "", expires: Number.MAX_SAFE_INTEGER}`, so pi-ai's expiry check
+  never fires and pi-ai never tries a JS refresh. Rust owns refresh (C5).
+- **Let pi-ai keep its own model filter.** Because the credential's `type` is `oauth`, pi-ai filters OpenAI's
+  classifier models by itself (`PIAI/providers/openai.js` L22–23).
+
+No headers or account id are needed. This satisfies 2g's last OAuth bullet (C6).
 
 ### Android host (Kotlin)
 
@@ -311,9 +363,14 @@ change.
   0.
 - **Rust (focused `cargo nextest`):**
   - PKCE: a vector from RFC 7636 Appendix B, and a 43-character verifier.
-  - `state`: a mismatch or a missing value gets 400 and the sign-in goes on; the right value completes it.
-  - Listener: GET only; a wrong path; the request limits; a second callback after success is refused because the
-    listener is closed; every connection is closed at the end; a busy port 1455 gives the Copy text.
+  - `state` (C20): a mismatch or a missing value gets 400 and the sign-in goes on; the right value completes it.
+    `signin_error_without_matching_state_is_ignored`: `?error=access_denied` with no `state`, then with a wrong
+    `state`, each gets 400 and leaves the sign-in waiting; a valid callback afterwards still completes it.
+  - Listener: a method other than GET and a wrong path each get 404 and the sign-in goes on; the request limits; a
+    second callback after success is refused because the listener is closed; every connection is closed at the end;
+    a busy port 1455 gives the Copy text.
+  - Exchange before the page (C20): the browser's request is answered only after the exchange. A good exchange gives
+    200 and the success page; a failed exchange (the mock's 5xx, a missing scope) gives 502 and the failure page.
   - The 5-minute timeout (`tokio::time::pause`), cancel, and cancel during an exchange (the result is still stored).
   - Exchange checks: no `id_token`, a missing scope, `expires_in` ≤ 0, no issued `client_id`, and an OpenRouter
     answer without `key`.
@@ -326,13 +383,25 @@ change.
     - a 5xx refuses one request only, and the 30 s backoff applies.
   - Substitution of an `oauth` placeholder: only in `Authorization` toward `api.openai.com`; off-origin and in the
     body it is refused.
-  - A build without a client id does not list `chatgpt`, and `start_sign_in` refuses it.
+  - Client id (C2): by default the authorize URL carries `client_id=dynamic_agent_client`; a build with
+    `PIDROID_OPENAI_SIWC_CLIENT_ID` carries that value instead; refresh always uses the issued id.
+  - Registry (C21): a signed-in credential is accepted by `Registry::new` and reported `SignedIn`; the expired shape
+    passes validation and is reported `Expired`; `SecretStore::list` reports `expired` with no value.
+  - **Redacted `Debug`** (C22): `debug_output_redacts_tokens` formats with `{:?}` and `{:#?}` every type that holds a
+    token (`Credential`, `OAuthCredential`, the sign-in session, the token and refresh answers), each holding a known
+    marker string, and asserts that the marker is absent from the output.
   - Paste: the right URL works; a wrong origin, path or `state` is refused.
   - **No token exposure:** after sign-in and refresh, no `ui_*` result, audit row, log line, error text, boot config
     or runtime call contains the mock's token strings.
 - **Node (`npm test`):**
-  - `credential: "oauth"` boots OpenAI with the classifier models hidden.
-  - The placeholder is the `apiKey`.
+  - `oauth_stub_flows_load_no_node_module` (C19), in `runtime-js/test/providers.test.mjs`, runs with a Node module
+    hook (`module.register`) that records every module it resolves. It boots OpenAI with `credential: "oauth"`
+    and runs a turn against a loopback mock. It asserts that:
+    - the request's `Authorization` header is `Bearer <placeholder>`, so the stub's `toAuth` was used;
+    - no `auth/oauth/*` module and no `node:` module was imported;
+    - no refresh was attempted;
+    - the classifier models are hidden.
+  - Calling the stub's `login` or `refresh` throws.
   - No token-shaped value reaches the adapter.
 - **Flutter widget tests:**
   - method rows per status;
@@ -366,7 +435,8 @@ change.
    percent-encoded values; a callback with two `state` parameters.
 3. **Token exposure:**
    - response bodies in error texts;
-   - `Debug` derives on new types;
+   - `Debug` on every type that holds a token, existing ones included: `OAuthCredential` derives `Debug` today
+     (`secrets/mod.rs` L84) and would print both tokens (C22; test `debug_output_redacts_tokens`);
    - audit details and Diagnostics;
    - the authorize URL in logs;
    - the zeroizing of the verifier and old tokens.
@@ -380,8 +450,12 @@ change.
    gate, broker list, the default model).
 8. **Kotlin:** the `shortService` start rules (it must start from the foreground); `onTimeout` must stop within
    Android's grace; the return activity's exported surface.
-9. **Build configuration:** a release build without the client id lists no ChatGPT method, and no test id leaks into
-   a release.
+9. **Build configuration:** a release build sends `dynamic_agent_client` unless `PIDROID_OPENAI_SIWC_CLIENT_ID`
+   overrides it, and no test id leaks into a release.
+10. **Callback order** (C20): a callback without a matching `state` never ends a sign-in, `?error=` included; a wrong
+    path gets 404; the browser waits for the exchange.
+11. **Registry changes** (C21): a credential with a method the row does not list is ignored, and no change alters the
+    stored format.
 
 ## Known gaps
 
@@ -428,22 +502,24 @@ C1. **Ship OpenRouter sign-in and Sign in with ChatGPT; store OpenRouter's resul
      2g's substitution already handles `api_key`.
    - **Cost if wrong:** if OpenRouter's keys start to expire, the credential moves to `oauth`. Secrets format 3
      already holds that shape.
-C2. **The ChatGPT client id is build-time configuration.**
-   - **Question:** which `client_id` does PiDroid send, and what happens when the build has none?
-   - **Decision:** `PIDROID_OPENAI_SIWC_CLIENT_ID` (`option_env!`) is the initial `client_id`.
-     - Under OpenAI's self-serve program for open-source apps, it is the documented public value
-       `dynamic_agent_client` (`OA/openai-chatgpt.js` L12–13; developers.openai.com/siwc, a secondary source because
-       the site was blocked).
-     - Under a commercial trial, it is the id OpenAI assigns.
+C2. **The ChatGPT client id defaults to upstream's `dynamic_agent_client`** (revised after the builder check).
+   - **Question:** which `client_id` does PiDroid send?
+   - **Decision:** the initial `client_id` is upstream's fixed literal `dynamic_agent_client` (`OA/openai-chatgpt.js`
+     L13, L206).
+     - The build variable `PIDROID_OPENAI_SIWC_CLIENT_ID` (`option_env!`) overrides it, for an id that OpenAI assigns
+       under a commercial trial.
+     - The method is therefore listed by default.
      - OpenAI issues a per-sign-in id in the callback, which is stored in `meta.clientId` and used for refresh
        (L39–42, L172–184).
-     - Without the variable, the method is not listed and `start_sign_in` refuses it.
      - `agent_name_hint` is `PiDroid`.
      - Tests use `pidroid-test-client` against the mock.
-   - **Why:** whether PiDroid qualifies (open source, or a trial) is the owner's call. A build that does not qualify
-     must not offer the method.
-   - **Cost if wrong:** the method is missing from a build that could have offered it, and enabling it is one
-     variable.
+   - **Change from the first draft:** the first draft had no default. A build without the variable did not list the
+     method, and `start_sign_in` refused it. Now a build without the variable lists the method and sends
+     `dynamic_agent_client`, as upstream pi does.
+   - **Why:** this is upstream's own fixed value for OpenAI's dynamic registration. It is not another product's
+     client id, and until the owner confirms otherwise the shipped behavior matches upstream pi (Owner item 1).
+   - **Cost if wrong:** if PiDroid does not qualify for OpenAI's open-source self-serve use, builds offer a method
+     that OpenAI may refuse. The fix is to drop the default or set a trial id.
 C3. **Flows that are prohibited or unclear do not ship. No other product's client id. Anthropic stays API-key only.**
    - **Question:** pi-ai 1.8.0 has nine flows (`OA/load.js` L36–76). Which ones may PiDroid ship?
    - **Decision:** none of the following ship:
@@ -529,6 +605,56 @@ C9. **Testing uses a mock OAuth server in `test-support`.**
 C10. **Out of scope:** Phase 3 on-device models, the virtual-model router, and device-code flows (none ships).
    - **Cost if wrong:** each is a later phase. Device code slots into `OAuthFlow::DeviceCode` with no format change.
 
+The builder check of the first draft raised C19–C23 (and revised C2). Each is the controller's call, for the owner.
+
+C19. **The JS side of an `oauth` credential uses stub flows registered through upstream's bundle hook.**
+   - **Decision:** the adapter calls `registerBundledOAuthFlowLoaders` (`OA/load.js` L22–26), as in
+     [Runtime side](#runtime-side-js-c19).
+     - The `openaiChatGPT` stub's `toAuth` returns the placeholder as the bearer key.
+     - Every `login` and `refresh` throws.
+     - `ProviderSet` reports `expires: Number.MAX_SAFE_INTEGER`.
+
+     The Node test `oauth_stub_flows_load_no_node_module` proves that the stub is used and that no Node-only module
+     loads.
+   - **Why:** without this, `lazyOAuth` imports Node-only `openai-chatgpt.js` and pi-ai tries a JS refresh
+     (`PIAI/auth/helpers.js` L38–51; `PIAI/auth/resolve.js` L96–105).
+   - **Cost if wrong:** a pi-ai upgrade that renames the hook or its loader keys breaks OpenAI sign-in at boot. The
+     Node test catches it.
+C20. **The listener follows upstream's shared callback server: path, then `state`, then the exchange, then the
+   page.**
+   - **Decision:**
+     - A method other than GET, or a wrong path, gets 404.
+     - For SIWC, a missing or mismatched `state` gets 400 and the sign-in keeps waiting. This check covers `?error=`
+       too.
+     - The token exchange runs before the browser gets an answer: 200 with the success page, or 502 with the failure
+       page (`OA/callback-server.js` L43–77).
+
+     This differs from SIWC's own server in `OA/openai-chatgpt.js` L73–101, and Constraints lists the difference.
+   - **Why:** a request that does not prove it belongs to this sign-in must not end it, and the page must tell the
+     truth about the result.
+   - **Cost if wrong:** the browser waits up to the exchange timeout (30 s) before it shows a page.
+C21. **The registry and the secret store learn the new credential states without a format change.**
+   - **Decision:** the four changes in [Registry and secrets changes](#registry-and-secrets-changes-rust-c21):
+     - `Registry::new` accepts a binding of any listed method;
+     - `status()` produces `SignedIn` and `Expired`;
+     - `SecretStore::list` reports an expired credential without returning its value;
+     - validation accepts the expired shape.
+   - **Why:** 2g's code only recognises `api_key` bindings, so without these changes a signed-in credential would be
+     dropped or refused.
+   - **Cost if wrong:** a missed call site treats a signed-in provider as having no key, which the J42–J44 journeys
+     would show.
+C22. **Every type that holds a token has a redacting `Debug`, existing types included.**
+   - **Decision:** `Credential`, `OAuthCredential` (which derives `Debug` today, `secrets/mod.rs` L84), the sign-in
+     session and the token answer types implement `Debug` by hand and print `<redacted>` for every token, the key,
+     the PKCE verifier and `state`. Test `debug_output_redacts_tokens`; Review focus 3.
+   - **Why:** one `{:?}` in a log or error message would leak a token.
+   - **Cost if wrong:** debugging output is less useful, which is a small cost.
+C23. **`pidroid-core` adds `hyper`, `hyper-util` and `http-body-util` from the workspace.**
+   - **Decision:** all three are already workspace dependencies (`core/Cargo.toml` L36–38), so no crate is new to the
+     workspace.
+   - **Why:** the listener needs hyper's server, the tokio adapter and body helpers.
+   - **Cost if wrong:** `pidroid-core` compiles three more crates, which it already has through `test-support`.
+
 ### Spec writer's calls
 
 C11. **Method constants are hand-written Rust, and the generator only attaches them.** pi-ai's flows are code, not
@@ -570,9 +696,9 @@ C18. **Return to the app through `pidroid://sign-in-done`, handled by an activit
 
 ## Owner items
 
-1. **OpenAI registration.** Does PiDroid qualify for OpenAI's self-serve SIWC program for open-source apps, or does it
-   need the commercial trial? Release builds set `PIDROID_OPENAI_SIWC_CLIENT_ID` only after the owner confirms
-   (C2).
+1. **OpenAI registration.** Please confirm that PiDroid qualifies for OpenAI's self-serve SIWC program for open-source
+   apps. Until you confirm, builds send upstream's `dynamic_agent_client`, exactly as upstream pi does. If PiDroid
+   needs the commercial trial instead, set `PIDROID_OPENAI_SIWC_CLIENT_ID` to the trial id (C2).
 2. **xAI.** xAI announced subscription sign-in for some partners (x.ai/news/grok-opencode, a secondary source), but
    no public terms for third-party clients or for registering a client were found. Shipping it needs xAI's
    permission and PiDroid's own client.
