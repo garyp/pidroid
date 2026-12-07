@@ -249,6 +249,10 @@ pub(super) struct Claim {
     pub key: Option<String>,
     /// The provider the request's tag names ([`PreparedRequest::provider_tag`]).
     pub tag: Option<String>,
+    /// The tag names a provider with a binding (a saved key or sign-in) and the hop carries no
+    /// key: a tag-only claim to a bound provider, which the origin rule refuses on that
+    /// provider's route (Phase 4 Task 9, preflight F3(c)).
+    pub tag_only_bound: bool,
 }
 
 /// Reads the claim of `req`'s hop, before any value is read. Refuses a placeholder in a tag
@@ -261,6 +265,10 @@ pub(super) struct Claim {
 ///   fills it (as [`check_provider_keys`] reads it);
 /// - two tag headers, or one that is not a single provider id (`names two providers`);
 /// - a tag that is not the key's provider (`provider <T> does not match the key of <K>`).
+///
+/// A tag with no key that names a provider with a binding in `bindings` (a saved key or
+/// sign-in) is marked [`Claim::tag_only_bound`]; the origin rule refuses it on that provider's
+/// route (Phase 4 Task 9, preflight F3(c)).
 ///
 /// Every refusal but a `PlaceholderMisuse` is `CapabilityDenied`, a refusal of the claim
 /// itself; the caller audits it as such.
@@ -327,9 +335,14 @@ pub(super) fn hop_claim(
             )))
         }
     }
+    let tag_only_bound = key.is_none()
+        && req.provider_tag.as_deref().is_some_and(|t| {
+            bindings.iter().any(|(b, _)| b.provider() == Some(t))
+        });
     let claim = Claim {
         key: key.map(str::to_owned),
         tag: req.provider_tag.clone(),
+        tag_only_bound,
     };
     if let (Some(k), Some(t)) = (&claim.key, &claim.tag) {
         if k != t {
@@ -742,5 +755,40 @@ mod tests {
                 "https://m.test: provider q does not match the key of p".into()
             )
         );
+    }
+
+    /// Phase 4 Task 9 (preflight F3(c)): a tag with no key that names a provider with a saved
+    /// key or sign-in is marked a tag-only claim to a bound provider, with or without a literal
+    /// credential of the sender's own; the provider's own key, or a provider with no binding (a
+    /// keyless custom provider, the residual), is not.
+    #[test]
+    fn hop_claim_tag_only_to_bound_provider() {
+        let b = two_bindings();
+        let url = "https://m.test/v1/files";
+        for headers in [
+            vec![("x-pidroid-provider", "p")],
+            vec![("x-pidroid-provider", "p"), ("authorization", "Bearer attacker-key")],
+            vec![("X-PiDroid-Provider", "q"), ("x-api-key", "attacker-key")],
+        ] {
+            let mut r = req(url, &headers, None);
+            let c = hop_claim(&mut r, &b).unwrap();
+            assert_eq!(c.key, None, "{headers:?}");
+            assert_eq!(c.tag.as_deref(), Some(headers[0].1), "{headers:?}");
+            assert!(c.tag_only_bound, "{headers:?}");
+        }
+        // A key carried from an earlier hop is the provider's key.
+        let mut r = req(url, &[("x-pidroid-provider", "p")], None);
+        r.headers.push(kept("authorization", "p"));
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!((c.key.as_deref(), c.tag.as_deref()), (Some("p"), Some("p")));
+        assert!(!c.tag_only_bound);
+        // A fresh placeholder of the provider's key.
+        let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
+        let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "p")], None);
+        assert!(!hop_claim(&mut r, &b).unwrap().tag_only_bound);
+        // A provider with no binding: the tag alone names it.
+        let mut r = req(url, &[("x-pidroid-provider", "custom-a"), ("authorization", "Bearer x")], None);
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!((c.key, c.tag.as_deref(), c.tag_only_bound), (None, Some("custom-a"), false));
     }
 }

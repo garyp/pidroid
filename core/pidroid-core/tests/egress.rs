@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{gate, grant, granted_broker, keyed_row, net, test_config};
+use common::{gate, grant, granted_broker, key_header, keyed_row, net, test_config};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
 use pidroid_core::broker::{
@@ -1704,11 +1704,12 @@ async fn removed_provider_key_closes_route() {
         .await
         .unwrap();
     let origin = builtin(&row.id).unwrap().api_key().unwrap().origin;
-    // A keyless model request names its provider in the tag (Phase 2i, Q16).
-    let fetch = |tagged: bool| {
-        let headers = match tagged {
-            true => json!([["x-pidroid-provider", row.id]]),
-            false => json!([]),
+    // A model request names its provider (Phase 2i, Q16): by its key while it has one (Phase 4
+    // Task 9, F3(c): the tag alone is refused then), by the tag once the key is gone.
+    let fetch = |named: Option<Value>| {
+        let headers = match named {
+            Some(h) => json!([h]),
+            None => json!([]),
         };
         let args = json!({
             "method": "GET",
@@ -1724,12 +1725,14 @@ async fn removed_provider_key_closes_route() {
         }
     };
     let model = json!({"kind": "model", "provider": row.id});
-    fetch(true).await.unwrap();
+    fetch(Some(key_header(&row.id))).await.unwrap();
     assert_eq!(gate(&agent, "t1", json!([model])).await["verdict"], "allow");
 
     agent.secrets().remove(&secret_name(&row.id)).unwrap();
     // Naming the provider: it has no route now.
-    let err = fetch(true).await.unwrap_err();
+    let err = fetch(Some(json!(["x-pidroid-provider", row.id])))
+        .await
+        .unwrap_err();
     assert_eq!(
         err,
         format!(
@@ -1738,7 +1741,7 @@ async fn removed_provider_key_closes_route() {
         )
     );
     // Naming none: an ordinary request to the origin, which needs `net:`.
-    let err = fetch(false).await.unwrap_err();
+    let err = fetch(None).await.unwrap_err();
     assert!(err.starts_with("CapabilityRequired:"), "{err}");
     assert!(err.contains(&format!("net:{origin}")), "{err}");
     assert_eq!(gate(&agent, "t2", json!([model])).await["verdict"], "deny");

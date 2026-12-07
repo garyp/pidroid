@@ -234,6 +234,10 @@ name = "adversarial_approvals"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "adversarial_exfil"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "export"
 required-features = ["test-hooks"]
 

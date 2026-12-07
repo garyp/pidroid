@@ -466,8 +466,10 @@ async fn lookalikes_never_leak() {
         format!("pidroid%2Dsecret%3A{name}"),
         format!("pidroid\u{2010}secret:{name}"),
     ];
-    // Each is a model request on the key's own route, naming its provider (Phase 2i, Q16): the
-    // one place a real placeholder would be substituted.
+    // Each is a request on the key's own route, naming its provider by the tag (Phase 2i, Q16):
+    // the one place a real placeholder would be substituted. A lookalike is not the key, so the
+    // claim is a tag-only claim to a provider with a saved key, refused before any byte is sent
+    // (Phase 4 Task 9, preflight F3(c)).
     let v = run(
         egress(&id, &[&a], &[&a]),
         &a,
@@ -483,19 +485,10 @@ async fn lookalikes_never_leak() {
         ),
     )
     .await;
-    assert_eq!(v, json!(["ok", "ok", "ok"]));
-    let reqs = server.requests();
-    assert_eq!(reqs.len(), 3);
-    for (req, sent) in reqs.iter().zip(&lookalikes) {
-        assert!(
-            req.headers
-                .contains(&("x-api-key".to_string(), sent.clone())),
-            "{sent:?} not sent verbatim: {:?}",
-            req.headers
-        );
-        assert!(!format!("{req:?}").contains(SECRET), "{req:?}");
-        assert!(!contains(&req.body, SECRET.as_bytes()));
-    }
+    let refused = format!("CapabilityDenied: {a}: provider {id} is named without its saved key");
+    assert_eq!(v, json!([refused, refused, refused]));
+    assert!(!v.to_string().contains(SECRET), "{v}");
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
 }
 
 #[tokio::test]

@@ -20,7 +20,12 @@
 //!
 //! A hop that names `P` but is on none of `P`'s routes (pinned hops included), or that names no
 //! provider but matches some route, is refused `CapabilityDenied` and audited as a refused tag
-//! header, whatever `net:` allows.
+//! header, whatever `net:` allows. So is a hop on `P`'s route that names `P` by its tag alone,
+//! with no key, while `P` has a saved key or sign-in (Phase 4 Task 9, preflight F3(c);
+//! `Egress::claimed_route`): only `P`'s own credential names a bound provider, so a script cannot
+//! put a credential of its own (another account) on `P`'s route. A provider with no binding (a
+//! keyless custom provider) is still named by its tag alone, its route reachable with no card:
+//! the accepted residual, which reaches only that provider.
 //!
 //! **A provider's key goes only on its route.** The placeholder of a binding marked
 //! `provider = Some(p)` is refused (`PlaceholderMisuse`, before any grant is checked) on a hop
@@ -1257,6 +1262,9 @@ impl Inner {
     /// The model route of the hop to `origin` (spec "The request names its provider", Q16):
     /// the route of the provider `P` its `claim` names (its key's provider, else its tag's),
     /// chosen by [`routes::choose_route`], never by the hop's address alone.
+    /// - `P` named by its tag alone while `P` has a saved key or sign-in
+    ///   ([`Claim::tag_only_bound`]), on one of its routes: refused `provider <P> is named
+    ///   without its saved key` (Phase 4 Task 9, preflight F3(c)).
     /// - `P` named and on one of its routes: that route.
     /// - `P` named and on none: refused `provider <P> is not configured` when `P` has no route
     ///   in `routes`, else `provider <P> has no route for this request`.
@@ -1293,6 +1301,10 @@ impl Inner {
             return Err(no_route());
         }
         match routes::choose_route(routes, &req.method, &req.url, provider) {
+            // Only a bound provider's own credential names it on its route (F3(c)).
+            Some(_) if claim.tag_only_bound => Err(refuse(format!(
+                "provider {provider} is named without its saved key"
+            ))),
             Some(route) => Ok(Some(route)),
             None if routes.iter().any(|r| r.provider == provider) => Err(no_route()),
             None => Err(refuse(format!("provider {provider} is not configured"))),

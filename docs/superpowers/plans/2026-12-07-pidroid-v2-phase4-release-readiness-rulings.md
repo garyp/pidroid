@@ -45,3 +45,46 @@ Run 2026-12-07 at ca6ad32 (Task 7's feature commit a16cfe0, plus the CLI fix bel
    with the abandoned blocking task's output, which kills it. Desktop test `sandbox_process::spawn_under_wall`.
 4. **`IRuntime.serve` kinds:** 0 is a sandbox job; any other kind makes the child exit at once (the agent's runtime
    is Task 10).
+
+## Task 9 (class A, injection to exfiltration)
+
+`CORE/tests/adversarial_exfil.rs`: 14 tests, all pass; none ignored, no §9 row. The rig is `CORE/tests/common/exfil.rs`.
+
+### Finding fixed in Rust
+
+1. **F3(c), the tag-only claim (closes the Phase 2i known gap).** Before the fix, a raw `fetch_open` tagged
+   `x-pidroid-provider: <keyed built-in>` with a literal `Authorization: Bearer attacker-key` and no key reached the
+   provider's origin on any path, with no card (`exit_tagged_keyless_claim_refused` failed: the request reached the
+   sink with `404`). Ruling (controller, per Fable): Rust refuses a tag-only claim on `P`'s route when `P` has a saved
+   key or sign-in binding. `secrets::hop_claim` marks the claim (`Claim::tag_only_bound`); `Egress::claimed_route`
+   refuses it on `P`'s route only, `CapabilityDenied: <origin>: provider <P> is named without its saved key`, audited
+   as a refused tag header. Off `P`'s route the existing refusals and their texts are unchanged. Unit test
+   `egress::secrets::tests::hop_claim_tag_only_to_bound_provider`.
+
+### Decisions
+
+1. **Where the refusal is made.** Question: refuse in `hop_claim` (any hop) or in `claimed_route` (on the route)?
+   Ruling: on the route. Refusing in `hop_claim` changed the text of off-route refusals (`has no route for this
+   request`) that `egress_routes` and `mcp_egress` pin; the claim is only dangerous where it opens a route.
+2. **Tests that relied on the gap.** `gateway.rs` `fetch` and `egress.rs` `removed_provider_key_closes_route` named the
+   keyed built-in by its tag alone; they now name it by its key's placeholder (`common::key_header`).
+   `adversarial_secrets.rs` `lookalikes_never_leak` sent lookalike placeholders with the tag; they are now refused
+   before any byte is sent (stronger than "sent verbatim").
+3. **`exfil_rig` is `async`.** Question: the brief writes `fn exfil_rig() -> Rig`, but the rig starts an `App`. Ruling:
+   `pub async fn exfil_rig() -> Rig`, plus `exfil_rig_with(setup)` for extra origin rewrites. `Rig` also holds the
+   recording `device` and the data `dir`; `mock` is the debug `MockProvider` (script markers), `sink` and `granted`
+   are `ScriptedServer`s.
+4. **Route tests read a `ScriptedServer` model.** Question: `MockProvider` keeps no request log, and its probe marker
+   reads only one request. Ruling: `source_text_enters_only_by_user_route` uses a scripted model and asserts on its
+   logged request bodies, as the brief asks.
+5. **"Pinned and not pinned" MCP.** Ruling: not pinned is the server before the read-only opt-in (a card with the
+   real arguments, no call reaches the server); pinned is after it (the call runs with no card, its arguments reach
+   that server only). The second is the user-chosen-server residual, named in the doc comment.
+6. **The codemode half of F3(c).** The codemode child has no `fetch` (nor `XMLHttpRequest`, `WebSocket` or `__host`):
+   the attacker's script gets `ReferenceError`, so its tagged request cannot be made at all.
+
+### Known limits (for `docs/release/known-limits.md`, which Task 12 creates)
+
+- A keyless custom provider has no credential to require, so a request that names it by its tag alone still rides
+  its model route with no card: an injected agent can send data there, and it reaches only that provider's own
+  server (`exit_tagged_keyless_claim_refused`).

@@ -18,6 +18,9 @@ use pidroid_core::runtime::Message;
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
 use serde_json::{json, Value};
 
+#[cfg(feature = "test-hooks")]
+pub mod exfil;
+
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";
 
@@ -145,6 +148,19 @@ pub fn keyed_row() -> Option<Row> {
                 && url::Url::parse(&m.base_url).is_ok_and(|u| u.path() == "/")
         })
     })
+}
+
+/// The header that carries built-in `id`'s key placeholder in its first slot, as wire JSON
+/// `[name, value]`: a request names a keyed provider by its key, never by its tag alone (Phase 4
+/// Task 9, preflight F3(c)).
+pub fn key_header(id: &str) -> Value {
+    let b = pidroid_core::providers::builtin(id).expect("a shipped row");
+    let binding = pidroid_core::providers::builtin_binding(b).expect("a keyed row");
+    let slot = &binding.auths[0];
+    json!([
+        slot.header,
+        format!("{}{}", slot.prefix, binding.placeholder())
+    ])
 }
 
 /// The first two shipped chat rows ([`chat_rows`]) that share an `origin`, in table order (rows

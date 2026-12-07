@@ -7,7 +7,7 @@ use common::within;
 
 use std::sync::Arc;
 
-use common::{keyed_row, net, test_config};
+use common::{key_header, keyed_row, net, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::{GrantScope, GrantSpec, ManualClock, Target};
@@ -82,9 +82,10 @@ fn budget_audits(dir: &std::path::Path, level: &str) -> usize {
 
 /// One raw `fetch_open` through the agent's host table; `Err` is what JS would see.
 async fn fetch(agent: &Agent, method: &str, url: &str) -> Result<u64, String> {
-    // Phase 2i (Q16): a keyless request to a provider's route names its provider, by the tag.
+    // Phase 2i (Q16): a request to a provider's route names its provider; a keyed one by its
+    // key (Phase 4 Task 9, F3(c): its tag alone is refused).
     let headers = if url.starts_with(ANTHROPIC) {
-        json!([["x-pidroid-provider", keyed_row().unwrap().id]])
+        json!([key_header(&keyed_row().unwrap().id)])
     } else {
         json!([])
     };

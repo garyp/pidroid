@@ -211,5 +211,7 @@ Known gaps:
   and the data would go into another account on that provider's origin. The reach is not new: 2h matched by address.
   It will be narrowed in Phase 4 Task 9 (preflight F3, on Fable's advice): a tag-only claim is refused when the named
   provider has a key or sign-in binding.
+  **Closed in Phase 4 Task 9:** a tag-only claim on the route of a provider with a key or sign-in binding is refused
+  (`provider <P> is named without its saved key`); a keyless custom provider's tag alone still names it (Known limits).
 
 The plan's "Known gaps after 2i" hold as written, with the two gaps above added.
