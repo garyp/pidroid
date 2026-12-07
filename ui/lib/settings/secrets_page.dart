@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'providers_page.dart';
@@ -13,9 +14,12 @@ import 'settings_page.dart';
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 class SecretsPage extends StatefulWidget {
-  const SecretsPage({super.key, required this.gateway});
+  const SecretsPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+
+  /// Reaches Settings → Providers' sign-in.
+  final Host host;
 
   @override
   State<SecretsPage> createState() => _SecretsPageState();
@@ -85,7 +89,8 @@ class _SecretsPageState extends State<SecretsPage> {
   Future<void> _openProviders() async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ProvidersPage(gateway: widget.gateway),
+        builder: (_) =>
+            ProvidersPage(gateway: widget.gateway, host: widget.host),
       ),
     );
     if (mounted) await _load();

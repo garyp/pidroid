@@ -328,7 +328,11 @@ class _PidroidShellState extends State<PidroidShell> {
     final UiSubmitResult result;
     try {
       if (shown == null && _noneShown) {
-        shown = await newConversationWithPick(context, _gateway);
+        shown = await newConversationWithPick(
+          context,
+          _gateway,
+          host: widget.host,
+        );
         _showing(shown);
         if (!mounted) return;
       }
@@ -339,6 +343,7 @@ class _PidroidShellState extends State<PidroidShell> {
               _gateway,
               submit,
               conversationId: shown,
+              host: widget.host,
             );
     } catch (e) {
       _tell(sendFailure(e));
@@ -458,7 +463,7 @@ class _PidroidShellState extends State<PidroidShell> {
     ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
-          : ConversationPage(gateway: _gateway),
+          : ConversationPage(gateway: _gateway, host: widget.host),
     ShellTab.settings => SettingsPage(
       gateway: _gateway,
       host: widget.host,
@@ -514,6 +519,7 @@ class _PidroidShellState extends State<PidroidShell> {
       ),
       drawer: ShellDrawer(
         gateway: _gateway,
+        host: widget.host,
         selected: _tab,
         approvals: _approvals,
         shownId: _current,

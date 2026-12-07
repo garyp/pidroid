@@ -3,9 +3,11 @@
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api/types.dart';
 import 'custom_provider_page.dart';
 import 'settings_page.dart';
+import 'sign_in_sheet.dart';
 
 /// `1 model` or `<n> models` (Copy: model counts).
 String modelsText(int n) => n == 1 ? '1 model' : '$n models';
@@ -17,9 +19,12 @@ String modelsText(int n) => n == 1 ? '1 model' : '$n models';
 /// row opens its [BuiltinProviderPage], a custom row its [CustomProviderPage], and **Add custom
 /// provider** an empty [CustomProviderPage]; the list reloads when the page closes.
 class ProvidersPage extends StatefulWidget {
-  const ProvidersPage({super.key, required this.gateway});
+  const ProvidersPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+
+  /// Opens the browser for a sign-in (2h).
+  final Host host;
 
   @override
   State<ProvidersPage> createState() => _ProvidersPageState();
@@ -75,7 +80,11 @@ class _ProvidersPageState extends State<ProvidersPage> {
               title: Text(p.name),
               trailing: Text(p.statusText),
               onTap: () => _open(
-                BuiltinProviderPage(gateway: widget.gateway, provider: p),
+                BuiltinProviderPage(
+                  gateway: widget.gateway,
+                  host: widget.host,
+                  provider: p,
+                ),
               ),
             ),
           const _SectionHeader('Custom'),
@@ -107,19 +116,25 @@ class _ProvidersPageState extends State<ProvidersPage> {
 }
 
 /// A built-in provider (Copy, "Built-in page"): title `<name>` with its status, then section
-/// `Sign in` with one row per method (2g: `API key`, C20). The API key method holds a password
-/// field whose text goes straight to the core on **Save key** and is cleared at once (never
-/// stored or shown here), the helper `Sent only to <origin host>. <key help>`, and **Remove
-/// key** (only with a key stored) after a confirm dialog. Then the line
+/// `Sign in` with one row per method, in Rust's order (C20). An OAuth row is a tile with the
+/// method's label and helper; tapping it signs in (the replace dialog first when another method
+/// is stored), through the waiting sheet ([showSignInSheet]). While it is the stored method, the
+/// tile shows the status and **Sign out** (after a confirm dialog). The API key method holds a
+/// password field whose text goes straight to the core on **Save key** and is cleared at once
+/// (never stored or shown here), the helper `Sent only to <origin host>. <key help>`, and
+/// **Remove key** (only while the key is the stored method) after a confirm dialog; saving a key
+/// over a sign-in asks first. Then the line
 /// `<n> models in PiDroid's built-in list`. After each action the page reads its row again.
 class BuiltinProviderPage extends StatefulWidget {
   const BuiltinProviderPage({
     super.key,
     required this.gateway,
+    required this.host,
     required this.provider,
   });
 
   final Gateway gateway;
+  final Host host;
 
   /// The row as the Providers screen read it; the page keeps its own copy current.
   final UiProvider provider;
@@ -179,6 +194,11 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
     final key = _field.text;
     _field.clear();
     if (key.isEmpty) return;
+    final active = _p.activeMethod;
+    if (active != null && active != 'api_key' && !await _replace('sign-in')) {
+      return;
+    }
+    if (!mounted) return;
     await _run(() => widget.gateway.setProviderKey(_p.id, key), 'Key saved.');
   }
 
@@ -211,6 +231,181 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
     );
   }
 
+  /// Asks whether to replace the stored credential ([what]: `key` or `sign-in`) (Copy).
+  Future<bool> _replace(String what) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: Text(
+          'Replace the saved ${_p.name} $what with this one? '
+          'The old one is deleted when sign-in succeeds.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    return ok == true && mounted;
+  }
+
+  /// Signs in with OAuth method [m]: the replace dialog when another method is stored, then
+  /// the core's sign-in, the browser and the waiting sheet.
+  Future<void> _signIn(UiAuthMethod m) async {
+    if (_busy) return;
+    final active = _p.activeMethod;
+    if (active != null && active != m.id) {
+      if (!await _replace(active == 'api_key' ? 'key' : 'sign-in')) return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    UiSignInState? result;
+    try {
+      final UiSignIn s;
+      try {
+        s = await widget.gateway.startSignIn(_p.id, m.id);
+      } catch (e) {
+        if (mounted) setState(() => _error = errorText(e));
+        return;
+      }
+      try {
+        await widget.host.openSignIn(s.url, s.providerName);
+      } on HostError catch (e) {
+        final noBrowser = e.code == 'no_browser';
+        widget.gateway.cancelSignIn(s.id, noBrowser: noBrowser);
+        result = noBrowser
+            ? await _failure(s.id)
+            : UiSignInState(phase: UiSignInPhase.failed, message: errorText(e));
+      }
+      if (result == null) {
+        if (!mounted) return;
+        result = await showSignInSheet(
+          context,
+          gateway: widget.gateway,
+          host: widget.host,
+          signIn: s,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+    _showResult(result);
+    await _reload();
+  }
+
+  /// The failure Rust words for a sign-in the host could not open (`Sign-in failed: no
+  /// browser`); this text if Rust says nothing in time.
+  Future<UiSignInState> _failure(String id) async {
+    const fallback = UiSignInState(
+      phase: UiSignInPhase.failed,
+      message: 'Sign-in failed: no browser',
+    );
+    try {
+      return await widget.gateway
+          .watchSignIn(id)
+          .firstWhere((s) => isTerminal(s.phase))
+          .timeout(const Duration(seconds: 2), onTimeout: () => fallback);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  /// A finished sign-in's message: a snackbar (`Done`, `Cancelled`) or the section's error.
+  void _showResult(UiSignInState? state) {
+    final message = state?.message;
+    if (state == null || message == null) return;
+    switch (state.phase) {
+      case UiSignInPhase.done || UiSignInPhase.cancelled:
+        _tell(message);
+      case UiSignInPhase.failed || UiSignInPhase.timedOut:
+        setState(() => _error = message);
+      case UiSignInPhase.waiting || UiSignInPhase.exchanging:
+        break;
+    }
+  }
+
+  Future<void> _signOut() async {
+    if (_busy) return;
+    final name = _p.name;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Sign out of $name? Conversations that use $name will ask you '
+              'to choose another model.',
+            ),
+            if (_p.activeMethod == 'openrouter_oauth') ...[
+              const SizedBox(height: 8),
+              const Text(
+                'The key stays on your OpenRouter account; delete it at '
+                'openrouter.ai/keys if you no longer need it.',
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(
+      () => widget.gateway.removeProviderCredential(_p.id),
+      'Signed out of $name.',
+    );
+  }
+
+  /// The tile of OAuth method [m] (Copy: the helper under the label).
+  Widget _oauth(UiAuthMethod m) {
+    final helper = switch (m.id) {
+      'chatgpt' =>
+        'Uses your ChatGPT Plus or Pro plan. Requests go to api.openai.com.',
+      'openrouter_oauth' =>
+        'Creates an OpenRouter key on your account and stores it here.',
+      _ => null,
+    };
+    final active = _p.activeMethod == m.id;
+    return ListTile(
+      title: Text(m.label),
+      subtitle: helper == null && !active
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (helper != null) Text(helper),
+                if (active) Text(_p.statusText),
+              ],
+            ),
+      trailing: active
+          ? OutlinedButton(
+              onPressed: _busy ? null : _signOut,
+              child: const Text('Sign out'),
+            )
+          : null,
+      onTap: _busy ? null : () => _signIn(m),
+    );
+  }
+
   Widget _apiKey(UiAuthMethod method) {
     final help = _p.keyHelp;
     return Padding(
@@ -240,7 +435,7 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
             alignment: WrapAlignment.end,
             spacing: 8,
             children: [
-              if (_p.hasKey)
+              if (_p.activeMethod == 'api_key')
                 OutlinedButton(
                   onPressed: _busy ? null : _remove,
                   child: const Text('Remove key'),
@@ -273,8 +468,11 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
         children: [
           const _SectionHeader('Sign in'),
           for (final m in _p.methods) ...[
-            ListTile(title: Text(m.label)),
-            if (m.kind == UiAuthKind.apiKey) _apiKey(m),
+            if (m.kind == UiAuthKind.apiKey) ...[
+              ListTile(title: Text(m.label)),
+              _apiKey(m),
+            ] else
+              _oauth(m),
           ],
           if (_error case final error?)
             Padding(

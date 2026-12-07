@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../agent_frame.dart';
 import '../catalog.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../safe_markdown.dart';
 import '../shell.dart';
 import '../src/rust/ui/api.dart';
@@ -42,9 +43,16 @@ import 'tool_row.dart';
 /// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
 /// model picker.
 class ConversationPage extends StatefulWidget {
-  const ConversationPage({super.key, required this.gateway});
+  const ConversationPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+  });
 
   final Gateway gateway;
+
+  /// Reaches Providers' sign-in from the model picker.
+  final Host host;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
@@ -155,6 +163,7 @@ class _ConversationPageState extends State<ConversationPage> {
         _gateway,
         () => _gateway.retryConversation(conversationId),
         conversationId: conversationId,
+        host: widget.host,
       );
     } on UiError catch (e) {
       if (mounted) {
@@ -322,8 +331,13 @@ class _ConversationPageState extends State<ConversationPage> {
       children: [
         ChatStatsLine(
           agent: agent,
-          onTap: () =>
-              showModelPicker(context, _gateway, conv.conversationId, agent),
+          onTap: () => showModelPicker(
+            context,
+            _gateway,
+            widget.host,
+            conv.conversationId,
+            agent,
+          ),
         ),
         Expanded(child: _feed(entries)),
       ],

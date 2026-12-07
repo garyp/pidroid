@@ -1,8 +1,10 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/custom_provider_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
+import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'fake_gateway.dart';
@@ -37,9 +39,19 @@ UiProvider _withStatus(UiProvider p, UiProviderStatus status, String text) =>
       models: p.models,
     );
 
-Future<void> _openAlpha(WidgetTester tester, FakeGateway gateway) async {
-  await pumpPage(tester, ProvidersPage(gateway: gateway));
-  await tester.tap(find.text('Alpha AI'));
+Future<void> _openAlpha(
+  WidgetTester tester,
+  FakeGateway gateway, {
+  FakeHost? host,
+  String name = 'Alpha AI',
+}) async {
+  // A fresh tree: the page's state would otherwise outlive the previous rows.
+  await tester.pumpWidget(const SizedBox());
+  await pumpPage(
+    tester,
+    ProvidersPage(gateway: gateway, host: host ?? FakeHost()),
+  );
+  await tester.tap(find.text(name));
   await tester.pumpAndSettle();
   expect(find.byType(BuiltinProviderPage), findsOneWidget);
 }
@@ -58,7 +70,7 @@ void main() {
           models: const [_model, _model],
         ),
       ];
-    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
     expect(find.text('Providers'), findsOneWidget);
     double y(String text) => tester.getTopLeft(find.text(text)).dy;
     expect(y('Built-in'), lessThan(y('Alpha AI')));
@@ -95,7 +107,7 @@ void main() {
         fakeProvider('custom-k', 'k', 'custom', models: const [_model]),
         fakeProvider('custom-e', 'e', 'custom'),
       ];
-    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
     expect(find.text('Key stored'), findsOneWidget);
     expect(find.text('No key'), findsOneWidget);
     expect(find.text('Rust says so'), findsOneWidget);
@@ -187,9 +199,267 @@ void main() {
     await _openAlpha(tester, gateway);
     expect(find.text('Remove key'), findsNothing);
   });
+
+  const chatgptHelper =
+      'Uses your ChatGPT Plus or Pro plan. Requests go to api.openai.com.';
+  const openrouterHelper =
+      'Creates an OpenRouter key on your account and stores it here.';
+
+  FakeGateway openai({String? active, bool expired = false}) => FakeGateway()
+    ..providerRows = [
+      fakeProvider(
+        'openai',
+        'OpenAI',
+        'builtin',
+        methods: openaiMethods,
+        activeMethod: active,
+        expired: expired,
+      ),
+    ];
+
+  FakeGateway openrouter(String? active) => FakeGateway()
+    ..providerRows = [
+      fakeProvider(
+        'openrouter',
+        'OpenRouter',
+        'builtin',
+        methods: openrouterMethods,
+        activeMethod: active,
+      ),
+    ];
+
+  Finder tileOf(String label) =>
+      find.ancestor(of: find.text(label), matching: find.byType(ListTile));
+
+  testWidgets('method_rows_per_status', (tester) async {
+    for (final active in <String?>[null, 'chatgpt', 'api_key']) {
+      final gateway = openai(active: active);
+      await _openAlpha(tester, gateway, name: 'OpenAI');
+      final rows = tester
+          .widgetList<ListTile>(find.byType(ListTile))
+          .map((t) => (t.title! as Text).data)
+          .toList();
+      expect(rows, ['Sign in with ChatGPT', 'API key'], reason: '$active');
+      // The helper text is exact.
+      expect(find.text(chatgptHelper), findsOneWidget);
+      final chatgpt = tileOf('Sign in with ChatGPT');
+      final signedIn = find.descendant(
+        of: chatgpt,
+        matching: find.text('Signed in'),
+      );
+      final signOut = find.descendant(
+        of: chatgpt,
+        matching: find.widgetWithText(OutlinedButton, 'Sign out'),
+      );
+      expect(signedIn, active == 'chatgpt' ? findsOneWidget : findsNothing);
+      expect(signOut, active == 'chatgpt' ? findsOneWidget : findsNothing);
+      expect(
+        find.text('Sign out'),
+        active == 'chatgpt' ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Remove key'),
+        active == 'api_key' ? findsOneWidget : findsNothing,
+      );
+    }
+    // OpenRouter's helper, and an expired sign-in shows Rust's `Sign in again`.
+    await _openAlpha(tester, openrouter(null), name: 'OpenRouter');
+    expect(find.text('Sign in with OpenRouter'), findsOneWidget);
+    expect(find.text(openrouterHelper), findsOneWidget);
+    await _openAlpha(
+      tester,
+      openai(active: 'chatgpt', expired: true),
+      name: 'OpenAI',
+    );
+    expect(
+      find.descendant(
+        of: tileOf('Sign in with ChatGPT'),
+        matching: find.text('Sign in again'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('replace_dialog_key', (tester) async {
+    final gateway = openai(active: 'api_key');
+    final host = FakeHost();
+    await _openAlpha(tester, gateway, host: host, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pumpAndSettle();
+    const text =
+        'Replace the saved OpenAI key with this one? '
+        'The old one is deleted when sign-in succeeds.';
+    expect(find.text(text), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('startSignIn')), isEmpty);
+    expect(host.calls, isEmpty);
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(gateway.calls, contains('startSignIn(openai, chatgpt)'));
+    expect(
+      host.calls,
+      contains('openSignIn(https://example.test/authorize, OpenAI)'),
+    );
+    expect(find.text('Waiting for OpenAI in your browser…'), findsOneWidget);
+  });
+
+  testWidgets('replace_dialog_sign_in', (tester) async {
+    final gateway = openrouter('openrouter_oauth');
+    await _openAlpha(tester, gateway, name: 'OpenRouter');
+    final field = find.widgetWithText(TextField, 'API key');
+    await tester.enterText(field, 'test-key');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    const text =
+        'Replace the saved OpenRouter sign-in with this one? '
+        'The old one is deleted when sign-in succeeds.';
+    expect(find.text(text), findsOneWidget);
+    // The field is cleared at once, and Cancel calls nothing.
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('setProviderKey')), isEmpty);
+    await tester.enterText(field, 'test-key');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setProviderKey(openrouter, test-key)'));
+    expect(find.text('Key saved.'), findsOneWidget);
+  });
+
+  testWidgets('sign_out_dialogs', (tester) async {
+    final gateway = openai(active: 'chatgpt');
+    await _openAlpha(tester, gateway, name: 'OpenAI');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    const base =
+        'Sign out of OpenAI? Conversations that use OpenAI will ask you to '
+        'choose another model.';
+    const extra =
+        'The key stays on your OpenRouter account; delete it at '
+        'openrouter.ai/keys if you no longer need it.';
+    expect(find.text(base), findsOneWidget);
+    expect(find.text(extra), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.where((c) => c.startsWith('removeProviderCredential')),
+      isEmpty,
+    );
+
+    final or = openrouter('openrouter_oauth');
+    await _openAlpha(tester, or, name: 'OpenRouter');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Sign out of OpenRouter? Conversations that use OpenRouter will ask '
+        'you to choose another model.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(extra), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    expect(or.calls, contains('removeProviderCredential(openrouter)'));
+    expect(find.text('Signed out of OpenRouter.'), findsOneWidget);
+    expect(find.text('Sign out'), findsNothing);
+    expect(find.text('No key'), findsOneWidget);
+  });
+
+  testWidgets('no_browser_cancels', (tester) async {
+    final gateway = openai();
+    final host = FakeHost()
+      ..signInError = const HostError('no browser', code: 'no_browser');
+    await _openAlpha(tester, gateway, host: host, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pump();
+    await tester.pump();
+    expect(gateway.calls, contains('cancelSignIn(signin-1, noBrowser: true)'));
+    // Rust words the failure; the page shows it.
+    gateway.signInStates.add(
+      const UiSignInState(
+        phase: UiSignInPhase.failed,
+        message: 'Sign-in failed: no browser',
+      ),
+    );
+    await tester.pumpAndSettle();
+    // No waiting sheet; Rust's failure shows under the section.
+    expect(find.textContaining('Waiting for'), findsNothing);
+    expect(find.text('Sign-in failed: no browser'), findsOneWidget);
+  });
+
+  testWidgets('start_failure_shows_message', (tester) async {
+    final gateway = openai()
+      ..startSignInError = const UiError(
+        code: 'failed',
+        message:
+            'Sign-in failed: port 1455 is in use by another app; close it '
+            'and try again',
+      );
+    await _openAlpha(tester, gateway, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Sign-in failed: port 1455 is in use by another app; close it and '
+        'try again',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('sheet_result_snackbar_and_reload', (tester) async {
+    final gateway = openai();
+    await _openAlpha(tester, gateway, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    gateway.providerRows = [
+      fakeProvider(
+        'openai',
+        'OpenAI',
+        'builtin',
+        methods: openaiMethods,
+        activeMethod: 'chatgpt',
+      ),
+    ];
+    gateway.signInStates.add(
+      const UiSignInState(
+        phase: UiSignInPhase.done,
+        message: 'Signed in to OpenAI.',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Signed in to OpenAI.'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Sign out'), findsOneWidget);
+  });
+
+  testWidgets('sheet_failure_shows_under_section', (tester) async {
+    final gateway = openai();
+    await _openAlpha(tester, gateway, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    gateway.signInStates.add(
+      const UiSignInState(
+        phase: UiSignInPhase.timedOut,
+        message: 'Sign-in failed: timed out',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Sign-in failed: timed out'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets('add_custom_provider_button_opens_page', (tester) async {
     final gateway = FakeGateway();
-    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('Add custom provider'));
     await tester.pumpAndSettle();
     expect(find.byType(CustomProviderPage), findsOneWidget);
@@ -226,7 +496,7 @@ void main() {
           models: const [_model],
         ),
       ];
-    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
     await tester.tap(find.text('lan'));
     await tester.pumpAndSettle();
     expect(find.byType(CustomProviderPage), findsOneWidget);

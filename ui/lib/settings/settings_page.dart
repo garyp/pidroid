@@ -52,7 +52,7 @@ class SettingsPage extends StatelessWidget {
         Icons.key_outlined,
         'Providers',
         'API keys and custom providers',
-        (_) => ProvidersPage(gateway: gateway),
+        (_) => ProvidersPage(gateway: gateway, host: host),
       ),
       (
         Icons.verified_user_outlined,
@@ -76,7 +76,7 @@ class SettingsPage extends StatelessWidget {
         Icons.lock_outline,
         'Secrets',
         'Keys that tools may use',
-        (_) => SecretsPage(gateway: gateway),
+        (_) => SecretsPage(gateway: gateway, host: host),
       ),
       (
         Icons.extension_outlined,
@@ -123,7 +123,12 @@ class SettingsPage extends StatelessWidget {
     ];
     return ListView(
       children: [
-        DefaultAgentTiles(gateway: gateway, running: running, shown: shown),
+        DefaultAgentTiles(
+          gateway: gateway,
+          host: host,
+          running: running,
+          shown: shown,
+        ),
         for (final (icon, title, subtitle, builder) in tiles)
           ListTile(
             leading: Icon(icon),
@@ -151,11 +156,13 @@ class DefaultAgentTiles extends StatefulWidget {
   const DefaultAgentTiles({
     super.key,
     required this.gateway,
+    required this.host,
     required this.running,
     this.shown = true,
   });
 
   final Gateway gateway;
+  final Host host;
   final bool running;
 
   /// The rows are on screen: becoming shown reads the default again.
@@ -201,7 +208,7 @@ class _DefaultAgentTilesState extends State<DefaultAgentTiles> {
   Future<void> _pick() async {
     final choice = _choice;
     if (choice == null) return;
-    await showDefaultModelPicker(context, widget.gateway, choice);
+    await showDefaultModelPicker(context, widget.gateway, widget.host, choice);
     if (mounted) await _load();
   }
 

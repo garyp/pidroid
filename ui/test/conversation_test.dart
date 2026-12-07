@@ -25,7 +25,9 @@ Future<void> pumpChat(
 }) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: ConversationPage(gateway: gateway)),
+      home: Scaffold(
+        body: ConversationPage(gateway: gateway, host: FakeHost()),
+      ),
     ),
   );
   gateway.conversationController.add(conv);

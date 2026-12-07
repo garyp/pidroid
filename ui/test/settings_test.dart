@@ -220,7 +220,7 @@ void main() {
 
   testWidgets('remove_secret_confirms', (tester) async {
     final gateway = FakeGateway()..nextSecrets = [_secret];
-    await pumpPage(tester, SecretsPage(gateway: gateway));
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
     expect(find.text('weather'), findsOneWidget);
     expect(find.textContaining('https://api.weather.test'), findsOneWidget);
     await tester.tap(find.text('Remove'));
@@ -251,7 +251,7 @@ void main() {
         code: 'provider_key',
         message: refusal,
       );
-    await pumpPage(tester, SecretsPage(gateway: gateway));
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
     expect(find.text('Provider key: Alpha AI'), findsOneWidget);
     expect(find.text('provider-prov-a'), findsNothing);
     await tester.tap(find.text('Remove'));
@@ -273,7 +273,7 @@ void main() {
           provider: 'Alpha AI',
         ),
       ];
-    await pumpPage(tester, SecretsPage(gateway: gateway));
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
     // Another secret's name opens nothing.
     await tester.tap(find.text('weather'));
     await tester.pumpAndSettle();

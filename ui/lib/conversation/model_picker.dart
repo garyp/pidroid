@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../settings/providers_page.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -146,12 +147,14 @@ class _AgentLine extends StatelessWidget {
 Future<void> showModelPicker(
   BuildContext context,
   Gateway gateway,
+  Host host,
   String conversationId,
   UiChatAgent? current,
 ) => _showSheet<void>(
   context,
   _ModelSheet(
     gateway: gateway,
+    host: host,
     provider: current?.provider,
     modelId: current?.modelId,
     level: current?.thinkingLevel,
@@ -170,11 +173,13 @@ Future<void> showModelPicker(
 Future<void> showDefaultModelPicker(
   BuildContext context,
   Gateway gateway,
+  Host host,
   UiAgentChoice current,
 ) => _showSheet<void>(
   context,
   _ModelSheet(
     gateway: gateway,
+    host: host,
     provider: current.provider,
     modelId: current.modelId,
     level: current.modelId.isEmpty ? null : current.thinkingLevel,
@@ -206,10 +211,12 @@ Future<ModelPick?> pickUnavailableModel(
   Gateway gateway,
   UiError e, {
   required String? conversationId,
+  Host? host,
 }) => _showSheet<ModelPick>(
   context,
   _ModelSheet(
     gateway: gateway,
+    host: host,
     message: e.message,
     offerDefault: conversationId == null
         ? _OfferDefault.always
@@ -243,6 +250,7 @@ Future<T> withModelPick<T>(
   Gateway gateway,
   Future<T> Function() action, {
   required String conversationId,
+  Host? host,
 }) async {
   while (true) {
     try {
@@ -254,6 +262,7 @@ Future<T> withModelPick<T>(
         gateway,
         e,
         conversationId: conversationId,
+        host: host,
       );
       if (pick == null || !context.mounted) rethrow;
     }
@@ -267,8 +276,9 @@ Future<T> withModelPick<T>(
 /// conversation's id. Rethrows any other error, and the refusal when the user cancels.
 Future<String> newConversationWithPick(
   BuildContext context,
-  Gateway gateway,
-) async {
+  Gateway gateway, {
+  Host? host,
+}) async {
   UiAgentChoice? agent;
   while (true) {
     try {
@@ -280,6 +290,7 @@ Future<String> newConversationWithPick(
         gateway,
         e,
         conversationId: null,
+        host: host,
       );
       if (pick == null || !context.mounted) rethrow;
       agent = pick.asDefault ? null : pick.choice;
@@ -346,6 +357,7 @@ typedef _Entry = ({UiModel model, bool header});
 class _ModelSheet extends StatefulWidget {
   const _ModelSheet({
     required this.gateway,
+    this.host,
     this.apply,
     this.onContinue,
     this.provider,
@@ -357,6 +369,10 @@ class _ModelSheet extends StatefulWidget {
        assert((message == null) == (onContinue == null));
 
   final Gateway gateway;
+
+  /// Reaches Providers' sign-in from the empty list; without one (the required picker's
+  /// callers that hold none), the empty list has no `Open Providers`.
+  final Host? host;
 
   /// Applies a pick at once (the non-required sheets).
   final Future<void> Function(ModelKey key, String level)? apply;
@@ -609,15 +625,18 @@ class _ModelSheetState extends State<_ModelSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('No models. Add a key in Settings → Providers.'),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ProvidersPage(gateway: widget.gateway),
+          if (widget.host case final host?) ...[
+            const SizedBox(height: 8),
+            FilledButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      ProvidersPage(gateway: widget.gateway, host: host),
+                ),
               ),
+              child: const Text('Open Providers'),
             ),
-            child: const Text('Open Providers'),
-          ),
+          ],
         ],
       );
     }

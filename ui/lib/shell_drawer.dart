@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'conversation/conversation_list_page.dart';
 import 'conversation/model_picker.dart' show newConversationWithPick;
 import 'gateway/gateway.dart';
+import 'host.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 
@@ -30,6 +31,7 @@ class ShellDrawer extends StatefulWidget {
   const ShellDrawer({
     super.key,
     required this.gateway,
+    required this.host,
     required this.selected,
     required this.approvals,
     required this.shownId,
@@ -40,6 +42,7 @@ class ShellDrawer extends StatefulWidget {
   });
 
   final Gateway gateway;
+  final Host host;
   final ShellTab selected;
 
   /// Pending approvals: the badge on Inbox.
@@ -173,7 +176,8 @@ class _ShellDrawerState extends State<ShellDrawer> {
           child: FilledButton.tonalIcon(
             onPressed: () => _request(
               null,
-              () => newConversationWithPick(context, _gateway),
+              () =>
+                  newConversationWithPick(context, _gateway, host: widget.host),
             ),
             icon: const Icon(Icons.add),
             label: const Text('New conversation'),

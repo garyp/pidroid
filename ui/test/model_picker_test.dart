@@ -357,6 +357,27 @@ void main() {
     expect(appBarText('Home'), findsOneWidget);
   });
 
+  // A regression pin (F18): the picker shows any `model_unavailable` text, so the sign-in
+  // reason Rust words needs no code of its own.
+  testWidgets('sign_in_again_reason', (tester) async {
+    const reason = UiError(
+      code: 'model_unavailable',
+      message: "This conversation's provider needs you to sign in again.",
+    );
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOnce['submit'] = reason;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(find.text(reason.message), findsOneWidget);
+    expect(find.text('Continue'), findsOneWidget);
+  });
+
   testWidgets('submit_model_unavailable_requires_pick', (tester) async {
     final gateway = FakeGateway()
       ..current = const UiStatus(status: 'running', service: true)

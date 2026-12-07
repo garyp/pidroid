@@ -619,10 +619,21 @@ UiProvider fakeProvider(
   bool? localNetwork,
   List<UiCustomModel>? models,
   int? modelCount,
+  List<UiAuthMethod>? methods,
+
+  /// An OAuth method id (`chatgpt`, `openrouter_oauth`) makes the row signed in (or [expired]);
+  /// `api_key` is the stored key. Without it, the key decides.
+  String? activeMethod,
+  bool expired = false,
 }) {
   final builtin = kind == 'builtin';
+  final oauth = activeMethod != null && activeMethod != 'api_key';
+  if (activeMethod == 'api_key') hasKey = true;
+  if (oauth) hasKey = !expired;
   final noModels = kind == 'custom' && (models?.isEmpty ?? true);
   final (status, text) = switch ((takesKey, hasKey)) {
+    _ when oauth && expired => (UiProviderStatus.expired, 'Sign in again'),
+    _ when oauth => (UiProviderStatus.signedIn, 'Signed in'),
     _ when noModels => (UiProviderStatus.noModels, 'No models'),
     (true, true) => (UiProviderStatus.keyStored, 'Key stored'),
     (true, false) when kind == 'custom' => (
@@ -638,10 +649,16 @@ UiProvider fakeProvider(
     kind: kind,
     status: status,
     statusText: text,
-    methods: const [
-      UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
-    ],
-    activeMethod: hasKey ? 'api_key' : null,
+    methods:
+        methods ??
+        const [
+          UiAuthMethod(
+            id: 'api_key',
+            kind: UiAuthKind.apiKey,
+            label: 'API key',
+          ),
+        ],
+    activeMethod: activeMethod ?? (hasKey ? 'api_key' : null),
     keyHelp: builtin ? 'Get a key at https://$id.example.test/keys.' : null,
     originHost: kind == 'custom' ? 'example.test' : '$id.example.test',
     hasKey: hasKey,
@@ -665,4 +682,25 @@ UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
   localNetwork: p.localNetwork,
   models: p.models,
   modelCount: p.modelCount,
+  methods: p.methods,
 );
+
+/// The OpenAI row's methods (Rust's order: the OAuth method, then `API key`).
+const openaiMethods = [
+  UiAuthMethod(
+    id: 'chatgpt',
+    kind: UiAuthKind.oAuth,
+    label: 'Sign in with ChatGPT',
+  ),
+  UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
+];
+
+/// The OpenRouter row's methods.
+const openrouterMethods = [
+  UiAuthMethod(
+    id: 'openrouter_oauth',
+    kind: UiAuthKind.oAuth,
+    label: 'Sign in with OpenRouter',
+  ),
+  UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
+];
