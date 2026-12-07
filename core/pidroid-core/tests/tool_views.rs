@@ -214,7 +214,6 @@ async fn registry_names_are_reserved() {
             description: String::new(),
             on: true,
             local_network: false,
-            ask_always: false,
             auth_header: None,
             token: None,
             clear_token: false,

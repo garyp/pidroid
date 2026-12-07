@@ -268,6 +268,10 @@ abstract interface class Gateway {
   /// Connects to an MCP server again. Throws [UiError] (`invalid`).
   Future<void> reconnectMcpServer(String name);
 
+  /// The server page's "Allow read-only tools without asking": [on] pins what the server
+  /// reported now. Throws [UiError] (`invalid`: no such server, or `Connect the server first.`).
+  Future<void> setMcpReadOnlyAuto(String name, bool on);
+
   /// The tool views (`pidroid.toolViews`): the built-ins' (embedded in the core at build
   /// time, `builtin`), then every installed extension version's. A tool row picks its view by
   /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.

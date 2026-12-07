@@ -11,10 +11,11 @@ import 'mcp_server_sheet.dart';
 import 'settings_page.dart';
 
 /// Settings → MCP servers: one tile per server (name, URL, state), **Add server**, and a
-/// server view with its tools and **Reconnect**, **Edit**, **Delete**. Name, URL and
-/// description are the user's; the connection error and every tool name, title and description
-/// come from the runtime or the server (untrusted) and are drawn only inside
-/// [AgentContentFrame].
+/// server view with **Reconnect**, **Edit**, **Delete**, "Allow read-only tools without
+/// asking", its instructions and its tools. Name, URL and description are the user's; the
+/// connection error, the instructions and every tool name, title and description come from the
+/// runtime or the server (untrusted) and are drawn only inside [AgentContentFrame]; how many
+/// characters Rust cut from them is Rust's count, drawn outside.
 class McpServersPage extends StatefulWidget {
   const McpServersPage({super.key, required this.gateway});
 
@@ -167,8 +168,11 @@ class _StateLine extends StatelessWidget {
   }
 }
 
-/// One server: state, tools (each with whether it runs without asking), the skipped count and
-/// the actions. It follows the live list, so a reconnect shows its result here.
+/// One server: state, the actions, "Allow read-only tools without asking" (Phase 4 W3 C1,
+/// F5: a standing consent, set here where the tools it covers are listed), the instructions,
+/// the skipped count and the tools, each with whether it runs without asking (Rust's verdict).
+/// It follows the live list, so a reconnect, or Rust turning auto-allow off after the server
+/// changed, shows here.
 class McpServerView extends StatefulWidget {
   const McpServerView({super.key, required this.gateway, required this.name});
 
@@ -285,6 +289,30 @@ class _McpServerViewState extends State<McpServerView>
                 ),
               ],
             ),
+            SwitchListTile(
+              key: const ValueKey('readOnlyAuto'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Allow read-only tools without asking'),
+              subtitle: const Text(
+                'Applies to the tools listed now. If the server changes them, '
+                'PiDroid asks again.',
+              ),
+              value: s.readOnlyAuto,
+              onChanged: _busy
+                  ? null
+                  : (v) => _run(
+                      () => widget.gateway.setMcpReadOnlyAuto(s.name, v),
+                    ),
+            ),
+            if (s.instructions case final text?) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Instructions',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              AgentContentFrame(capped: false, child: Text(text)),
+              if (s.instructionsMore > 0) _MoreNote(s.instructionsMore),
+            ],
             const SizedBox(height: 16),
             if (s.skipped > 0)
               Padding(
@@ -314,9 +342,13 @@ class _McpServerViewState extends State<McpServerView>
                         ],
                       ),
                     ),
+                    if (t.titleMore > 0) _MoreNote(t.titleMore, what: 'title'),
+                    if (t.descriptionMore > 0) _MoreNote(t.descriptionMore),
                     Text(
-                      t.readOnly && !s.askAlways
+                      t.readOnly
                           ? 'Runs without asking (the server marks it read-only)'
+                          : s.readOnlyTools.contains(t.name)
+                          ? 'Asks first (the server marks it read-only)'
                           : 'Asks first',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -328,4 +360,22 @@ class _McpServerViewState extends State<McpServerView>
       ),
     );
   }
+}
+
+/// Rust's count of the characters it cut from the server's text above (trusted).
+class _MoreNote extends StatelessWidget {
+  const _MoreNote(this.count, {this.what});
+
+  final int count;
+
+  /// What was cut, when not the text right above (a tool's title).
+  final String? what;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    what == null
+        ? '$count more characters'
+        : '$count more characters of the $what',
+    style: Theme.of(context).textTheme.bodySmall,
+  );
 }

@@ -434,6 +434,11 @@ Future<void> saveMcpServer({required UiMcpServerInput input}) =>
 Future<void> removeMcpServer({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveMcpServer(name: name);
 
+/// The server page's "Allow read-only tools without asking" (trusted UI only). `invalid`: no
+/// such server, or `Connect the server first.` when turning it on before its tools were read.
+Future<void> setMcpReadOnlyAuto({required String name, required bool on_}) =>
+    RustLib.instance.api.crateUiApiSetMcpReadOnlyAuto(name: name, on_: on_);
+
 /// Connects to an MCP server again. `invalid`: no such server.
 Future<void> reconnectMcpServer({required String name}) =>
     RustLib.instance.api.crateUiApiReconnectMcpServer(name: name);

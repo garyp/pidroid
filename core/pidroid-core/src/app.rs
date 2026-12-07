@@ -1777,7 +1777,6 @@ impl App {
             description,
             on,
             local_network,
-            ask_always,
             auth_header,
             token,
             clear_token,
@@ -1799,13 +1798,19 @@ impl App {
         let old = original_name.as_deref().and_then(|o| store.get(o)).cloned();
         let takes_token =
             !clear_token && (token.is_some() || old.as_ref().is_some_and(|o| o.auth.is_some()));
+        // Read-only auto-allow is set on the server page ([`App::set_mcp_read_only_auto`]); an
+        // edit keeps it, unless the URL changes (a new server: it asks, decision 12).
+        let kept = old.as_ref().filter(|o| {
+            mcp::config::normalized_url(&url).is_some_and(|u| u.as_str() == o.url)
+        });
         let server = McpServer {
             name: name.clone(),
             url,
             description,
             on,
             local_network,
-            ask_always,
+            read_only_auto: kept.is_some_and(|o| o.read_only_auto),
+            pins: kept.and_then(|o| o.pins.clone()),
             auth: takes_token.then(|| McpAuth::for_header(auth_header.as_deref())),
         };
         // An MCP server shares no origin with a model provider.
@@ -1878,6 +1883,22 @@ impl App {
         Ok(())
     }
 
+    /// The server page's "Allow read-only tools without asking" on server `name` (trusted UI
+    /// only; no host function reaches this): `true` pins the digests of the tools and
+    /// instructions observed now, refused with `Connect the server first.` before they were;
+    /// `false` clears them ([`McpState::set_read_only_auto`]). A running agent is told, so the
+    /// runtime's replay hint follows.
+    pub async fn set_mcp_read_only_auto(&self, name: &str, on: bool) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        self.mcp_state
+            .set_read_only_auto(&self.config_dir(), name, on)?;
+        self.mcp_changed(slot.as_ref()).await;
+        self.publish_mcp(&McpStore::open(&self.config_dir())?, &keys)?;
+        Ok(())
+    }
+
     /// Settings' **Reconnect** on server `name`: a running agent connects to it again. A
     /// server that is not configured is [`McpError::Invalid`].
     pub async fn reconnect_mcp_server(&self, name: &str) -> Result<(), AppError> {
@@ -1917,7 +1938,7 @@ impl App {
                     .map(|u| {
                         let mut u = u.clone();
                         let takes_token = u.auth_header.is_some();
-                        let view = McpView::of(&a.mcp_state, &u.name, u.on, u.ask_always);
+                        let view = McpView::of(&a.mcp_state, &u.name, u.on);
                         view.apply(&mut u, takes_token);
                         u
                     })
@@ -1959,37 +1980,51 @@ impl App {
     }
 }
 
-/// What Rust knows of a configured server's connection, for Settings: its tools as egress
-/// observed them, and the running runtime's last status.
+/// What Rust knows of a configured server's connection, for Settings: its tools and
+/// instructions as egress observed them, which run without asking, and the running runtime's
+/// last status.
 struct McpView {
     status: Option<mcp::ServerStatus>,
     running: bool,
     tools: Vec<UiMcpTool>,
+    read_only_tools: Vec<String>,
+    instructions: Option<(String, u32)>,
     on: bool,
 }
 
 impl McpView {
-    fn of(state: &McpState, name: &str, on: bool, ask_always: bool) -> Self {
+    fn of(state: &McpState, name: &str, on: bool) -> Self {
         let (observed, _) = state.observed(name);
+        let auto = state.auto_allowed(name);
         Self {
             status: state.status(name),
             running: state.running(),
+            read_only_tools: observed
+                .iter()
+                .filter(|t| t.read_only)
+                .map(|t| t.name.clone())
+                .collect(),
             tools: observed
                 .into_iter()
                 .map(|t| UiMcpTool {
+                    read_only: auto.contains(&t.name),
                     name: t.name,
                     title: t.title.unwrap_or_default(),
+                    title_more: t.title_more,
                     description: t.description.unwrap_or_default(),
-                    read_only: t.read_only && !ask_always,
+                    description_more: t.description_more,
                 })
                 .collect(),
+            instructions: state
+                .handshake(name)
+                .and_then(|h| Some((h.instructions?, h.instructions_more))),
             on,
         }
     }
 
-    /// Sets `u`'s state, error, tools and skipped count: `off`; `token-needed` (it takes a
-    /// token and none is stored); `stopped` (no agent runs); else the runtime's last status
-    /// (`connecting`, `connected` or `failed`), `connecting` before its first.
+    /// Sets `u`'s state, error, tools, instructions and skipped count: `off`; `token-needed`
+    /// (it takes a token and none is stored); `stopped` (no agent runs); else the runtime's
+    /// last status (`connecting`, `connected` or `failed`), `connecting` before its first.
     fn apply(self, u: &mut UiMcpServer, takes_token: bool) {
         let (state, error, skipped) = if !self.on {
             ("off", None, 0)
@@ -2007,6 +2042,9 @@ impl McpView {
         u.error = error;
         u.skipped = skipped;
         u.tools = self.tools;
+        u.read_only_tools = self.read_only_tools;
+        u.instructions_more = self.instructions.as_ref().map_or(0, |i| i.1);
+        u.instructions = self.instructions.map(|i| i.0);
     }
 }
 
@@ -2018,15 +2056,18 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
         description: s.description.clone(),
         on: s.on,
         local_network: s.local_network,
-        ask_always: s.ask_always,
+        read_only_auto: s.read_only_auto,
         auth_header: s.auth.as_ref().map(|a| a.header.clone()),
         has_token,
         state: String::new(),
         error: None,
         tools: Vec::new(),
+        read_only_tools: Vec::new(),
+        instructions: None,
+        instructions_more: 0,
         skipped: 0,
     };
-    McpView::of(state, &s.name, s.on, s.ask_always).apply(&mut u, s.auth.is_some());
+    McpView::of(state, &s.name, s.on).apply(&mut u, s.auth.is_some());
     u
 }
 

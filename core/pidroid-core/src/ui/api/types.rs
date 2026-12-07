@@ -915,8 +915,9 @@ pub struct UiMcpServer {
     pub on: bool,
     /// "On my local network".
     pub local_network: bool,
-    /// "Ask before every tool".
-    pub ask_always: bool,
+    /// The server page's "Allow read-only tools without asking" (off for a new server; turned
+    /// off by Rust when the server changes what it reported).
+    pub read_only_auto: bool,
     /// The header the token goes in (`authorization`, or a custom one); `None` when the server
     /// takes no token.
     pub auth_header: Option<String>,
@@ -930,6 +931,15 @@ pub struct UiMcpServer {
     pub error: Option<String>,
     /// The tools the server listed, as Rust observed its last `tools/list` answer.
     pub tools: Vec<UiMcpTool>,
+    /// The tools the server marks read-only: those "Allow read-only tools without asking"
+    /// covers.
+    pub read_only_tools: Vec<String>,
+    /// The server's instructions, as Rust observed its last `initialize` answer (untrusted
+    /// plain text: cut at 8 KiB, card-unsafe characters but line breaks replaced); `None` when
+    /// it sent none or none was read.
+    pub instructions: Option<String>,
+    /// Characters of the instructions cut.
+    pub instructions_more: u32,
     /// Tools left out because their names are not supported.
     pub skipped: u32,
 }
@@ -939,10 +949,14 @@ pub struct UiMcpServer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiMcpTool {
     pub name: String,
+    /// Cut to 256 characters; `title_more` characters were cut.
     pub title: String,
+    pub title_more: u32,
+    /// Cut to 256 characters; `description_more` characters were cut.
     pub description: String,
-    /// The server marks it read-only and the server's "Ask before every tool" is off: it runs
-    /// without asking.
+    pub description_more: u32,
+    /// It runs without asking now: the server marks it read-only, "Allow read-only tools
+    /// without asking" is on, and the tool and the instructions match their pins.
     pub read_only: bool,
 }
 
@@ -956,7 +970,6 @@ pub struct UiMcpServerInput {
     pub description: String,
     pub on: bool,
     pub local_network: bool,
-    pub ask_always: bool,
     /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
     pub auth_header: Option<String>,
     /// A new token; `None` keeps the saved one.
@@ -974,7 +987,6 @@ impl std::fmt::Debug for UiMcpServerInput {
             .field("url", &self.url)
             .field("on", &self.on)
             .field("local_network", &self.local_network)
-            .field("ask_always", &self.ask_always)
             .field("auth_header", &self.auth_header)
             .field("token", &self.token.as_ref().map(|_| "<token>"))
             .field("clear_token", &self.clear_token)

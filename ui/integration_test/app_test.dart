@@ -2668,7 +2668,8 @@ void journeys() {
 
   pidroidTest('mcp_server_add_and_call', (tester) async {
     // J32: an MCP server added in Settings (the mock's `/mcp`, behind `http://mcp.test`, with a
-    // bearer token): its read-only `echo` runs without asking, `add_note` asks on the card.
+    // bearer token): once read-only tools are allowed on the server view, its read-only `echo`
+    // runs without asking, `add_note` asks on the card.
     // That the token reaches the server and never the model is `mcp_http.rs`
     // `token_reaches_server_never_js` (journey audit 2026-12-07 #38).
     const token = 'j32-token';
@@ -2688,6 +2689,21 @@ void journeys() {
     await tester.pump(
       const Duration(milliseconds: 400),
     ); // the route transition
+    // Every tool asks until the user allows read-only tools on the server view (Phase 4 F5).
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:echo')),
+        matching: find.text('Asks first (the server marks it read-only)'),
+      ),
+    );
+    await tap(
+      tester,
+      find.widgetWithText(
+        SwitchListTile,
+        'Allow read-only tools without asking',
+      ),
+    );
     for (final (tool, line) in [
       ('echo', 'Runs without asking (the server marks it read-only)'),
       ('add_note', 'Asks first'),

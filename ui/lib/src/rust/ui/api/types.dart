@@ -1122,8 +1122,9 @@ class UiMcpServer {
   /// "On my local network".
   final bool localNetwork;
 
-  /// "Ask before every tool".
-  final bool askAlways;
+  /// The server page's "Allow read-only tools without asking" (off for a new server; turned
+  /// off by Rust when the server changes what it reported).
+  final bool readOnlyAuto;
 
   /// The header the token goes in (`authorization`, or a custom one); `None` when the server
   /// takes no token.
@@ -1143,6 +1144,18 @@ class UiMcpServer {
   /// The tools the server listed, as Rust observed its last `tools/list` answer.
   final List<UiMcpTool> tools;
 
+  /// The tools the server marks read-only: those "Allow read-only tools without asking"
+  /// covers.
+  final List<String> readOnlyTools;
+
+  /// The server's instructions, as Rust observed its last `initialize` answer (untrusted
+  /// plain text: cut at 8 KiB, card-unsafe characters but line breaks replaced); `None` when
+  /// it sent none or none was read.
+  final String? instructions;
+
+  /// Characters of the instructions cut.
+  final int instructionsMore;
+
   /// Tools left out because their names are not supported.
   final int skipped;
 
@@ -1152,12 +1165,15 @@ class UiMcpServer {
     required this.description,
     required this.on_,
     required this.localNetwork,
-    required this.askAlways,
+    required this.readOnlyAuto,
     this.authHeader,
     required this.hasToken,
     required this.state,
     this.error,
     required this.tools,
+    required this.readOnlyTools,
+    this.instructions,
+    required this.instructionsMore,
     required this.skipped,
   });
 
@@ -1168,12 +1184,15 @@ class UiMcpServer {
       description.hashCode ^
       on_.hashCode ^
       localNetwork.hashCode ^
-      askAlways.hashCode ^
+      readOnlyAuto.hashCode ^
       authHeader.hashCode ^
       hasToken.hashCode ^
       state.hashCode ^
       error.hashCode ^
       tools.hashCode ^
+      readOnlyTools.hashCode ^
+      instructions.hashCode ^
+      instructionsMore.hashCode ^
       skipped.hashCode;
 
   @override
@@ -1186,12 +1205,15 @@ class UiMcpServer {
           description == other.description &&
           on_ == other.on_ &&
           localNetwork == other.localNetwork &&
-          askAlways == other.askAlways &&
+          readOnlyAuto == other.readOnlyAuto &&
           authHeader == other.authHeader &&
           hasToken == other.hasToken &&
           state == other.state &&
           error == other.error &&
           tools == other.tools &&
+          readOnlyTools == other.readOnlyTools &&
+          instructions == other.instructions &&
+          instructionsMore == other.instructionsMore &&
           skipped == other.skipped;
 }
 
@@ -1204,7 +1226,6 @@ class UiMcpServerInput {
   final String description;
   final bool on_;
   final bool localNetwork;
-  final bool askAlways;
 
   /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
   final String? authHeader;
@@ -1222,7 +1243,6 @@ class UiMcpServerInput {
     required this.description,
     required this.on_,
     required this.localNetwork,
-    required this.askAlways,
     this.authHeader,
     this.token,
     required this.clearToken,
@@ -1236,7 +1256,6 @@ class UiMcpServerInput {
       description.hashCode ^
       on_.hashCode ^
       localNetwork.hashCode ^
-      askAlways.hashCode ^
       authHeader.hashCode ^
       token.hashCode ^
       clearToken.hashCode;
@@ -1252,7 +1271,6 @@ class UiMcpServerInput {
           description == other.description &&
           on_ == other.on_ &&
           localNetwork == other.localNetwork &&
-          askAlways == other.askAlways &&
           authHeader == other.authHeader &&
           token == other.token &&
           clearToken == other.clearToken;
@@ -1262,23 +1280,36 @@ class UiMcpServerInput {
 /// text).
 class UiMcpTool {
   final String name;
-  final String title;
-  final String description;
 
-  /// The server marks it read-only and the server's "Ask before every tool" is off: it runs
-  /// without asking.
+  /// Cut to 256 characters; `title_more` characters were cut.
+  final String title;
+  final int titleMore;
+
+  /// Cut to 256 characters; `description_more` characters were cut.
+  final String description;
+  final int descriptionMore;
+
+  /// It runs without asking now: the server marks it read-only, "Allow read-only tools
+  /// without asking" is on, and the tool and the instructions match their pins.
   final bool readOnly;
 
   const UiMcpTool({
     required this.name,
     required this.title,
+    required this.titleMore,
     required this.description,
+    required this.descriptionMore,
     required this.readOnly,
   });
 
   @override
   int get hashCode =>
-      name.hashCode ^ title.hashCode ^ description.hashCode ^ readOnly.hashCode;
+      name.hashCode ^
+      title.hashCode ^
+      titleMore.hashCode ^
+      description.hashCode ^
+      descriptionMore.hashCode ^
+      readOnly.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1287,7 +1318,9 @@ class UiMcpTool {
           runtimeType == other.runtimeType &&
           name == other.name &&
           title == other.title &&
+          titleMore == other.titleMore &&
           description == other.description &&
+          descriptionMore == other.descriptionMore &&
           readOnly == other.readOnly;
 }
 

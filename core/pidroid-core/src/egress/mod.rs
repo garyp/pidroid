@@ -402,9 +402,9 @@ struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>, bool);
 struct McpUse {
     /// The endpoint is "On my local network": its connect skips the SSRF filter.
     local_network: bool,
-    /// A `tools/list`: `(endpoint, JSON-RPC id, first page, generation)`, observed on the way
-    /// to JS.
-    list: Option<(Endpoint, Value, bool, u64)>,
+    /// A `tools/list` or a handshake: `(endpoint, JSON-RPC id, what, generation)`, observed on
+    /// the way to JS.
+    list: Option<(Endpoint, Value, mcp::Observe, u64)>,
 }
 
 /// The checked, immutable policy plus the client and open bodies.
@@ -1208,13 +1208,13 @@ impl Inner {
                 self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
                 return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
             }
-            McpHop::ListTools {
+            McpHop::Observed {
                 endpoint,
                 id,
-                first_page,
+                what,
                 generation,
             } => {
-                let list = Some((endpoint.clone(), id, first_page, generation));
+                let list = Some((endpoint.clone(), id, what, generation));
                 return Ok(HopOrigin(
                     origin,
                     metered,
@@ -1524,7 +1524,7 @@ impl Inner {
             "headers": headers,
         });
         let observer = match origin.3.and_then(|m| m.list) {
-            Some((endpoint, id, first_page, generation)) if status.is_success() => {
+            Some((endpoint, id, what, generation)) if status.is_success() => {
                 let content_type = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
@@ -1534,7 +1534,7 @@ impl Inner {
                     self.mcp.clone(),
                     endpoint,
                     id,
-                    first_page,
+                    what,
                     generation,
                     content_type,
                 ))

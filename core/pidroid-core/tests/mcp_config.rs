@@ -41,7 +41,6 @@ fn input(name: &str, url: &str) -> UiMcpServerInput {
         description: String::new(),
         on: true,
         local_network: false,
-        ask_always: false,
         auth_header: None,
         token: None,
         clear_token: false,
@@ -55,7 +54,8 @@ fn server(name: &str, url: &str) -> McpServer {
         description: String::new(),
         on: true,
         local_network: false,
-        ask_always: false,
+        read_only_auto: false,
+        pins: None,
         auth: None,
     }
 }
@@ -109,20 +109,93 @@ fn config_roundtrip_and_version_refused() {
         serde_json::from_slice(&std::fs::read(config.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(
         raw,
-        serde_json::json!({"version": 1, "servers": [{
+        serde_json::json!({"version": 2, "servers": [{
             "name": "docs", "url": "https://mcp.example.com/v1/mcp",
             "description": "Search the docs", "on": true, "localNetwork": false,
-            "askAlways": false, "auth": {"header": "authorization", "prefix": "Bearer "}
+            "readOnlyAuto": false, "pins": null,
+            "auth": {"header": "authorization", "prefix": "Bearer "}
         }]})
     );
 
-    std::fs::write(config.join("mcp.json"), br#"{"version":2,"servers":[]}"#).unwrap();
+    std::fs::write(config.join("mcp.json"), br#"{"version":3,"servers":[]}"#).unwrap();
     let e = McpStore::open(&config).unwrap_err();
-    assert_eq!(e, McpError::Version(2));
+    assert_eq!(e, McpError::Version(3));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 2 is not supported; delete the data directory"
+        "mcp.json version 3 is not supported; delete the data directory"
     );
+}
+
+/// Phase 4 W3 C1: a server added in Settings asks before every tool: no read-only
+/// auto-allow, no pins, on disk and in Settings.
+#[tokio::test]
+async fn new_server_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    app.save_mcp_server(input("docs", "https://mcp.example.com/v1/mcp"))
+        .await
+        .unwrap();
+    let stored = McpStore::open(&dir.path().join("config"))
+        .unwrap()
+        .servers();
+    assert!(!stored[0].read_only_auto);
+    assert_eq!(stored[0].pins, None);
+    assert!(!one(&app, "docs").await.read_only_auto);
+    // Nothing was observed of it: turning auto-allow on is refused.
+    assert_eq!(
+        invalid(app.set_mcp_read_only_auto("docs", true).await),
+        "Connect the server first."
+    );
+    assert!(
+        !McpStore::open(&dir.path().join("config"))
+            .unwrap()
+            .servers()[0]
+            .read_only_auto
+    );
+    app.shutdown().await.unwrap();
+}
+
+/// Decision 12: a version 1 `mcp.json` (with `askAlways`) is refused, not migrated; so is a
+/// pin that is not 64 lowercase hex digits, or pins without auto-allow.
+#[test]
+fn v1_file_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let v1 = serde_json::json!({"version": 1, "servers": [{
+        "name": "docs", "url": "https://mcp.example.com/v1/mcp", "description": "",
+        "on": true, "localNetwork": false, "askAlways": false, "auth": null
+    }]});
+    std::fs::write(config.join("mcp.json"), v1.to_string()).unwrap();
+    let e = McpStore::open(&config).unwrap_err();
+    assert_eq!(e, McpError::Version(1));
+    assert_eq!(
+        e.to_string(),
+        "mcp.json version 1 is not supported; delete the data directory"
+    );
+    let pin = "ab".repeat(32);
+    let stored = |auto: bool, p: &str| {
+        serde_json::json!({"version": 2, "servers": [{
+            "name": "docs", "url": "https://mcp.example.com/v1/mcp", "description": "",
+            "on": true, "localNetwork": false, "readOnlyAuto": auto,
+            "pins": {"tools": {"search": p}, "instructions": null}, "auth": null
+        }]})
+        .to_string()
+    };
+    std::fs::write(config.join("mcp.json"), stored(true, &pin)).unwrap();
+    let s = McpStore::open(&config).unwrap().servers();
+    assert_eq!(s[0].pins.as_ref().unwrap().tools["search"], [0xab; 32]);
+    for (auto, p) in [
+        (true, pin.to_uppercase()),
+        (true, "ab".into()),
+        (false, pin.clone()),
+    ] {
+        std::fs::write(config.join("mcp.json"), stored(auto, &p)).unwrap();
+        assert!(
+            matches!(McpStore::open(&config), Err(McpError::Io(_))),
+            "{auto} {p}"
+        );
+    }
 }
 
 #[test]
@@ -353,7 +426,7 @@ async fn delete_or_url_change_revokes_grants_and_token() {
     let mut edit = add.clone();
     edit.original_name = Some("docs".into());
     edit.token = None;
-    edit.ask_always = true;
+    edit.local_network = true;
     app.save_mcp_server(edit.clone()).await.unwrap();
     assert_eq!(
         mcp_grants(&app).await,

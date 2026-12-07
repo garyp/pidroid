@@ -960,7 +960,8 @@ impl Agent {
         let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
         cfg.mcp
             .replace_endpoints(crate::mcp::endpoints(&mcp_store.servers()));
-        cfg.mcp.attach_broker(&broker);
+        cfg.mcp
+            .attach_broker(&broker, &data_dir.config_dir(), &policy);
         let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
         // The sign-in refresher (C5); its `on_change` reaches the agent once it exists.
         let agent_ref: Arc<std::sync::OnceLock<AgentRef>> = Arc::default();

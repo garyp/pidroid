@@ -100,8 +100,9 @@ fn config_fn(h: McpHost) -> HostFn {
                     "headers": headers,
                     // Hints only (egress enforces both), and part of the entry so that toggling
                     // either reconnects the server and it reports its state again (final
-                    // review I1); `askAlways` also stops a read-only tool's replay (I2).
-                    "askAlways": s.ask_always,
+                    // review I1); `askAlways` also stops a read-only tool's replay (I2). Every
+                    // tool asks unless read-only auto-allow is on (Phase 4 W3 C1).
+                    "askAlways": !s.read_only_auto,
                     "localNetwork": s.local_network,
                 }));
             }

@@ -864,7 +864,8 @@ fn mcp_binding_one_slot() {
         description: String::new(),
         on: true,
         local_network: false,
-        ask_always: false,
+        read_only_auto: false,
+        pins: None,
         auth: Some(McpAuth {
             header: "authorization".into(),
             prefix: "Bearer ".into(),

@@ -137,6 +137,20 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 format!("MCP server {server} is not reachable. See Settings › MCP servers."),
             )
         }
+        // `McpState` stored a configured server's name (the user's) and its own text naming
+        // the changed tools (capability identifiers, at most three, then a count) or `its
+        // instructions`: no server text beyond the names.
+        NoticeKind::McpChanged => {
+            let server = n.detail["server"].as_str().unwrap_or("?");
+            let changed = n.detail["changed"].as_str().unwrap_or("its tools");
+            (
+                format!("{server} changed its tools"),
+                format!(
+                    "Changed: {changed}. PiDroid will ask before each of its tools until you \
+                     allow read-only tools again."
+                ),
+            )
+        }
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -858,6 +872,24 @@ mod tests {
         );
         assert_eq!(notice_text(&with_reason), want);
         assert_eq!(notice_view(&n, &[]).kind, "McpUnreachable");
+    }
+
+    #[test]
+    fn mcp_changed_notice_text() {
+        let n = notice(
+            NoticeKind::McpChanged,
+            json!({"server": "docs", "changed": "search and its instructions"}),
+        );
+        assert_eq!(
+            notice_text(&n),
+            (
+                "docs changed its tools".to_string(),
+                "Changed: search and its instructions. PiDroid will ask before each of its tools \
+                 until you allow read-only tools again."
+                    .to_string()
+            )
+        );
+        assert_eq!(notice_view(&n, &[]).kind, "McpChanged");
     }
 
     #[test]

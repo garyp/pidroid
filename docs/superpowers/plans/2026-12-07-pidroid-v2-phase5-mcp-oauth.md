@@ -755,6 +755,7 @@ These are inputs and conditions the design implies but its test list does not pi
       1. Read `mockMcpOAuthCounts`, then `mockArmMcpOAuth {arm:"expires_in", expiresIn:31}`. Every token the mock issues now expires in 31 s, which is inside the 30 s margin a second after it is issued.
       2. Settings → MCP servers → **Add server**: `Name` `signin`, `Server URL` `https://mcp.test/mcp-oauth`, `Authentication` `Sign in`; **Save**.
       3. The row's `Sign in` → the confirm sheet → `Continue` → `DRIVE` `Allow`, then `Return to PiDroid`.
+      3a. **(Phase 4 Task 4, F5.)** Every MCP tool now asks by default. After `Connected · 2 tools`, open `signin`'s server view and turn on `Allow read-only tools without asking`, as J32 does; otherwise step 4's `echo` files a card.
       4. A new conversation: `pidroid-call:tool_search {"query":"signin echo"}`, then `pidroid-call:mcp__signin__echo {"text":"J47-ECHO"}`.
       5. `mockArmMcpOAuth {arm:"expires_in", expiresIn:3600}`. Settings → MCP servers → `signin` → `Sign out` → `Sign out`, then **Delete** (confirm).
     - **Expected:**

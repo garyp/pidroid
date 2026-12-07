@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -553018156;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 652294764;
 
 // Section: executor
 
@@ -1847,6 +1847,44 @@ fn wire__crate__ui__api__set_instructions_impl(
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok = crate::ui::api::set_instructions(api_text).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__ui__api__set_mcp_read_only_auto_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_mcp_read_only_auto",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_name = <String>::sse_decode(&mut deserializer);
+            let api_on = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::ui::api::UiError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::ui::api::set_mcp_read_only_auto(api_name, api_on).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -3987,12 +4025,15 @@ impl SseDecode for crate::ui::api::types::UiMcpServer {
         let mut var_description = <String>::sse_decode(deserializer);
         let mut var_on_ = <bool>::sse_decode(deserializer);
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
-        let mut var_askAlways = <bool>::sse_decode(deserializer);
+        let mut var_readOnlyAuto = <bool>::sse_decode(deserializer);
         let mut var_authHeader = <Option<String>>::sse_decode(deserializer);
         let mut var_hasToken = <bool>::sse_decode(deserializer);
         let mut var_state = <String>::sse_decode(deserializer);
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_tools = <Vec<crate::ui::api::types::UiMcpTool>>::sse_decode(deserializer);
+        let mut var_readOnlyTools = <Vec<String>>::sse_decode(deserializer);
+        let mut var_instructions = <Option<String>>::sse_decode(deserializer);
+        let mut var_instructionsMore = <u32>::sse_decode(deserializer);
         let mut var_skipped = <u32>::sse_decode(deserializer);
         return crate::ui::api::types::UiMcpServer {
             name: var_name,
@@ -4000,12 +4041,15 @@ impl SseDecode for crate::ui::api::types::UiMcpServer {
             description: var_description,
             on: var_on_,
             local_network: var_localNetwork,
-            ask_always: var_askAlways,
+            read_only_auto: var_readOnlyAuto,
             auth_header: var_authHeader,
             has_token: var_hasToken,
             state: var_state,
             error: var_error,
             tools: var_tools,
+            read_only_tools: var_readOnlyTools,
+            instructions: var_instructions,
+            instructions_more: var_instructionsMore,
             skipped: var_skipped,
         };
     }
@@ -4020,7 +4064,6 @@ impl SseDecode for crate::ui::api::types::UiMcpServerInput {
         let mut var_description = <String>::sse_decode(deserializer);
         let mut var_on_ = <bool>::sse_decode(deserializer);
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
-        let mut var_askAlways = <bool>::sse_decode(deserializer);
         let mut var_authHeader = <Option<String>>::sse_decode(deserializer);
         let mut var_token = <Option<String>>::sse_decode(deserializer);
         let mut var_clearToken = <bool>::sse_decode(deserializer);
@@ -4031,7 +4074,6 @@ impl SseDecode for crate::ui::api::types::UiMcpServerInput {
             description: var_description,
             on: var_on_,
             local_network: var_localNetwork,
-            ask_always: var_askAlways,
             auth_header: var_authHeader,
             token: var_token,
             clear_token: var_clearToken,
@@ -4044,12 +4086,16 @@ impl SseDecode for crate::ui::api::types::UiMcpTool {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_titleMore = <u32>::sse_decode(deserializer);
         let mut var_description = <String>::sse_decode(deserializer);
+        let mut var_descriptionMore = <u32>::sse_decode(deserializer);
         let mut var_readOnly = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiMcpTool {
             name: var_name,
             title: var_title,
+            title_more: var_titleMore,
             description: var_description,
+            description_more: var_descriptionMore,
             read_only: var_readOnly,
         };
     }
@@ -4705,34 +4751,35 @@ fn pde_ffi_dispatcher_primary_impl(
         47 => wire__crate__ui__api__set_default_agent_impl(port, ptr, rust_vec_len, data_len),
         48 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
         49 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        50 => wire__crate__ui__api__set_mcp_read_only_auto_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        59 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4746,7 +4793,7 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         9 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5422,12 +5469,15 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiMcpServer {
             self.description.into_into_dart().into_dart(),
             self.on.into_into_dart().into_dart(),
             self.local_network.into_into_dart().into_dart(),
-            self.ask_always.into_into_dart().into_dart(),
+            self.read_only_auto.into_into_dart().into_dart(),
             self.auth_header.into_into_dart().into_dart(),
             self.has_token.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
             self.error.into_into_dart().into_dart(),
             self.tools.into_into_dart().into_dart(),
+            self.read_only_tools.into_into_dart().into_dart(),
+            self.instructions.into_into_dart().into_dart(),
+            self.instructions_more.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -5454,7 +5504,6 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiMcpServerInput {
             self.description.into_into_dart().into_dart(),
             self.on.into_into_dart().into_dart(),
             self.local_network.into_into_dart().into_dart(),
-            self.ask_always.into_into_dart().into_dart(),
             self.auth_header.into_into_dart().into_dart(),
             self.token.into_into_dart().into_dart(),
             self.clear_token.into_into_dart().into_dart(),
@@ -5479,7 +5528,9 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiMcpTool {
         [
             self.name.into_into_dart().into_dart(),
             self.title.into_into_dart().into_dart(),
+            self.title_more.into_into_dart().into_dart(),
             self.description.into_into_dart().into_dart(),
+            self.description_more.into_into_dart().into_dart(),
             self.read_only.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -7196,12 +7247,15 @@ impl SseEncode for crate::ui::api::types::UiMcpServer {
         <String>::sse_encode(self.description, serializer);
         <bool>::sse_encode(self.on, serializer);
         <bool>::sse_encode(self.local_network, serializer);
-        <bool>::sse_encode(self.ask_always, serializer);
+        <bool>::sse_encode(self.read_only_auto, serializer);
         <Option<String>>::sse_encode(self.auth_header, serializer);
         <bool>::sse_encode(self.has_token, serializer);
         <String>::sse_encode(self.state, serializer);
         <Option<String>>::sse_encode(self.error, serializer);
         <Vec<crate::ui::api::types::UiMcpTool>>::sse_encode(self.tools, serializer);
+        <Vec<String>>::sse_encode(self.read_only_tools, serializer);
+        <Option<String>>::sse_encode(self.instructions, serializer);
+        <u32>::sse_encode(self.instructions_more, serializer);
         <u32>::sse_encode(self.skipped, serializer);
     }
 }
@@ -7215,7 +7269,6 @@ impl SseEncode for crate::ui::api::types::UiMcpServerInput {
         <String>::sse_encode(self.description, serializer);
         <bool>::sse_encode(self.on, serializer);
         <bool>::sse_encode(self.local_network, serializer);
-        <bool>::sse_encode(self.ask_always, serializer);
         <Option<String>>::sse_encode(self.auth_header, serializer);
         <Option<String>>::sse_encode(self.token, serializer);
         <bool>::sse_encode(self.clear_token, serializer);
@@ -7227,7 +7280,9 @@ impl SseEncode for crate::ui::api::types::UiMcpTool {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.title, serializer);
+        <u32>::sse_encode(self.title_more, serializer);
         <String>::sse_encode(self.description, serializer);
+        <u32>::sse_encode(self.description_more, serializer);
         <bool>::sse_encode(self.read_only, serializer);
     }
 }

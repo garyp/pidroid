@@ -46,6 +46,10 @@ pub struct McpTestConfig {
 
 struct Shared {
     cfg: McpTestConfig,
+    /// The served `tools` and `instructions`: the config's, until [`McpTestServer::set_tools`] or
+    /// [`McpTestServer::set_instructions`] changes them (a "rug pull").
+    tools: Mutex<Vec<Value>>,
+    instructions: Mutex<Option<String>>,
     recorded: Mutex<Vec<Recorded>>,
     calls: Mutex<Vec<(String, Value)>>,
     /// The live session id; `None` before the first `initialize` and after `expire_session`.
@@ -67,6 +71,8 @@ impl McpTestServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let shared = Arc::new(Shared {
+            tools: Mutex::new(cfg.tools.clone()),
+            instructions: Mutex::new(cfg.instructions.clone()),
             cfg,
             recorded: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
@@ -130,6 +136,16 @@ impl McpTestServer {
     /// While `held`, each `tools/call` is recorded (in [`Self::calls`]) and then not answered until the hold ends.
     pub fn hold_calls(&self, held: bool) {
         self.shared.hold.send_replace(held);
+    }
+
+    /// From now on `tools/list` serves `tools`.
+    pub fn set_tools(&self, tools: Vec<Value>) {
+        *self.shared.tools.lock().unwrap() = tools;
+    }
+
+    /// From now on `initialize` (and `server/discover`) answers with `instructions`.
+    pub fn set_instructions(&self, instructions: Option<String>) {
+        *self.shared.instructions.lock().unwrap() = instructions;
     }
 
     /// Every request answers `status` (an empty body) until called with `None`.
@@ -250,17 +266,15 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
         );
     }
     if sh.cfg.stateless && method == "server/discover" {
-        return message(
-            false,
-            result(
-                &id,
-                json!({
-                    "supportedVersions": [STATELESS],
-                    "capabilities": {"tools": {}},
-                    "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "pidroid-test-mcp", "version": "1.0.0"}},
-                }),
-            ),
-        );
+        let mut out = json!({
+            "supportedVersions": [STATELESS],
+            "capabilities": {"tools": {}},
+            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "pidroid-test-mcp", "version": "1.0.0"}},
+        });
+        if let Some(i) = sh.instructions.lock().unwrap().clone() {
+            out["instructions"] = json!(i);
+        }
+        return message(false, result(&id, out));
     }
     if method == "initialize" {
         let mut out = result(
@@ -269,10 +283,10 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
                 "protocolVersion": if sh.cfg.stateless { STATELESS } else { PROTOCOL },
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "pidroid-test-mcp", "version": "1.0.0"},
-                "instructions": sh.cfg.instructions,
+                "instructions": sh.instructions.lock().unwrap().clone(),
             }),
         );
-        if sh.cfg.instructions.is_none() {
+        if sh.instructions.lock().unwrap().is_none() {
             out["result"]
                 .as_object_mut()
                 .unwrap()
@@ -298,7 +312,7 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
     match method {
         "ping" => message(false, result(&id, json!({}))),
         "tools/list" => {
-            let tools = &sh.cfg.tools;
+            let tools = sh.tools.lock().unwrap().clone();
             let start = msg["params"]["cursor"]
                 .as_str()
                 .and_then(|c| c.parse::<usize>().ok())

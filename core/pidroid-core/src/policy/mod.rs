@@ -86,10 +86,15 @@ pub enum NoticeKind {
     /// episode, dismissed when it connects. `{server}`: a configured server's name only; why it is
     /// not reachable is the runtime's text, which stays in Settings (`mcp_status`, [`crate::mcp`]).
     McpUnreachable,
+    /// A server whose read-only tools ran without asking reported other tools or instructions
+    /// than the user allowed (Phase 4 W3 C1, a "rug pull"): its read-only auto-allow was turned
+    /// off. `{server, changed}`: a configured server's name, and Rust's text naming the changed
+    /// tools (identifiers, capped) or `its instructions` ([`crate::mcp`]).
+    McpChanged,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 11] = [
+    const ALL: [NoticeKind; 12] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -101,6 +106,7 @@ impl NoticeKind {
         Self::ExtensionFaulted,
         Self::TasksBlocked,
         Self::McpUnreachable,
+        Self::McpChanged,
     ];
 
     /// The stored name.
@@ -117,6 +123,7 @@ impl NoticeKind {
             Self::ExtensionFaulted => "ExtensionFaulted",
             Self::TasksBlocked => "TasksBlocked",
             Self::McpUnreachable => "McpUnreachable",
+            Self::McpChanged => "McpChanged",
         }
     }
 

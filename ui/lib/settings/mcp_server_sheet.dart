@@ -20,7 +20,8 @@ Future<void> showMcpServerSheet(
 
 /// Add or edit one MCP server. The token field is never prefilled: Rust keeps the saved token
 /// unless a new one is typed or **Remove token** is chosen. A refused save shows Rust's text
-/// under the form.
+/// under the form. Every tool of a new server asks; read-only tools are allowed on the server
+/// page, once its tools are listed (Phase 4 F5).
 class McpServerSheet extends StatefulWidget {
   const McpServerSheet({super.key, required this.gateway, this.editing});
 
@@ -43,7 +44,6 @@ class _McpServerSheetState extends State<McpServerSheet> {
   );
   late bool _on = widget.editing?.on_ ?? true;
   late bool _local = widget.editing?.localNetwork ?? false;
-  late bool _ask = widget.editing?.askAlways ?? false;
   bool _clearToken = false;
   bool _busy = false;
   String? _error;
@@ -74,7 +74,6 @@ class _McpServerSheetState extends State<McpServerSheet> {
           description: _description.text.trim(),
           on_: _on,
           localNetwork: _local,
-          askAlways: _ask,
           authHeader: _header.text.trim(),
           token: token.isEmpty ? null : token,
           clearToken: _clearToken && token.isEmpty,
@@ -181,15 +180,6 @@ class _McpServerSheetState extends State<McpServerSheet> {
               ),
               value: _local,
               onChanged: (v) => setState(() => _local = v),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Ask before every tool'),
-              subtitle: const Text(
-                "Ignore the server's read-only marks and ask for every tool.",
-              ),
-              value: _ask,
-              onChanged: (v) => setState(() => _ask = v),
             ),
             if (_error case final e?) ErrorLine(e),
             const SizedBox(height: 8),

@@ -15,7 +15,10 @@ UiMcpServer server(
   String? error,
   List<UiMcpTool> tools = const [],
   bool hasToken = false,
-  bool askAlways = false,
+  bool readOnlyAuto = false,
+  List<String> readOnlyTools = const [],
+  String? instructions,
+  int instructionsMore = 0,
   int skipped = 0,
   bool on_ = true,
 }) => UiMcpServer(
@@ -24,25 +27,33 @@ UiMcpServer server(
   description: 'About $name',
   on_: on_,
   localNetwork: false,
-  askAlways: askAlways,
+  readOnlyAuto: readOnlyAuto,
   authHeader: hasToken ? 'authorization' : null,
   hasToken: hasToken,
   state: state,
   error: error,
   tools: tools,
+  readOnlyTools: readOnlyTools,
+  instructions: instructions,
+  instructionsMore: instructionsMore,
   skipped: skipped,
 );
 
+/// A tool that runs without asking now (`readOnly`: Rust's verdict).
 const readTool = UiMcpTool(
   name: 'lookup',
   title: 'Look up',
+  titleMore: 0,
   description: 'Finds things',
+  descriptionMore: 0,
   readOnly: true,
 );
 const writeTool = UiMcpTool(
   name: 'post',
   title: '',
+  titleMore: 0,
   description: 'Posts things',
+  descriptionMore: 0,
   readOnly: false,
 );
 
@@ -99,17 +110,108 @@ void main() {
     expect(gateway.calls, contains('reconnectMcpServer(ok)'));
   });
 
-  testWidgets('ask_always_means_asks_first_for_every_tool', (tester) async {
+  testWidgets('read_only_toggle_off_by_default_and_calls_gateway', (
+    tester,
+  ) async {
+    // The server marks `lookup` read-only, but read-only tools are not allowed yet.
+    const marked = UiMcpTool(
+      name: 'lookup',
+      title: '',
+      titleMore: 0,
+      description: '',
+      descriptionMore: 0,
+      readOnly: false,
+    );
     final gateway = FakeGateway()
       ..nextMcpServers = [
-        server('ok', tools: [readTool], askAlways: true),
+        server('ok', tools: [marked], readOnlyTools: ['lookup']),
       ];
     await pumpPage(tester, gateway);
     await tester.tap(find.text('ok'));
     await tester.pumpAndSettle();
-    expect(find.text('Asks first'), findsOneWidget);
+    final toggle = find.widgetWithText(
+      SwitchListTile,
+      'Allow read-only tools without asking',
+    );
+    expect(toggle, findsOneWidget);
+    expect(
+      find.text(
+        'Applies to the tools listed now. If the server changes them, '
+        'PiDroid asks again.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(
+      find.text('Asks first (the server marks it read-only)'),
+      findsOneWidget,
+    );
     expect(find.textContaining('Runs without asking'), findsNothing);
-    expect(find.textContaining('skipped'), findsNothing);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, true)'));
+
+    // Rust's refusal shows under the actions.
+    gateway.failOnce['setMcpReadOnlyAuto'] = const UiError(
+      code: 'invalid',
+      message: 'Connect the server first.',
+    );
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('Connect the server first.'), findsOneWidget);
+
+    // Rust's list says it is on: the switch follows, and off calls the gateway.
+    gateway.mcpServersController.add([
+      server(
+        'ok',
+        tools: [readTool],
+        readOnlyTools: ['lookup'],
+        readOnlyAuto: true,
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(
+      find.text('Runs without asking (the server marks it read-only)'),
+      findsOneWidget,
+    );
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, false)'));
+  });
+
+  testWidgets('instructions_and_cut_text_shown', (tester) async {
+    const long = UiMcpTool(
+      name: 'lookup',
+      title: 'Look up',
+      titleMore: 0,
+      description: 'Finds',
+      descriptionMore: 44,
+      readOnly: false,
+    );
+    final gateway = FakeGateway()
+      ..nextMcpServers = [
+        server(
+          'ok',
+          tools: [long],
+          instructions: 'Use lookup for docs.',
+          instructionsMore: 1200,
+        ),
+      ];
+    await pumpPage(tester, gateway);
+    await tester.tap(find.text('ok'));
+    await tester.pumpAndSettle();
+    expect(find.text('Instructions'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AgentContentFrame),
+        matching: find.text('Use lookup for docs.'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('1200 more characters'), findsOneWidget);
+    expect(find.text('44 more characters'), findsOneWidget);
   });
 
   testWidgets('error_text_inside_agent_frame', (tester) async {
@@ -193,7 +295,7 @@ void main() {
     expect(
       gateway.calls.last,
       'saveMcpServer(null, weather, https://w.example/mcp, , on: true, '
-      'local: false, ask: false, header: Authorization, token: s3cret, '
+      'local: false, header: Authorization, token: s3cret, '
       'clear: false)',
     );
   });

@@ -514,7 +514,7 @@ class FakeGateway implements Gateway {
   @override
   Future<void> saveMcpServer(UiMcpServerInput i) => _call(
     'saveMcpServer(${i.originalName}, ${i.name}, ${i.url}, ${i.description}, '
-    'on: ${i.on_}, local: ${i.localNetwork}, ask: ${i.askAlways}, '
+    'on: ${i.on_}, local: ${i.localNetwork}, '
     'header: ${i.authHeader}, token: ${i.token}, clear: ${i.clearToken})',
     null,
   );
@@ -526,6 +526,10 @@ class FakeGateway implements Gateway {
   @override
   Future<void> reconnectMcpServer(String name) =>
       _call('reconnectMcpServer($name)', null);
+
+  @override
+  Future<void> setMcpReadOnlyAuto(String name, bool on) =>
+      _call('setMcpReadOnlyAuto($name, $on)', null);
 
   @override
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);

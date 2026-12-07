@@ -1,10 +1,18 @@
 //! The MCP server store, `<data>/config/mcp.json` (plan 2e decisions 1, 10–12).
 //!
 //! ```json
-//! {"version":1,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
-//!   "description":"","on":true,"localNetwork":false,"askAlways":false,
+//! {"version":2,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
+//!   "description":"","on":true,"localNetwork":false,"readOnlyAuto":true,
+//!   "pins":{"tools":{"search":"<64 hex>"},"instructions":"<64 hex>"},
 //!   "auth":{"header":"authorization","prefix":"Bearer "}}]}
 //! ```
+//!
+//! A new server asks before every tool (Phase 4 W3 C1). `readOnlyAuto` is the server page's
+//! "Allow read-only tools without asking": the tools the server marks read-only run without a
+//! card while what the server reports still matches `pins`, the digests
+//! ([`super::observe::tool_digest`], [`super::observe::instructions_digest`]) of what it
+//! reported when the user turned it on. Version 2 (Phase 4 Decision 12); version 1 had
+//! `askAlways` and is refused.
 //!
 //! Outside the VFS, written only by trusted UI ([`crate::app::App::save_mcp_server`]),
 //! exported and restored like `config/skills.json`. A server's token is not here: it is the
@@ -16,6 +24,7 @@
 //! Every change is written atomically (a synced temporary file renamed over the old one, then
 //! the directory synced) before it takes effect in memory: a failed write changes nothing.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -28,13 +37,14 @@ use crate::broker::capability::card_unsafe;
 use crate::egress::{origin_of, AuthSlot, SecretBinding, FORBIDDEN_REQUEST_HEADERS};
 
 /// The only `mcp.json` format this build reads and writes.
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 /// Most servers the store holds.
 pub const MAX_MCP_SERVERS: usize = 16;
 /// The file's name inside the config directory.
 pub const CONFIG_FILE: &str = "mcp.json";
-/// Largest `mcp.json` read, exported or restored. 16 servers at every cap fit in under 48 KiB.
-pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
+/// Largest `mcp.json` read, exported or restored. 16 servers at every cap, each with 256 pinned
+/// tools (a name of at most 128 bytes, JSON-escaped, and 64 hex digits), fit in under 1.5 MiB.
+pub const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 /// Longest server name.
 const MAX_NAME_LEN: usize = 32;
 /// Longest URL, in bytes.
@@ -114,10 +124,61 @@ pub struct McpServer {
     /// "On my local network": egress may reach this URL on a private address, and a token may
     /// go to it over plain `http`.
     pub local_network: bool,
-    /// "Ask before every tool": the server's read-only marks are ignored.
-    pub ask_always: bool,
+    /// "Allow read-only tools without asking": the tools the server marks read-only run without
+    /// a card while what it reports matches [`Self::pins`]. Off for a new server.
+    pub read_only_auto: bool,
+    /// The digests of what the server reported when [`Self::read_only_auto`] was turned on;
+    /// `None` while it is off.
+    pub pins: Option<McpPins>,
     /// `Some`: the server takes the token [`secret_name`] in this header.
     pub auth: Option<McpAuth>,
+}
+
+/// What a server reported when the user allowed its read-only tools: each tool's
+/// [`super::observe::tool_digest`] by name, and the
+/// [`super::observe::instructions_digest`] of its instructions (`None`: it sent none). Stored
+/// as lowercase hex.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct McpPins {
+    pub tools: BTreeMap<String, [u8; 32]>,
+    pub instructions: Option<[u8; 32]>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredPins {
+    tools: BTreeMap<String, String>,
+    instructions: Option<String>,
+}
+
+impl Serialize for McpPins {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let hex = crate::skills::hex;
+        StoredPins {
+            tools: self.tools.iter().map(|(k, v)| (k.clone(), hex(v))).collect(),
+            instructions: self.instructions.as_ref().map(|d| hex(d)),
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for McpPins {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let stored = StoredPins::deserialize(d)?;
+        let unhex = |h: &str| {
+            crate::skills::unhex(h)
+                .ok_or_else(|| serde::de::Error::custom("a pin is not 64 lowercase hex digits"))
+        };
+        let mut tools = BTreeMap::new();
+        for (k, v) in stored.tools {
+            tools.insert(k, unhex(&v)?);
+        }
+        let instructions = stored.instructions.as_deref().map(unhex).transpose()?;
+        Ok(Self {
+            tools,
+            instructions,
+        })
+    }
 }
 
 /// What a [`McpStore::save`] changed that the caller acts on.
@@ -256,6 +317,19 @@ impl McpStore {
         self.commit(prepared.next)
     }
 
+    /// Sets server `name`'s read-only auto-allow: `Some(pins)` turns it on pinned to `pins`,
+    /// `None` turns it off and clears the pins. Written atomically.
+    pub fn set_read_only_auto(&mut self, name: &str, pins: Option<McpPins>) -> Result<(), McpError> {
+        let mut next = self.servers.clone();
+        let s = next
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| McpError::Invalid(format!("No server is named {}", shown(name))))?;
+        s.read_only_auto = pins.is_some();
+        s.pins = pins;
+        self.commit(next)
+    }
+
     /// Removes server `name` and returns it.
     pub fn remove(&mut self, name: &str) -> Result<McpServer, McpError> {
         let i = self
@@ -364,6 +438,13 @@ fn check(
         || s.description.chars().any(card_unsafe)
     {
         return invalid(DESCRIPTION_RULE.into());
+    }
+    if s.read_only_auto != s.pins.is_some()
+        || s.pins
+            .as_ref()
+            .is_some_and(|p| p.tools.len() > super::MAX_MCP_TOOLS)
+    {
+        return invalid("A server's read-only pins do not match its setting".into());
     }
     let url = normalized_url(&s.url).ok_or_else(|| McpError::Invalid(URL_RULE.into()))?;
     s.url = url.as_str().to_owned();

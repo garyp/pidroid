@@ -227,6 +227,10 @@ name = "adversarial_secrets"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "adversarial_mcp"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "export"
 required-features = ["test-hooks"]
 

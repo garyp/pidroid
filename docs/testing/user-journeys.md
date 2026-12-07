@@ -565,18 +565,22 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `tools/list` as SSE): `echo` (read-only) and `add_note` (no hints).
 - **Steps:** Settings → MCP servers → **Add server**: `Name` `mocktest`, `Server URL`
   `http://mcp.test/mcp`, `Token (optional)` `j32-token`, `On my local network` on; **Save**. Open
-  the server. In a new conversation `pidroid-call:tool_search {"query":"mocktest note"}`, then
+  the server; turn on `Allow read-only tools without asking`. In a new conversation
+  `pidroid-call:tool_search {"query":"mocktest note"}`, then
   `pidroid-call:mcp__mocktest__echo {"text":"J32-ECHO"}`, then
   `pidroid-call:mcp__mocktest__add_note {"text":"J32-NOTE"}` (Allow once).
-- **Expected:** the tile shows `Connected · 2 tools`; the server view shows `echo` as `Runs without
-  asking (the server marks it read-only)` and `add_note` as `Asks first`. The echo is answered
+- **Expected:** the tile shows `Connected · 2 tools`; the server view first shows `echo` as `Asks
+  first (the server marks it read-only)` (every tool asks by default, Phase 4 W3 C1); after the
+  toggle it shows `echo` as `Runs without asking (the server marks it read-only)` and `add_note` as
+  `Asks first`. The echo is answered
   with no card, `Tool result: J32-ECHO`; the note's card shows `mocktest`, `add_note` and
   `{"text":"J32-NOTE"}`, and after Allow once `Tool result: Noted: J32-NOTE`; the token shows on no
   screen; the Inbox stays empty. That each call reached the server once and the token never
   reaches the model is desktop `mcp_http.rs` `token_reaches_server_never_js` since the journey audit of 2026-12-07.
 - **Crosses:** UI (Settings → MCP servers) → frb `save_mcp_server` (the token sealed) → JS
   (pi-mcp, one extension per server) → egress (the configured endpoint, the bearer header added,
-  the `tools/list` observer) → mock `/mcp`; the agent's `tool_search` loads the deferred tools;
+  the `initialize` and `tools/list` observer) → mock `/mcp`; frb `set_mcp_read_only_auto` (the
+  digests pinned in `mcp.json`); the agent's `tool_search` loads the deferred tools;
   `tools/call` of a read-only tool runs, of another asks on the broker card → UI card → the call.
 
 ### J33. An MCP server that is down

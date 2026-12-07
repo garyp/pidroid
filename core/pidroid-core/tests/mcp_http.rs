@@ -111,7 +111,6 @@ fn input(name: &str) -> UiMcpServerInput {
         description: String::new(),
         on: true,
         local_network: false,
-        ask_always: false,
         auth_header: None,
         token: None,
         clear_token: false,
@@ -148,10 +147,38 @@ async fn in_state(app: &App, name: &str, state: &str) -> UiMcpServer {
     .await
 }
 
-/// Adds `docs` and waits until it is connected.
+/// Adds `docs`, waits until it is connected, and allows its read-only tools (the server
+/// page's toggle, Phase 4 W3 C1), waiting until they run without asking.
 async fn add_docs(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
+    add_docs_asking(app, edit).await;
+    within("opt in", app.set_mcp_read_only_auto("docs", true))
+        .await
+        .unwrap();
+    within("read-only tools allowed", async {
+        loop {
+            let s = one(app, "docs").await;
+            if s.state == "connected" && s.tools.iter().any(|t| t.read_only) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+/// Adds `docs` and waits until it is connected with its tools observed; every tool asks.
+async fn add_docs_asking(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
     add(app, "docs", edit).await;
-    in_state(app, "docs", "connected").await;
+    within("docs observed", async {
+        loop {
+            let s = one(app, "docs").await;
+            if s.state == "connected" && !s.tools.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
 
 /// Model request `i`'s body.
@@ -406,14 +433,14 @@ async fn read_only_tool_runs_without_card() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Review Focus 2: with "Ask before every tool" on, a read-only tool asks too.
+/// Phase 4 W3 C1: until the user allows read-only tools, a read-only tool asks too.
 #[tokio::test]
-async fn ask_always_overrides_read_only() {
+async fn read_only_asks_until_opted_in() {
     let dir = tempfile::tempdir().unwrap();
     let docs = docs_server(|_| {}).await;
     let model = model(&[search(), call("mcp__docs__echo", json!({"text": "hi"}))]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
-    add_docs(&app, |i| i.ask_always = true).await;
+    add_docs_asking(&app, |_| {}).await;
     assert_eq!(submit(&app, "echo hi").await, SubmitOutcome::Parked);
     let cards = pending(&app).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
@@ -862,16 +889,16 @@ async fn restart_does_not_repeat_tool_call() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A runtime killed while a `tools/call` of a read-only tool, on a server that asks before
-/// every tool, waits for its answer does not call it again (Review Focus 5): the user allowed
+/// A runtime killed while a `tools/call` of a read-only tool, on a server whose read-only tools
+/// ask (the default), waits for its answer does not call it again (Review Focus 5): the user allowed
 /// that one call, so the tool is not replayed as a read-only one would be.
 #[tokio::test]
-async fn restart_does_not_repeat_ask_always_read_only_call() {
+async fn restart_does_not_repeat_asked_read_only_call() {
     let dir = tempfile::tempdir().unwrap();
     let docs = docs_server(|_| {}).await;
     let model = model(&[search(), call("mcp__docs__echo", json!({"text": "r"}))]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
-    add_docs(&app, |i| i.ask_always = true).await;
+    add_docs_asking(&app, |_| {}).await;
     docs.hold_calls(true);
     assert_eq!(submit(&app, "echo r").await, SubmitOutcome::Parked);
     let cards = pending(&app).await;
@@ -915,23 +942,29 @@ async fn edit_docs(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
     within("save", app.save_mcp_server(i)).await.unwrap();
 }
 
-/// Final review I1: turning "Ask before every tool" or "On my local network" on or off
+/// Final review I1: turning read-only auto-allow or "On my local network" on or off
 /// reconnects the server, and Settings follows it back to connected, with its tools (none
-/// read-only while it asks before every tool).
+/// running without asking while auto-allow is off). An edit keeps auto-allow.
 #[tokio::test]
-async fn toggling_ask_always_or_local_network_stays_connected() {
+async fn toggling_read_only_auto_or_local_network_stays_connected() {
     let dir = tempfile::tempdir().unwrap();
     let docs = docs_server(|_| {}).await;
     let model = model(&[]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
     add_docs(&app, |_| {}).await;
-    edit_docs(&app, |i| i.ask_always = true).await;
+    within("opt out", app.set_mcp_read_only_auto("docs", false))
+        .await
+        .unwrap();
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
     assert!(s.tools.iter().all(|t| !t.read_only), "{s:?}");
+    within("opt in", app.set_mcp_read_only_auto("docs", true))
+        .await
+        .unwrap();
     edit_docs(&app, |i| i.local_network = true).await;
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
+    assert!(s.read_only_auto, "{s:?}");
     assert!(s.tools.iter().any(|t| t.read_only), "{s:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
