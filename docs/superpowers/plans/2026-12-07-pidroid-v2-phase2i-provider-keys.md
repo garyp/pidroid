@@ -594,7 +594,20 @@ Task 11's rulings file records the 2h UX note (after Cancel on the required pick
 
 ## Entry record
 
-- Phase end (Task 11): *to be filled.*
+- Phase end (Task 11), 2026-12-07, run.cloud API 36 (`sdk_gphone64_x86_64`):
+  - `scripts/test.sh` PASS at 4cf70bc in 20m32s (13:36–13:57 UTC), with the Flutter and Android steps: runtime-js 303
+    pass; `cargo fmt` clean; core without test hooks 207/207; workspace with test hooks 1617 passed, 3 skipped;
+    doctests ok; Flutter format and analyze clean, 413 tests passed; frb and Pigeon output fresh; Android unit tests
+    and both x86_64 APKs BUILD SUCCESSFUL; the symbol and strip checks passed.
+  - Emulator `ui`: `SELFTEST DONE passed=37 failed=0 expected=37` at f2b5c90 in 14m26s with the build (14:27–14:42
+    UTC), all 19 drives OK; J37, J38, J46 (`provider_shared_origin`), J42, J43 and J45 among the passes. Three earlier
+    runs failed on test faults fixed in the test only (5eeebf4, 0820324, f2b5c90; the rulings file has them).
+  - Emulator `all`: `SELFTEST DONE passed=45 failed=0 expected=45` at f2b5c90 in 3m56s (14:42–14:46 UTC), both drives
+    OK.
+  - `perf` (`bootMs`, median of 5, a record only): bytecode 753.4 ms, pre-installed 389.4 ms, source 947.2 ms (2h
+    milestone 756.3 / 394.0 / 949.3).
+  - J40 still out of the suite (`grep -c` gives 0). Records: the rulings file, `user-journeys.md` "Last runs", the
+    architecture spec §7.3 (three header slots; a model request names its provider).
 
 ---
 

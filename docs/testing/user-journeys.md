@@ -802,7 +802,17 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-07, run.cloud API 36, after the journey audit; d0a2392's code): `ui` 36 of 36 (failed=0,
+Last runs (2026-12-07, run.cloud API 36, plan 2i Task 11, the phase end): `ui` 37 of 37 (failed=0, expected=37) at
+f2b5c90 in 14m26s with the build (12m07s from the first drive to the last), all 19 drives OK, longest gap between test
+lines 37 s; J1 (`set_key_boots`), J37 (`provider_second_builtin`), J38 (`provider_custom_keyless`), J46
+(`provider_shared_origin`, 35.4 s), J42 (`sign_in_openrouter`), J43 (`sign_in_chatgpt`) and J45 (`sign_out_both`)
+pass. `all` 45 of 45 (failed=0) at f2b5c90 in 3m56s, both drives OK, every suite's tests passed, longest gap 9 s,
+`kill_resume_via_alarm` kill to answered 18,793 ms. `perf` 5 of 5: `bootMs` medians of 5, bytecode 753.4 ms,
+pre-installed 389.4 ms, source 947.2 ms. `scripts/test.sh` passed at 4cf70bc (20m32s) with the Flutter and Android
+steps. Earlier `ui` runs of the task failed on test faults, fixed in the test only: `journeyRows` skipped rows whose
+`modelCount` was 0, but the agent lists only the providers it has, so every unkeyed row reads 0 (J1 found no row,
+then J37 no row B; 5eeebf4, 0820324), and the suite still expected 36 tests (f2b5c90). J40 stays out of the suite.
+Before (2026-12-07, run.cloud API 36, after the journey audit; d0a2392's code): `ui` 36 of 36 (failed=0,
 expected=36) in 838 s with the build (11m39s on the device), all 19 drives OK, longest gap between test lines 28 s
 (`sign_out_both`); `all` 45 of 45 (failed=0) at 3a56169's code in 239 s with an incremental build, longest gap 11 s,
 `kill_resume_via_alarm` kill to answered 18,788 ms (the alarm 8.0 s after the kill; 68,775 ms with the release
@@ -942,7 +952,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J37 A second built-in key | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_second_builtin` |
 | J38 A keyless local provider | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_keyless` |
 | J39 A provider loses its key: no fallback | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `models.rs` `unavailable_default_needs_a_pick`, `providers_runtime.rs` `key_removed_mid_turn_fails_next_hop`, `model_picker_test.dart` `new_conversation_model_unavailable_requires_pick`, `required_picker_is_required`; the no-key picker end to end: `ui:sign_out_both` (was `ui:provider_no_fallback`) |
-| J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `providers_config.rs` `save_errors`, `collisions`, `providers_runtime.rs` `widened_ids_round_trip`, `custom_provider_page_test.dart` `save_error_keeps_form` (was `ui:provider_custom_rules`) |
+| J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `providers_config.rs` `save_errors`, `shared_origin_rules`, `providers_runtime.rs` `widened_ids_round_trip`, `custom_provider_page_test.dart` `save_error_keeps_form` (was `ui:provider_custom_rules`) |
 | J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `providers_runtime.rs` `boot_gate`, `provider_neutrality`, `model_picker_test.dart`; after the restore `ui:export_restore` runs on J38's keyless `lan` (was `ui:provider_custom_only`) |
 | J42 Sign in with OpenRouter | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_openrouter` |
 | J43 Sign in with ChatGPT | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_chatgpt`; cancelling from the waiting sheet: `signin_app.rs` `cancel_ends_and_frees_port`, `sign_in_sheet_test.dart` `waiting_text_and_cancel` (journey audit 2026-12-07) |
