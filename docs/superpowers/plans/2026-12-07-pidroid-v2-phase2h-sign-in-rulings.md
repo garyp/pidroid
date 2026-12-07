@@ -202,3 +202,29 @@ to keep the loopback port; and to fix "one origin, one owner" by keying by provi
   Claude.ai login and routing requests through plan credentials, and pi-ai's flow presents itself as Claude Code. The
   owner was told and offered API-account sign-in instead. Cost if wrong: the owner has no Claude subscription
   sign-in.
+
+## Final review and close (2026-12-07)
+
+The final whole-branch review (`2026-12-07-pidroid-v2-phase2h-sign-in-final-review.md`) found 0 Critical, 1 Important
+and 9 Minor. The fix wave (7094bdf, 3d1305f, c0994ab) fixed I1, M1 and M2; the scoped re-review found them fixed with
+only Minor residuals.
+
+- Ruling: amend spec step 5: a Cancel during the token exchange wins; nothing is stored and the old credential stays.
+  Cost if wrong: a user who cancels late must sign in again.
+- Ruling: the fix wave took I1, M1 and M2; the other Minors carry per the final review's deferred-item table. Cost if
+  wrong: a Minor lands one phase late.
+- Ruling: park the remaining I1 race (a Cancel after the cancelled check but before `put_credential`; the window
+  includes the `boot_lock` wait and `clear_failed`). The outcome is always truthful. Cost if wrong: a rare late Cancel
+  still stores.
+
+### Carried to Phase 2i (first task)
+
+- Narrow the I1 race: check the cancel right before `put_credential` in `store_sign_in`, with no await between.
+- Mark the owner call at the "exchange that finishes after the agent shut down" bullet superseded by ruling 11.
+- Correct the race-window description in the `signin/session.rs` module doc.
+- Task 14 review Minors: the architecture spec §7.3 Storage line still says `oauth` is "not yet written"; the "Decisions
+  stand as written" line should note Decision 18's Copy addition; no app-level test pins the MCP connected-before-finish
+  race.
+- UX note for the v2-list UI review: after Cancel on the required picker, the refusal snackbar covers Send.
+- Journey ids in the Phase 5 (J46–J48) and Phase 6 (J26–J28) design drafts collide with existing or 2i journeys:
+  renumber when those phases are planned.
