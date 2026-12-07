@@ -10,9 +10,8 @@
 # with it installed, grants POST_NOTIFICATIONS, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
 # Suite `ui` is the emulator UI test instead (plan 1c Task 10): the debug APK is built with
-# ui/integration_test/app_test.dart as its Dart entry point (and the Home fixture
-# integration_test/fixtures/hello_surface.json, base64, as the define PIDROID_HELLO_SURFACE); the
-# app is launched with no deep link, runs the tests at once and logs them under the tag
+# ui/integration_test/app_test.dart as its Dart entry point; the app is launched with no deep
+# link, runs the tests at once and logs them under the tag
 # `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
@@ -88,11 +87,7 @@ echo "== build the debug APK (x86_64) ==" >&2
 (cd "$ROOT/ui" && flutter pub get >&2)
 GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
 if [ "$SUITE" = ui ]; then
-  # Dart defines go to the Flutter Gradle plugin as base64 `KEY=VALUE` entries; the value is
-  # base64 itself, so no comma can split it.
-  FIXTURE_B64="$(base64 -w0 "$ROOT/ui/integration_test/fixtures/hello_surface.json")"
-  GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart
-    "-Pdart-defines=$(printf 'PIDROID_HELLO_SURFACE=%s' "$FIXTURE_B64" | base64 -w0)")
+  GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
 fi
 (cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug)
 APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"

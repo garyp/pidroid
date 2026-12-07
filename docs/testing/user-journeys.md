@@ -211,13 +211,15 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J9. Attach photos (including HEIC) and a file in the composer
 
-- **Preconditions:** a JPEG photo in the gallery; a HEIC photo and a text file in Downloads (a
-  file from PiDroid's own providers is refused: F2).
+- **Preconditions:** a JPEG photo in the gallery; a text file in Downloads (a file from PiDroid's
+  own providers is refused: F2).
 - **Steps:** Attach → Photos and videos (the system photo picker: pick the photo, Done);
-  Attach → Files (the document picker: the HEIC, then the text file); three chips; Send.
-- **Expected:** the chips show the names; after Send the chips clear and the model gets two
-  JPEG images (the HEIC decoded by the platform's media service, both prepared in the isolated
-  converter) and the text file's `/inbox/attachments/` path.
+  Attach → Files (the document picker: the text file); two chips; Send.
+- **Expected:** the chips show the names; after Send the chips clear and the model gets a JPEG
+  image (prepared in the isolated converter) and the text file's `/inbox/attachments/` path.
+  A HEIC (decoded by the platform's media service) is prepared directly by the native `images`
+  suite (`image_heif_avif`, the 12 MP HEIC) and `PlatformImagesTest.kt`; the picker pick of a
+  HEIC left the journey in the audit of 2026-12-07.
 - **Crosses:** UI → Android pickers (`PickMultipleVisualMedia`, `OpenMultipleDocuments`) →
   `Attachments` staging → frb `import_attachment` → core `/inbox` → JS `attachments` built-in
   (`fitImage`) → core image prepare → Android `PlatformImages` (`MediaMetadataRetriever`) and
@@ -466,7 +468,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J28. Use a skill from the composer
 
-- **Preconditions:** the `files_search` journey's data dir; a reviewed skill `j28-notes` (body
+- **Preconditions:** the earlier journeys' data dir; a reviewed skill `j28-notes` (body
   `Keep the notes short. J28-BODY-MARKER`) seeded through the debug channel (`seedSkill`).
 - **Steps:** the composer's `/` button (**Prompts and skills**) → the sheet's `Skills` section →
   `j28-notes`; type `pidroid-probe-user:J28-BODY-MARKER`; Send.
@@ -754,6 +756,13 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
+A failed run now stops at its first failure (`scripts/emulator-selftest.sh` fail-fast, journey audit Part 2): the first
+`DRIVE-FAIL`, `FAIL` line or crash, or 60 s (`QUIET_S`; about twice the longest gap measured in passing runs, 28 s
+in `ui`) with no test line, ends it within seconds and deletes the emulator, so the tests after the first failure have
+no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
+The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
+~10 s for the alarm, not ~60 s.
+
 Last runs (2026-12-07, run.cloud API 36, plan 2h Task 14, the phase end): `ui` 53 of 53 (failed=0, expected=53) at
 acf495d, 30m04s with the build (about 16 minutes on the device), all 23 drives OK; J1 (`set_key_boots`), J22, J37–J41
 and J42–J45 (`sign_in_openrouter`, `sign_in_chatgpt`, `sign_in_expired_again`, `sign_out_both`) pass. `all` 45 of 45
@@ -849,51 +858,51 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 |---|---|---|
 | J1 First run, provider | fully: `ui:set_key_boots` | `ui:set_key_boots` (phase 2g: Settings → Providers → **A**, Chat's hint, the required picker's first pick, the default) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
-| J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
+| J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:shared_folder` (Deny on a write card); `ui:approval_deny_inline` left (journey audit 2026-12-07): `approval_card_test.dart` `deny_is_once_unless_duration_picked`, `approvals.rs` |
 | J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, tap → Inbox); the JVM `ApprovalActionTest` (every action's answer); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
-| J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
-| J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
+| J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card, `Nothing needs you.`), `ui:approval_from_notification`; `ui:inbox_empty_after_answer` left (journey audit 2026-12-07): `inbox_test.dart` |
+| J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated` (grep), `ui:shared_folder` (ls, grep); `ui:files_search` left (journey audit 2026-12-07): `fs_search.rs` `grep_finds_in_files` and the rest of that file |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
-| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page) |
-| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card; J8c continues in the same journey) |
-| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_site_grant_and_redirect` (its last part: the "Allow site and subdomains" card and the covered hop) |
-| J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
-| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles`; J10c update in place: `ui:surface_updates_in_place` |
+| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page; then J23 and J8b's site grant in the same journey) |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow site, 1 hour: the redirect followed, the next fetch asks nothing). `ui:web_site_grant_and_redirect` left (journey audit 2026-12-07): the hop's card, the local-network card are `web_fetch.rs` `page_once_redirect_asks_for_hop`, `site_once_covers_same_origin_redirect`, `redirect_to_private_literal_asks_local_card` and `approval_card_test.dart` `page_card_buttons`, `local_network_once_or_deny` |
+| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | desktop and widget only (journey audit 2026-12-07): `web_fetch.rs`/`broker.rs` `subdomain_grant_*`, `approval_card_test.dart` `subdomain_button_hidden_without_domain`, `card_shows_full_url_once` |
+| J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` (a photo and a text file); HEIC: `all/images` `image_heif_avif`, `PlatformImagesTest.kt` (journey audit 2026-12-07) |
+| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10c update in place: `ui:surface_updates_in_place`. J10b (`ui:surface_checkbox_toggles`) left (journey audit 2026-12-07): `inline_surface_test.dart` `inline_surface_state_survives_rows_below`, `conversation_test.dart` `long_user_message_scrolls_the_feed` (new) |
 | J10c Update in place, chat and Home | not (new in the app-test fix-ups; desktop `render_ui.rs` `render_ui_update_reaches_pin`) | `ui:surface_updates_in_place` |
-| J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` |
+| J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` (Allow once opens it); Deny: `open_url.rs` `deny_opens_nothing_and_asks_again` (new), `approval_card_test.dart` (journey audit 2026-12-07) |
 | J12 Share | partly: `all/device` `share_builds_chooser`, `background_posts_notification` (no turn, no card) | `ui:share_text` |
 | J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
 | J14 Conversations | partly: new and switch (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated`, `ui:conversations_manage` |
 | J15 Failed run, Retry | not (desktop `retry.rs` only) | `ui:failed_run_retry` (conversation Retry); the Inbox notice of a crashed run stays desktop-only (`retry.rs`) |
 | J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved_and_reach_model` (saved, reopened, then the next request carries them) |
-| J17 Budgets, permissions, activity | partly: `ui:budget_roundtrip`, `ui:activity_lists_answer` | plus `ui:approval_always_and_revoke` (Permissions), `ui:budget_counts_requests` |
+| J17 Budgets, permissions, activity | partly: `ui:budget_roundtrip`, `ui:activity_lists_answer` | `ui:approval_always_and_revoke` (Permissions, then Activity), `ui:budget_limit_and_count` (the limit saved and read back, the day's requests counted; was `ui:budget_roundtrip` and `ui:budget_counts_requests`) (journey audit 2026-12-07) |
 | J18 Export and restore | partly: `all/restore` `export_inspect_restore` (core and the restore screen with a debug passphrase; no Backup page or pickers) | `ui:export_restore` (and `all/restore`) |
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |
 | J20 User Stop | not (`--after-terminate` only records the exit reason) | `all/lifecycle` `user_stop_pauses` |
-| J21 Drawer navigation | not (new in the UX batch) | `ui:drawer_navigation`; Back with the drawer: `ui:conversations_manage` |
-| J22 Model picker, stats, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:model_unavailable_requires_pick`, `ui:settings_default_model` |
-| J23 Permission request, fetch | not (desktop `web_fetch.rs`) | `ui:request_grant_then_fetch` |
+| J21 Drawer navigation | not (new in the UX batch) | every journey navigates through the drawer (`goTo`); Back with the drawer: `ui:conversations_manage`. `ui:drawer_navigation` left (journey audit 2026-12-07): `shell_test.dart` `drawer_has_destinations_and_conversations`, `drawer_row_opens_conversation` |
+| J22 Model picker, stats, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:settings_default_model`; a dropped model (`ui:model_unavailable_requires_pick`) left (journey audit 2026-12-07): `models.rs` `unavailable_conversation_model_needs_a_pick`, `model_picker_test.dart` `submit_model_unavailable_requires_pick` |
+| J23 Permission request, fetch | not (desktop `web_fetch.rs`) | `ui:web_fetch_html` (its middle part; was `ui:request_grant_then_fetch`) (journey audit 2026-12-07) |
 | J24 Codemode card in the chat | not (new in plan 2c; desktop `codemode.rs`) | `ui:codemode_card_in_chat` |
 | J25 Codemode waits, stops, resumes | not (new in plan 2c; desktop `kill_while_parked_replays_after_answer`) | `all/lifecycle` `codemode_kill_replay` |
-| J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` |
-| J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | `ui:tool_row_and_thinking` (the tool row; thinking: desktop `thinking_shows_in_feed`) |
+| J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` (the plain fetch's card); its redirect hop: `ext_web_fetch_copy.rs` `extension_copy_of_web_fetch_matches_builtin` (journey audit 2026-12-07) |
+| J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | widget only (journey audit 2026-12-07): `conversation_test.dart` `expanded_row_shows_full_name_and_args` (was `ui:tool_row_and_thinking`); thinking: desktop `thinking_shows_in_feed` |
 | J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
-| J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` |
+| J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` (import, review, On, the probe); the edit, `Changed since review` and the re-review: `skills.rs` `changed_skill_unlisted_next_request`, `rewritten_and_reapproved_skill_lists_new_text`, `skills_page_test.dart` `skills_page_states_and_actions` (journey audit 2026-12-07) |
 | J30 Agent proposes a skill, Add | not (new in plan 2d; desktop `skills_propose.rs`, widget tests in `skill_card_test.dart`) | `ui:skill_propose_add` |
-| J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` |
-| J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call` |
-| J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_unreachable` |
+| J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` (install from the Inbox, the skill listed); reading, the refused write and the Skills row: `ext_skills.rs` `read_installed_extension_and_write_refused`, `skills_page_test.dart` `skills_page_extension_skill_rows` (journey audit 2026-12-07) |
+| J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call`; the call count and the token kept from the model: `mcp_http.rs` `token_reaches_server_never_js` (journey audit 2026-12-07) |
+| J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | desktop and widget only (journey audit 2026-12-07): `mcp_http.rs` `unreachable_server_does_not_block_conversation`, `turning_off_or_removing_dismisses_unreachable_notice`, `mcp_servers_page_test.dart` `lists_states_and_tools`, `delete_confirms` (was `ui:mcp_server_unreachable`) |
 | J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |
 | J35 Save a conversation as Markdown | not (new in plan 2f; desktop `export_markdown.rs`, widget tests in `shell_test.dart`) | `ui:conversation_save_markdown` |
 | J36 Import a Pi package | not (new in plan 2f; desktop `package_import.rs`, widget tests in `package_review_page_test.dart`) | `ui:pi_package_import` |
 | J37 A second built-in key | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_second_builtin` |
 | J38 A keyless local provider | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_keyless` |
-| J39 A provider loses its key: no fallback | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_no_fallback` |
-| J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_rules` |
-| J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_only` (every built-in key removed in place of a fresh install) |
+| J39 A provider loses its key: no fallback | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `models.rs` `unavailable_default_needs_a_pick`, `providers_runtime.rs` `key_removed_mid_turn_fails_next_hop`, `model_picker_test.dart` `new_conversation_model_unavailable_requires_pick`, `required_picker_is_required`; the no-key picker end to end: `ui:sign_out_both` (was `ui:provider_no_fallback`) |
+| J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `providers_config.rs` `save_errors`, `collisions`, `providers_runtime.rs` `widened_ids_round_trip`, `custom_provider_page_test.dart` `save_error_keeps_form` (was `ui:provider_custom_rules`) |
+| J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | desktop and widget only (journey audit 2026-12-07): `providers_runtime.rs` `boot_gate`, `provider_neutrality`, `model_picker_test.dart`; after the restore `ui:export_restore` runs on J38's keyless `lan` (was `ui:provider_custom_only`) |
 | J42 Sign in with OpenRouter | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_openrouter` |
-| J43 Sign in with ChatGPT | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_chatgpt` |
-| J44 A sign-in that expires again | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_expired_again` |
+| J43 Sign in with ChatGPT | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_chatgpt`; cancelling from the waiting sheet: `signin_app.rs` `cancel_ends_and_frees_port`, `sign_in_sheet_test.dart` `waiting_text_and_cancel` (journey audit 2026-12-07) |
+| J44 A sign-in that expires again | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | desktop and widget only (journey audit 2026-12-07): `signin_refresh.rs` `invalid_grant_expires`, `under_margin_refreshes_first`, `model_picker_test.dart` `sign_in_again_reason`, `providers_page_test.dart` `method_rows_per_status` (was `ui:sign_in_expired_again`) |
 | J45 Sign out of both | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_out_both` |
 
 ### Run notes

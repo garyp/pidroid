@@ -1,8 +1,8 @@
 // The emulator UI test (plan 1c Task 10): the real app on the real core, in the debug build
 // (the in-app mock provider answers every turn). Run with `scripts/emulator-selftest.sh ui`,
-// which builds this file as the APK's entry point, passes the Home fixture as the define
-// `PIDROID_HELLO_SURFACE` (base64 of `fixtures/hello_surface.json`), launches the app and reads
-// the `PidroidTest` lines from logcat.
+// which builds this file as the APK's entry point, launches the app and reads the `PidroidTest`
+// lines from logcat. Journey audit 2026-12-07 Part 1 dropped or moved to Rust and widget tests
+// the journeys that tested corner cases only (docs/testing/user-journeys.md, Coverage).
 //
 // The tests run in order on one data directory (a fresh install): each depends on the ones
 // before it. The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
@@ -61,10 +61,7 @@ import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
 
-/// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
-const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
-
-const _expected = 53;
+const _expected = 36;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -256,9 +253,6 @@ Future<void> answerWithoutCard(
   );
   if (asked) throw StateError('an approval card showed before "$text"');
 }
-
-/// The conversation `surface_checkbox_toggles` made (`drawer_navigation` opens it again).
-String? _checkboxConversation;
 
 /// [finder] inside the open bottom sheet (the model picker).
 Finder inSheet(Finder finder) =>
@@ -998,7 +992,7 @@ Future<void> back(WidgetTester tester) async {
 /// defines `PIDROID_JOURNEY_A` / `PIDROID_JOURNEY_B` (default `ant-ling` and `baseten`, the first
 /// two shipped rows that are not Anthropic, rulings Task 1 decision 7); a row the table does not
 /// ship falls back to the next built-in in table order, Anthropic last. `b` is null when fewer
-/// than two built-ins ship; J37–J39 then fail ([journeyB]).
+/// than two built-ins ship; J37 then fails ([journeyB]).
 Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
   final builtins = [
     for (final p in await g.providers())
@@ -1083,38 +1077,6 @@ Future<void> openProvider(WidgetTester tester, String name) async {
   await scrollTo(tester, row, providers);
   await tap(tester, row);
   await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
-}
-
-/// On a built-in provider's page: **Remove key**, then **Remove** in the dialog.
-Future<void> removeBuiltinKey(WidgetTester tester) async {
-  await tap(tester, find.widgetWithText(OutlinedButton, 'Remove key'));
-  await tap(
-    tester,
-    find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.widgetWithText(FilledButton, 'Remove'),
-    ),
-  );
-  await waitFor(tester, find.text('Key removed.'));
-}
-
-/// On a custom provider's page: **Delete provider**, then **Delete** in the dialog; the page
-/// closes.
-Future<void> deleteCustomProvider(WidgetTester tester) async {
-  await tap(tester, find.widgetWithText(OutlinedButton, 'Delete provider'));
-  await tap(
-    tester,
-    find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.widgetWithText(FilledButton, 'Delete'),
-    ),
-  );
-  await waitFor(tester, find.text('Provider deleted.'));
-  await waitFor(
-    tester,
-    find.byType(ProvidersPage),
-    timeout: const Duration(seconds: 5),
-  );
 }
 
 /// In Settings → Providers: **Add custom provider**, then the empty page's [name] and [url].
@@ -1220,48 +1182,20 @@ Future<void> addCustomProvider(
   if (fetch) await fetchModels(tester, ['lan-a', 'lan-b']);
 }
 
-/// Fails if [within] shows any of [names] as a text of its own (C21: J41's built-in names).
-void showsNoName(Finder within, Iterable<String> names, String where) {
-  final shown = [
-    for (final n in names)
-      if (find
-          .descendant(of: within, matching: find.text(n))
-          .evaluate()
-          .isNotEmpty)
-        n,
-  ];
-  if (shown.isNotEmpty) throw StateError('$where shows $shown');
-}
-
-/// Journey row **B**. J37–J39 need two shipped built-ins: a custom stand-in would hold the
-/// mock's origin J38's `lan` needs (C3), and keyless it would never reach J39's no-key picker.
+/// Journey row **B**. J37 needs two shipped built-ins: a custom stand-in would hold the
+/// mock's origin J38's `lan` needs (C3).
 Future<UiProvider> journeyB() async {
   final b = (await journeyRows(RustGateway())).b;
   if (b == null) {
-    throw StateError('J37–J39 need two shipped built-ins (PIDROID_JOURNEY_B)');
+    throw StateError('J37 needs two shipped built-ins (PIDROID_JOURNEY_B)');
   }
   return b;
 }
 
-/// The conversation `provider_second_builtin` (J37) made (`provider_no_fallback` opens it
-/// again).
-String? _j37Conversation;
-
-/// The conversations `sign_in_openrouter` (J42) and `sign_in_chatgpt` (J43) made (J44 and J45
-/// open them again).
+/// The conversations `sign_in_openrouter` (J42) and `sign_in_chatgpt` (J43) made (J45 opens
+/// them again).
 String? _j42Conversation;
 String? _j43Conversation;
-
-/// A mock OAuth server arm (`mockArmOAuth`, a test-hooks op): see `jni/debug.rs`.
-Future<void> mockArmOAuth(String arm, {int? expiresIn}) async {
-  final out = await _debug.invokeMethod<String>('debugCall', {
-    'op': 'mockArmOAuth',
-    'args': jsonEncode({'arm': arm, 'expiresIn': ?expiresIn}),
-  });
-  if (out == null || out.contains('"error"')) {
-    throw StateError('mockArmOAuth $arm: $out');
-  }
-}
 
 /// Opens the conversation [id], titled [title] by its first message, from the drawer.
 Future<void> openConversationById(
@@ -1427,33 +1361,6 @@ void main() {
     }
   });
 
-  pidroidTest('home_shows_pinned_surface', (tester) async {
-    if (_helloSurfaceB64.isEmpty) {
-      throw StateError(
-        'no PIDROID_HELLO_SURFACE define: build with scripts/emulator-selftest.sh ui',
-      );
-    }
-    final fixture = jsonDecode(
-      utf8.decode(base64.decode(_helloSurfaceB64)),
-    ) as Map<String, Object?>;
-    await startApp(tester);
-    await RustGateway().pinSurface(
-      UiSurfaceInput(
-        catalogId: fixture['catalogId']! as String,
-        componentsJson: jsonEncode(fixture['components']),
-        dataJson: jsonEncode(fixture['data']),
-        surfaceKey: 'hello',
-        // The first conversation (root, 1, is hidden): a pin always names one.
-        conversationId: '2',
-      ),
-    );
-    await waitFor(
-      tester,
-      find.text('Hello from PiDroid'),
-      timeout: const Duration(seconds: 2),
-    );
-  });
-
   pidroidTest('approval_inline_allow_once', (tester) async {
     await startApp(tester);
     final composer = find.byType(Composer);
@@ -1481,46 +1388,6 @@ void main() {
       find.descendant(of: writeRow, matching: find.byTooltip('Done')),
     );
     await waitFor(tester, anyText('Hello there.'));
-  });
-
-  pidroidTest('inbox_empty_after_answer', (tester) async {
-    await startApp(tester);
-    await goTo(tester, 'Inbox');
-    await waitFor(
-      tester,
-      find.text('Nothing needs you.'),
-      timeout: const Duration(seconds: 5),
-    );
-  });
-
-  pidroidTest('activity_lists_answer', (tester) async {
-    await startApp(tester);
-    await openSettings(tester, 'Activity');
-    await waitFor(
-      tester,
-      find.text('ApprovalAnswered'),
-      timeout: const Duration(seconds: 5),
-    );
-  });
-
-  pidroidTest('budget_roundtrip', (tester) async {
-    await startApp(tester);
-    await openSettings(tester, 'Budgets');
-    final requests = find.widgetWithText(TextField, 'Requests per day');
-    await waitFor(tester, find.textContaining('Today ('));
-    setText(tester, requests, '500');
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
-    await waitFor(tester, find.text('Limits saved.'));
-    await back(tester);
-    await tap(tester, find.text('Budgets'));
-    await waitFor(tester, find.textContaining('Today ('));
-    final text = tester
-        .widget<EditableText>(
-          find.descendant(of: requests, matching: find.byType(EditableText)),
-        )
-        .controller
-        .text;
-    if (text != '500') throw StateError('requests limit reads "$text"');
   });
 
   // Plan 1d Task 18: built-ins, conversations and actions.
@@ -1642,25 +1509,8 @@ const _backupPass = 'pw-journey';
 
 /// The user journeys (docs/testing/user-journeys.md), after the plan 1c and 1d tests.
 void journeys() {
-  pidroidTest('approval_deny_inline', (tester) async {
-    await startApp(tester);
-    await openNewConversation(tester);
-    const path = '/files/journey/denied.md';
-    var before = await callTool(tester, 'write', {
-      'path': path,
-      'content': 'never',
-    });
-    await answerCard(tester, await cardWith(tester, path), 'Deny');
-    await waitToolFailed(tester, before);
-    // Nothing was written.
-    before = await callTool(tester, 'read', {'path': path});
-    await waitToolFailed(tester, before);
-    if (find.byType(ApprovalCard).evaluate().isNotEmpty) {
-      throw StateError('a card is still showing after the read');
-    }
-  });
-
   pidroidTest('approval_always_and_revoke', (tester) async {
+    // J3 Always, J5 Revoke, J17 Activity, and an Inbox answer.
     await startApp(tester);
     await openNewConversation(tester);
     const path = '/files/journey/always.md';
@@ -1702,6 +1552,14 @@ void journeys() {
       'the grant gone from Permissions',
     );
     await back(tester);
+    // Settings → Activity lists the answers (J17; was `activity_lists_answer`).
+    await openSettings(tester, 'Activity');
+    await waitFor(
+      tester,
+      find.text('ApprovalAnswered'),
+      timeout: const Duration(seconds: 5),
+    );
+    await back(tester);
     // Revoked: it asks again; this time it is answered from the Inbox (badge 1).
     await goTo(tester, 'Chat');
     before = await callTool(tester, 'write', {
@@ -1727,55 +1585,6 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
     await goTo(tester, 'Chat');
     await waitAnswer(tester, before, wrote);
-  });
-
-  pidroidTest('files_search', (tester) async {
-    // `/files` is readable without asking: ls, find and grep over what the journeys wrote.
-    await startApp(tester);
-    await openNewConversation(tester);
-    var before = await callTool(tester, 'ls', {'path': '/files/journey'});
-    await waitAnswer(tester, before, 'Tool result: always.md');
-    before = await callTool(tester, 'find', {
-      'pattern': '*.md',
-      'path': '/files',
-    });
-    await waitAnswer(tester, before, 'journey/always.md');
-    before = await callTool(tester, 'grep', {
-      'pattern': 'thi',
-      'path': '/files/journey',
-    });
-    await waitAnswer(tester, before, 'always.md:1: third');
-  });
-
-  pidroidTest('tool_row_and_thinking', (tester) async {
-    // J27: an expanded tool row shows the whole call, one `key: value` line per argument, and
-    // none of PiDroid's internals (`_pidroid`). Thinking rows are not walked here: the mock
-    // sends no thinking blocks (desktop `thinking_shows_in_feed`,
-    // core/pidroid-core/tests/ui_conversation.rs).
-    await startApp(tester);
-    await openNewConversation(tester);
-    const path = '/resources/skills/a2ui/SKILL.md';
-    final before = await callTool(tester, 'read', {'path': path});
-    await answerWithoutCard(tester, before, 'Tool result:');
-    final row = find
-        .ancestor(of: anyText('SKILL.md'), matching: find.byType(ToolRow))
-        .first;
-    await waitFor(tester, row, timeout: const Duration(seconds: 5));
-    await tap(
-      tester,
-      find.descendant(of: row, matching: find.byTooltip('Show output')),
-    );
-    await waitFor(
-      tester,
-      find.descendant(of: row, matching: anyText('path: $path')),
-      timeout: const Duration(seconds: 5),
-    );
-    if (find
-        .descendant(of: row, matching: anyText('_pidroid'))
-        .evaluate()
-        .isNotEmpty) {
-      throw StateError('the expanded row shows "_pidroid"');
-    }
   });
 
   pidroidTest('skill_invoke_from_composer', (tester) async {
@@ -1837,10 +1646,11 @@ void journeys() {
   pidroidTest('skill_import_review', (tester) async {
     // J29 (plan 2d Task 5, owner answers 1 and 2): a skill archive imported in Settings →
     // Skills is reviewed (Rust's name and SKILL.md) and turned on, and the next request lists
-    // it. An edit through the agent's own tools (one character appended, the frontmatter
-    // kept: preflight F11) unlists it and shows `Changed since review` until it is reviewed
-    // and turned on again. Each probe runs in a new conversation: a conversation's later
-    // requests still carry the section its first one sent.
+    // it (the probe runs in a new conversation: a conversation's later requests still carry
+    // the section its first one sent). An edit's `Changed since review` and the re-review are
+    // covered in Rust (`skills.rs` `changed_skill_unlisted_next_request`,
+    // `rewritten_and_reapproved_skill_lists_new_text`) and `skills_page_test.dart` (journey
+    // audit 2026-12-07 #16).
     const name = 'j29-checklist';
     const skillMd =
         '---\nname: $name\ndescription: Journey 29 checklist.\n---\nCheck every item.\n';
@@ -1901,47 +1711,6 @@ void journeys() {
     await waitFor(
       tester,
       find.text(skillMd),
-      timeout: const Duration(seconds: 5),
-    );
-    await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
-    await reviewClosedOn();
-    await probe('Probe found');
-
-    // One character appended to SKILL.md with `edit` (the write card, Allow once).
-    await openNewConversation(tester);
-    const path = '/files/skills/$name/SKILL.md';
-    final before = await callTool(tester, 'edit', {
-      'path': path,
-      'edits': [
-        {'oldText': 'Check every item.', 'newText': 'Check every item.!'},
-      ],
-    });
-    await answerCard(
-      tester,
-      await cardWith(tester, path),
-      'Allow',
-      scope: 'Once',
-    );
-    await waitAnswer(tester, before, 'Tool result:');
-    await probe('Probe missing');
-
-    await openSettings(tester, 'Skills');
-    await waitFor(
-      tester,
-      chip('Changed since review'),
-      timeout: const Duration(seconds: 30),
-    );
-    await tap(
-      tester,
-      find.descendant(
-        of: row,
-        matching: find.widgetWithText(TextButton, 'Review'),
-      ),
-    );
-    await waitFor(tester, find.byType(SkillReviewPage));
-    await waitFor(
-      tester,
-      anyText('Check every item.!'),
       timeout: const Duration(seconds: 5),
     );
     await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
@@ -2016,9 +1785,10 @@ void journeys() {
     // J31 (plan 2d Task 7, owner answers 10–12): an extension brings a skill. The agent copies
     // the shipped `skill-pack` example (text only) into its drafts and proposes it; the Inbox
     // card lists the skill, and Install adds it reviewed and on, so the next request lists it
-    // at the active version's real path. The agent reads the installed files with no card,
-    // and a write there is denied, also with no card. Settings → Skills shows the skill's
-    // source and no Delete.
+    // at the active version's real path. Reading the installed files, the refused write and
+    // the Skills page's row (no Delete) are covered by `ext_skills.rs`
+    // `read_installed_extension_and_write_refused` and `skills_page_test.dart`
+    // `skills_page_extension_skill_rows` (journey audit 2026-12-07 #18).
     const dir = '/extensions/skill-pack/1.0.0/skills/trip-notes';
     await startApp(tester);
     await openNewConversation(tester);
@@ -2076,52 +1846,27 @@ void journeys() {
       final last = _answers().length > before ? _answers().last : '(none)';
       throw TimeoutException('${e.message} (last answer: $last)');
     }
-    before = await callTool(tester, 'read', {'path': '$dir/SKILL.md'});
-    await answerWithoutCard(tester, before, 'Keep notes for a trip');
-    before = await callTool(tester, 'write', {
-      'path': '/extensions/skill-pack/1.0.0/x.md',
-      'content': 'x',
-    });
-    await answerWithoutCard(tester, before, 'CapabilityDenied');
-
-    await openSettings(tester, 'Skills');
-    // Below the fold since the Import caption row (plan 2f Task 8).
-    final row = await skillRowWithChip(
-      tester,
-      'ext/skill-pack/skills/trip-notes',
-      'On',
-    );
-    for (final text in ['trip-notes', 'From extension skill-pack 1.0.0']) {
-      if (find
-          .descendant(of: row, matching: find.text(text))
-          .evaluate()
-          .isEmpty) {
-        throw StateError('no "$text" in the row (showing: ${shownTexts()})');
-      }
-    }
-    if (find
-        .descendant(
-          of: row,
-          matching: find.widgetWithText(TextButton, 'Delete'),
-        )
-        .evaluate()
-        .isNotEmpty) {
-      throw StateError('an extension skill offers Delete');
-    }
   });
 
   pidroidTest('web_fetch_html', (tester) async {
-    // A page from the test web server (the debug core sends http://page.test to the mock):
-    // asks for net:http://page.test, then Rust fetches it and the isolated converter turns the
-    // HTML into text (no script or style text).
+    // J8, J23 and J8b's site grant. A page from the test web server (the debug core sends
+    // http://page.test to the mock): asks for net:http://page.test, then Rust fetches it and the
+    // isolated converter turns the HTML into text (no script or style text). Redirect hops, the
+    // local-network card and subdomain grants are covered in Rust (`web_fetch.rs`) and widget
+    // tests (`approval_card_test.dart`), journey audit 2026-12-07 #21.
+    const url = 'http://page.test/page/article.html';
+    const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
+    await revokePageTestGrants(tester);
     await openNewConversation(tester);
-    final before = await callTool(tester, 'web_fetch', {
-      'url': 'http://page.test/page/article.html',
-    });
-    final card = await cardWith(tester, 'http://page.test');
-    // Once: no grant is left for page.test (J23 starts without one).
-    await answerCard(tester, card, 'Allow page', scope: 'Once');
+    var before = await callTool(tester, 'web_fetch', {'url': url});
+    // Once: no grant is left for page.test, so J23 below asks.
+    await answerCard(
+      tester,
+      await cardWith(tester, 'http://page.test'),
+      'Allow page',
+      scope: 'Once',
+    );
     final answer = await waitAnswer(tester, before, 'heron waits by the river');
     for (final want in ['HTTP 200', 'Field notes', 'second item']) {
       if (!answer.contains(want)) throw StateError('no "$want" in: $answer');
@@ -2129,16 +1874,11 @@ void journeys() {
     for (final hidden in ['script-text-must-not-show', 'color: red']) {
       if (answer.contains(hidden)) throw StateError('"$hidden" in: $answer');
     }
-  });
 
-  pidroidTest('request_grant_then_fetch', (tester) async {
-    // J23: the agent asks for a page up front (request_grant); the card's "Allow page" for
+    // J23: the agent asks for the page up front (request_grant); the card's "Allow page" for
     // 1 hour (request_grant's card takes no Once) grants it, and the fetch then runs without
-    // asking. No grant for page.test is left before it: web_fetch_html's "Allow page" was Once.
-    await startApp(tester);
-    await openNewConversation(tester);
-    const url = 'http://page.test/page/article.html';
-    var before = await callTool(tester, 'request_grant', {
+    // asking.
+    before = await callTool(tester, 'request_grant', {
       'capability': {'kind': 'net', 'origin': 'http://page.test', 'url': url},
       'reason': 'read the notes',
     });
@@ -2168,124 +1908,27 @@ void journeys() {
     }
     before = await callTool(tester, 'web_fetch', {'url': url});
     await answerWithoutCard(tester, before, 'heron');
-  });
 
-  pidroidTest('web_site_grant_and_redirect', (tester) async {
-    // J8b (then J8c, below): a page that redirects within its site. web_fetch asks for each redirect hop that
-    // needs approval on its own card in the chat (the call parks again): "Allow page" (Once)
-    // covers only that page, so the hop to its target raises a second card; "Allow site"
-    // (1 hour) covers the target too, so the redirect is followed with no second card. A
-    // redirect from page.test to a device on the local network (127.0.0.1) then asks on a
-    // local-network card: Allow once or Deny only, even with the site grant.
-    // request_grant_then_fetch's 1-hour page grant on the target goes first.
-    const moved = 'http://page.test/page/moved.html';
-    await startApp(tester);
-    await revokePageTestGrants(tester);
-    await openNewConversation(tester);
-
-    // The page only: the redirect hop asks on a second card.
-    var before = await callTool(tester, 'web_fetch', {'url': moved});
-    var card = await cardWith(tester, 'moved.html');
-    await waitFor(
-      tester,
-      find.descendant(
-        of: card,
-        matching: anyText(
-          'Site options allow any request, not just this page.',
-        ),
-      ),
-    );
-    // `.test` is no registrable domain: no subdomain option.
-    if (find
-        .descendant(of: card, matching: anyText('Allow site and subdomains'))
-        .evaluate()
-        .isNotEmpty) {
-      throw StateError('the page.test card offers "Allow site and subdomains"');
-    }
-    await answerCard(tester, card, 'Allow page', scope: 'Once');
-    final hop = await cardWith(tester, 'article.html');
-    if (find
-        .ancestor(
-          of: anyText('moved.html'),
-          matching: find.byType(ApprovalCard),
-        )
-        .evaluate()
-        .isNotEmpty) {
-      throw StateError('the first card is still shown with the hop\'s card');
-    }
-    await answerCard(tester, hop, 'Allow page', scope: 'Once');
-    await waitAnswer(tester, before, 'heron');
-    // Asked in the chat: nothing for the Inbox.
-    await goTo(tester, 'Inbox');
-    await waitFor(tester, find.text('Nothing needs you.'));
-
-    // The site (both page answers were Once, so no grant is left; revoked anyway): the same
-    // fetch follows the redirect with no second card.
-    await revokePageTestGrants(tester);
-    await goTo(tester, 'Chat');
+    // J8b: another page of the site asks; "Allow site" (1 hour) covers it and its redirect,
+    // and the next fetch of it asks nothing.
     before = await callTool(tester, 'web_fetch', {'url': moved});
-    card = await cardWith(tester, 'moved.html');
-    await answerCard(tester, card, 'Allow site', scope: '1 hour');
+    await answerCard(
+      tester,
+      await cardWith(tester, 'moved.html'),
+      'Allow site',
+      scope: '1 hour',
+    );
     await waitUntil(
       tester,
       () => find.byType(ApprovalCard).evaluate().isEmpty,
       'the site card answered',
     );
     await answerWithoutCard(tester, before, 'heron');
-
-    // A redirect to the local network: page.test (allowed for the site) sends the fetch to
-    // http://127.0.0.1:18080 (the mock), another origin at a private address.
-    before = await callTool(tester, 'web_fetch', {
-      'url': 'http://page.test/page/lan.html',
-    });
-    card = await cardWith(
-      tester,
-      'web_fetch wants to open a page on a device on your local network: 127.0.0.1',
-    );
-    for (final absent in ['Allow site', 'Allow page', '1 hour']) {
-      if (find
-          .descendant(of: card, matching: anyText(absent))
-          .evaluate()
-          .isNotEmpty) {
-        throw StateError('the local-network card offers "$absent"');
-      }
-    }
-    await answerCard(tester, card, 'Allow once');
-    await waitAnswer(tester, before, 'heron');
-
-    // J8c: a "site and subdomains" grant. http://example.com/page/sub.html redirects to
-    // http://www.example.com/page/article.html (the debug core sends both origins to the mock;
-    // `.test` is not in the Public Suffix List, `example.com` is a registrable domain). The card
-    // reads `web_fetch wants to open a page on example.com`, shows the URL once and offers
-    // "Allow site and subdomains"; with it (1 hour, picked) the hop to www.example.com is
-    // covered, so no second card shows.
-    const subUrl = 'http://example.com/page/sub.html';
-    before = await callTool(tester, 'web_fetch', {'url': subUrl});
-    card = await cardWith(
-      tester,
-      'web_fetch wants to open a page on example.com',
-    );
-    final urls = find
-        .descendant(of: card, matching: anyText(subUrl))
-        .evaluate();
-    if (urls.length != 1) {
-      throw StateError('the card shows the URL ${urls.length} times');
-    }
-    await answerCard(
-      tester,
-      card,
-      'Allow site and subdomains',
-      scope: '1 hour',
-    );
-    await waitUntil(
-      tester,
-      () => find.byType(ApprovalCard).evaluate().isEmpty,
-      'the subdomain card answered',
-    );
+    before = await callTool(tester, 'web_fetch', {'url': moved});
     await answerWithoutCard(tester, before, 'heron');
-
-    // Later tests start clean.
-    await revokePageTestGrants(tester);
+    // Asked in the chat: nothing for the Inbox.
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
   });
 
   pidroidTest('codemode_card_in_chat', (tester) async {
@@ -2330,9 +1973,10 @@ void journeys() {
     // J26: an installed extension's plain fetch asks on the card. The agent copies the shipped
     // example `fetch-page` (plain `fetch` with the call's signal, no approval code, no declared
     // capability) into its drafts with a script, proposes it, and the user installs it from the
-    // Inbox. Its first request then asks on the call's card ("Allow page", Once, covers that
-    // page only), and the redirect it follows asks on a second card, as web_fetch's do (J8b).
-    const moved = 'http://page.test/page/moved.html';
+    // Inbox. Its request then asks on the call's card ("Allow page", Once). Its redirect hops
+    // are covered by `ext_web_fetch_copy.rs` `extension_copy_of_web_fetch_matches_builtin`
+    // (journey audit 2026-12-07 #23).
+    const url = 'http://page.test/page/article.html';
     await startApp(tester);
     await revokePageTestGrants(tester);
     await openNewConversation(tester);
@@ -2375,11 +2019,9 @@ void journeys() {
     );
     await goTo(tester, 'Chat');
 
-    before = await callTool(tester, 'fetch_page', {'url': moved});
-    final card = await cardWith(tester, 'moved.html');
+    before = await callTool(tester, 'fetch_page', {'url': url});
+    final card = await cardWith(tester, 'article.html');
     await answerCard(tester, card, 'Allow page', scope: 'Once');
-    final hop = await cardWith(tester, 'article.html');
-    await answerCard(tester, hop, 'Allow page', scope: 'Once');
     final answer = await waitAnswer(tester, before, 'heron waits by the river');
     if (!answer.contains('HTTP 200')) {
       throw StateError('no "HTTP 200" in: $answer');
@@ -2388,55 +2030,6 @@ void journeys() {
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
     await revokePageTestGrants(tester);
-  });
-
-  pidroidTest('surface_checkbox_toggles', (tester) async {
-    // J10b: a bound CheckBox in an inline surface toggles, and keeps its state while the
-    // conversation goes on; a long message scrolls the feed (no inner scroll box).
-    await startApp(tester);
-    await openNewConversation(tester);
-    _checkboxConversation = _conv!.conversationId;
-    var before = await callTool(tester, 'render_ui', {
-      'ui':
-          '<a2ui>\nsurface("list")\nroot = Column([CheckBox("Milk", \$/milk)])\n'
-          '\$/milk = false\n</a2ui>',
-    });
-    await waitAnswer(tester, before, 'Tool result:');
-    final box = find.byType(Checkbox);
-    bool? checked() => tester.widget<Checkbox>(box.first).value;
-    await waitFor(tester, box);
-    if (checked() != false) throw StateError('the box starts ${checked()}');
-    await tap(tester, find.text('Milk'));
-    await waitUntil(tester, () => checked() == true, 'the box checked');
-    before = _answers().length;
-    await send(tester, 'hello');
-    await waitAnswer(tester, before, 'Hello there.');
-    await waitFor(tester, box);
-    if (checked() != true) {
-      throw StateError('the box reads ${checked()} after a turn');
-    }
-
-    before = _answers().length;
-    await send(
-      tester,
-      ['A long list:', for (var i = 1; i <= 200; i++) 'line $i'].join('\n'),
-    );
-    await waitAnswer(tester, before, 'Hello there.');
-    // The feed (reverse: its end at offset 0) moves when dragged on the long message, which
-    // fills the view above the answer.
-    final feed = find
-        .descendant(
-          of: find.byType(ConversationPage),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await waitFor(tester, anyText('line 200'));
-    await tester.dragFrom(tester.getCenter(feed), const Offset(0, 300));
-    await tester.pump(const Duration(milliseconds: 500));
-    final pixels = tester.state<ScrollableState>(feed).position.pixels;
-    if (pixels < 100) {
-      throw StateError('the feed moved $pixels px on a 300 px drag');
-    }
   });
 
   pidroidTest('surface_updates_in_place', (tester) async {
@@ -2520,63 +2113,6 @@ void journeys() {
     }
   });
 
-  pidroidTest('drawer_navigation', (tester) async {
-    // J21: every destination from the drawer, with its title in the app bar; the drawer lists
-    // the conversations, and a row opens its own entries.
-    await startApp(tester);
-    for (final d in ['Home', 'Inbox', 'Settings']) {
-      await goTo(tester, d);
-      await waitFor(
-        tester,
-        appBarTitle(d),
-        timeout: const Duration(seconds: 5),
-      );
-    }
-    await goTo(tester, 'Chat');
-    final metas = await RustGateway().conversations().first;
-    final shown = metas.where((m) => m.id == _conv?.conversationId).first;
-    await waitFor(
-      tester,
-      appBarTitle(shown.title.isEmpty ? 'Untitled' : shown.title),
-      timeout: const Duration(seconds: 5),
-    );
-    await openDrawer(tester);
-    for (final m in metas) {
-      if (m.title.isEmpty) continue;
-      await drawerRow(tester, m.title);
-    }
-    final target = metas.where((m) => m.id == _checkboxConversation).first;
-    // Back to the top: [drawerRow] scrolls down only, and the rows above were passed.
-    await tester.drag(
-      inDrawer(find.byType(Scrollable)).first,
-      const Offset(0, 5000),
-    );
-    await tester.pump(const Duration(milliseconds: 500));
-    await tap(tester, await drawerRow(tester, target.title));
-    await drawerClosed(tester);
-    await waitUntil(
-      tester,
-      () => _conv?.conversationId == target.id,
-      'the row\'s conversation shown',
-    );
-    // Its own entries: the long message at the end, the surface further up.
-    await waitFor(
-      tester,
-      anyText('line 200'),
-      timeout: const Duration(seconds: 5),
-    );
-    await tester.scrollUntilVisible(
-      find.text('Milk'),
-      500,
-      scrollable: find
-          .descendant(
-            of: find.byType(ConversationPage),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-  });
-
   pidroidTest('model_picker_reaches_model', (tester) async {
     // J22: the chat's stats line opens the model picker; the pick (an **A** model other than the
     // default J1 set) reaches the model's requests, and the line shows A's badge and, after an
@@ -2609,42 +2145,6 @@ void journeys() {
           (w) => w is Text && (w.data?.endsWith('/ $window') ?? false),
         ),
       ),
-      timeout: const Duration(seconds: 10),
-    );
-  });
-
-  pidroidTest('model_unavailable_requires_pick', (tester) async {
-    // J22: a conversation whose model pi-ai no longer lists (set to an unknown id by a debug
-    // hook): Send opens the required picker with Rust's reason (never a silent fallback);
-    // after a pick of an **A** model, the message is sent.
-    final model = (await aModels())[1];
-    final level = model.thinkingLevels.last;
-    await startApp(tester);
-    await openNewConversation(tester);
-    final id = _conv!.conversationId;
-    final out = await _debug.invokeMethod<String>('debugCall', {
-      'op': 'configureModelUnchecked',
-      'args': jsonEncode({'conversationId': id, 'modelId': 'model-gone'}),
-    });
-    if (out == null || out.contains('"error"')) {
-      throw StateError('configureModelUnchecked: $out');
-    }
-    final before = _answers().length;
-    await send(tester, 'hello after the model went');
-    await waitFor(
-      tester,
-      inSheet(
-        anyText(
-          "This conversation's model is no longer available; choose another",
-        ),
-      ),
-    );
-    await pickModel(tester, model, level);
-    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
-    await waitAnswer(tester, before, 'Hello there.');
-    await waitFor(
-      tester,
-      anyText('${model.name} · thinking $level'),
       timeout: const Duration(seconds: 10),
     );
   });
@@ -2844,7 +2344,7 @@ void journeys() {
     await tester.pumpWidget(const SizedBox.shrink());
     await startApp(tester);
     await openDrawer(tester);
-    // Titled by its first message, J1's `hello` (not `hello after the model went`).
+    // Titled by its first message, J1's `hello`.
     await tap(tester, await drawerRow(tester, 'hello', exact: true));
     await drawerClosed(tester);
     await waitFor(
@@ -2969,7 +2469,9 @@ void journeys() {
 
   pidroidTest('surface_link', (tester) async {
     // render_ui draws a surface whose button opens a link: the trusted link card shows the
-    // exact URI; Deny leaves the app; Allow once opens it in the phone app.
+    // exact URI; Allow once opens it in the phone app. Deny is covered by `open_url.rs`
+    // `deny_opens_nothing_and_asks_again` and `approval_card_test.dart` (journey audit
+    // 2026-12-07 #35).
     await startApp(tester);
     await openNewConversation(tester);
     const ui =
@@ -2982,19 +2484,7 @@ void journeys() {
     await waitAnswer(tester, before, 'Tool result:');
     final button = anyText('Call the office');
     await tap(tester, button);
-    var card = await cardWith(tester, 'tel:5550100');
-    final awayDeny = _lifecycle.away;
-    await answerCard(tester, card, 'Deny');
-    await waitUntil(
-      tester,
-      () => find.byType(Dialog).evaluate().isEmpty,
-      'the link card closed',
-    );
-    if (_lifecycle.away != awayDeny) {
-      throw StateError('the app left the foreground after Deny');
-    }
-    await tap(tester, button);
-    card = await cardWith(tester, 'tel:5550100');
+    final card = await cardWith(tester, 'tel:5550100');
     final away = _lifecycle.away;
     drive('sleep 4 ; launch');
     await answerCard(tester, card, 'Allow');
@@ -3069,14 +2559,11 @@ void journeys() {
   });
 
   pidroidTest('attachments_pick_and_send', (tester) async {
-    // A photo from the system photo picker, a HEIC photo and a text file from the document
-    // picker: staged as chips, sent, and the model gets both photos as JPEG images (the HEIC
-    // decoded by the platform, both prepared in the isolated converter) and the file's path.
-    // In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
-    await _debug.invokeMethod<String>('download', {
-      'name': 'photo-12mp.heic',
-      'asset': 'photo-12mp.heic',
-    });
+    // A photo from the system photo picker and a text file from the document picker: staged
+    // as chips, sent, and the model gets the photo as a JPEG image (prepared in the isolated
+    // converter) and the file's path. HEIC is prepared directly by the native `images` suite
+    // (`image_heif_avif`, the 12 MP HEIC) and `PlatformImagesTest.kt` (journey audit 2026-12-07
+    // #37). In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
     await _debug.invokeMethod<String>('download', {
       'name': 'plan.txt',
       'text': 'Plant tomatoes in May.\n',
@@ -3100,7 +2587,7 @@ void journeys() {
       );
       // Let the driver see this picker gone (it checks every ~0.7 s plus a tree read) before the
       // next one opens: the next opens in the same folder, so a check that saw it would tap the
-      // same file again (seen 2026-12-03: the HEIC staged twice, plan.txt never).
+      // same file again (seen 2026-12-03: a file staged twice, the next never).
       // Reliability beats the seconds: a stalled pick costs a ten-minute inactivity timeout.
       await Future<void>.delayed(const Duration(seconds: 5));
     }
@@ -3112,18 +2599,13 @@ void journeys() {
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick photo-12mp.heic',
-      2,
-    );
-    await pick(
-      'Files',
       'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick plan.txt',
-      3,
+      2,
     );
     await waitUntil(
       tester,
-      () => find.byType(InputChip).evaluate().length == 3,
-      'three chips',
+      () => find.byType(InputChip).evaluate().length == 2,
+      'two chips',
     );
     await waitFor(
       tester,
@@ -3135,11 +2617,11 @@ void journeys() {
     final answer = await waitAnswer(
       tester,
       before,
-      'Images: 2',
+      'Images: 1',
       timeout: const Duration(seconds: 90),
     );
     _log('INFO attachments_pick_and_send: $answer');
-    if (RegExp('image/jpeg').allMatches(answer).length != 2 ||
+    if (RegExp('image/jpeg').allMatches(answer).length != 1 ||
         !answer.contains('plan.txt')) {
       throw StateError('the model got: $answer');
     }
@@ -3151,6 +2633,8 @@ void journeys() {
   pidroidTest('mcp_server_add_and_call', (tester) async {
     // J32: an MCP server added in Settings (the mock's `/mcp`, behind `http://mcp.test`, with a
     // bearer token): its read-only `echo` runs without asking, `add_note` asks on the card.
+    // That the token reaches the server and never the model is `mcp_http.rs`
+    // `token_reaches_server_never_js` (journey audit 2026-12-07 #38).
     const token = 'j32-token';
     await startApp(tester);
     await openSettings(tester, 'MCP servers');
@@ -3208,71 +2692,8 @@ void journeys() {
     }
     await allowOnce(tester, card);
     await waitAnswer(tester, before, 'Tool result: Noted: J32-NOTE');
-    // Both calls reached the server, once each.
-    before = _answers().length;
-    await send(tester, 'pidroid-mcp-count');
-    await waitAnswer(tester, before, 'MCP calls: 2');
-    // The token is not in the model's request either.
-    before = _answers().length;
-    await send(tester, 'pidroid-probe:$token');
-    await waitAnswer(tester, before, 'Probe missing');
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
-  });
-
-  pidroidTest('mcp_server_unreachable', (tester) async {
-    // J33: a server that answers 503 shows as not reachable in Settings and files one Inbox
-    // notice (no reason on it); turns still run; Delete removes it and dismisses the notice.
-    const notice =
-        'MCP server down is not reachable. See Settings › MCP servers.';
-    await startApp(tester);
-    await openSettings(tester, 'MCP servers');
-    await addMcpServer(tester, 'down', 'http://mcp.test/mcp-down');
-    await waitFor(
-      tester,
-      find.descendant(
-        of: mcpTile('down'),
-        matching: find.text('Not reachable:'),
-      ),
-      timeout: const Duration(seconds: 60),
-    );
-    await settledBack(tester);
-    await goTo(tester, 'Inbox');
-    await waitFor(tester, find.text(notice));
-
-    await openNewConversation(tester);
-    final before = _answers().length;
-    await send(tester, 'Are you there?');
-    await waitAnswer(tester, before, 'Hello there.');
-
-    await openSettings(tester, 'MCP servers');
-    await tap(tester, mcpTile('down'));
-    await tester.pump(
-      const Duration(milliseconds: 400),
-    ); // the route transition
-    await tap(tester, find.widgetWithText(OutlinedButton, 'Delete'));
-    await tap(
-      tester,
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.widgetWithText(FilledButton, 'Delete'),
-      ),
-    );
-    await waitFor(tester, find.text('Add server'));
-    await waitUntil(
-      tester,
-      () => mcpTile('down').evaluate().isEmpty,
-      'the down tile gone',
-      timeout: const Duration(seconds: 10),
-    );
-    await waitFor(tester, mcpTile('mocktest'));
-    await settledBack(tester);
-    // Deleting the server dismisses its notice, so the Inbox is empty again.
-    await goTo(tester, 'Inbox');
-    await waitFor(tester, find.text('Nothing needs you.'));
-    if (find.text(notice).evaluate().isNotEmpty) {
-      throw StateError('the notice of a deleted server is still in the Inbox');
-    }
   });
 
   pidroidTest('prompt_template_use', (tester) async {
@@ -3484,10 +2905,12 @@ void journeys() {
     await tester.pump(const Duration(milliseconds: 400));
   });
 
-  // Plan 2g Task 15 and plan 2h: providers and sign-in (J37–J45). They run last before the
-  // budget and export checks: J39 changes the default, J41 removes every built-in key, and
-  // J45 signs out of both sign-in providers, leaving no built-in credential behind (export_restore's continuation assumes J41's
-  // providers).
+  // Plan 2g Task 15 and plan 2h: providers and sign-in (J37, J38, J42, J43, J45). They run
+  // last before the budget and export checks. J38's keyless `lan` stays: the backup leaves the
+  // keys out (`keys/secrets.sealed`), so after the restore `lan` is the usable provider that
+  // lets export_restore's continuation find the core running. J39 (a key removed, the default's
+  // provider deleted), J40 (the custom provider form's rules), J41 (custom providers only) and
+  // J44 (an expired sign-in) are covered in Rust and widget tests (journey audit 2026-12-07).
 
   pidroidTest('provider_second_builtin', (tester) async {
     // J37: a second built-in's key (row **B**); its model answers with the key in its own
@@ -3508,7 +2931,6 @@ void journeys() {
     final model = (await listedModels(tester, bId)).first;
     final level = model.thinkingLevels.first;
     await openNewConversation(tester);
-    _j37Conversation = _conv!.conversationId;
     await openModelPicker(tester);
     // B's group header (Rust text); the search by its name brings the group into the lazy list.
     setText(tester, inSheet(find.byType(TextField)), bName);
@@ -3561,227 +2983,6 @@ void journeys() {
     if (after < before + 2) {
       throw StateError('Budgets counted $before, then $after requests');
     }
-  });
-
-  pidroidTest('provider_no_fallback', (tester) async {
-    // J39 (preflight P4 revised): the provider J37 keyed loses its key; its conversation never
-    // falls back: Send asks for another model. Then the default's provider is deleted: a new
-    // conversation asks too.
-    final b = await journeyB();
-    final a = (await aModels()).first;
-    await startApp(tester);
-    await openSettings(tester, 'Providers');
-    await openProvider(tester, b.name);
-    await removeBuiltinKey(tester);
-    await settledBack(tester); // the provider's page
-    await settledBack(tester); // Providers
-    await snackbarGone(tester);
-    final id = _j37Conversation;
-    if (id == null) throw StateError('J37 made no conversation');
-    await openDrawer(tester);
-    await tap(tester, await drawerRow(tester, 'hi', exact: true));
-    await waitUntil(
-      tester,
-      () => _conv?.conversationId == id,
-      "J37's conversation shown",
-    );
-    await drawerClosed(tester);
-    final before = _answers().length;
-    await send(tester, 'hello without the key');
-    await waitFor(
-      tester,
-      inSheet(
-        find.text(
-          "This conversation's provider has no key. Add one in Settings → Providers, or "
-          'choose another model.',
-        ),
-      ),
-    );
-    await pickModel(tester, a, a.thinkingLevels.first);
-    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
-    await waitAnswer(tester, before, 'auth ok');
-    // The default on J38's `lan-a`, then `lan` deleted.
-    final lanA = (await listedModels(
-      tester,
-      'custom-lan',
-    )).firstWhere((m) => m.id == 'lan-a');
-    await goTo(tester, 'Settings');
-    final tile = find.ancestor(
-      of: find.text('Default model'),
-      matching: find.byType(ListTile),
-    );
-    // Settings is still scrolled from J39's Providers tap: the tile is above the screen.
-    await scrollTo(tester, tile, find.byType(SettingsPage));
-    await tap(tester, tile);
-    await pickModel(tester, lanA, lanA.thinkingLevels.first);
-    await closeSheet(tester);
-    await waitFor(
-      tester,
-      find.descendant(of: tile, matching: find.text('lan')),
-    );
-    await openSettings(tester, 'Providers');
-    await openProvider(tester, 'lan');
-    await deleteCustomProvider(tester);
-    await settledBack(tester); // Providers
-    await snackbarGone(tester);
-    await openDrawer(tester);
-    final shown = _conv?.conversationId;
-    await tap(tester, inDrawer(find.text('New conversation')));
-    await waitFor(
-      tester,
-      inSheet(
-        find.text("The default model's provider was removed; choose another"),
-      ),
-    );
-    // An **A** model as the default again (`Also make this the default`, on), for the
-    // journeys after this one.
-    await pickModel(tester, a, a.thinkingLevels.first);
-    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
-    await waitUntil(
-      tester,
-      () => _conv != null && _conv!.conversationId != shown,
-      'the new conversation shown',
-    );
-    await drawerClosed(tester);
-  });
-
-  pidroidTest('provider_custom_rules', (tester) async {
-    // J40: the custom provider save rules, each refusal Rust's text under the form: a plain
-    // http URL needs the local network; a widened model id is accepted and shown; a built-in's
-    // server is taken (C3).
-    final a = (await journeyRows(RustGateway())).a;
-    await startApp(tester);
-    await openSettings(tester, 'Providers');
-    await startCustomProvider(tester, 'rules', 'http://llm.test/v1');
-    await setSwitch(tester, 'On my local network', false);
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
-    await waitFor(
-      tester,
-      find.text('A plain http URL needs On my local network'),
-    );
-    await setSwitch(tester, 'On my local network', true);
-    await addModelId(tester, 'library/llava@q4');
-    await saveProvider(tester);
-    await waitFor(tester, find.text('library/llava@q4'));
-    setText(
-      tester,
-      find.widgetWithText(TextField, 'Base URL'),
-      'https://${a.originHost}/v1',
-    );
-    await snackbarGone(tester);
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
-    await waitFor(
-      tester,
-      find.text(
-        '${a.name} already uses this server; use it, or change the URL',
-      ),
-    );
-    // `rules` holds the mock's origin: deleted, so J41's `lan` can have it.
-    await deleteCustomProvider(tester);
-    await settledBack(tester); // Providers
-  });
-
-  pidroidTest('provider_custom_only', (tester) async {
-    // J41 (C21): no built-in key at all, only the keyless custom provider `lan`: the app
-    // still runs and answers, and nothing but `lan` names a provider (the built-in rows on
-    // the Providers screen aside). The harness has no data reset short of a reinstall, so the
-    // journey removes every built-in key (J1's **A**; J39 removed **B**'s) instead of a fresh
-    // install. `lan` is added first: Fetch models needs the runtime running.
-    final g = RustGateway();
-    await startApp(tester);
-    await openSettings(tester, 'Providers');
-    await addCustomProvider(tester, 'lan', fetch: true);
-    await settledBack(tester); // lan's page
-    for (final p in await g.providers()) {
-      if (p.kind == 'builtin' && p.hasKey) {
-        await openProvider(tester, p.name);
-        await removeBuiltinKey(tester);
-        await settledBack(tester);
-      } else if (p.kind == 'custom' && p.name != 'lan') {
-        await openProvider(tester, p.name);
-        await deleteCustomProvider(tester);
-      }
-    }
-    final rows = await g.providers();
-    final keyed = [
-      for (final p in rows)
-        if (p.hasKey || (p.kind == 'custom' && p.name != 'lan')) p.name,
-    ];
-    if (keyed.isNotEmpty) throw StateError('still set up: $keyed');
-    final builtins = [
-      for (final p in rows)
-        if (p.kind == 'builtin') p.name,
-    ];
-    // Providers: `lan` under Custom; the built-in rows keep their own names. The list is
-    // longer than the screen: each row is scrolled to (from the list's start).
-    await scrollTo(
-      tester,
-      find.descendant(
-        of: find.byType(ProvidersPage),
-        matching: find.widgetWithText(ListTile, 'lan'),
-      ),
-      find.byType(ProvidersPage),
-    );
-    await scrollTo(
-      tester,
-      find.descendant(
-        of: find.byType(ProvidersPage),
-        matching: find.widgetWithText(ListTile, builtins.first),
-      ),
-      find.byType(ProvidersPage),
-    );
-    await settledBack(tester); // Providers
-    await snackbarGone(tester);
-    final lanA = (await listedModels(
-      tester,
-      'custom-lan',
-    )).firstWhere((m) => m.id == 'lan-a');
-    // The picker lists the usable providers' models only: `lan`'s, once the removals reached
-    // the runtime.
-    var other = <String>[];
-    for (var i = 0; ; i++) {
-      other = [
-        for (final m in await g.models())
-          if (m.provider != 'custom-lan') '${m.provider}/${m.id}',
-      ];
-      if (other.isEmpty) break;
-      if (i == 50) throw StateError('models of others listed: $other');
-      await tester.pump(const Duration(milliseconds: 200));
-    }
-    // The default's provider has no key now: a new conversation asks; the picker lists `lan`.
-    await openDrawer(tester);
-    final shown = _conv?.conversationId;
-    await tap(tester, inDrawer(find.text('New conversation')));
-    await waitFor(
-      tester,
-      inSheet(find.byWidgetPredicate((w) => w is Text && w.data == 'lan')),
-    );
-    showsNoName(find.byType(BottomSheet), builtins, 'the picker');
-    await pickModel(tester, lanA, lanA.thinkingLevels.first);
-    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
-    await waitUntil(
-      tester,
-      () => _conv != null && _conv!.conversationId != shown,
-      'the new conversation shown',
-    );
-    await drawerClosed(tester);
-    final before = _answers().length;
-    await send(tester, 'hello, only lan');
-    await waitAnswer(tester, before, 'auth none');
-    await waitFor(tester, statsBadge('lan'));
-    showsNoName(find.byType(ConversationPage), builtins, 'Chat');
-    await goTo(tester, 'Settings');
-    final tile = find.ancestor(
-      of: find.text('Default model'),
-      matching: find.byType(ListTile),
-    );
-    // Settings is still scrolled from J41's Providers tap: the tile is above the screen.
-    await scrollTo(tester, tile, find.byType(SettingsPage));
-    await waitFor(
-      tester,
-      find.descendant(of: tile, matching: find.text('lan')),
-    );
-    showsNoName(find.byType(SettingsPage), builtins, 'Settings');
   });
 
   pidroidTest('sign_in_openrouter', (tester) async {
@@ -3841,27 +3042,16 @@ void journeys() {
   });
 
   pidroidTest('sign_in_chatgpt', (tester) async {
-    // J43: sign in with ChatGPT. The first attempt is cancelled from the waiting sheet (the
-    // browser is sent Back first): the cancel frees port 1455, so the second start binds it
-    // again. The second attempt goes through the browser; a turn on an OpenAI model answers
-    // with the access token the mock issued.
+    // J43: sign in with ChatGPT through the browser; a turn on an OpenAI model answers with
+    // the access token the mock issued. Cancelling from the waiting sheet (and the port it
+    // frees) is covered by `signin_app.rs` `cancel_ends_and_frees_port` and
+    // `sign_in_sheet_test.dart` `waiting_text_and_cancel` (journey audit 2026-12-07 #49).
     final g = RustGateway();
     final row = (await g.providers()).firstWhere((p) => p.id == 'openai');
     final name = row.name;
     await startApp(tester);
     await openSettings(tester, 'Providers');
     await openProvider(tester, name);
-    var away = _lifecycle.away;
-    drive('expect Allow ; back');
-    await tapAway(
-      tester,
-      find.widgetWithText(ListTile, 'Sign in with ChatGPT'),
-    );
-    await awayAndBack(tester, away);
-    await waitFor(tester, find.text('Waiting for $name in your browser…'));
-    await tap(tester, find.widgetWithText(TextButton, 'Cancel'));
-    await waitFor(tester, find.text('Sign-in cancelled.'));
-    await snackbarGone(tester);
     await signInWithChatGpt(tester, name);
     await settledBack(tester); // the provider's page
     await settledBack(tester); // Providers
@@ -3881,78 +3071,10 @@ void journeys() {
     await waitAnswer(tester, before, 'auth ok');
   });
 
-  pidroidTest('sign_in_expired_again', (tester) async {
-    // J44: a sign-in whose access token is already due (`expires_in` 60 is inside the five
-    // minute margin) and whose refresh the server refuses (`invalid_grant`): the turn fails with
-    // `sign_in_expired`, the runtime drops the provider at its next input, so Send opens the
-    // required picker with the sign-in reason, and OpenAI's status reads `Sign in again`.
-    // Signing in again (the same method: no replace dialog) restores it.
-    final g = RustGateway();
-    final row = (await g.providers()).firstWhere((p) => p.id == 'openai');
-    final name = row.name;
-    final id = _j43Conversation;
-    if (id == null) throw StateError('J43 made no conversation');
-    await startApp(tester);
-    await openSettings(tester, 'Providers');
-    await openProvider(tester, name);
-    await mockArmOAuth('expires_in', expiresIn: 60);
-    await signInWithChatGpt(tester, name);
-    await settledBack(tester); // the provider's page
-    await settledBack(tester); // Providers
-    await mockArmOAuth('invalid_grant');
-    await openConversationById(tester, id, 'hello chatgpt');
-    final before = _answers().length;
-    await send(tester, 'hello expired');
-    // The refused request's text (Rust's `sign_in_expired`) in the failed run.
-    await waitFor(
-      tester,
-      find.textContaining(
-        'needs you to sign in again in Settings → Providers.',
-      ),
-      timeout: const Duration(seconds: 60),
-    );
-    await send(tester, 'hello again');
-    await waitFor(
-      tester,
-      inSheet(
-        find.text("This conversation's provider needs you to sign in again."),
-      ),
-    );
-    await cancelRequiredPicker(tester);
-    await openSettings(tester, 'Providers');
-    // The list builds only the rows on screen: OpenAI is below the first screenful.
-    final providers = find.byType(ProvidersPage);
-    final tile = find.descendant(
-      of: providers,
-      matching: find.widgetWithText(ListTile, name),
-    );
-    await waitFor(tester, providers, timeout: const Duration(seconds: 5));
-    await scrollTo(tester, tile, providers);
-    await waitFor(
-      tester,
-      find.descendant(of: tile, matching: find.text('Sign in again')),
-    );
-    await openProvider(tester, name);
-    await waitFor(
-      tester,
-      find.descendant(
-        of: find.widgetWithText(ListTile, 'Sign in with ChatGPT'),
-        matching: find.text('Sign in again'),
-      ),
-    );
-    // Later sign-ins last an hour again.
-    await mockArmOAuth('expires_in', expiresIn: 3600);
-    await signInWithChatGpt(tester, name);
-    await settledBack(tester); // the provider's page
-    await settledBack(tester); // Providers
-    await openConversationById(tester, id, 'hello chatgpt');
-    await send(tester, 'hello renewed');
-    await waitAnswer(tester, before, 'auth ok');
-  });
-
   pidroidTest('sign_out_both', (tester) async {
-    // J45: signs out of both sign-in providers, so no built-in credential is left for the
-    // export check; J42's and J43's conversations ask for another model.
+    // J45: signs out of both sign-in providers; J42's and J43's conversations then ask for
+    // another model (the one end-to-end proof of that picker since J39 moved to Rust and widget
+    // tests, journey audit 2026-12-07 #45, #51).
     final g = RustGateway();
     final rows = await g.providers();
     final names = [
@@ -4022,10 +3144,27 @@ void journeys() {
     }
   });
 
-  pidroidTest('budget_counts_requests', (tester) async {
-    // Every journey's model requests count against the day's budget (limit 500 from
-    // `budget_roundtrip`).
+  pidroidTest('budget_limit_and_count', (tester) async {
+    // J17 Budgets (was `budget_roundtrip` and `budget_counts_requests`): a requests limit is
+    // saved and reads back, and every journey's model requests counted against the day.
     await startApp(tester);
+    await openSettings(tester, 'Budgets');
+    final requests = find.widgetWithText(TextField, 'Requests per day');
+    await waitFor(tester, find.textContaining('Today ('));
+    setText(tester, requests, '500');
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(tester, find.text('Limits saved.'));
+    await back(tester);
+    await tap(tester, find.text('Budgets'));
+    await waitFor(tester, find.textContaining('Today ('));
+    final text = tester
+        .widget<EditableText>(
+          find.descendant(of: requests, matching: find.byType(EditableText)),
+        )
+        .controller
+        .text;
+    if (text != '500') throw StateError('requests limit reads "$text"');
+    await back(tester);
     final (:used, :line) = await budgetRequests(tester);
     if (used < 20 || !line.contains('500')) {
       throw StateError('Budgets reads "$line"');
@@ -4093,9 +3232,9 @@ void journeys() {
   });
 }
 
-/// `export_restore` after the restore relaunched the app: the core runs again (after J41 on
-/// the keyless custom provider `lan` alone, which the backup holds), and the data is the backup's (the instructions from before the export, the
-/// renamed conversation).
+/// `export_restore` after the restore relaunched the app: the core runs again (on J38's keyless
+/// custom provider `lan`, which the backup holds; it leaves the keys out), and the data is the
+/// backup's (the instructions from before the export, the renamed conversation).
 Future<void> exportRestoreContinued(WidgetTester tester) async {
   await startApp(tester);
   await openSettings(tester, 'Diagnostics');

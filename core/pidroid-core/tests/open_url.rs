@@ -114,6 +114,31 @@ async fn ask_then_once_opens_without_lasting_grant() {
     stop(app).await;
 }
 
+/// A surface link answered Deny (moved from the emulator journey `surface_link`'s Deny half,
+/// journey audit 2026-12-07 #35): nothing opens, the card is gone and no grant is left, so the
+/// same link asks again.
+#[tokio::test]
+async fn deny_opens_nothing_and_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (cfg, device) = config(dir.path(), &model);
+    let app = running(cfg).await;
+    let id = ask(&app, "tel:5550100").await;
+    app.answer_approval(&id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    assert!(
+        opened(&device).is_empty(),
+        "Deny opened {:?}",
+        opened(&device)
+    );
+    assert!(pending(&app).await.is_empty());
+    let again = ask(&app, "tel:5550100").await;
+    assert_ne!(again, id);
+    assert!(opened(&device).is_empty());
+    stop(app).await;
+}
+
 #[tokio::test]
 async fn always_is_per_origin() {
     let dir = tempfile::tempdir().unwrap();

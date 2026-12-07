@@ -248,16 +248,15 @@ possible for any of these; the emulator UI test (`scripts/emulator-selftest.sh u
 what is listed under Self-tests.
 
 **The `ui` test build on the Pixel (C16).** Nothing in the device build pins a surface in 1c,
-so Home with surfaces is set up with the debug `ui` test build, which pins
-`integration_test/fixtures/hello_surface.json` once per run. Build it for arm64 from
-`ui/android` (after `(cd ui && flutter pub get)`):
+so Home with surfaces is set up with the debug `ui` test build, whose `render_ui_inline_and_pin`
+pins a surface from the chat (the Home fixture define `PIDROID_HELLO_SURFACE` went with
+`home_shows_pinned_surface`, journey audit 2026-12-07). Build it for arm64 from `ui/android`
+(after `(cd ui && flutter pub get)`):
 
 ```sh
-B64="$(base64 -w0 ../integration_test/fixtures/hello_surface.json)"
-./gradlew -Ppidroid.abis=arm64-v8a -Ptarget=integration_test/app_test.dart \
-  "-Pdart-defines=$(printf 'PIDROID_HELLO_SURFACE=%s' "$B64" | base64 -w0)" :app:assembleDebug
+./gradlew -Ppidroid.abis=arm64-v8a -Ptarget=integration_test/app_test.dart :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests: one more pin
+adb logcat -s flutter | grep PidroidTest
 ```
 
 14. **Home cold start (spec §4: 1 s):** on the device build, cold-start the app five times
@@ -568,18 +567,14 @@ the "N more approvals waiting" summary, swiped away and posted again while `more
 comes back silent (`NotificationCompat.setSilent`).
 
 Suite `ui` (plan 1c, not part of `all`) is the Flutter UI test, `ui/integration_test/app_test.dart`:
-`scripts/emulator-selftest.sh ui` builds the debug APK with that file as its Dart entry point and
-the Home fixture `integration_test/fixtures/hello_surface.json` as the define
-`PIDROID_HELLO_SURFACE` (base64), launches the app with no deep link and reads the lines the
+`scripts/emulator-selftest.sh ui` builds the debug APK with that file as its Dart entry point,
+launches the app with no deep link and reads the lines the
 tests log under the tag `flutter` (`flutter : PidroidTest <line>`, same grammar). It needs no
 test driver: `IntegrationTestWidgetsFlutterBinding` runs the tests at launch. In order, on one fresh data directory, against the real core and the in-app mock:
 `set_key_boots` (Settings → Provider key `test-key`; Diagnostics shows `running` within 20 s),
-`home_shows_pinned_surface` (`RustGateway().pinSurface` of the fixture; Home shows it within
-2 s), `approval_inline_allow_once` (`pidroid-tool-write please` from the composer; Chat shows an
+`approval_inline_allow_once` (`pidroid-tool-write please` from the composer; Chat shows an
 `ApprovalCard` for `/files/notes.md`; **Allow**; the `write` row (its view, `Write file`) turns done and `Hello there.`
-appears), `inbox_empty_after_answer` (`Nothing needs you.`), `activity_lists_answer` (Settings →
-Activity lists `ApprovalAnswered`), `budget_roundtrip` (request limit `500` survives
-reopening Budgets), then (plan 1d) `render_ui_inline_and_pin` (`pidroid-render-ui please`; Chat
+appears), then (plan 1d) `render_ui_inline_and_pin` (`pidroid-render-ui please`; Chat
 shows the surface of `anthropic_render_ui.sse`, upstream's `login_form_action`, within 20 s;
 **Pin to Home**; Home shows it), `home_action_starts_turn` (its **Sign In** button on Home; Chat
 shows `Action: sign_in` within 10 s), `new_conversation_isolated` (from the list, **New
@@ -591,10 +586,11 @@ turn whose last message is a user message holding `pidroid-tool-write`, `pidroid
 each field's controller: the binding registers no test text input.
 
 After those, the user journeys (`docs/testing/user-journeys.md`, which maps each journey to its
-test): `instructions_reach_model`, `approval_deny_inline`, `approval_always_and_revoke`,
-`files_search`, `skill_invoke_from_composer` (J28), `web_fetch_html`, `failed_run_retry`, `conversations_manage`,
-`approval_from_notification`, `notify_opens_conversation`, `share_text`, `surface_link`,
-`shared_folder`, `attachments_pick_and_send`, `budget_counts_requests` and `export_restore`. The
+test; 36 in all since the journey audit of 2026-12-07): `approval_always_and_revoke` (with
+Settings → Activity), `skill_invoke_from_composer` (J28), `web_fetch_html`, `failed_run_retry`,
+`conversations_manage`, `approval_from_notification`, `notify_opens_conversation`, `share_text`,
+`surface_link`, `shared_folder`, `attachments_pick_and_send`, … , `budget_limit_and_count` and
+`export_restore`. The
 mock adds the journey markers (`pidroid-call:<tool> <json>`, whose answer echoes the tool's
 result; `pidroid-probe:`, `pidroid-probe-user:`, `pidroid-attach-echo`, `pidroid-fail-runs:`) and serves the test web
 pages under `/page/`, which the debug core reaches as `http://page.test`. What only the device's

@@ -130,6 +130,37 @@ void main() {
     );
   });
 
+  // J10b's long message (moved from the emulator journey `surface_checkbox_toggles`, journey
+  // audit 2026-12-07 #24): a long user message scrolls the feed too, with no inner scroll box.
+  testWidgets('long_user_message_scrolls_the_feed', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem(
+          'u1',
+          ['A long list:', for (var i = 1; i <= 200; i++) 'line $i'].join('\n'),
+        ),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    final feed = find.byType(Scrollable).first;
+    double offset() => tester.state<ScrollableState>(feed).position.pixels;
+    expect(offset(), 0);
+    expect(find.textContaining('line 200'), findsOneWidget);
+    await tester.dragFrom(const Offset(200, 400), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(offset(), greaterThan(100));
+    expect(
+      find.descendant(of: feed, matching: find.byType(SingleChildScrollView)),
+      findsNothing,
+    );
+  });
+
   testWidgets('extension_changes_reload_tool_views', (tester) async {
     final gateway = FakeGateway();
     await pumpChat(
