@@ -1909,8 +1909,10 @@ void journeys() {
     before = await callTool(tester, 'web_fetch', {'url': url});
     await answerWithoutCard(tester, before, 'heron');
 
-    // J8b: another page of the site asks; "Allow site" (1 hour) covers it and its redirect,
-    // and the next fetch of it asks nothing.
+    // J8b's site grant: another page of the site asks; after "Allow site" (1 hour) its fetch
+    // runs with no second card and the next fetch of it asks nothing. This does not prove the
+    // site grant covers the redirect: its target, article.html, already holds J23's page grant
+    // (redirect hops: `web_fetch.rs` `site_once_covers_same_origin_redirect`).
     before = await callTool(tester, 'web_fetch', {'url': moved});
     await answerCard(
       tester,

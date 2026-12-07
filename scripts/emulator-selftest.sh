@@ -554,7 +554,32 @@ case "$SUITE" in
   *) QUIET_S="${QUIET_S:-60}" ;;
 esac
 LAST_LINE=$SECONDS
-MAX_QUIET=0 # the longest gap so far, printed at the end to keep QUIET_S honest
+MAX_QUIET=0  # the longest gap so far, printed at the end to keep QUIET_S honest
+SEEN_LINES=0 # distinct test lines seen (a re-follow's `--tail` brings old lines again)
+# --- quiet watchdog (begin) ---
+# A new distinct test line: the app is not quiet. Distinct, so the lines a re-follow's `--tail`
+# brings again do not count as output.
+note_test_lines() {
+  local seen gap
+  seen=$(sort -u "$LOG" | wc -l)
+  if [ "$seen" -gt "$SEEN_LINES" ]; then
+    gap=$((SECONDS - LAST_LINE))
+    if [ "$gap" -gt "$MAX_QUIET" ]; then MAX_QUIET=$gap; fi
+    LAST_LINE=$SECONDS
+    SEEN_LINES=$seen
+  fi
+}
+# Whether the app has logged no test line for QUIET_S s. Judged only while the log stream is
+# live (it wrote within 10 s; logcat writes every few seconds): while it is stalled the app's
+# lines may be waiting unread, and the re-follow brings them back (`--tail`) after up to 45 s.
+# Better than resetting the clock at a re-follow, which would hide an app that is really stuck
+# behind a stream that keeps stalling; this way the quiet time still counts, and is judged as
+# soon as the stream is live again. The ui suite's first line has its own 90 s check (below).
+quiet_too_long() {
+  if [ "$SUITE" = ui ] && [ "$PRINTED" -eq 0 ]; then return 1; fi
+  [ $((SECONDS - RAW_GREW)) -lt 10 ] && [ $((SECONDS - LAST_LINE)) -ge "$QUIET_S" ]
+}
+# --- quiet watchdog (end) ---
 # Stops the run at once (journey audit Part 2): the rest of the log, the app's last lines, exit 1;
 # the EXIT trap deletes the emulator. The verdict is the one the end of the run would reach.
 fail_fast() {
@@ -562,6 +587,9 @@ fail_fast() {
   node -e "$FILTER" "$RAW" >"$LOG"
   tail -n +$((PRINTED + 1)) "$LOG"
   echo "FAILED (fail-fast, $((SECONDS - LAUNCHED)) s after the launch): $1" >&2
+  local gap=$((SECONDS - LAST_LINE))
+  if [ "$gap" -lt "$MAX_QUIET" ]; then gap=$MAX_QUIET; fi
+  echo "longest gap between test lines (drives excluded): $gap s (QUIET_S $QUIET_S)" >&2
   echo "the app's last log lines:" >&2
   grep -E 'Pidroid|pidroid|flutter|AndroidRuntime|FATAL|ActivityManager: (Kill|Process)' "$RAW" | tail -n 40 >&2 || true
   kill "$LOGS_PID" 2>/dev/null || true
@@ -570,17 +598,13 @@ fail_fast() {
 while :; do
   node -e "$FILTER" "$RAW" >"$LOG"
   tail -n +$((PRINTED + 1)) "$LOG"
-  n_lines=$(wc -l <"$LOG")
-  if [ "$n_lines" -gt "$PRINTED" ]; then
-    if [ $((SECONDS - LAST_LINE)) -gt "$MAX_QUIET" ]; then MAX_QUIET=$((SECONDS - LAST_LINE)); fi
-    LAST_LINE=$SECONDS
-  fi
-  PRINTED=$n_lines
+  note_test_lines
+  PRINTED=$(wc -l <"$LOG")
   grep -q 'SELFTEST DONE' "$LOG" && break
   # A crash or a FAIL stops the run before any new drive: a DRIVE line logged after it is the
   # next test's (seen 2026-12-07: user_stop_pauses' terminate ran after kill_resume's FAIL).
   if grep -q '^CRASH ' "$LOG"; then fail_fast "$PACKAGE crashed"; fi
-  if [ -z "${KEEP_GOING:-}" ] && grep -q '^FAIL ' "$LOG"; then
+  if [ "${KEEP_GOING:-}" != 1 ] && grep -q '^FAIL ' "$LOG"; then
     fail_fast "$(grep -m1 '^FAIL ' "$LOG")"
   fi
   # Each new DRIVE line, once, in order. The loop runs in this shell (input from a process
@@ -640,7 +664,7 @@ while :; do
     STREAM_ENDED=1
     break
   fi
-  if [ $((SECONDS - LAST_LINE)) -ge "$QUIET_S" ]; then
+  if quiet_too_long; then
     fail_fast "no test output for $QUIET_S s (the app is stuck, perhaps behind another app)"
   fi
   [ $((SECONDS - LAUNCHED)) -ge "$TIMEOUT_S" ] && break

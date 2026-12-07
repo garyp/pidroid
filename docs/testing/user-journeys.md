@@ -104,6 +104,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   write runs without a card; Permissions lists the grant (target the path); after Revoke it asks
   again. Deny: the tool row turns Failed, the model gets an error, and a later `read` of the path
   fails (nothing was written).
+- **Walked by:** Allow once `ui:approval_inline_allow_once`; Always and Revoke
+  `ui:approval_always_and_revoke`; Deny on a write card `ui:shared_folder` (since the journey audit of 2026-12-07; the later
+  `read` is the VFS's, desktop `vfs.rs`).
 - **Crosses:** UI (trusted `ApprovalCard`) → frb → core broker (pending approvals in
   `policy.db`, grants, `fs:/files:write`) → JS (`approvals`, Durable park/resume, upstream
   `write`) → VFS.
@@ -136,6 +139,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J6. Read and search files in `/files`
 
+- **Not walked as its own journey since the journey audit of 2026-12-07:** `grep` in `ui:new_conversation_isolated`, `ls`
+  and `grep` of a shared folder in `ui:shared_folder`; `ls`/`find`/`grep` in desktop `fs_search.rs`.
 - **Preconditions:** files written by earlier journeys.
 - **Steps:** turns whose model calls `ls`, `find` and `grep` on `/files`.
 - **Expected:** no approval (`fs:/files:read` is allowed by default); the results name the files
@@ -171,8 +176,11 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J8b. Allow a whole site; a same-site redirect
 
-- **Preconditions:** no grant for `http://page.test` (the test revokes J23's 1-hour page grant
-  on `article.html`, the redirect's target, in Settings → Permissions).
+- **Walked by:** only the site grant, in `ui:web_fetch_html` after J23 (`moved.html`: **1 hour**, **Allow site**;
+  no second card, and the next fetch of it asks nothing; the redirect's target already holds J23's page grant, so
+  this does not prove the site grant covers the hop). The page-only hop card and the
+  local-network card are desktop and widget tests since the journey audit of 2026-12-07 (Coverage).
+- **Preconditions:** no grant for `http://page.test`.
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
   to `/page/article.html`); the card shows `Site options allow any request, not just this page.`
   and no **Allow site and subdomains**; **Once**, then **Allow page**, and the same on the hop's
@@ -194,6 +202,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J8c. Allow a site and its subdomains; a redirect to a subdomain
 
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop `subdomain_grant_*` and widget tests
+  (Coverage).
 - **Preconditions:** no grant for `example.com` (fresh install). `.test` is not in the Public
   Suffix List, so this journey uses `example.com`, a registrable domain, which the debug core
   sends to the mock.
@@ -209,7 +219,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   egress (the hop checked against the grant; origin rewrite to the mock) → JS `web_fetch` hop
   loop → mock web server.
 
-### J9. Attach photos (including HEIC) and a file in the composer
+### J9. Attach a photo and a file in the composer
 
 - **Preconditions:** a JPEG photo in the gallery; a text file in Downloads (a file from PiDroid's
   own providers is refused: F2).
@@ -228,7 +238,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J10. `render_ui` surface: inline, action, pin to Home, action from Home, a checklist, an update in place
 
 - **Steps:** a turn whose model calls `render_ui`; the surface draws inline; **Pin to Home**;
-  Home shows it; tap its button on Home. (J10b) In a new conversation, a surface with a bound
+  Home shows it; tap its button on Home. (J10b, not walked on the emulator since the journey audit of 2026-12-07: widget
+  tests `inline_surface_state_survives_rows_below`, `long_user_message_scrolls_the_feed`) In a new
+  conversation, a surface with a bound
   `CheckBox("Milk", $/milk)`; tap `Milk`; send `hello`; then send a 200-line message and drag
   the feed on it. (J10c) In a new conversation, a `tracker` surface whose **Add task** event
   answers with a `render_ui` update of the same surface; pin it; tap **Add task** on Home.
@@ -264,9 +276,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J11. Open a link from a surface (link card)
 
 - **Steps:** a surface whose button calls `openUrl("tel:5550100")`; tap it; the trusted link card
-  (in a dialog) shows the exact URI; **Deny**; tap again; **Allow** (Once).
-- **Expected:** Deny closes the card and nothing opens; Allow opens the phone app with the
-  number; Back to PiDroid.
+  (in a dialog) shows the exact URI; **Allow** (Once).
+- **Expected:** Allow opens the phone app with the number; Back to PiDroid. Deny (nothing opens,
+  the same link asks again) is desktop `open_url.rs` `deny_opens_nothing_and_asks_again` since
+  the journey audit of 2026-12-07.
 - **Crosses:** UI `openSurfaceLink` → frb `open_link` → core broker (`device:intents.open`,
   pending approval) → Android `DeviceProvider` (`ACTION_VIEW`).
 
@@ -330,9 +343,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J17. Settings: budgets, permissions, activity
 
-- **Steps:** Settings → Budgets (set the requests limit; reopen); Permissions (J3); Activity.
-- **Expected:** the limit survives; `Requests: <n> of 500` counts the day's model requests;
-  Permissions lists and revokes grants; Activity lists `ApprovalAnswered`.
+- **Steps:** Permissions (J3) and Activity in `ui:approval_always_and_revoke`; at the end of the suite,
+  Settings → Budgets: set the requests limit to 500, Save, reopen (`ui:budget_limit_and_count`).
+- **Expected:** Permissions lists and revokes grants; Activity lists `ApprovalAnswered`; the limit
+  survives; `Requests: <n> of 500` counts the day's model requests (at least 20).
 - **Crosses:** UI → frb → core (`ModelBudget`, grants, audit log in `policy.db`).
 
 ### J18. Export and restore
@@ -367,6 +381,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J21. Drawer navigation
 
+- **Not walked as its own journey since the journey audit of 2026-12-07:** every journey navigates through the drawer
+  (`goTo`), `ui:conversations_manage` opens rows and checks titles; widget tests in `shell_test.dart`.
 - **Preconditions:** key set; several conversations (earlier journeys).
 - **Steps:** the hamburger → Home, Inbox, Settings, Chat in turn; the drawer again; open a
   conversation's row.
@@ -382,8 +398,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   the journeys take **A**'s models from `models()` (C21: no provider is special).
 - **Steps:** in a new conversation, tap the stats line (or `Choose model` before it reports); the sheet
   `Choose model` groups the models by provider; search for **A**'s second model, pick it, then its last thinking
-  level; send a probe for its id. Then a conversation whose model pi-ai no longer lists (debug hook): Send; pick
-  the same **A** model. Then Settings → **Default model** → another **A** model and its last level; a new
+  level; send a probe for its id. (Not walked since the journey audit of 2026-12-07: a conversation whose model pi-ai no
+  longer lists, debug hook; Send; pick the same **A** model. Desktop `models.rs` and `model_picker_test.dart`.)
+  Then Settings → **Default model** → another **A** model and its last level; a new
   conversation.
 - **Expected:** the sheet shows **A**'s name as a group header; the line reads
   `<model> · thinking <level>` with the badge `<A name>` before it; the probe is found in the request; after the
@@ -399,6 +416,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J23. Permission request, then fetch
 
+- **Walked by:** `ui:web_fetch_html`, after J8 (since the journey audit of 2026-12-07).
 - **Preconditions:** no grant for `http://page.test` (J8's **Allow page** was Once).
 - **Steps:** a turn whose model calls `request_grant` for `net` on
   `http://page.test/page/article.html` with a reason; the card's **1 hour** (a `request_grant`
@@ -441,12 +459,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** a script copies the shipped example `/resources/examples/extensions/fetch-page`
   (plain `fetch` with the call's signal and `pidroid:html`; no approval code, no declared
   capability) to `/workspace/ext-drafts/fetch-page`; `propose_extension`; Inbox → **Install**;
-  then a turn whose model calls `fetch_page` on `http://page.test/page/moved.html` (a redirect to
-  `article.html`); **Once**, then **Allow page**, on each card.
+  then a turn whose model calls `fetch_page` on `http://page.test/page/article.html`; **Once**, then
+  **Allow page**.
 - **Expected:** the install card reads `Install fetch-page 1.0.0?` and `Tests: passed: 1 test …`;
-  the first request asks on the call's card in the chat (`moved.html`), and the redirect it
-  follows asks on a second card (`article.html`); the answer holds `HTTP 200` and the page's
-  text (`heron waits by the river`); the Inbox stays empty.
+  the request asks on the call's card in the chat (`article.html`); the answer holds `HTTP 200` and the page's
+  text (`heron waits by the river`); the Inbox stays empty. A redirect's hop card is desktop
+  `ext_web_fetch_copy.rs` since the journey audit of 2026-12-07.
 - **Crosses:** JS (`extension-install`, the extension's `fetch` shim naming its call) → core
   (snapshot, sandbox tests, install, egress following the redirect, the broker filing each card)
   → UI (Inbox install card, chat cards) → mock web server → `pidroid:html` (the isolated
@@ -454,6 +472,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J27. An expanded tool row shows the whole call
 
+- **Not walked on the emulator since the journey audit of 2026-12-07:** `conversation_test.dart`
+  `expanded_row_shows_full_name_and_args`.
 - **Preconditions:** key set.
 - **Steps:** a turn whose model calls `read` on `/resources/skills/a2ui/SKILL.md`; the row's
   **Show output**.
@@ -488,13 +508,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `Check every item.`) in the shared Downloads, put there through the debug channel.
 - **Steps:** Settings → Skills → **Import**; in the document picker Show roots → Downloads →
   `j29-skill.zip`; the review screen shows `j29-checklist` and the `SKILL.md` text; **Turn on**.
-  In a new conversation `pidroid-probe:<name>j29-checklist`. In another,
-  `pidroid-call:edit` appending one character to `/files/skills/j29-checklist/SKILL.md` (the
-  write card, Allow, Once; the frontmatter is kept, preflight F11). In another, the probe again.
-  Settings → Skills; **Review**; **Turn on**; the probe again in a new conversation.
-- **Expected:** after the first Turn on the row's chip is `On` and the probe answers
-  `Probe found`; after the edit, `Probe missing` and the chip `Changed since review`; the review
-  shows the edited text; after Turn on, `On` and `Probe found` again.
+  In a new conversation `pidroid-probe:<name>j29-checklist`.
+- **Expected:** after Turn on the row's chip is `On` and the probe answers `Probe found`. An edit
+  through the agent's tools (`Probe missing`, `Changed since review`, the re-review) is desktop
+  `skills.rs` and `skills_page_test.dart` since the journey audit of 2026-12-07.
 - **Crosses:** host document picker → Kotlin staging → frb `import_skill` → core (`read_archive`:
   zip's `enclosed_name` and PiDroid's own path and size checks, staged in memory) → UI review
   screen → frb `approve_skill` (`replace_at`, read back, record) → JS (`skillsChanged` rescans: the
@@ -527,14 +544,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `skills/trip-notes/SKILL.md`; text only) to `/workspace/ext-drafts/skill-pack/` (no card: the
   workspace); `pidroid-call:propose_extension {"name": "skill-pack"}`; Inbox →
   `Install skill-pack 1.0.0?` → **Install**. In a new conversation
-  `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`; then
-  `pidroid-call:read` of that path and `pidroid-call:write` `/extensions/skill-pack/1.0.0/x.md`;
-  then Settings → Skills.
+  `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`.
 - **Expected:** the card lists `trip-notes: Keep notes for a trip…` and `Installing adds these
   skills. Their files are shown above.`; after Install the card is gone and the probe answers
-  `Probe found`; the read returns the skill's text with no card; the write ends
-  `CapabilityDenied` with no card; Settings shows the row `trip-notes`, `On`, `From extension
-  skill-pack 1.0.0`, and no Delete. The mock searches the request as JSON text with `/` written
+  `Probe found`. Reading the installed files (no card), the refused write (`CapabilityDenied`, no
+  card) and the Skills row (`From extension skill-pack 1.0.0`, no Delete) are desktop `ext_skills.rs`
+  and `skills_page_test.dart` since the journey audit of 2026-12-07. The mock searches the request as JSON text with `/` written
   as is, so the needle may hold a path.
 - **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
   upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
@@ -552,14 +567,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `http://mcp.test/mcp`, `Token (optional)` `j32-token`, `On my local network` on; **Save**. Open
   the server. In a new conversation `pidroid-call:tool_search {"query":"mocktest note"}`, then
   `pidroid-call:mcp__mocktest__echo {"text":"J32-ECHO"}`, then
-  `pidroid-call:mcp__mocktest__add_note {"text":"J32-NOTE"}` (Allow once), then
-  `pidroid-mcp-count` and `pidroid-probe:j32-token`.
+  `pidroid-call:mcp__mocktest__add_note {"text":"J32-NOTE"}` (Allow once).
 - **Expected:** the tile shows `Connected · 2 tools`; the server view shows `echo` as `Runs without
   asking (the server marks it read-only)` and `add_note` as `Asks first`. The echo is answered
   with no card, `Tool result: J32-ECHO`; the note's card shows `mocktest`, `add_note` and
-  `{"text":"J32-NOTE"}`, and after Allow once `Tool result: Noted: J32-NOTE`. The mock answered 2
-  tool calls (`MCP calls: 2`); the token is nowhere in the app's screens or the model's request
-  (`Probe missing`); the Inbox stays empty.
+  `{"text":"J32-NOTE"}`, and after Allow once `Tool result: Noted: J32-NOTE`; the token shows on no
+  screen; the Inbox stays empty. That each call reached the server once and the token never
+  reaches the model is desktop `mcp_http.rs` `token_reaches_server_never_js` since the journey audit of 2026-12-07.
 - **Crosses:** UI (Settings → MCP servers) → frb `save_mcp_server` (the token sealed) → JS
   (pi-mcp, one extension per server) → egress (the configured endpoint, the bearer header added,
   the `tools/list` observer) → mock `/mcp`; the agent's `tool_search` loads the deferred tools;
@@ -567,6 +581,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J33. An MCP server that is down
 
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop `mcp_http.rs` and
+  `mcp_servers_page_test.dart` (Coverage).
 - **Preconditions:** the J32 data dir.
 - **Steps:** Settings → MCP servers → **Add server**: `down` at `http://mcp.test/mcp-down` (the
   mock answers 503), `On my local network` on; **Save**. Inbox. A plain turn in a new
@@ -581,7 +597,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J34. Make a prompt and use it
 
-- **Preconditions:** the J33 data dir.
+- **Preconditions:** the J32 data dir.
 - **Steps:** a new conversation; `pidroid-call:write {"path":"/files/prompts/j34.md","content":
   "---\ndescription: Journey 34 prompt\nargument-hint: <marker>\n---\n$1 (J34-EXPANDED)\n"}`; the
   write card, **Allow** Once. The composer's `/` button (**Prompts and skills**) → the sheet's
@@ -634,9 +650,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** the J36 data dir; **A** keyed (J1), the default an **A** model (J22). **B** is the harness's
   second journey row (`PIDROID_JOURNEY_B`, default `baseten`; `journeyRows`). The debug core sends every built-in
   origin and `http://llm.test` to the in-app mock, whose plain answer ends ` (auth <ok|none|wrong>)`: whether the
-  request's own API header held `test-key`. J37–J39 need two shipped built-ins: with fewer they fail at once (no
-  custom stand-in: it would hold the mock's origin J38's `lan` needs, and keyless it never reaches J39's no-key
-  picker).
+  request's own API header held `test-key`. J37 needs two shipped built-ins: with fewer it fails at once (no
+  custom stand-in: it would hold the mock's origin J38's `lan` needs).
 - **Steps:** Settings → Providers → **B** → `API key` `test-key` → Save key; a new conversation; tap the stats line;
   search **B**'s name; pick **B**'s first listed model and its first level; close the sheet; send `hi`.
 - **Expected:** `Key saved.`; the picker shows **B**'s group header; the answer holds `auth ok`; the stats line's
@@ -659,10 +674,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (`CustomProviderPage`, `FetchModelsSheet`) → frb `save_custom_provider`,
   `fetch_provider_models`, `add_provider_models` → core (`providers.json`, the custom route and its local-network
   opening, the budget) → JS (`openai-completions`) → mock (`GET /v1/models`, the turn).
+- **Afterwards:** `lan` stays for the rest of the suite: the backup leaves the keys out, so after the restore `lan`
+  is the usable provider that `export_restore`'s continuation finds running.
 
 ### J39. A provider loses its key: no fallback
 
-- **Preconditions:** the J38 data dir (J37's conversation on **B**, `lan` with two models).
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop and widget tests (Coverage).
+- **Preconditions (when it ran):** J37's conversation on **B**, `lan` with two models.
 - **Steps:** Settings → Providers → **B** → **Remove key** → **Remove**; open J37's conversation (`hi`) from the drawer; send; in the required picker pick an
   **A** model; Continue. Then Settings → Default model → `lan-a`; Settings → Providers → `lan` → **Delete
   provider** → **Delete**; the drawer's **New conversation**; pick an **A** model (`Also make this the default`
@@ -677,19 +695,21 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J40. Custom provider rules
 
-- **Preconditions:** the J39 data dir (no custom provider holds `http://llm.test`).
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop and widget tests (Coverage).
+- **Preconditions (when it ran):** no custom provider holds `http://llm.test`.
 - **Steps:** Settings → Providers → **Add custom provider**: `rules`, `http://llm.test/v1`, On my local network
   off; Save. On my local network on; **Add model** `library/llava@q4`; Save. `Base URL`
   `https://<A's origin host>/v1`; Save. Then **Delete provider** → **Delete**.
 - **Expected:** the first Save shows `A plain http URL needs On my local network` under the form; the second
   `Provider saved.` with the model row `library/llava@q4`; the third `<A name> already uses this server; use it, or
-  change the URL` (C3). The delete frees the mock's origin for J41.
+  change the URL` (C3).
 - **Crosses:** UI (`CustomProviderPage`, the model form) → frb `save_custom_provider` → core (the save rules:
   URL, widened model ids, taken origins).
 
 ### J41. No built-in key at all
 
-- **Preconditions:** the J40 data dir. The spec's J41 starts from a fresh install; the `ui` suite has no data reset
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop and widget tests (Coverage).
+- **Preconditions (when it ran):** the spec's J41 starts from a fresh install; the `ui` suite has no data reset
   short of a reinstall, so the journey removes every built-in key instead (**A**'s; J39 removed **B**'s), which
   leaves the same state for providers: no built-in usable, only `lan`.
 - **Steps:** Settings → Providers → add `lan` as in J38 (Fetch models, Add 2); then every built-in with a key →
@@ -705,7 +725,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J42. Sign in with OpenRouter
 
-- **Preconditions:** the J41 data dir (no built-in credential; the default model is `lan-a`).
+- **Preconditions:** the J38 data dir: **A** (J1) and **B** (J37) keyed, `lan` set up, the default an **A**
+  model (J22); OpenRouter has no credential.
 - **Steps:** Settings → Providers → OpenRouter → `Sign in with OpenRouter`. Then `DRIVE` taps `Allow` in the
   browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
   `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
@@ -719,17 +740,18 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J43. Sign in with ChatGPT
 
 - **Preconditions:** J42's data dir (OpenRouter signed in; OpenAI has no credential).
-- **Steps:** Settings → Providers → OpenAI → `Sign in with ChatGPT`. `DRIVE` waits for the mock's `Allow` and
-  presses Back, so the app returns with the waiting sheet open; tap `Cancel`. Start again; `DRIVE` presses `Allow`,
-  then `Return to PiDroid` (as J42). Then a new conversation, an OpenAI model, send `hello chatgpt`.
-- **Expected:** `Sign-in cancelled.`, and the cancel frees port 1455 (the second start succeeds); `Signed in to
-  OpenAI.`; the status is `Signed in`; the answer holds `auth ok`.
+- **Steps:** Settings → Providers → OpenAI → `Sign in with ChatGPT`; `DRIVE` presses `Allow`, then `Return to
+  PiDroid` (as J42). Then a new conversation, an OpenAI model, send `hello chatgpt`.
+- **Expected:** `Signed in to OpenAI.`; the status is `Signed in`; the answer holds `auth ok`. Cancelling from the
+  waiting sheet (`Sign-in cancelled.`, port 1455 freed) is desktop `signin_app.rs` `cancel_ends_and_frees_port`
+  and `sign_in_sheet_test.dart` since the journey audit of 2026-12-07.
 - **Crosses:** UI → frb → core (session, fixed-port listener, token exchange, refresh) → Android (`SignInService`,
   Custom Tab, `SignInReturnActivity`) → Chrome → mock.
 
 ### J44. A sign-in that expires again
 
-- **Preconditions:** J43's data dir and conversation.
+- **Not walked on the emulator since the journey audit of 2026-12-07:** desktop and widget tests (Coverage).
+- **Preconditions (when it ran):** J43's data dir and conversation.
 - **Steps:** debug op `mockArmOAuth` `expires_in` 60, then sign in with ChatGPT as in J43 (the same method: no replace
   dialog). `mockArmOAuth` `invalid_grant`. Open J43's conversation and send `hello expired`, then send again and
   `Cancel` the required picker. Providers → OpenAI. Reset `expires_in` to 3600, sign in again; send in the same conversation.
@@ -741,13 +763,14 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J45. Sign out of both
 
-- **Preconditions:** J44's data dir (OpenRouter and OpenAI signed in).
+- **Preconditions:** J43's data dir (OpenRouter and OpenAI signed in).
 - **Steps:** Settings → Providers → OpenRouter → `Sign out`; the dialog shows `Sign out of OpenRouter?` and the line
   that the key stays on the OpenRouter account; `Sign out`. OpenAI → `Sign out` (no key line) → `Sign out`. Then open
   J42's and J43's conversations and send in each (`Cancel` closes each required picker).
 - **Expected:** `Signed out of OpenRouter.` and `Signed out of OpenAI.`; both statuses `No key`; each conversation opens
   the required picker with `This conversation's provider has no key. Add one in Settings → Providers, or choose
-  another model.` No built-in credential is left for `export_restore`.
+  another model.` (Since the journey audit of 2026-12-07 the one end-to-end proof of this picker; **A** and **B** keep their
+  keys.)
 - **Crosses:** UI → frb → core (sign-out, the registry) → the required picker.
 
 ## Coverage
@@ -763,7 +786,12 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-07, run.cloud API 36, plan 2h Task 14, the phase end): `ui` 53 of 53 (failed=0, expected=53) at
+Last runs (2026-12-07, run.cloud API 36, after the journey audit; d0a2392's code): `ui` 36 of 36 (failed=0,
+expected=36) in 838 s with the build (11m39s on the device), all 19 drives OK, longest gap between test lines 28 s
+(`sign_out_both`); `all` 45 of 45 (failed=0) at 3a56169's code in 239 s with an incremental build, longest gap 11 s,
+`kill_resume_via_alarm` kill to answered 18,788 ms (the alarm 8.0 s after the kill; 68,775 ms with the release
+heartbeat). The same day's `ui` 53 of 53 before the audit's cleanup took 1,122 s with the build.
+Before (2026-12-07, run.cloud API 36, plan 2h Task 14, the phase end): `ui` 53 of 53 (failed=0, expected=53) at
 acf495d, 30m04s with the build (about 16 minutes on the device), all 23 drives OK; J1 (`set_key_boots`), J22, J37–J41
 and J42–J45 (`sign_in_openrouter`, `sign_in_chatgpt`, `sign_in_expired_again`, `sign_out_both`) pass. `all` 45 of 45
 (failed=0) at acf495d in 4m51s, both drives OK, `lifecycle/signInService` included. `perf` 5 of 5: `bootMs` medians of
@@ -864,7 +892,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated` (grep), `ui:shared_folder` (ls, grep); `ui:files_search` left (journey audit 2026-12-07): `fs_search.rs` `grep_finds_in_files` and the rest of that file |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
 | J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page; then J23 and J8b's site grant in the same journey) |
-| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow site, 1 hour: the redirect followed, the next fetch asks nothing). `ui:web_site_grant_and_redirect` left (journey audit 2026-12-07): the hop's card, the local-network card are `web_fetch.rs` `page_once_redirect_asks_for_hop`, `site_once_covers_same_origin_redirect`, `redirect_to_private_literal_asks_local_card` and `approval_card_test.dart` `page_card_buttons`, `local_network_once_or_deny` |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow site, 1 hour: no second card, the next fetch asks nothing; the hop's target already holds J23's page grant). `ui:web_site_grant_and_redirect` left (journey audit 2026-12-07): the hop's card, the local-network card are `web_fetch.rs` `page_once_redirect_asks_for_hop`, `site_once_covers_same_origin_redirect`, `redirect_to_private_literal_asks_local_card` and `approval_card_test.dart` `page_card_buttons`, `local_network_once_or_deny` |
 | J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | desktop and widget only (journey audit 2026-12-07): `web_fetch.rs`/`broker.rs` `subdomain_grant_*`, `approval_card_test.dart` `subdomain_button_hidden_without_domain`, `card_shows_full_url_once` |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` (a photo and a text file); HEIC: `all/images` `image_heif_avif`, `PlatformImagesTest.kt` (journey audit 2026-12-07) |
 | J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10c update in place: `ui:surface_updates_in_place`. J10b (`ui:surface_checkbox_toggles`) left (journey audit 2026-12-07): `inline_surface_test.dart` `inline_surface_state_survives_rows_below`, `conversation_test.dart` `long_user_message_scrolls_the_feed` (new) |
@@ -944,8 +972,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
   the emulator has no lock set, so the shade test covers the unlocked path only.
 - A share or link answered from the lock screen (28): needs a locked device.
 - A HEIC straight from the photo picker (33): run.cloud's `upload-media` takes JPEG, PNG and MP4
-  only, so the journey picks its HEIC through the document picker; a camera HEIC/AVIF and a 50 MP
-  HEIC stay on the Pixel.
+  only; the emulator prepares a HEIC directly (`all/images` `image_heif_avif`), and since the
+  journey audit of 2026-12-07 J9 picks no HEIC. A camera HEIC/AVIF and a 50 MP HEIC stay on the
+  Pixel.
 - Process death while a picker is up (21) and rotation during a restore (13).
 - An Inbox `RunFailed` notice from a crashed run: needs four runtime crashes mid-stream; covered on
   the desktop by `core/pidroid-core/tests/retry.rs` (and the Retry button by widget tests).
