@@ -155,6 +155,9 @@ use crate::runtime::{refuse_bufs, HostFn, Message};
 use mcp::{McpHop, Observer};
 use routes::{EgressRoutes, ModelRoute};
 
+/// The request header that names the provider a model request is for (Phase 2i): JS puts it on every custom
+/// model's requests (`runtime-js/src/providers.ts` `PROVIDER_TAG`) and Rust's own model fetch sends it too.
+pub const PROVIDER_TAG: &str = "x-pidroid-provider";
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
 /// Added to a `CapabilityRequired` refusal of a fetch that names no live tool call (owner

@@ -87,8 +87,23 @@ test("custom_model_defaults_match_upstream", () => {
     for (const f of ["id", "name", "api", "provider", "baseUrl", "reasoning", "input", "contextWindow", "cost"]) {
       assert.deepEqual(m[f], c.upstream[f], `${c.label}: ${f}`);
     }
+    // The other divergence (Phase 2i): the model names its provider in the tag header.
+    assert.deepEqual(m.headers, { "x-pidroid-provider": c.providerId }, `${c.label}: headers`);
     // The one divergence (spec Caps table): maxTokens is cut to the context window.
     assert.equal(m.maxTokens, Math.min(c.upstream.maxTokens, c.upstream.contextWindow), `${c.label}: maxTokens`);
+  }
+});
+
+test("custom_model_carries_tag", async () => {
+  const set = new ProviderSet();
+  const keyed = { id: "custom-k", kind: "custom", name: "k", baseUrl: "http://192.168.1.20:8080/v1", env: "PIDROID_PROVIDER_6B", placeholder: "pidroid-secret:provider-custom-k", models: [{ id: "m" }] };
+  const keyless = { id: "custom-n", kind: "custom", name: "n", baseUrl: "http://192.168.1.20:8081/v1", models: [{ id: "m" }] };
+  set.apply([keyed, keyless]);
+  for (const id of ["custom-k", "custom-n"]) {
+    const model = set.models.getModel(id, "m");
+    const { auth } = await set.models.getAuth(model);
+    assert.equal(auth.headers["x-pidroid-provider"], id, `${id}: the tag rides on the request headers`);
+    if (id === "custom-n") assert.equal(auth.headers.Authorization, null, "keyless keeps its Authorization removal");
   }
 });
 

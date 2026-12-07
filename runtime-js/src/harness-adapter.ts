@@ -111,7 +111,7 @@ import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isPar
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
 import { installOAuthStubs } from "./oauth-stubs.ts";
-import { ProviderSet, chatModels, resolveChoice } from "./providers.ts";
+import { PROVIDER_TAG, ProviderSet, chatModels, resolveChoice } from "./providers.ts";
 import type { AgentChoice, BootProvider, ModelInfo } from "./providers.ts";
 
 /**
@@ -1489,14 +1489,14 @@ let debugModelConversation: string | undefined;
  * Where the test provider's next call goes (C19): the provider of the conversation that made it (its `pi.agent`, else
  * the stored default's), with that provider's base URL, key slot (its model's API) and placeholder.
  */
-async function debugTarget(): Promise<{ baseUrl: string; header: string; prefix: string; placeholder: string | undefined }> {
+async function debugTarget(): Promise<{ baseUrl: string; header: string; prefix: string; placeholder: string | undefined; tag: string }> {
   const choice = debugModelConversation === undefined ? null : await conversationAgent(debugModelConversation).catch(() => null);
   const ref = choice ? { provider: choice.provider, modelId: choice.modelId } : agentOptions?.model;
   const model = ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
   if (!ref || !model) throw new Error("the test provider has no conversation provider to follow");
   const slot = DEBUG_SLOTS[model.api];
   if (!slot) throw new Error(`no key slot for ${model.api}`);
-  return { baseUrl: model.baseUrl, header: slot[0], prefix: slot[1], placeholder: providerSet?.placeholder(ref.provider) };
+  return { baseUrl: model.baseUrl, header: slot[0], prefix: slot[1], placeholder: providerSet?.placeholder(ref.provider), tag: ref.provider };
 }
 
 /** POSTs `body` as JSON to [`debugTarget`]'s `path` with its placeholder in its slot; resolves with the JSON reply. */
@@ -1504,7 +1504,7 @@ async function debugProviderPost(path: string, body: unknown, signal: AbortSigna
   const t = await debugTarget();
   const res = await fetch(`${t.baseUrl.replace(/\/+$/u, "")}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(t.placeholder === undefined ? {} : { [t.header]: `${t.prefix}${t.placeholder}` }) },
+    headers: { "content-type": "application/json", [PROVIDER_TAG]: t.tag, ...(t.placeholder === undefined ? {} : { [t.header]: `${t.prefix}${t.placeholder}` }) },
     body: JSON.stringify(body),
     ...(signal === undefined ? {} : { signal }),
   });

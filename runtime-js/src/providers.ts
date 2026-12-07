@@ -24,6 +24,13 @@ export type CustomModelDef = { id: string; name?: string; contextWindow?: number
 /** A custom provider as Rust passes it: `id` is `custom-<name>`; `env` absent means keyless. */
 export type CustomProviderDef = { id: string; name: string; baseUrl: string; env?: string; models: CustomModelDef[] };
 
+/**
+ * The header every custom model carries, naming its provider (Phase 2i): egress attributes a request to a provider by
+ * this tag, not by address. pi-ai sends model headers on every chat, classifier and image request (`dist/models.js`
+ * L355–361 `getAuth`, L450 `applyAuth`); provider-level headers are never sent (L605).
+ */
+export const PROVIDER_TAG = "x-pidroid-provider";
+
 /** upstream `modelFromJson`'s defaults for the fields PiDroid does not let the user set. */
 const DEFAULT_CONTEXT_WINDOW = 128000;
 const DEFAULT_MAX_TOKENS = 16384;
@@ -31,9 +38,10 @@ const DEFAULT_MAX_TOKENS = 16384;
 /**
  * A port of pi-coding-agent 1.8.0's `modelFromJson` (`dist/core/provider-composer.js` L84–117) for the subset a custom
  * model has: `name` defaults to the id, `reasoning: false`, `input: ["text"]`, zero cost, `contextWindow: 128000`,
- * `maxTokens: 16384`, `api: "openai-completions"` (the provider's API), no headers or compat. One difference, from the
- * spec's Caps table: `maxTokens` is cut to the context window, so a small local model is not asked for more output
- * than it can hold (upstream keeps 16384).
+ * `maxTokens: 16384`, `api: "openai-completions"` (the provider's API), no compat. Two differences: `headers` is
+ * `{ [PROVIDER_TAG]: providerId }` (upstream's `modelFromJson` sets headers only from the model's own config; README
+ * L1456 documents per-model `headers`), and, from the spec's Caps table, `maxTokens` is cut to the context window, so a small local model is not
+ * asked for more output than it can hold (upstream keeps 16384).
  */
 export function customModel(providerId: string, baseUrl: string, m: CustomModelDef): Model<"openai-completions"> {
   const contextWindow = m.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
@@ -48,6 +56,7 @@ export function customModel(providerId: string, baseUrl: string, m: CustomModelD
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens: Math.min(DEFAULT_MAX_TOKENS, contextWindow),
+    headers: { [PROVIDER_TAG]: providerId },
   };
 }
 

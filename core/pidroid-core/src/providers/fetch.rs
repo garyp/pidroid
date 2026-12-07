@@ -17,6 +17,9 @@
 //! `GET /models`, which Ollama, vLLM and LM Studio serve on their OpenAI-compatible base path);
 //! other fields are ignored. pi-ai has no model listing of its own for `openai-completions`
 //! providers (spec decision 4), so this is Rust's.
+//!
+//! Every hop carries the provider tag ([`PROVIDER_TAG`], Phase 2i), the same header JS puts on a custom model's
+//! requests, so egress can attribute the request to the provider by tag rather than by address.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -26,7 +29,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::custom::CustomProvider;
-use crate::egress::{EgressError, PrivateFetch};
+use crate::egress::{EgressError, PrivateFetch, PROVIDER_TAG};
 use crate::models::valid_model_id;
 
 /// The whole fetch, head and body (pi-ai's OpenRouter timeout, `providers/openrouter.js` L13).
@@ -87,15 +90,13 @@ pub async fn fetch_models(
 ) -> Result<FetchedModels, String> {
     let deadline = tokio::time::Instant::now() + FETCH_TIMEOUT;
     let url = format!("{}/models", p.base_url);
-    let headers = match placeholder {
-        Some(ph) => p
-            .binding()
-            .auths
-            .first()
-            .map(|slot| vec![(slot.header.clone(), format!("{}{ph}", slot.prefix))])
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
+    // Every hop names its provider (Phase 2i); the key's placeholder rides in its slot when there is one.
+    let mut headers = vec![(PROVIDER_TAG.to_owned(), p.id())];
+    if let Some(ph) = placeholder {
+        if let Some(slot) = p.binding().auths.first() {
+            headers.push((slot.header.clone(), format!("{}{ph}", slot.prefix)));
+        }
+    }
     let route = p.route();
     let mut current = url;
     let mut hops = 0;
