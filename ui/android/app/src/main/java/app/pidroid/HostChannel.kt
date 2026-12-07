@@ -231,7 +231,8 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
 
     /**
      * Provider sign-in (plan 2h Task 10): starts [SignInService], then opens [url] in a Custom
-     * Tab, or in the default browser when none supports them. Runs on the main thread, from the
+     * Tab of the browser that supports them (pinned to its package), or in the default browser
+     * when none does. Runs on the main thread, from the
      * visible activity (a foreground service may only start from one). With no app to open
      * it, the service is stopped again and the error is `no_browser`.
      */
@@ -246,8 +247,13 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
             throw failure("Could not start the sign-in service: ${e.message ?: e}")
         }
         try {
-            if (CustomTabsClient.getPackageName(activity, null) != null) {
-                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+            val browser = CustomTabsClient.getPackageName(activity, null)
+            if (browser != null) {
+                // Pinned to that browser, so an app that handles the provider's links cannot
+                // take the authorize URL (final review M2).
+                val tab = CustomTabsIntent.Builder().build()
+                tab.intent.setPackage(browser)
+                tab.launchUrl(activity, uri)
             } else {
                 activity.startActivity(
                     Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE),
