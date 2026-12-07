@@ -3730,11 +3730,13 @@ void journeys() {
     await openProvider(tester, name);
     final away = _lifecycle.away;
     // The browser's own screens: Chrome's first-run buttons when they show, the mock's
-    // `Allow`, then the listener's success page and its link back to the app.
+    // `Allow`, then the listener's success page and its link back to the app. The page's links
+    // by keyboard (`press`): Chrome reports a web node's bounds in CSS pixels from the web
+    // view's corner, so a tap at them misses (seen on the emulator 2026-12-07).
     drive(
       'tap? Use without an account ; tap? No thanks ; tap? Accept & continue ; '
-      'tap Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
-      'tap Return to PiDroid',
+      'press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
+      'press Return to PiDroid',
     );
     // The waiting sheet's progress never settles: frames are pumped by time from here on.
     await tapAway(tester, find.widgetWithText(ListTile, 'Sign in with $name'));

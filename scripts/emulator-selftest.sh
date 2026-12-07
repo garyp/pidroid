@@ -479,11 +479,19 @@ RAW_SIZE=0
 RAW_GREW=$SECONDS
 
 launch
-# The display size for the drives' taps (find_node), from the app's own full-screen window.
+# The display size for the drives' taps (find_node), from the app's own full-screen window: its
+# root node's bounds. The tree's `screen` is not used: it read 1337x2400 and 1151x2400 for a
+# few seconds after the launch on a 1080x2400 emulator (2026-12-07), and a run that took that
+# size aimed every drive tap at 0.81 of its x, which missed J9's `plan.txt` in the picker's
+# second column (the "J9 picker flake" of plans 2f and 2g).
 sleep 3
 DISPLAY_SIZE="$("$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
-  try { const s = JSON.parse(require("fs").readFileSync(0, "utf8")).screen; console.log(s.width + "x" + s.height); }
-  catch { console.log(""); }' || true)"
+  try {
+    const t = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const w = (t.roots ?? []).find((n) => n.native?.packageName === process.argv[1] && n.bounds?.width > 0);
+    const s = w ? { width: w.bounds.x + w.bounds.width, height: w.bounds.y + w.bounds.height } : t.screen;
+    console.log(s.width + "x" + s.height);
+  } catch { console.log(""); }' "$PACKAGE" || true)"
 echo "display $DISPLAY_SIZE" >&2
 # After the launch retries: the timeouts count from the launch that worked.
 LAUNCHED=$SECONDS

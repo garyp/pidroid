@@ -707,7 +707,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** Settings → Providers → OpenRouter → `Sign in with OpenRouter`. Then `DRIVE` taps `Allow` in the
   browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
   `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
-  and `DRIVE` taps `Return to PiDroid`. Then a new conversation, pick an OpenRouter model, and send `hello`.
+  and `DRIVE` taps `Return to PiDroid`. The two links are reached by keyboard (`press`: Tab, then Enter): Chrome
+  reports a web node's bounds in CSS pixels from the web view's corner, so a tap at them misses. Then a new conversation, pick an OpenRouter model, and send `hello`.
   Until plan 2h Task 13 moves it into J45, the journey ends by signing out of OpenRouter (`Sign out` → `Sign out`),
   so the export check still sees J41's providers.
 - **Expected:** `Signed in to OpenRouter.`; the status is `Signed in`; the answer holds `auth ok`. After the sign-out,
