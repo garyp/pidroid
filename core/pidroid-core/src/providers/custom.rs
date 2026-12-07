@@ -1,5 +1,5 @@
-//! Custom providers, `<data>/config/providers.json` (spec "Custom providers (Rust)", C3, C8,
-//! C16, C18; plan 2g Decisions 7, 18).
+//! Custom providers, `<data>/config/providers.json` (spec "Custom providers (Rust)", C8,
+//! C16, C18; the 2i save rules; plan 2g Decisions 7, 18).
 //!
 //! ```json
 //! {"version":1,"providers":[

@@ -222,7 +222,7 @@ impl McpStore {
     /// Checks a [`Self::save`] of `s` without writing anything: the server as it would be
     /// stored and what the save changes, so the caller can act on it before the store does.
     /// `taken` holds the `(origin, owner name)` of every model provider: a server on one of
-    /// those origins is refused (spec 2g C3: one origin, one owner).
+    /// those origins is refused (Phase 2i Q5: a provider and an MCP server never share an origin).
     pub fn prepare(
         &self,
         s: McpServer,

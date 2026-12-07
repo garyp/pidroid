@@ -1,5 +1,5 @@
-//! Settings → Providers (plan 2g Task 4, Decision 13; spec "Custom providers (Rust)", C3, C4,
-//! C18, C20). The built-ins are the table's rows; the custom providers are `config/providers.json`
+//! Settings → Providers (plan 2g Task 4, Decision 13; spec "Custom providers (Rust)", C4,
+//! C18, C20; the 2i save rules). The built-ins are the table's rows; the custom providers are `config/providers.json`
 //! ([`CustomStore`]); each key is the secret `provider-<id>`. Every view and change goes through
 //! one [`Registry`] built from both and the stored credentials.
 //!
@@ -168,7 +168,7 @@ impl App {
 
     /// Adds custom provider `input` (`original` is `None`) or replaces provider `original`,
     /// whose name it must keep (C18). In order: the key's rule (an empty key is none) and every
-    /// save rule ([`CustomStore::prepare`], with the built-ins' and MCP servers' origins, C3)
+    /// save rule ([`CustomStore::prepare`], with the MCP servers' origins, and the built-ins' for On my local network, 2i Q4, Q5)
     /// are checked; `providers.json` is written; then the key is written, or removed when it is
     /// not the provider's any more ([`crate::providers::custom::PreparedSave::drops_key`]) or
     /// the provider takes none, or kept when none is given; a dropped key is removed before a

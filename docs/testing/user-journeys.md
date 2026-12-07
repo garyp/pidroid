@@ -701,10 +701,11 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   off; Save. On my local network on; **Add model** `library/llava@q4`; Save. `Base URL`
   `https://<A's origin host>/v1`; Save. Then **Delete provider** → **Delete**.
 - **Expected:** the first Save shows `A plain http URL needs On my local network` under the form; the second
-  `Provider saved.` with the model row `library/llava@q4`; the third `<A name> already uses this server; use it, or
-  change the URL` (C3).
+  `Provider saved.` with the model row `library/llava@q4`; the third (On my local network still on, on a built-in's
+  server) `On my local network can't be used with <A name>'s server` (2i Q4, Q5; before 2i, `<A name> already uses
+  this server` (C3)).
 - **Crosses:** UI (`CustomProviderPage`, the model form) → frb `save_custom_provider` → core (the save rules:
-  URL, widened model ids, taken origins).
+  URL, widened model ids, MCP origins, local network on a built-in's origin).
 
 ### J41. No built-in key at all
 

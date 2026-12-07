@@ -1281,7 +1281,8 @@ impl Inner {
 
     /// The `net:`/`model:` part of [`Self::authorize_hop`]: everything but the MCP endpoint
     /// rule. `metered`: `origin` is a route's; `route`: the hop's claimed route
-    /// ([`Self::claimed_route`]), `None` on a pinned hop.
+    /// ([`Self::claimed_route`]), `None` on a pinned hop or a hop that names no provider and is on
+    /// no route (it goes by `net:`).
     #[allow(clippy::too_many_arguments)]
     async fn authorize_origin(
         &self,
