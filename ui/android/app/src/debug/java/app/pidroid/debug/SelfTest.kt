@@ -80,8 +80,13 @@ object SelfTest {
     private const val PROBE_ALIAS = "pidroid-selftest-wrap"
     /** The dummy provider key of every self-test; never a real key. */
     private const val TEST_KEY = "test-key"
-    /** The spec §4 recovery target after a kill (outside Doze), from the kill to the answer. */
-    private const val RECOVERY_MS = 90_000L
+    /**
+     * The spec §4 recovery target after a kill (outside Doze), from the kill to the answer, is
+     * 90 s with the release heartbeat (60 s). The debug APK's heartbeat is ~10 s (`jni/mod.rs`,
+     * read through the `heartbeat` op), so its runs are held to a tighter bound; they no longer
+     * time the release wait, which `waker.rs` pins in a unit test (journey audit Part 3).
+     */
+    private const val RECOVERY_MS = 40_000L
 
     /** The results so far of the run in progress. */
     private class Counts(var passed: Int = 0, var failed: Int = 0)
@@ -549,7 +554,8 @@ object SelfTest {
 
     /**
      * During a stalled turn the service runs, the wakelock is held and the heartbeat alarm is
-     * armed ~60 s ahead (55–61 s as read here).
+     * armed one heartbeat ahead: the debug APK's (`heartbeat` op, ~10 s), less up to a tick and a
+     * slow poll as read here.
      */
     private fun activeTurnArmsHeartbeat(ctx: Ctx) {
         storeTestKey()
@@ -568,12 +574,18 @@ object SelfTest {
                 AgentService.running && Waker.wakelockHeld() && Waker.armedAtMs(ctx.context) != null
             }
             val ahead = Waker.armedAtMs(ctx.context)!! - System.currentTimeMillis()
-            info("active_turn_arms_heartbeat", "alarm armed ${ahead} ms ahead")
+            val hb = call("heartbeat")
+            val heartbeat = hb.getLong("heartbeatMs")
+            val tick = hb.getLong("tickMs")
+            info("active_turn_arms_heartbeat", "alarm armed ${ahead} ms ahead (heartbeat $heartbeat ms, tick $tick ms)")
+            check(tick < heartbeat) { "the tick ($tick ms) is not under the heartbeat ($heartbeat ms)" }
             // Rust computes the alarm from its own `now` when it arms it, which comes before this
-            // reading by however long the poll above took to see it (up to ~1 s on a slow
-            // emulator: one run read 58 876 ms). So it may read up to a few seconds under 60 s,
-            // never over.
-            check(ahead in 55_000..61_000) { "the alarm is ${ahead} ms ahead, not ~60 s" }
+            // reading by up to a tick (each tick re-arms it) plus however long the poll above took
+            // to see it (up to ~1 s on a slow emulator). So it may read up to a tick and a few
+            // seconds under the heartbeat, never over.
+            check(ahead in heartbeat - tick - 2_000..heartbeat + 1_000) {
+                "the alarm is ${ahead} ms ahead, not ~$heartbeat ms"
+            }
         } finally {
             turn.join(MockProvider.STALL_MS + 20_000)
         }

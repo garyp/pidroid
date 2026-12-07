@@ -828,6 +828,35 @@ async fn at(app: &App, clock: &ManualClock, at: u64, want: WakePlan) {
     last_plan_becomes(app, want).await;
 }
 
+/// The debug APK's shorter heartbeat (`AppConfig::heartbeat_ms`, set in its jni init): active
+/// work arms the alarm that far ahead instead of [`HEARTBEAT_MS`]; `AppConfig::new` keeps the
+/// release value.
+#[tokio::test]
+async fn config_heartbeat_sets_the_active_alarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(T0));
+    let mut agent = test_config(dir.path(), NO_SERVER);
+    agent.clock = clock.clone();
+    let platform = RecordingPlatform::new();
+    let cfg = AppConfig::new(agent, platform.clone());
+    assert_eq!(cfg.heartbeat_ms, HEARTBEAT_MS);
+    let app = App::new(AppConfig {
+        tick: Duration::from_millis(50),
+        heartbeat_ms: 10_000,
+        ..cfg
+    });
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    set_active(&app).await;
+    let short = |now: u64| WakePlan {
+        alarm_at_ms: Some(now + 10_000),
+        ..awake_at(now)
+    };
+    last_plan_becomes(&app, short(T0)).await;
+    // Each tick moves it on.
+    at(&app, &clock, 4_000, short(T0 + 4_000)).await;
+}
+
 #[tokio::test]
 async fn background_work_pauses_after_an_hour() {
     let dir = tempfile::tempdir().unwrap();

@@ -171,7 +171,11 @@ object Waker {
     private fun prefs(app: Context) = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
 
-/** Rust's `HEARTBEAT_MS` (`waker.rs`): the wakelock cap of an alarm-started boot ([Waker.holdForAlarm]). */
+/**
+ * Rust's release `HEARTBEAT_MS` (`waker.rs`): the wakelock cap of an alarm-started boot
+ * ([Waker.holdForAlarm]). The debug APK's heartbeat is shorter (`AppConfig::heartbeat_ms`); this cap
+ * stays above it.
+ */
 const val HEARTBEAT_MS = 60_000L
 
 /** The longest backstop delay: a boot that never settles wakes the device at most hourly. */

@@ -11,6 +11,8 @@ use crate::broker::PendingApproval;
 /// A sleep due this soon (ms) keeps the service running instead of parking on an alarm.
 pub const GRACE_MS: u64 = 120_000;
 /// While work runs, the alarm is re-armed this far ahead (ms): it fires only if the process died.
+/// The release value; the debug APK sets a shorter one through
+/// [`crate::app::AppConfig::heartbeat_ms`] (its jni init).
 pub const HEARTBEAT_MS: u64 = 60_000;
 /// The longest each wakelock acquire holds (ms); every applied plan renews it.
 pub const WAKELOCK_CAP_MS: u64 = 600_000;
@@ -55,11 +57,16 @@ impl WakePlan {
 /// The plan for `wake` at `now_ms`. A sleep due at or before `now + GRACE_MS` (one already
 /// past included) keeps the process awake; a later one only arms the alarm.
 pub fn plan(wake: WakeState, now_ms: u64, paused: bool) -> WakePlan {
+    plan_with(wake, now_ms, paused, HEARTBEAT_MS)
+}
+
+/// [`plan`] with the heartbeat `heartbeat_ms` instead of [`HEARTBEAT_MS`].
+pub fn plan_with(wake: WakeState, now_ms: u64, paused: bool, heartbeat_ms: u64) -> WakePlan {
     if paused {
         return WakePlan::OFF;
     }
     if wake.active {
-        return WakePlan::awake(now_ms.saturating_add(HEARTBEAT_MS));
+        return WakePlan::awake(now_ms.saturating_add(heartbeat_ms));
     }
     match wake.at_ms {
         None => WakePlan::OFF,
@@ -143,5 +150,40 @@ impl Platform for RecordingPlatform {
 
     fn awake_paused(&self, paused: bool) {
         self.awake_paused.lock().unwrap().push(paused);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTIVE: WakeState = WakeState {
+        active: true,
+        at_ms: None,
+        ..WakeState::IDLE
+    };
+
+    /// The release heartbeat stays 60 s: only the debug APK sets a shorter one
+    /// ([`crate::app::AppConfig::heartbeat_ms`], in its jni init).
+    #[test]
+    fn release_heartbeat_is_60_s() {
+        assert_eq!(HEARTBEAT_MS, 60_000);
+        assert_eq!(plan(ACTIVE, 1_000, false), plan_with(ACTIVE, 1_000, false, HEARTBEAT_MS));
+    }
+
+    /// [`plan_with`] arms the active plan's alarm the given heartbeat ahead, and leaves every
+    /// other rule as [`plan`] has it.
+    #[test]
+    fn plan_with_uses_the_given_heartbeat() {
+        let now = 1_000_000;
+        assert_eq!(plan_with(ACTIVE, now, false, 10_000).alarm_at_ms, Some(now + 10_000));
+        assert_eq!(plan_with(ACTIVE, now, false, 10_000).wakelock_ms, Some(WAKELOCK_CAP_MS));
+        assert_eq!(plan_with(ACTIVE, now, true, 10_000), WakePlan::OFF);
+        let later = WakeState {
+            active: false,
+            at_ms: Some(now + GRACE_MS + 1),
+            ..WakeState::IDLE
+        };
+        assert_eq!(plan_with(later, now, false, 10_000), plan(later, now, false));
     }
 }

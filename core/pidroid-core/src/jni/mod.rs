@@ -258,6 +258,10 @@ fn init(
             port: None,
             timeout: None,
         });
+        // The heartbeat alarm comes ~10 s after a kill (`kill_resume_via_alarm`), not ~60 s. The
+        // 4 s tick re-arms it well inside that, so it still fires only when the process died.
+        app_cfg.heartbeat_ms = 10_000;
+        app_cfg.tick = Duration::from_secs(4);
     }
     let app = App::new(app_cfg);
     // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).

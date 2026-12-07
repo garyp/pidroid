@@ -25,7 +25,7 @@
 //! stop the service before the agent had looked at its work. A plan that runs the service (the
 //! resumed work reported itself active) is applied at once; a status other than `Starting` or
 //! `Running` settles the boot (`MissingKey`, no usable provider, and `Failed` disarm).
-//! Meanwhile each such pass arms a backstop alarm [`HEARTBEAT_MS`] ahead
+//! Meanwhile each such pass arms a backstop alarm [`AppConfig::heartbeat_ms`] ahead
 //! ([`Platform::backstop`]), so a crash before the boot settles (in [`Agent::start`], say) is
 //! still recovered (spec §7.1: always one exact alarm).
 //! A resume task that panics still settles the boot and ends its flight. On Android the alarm
@@ -134,7 +134,7 @@ use crate::ui::api::types::{
 use crate::ui::ConvFeed;
 use crate::policy::NoticeKind;
 use crate::waker::{
-    plan, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
+    plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
     MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
 use zeroize::Zeroizing;
@@ -162,8 +162,13 @@ pub struct AppConfig {
     pub agent: AgentConfig,
     pub platform: Arc<dyn Platform>,
     /// How often the plan is applied again while it runs the service (renewing the wakelock
-    /// and moving the heartbeat alarm).
+    /// and moving the heartbeat alarm). Keep it well under [`AppConfig::heartbeat_ms`], or the
+    /// alarm fires in a live process.
     pub tick: Duration,
+    /// How far ahead (ms) the heartbeat alarm, and the backstop of an unsettled boot, are armed:
+    /// [`HEARTBEAT_MS`] by default. The debug APK sets it lower (with a lower `tick`) in its jni
+    /// init, so `kill_resume_via_alarm` waits ~10 s for the alarm instead of ~60 s.
+    pub heartbeat_ms: u64,
     /// Where Kotlin stages attachments and shared files (`<cache>/attachments-staging`, F3):
     /// [`App::import_attachment`] takes files directly inside it and nothing else. `None` (the
     /// default) refuses every import.
@@ -209,6 +214,7 @@ impl AppConfig {
             agent,
             platform,
             tick: TICK,
+            heartbeat_ms: HEARTBEAT_MS,
             attachments_staging: None,
             export_staging: None,
             #[cfg(feature = "test-hooks")]
@@ -1446,7 +1452,7 @@ impl App {
     /// [`AgentError::Terminal`] also makes the status `Failed` (so the plan turns `OFF`).
     ///
     /// A resume that fails (say with `BadResult`) leaves the last wake in place: if that was
-    /// active, the heartbeat alarm resumes again every [`HEARTBEAT_MS`]. After
+    /// active, the heartbeat alarm resumes again every [`AppConfig::heartbeat_ms`]. After
     /// [`MAX_FAILED_RESUMES`] failures in a row the plan backs off (module doc); a success
     /// resets the count.
     async fn resume(&self) {
@@ -1505,7 +1511,11 @@ impl App {
     fn count_failed_resume(&self) {
         let now = self.cfg.agent.clock.now_ms();
         let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
-        let awake = wake.is_some_and(|w| plan(w, now, false).wakelock_ms.is_some());
+        let awake = wake.is_some_and(|w| {
+            plan_with(w, now, false, self.cfg.heartbeat_ms)
+                .wakelock_ms
+                .is_some()
+        });
         let mut failed = self.failed_resumes.lock().unwrap();
         if awake {
             failed.0 = failed.0.saturating_add(1);
@@ -1535,7 +1545,7 @@ impl App {
                     None => wake,
                 };
                 let paused = self.paused.load(Ordering::SeqCst);
-                let next = plan(wake, now, paused);
+                let next = plan_with(wake, now, paused, self.cfg.heartbeat_ms);
                 if self.awake_cap(next.wakelock_ms.is_some()).await {
                     WakePlan::OFF
                 } else {
@@ -1563,7 +1573,7 @@ impl App {
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
-            self.cfg.platform.backstop(now.saturating_add(HEARTBEAT_MS));
+            self.cfg.platform.backstop(now.saturating_add(self.cfg.heartbeat_ms));
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         self.cfg.platform.apply(&next);

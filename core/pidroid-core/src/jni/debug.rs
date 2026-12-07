@@ -389,6 +389,12 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "codemodeProbe" => codemode_probe(core()?, parse(op, args)?),
         "debugCountValue" => debug_count_value(core()?),
         "suspended" => Ok(json!({ "suspended": core()?.app.debug_suspended() })),
+        // The debug APK's heartbeat and tick (`AppConfig`, set in the jni init), so the
+        // lifecycle self-tests check the alarm against the value in force, not a copy.
+        "heartbeat" => {
+            let cfg = &core()?.app.cfg;
+            Ok(json!({ "heartbeatMs": cfg.heartbeat_ms, "tickMs": cfg.tick.as_millis() as u64 }))
+        }
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
