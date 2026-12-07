@@ -591,12 +591,7 @@ async fn placeholder_in_both_slots_refused() {
 #[tokio::test]
 async fn placeholder_in_one_of_three_slots() {
     let Some(id) = keyed_id() else { return };
-    let server = ScriptedServer::start(vec![
-        ok_route("/k"),
-        ok_route("/a"),
-        ok_route("/g"),
-    ])
-    .await;
+    let server = ScriptedServer::start(vec![ok_route("/k"), ok_route("/a"), ok_route("/g")]).await;
     let a = server.origin();
     let p = placeholder(&id);
     let v = run(
@@ -640,8 +635,14 @@ async fn placeholder_in_one_of_three_slots() {
     assert!(!two.contains(SECRET) && !stray.contains(SECRET));
     let reqs = server.requests();
     let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(paths, ["/k", "/a", "/g"], "refused requests were never sent");
-    assert!(reqs[0].headers.contains(&("x-api-key".into(), SECRET.into())));
+    assert_eq!(
+        paths,
+        ["/k", "/a", "/g"],
+        "refused requests were never sent"
+    );
+    assert!(reqs[0]
+        .headers
+        .contains(&("x-api-key".into(), SECRET.into())));
     assert!(reqs[1]
         .headers
         .contains(&("authorization".into(), format!("Bearer {SECRET}"))));
