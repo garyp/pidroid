@@ -61,3 +61,134 @@ Run 2026-12-07 (plan Task 12). J42 at 7d597fe; the drive fixes at 172b0f7.
 ### Flakes
 
 None left: the J9 failures above were the display-size bug.
+
+## Phase end (Task 14)
+
+Run 2026-12-07 (plan Task 14) on run.cloud API 36 (`sdk_gphone64_x86_64`). Fixes at efa4761, e4429f6, a124454,
+5fc1069 (product) and acf495d.
+
+- **`scripts/test.sh`:** PASS at dbae0ff in 18m49s (07:12–07:31 UTC), with the Flutter and Android steps:
+  runtime-js 299 pass; `cargo fmt` clean; core without test hooks 200/200; workspace with test hooks 1574 passed,
+  3 skipped; doctests ok; Flutter format and analyze clean, 411 tests passed; frb and Pigeon output fresh; Android
+  unit tests and both APKs BUILD SUCCESSFUL; the symbol and strip checks passed. `dist/agent/` 7,238,924 bytes in 35
+  files (entry 4,149,943).
+  After the MCP fix (5fc1069) it passed again at 8ebbd75 (its code is acf495d's; later commits are docs) in 19m49s
+  (09:46–10:06 UTC): core without test hooks 201/201, workspace with test hooks 1575 passed, 3 skipped (the new
+  `observer_finish_bumps_changes`), everything else as above.
+- **Emulator `ui`:** `SELFTEST DONE passed=53 failed=0 expected=53` at acf495d (run 5; 09:07–09:37 UTC, 30m04s
+  with the build and push, about 16 minutes on the device), all 23 drives OK. J1 (`set_key_boots`), J22
+  (`model_picker_reaches_model`, `model_unavailable_requires_pick`, `settings_default_model`), J37–J41 and J42–J45
+  (`sign_in_openrouter` 58.8 s, `sign_in_chatgpt` 48.9 s, `sign_in_expired_again` 76.7 s, `sign_out_both` 28.2 s)
+  passed, then `budget_counts_requests` and `export_restore`.
+- **Emulator `all`:** `SELFTEST DONE passed=45 failed=0 expected=45` at acf495d in 4m51s (09:38–09:43 UTC), both
+  drives OK; `lifecycle/signInService` passed (103 ms).
+- **Browser:** `com.android.chrome` 133.0.6943.137, the Custom Tabs provider (read at the milestone from App info on
+  the same run.cloud image the same day; not read again). No Chrome first-run screen blocked the Custom Tab.
+- **`bootMs`** (suite `perf`, median of 5 cold starts of this build's debug APK at acf495d, 09:43–09:46 UTC, 2m34s; a record
+  only, Decision 17):
+
+  | Measure | Median (ms) | Max (ms) | Milestone | 2g phase end |
+  |---|---|---|---|---|
+  | `boot_bytecode` | 756.1 | 765.6 | 756.3 | 749.5 |
+  | `boot_bytecode_preinstalled` | 391.1 | 397.7 | 394.0 | 397.4 |
+  | `boot_source` | 947.5 | 1040.6 | 949.3 | 917.0 |
+
+### Failures found and fixed
+
+1. **J44 left the required picker open** (`ui` run 1): `closeSheet` taps the barrier, but the required picker is not
+   dismissible (`model_picker.dart` `_showSheet`: no barrier, no drag; its `Cancel` closes it). J44 timed out on
+   `the sheet closed`, and J45 then could not open the drawer. Test fix: `cancelRequiredPicker` taps the sheet's
+   `Cancel`, in J44 and J45 (efa4761). Before it, J44 had already passed the `sign_in_expired` text and the
+   required picker's sign-in reason.
+2. **J44 read OpenAI's status off screen** (run 2): Providers builds only the rows on screen, and OpenAI is below the
+   first screenful. Test fix: J44 scrolls to the row first, as `openProvider` does (e4429f6).
+3. **J45 looked for the drawer on Providers** (run 3): Providers shows Back, not the drawer. Test fix: one
+   `settledBack` to Settings before the conversations (a124454).
+4. **J45's second Send hit a snackbar** (run 4): the first conversation's `Cancel` leaves the refusal's snackbar
+   over the composer, so the tap on Send in J43's conversation never reached it and no picker opened.
+   `cancelRequiredPicker` now waits until the snackbar is gone (acf495d).
+5. **J32 `mcp_server_add_and_call` showed `Connected · 0 tools` for 60 s** (runs 2 and 4; product, fixed in 5fc1069).
+   `McpState::record_page_at` recorded the observed tools without bumping `changes()`, so when the runtime reported
+   the server connected before egress reached the end of the `tools/list` answer, Settings never re-read the
+   tools. The page now bumps the watch; `egress::mcp::tests::observer_finish_bumps_changes` fails without the fix.
+   Present since plan 2e; the 2h build's timing made it show. MCP tests: 54/54 (`mcp_config`, `mcp_conformance`,
+   `mcp_egress`, `mcp_http`).
+
+### Flakes
+
+None recorded: every failure above had a cause and a fix, and run 5 passed with all of them in.
+
+## Rulings during the tasks
+
+From the SDD ledger, in task order. Each names what it changed and its cost if wrong.
+
+1. **Task 2: an `oauth` credential must match its binding's method.** `put_credential` and `replace_if` refuse a
+   `Credential::Oauth` whose method differs from `binding.method` (fail closed at write), and
+   `oauth_credential_not_usable` gets its own setup. The brief required the equality, and `CredentialState` cannot
+   carry it. Cost if wrong: one extra refusal path.
+2. **Task 4, departure (a): `ProviderError` and `TooManyRequests` take the shared claim,** so a matching `error=`
+   after a claim answers 409. Spec C20's step order puts 409 before the error check. Cost if wrong: an error after a
+   claim reads 409, not 400.
+3. **Task 4, departure (b): request 33 after a claim answers 429 and does not end the listener;** the claim's owner
+   ends it. Cost if wrong: the listener stays up until the claimed exchange ends.
+4. **Task 4, fix round 1:** tests for both departures; a cap on concurrent connections (a hostile local app could
+   otherwise exhaust the process's descriptors); `close()` awaits the accept task, so port 1455 is free when `ended`
+   fires.
+5. **Task 6: Copy additions** `Sign-in failed: the sign-in could not be stored`, and a failed port-0 bind reads
+   `the network failed` (port 0 is desktop-test only). Owner-visible; cost if wrong: copy edits.
+6. **Task 6: `store_sign_in` does not boot the agent while it is Paused** (it departs from `set_provider_key`), which
+   avoids a reboot after shutdown. Cost if wrong: a sign-in made while paused needs a manual resume.
+7. **Task 6, fix round 1: `start_sign_in` retries a busy fixed-port bind briefly.** The browser-delivered end
+   publishes `Done` before the listener's close finishes, so a J43-style restart could otherwise flake.
+8. **Task 7, departures 1 and 2:** `on_change` marks providers stale (no mid-run `setProviders`); an expired entry
+   reaches egress with an empty value and is refused at substitution. Cost if wrong: none to security.
+9. **Task 7, fix round 1:** the placeholder misuse checks run before the expired check and before `fresh_tokens`, so
+   misuse is always audited and a refused request never triggers a refresh.
+10. **Task 10: `SignInReturn.flags()` adds `FLAG_ACTIVITY_NEW_TASK`** to the plan's `CLEAR_TOP | SINGLE_TOP`, and
+    the spec's Android host line says so. Without it, any app could put a second `MainActivity` and engine into its
+    own task (task hijacking). Cost if wrong: none (with the default affinity it lands in PiDroid's own task).
+
+### Implementer calls for the owner (Task 6)
+
+- A cancel that arrives while the token exchange runs ends the sign-in `Done`, not `Cancelled`.
+- The Copy addition `Sign-in failed: the sign-in could not be stored` (ruling 5).
+- An exchange that finishes after the agent shut down stores the credential without restarting the agent (ruling 6).
+
+## Plan decisions at phase end
+
+Decisions 1–20 of the plan stand as written; the phase changed none. Two details were added during the tasks:
+Decision 18's Copy list gained `Sign-in failed: the sign-in could not be stored` (ruling 5 above), and the Android
+host's return flags gained `FLAG_ACTIVITY_NEW_TASK` (ruling 10, outside the Decisions).
+
+- **Copy additions of Decision 18 (F10):** `Sign-in failed: the network failed` (a connection failure to the auth
+  host) and `Sign-in failed: too many requests reached the sign-in` (the listener's 32-request cap, C12).
+- **Owner-visible decisions:** 5 (the debug APK binds 1455), 15 (audit outcome `started`), 18 (the Copy additions),
+  19 (the replace dialog on an API-key save while signed in), 20 (a restore gives a new `install_id`).
+
+## Owner items (spec)
+
+1. **OpenAI registration.** Confirm that PiDroid qualifies for OpenAI's self-serve SIWC program for open-source apps.
+   Until then builds send upstream's `dynamic_agent_client`, as upstream pi does; a commercial trial id goes in
+   `PIDROID_OPENAI_SIWC_CLIENT_ID` (C2).
+2. **xAI.** No public terms for third-party clients or client registration were found; shipping it needs xAI's
+   permission and PiDroid's own client.
+3. **Anthropic subscriptions are not possible.** Anthropic's terms prohibit Claude.ai login in third-party apps;
+   Anthropic stays API-key only (C3).
+4. **The foreground service.** A `shortService` with a `Signing in…` notification for at most about 3 minutes (C4);
+   the alternatives are reusing `AgentService` or no service.
+5. **Optional later:** GitHub Copilot through PiDroid's own GitHub OAuth App and the documented Copilot SDK. That
+   needs a GitHub OAuth App registration.
+
+## Owner direction (2026-12-07)
+
+The owner asked to support providers' sign-in the way pi-ai does, with no workarounds around pi-ai's built-in list;
+to keep the loopback port; and to fix "one origin, one owner" by keying by provider, not address.
+
+- **Next phases.** **2i:** key routes, bindings and approvals by provider plus origin, and ship pi-ai's built-in
+  provider list unmodified (restore Qwen; re-audit the 13 skipped rows). **2j:** the remaining pi-ai sign-in flows
+  (Copilot, Codex legacy, xAI, Kimi, Meta, Radius; device code). Cost if wrong: replanning.
+- **Anthropic's Claude subscription flow is not built,** because of Anthropic's terms
+  (code.claude.com/docs/en/legal-and-compliance, "Authentication and credential use"): they forbid third-party
+  Claude.ai login and routing requests through plan credentials, and pi-ai's flow presents itself as Claude Code. The
+  owner was told and offered API-account sign-in instead. Cost if wrong: the owner has no Claude subscription
+  sign-in.

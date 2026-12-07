@@ -865,7 +865,14 @@ These are the five failure modes the spec implies but its test list does not pin
 ## Entry record
 
 - Milestone (Task 12, 2026-12-07): `scripts/test.sh` PASS at c50fe1c (18m24s, Flutter and Android steps ran); `ui` 50 of 50 (failed=0, expected=50) at 172b0f7 in 15m15s, all 19 drives OK, J42 `sign_in_openrouter` passes; `lifecycle` 9 of 9 with `signInService`; `bootMs` medians bytecode 756.3 ms, pre-installed 394.0 ms, source 949.3 ms; browser `com.android.chrome` 133.0.6943.137. Fixed: the CLI's `secrets list` build break (c50fe1c), J42's links by keyboard and the drive's display size (172b0f7, the J9 picker flake's cause). Details in the rulings file, "Milestone (after Task 11)".
-- Phase end (Task 14): *to be filled.*
+- Phase end (Task 14, 2026-12-07): `scripts/test.sh` PASS at dbae0ff (18m49s) and again after the MCP fix at 8ebbd75,
+  whose code is acf495d's (19m49s; no-hooks 201/201, test hooks 1575 passed, 3 skipped), Flutter and Android steps ran;
+  `ui` 53 of 53 (failed=0, expected=53) at acf495d, 30m04s with the build (about 16 minutes on the device), all 23 drives
+  OK, J42–J45 pass; `all` 45 of 45 at acf495d in 4m51s, `lifecycle/signInService` included; `bootMs` medians bytecode
+  756.1 ms, pre-installed 391.1 ms, source 947.5 ms; browser `com.android.chrome` 133.0.6943.137. Fixed: J44/J45 close
+  the required picker with `Cancel` and wait out its snackbar (efa4761, acf495d), J44 scrolls to OpenAI (e4429f6), J45
+  goes back to Settings before the drawer (a124454), and a product fix: a recorded MCP `tools/list` page bumps
+  Settings' watch (5fc1069, J32's `Connected · 0 tools`). Details in the rulings file, "Phase end (Task 14)".
 
 ---
 

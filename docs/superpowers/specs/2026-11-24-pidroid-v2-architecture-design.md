@@ -395,9 +395,9 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 - **Storage:** `keys/secrets.sealed`, sealed with an AES key held in Android Keystore (StrongBox where available). Each entry is a binding and a credential with a kind: `api_key` (written since plan 2g) or `oauth` (defined, not yet written; plan 2g, C20).
 - **One generic mechanism for every provider; no Rust code per provider.** Each secret is stored with a **binding**: the origins it may be sent to, one or two header slots (each a header name and a prefix, e.g. `x-api-key`, or `Authorization: Bearer`), and the auth method it belongs to (plan 2g). Presets come from pi-ai's API type (Anthropic-style, OpenAI-compatible, Google), so any pi-ai provider of those types works by configuration.
 - **Placeholders:** the runtime only sees typed placeholders (e.g. `pidroid-secret:anthropic`). Rust substitutes a placeholder **only in its binding's header, toward its binding's origins.** A placeholder found anywhere else (body, URL, another header) is refused and audited.
-- **OAuth (Later):** API keys and static tokens only so far (OD-30). When subscription logins or MCP OAuth arrive, they run in Rust/Kotlin with a generic, data-driven OAuth2 refresh, so tokens never enter the runtime ([§12](#12-later)). The formats are ready: the `oauth` credential kind, auth methods per table row, a binding's method, and the `SignedIn`/`Expired` statuses (plan 2g, C20).
+- **OAuth (provider sign-in, plan 2h):** 2h ships two sign-in methods: **OpenRouter sign-in**, whose result is a permanent key stored as an `api_key` credential under the method `openrouter_oauth`, and **Sign in with ChatGPT**, stored as an `oauth` credential (access and refresh tokens, expiry). The flows run in Rust and Kotlin: Rust runs PKCE, `state`, a `127.0.0.1` loopback listener for the sign-in's lifetime, the token exchange and storage; Kotlin only opens a Custom Tab and holds a `shortService` while the browser is in front. Rust refreshes tokens inside egress, 5 minutes before expiry, one refresh per provider at a time, so tokens never enter the runtime, Kotlin or Flutter (plan 2h, C1, C4, C5). Other flows are prohibited or unclear and do not ship (C3). MCP OAuth stays later ([§12](#12-later)).
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
-- **Providers:** several providers, each with an **API key** (OD-30); none is special, Anthropic included (plan 2g, C21). Subscription OAuth logins come later, through the generic OAuth2 refresh.
+- **Providers:** several providers, each with an **API key** or, where the table lists a method, **sign-in** (OD-30; plan 2h: OpenRouter and ChatGPT); none is special, Anthropic included (plan 2g, C21). `API key` is always offered, listed last.
 - The same binding mechanism serves MCP servers (an MCP server's token is the secret `mcp-<server>`, sent only to the server's exact endpoint URL; sent only over https or to a local-network server) and, later, extensions' third-party credentials.
 
 #### Network egress
@@ -844,7 +844,8 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 - a virtual-model router in the gateway (cloud/on-device routing, useful from Phase 3);
 - a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension; done in plan 2g with "Several AI providers");
 - Markdown export of a conversation (done in plan 2f);
-- importing Pi packages (their `pi.skills` and `pi.prompts`; done in plan 2f).
+- importing Pi packages (their `pi.skills` and `pi.prompts`; done in plan 2f);
+- provider sign-in (plan 2h).
 
 ### Phase 4: release readiness
 
@@ -867,7 +868,7 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 - **Surface freshness ("as of") and install-card surface previews,** in the visual-design pass.
 - **The AG-UI transport,** if the agent ever runs off device.
 - **Multi-device sync,** at the extension-data layer.
-- **OAuth:** provider subscription logins and MCP OAuth (discovery, dynamic client registration, PKCE), in Rust.
+- **OAuth:** further provider sign-in flows beyond plan 2h's two, and MCP OAuth (discovery, dynamic client registration, PKCE), in Rust.
 - **Subagents and plan mode; web search and todo lists; MCP over a pipe transport,** if a need appears.
 - **More device providers:** calendar, contacts, location, notification listener.
 
@@ -912,6 +913,12 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 - **Crash loops:** Durable's `restartLimit` only, with Inbox Retry; the user-Stop check.
 - **Agent runtime placement:** an embedded engine in the Rust core; Durable storage on its SQLite core.
 - **Cloud providers:** several providers with API keys, none special (plan 2g; OD-30).
+- **Provider sign-in (plan 2h, C1–C5):**
+  - C1: ship OpenRouter sign-in (its key stored as an `api_key` credential) and Sign in with ChatGPT (an `oauth` credential);
+  - C2: the ChatGPT client id defaults to upstream's `dynamic_agent_client`, overridden by the build variable `PIDROID_OPENAI_SIWC_CLIENT_ID`;
+  - C3: prohibited or unclear flows do not ship (Anthropic Claude subscriptions, borrowed client ids, xAI); Anthropic stays API-key only;
+  - C4: the flows run in Rust and Kotlin, with a `127.0.0.1` loopback listener and a `shortService`;
+  - C5: Rust refreshes tokens inside egress.
 - **UI shell:** the layout, which still needs a visual design pass.
 - **Gates and targets:** the spike gates, and the targets in [§4](#4-goals-non-goals-anti-goals-targets).
 

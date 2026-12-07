@@ -754,7 +754,18 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-06/07, run.cloud API 36, plan 2g Task 17, the phase end): `ui` 49 of 49 (failed=0, expected=49)
+Last runs (2026-12-07, run.cloud API 36, plan 2h Task 14, the phase end): `ui` 53 of 53 (failed=0, expected=53) at
+acf495d, 30m04s with the build (about 16 minutes on the device), all 23 drives OK; J1 (`set_key_boots`), J22, J37–J41
+and J42–J45 (`sign_in_openrouter`, `sign_in_chatgpt`, `sign_in_expired_again`, `sign_out_both`) pass. `all` 45 of 45
+(failed=0) at acf495d in 4m51s, both drives OK, `lifecycle/signInService` included. `perf` 5 of 5: `bootMs` medians of
+5, bytecode 756.1 ms, pre-installed 391.1 ms, source 947.5 ms. `scripts/test.sh` passed at dbae0ff (18m49s) and, after
+the MCP fix, at 8ebbd75 (acf495d's code; 19m49s) with the Flutter and Android steps; `dist/agent/` 7,238,924 bytes in 35
+modules (entry 4,149,943). Browser `com.android.chrome` 133.0.6943.137 (the Custom Tabs provider). Earlier runs of the
+task: J44 left the required picker open (it is not dismissible; `Cancel` now closes it, efa4761), J44 read OpenAI's
+status before scrolling to it (e4429f6), J45 looked for the drawer on Providers (a124454) and its second Send hit the
+refusal's snackbar (acf495d); J32 twice kept `Connected · 0 tools`, because a recorded `tools/list` page did not
+notify Settings (product fix 5fc1069). One run was lost to a container restart and re-run.
+Before (2026-12-06/07, run.cloud API 36, plan 2g Task 17, the phase end): `ui` 49 of 49 (failed=0, expected=49)
 at 2dec854 in 14m27s, all 18 drives OK; J1 (`set_key_boots`), J22 and J37–J41 (`provider_second_builtin`,
 `provider_custom_keyless`, `provider_no_fallback`, `provider_custom_rules`, `provider_custom_only`) pass; rows A
 `ant-ling`, B `baseten`. `all` 44 of 44 (failed=0) at 8b33957 in 4m43s, both drives OK. `perf` 5 of 5: `bootMs`
