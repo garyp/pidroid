@@ -2,6 +2,7 @@
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use std::collections::BTreeMap;
@@ -17,6 +18,8 @@ use pidroid_core::secrets::{
     OAuthAccount, OAuthCredential, PlainKey, SecretCipher, SecretError, SecretStore, KEY_FILE,
     SECRETS_FILE,
 };
+use pidroid_core::signin::listener::{Callback, Expect, Outcome};
+use pidroid_core::signin::pkce::Pkce;
 use zeroize::Zeroizing;
 
 /// A test value only; never a real key.
@@ -1071,8 +1074,41 @@ fn debug_output_redacts_tokens() {
         format!("{o:?}"),
         format!("{o:#?}"),
     ];
+    // Plan 2h Task 4 (F12): the sign-in's PKCE verifier, expected `state` and callback `code`.
+    let pkce = Pkce {
+        verifier: Zeroizing::new("MARK-VERIFIER".into()),
+        challenge: "challenge".into(),
+    };
+    let expect = Expect {
+        path: "/oauth/callback/MARK-PATH".into(),
+        state: Some(Zeroizing::new("MARK-STATE".into())),
+        need_client_id: true,
+        claimed: Arc::new(AtomicBool::new(false)),
+    };
+    let callback = Callback {
+        code: Zeroizing::new("MARK-CODE".into()),
+        client_id: Some("cid".into()),
+    };
+    let mut values = values;
+    values.extend([
+        format!("{pkce:?}"),
+        format!("{pkce:#?}"),
+        format!("{expect:?}"),
+        format!("{expect:#?}"),
+        format!("{callback:?}"),
+        format!("{callback:#?}"),
+        format!("{:?}", Outcome::Claimed(callback)),
+    ]);
     for out in values {
-        for marker in ["MARK-KEY", "MARK-ACCESS", "MARK-REFRESH"] {
+        for marker in [
+            "MARK-KEY",
+            "MARK-ACCESS",
+            "MARK-REFRESH",
+            "MARK-VERIFIER",
+            "MARK-PATH",
+            "MARK-STATE",
+            "MARK-CODE",
+        ] {
             assert!(!out.contains(marker), "{out}");
         }
         assert!(out.contains("<redacted>"), "{out}");

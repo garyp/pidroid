@@ -1,0 +1,582 @@
+//! Plan 2h Task 4: PKCE, `state` and the loopback callback listener (spec C12, C20), over real
+//! sockets on port 0.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures::FutureExt as _;
+use pidroid_core::signin::listener::{
+    check_callback_for_test, Callback, Complete, Expect, Listener, Outcome, Reject,
+};
+use pidroid_core::signin::pages::{error_page, success_page};
+use pidroid_core::signin::pkce::{challenge_of, pkce, random_token, uuid_v4};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use zeroize::Zeroizing;
+
+const STATE: &str = "right-state_value";
+const PATH: &str = "/auth/callback";
+const SUCCESS: &str = "PiDroid is signed in to Example. You can close this tab.";
+const FAILURE: &str = "Sign-in did not finish. Return to PiDroid to try again.";
+
+/// What the listener handed to `complete`.
+#[derive(Clone, Default)]
+struct Seen(Arc<Mutex<Vec<Outcome>>>);
+
+impl Seen {
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+    fn take(&self) -> Vec<Outcome> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+fn expect_with(state: Option<&str>, need_client_id: bool) -> Expect {
+    Expect {
+        path: PATH.into(),
+        state: state.map(|s| Zeroizing::new(s.to_string())),
+        need_client_id,
+        claimed: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn complete(seen: &Seen, delay: Duration, result: bool) -> Complete {
+    let seen = seen.clone();
+    Arc::new(move |o: Outcome| {
+        let seen = seen.clone();
+        async move {
+            seen.0.lock().unwrap().push(o);
+            tokio::time::sleep(delay).await;
+            result
+        }
+        .boxed()
+    })
+}
+
+async fn start(expect: Expect, seen: &Seen, delay: Duration, result: bool) -> Listener {
+    Listener::bind(0, expect, "Example".into(), complete(seen, delay, result))
+        .await
+        .unwrap()
+}
+
+async fn chatgpt(seen: &Seen) -> Listener {
+    start(expect_with(Some(STATE), true), seen, Duration::ZERO, true).await
+}
+
+struct Answer {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+/// Sends one raw request and reads the whole answer up to EOF.
+async fn raw(port: u16, request: &str) -> Answer {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
+        .await
+        .expect("answer within 5 s")
+        .unwrap();
+    parse(&buf)
+}
+
+fn parse(buf: &[u8]) -> Answer {
+    let text = String::from_utf8_lossy(buf).to_string();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no status in {head:?}"));
+    Answer {
+        status,
+        head: head.to_ascii_lowercase(),
+        body: body.to_string(),
+    }
+}
+
+async fn get(port: u16, target: &str) -> Answer {
+    raw(
+        port,
+        &format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    )
+    .await
+}
+
+fn good_target() -> String {
+    format!("{PATH}?code=the-code&state={STATE}&client_id=issued-client")
+}
+
+fn ended(l: &Listener) -> bool {
+    *l.ended().borrow()
+}
+
+async fn wait_ended(l: &Listener) {
+    let mut rx = l.ended();
+    tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|e| *e))
+        .await
+        .expect("listener ended")
+        .unwrap();
+}
+
+#[test]
+fn pkce_rfc7636_vector() {
+    assert_eq!(
+        challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+    let p = pkce();
+    assert_eq!(p.verifier.len(), 43);
+    assert_eq!(p.challenge, challenge_of(&p.verifier));
+    assert_ne!(pkce().verifier, p.verifier);
+    let t = random_token();
+    assert_eq!(t.len(), 43);
+    assert!(t
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+}
+
+#[test]
+fn uuid_v4_shape() {
+    let re =
+        regex::Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+            .unwrap();
+    for _ in 0..64 {
+        let u = uuid_v4();
+        assert!(re.is_match(&u), "{u}");
+    }
+    assert_ne!(uuid_v4(), uuid_v4());
+}
+
+#[tokio::test]
+async fn wrong_method_or_path_404_keeps_waiting() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    let a = raw(
+        port,
+        &format!(
+            "POST {} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+            good_target()
+        ),
+    )
+    .await;
+    assert_eq!(a.status, 404);
+    let a = get(
+        port,
+        &format!("/auth/callbackx?code=c&state={STATE}&client_id=x"),
+    )
+    .await;
+    assert_eq!(a.status, 404);
+    assert_eq!(get(port, "/").await.status, 404);
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+    let a = get(port, &good_target()).await;
+    assert_eq!(a.status, 200);
+    assert!(a.body.contains(SUCCESS), "{}", a.body);
+    wait_ended(&l).await;
+}
+
+#[tokio::test]
+async fn state_checked_first() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    assert_eq!(
+        get(port, &format!("{PATH}?code=c&client_id=x"))
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        get(port, &format!("{PATH}?code=c&state=wrong&client_id=x"))
+            .await
+            .status,
+        400
+    );
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+}
+
+#[tokio::test]
+async fn signin_error_without_matching_state_is_ignored() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    assert_eq!(
+        get(port, &format!("{PATH}?error=access_denied"))
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        get(port, &format!("{PATH}?error=access_denied&state=wrong"))
+            .await
+            .status,
+        400
+    );
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+    assert_eq!(get(port, &good_target()).await.status, 200);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert_eq!(got.len(), 1);
+    assert!(matches!(&got[0], Outcome::Claimed(c) if c.code.as_str() == "the-code"));
+}
+
+#[tokio::test]
+async fn state_param_variants() {
+    // Refused, each keeps the sign-in waiting.
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    for q in [
+        "code=c&client_id=x&state=".to_string(),
+        format!("code=c&client_id=x&state={STATE}&state={STATE}"),
+    ] {
+        assert_eq!(get(port, &format!("{PATH}?{q}")).await.status, 400, "{q}");
+    }
+    assert!(!ended(&l));
+    // The right value percent-encoded in full is the same value.
+    let enc: String = STATE.bytes().map(|b| format!("%{b:02X}")).collect();
+    assert_eq!(
+        get(port, &format!("{PATH}?code=c&client_id=x&state={enc}"))
+            .await
+            .status,
+        200
+    );
+    wait_ended(&l).await;
+
+    // A state holding `+`: `%2B` is accepted, a literal `+` decodes to a space and is refused.
+    let seen = Seen::default();
+    let l = start(expect_with(Some("a+b"), true), &seen, Duration::ZERO, true).await;
+    let port = l.port();
+    assert_eq!(
+        get(port, &format!("{PATH}?code=c&client_id=x&state=a+b"))
+            .await
+            .status,
+        400
+    );
+    assert!(!ended(&l));
+    assert_eq!(
+        get(port, &format!("{PATH}?code=c&client_id=x&state=a%2Bb"))
+            .await
+            .status,
+        200
+    );
+    wait_ended(&l).await;
+}
+
+#[tokio::test]
+async fn error_with_state_ends() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let a = get(
+        l.port(),
+        &format!("{PATH}?error=not_eligible&state={STATE}"),
+    )
+    .await;
+    assert_eq!(a.status, 400);
+    assert!(a.body.contains(FAILURE), "{}", a.body);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(
+        matches!(&got[..], [Outcome::ProviderError(e)] if e == "not_eligible"),
+        "{got:?}"
+    );
+
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let a = get(
+        l.port(),
+        &format!("{PATH}?error=%3Cscript%3E&state={STATE}"),
+    )
+    .await;
+    assert_eq!(a.status, 400);
+    assert!(!a.body.contains("<script"), "{}", a.body);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(
+        matches!(&got[..], [Outcome::ProviderError(e)] if e == "error"),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn missing_code_or_client_id_400() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    for q in [
+        format!("state={STATE}&client_id=x"),
+        format!("state={STATE}&client_id=x&code="),
+        format!("state={STATE}&code=c"),
+        format!("state={STATE}&code=c&client_id="),
+    ] {
+        assert_eq!(get(port, &format!("{PATH}?{q}")).await.status, 400, "{q}");
+    }
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+
+    // OpenRouter: no `state`, no `client_id`; only `code` is needed.
+    let seen = Seen::default();
+    let l = start(expect_with(None, false), &seen, Duration::ZERO, true).await;
+    assert_eq!(get(l.port(), PATH).await.status, 400);
+    assert_eq!(get(l.port(), &format!("{PATH}?code=k")).await.status, 200);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(
+        matches!(&got[..], [Outcome::Claimed(c)] if c.code.as_str() == "k" && c.client_id.is_none()),
+        "{got:?}"
+    );
+}
+
+#[tokio::test]
+async fn exchange_before_page() {
+    for (result, status, text) in [(true, 200, SUCCESS), (false, 502, FAILURE)] {
+        let seen = Seen::default();
+        let l = start(
+            expect_with(Some(STATE), true),
+            &seen,
+            Duration::from_millis(300),
+            result,
+        )
+        .await;
+        let mut s = TcpStream::connect(("127.0.0.1", l.port())).await.unwrap();
+        let t0 = Instant::now();
+        s.write_all(format!("GET {} HTTP/1.1\r\nHost: x\r\n\r\n", good_target()).as_bytes())
+            .await
+            .unwrap();
+        let mut first = [0u8; 1];
+        let early = tokio::time::timeout(Duration::from_millis(200), s.read(&mut first)).await;
+        assert!(early.is_err(), "answered before the exchange finished");
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(300));
+        let a = parse(&buf);
+        assert_eq!(a.status, status);
+        assert!(a.body.contains(text), "{}", a.body);
+        assert!(a.head.contains("cache-control: no-store"), "{}", a.head);
+        assert!(a.head.contains("connection: close"), "{}", a.head);
+        wait_ended(&l).await;
+        assert_eq!(seen.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn second_callback_refused() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    assert_eq!(get(port, &good_target()).await.status, 200);
+    wait_ended(&l).await;
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    assert_eq!(seen.len(), 1);
+}
+
+#[tokio::test]
+async fn listener_preconnect_then_callback() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    let mut idle = Vec::new();
+    for _ in 0..3 {
+        idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    // A wrong-path request asking for keep-alive: 404, then EOF at once (`Connection: close`).
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(b"GET /nope HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf))
+        .await
+        .expect("EOF after the 404")
+        .unwrap();
+    let a = parse(&buf);
+    assert_eq!(a.status, 404);
+    assert!(a.head.contains("connection: close"), "{}", a.head);
+    // The idle preconnects are still open.
+    for sock in &mut idle {
+        let mut b = [0u8; 1];
+        let r = tokio::time::timeout(Duration::from_millis(100), sock.read(&mut b)).await;
+        assert!(r.is_err(), "an idle preconnect was closed early: {r:?}");
+    }
+    assert_eq!(get(port, &good_target()).await.status, 200);
+    wait_ended(&l).await;
+    for mut sock in idle {
+        let mut b = Vec::new();
+        let n = tokio::time::timeout(Duration::from_secs(2), sock.read_to_end(&mut b))
+            .await
+            .expect("idle preconnect closed after the end");
+        // EOF or a reset both mean closed; nothing was ever sent on it.
+        if let Ok(n) = n {
+            assert_eq!(n, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn listener_flood_bounded_and_closed() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    let mut answered = Vec::new();
+    for _ in 0..40 {
+        let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await else {
+            break;
+        };
+        if s.write_all(b"GET /flood HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .is_err()
+        {
+            break;
+        }
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf)).await;
+        if buf.is_empty() {
+            break;
+        }
+        answered.push(parse(&buf).status);
+        if answered.len() == 33 {
+            wait_ended(&l).await;
+        }
+    }
+    assert_eq!(answered.len(), 33, "{answered:?}");
+    assert!(answered[..32].iter().all(|s| *s == 404), "{answered:?}");
+    assert_eq!(answered[32], 429);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(matches!(&got[..], [Outcome::TooManyRequests]), "{got:?}");
+    // The port is free again.
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("port free after the end");
+}
+
+#[tokio::test]
+async fn check_callback_shared() {
+    let seen = Seen::default();
+    let expect = expect_with(Some(STATE), true);
+    let claimed = expect.claimed.clone();
+    let paste = expect_with(Some(STATE), true);
+    let paste = Expect {
+        claimed: claimed.clone(),
+        ..paste
+    };
+    let cb: Callback =
+        check_callback_for_test(&paste, &format!("code=pasted&state={STATE}&client_id=cid"))
+            .unwrap();
+    assert_eq!(cb.code.as_str(), "pasted");
+    assert_eq!(cb.client_id.as_deref(), Some("cid"));
+    assert!(matches!(
+        check_callback_for_test(&paste, "code=c&state=wrong&client_id=x"),
+        Err(Reject::KeepWaiting)
+    ));
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("error=access_denied&state={STATE}")),
+        Err(Reject::Ended(Outcome::ProviderError(e))) if e == "access_denied"
+    ));
+    // check_callback does not claim.
+    assert!(!claimed.load(Ordering::SeqCst));
+
+    let l = start(expect, &seen, Duration::ZERO, true).await;
+    assert!(paste.try_claim_for_test());
+    assert!(!paste.try_claim_for_test());
+    let a = get(l.port(), &good_target()).await;
+    assert_eq!(a.status, 409);
+    assert_eq!(seen.len(), 0);
+}
+
+#[tokio::test]
+async fn head_over_8k_431() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let pad = "a".repeat(9000);
+    let a = raw(
+        l.port(),
+        &format!(
+            "GET {} HTTP/1.1\r\nHost: x\r\nX-Pad: {pad}\r\n\r\n",
+            good_target()
+        ),
+    )
+    .await;
+    assert_eq!(a.status, 431);
+    assert_eq!(seen.len(), 0);
+    assert!(!ended(&l));
+}
+
+#[tokio::test]
+async fn binds_loopback_only() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let port = l.port();
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok());
+    // The host's non-loopback address, found without sending anything.
+    let host = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|u| u.connect(("192.0.2.1", 9)).map(|_| u))
+        .and_then(|u| u.local_addr())
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified());
+    let Some(ip) = host else {
+        eprintln!("no non-loopback IPv4 address; skipped");
+        return;
+    };
+    let r = tokio::time::timeout(
+        Duration::from_secs(2),
+        TcpStream::connect(SocketAddr::new(ip, port)),
+    )
+    .await;
+    assert!(
+        !matches!(r, Ok(Ok(_))),
+        "the listener answered on {ip}:{port}"
+    );
+    assert!(matches!(ip, IpAddr::V4(_)));
+}
+
+#[test]
+fn pages_have_no_script() {
+    let ok = success_page("Ex<script>alert(1)</script>&\"'");
+    let err = error_page();
+    for page in [&ok, &err] {
+        assert!(!page.to_ascii_lowercase().contains("<script"), "{page}");
+        assert!(
+            !page.contains("onload") && !page.contains("javascript:"),
+            "{page}"
+        );
+    }
+    assert!(ok.contains("PiDroid is signed in to Ex&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;&#39;. You can close this tab."), "{ok}");
+    assert!(ok.contains("href=\"pidroid://sign-in-done\""), "{ok}");
+    assert!(ok.contains("Return to PiDroid"), "{ok}");
+    assert!(err.contains(FAILURE), "{err}");
+    assert!(success_page("Example").contains(SUCCESS));
+}
+
+/// A request that ends the sign-in while announcing a body it never sends does not hold the
+/// listener open (no body is read; every answer closes the connection).
+#[tokio::test]
+async fn unsent_body_does_not_hold_listener_open() {
+    let seen = Seen::default();
+    let l = start(expect_with(None, false), &seen, Duration::ZERO, true).await;
+    let mut s = TcpStream::connect(("127.0.0.1", l.port())).await.unwrap();
+    s.write_all(
+        format!(
+            "GET {PATH}?error=access_denied HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    wait_ended(&l).await;
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut buf)).await;
+    assert_eq!(parse(&buf).status, 400);
+    let got = seen.take();
+    assert!(
+        matches!(&got[..], [Outcome::ProviderError(e)] if e == "access_denied"),
+        "{got:?}"
+    );
+}

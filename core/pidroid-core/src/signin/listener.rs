@@ -1,0 +1,370 @@
+//! The loopback callback listener of a sign-in (spec C12, C20).
+//!
+//! It follows upstream's shared callback server (`OA/callback-server.js` L43–77): the method and
+//! exact path, then `state`, then `?error=`, then `code` (and the issued `client_id` for SIWC,
+//! `OA/openai-chatgpt.js` L39–41), then the claim, then the exchange, and only then the page.
+//! Any local app can reach it, so every request is treated as hostile:
+//! - a request that does not prove it belongs to this sign-in (a wrong path, a missing or wrong
+//!   `state`) never ends it, `?error=` included;
+//! - a code is exchanged at most once: the claim in [`Expect::claimed`] is shared with the paste
+//!   fallback (F5);
+//! - the listener closes, with every connection it accepted (UPCL L29; `OA/callback-server.js`
+//!   L136–144), at every exit: a claimed callback's answer, a provider error, the request cap,
+//!   [`Listener::close`] and drop.
+
+use std::convert::Infallible;
+use std::fmt;
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{watch, Notify};
+use tokio::task::{JoinHandle, JoinSet};
+use zeroize::Zeroizing;
+
+use super::pages::{error_page, success_page};
+use super::pkce::ct_eq;
+use super::{MAX_HEAD, MAX_REQUESTS, READ_TIMEOUT};
+
+/// What a callback must carry to belong to this sign-in.
+pub struct Expect {
+    /// The exact redirect path; for OpenRouter it holds the random suffix, which stands in for
+    /// `state`.
+    pub path: String,
+    /// The expected `state` (SIWC); `None` when the flow sends none (OpenRouter).
+    pub state: Option<Zeroizing<String>>,
+    /// Whether the callback must carry the issued `client_id` (SIWC).
+    pub need_client_id: bool,
+    /// The one claim on this sign-in's code, shared by the listener and the paste path (F5).
+    pub claimed: Arc<AtomicBool>,
+}
+
+impl Expect {
+    /// Takes the claim: `true` exactly once per sign-in.
+    pub(crate) fn try_claim(&self) -> bool {
+        self.claimed
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Test-only: [`Self::try_claim`].
+    #[cfg(feature = "test-hooks")]
+    pub fn try_claim_for_test(&self) -> bool {
+        self.try_claim()
+    }
+}
+
+impl fmt::Debug for Expect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Expect")
+            .field("path", &"<redacted>")
+            .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("need_client_id", &self.need_client_id)
+            .field("claimed", &self.claimed.load(Ordering::SeqCst))
+            .finish()
+    }
+}
+
+/// A callback that passed every check.
+pub struct Callback {
+    pub code: Zeroizing<String>,
+    /// The issued client id (SIWC), when [`Expect::need_client_id`].
+    pub client_id: Option<String>,
+}
+
+impl fmt::Debug for Callback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Callback")
+            .field("code", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .finish()
+    }
+}
+
+/// How the listener's part of a sign-in ended.
+#[derive(Debug)]
+pub enum Outcome {
+    /// A matching callback; the session exchanges its code.
+    Claimed(Callback),
+    /// The provider's `error` value when it matches `[a-z_]{1,64}`, else `"error"`.
+    ProviderError(String),
+    /// More than [`MAX_REQUESTS`] requests reached the listener (F10). This is a local cap, never
+    /// worded as the provider's answer.
+    TooManyRequests,
+}
+
+/// Why a callback did not pass [`check_callback`].
+#[derive(Debug)]
+pub enum Reject {
+    /// It does not belong to this sign-in, or lacks a value; the sign-in keeps waiting (400).
+    KeepWaiting,
+    /// It ends the sign-in (a matching `error=`).
+    Ended(Outcome),
+}
+
+/// Checks a callback's raw query string, in upstream's order: `state`, then `error`, then `code`
+/// and `client_id`. It does not claim. The listener and the paste path both use it (F5).
+///
+/// A parameter given twice counts as missing.
+pub(crate) fn check_callback(expect: &Expect, query: &str) -> Result<Callback, Reject> {
+    let mut states: Vec<Zeroizing<String>> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut codes: Vec<Zeroizing<String>> = Vec::new();
+    let mut client_ids: Vec<String> = Vec::new();
+    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+        match &*k {
+            "state" => states.push(Zeroizing::new(v.into_owned())),
+            "error" => errors.push(v.into_owned()),
+            "code" => codes.push(Zeroizing::new(v.into_owned())),
+            "client_id" => client_ids.push(v.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(want) = &expect.state {
+        let ok = match states.as_slice() {
+            [got] => !want.is_empty() && ct_eq(got.as_bytes(), want.as_bytes()),
+            _ => false,
+        };
+        if !ok {
+            return Err(Reject::KeepWaiting);
+        }
+    }
+    if !errors.is_empty() {
+        let shown = match errors.as_slice() {
+            [e] if shown_error(e) => e.clone(),
+            _ => "error".to_string(),
+        };
+        return Err(Reject::Ended(Outcome::ProviderError(shown)));
+    }
+    let code = match codes.pop() {
+        Some(c) if codes.is_empty() && !c.is_empty() => c,
+        _ => return Err(Reject::KeepWaiting),
+    };
+    let client_id = if expect.need_client_id {
+        match client_ids.as_slice() {
+            [id] if !id.is_empty() => Some(id.clone()),
+            _ => return Err(Reject::KeepWaiting),
+        }
+    } else {
+        None
+    };
+    Ok(Callback { code, client_id })
+}
+
+/// Test-only: [`check_callback`].
+#[cfg(feature = "test-hooks")]
+pub fn check_callback_for_test(expect: &Expect, query: &str) -> Result<Callback, Reject> {
+    check_callback(expect, query)
+}
+
+/// An error value is shown only when it matches `[a-z_]{1,64}`.
+fn shown_error(e: &str) -> bool {
+    (1..=64).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+/// The session's completion (F5). The listener calls it at most once per sign-in, after taking
+/// the claim, and answers the browser only once it returns: `true` gives 200 and the success
+/// page, `false` 502 and the error page. A `ProviderError` always gets 400 and the error page.
+/// [`Listener::close`] (and drop) drops a completion still running.
+pub type Complete = Arc<dyn Fn(Outcome) -> BoxFuture<'static, bool> + Send + Sync>;
+
+struct Shared {
+    expect: Expect,
+    provider: String,
+    complete: Complete,
+    requests: AtomicU32,
+    /// Asks the accept task to close everything.
+    end: Notify,
+    ended: watch::Sender<bool>,
+}
+
+/// A running loopback listener, bound to `127.0.0.1` only.
+pub struct Listener {
+    port: u16,
+    shared: Arc<Shared>,
+    task: JoinHandle<()>,
+}
+
+impl Listener {
+    /// Binds `127.0.0.1:<port>` (`0`: any free port) and starts serving.
+    pub async fn bind(
+        port: u16,
+        expect: Expect,
+        provider: String,
+        complete: Complete,
+    ) -> std::io::Result<Listener> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let port = listener.local_addr()?.port();
+        let (ended, _) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            expect,
+            provider,
+            complete,
+            requests: AtomicU32::new(0),
+            end: Notify::new(),
+            ended,
+        });
+        let task = tokio::spawn(accept(listener, shared.clone()));
+        Ok(Listener { port, shared, task })
+    }
+
+    /// The bound port.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Becomes `true` once the listener has closed.
+    pub fn ended(&self) -> watch::Receiver<bool> {
+        self.shared.ended.subscribe()
+    }
+
+    /// Stops accepting and closes every connection (their tasks are aborted).
+    pub fn close(&self) {
+        self.task.abort();
+        self.shared.ended.send_replace(true);
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl fmt::Debug for Listener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Listener")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+async fn accept(listener: TcpListener, shared: Arc<Shared>) {
+    let mut conns = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = shared.end.notified() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    conns.spawn(connection(stream, shared.clone()));
+                    while conns.try_join_next().is_some() {}
+                }
+                // Out of descriptors and the like: do not spin.
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            },
+        }
+    }
+    drop(listener);
+    // Aborts every connection, idle preconnects included, and waits until they are gone.
+    conns.shutdown().await;
+    shared.ended.send_replace(true);
+}
+
+/// Ends the listener when a connection that took the sign-in's outcome finishes: after its answer
+/// is written, or if it panics.
+struct EndOnDrop {
+    shared: Arc<Shared>,
+    terminal: Arc<AtomicBool>,
+}
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        if self.terminal.load(Ordering::SeqCst) {
+            self.shared.end.notify_one();
+        }
+    }
+}
+
+async fn connection(stream: TcpStream, shared: Arc<Shared>) {
+    let _ = stream.set_nodelay(true);
+    let terminal = Arc::new(AtomicBool::new(false));
+    let _end = EndOnDrop {
+        shared: shared.clone(),
+        terminal: terminal.clone(),
+    };
+    let svc = service_fn(move |req| handle(shared.clone(), terminal.clone(), req));
+    let _ = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(READ_TIMEOUT)
+        .max_buf_size(MAX_HEAD)
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), svc)
+        .await;
+}
+
+async fn handle(
+    shared: Arc<Shared>,
+    terminal: Arc<AtomicBool>,
+    req: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let n = shared
+        .requests
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            Some(n.saturating_add(1))
+        })
+        .unwrap_or(u32::MAX)
+        .saturating_add(1);
+    if n > MAX_REQUESTS {
+        // Request 33 ends the sign-in, unless a callback was claimed already: a code that has
+        // been sent always finishes.
+        if shared.expect.try_claim() {
+            terminal.store(true, Ordering::SeqCst);
+            (shared.complete)(Outcome::TooManyRequests).await;
+        }
+        return Ok(answer(StatusCode::TOO_MANY_REQUESTS, error_page()));
+    }
+    let path_ok = ct_eq(req.uri().path().as_bytes(), shared.expect.path.as_bytes());
+    if req.method() != Method::GET || !path_ok {
+        return Ok(answer(StatusCode::NOT_FOUND, error_page()));
+    }
+    let query = req.uri().query().unwrap_or("");
+    Ok(match check_callback(&shared.expect, query) {
+        Err(Reject::KeepWaiting) => answer(StatusCode::BAD_REQUEST, error_page()),
+        Err(Reject::Ended(outcome)) => {
+            if !shared.expect.try_claim() {
+                return Ok(answer(StatusCode::CONFLICT, error_page()));
+            }
+            terminal.store(true, Ordering::SeqCst);
+            (shared.complete)(outcome).await;
+            answer(StatusCode::BAD_REQUEST, error_page())
+        }
+        Ok(callback) => {
+            if !shared.expect.try_claim() {
+                return Ok(answer(StatusCode::CONFLICT, error_page()));
+            }
+            terminal.store(true, Ordering::SeqCst);
+            if (shared.complete)(Outcome::Claimed(callback)).await {
+                answer(StatusCode::OK, success_page(&shared.provider))
+            } else {
+                answer(StatusCode::BAD_GATEWAY, error_page())
+            }
+        }
+    })
+}
+
+fn answer(status: StatusCode, page: String) -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::from(page)));
+    *r.status_mut() = status;
+    let h = r.headers_mut();
+    for (k, v) in [
+        ("content-type", "text/html; charset=utf-8"),
+        ("cache-control", "no-store"),
+        ("connection", "close"),
+        ("content-security-policy", "default-src 'none'"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+    ] {
+        h.insert(k, hyper::header::HeaderValue::from_static(v));
+    }
+    r
+}

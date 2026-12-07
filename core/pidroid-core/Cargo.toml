@@ -81,6 +81,10 @@ time = { workspace = true }
 # The `text/event-stream` form of an MCP `tools/list` answer egress observes (plan 2e Task 4).
 sse-stream = { workspace = true }
 flutter_rust_bridge = { workspace = true }
+# The sign-in loopback callback listener (plan 2h Task 4, spec C23).
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
 # The debug mock model server, started by the debug JNI (`test-hooks` only; spec C25).
 test-support = { path = "../test-support", optional = true }
 
@@ -389,4 +393,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "key_notes"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_listener"
 required-features = ["test-hooks"]
