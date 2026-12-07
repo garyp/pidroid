@@ -27,7 +27,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: NoticeCard(notice: _blocked, gateway: gateway),
+          body: NoticeCard(
+            notice: _blocked,
+            gateway: gateway,
+            host: FakeHost(),
+          ),
         ),
       ),
     );
@@ -62,7 +66,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: NoticeCard(notice: notice, gateway: gateway),
+          body: NoticeCard(notice: notice, gateway: gateway, host: FakeHost()),
         ),
       ),
     );
@@ -82,7 +86,11 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: NoticeCard(notice: _blocked, gateway: gateway),
+          body: NoticeCard(
+            notice: _blocked,
+            gateway: gateway,
+            host: FakeHost(),
+          ),
         ),
       ),
     );

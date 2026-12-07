@@ -17,12 +17,12 @@ import 'surface_view.dart';
 /// After the first frame that shows the first `home()` value, logs
 /// `PidroidUi home_ms=<ms since the process started>` once (the cold-start measure, M2).
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.gateway, this.host});
+  const HomePage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
 
-  /// Gives the process uptime for the cold-start log; none: no log.
-  final Host? host;
+  /// Gives the process uptime for the cold-start log, and reaches Providers' sign-in.
+  final Host host;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -52,7 +52,7 @@ class _HomePageState extends State<HomePage> {
 
   void _logColdStart() {
     final host = widget.host;
-    if (_logged || host == null) return;
+    if (_logged) return;
     _logged = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       host.processUptimeMs().then((ms) {
@@ -85,6 +85,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) => SurfaceServices(
     gateway: widget.gateway,
+    host: widget.host,
     openUrl: _openLink,
     child: _page(context),
   );

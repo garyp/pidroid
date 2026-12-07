@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../conversation/model_picker.dart' show withModelPick;
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../settings/extensions_page.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -29,10 +30,16 @@ String retryFailure(UiError e) => switch (e.code) {
 /// **Open Extensions** (Settings → Extensions). One action runs at a time: a double tap sends
 /// one call.
 class NoticeCard extends StatefulWidget {
-  const NoticeCard({super.key, required this.notice, required this.gateway});
+  const NoticeCard({
+    super.key,
+    required this.notice,
+    required this.gateway,
+    required this.host,
+  });
 
   final UiNotice notice;
   final Gateway gateway;
+  final Host host;
 
   @override
   State<NoticeCard> createState() => _NoticeCardState();
@@ -170,6 +177,7 @@ class _NoticeCardState extends State<NoticeCard> {
                             gateway,
                             () => gateway.retryNotice(id),
                             conversationId: c,
+                            host: widget.host,
                           ),
                           null => gateway.retryNotice(id),
                         },

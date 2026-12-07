@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/extensions_page.dart';
+import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
@@ -75,7 +76,9 @@ Future<void> pumpInbox(
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: InboxPage(gateway: gateway)),
+      home: Scaffold(
+        body: InboxPage(gateway: gateway, host: FakeHost()),
+      ),
     ),
   );
   gateway.inboxController.add(inbox);
@@ -257,6 +260,42 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(gateway.calls.last, 'dismissNotice(9)');
+  });
+
+  // An expired sign-in can empty the model list: the required picker still offers
+  // `Open Providers`, from a notice's Retry too (the host reaches it from the shell).
+  testWidgets('notice_retry_empty_list_opens_providers', (tester) async {
+    final gateway = FakeGateway()
+      ..failOnce['retryNotice'] = const UiError(
+        code: 'model_unavailable',
+        message: "This conversation's provider needs you to sign in again.",
+      );
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(
+        approvals: [],
+        notices: [
+          UiNotice(
+            id: 9,
+            atMs: 1764200000000,
+            usesKeys: [],
+            kind: 'RunFailed',
+            title: 'A reply was cut off',
+            body:
+                'The reply stopped because of an error. Retry it, or dismiss.',
+            conversationId: '4',
+          ),
+        ],
+        extensions: [],
+        skills: [],
+      ),
+    );
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Open Providers'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
   });
 
   // Fix round 1: a notice Retry refused because its conversation's model is gone asks for a

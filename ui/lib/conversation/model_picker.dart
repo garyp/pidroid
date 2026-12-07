@@ -211,7 +211,7 @@ Future<ModelPick?> pickUnavailableModel(
   Gateway gateway,
   UiError e, {
   required String? conversationId,
-  Host? host,
+  required Host host,
 }) => _showSheet<ModelPick>(
   context,
   _ModelSheet(
@@ -250,7 +250,7 @@ Future<T> withModelPick<T>(
   Gateway gateway,
   Future<T> Function() action, {
   required String conversationId,
-  Host? host,
+  required Host host,
 }) async {
   while (true) {
     try {
@@ -277,7 +277,7 @@ Future<T> withModelPick<T>(
 Future<String> newConversationWithPick(
   BuildContext context,
   Gateway gateway, {
-  Host? host,
+  required Host host,
 }) async {
   UiAgentChoice? agent;
   while (true) {
@@ -357,7 +357,7 @@ typedef _Entry = ({UiModel model, bool header});
 class _ModelSheet extends StatefulWidget {
   const _ModelSheet({
     required this.gateway,
-    this.host,
+    required this.host,
     this.apply,
     this.onContinue,
     this.provider,
@@ -370,9 +370,8 @@ class _ModelSheet extends StatefulWidget {
 
   final Gateway gateway;
 
-  /// Reaches Providers' sign-in from the empty list; without one (the required picker's
-  /// callers that hold none), the empty list has no `Open Providers`.
-  final Host? host;
+  /// Reaches Providers' sign-in from the empty list.
+  final Host host;
 
   /// Applies a pick at once (the non-required sheets).
   final Future<void> Function(ModelKey key, String level)? apply;
@@ -625,18 +624,16 @@ class _ModelSheetState extends State<_ModelSheet> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text('No models. Add a key in Settings → Providers.'),
-          if (widget.host case final host?) ...[
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) =>
-                      ProvidersPage(gateway: widget.gateway, host: host),
-                ),
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    ProvidersPage(gateway: widget.gateway, host: widget.host),
               ),
-              child: const Text('Open Providers'),
             ),
-          ],
+            child: const Text('Open Providers'),
+          ),
         ],
       );
     }

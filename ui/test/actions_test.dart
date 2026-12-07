@@ -126,7 +126,9 @@ Future<void> pumpHome(
 ) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: HomePage(gateway: gateway)),
+      home: Scaffold(
+        body: HomePage(gateway: gateway, host: FakeHost()),
+      ),
     ),
   );
   gateway.homeController.add(surfaces);

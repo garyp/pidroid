@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
@@ -16,9 +17,10 @@ import '../trusted/skill_card.dart';
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
 /// the notices.
 class InboxPage extends StatefulWidget {
-  const InboxPage({super.key, required this.gateway});
+  const InboxPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+  final Host host;
 
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -105,7 +107,7 @@ class _InboxPageState extends State<InboxPage> {
           Padding(
             key: ValueKey('notice:${n.id}'),
             padding: const EdgeInsets.only(bottom: 12),
-            child: NoticeCard(notice: n, gateway: gateway),
+            child: NoticeCard(notice: n, gateway: gateway, host: widget.host),
           ),
       ],
     );

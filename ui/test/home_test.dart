@@ -27,7 +27,9 @@ Future<void> pumpHome(
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(colorSchemeSeed: Colors.indigo),
-      home: Scaffold(body: HomePage(gateway: gateway)),
+      home: Scaffold(
+        body: HomePage(gateway: gateway, host: FakeHost()),
+      ),
     ),
   );
   gateway.homeController.add(surfaces);

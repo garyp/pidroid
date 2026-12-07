@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 import 'package:pidroid/catalog.dart';
 import 'package:pidroid/gateway/gateway.dart';
+import 'package:pidroid/host.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'fake_gateway.dart';
@@ -30,9 +31,11 @@ UiSurface fixtureSurface(String name) {
 Widget withSurfaceServices(
   Widget child, {
   Gateway? gateway,
+  Host? host,
   List<Uri>? opened,
 }) => SurfaceServices(
   gateway: gateway ?? FakeGateway(),
+  host: host ?? FakeHost(),
   openUrl: (url) => opened?.add(url),
   child: child,
 );

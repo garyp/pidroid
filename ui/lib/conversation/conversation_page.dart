@@ -269,6 +269,7 @@ class _ConversationPageState extends State<ConversationPage> {
   Widget build(BuildContext context) {
     return SurfaceServices(
       gateway: widget.gateway,
+      host: widget.host,
       openUrl: _openLink,
       child: _page(context),
     );

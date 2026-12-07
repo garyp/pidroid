@@ -324,6 +324,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
           gateway,
           () => gateway.sendUiMessage(m),
           conversationId: conversation,
+          host: _services!.host,
         );
       } else {
         await gateway.sendUiMessage(m);

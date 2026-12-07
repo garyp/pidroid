@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'agent_frame.dart';
 import 'gateway/gateway.dart';
+import 'host.dart';
 import 'media/pidroid_image.dart';
 import 'media/pidroid_media_player.dart';
 import 'src/rust/ui/api/types.dart';
@@ -20,11 +21,15 @@ class SurfaceServices extends InheritedWidget {
   const SurfaceServices({
     super.key,
     required this.gateway,
+    required this.host,
     required this.openUrl,
     required super.child,
   });
 
   final Gateway gateway;
+
+  /// The host, for the model picker's route to Providers (sign-in) from a surface's action.
+  final Host host;
   final OpenUrlCallback openUrl;
 
   static SurfaceServices of(BuildContext context) {

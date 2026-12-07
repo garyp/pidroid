@@ -144,7 +144,7 @@ void main() {
 
   testWidgets('inbox_lists_skill_proposals', (tester) async {
     final gateway = FakeGateway();
-    await _pump(tester, InboxPage(gateway: gateway));
+    await _pump(tester, InboxPage(gateway: gateway, host: FakeHost()));
     gateway.inboxController.add(
       UiInbox(
         approvals: const [],

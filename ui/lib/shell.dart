@@ -459,7 +459,7 @@ class _PidroidShellState extends State<PidroidShell> {
 
   Widget _page(ShellTab tab) => switch (tab) {
     ShellTab.home => HomePage(gateway: _gateway, host: widget.host),
-    ShellTab.inbox => InboxPage(gateway: _gateway),
+    ShellTab.inbox => InboxPage(gateway: _gateway, host: widget.host),
     ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
