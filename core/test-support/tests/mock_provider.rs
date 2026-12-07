@@ -5,9 +5,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 use test_support::mock_provider::{
     api_of, auth, before_last, has_text_delta, images, last_tool_result, last_user_text, text_sse,
-    tool_call_sse, Api, Auth, MockProvider, ToolResult, MOCK_PORT,
+    tool_call_sse, Api, Auth, MockProvider, OAuthArm, ToolResult, MOCK_ISSUED_CLIENT_ID, MOCK_PORT,
+    MOCK_TEST_CLIENT_ID,
 };
 
 // --- The per-API pieces (MockApiTest.kt) ---
@@ -993,5 +995,367 @@ fn release_build_has_no_mock() {
     assert!(
         has(&tree(&["--features", "test-hooks"])),
         "test-hooks should pull the mock in"
+    );
+}
+
+// --- The mock OAuth server (plan 2h Task 3) ---
+
+fn s256(verifier: &str) -> String {
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn enc(v: &str) -> String {
+    form_urlencoded::byte_serialize(v.as_bytes()).collect()
+}
+
+const REDIRECT: &str = "http://127.0.0.1:1455/auth/callback";
+
+/// The authorize query of a ChatGPT sign-in.
+fn authorize_query(client: &str, verifier: &str, state: &str) -> String {
+    format!(
+        "client_id={client}&response_type=code&redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
+        enc(REDIRECT),
+        enc(state),
+        s256(verifier)
+    )
+}
+
+/// The `href` of the page's link named `name`, unescaped.
+fn href(page: &str, name: &str) -> String {
+    let end = page.find(&format!(">{name}</a>")).unwrap();
+    let start = page[..end].rfind("href=\"").unwrap() + 6;
+    page[start..end - 1].replace("&amp;", "&")
+}
+
+fn query_of(url: &str) -> HashMap<String, String> {
+    let q = url.split_once('?').unwrap().1;
+    form_urlencoded::parse(q.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+/// Runs the authorize page and returns the code the `Allow` link carries.
+fn allowed_code(mock: &MockProvider, verifier: &str) -> String {
+    let q = authorize_query(MOCK_TEST_CLIENT_ID, verifier, "st1");
+    let r = request(
+        &mock.origin(),
+        "GET",
+        &format!("/api/accounts/authorize?{q}"),
+        &[],
+        "",
+    );
+    assert_eq!(r.status, 200, "{}", r.body);
+    query_of(&href(&r.body, "Allow"))["code"].clone()
+}
+
+fn exchange_body(code: &str, verifier: &str) -> String {
+    format!(
+        "grant_type=authorization_code&client_id={MOCK_ISSUED_CLIENT_ID}&code={code}&code_verifier={verifier}&redirect_uri={}",
+        enc(REDIRECT)
+    )
+}
+
+fn token(mock: &MockProvider, body: &str) -> Reply {
+    request(
+        &mock.origin(),
+        "POST",
+        "/api/accounts/oauth/token",
+        &[],
+        body,
+    )
+}
+
+fn json_of(r: &Reply) -> Value {
+    serde_json::from_str(&r.body).unwrap_or_else(|e| panic!("{e}: {}", r.body))
+}
+
+fn refresh_body(refresh: &str) -> String {
+    format!("grant_type=refresh_token&client_id={MOCK_ISSUED_CLIENT_ID}&refresh_token={refresh}")
+}
+
+/// Signs in once and returns the token answer.
+fn sign_in(mock: &MockProvider, verifier: &str) -> Value {
+    let code = allowed_code(mock, verifier);
+    let r = token(mock, &exchange_body(&code, verifier));
+    assert_eq!(r.status, 200, "{}", r.body);
+    json_of(&r)
+}
+
+#[test]
+fn oauth_authorize_page_links() {
+    let mock = MockProvider::start(0).unwrap();
+    let q = authorize_query(MOCK_TEST_CLIENT_ID, "verifier-1", "state/+=1");
+    let r = request(
+        &mock.origin(),
+        "GET",
+        &format!("/api/accounts/authorize?{q}"),
+        &[],
+        "",
+    );
+    assert_eq!(r.status, 200);
+    assert!(r.headers["content-type"].starts_with("text/html"));
+    assert!(!r.body.contains("<script"));
+    let allow = href(&r.body, "Allow");
+    assert!(allow.starts_with(&format!("{REDIRECT}?")), "{allow}");
+    let p = query_of(&allow);
+    assert!(p["code"].starts_with("mock-code-"));
+    assert_eq!(p["state"], "state/+=1");
+    assert_eq!(p["client_id"], "pidroid-test-issued");
+    let deny = query_of(&href(&r.body, "Deny"));
+    assert_eq!(deny["error"], "access_denied");
+    assert_eq!(deny["state"], "state/+=1");
+    for bad in [
+        authorize_query("other-client", "v", "s"),
+        authorize_query(MOCK_TEST_CLIENT_ID, "v", "s")
+            .replace("response_type=code", "response_type=token"),
+        authorize_query(MOCK_TEST_CLIENT_ID, "v", "s").replace("S256", "plain"),
+        authorize_query(MOCK_TEST_CLIENT_ID, "v", "").replace("state=&", ""),
+    ] {
+        let r = request(
+            &mock.origin(),
+            "GET",
+            &format!("/api/accounts/authorize?{bad}"),
+            &[],
+            "",
+        );
+        assert_eq!(r.status, 400, "{bad}");
+    }
+}
+
+#[test]
+fn oauth_code_exchange_checks_pkce() {
+    let mock = MockProvider::start(0).unwrap();
+    let code = allowed_code(&mock, "right-verifier");
+    let r = token(&mock, &exchange_body(&code, "right-verifier"));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = json_of(&r);
+    assert_eq!(v["access_token"], "mock-access-1");
+    assert_eq!(v["refresh_token"], "mock-refresh-1");
+    assert_eq!(v["expires_in"], 3600);
+    assert!(v["id_token"].as_str().is_some_and(|t| !t.is_empty()));
+    let scope = v["scope"].as_str().unwrap();
+    for s in [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "resource.invoke",
+        "chatgpt.tokens.use.direct",
+    ] {
+        assert!(scope.split(' ').any(|x| x == s), "{scope}");
+    }
+    // A reused code is refused.
+    let r = token(&mock, &exchange_body(&code, "right-verifier"));
+    assert_eq!(
+        (r.status, json_of(&r)["error"].clone()),
+        (400, json!("invalid_grant"))
+    );
+    // A wrong verifier is refused.
+    let code = allowed_code(&mock, "right-verifier");
+    let r = token(&mock, &exchange_body(&code, "wrong-verifier"));
+    assert_eq!(
+        (r.status, json_of(&r)["error"].clone()),
+        (400, json!("invalid_grant"))
+    );
+    // A wrong redirect_uri or client id is refused too.
+    let code = allowed_code(&mock, "v2");
+    let body = exchange_body(&code, "v2").replace("1455", "9999");
+    assert_eq!(token(&mock, &body).status, 400);
+    let code = allowed_code(&mock, "v2");
+    let body = exchange_body(&code, "v2").replace(MOCK_ISSUED_CLIENT_ID, MOCK_TEST_CLIENT_ID);
+    assert_eq!(token(&mock, &body).status, 400);
+}
+
+#[test]
+fn oauth_refresh_rotates() {
+    let mock = MockProvider::start(0).unwrap();
+    let first = sign_in(&mock, "v");
+    let old = first["refresh_token"].as_str().unwrap().to_string();
+    let r = token(&mock, &refresh_body(&old));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = json_of(&r);
+    assert_eq!(v["access_token"], "mock-access-2");
+    assert_ne!(v["refresh_token"], first["refresh_token"]);
+    assert!(v.get("id_token").is_none());
+    assert!(v["scope"]
+        .as_str()
+        .unwrap()
+        .contains("chatgpt.tokens.use.direct"));
+    let r = token(&mock, &refresh_body(&old));
+    assert_eq!(
+        (r.status, json_of(&r)["error"].clone()),
+        (400, json!("invalid_grant"))
+    );
+    let new = v["refresh_token"].as_str().unwrap();
+    assert_eq!(token(&mock, &refresh_body(new)).status, 200);
+    let bad = refresh_body(new).replace(MOCK_ISSUED_CLIENT_ID, "x");
+    assert_eq!(token(&mock, &bad).status, 400);
+}
+
+#[test]
+fn oauth_arms() {
+    let mock = MockProvider::start(0).unwrap();
+
+    mock.arm_oauth(OAuthArm::InvalidGrant);
+    let code = allowed_code(&mock, "v");
+    let r = token(&mock, &exchange_body(&code, "v"));
+    assert_eq!(
+        (r.status, json_of(&r)["error"].clone()),
+        (400, json!("invalid_grant"))
+    );
+    // Applied once: the next request is answered normally.
+    let code = allowed_code(&mock, "v");
+    assert_eq!(token(&mock, &exchange_body(&code, "v")).status, 200);
+
+    mock.arm_oauth(OAuthArm::NotEligible);
+    let q = authorize_query(MOCK_TEST_CLIENT_ID, "v", "st9");
+    let page = request(
+        &mock.origin(),
+        "GET",
+        &format!("/api/accounts/authorize?{q}"),
+        &[],
+        "",
+    )
+    .body;
+    let allow = query_of(&href(&page, "Allow"));
+    assert_eq!(allow["error"], "not_eligible");
+    assert_eq!(allow["state"], "st9");
+    assert!(!allow.contains_key("code"));
+    assert!(query_of(&href(
+        &request(
+            &mock.origin(),
+            "GET",
+            &format!("/api/accounts/authorize?{q}"),
+            &[],
+            ""
+        )
+        .body,
+        "Allow"
+    ))
+    .contains_key("code"));
+
+    mock.arm_oauth(OAuthArm::MissingScope);
+    let v = sign_in(&mock, "v");
+    assert!(!v["scope"]
+        .as_str()
+        .unwrap()
+        .contains("chatgpt.tokens.use.direct"));
+    assert!(sign_in(&mock, "v")["scope"]
+        .as_str()
+        .unwrap()
+        .contains("chatgpt.tokens.use.direct"));
+
+    mock.arm_oauth(OAuthArm::MissingIdToken);
+    assert!(sign_in(&mock, "v").get("id_token").is_none());
+    assert!(sign_in(&mock, "v").get("id_token").is_some());
+
+    // NoRefreshToken: the next refresh has none, and the old refresh token still works.
+    let refresh = sign_in(&mock, "v")["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    mock.arm_oauth(OAuthArm::NoRefreshToken);
+    let r = token(&mock, &refresh_body(&refresh));
+    assert_eq!(r.status, 200);
+    assert!(json_of(&r).get("refresh_token").is_none());
+    let r = token(&mock, &refresh_body(&refresh));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(json_of(&r).get("refresh_token").is_some());
+    assert_eq!(token(&mock, &refresh_body(&refresh)).status, 400);
+
+    mock.arm_oauth(OAuthArm::ServerError);
+    let code = allowed_code(&mock, "v");
+    assert_eq!(token(&mock, &exchange_body(&code, "v")).status, 503);
+    // The code was not spent by the failed request.
+    assert_eq!(token(&mock, &exchange_body(&code, "v")).status, 200);
+
+    mock.arm_oauth(OAuthArm::Stall(Duration::from_millis(200)));
+    let t = std::time::Instant::now();
+    let code = allowed_code(&mock, "v");
+    assert_eq!(token(&mock, &exchange_body(&code, "v")).status, 200);
+    assert!(t.elapsed() >= Duration::from_millis(200));
+
+    // ExpiresIn holds until re-armed.
+    mock.arm_oauth(OAuthArm::ExpiresIn(60));
+    assert_eq!(sign_in(&mock, "v")["expires_in"], 60);
+    assert_eq!(sign_in(&mock, "v")["expires_in"], 60);
+    mock.arm_oauth(OAuthArm::ExpiresIn(3600));
+    assert_eq!(sign_in(&mock, "v")["expires_in"], 3600);
+}
+
+#[test]
+fn openrouter_key_exchange() {
+    let mock = MockProvider::start(0).unwrap();
+    let cb = "http://127.0.0.1:5555/oauth/callback/abc";
+    let page = |verifier: &str| {
+        let q = format!(
+            "callback_url={}&code_challenge={}&code_challenge_method=S256",
+            enc(cb),
+            s256(verifier)
+        );
+        let r = request(&mock.origin(), "GET", &format!("/auth?{q}"), &[], "");
+        assert_eq!(r.status, 200, "{}", r.body);
+        let allow = href(&r.body, "Allow");
+        assert!(allow.starts_with(&format!("{cb}?code=")), "{allow}");
+        query_of(&allow)["code"].clone()
+    };
+    let exchange = |code: &str, verifier: &str| {
+        let body =
+            json!({"code": code, "code_verifier": verifier, "code_challenge_method": "S256"});
+        request(
+            &mock.origin(),
+            "POST",
+            "/api/v1/auth/keys",
+            &[],
+            &body.to_string(),
+        )
+    };
+    let code = page("orv");
+    let r = exchange(&code, "orv");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(json_of(&r)["key"], "mock-or-key-1");
+    assert_eq!(exchange(&code, "orv").status, 400);
+    let code = page("orv");
+    assert_eq!(exchange(&code, "nope").status, 400);
+    let r = request(&mock.origin(), "GET", "/auth?callback_url=x", &[], "");
+    assert_eq!(r.status, 400);
+}
+
+#[test]
+fn issued_token_authorizes_model() {
+    let mock = MockProvider::start(0).unwrap();
+    let v = sign_in(&mock, "v");
+    assert_eq!(v["access_token"], "mock-access-1");
+    let say = |bearer: &str| {
+        answer(
+            Api::OpenAiResponses,
+            &mock,
+            "hi",
+            &[("authorization", bearer)],
+        )
+    };
+    assert_eq!(say("Bearer mock-access-1"), "Hello there. (auth ok)");
+    assert_eq!(say("Bearer mock-access-999"), "Hello there. (auth wrong)");
+    assert_eq!(say("Bearer test-key"), "Hello there. (auth ok)");
+}
+
+#[test]
+fn oauth_counters() {
+    let mock = MockProvider::start(0).unwrap();
+    assert_eq!((mock.oauth_exchanges(), mock.oauth_refreshes()), (0, 0));
+    let v = sign_in(&mock, "v");
+    assert_eq!((mock.oauth_exchanges(), mock.oauth_refreshes()), (1, 0));
+    let refresh = v["refresh_token"].as_str().unwrap();
+    assert_eq!(token(&mock, &refresh_body(refresh)).status, 200);
+    assert_eq!((mock.oauth_exchanges(), mock.oauth_refreshes()), (1, 1));
+    assert_eq!(
+        mock.issued_tokens(),
+        vec![
+            "mock-access-1",
+            "mock-refresh-1",
+            "mock-access-2",
+            "mock-refresh-2"
+        ]
     );
 }

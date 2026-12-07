@@ -59,16 +59,24 @@
 //! `/mcp` is an MCP server over Streamable HTTP for the MCP journeys (J32–J33) ([`mcp`]);
 //! `/mcp-down` answers 503 to everything. The debug core rewrites `http://mcp.test` to this server.
 //!
+//! The OAuth routes (`/api/accounts/authorize`, `/api/accounts/oauth/token`, `/auth`,
+//! `/api/v1/auth/keys`) are a mock ChatGPT and OpenRouter sign-in server ([`oauth`], plan 2h
+//! Task 3; scripted with [`MockProvider::arm_oauth`]). A model request with `Authorization: Bearer
+//! <a live mock-access-* or mock-or-key-*>` gets `(auth ok)`. The debug core rewrites
+//! `https://auth.openai.com` and `https://openrouter.ai` to this server.
+//!
 //! The server runs on its own thread with its own tokio runtime, so it never depends on (or
 //! blocks) the core's runtime.
 mod api;
 mod mcp;
+mod oauth;
 
 pub use api::{
     api_of, auth, before_last, has_text_delta, images, last_tool_result, last_user_text, text_sse,
     tool_call_sse, Api, Auth, ToolResult, KEY,
 };
 pub use mcp::MCP_TOKEN;
+pub use oauth::{OAuthArm, MOCK_ISSUED_CLIENT_ID, MOCK_TEST_CLIENT_ID};
 
 use crate::ChanBody;
 use base64::Engine as _;
@@ -207,6 +215,7 @@ pub(crate) struct State {
     served: AtomicU64,
     stall_armed: AtomicBool,
     stall_ms: AtomicU64,
+    oauth: oauth::OAuthState,
 }
 
 /// The mock, serving until dropped (the debug APK keeps it for the process's life).
@@ -237,6 +246,7 @@ impl MockProvider {
             served: AtomicU64::new(0),
             stall_armed: AtomicBool::new(false),
             stall_ms: AtomicU64::new(STALL_MS),
+            oauth: oauth::OAuthState::default(),
         });
         let (stop, stopped) = oneshot::channel::<()>();
         let sh = state.clone();
@@ -258,6 +268,28 @@ impl MockProvider {
     /// Model requests served so far, of every API (a failed one of `pidroid-fail-runs` included).
     pub fn served(&self) -> u64 {
         self.state.served.load(Ordering::SeqCst)
+    }
+
+    /// Scripts the OAuth routes ([`OAuthArm`]): each arm applies to the next matching request once
+    /// (`ExpiresIn` holds until re-armed).
+    pub fn arm_oauth(&self, arm: OAuthArm) {
+        self.state.oauth.arm(arm);
+    }
+
+    /// Token requests of an authorization code (ChatGPT) or an OpenRouter code so far, answered
+    /// or not.
+    pub fn oauth_exchanges(&self) -> u64 {
+        self.state.oauth.exchanges()
+    }
+
+    /// `refresh_token` grants so far, answered or not.
+    pub fn oauth_refreshes(&self) -> u64 {
+        self.state.oauth.refreshes()
+    }
+
+    /// Every access token, refresh token and OpenRouter key issued (for the no-exposure tests).
+    pub fn issued_tokens(&self) -> Vec<String> {
+        self.state.oauth.issued()
     }
 
     /// The next request whose body contains [`STALL_MARKER`] stalls for [`STALL_MS`] after its
@@ -341,6 +373,7 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Resp, Infal
     let body = String::from_utf8_lossy(&body).into_owned();
     let method = parts.method.as_str();
     let path = parts.uri.path();
+    let query = parts.uri.query().unwrap_or("");
     // Lowercase names (hyper's); a repeated header keeps its last value.
     let headers: HashMap<String, String> = parts
         .headers
@@ -357,6 +390,9 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Resp, Infal
     }
     if path == "/mcp" || path == "/mcp-down" {
         return Ok(mcp::serve(&state, method, path, &headers, &body));
+    }
+    if let Some(r) = oauth::serve(&state.oauth, method, path, query, &body).await {
+        return Ok(r);
     }
     if method == "GET" && path == "/v1/models" {
         return Ok(reply(200, Some("application/json"), &[], MODELS.into()));
@@ -409,7 +445,7 @@ fn model(
         .unwrap_or_else(|| {
             text_sse(
                 api,
-                &format!("{} (auth {})", state.hello, auth(api, headers)),
+                &format!("{} (auth {})", state.hello, model_auth(state, api, headers)),
                 &model,
             )
         });
@@ -444,6 +480,15 @@ fn model(
     r.headers_mut()
         .insert("cache-control", "no-cache".parse().unwrap());
     r
+}
+
+/// [`auth`], or `ok` too for a live OAuth access token or key (Decision 16).
+fn model_auth(state: &State, api: Api, headers: &HashMap<String, String>) -> Auth {
+    if state.oauth.bearer_live(headers) {
+        Auth::Ok
+    } else {
+        auth(api, headers)
+    }
 }
 
 /// The model a request names: its body's `model`, Google's in the path (`models/<m>:...`).
