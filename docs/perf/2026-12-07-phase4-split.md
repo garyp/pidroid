@@ -9,8 +9,11 @@ At every sample its `oom_score_adj` was the main process's **plus one** (201 aga
 
 **Ruling (controller, Task 1 fix round 1): M5 passes on the emulator, provisionally.** The plan's
 Step 4 defines failure as "neither keeps the child alive", and the child lived. "Child adj ≤ main
-adj" cannot be met on API 36 by AOSP design, so the criterion becomes **"alive, with adj ≤ main + 1"**,
-which `splitprobe` now judges. It still logs the strict comparison. Pixel item 38 (memory pressure,
+adj" cannot be met on API 36 by AOSP design, so the criterion becomes **"child alive, and child adj ≤
+max(main + 1, 100)"**, which `splitprobe` now judges (fix round 1b). The 100 is AOSP's
+`VISIBLE_APP_ADJ`: a plain-bound child of a client below `PERCEPTIBLE_APP_ADJ` is held at
+`max(clientAdj, VISIBLE_APP_ADJ)`. So right after Home, while the main is still at 50, a child at
+100 is in the visible band, which is not a demotion. The test still logs the strict comparison. Pixel item 38 (memory pressure,
 Doze) remains the real check. Cost if wrong: under pressure, lmkd may kill `:runtime` just before the
 main process, and a turn fails.
 
@@ -79,13 +82,29 @@ bad sample. It read `child=201 main=200` at m1, the same result.
 | important (`+BIND_IMPORTANT`) | 1 | 51 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 | 201 |
 | control (`+BIND_NOT_PERCEPTIBLE`) | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 | 250 |
 
-**FAIL under "alive, adj ≤ main + 1", at m1 only** (`m1 100>50+1`). All three instances stayed
+**FAIL under "alive, adj ≤ main + 1" (fix round 1's rule), at m1 only** (`m1 100>50+1`). It
+passes under fix round 1b's `max(main + 1, 100)`, which Run D checks. All three instances stayed
 alive for 11 minutes, and the stalled turn was released at the end. At m1 the main process was
 still at 50 (`PERCEPTIBLE_RECENT_FOREGROUND_APP_ADJ`, just after Home). For a client below
 `PERCEPTIBLE_APP_ADJ`, AOSP holds a plain-bound child at `max(clientAdj, VISIBLE_APP_ADJ)` = 100
 (the `else` branch below), so it cannot be within one point of the main. Run A shows the same m1;
-Run B's m1 was already 200. **Under this criterion the result depends on timing.** The controller
-has to rule on how to treat the minute after Home (see the task report, fix round 1).
+Run B's m1 was already 200. Under that rule the result depended on timing, hence fix round 1b's rule.
+
+### Run D, under the final rule (fresh emulator `32b0de26`, fix round 1b)
+
+The same series as Run C:
+
+| Instance | Series |
+|---|---|
+| main | `50,200,…,200` |
+| child | `100,201,…,201` |
+| important | `51,201,…,201` |
+| control | `250 ×11` |
+
+All three instances were alive for 11 minutes, with one turn. **PASS** under "child alive, and
+child adj ≤ max(main + 1, 100)": `PASS runtime_child_importance (666622 ms)`,
+`SELFTEST DONE passed=1 failed=0 expected=1`. The strict line still reads `not met at 11 of 11
+samples`.
 
 ## Why: AOSP gives a bound isolated process its client's adj plus one
 

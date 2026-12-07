@@ -417,8 +417,8 @@ build unless it says otherwise:
     `DRIVE … home` (the test waits 30 s for it), and skip the `memwarn` drive. Once it has logged
     its first `sample` line, run `adb shell dumpsys deviceidle force-idle`, wait 10 minutes while
     it runs, then `adb shell dumpsys deviceidle unforce`. **Pass:** the child lives (no `child
-    killed after <m> min`, the same pid at every `sample`) and its adj is at most the main's plus
-    one (the ruling in the perf file). Record the Android version, the `adj_series` lines (main,
+    killed after <m> min`, the same pid at every `sample`) and its adj is at most
+    `max(main + 1, 100)` (the ruling in the perf file). Record the Android version, the `adj_series` lines (main,
     child, important, control) and the `strict` line in `docs/perf/2026-12-07-phase4-split.md`.
     This item also covers Task 11's `selftest/perf` `turn_times` on the Pixel (Task 11 adds its
     pass line).

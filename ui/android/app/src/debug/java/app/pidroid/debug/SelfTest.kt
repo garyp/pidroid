@@ -863,6 +863,17 @@ object SelfTest {
      */
     private const val ISOLATED_ADJ_MARGIN = 1
 
+    /**
+     * AOSP `ProcessList.VISIBLE_APP_ADJ` (100). `OomAdjuster.computeServiceHostOomAdjLSP` holds a
+     * plain-bound service of a client below `PERCEPTIBLE_APP_ADJ` at `max(clientAdj,
+     * VISIBLE_APP_ADJ)`, so just after Home (main still at 50) the child reads 100: the visible
+     * band, not a demotion (ruling, Task 1 fix round 1b).
+     */
+    private const val VISIBLE_APP_ADJ = 100
+
+    /** The highest adj the runtime child may have against the main's [main] (ruling, fix round 1b). */
+    private fun childAdjLimit(main: Int): Int = maxOf(main + ISOLATED_ADJ_MARGIN, VISIBLE_APP_ADJ)
+
     /** How long the probe's mock turn holds `AgentService` in the foreground. */
     private const val PROBE_STALL_MS = 12 * 60_000L
 
@@ -886,10 +897,11 @@ object SelfTest {
      * `control` with `BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE` (as codemode's). Then the driver
      * presses Home and each is probed once a minute for [PROBE_MINUTES] minutes, with one memory
      * warning at minute [MEMWARN_MINUTE]. Passes when `child` is alive at every sample (same pid,
-     * no `DeadObjectException`: `child killed after <m> min`) and its adj is at most the main
-     * process's plus [ISOLATED_ADJ_MARGIN] at every sample after Home (the controller's ruling,
-     * Task 1 fix round 1: AOSP 16's `OomAdjuster` gives a bound isolated process its client's adj
-     * plus one, so "at most the main's" cannot hold on API 36). The strict comparison is still
+     * no `DeadObjectException`: `child killed after <m> min`) and its adj is at most
+     * `max(main + 1, VISIBLE_APP_ADJ)` ([childAdjLimit]) at every sample after Home (the
+     * controller's rulings, Task 1 fix rounds 1 and 1b: AOSP 16's `OomAdjuster` gives a bound
+     * isolated process its client's adj plus one, so "at most the main's" cannot hold on API 36,
+     * and holds a plain-bound child at [VISIBLE_APP_ADJ] while the main is below it). The strict comparison is still
      * logged (`strict` line). The other two are logged, not judged. All samples are taken before
      * the verdict, and `adj_series` lines record them for the perf file. The stalled turn is
      * released at the end (`releaseStall`), so it does not outlive the test.
@@ -937,7 +949,7 @@ object SelfTest {
             val mains = mutableListOf<Int>()
             val dead = mutableMapOf<String, Int>()
             val above = mutableListOf<String>() // child adj > main adj (strict, logged)
-            val beyond = mutableListOf<String>() // child adj > main adj + margin (judged)
+            val beyond = mutableListOf<String>() // child adj > childAdjLimit(main) (judged)
             for (minute in 1..PROBE_MINUTES) {
                 val due = home + minute * 60_000L
                 while (SystemClock.elapsedRealtime() < due) Thread.sleep((due - SystemClock.elapsedRealtime()).coerceIn(1, 1_000))
@@ -971,7 +983,7 @@ object SelfTest {
                     parts += "$v=${sample.second}"
                     series[v]!! += "${sample.second}"
                     if (v == "child" && sample.second > main) above += "m$minute ${sample.second}>$main"
-                    if (v == "child" && sample.second > main + ISOLATED_ADJ_MARGIN) beyond += "m$minute ${sample.second}>$main+$ISOLATED_ADJ_MARGIN"
+                    if (v == "child" && sample.second > childAdjLimit(main)) beyond += "m$minute ${sample.second}>${childAdjLimit(main)}"
                 }
                 info(name, "sample m$minute ${parts.joinToString(" ")} svc=${AgentService.running} imp=${ownImportance()}")
                 if (minute == MEMWARN_MINUTE) Log.i(TAG, "DRIVE ${System.currentTimeMillis()} memwarn")
@@ -987,7 +999,7 @@ object SelfTest {
             )
             dead["child"]?.let { throw IllegalStateException("child killed after $it min") }
             check(beyond.isEmpty()) {
-                "child (flags ${RuntimeClient.BIND_FLAGS}) adj above main's + $ISOLATED_ADJ_MARGIN at ${beyond.size} of $PROBE_MINUTES samples: ${beyond.joinToString("; ")}"
+                "child (flags ${RuntimeClient.BIND_FLAGS}) adj above max(main + $ISOLATED_ADJ_MARGIN, $VISIBLE_APP_ADJ) at ${beyond.size} of $PROBE_MINUTES samples: ${beyond.joinToString("; ")}"
             }
         } finally {
             bound.values.forEach { it.close() }
