@@ -22,7 +22,7 @@ use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
 use crate::providers::fetch::{fetch_models, FetchedModels};
 use crate::providers::registry::Registry;
-use crate::providers::{builtin, builtin_binding, secret_name, BUILTINS};
+use crate::providers::{builtin, builtin_binding, builtin_owners, secret_name, BUILTINS};
 use crate::ui::api::types::{
     UiAuthKind, UiAuthMethod, UiCustomModel, UiCustomProviderInput, UiProvider,
 };
@@ -289,18 +289,15 @@ impl App {
         key: Option<Zeroizing<String>>,
     ) -> Result<(CustomStore, Result<(), AppError>), AppError> {
         let mut store = CustomStore::open(&self.config_dir())?;
-        let mut taken =
-            Registry::new(store.providers().to_vec(), Vec::new()).taken_origins(Some(&input.name));
-        taken.extend(
-            McpStore::open(&self.config_dir())?
-                .servers()
-                .iter()
-                .filter_map(|s| {
-                    let origin = origin_of(&Url::parse(&s.url).ok()?)?;
-                    Some((origin, format!("MCP server {}", s.name)))
-                }),
-        );
-        let prepared = store.prepare(input, original.as_deref(), &taken)?;
+        let mcp: Vec<(String, String)> = McpStore::open(&self.config_dir())?
+            .servers()
+            .iter()
+            .filter_map(|s| {
+                let origin = origin_of(&Url::parse(&s.url).ok()?)?;
+                Some((origin, format!("MCP server {}", s.name)))
+            })
+            .collect();
+        let prepared = store.prepare(input, original.as_deref(), &mcp, &builtin_owners())?;
         let drops_key = prepared.drops_key;
         let saved = prepared.provider.clone();
         store.commit_prepared(prepared)?;

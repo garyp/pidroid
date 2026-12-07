@@ -1465,7 +1465,7 @@ async fn providers_json_round_trips() {
             input: Some(vec!["text".into(), "image".into()]),
         }],
     };
-    let prepared = store.prepare(lan, None, &[]).unwrap();
+    let prepared = store.prepare(lan, None, &[], &[]).unwrap();
     store.commit_prepared(prepared).unwrap();
     let written = std::fs::read(root.join("config/providers.json")).unwrap();
     let out = tmp.path().join("out.age");

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
 use super::builtin::{AuthMethod, OAuthResult};
 use super::{
-    builtin, builtin_binding, builtin_route, method_binding, row_origins, BUILTINS,
+    builtin, builtin_binding, builtin_owners, builtin_route, method_binding, BUILTINS,
     PROVIDER_SECRET_PREFIX,
 };
 use crate::egress::routes::ModelRoute;
@@ -219,22 +219,12 @@ impl Registry {
         }
     }
 
-    /// The `(origin, owner name)` of every provider (C3): each built-in row's origin and each
-    /// saved custom provider's but `except` (a custom provider's name).
-    pub fn taken_origins(&self, except: Option<&str>) -> Vec<(String, String)> {
-        BUILTINS
-            .iter()
-            .flat_map(|b| {
-                row_origins(b)
-                    .into_iter()
-                    .map(|o| (o.to_owned(), b.name.to_owned()))
-            })
-            .chain(
-                self.customs
-                    .iter()
-                    .filter(|c| Some(c.name.as_str()) != except)
-                    .map(|c| (c.origin(), c.name.clone())),
-            )
+    /// The `(origin, owner name)` of every provider: [`builtin_owners`], then each saved custom
+    /// provider's. Only the MCP save reads it.
+    pub fn provider_origins(&self) -> Vec<(String, String)> {
+        builtin_owners()
+            .into_iter()
+            .chain(self.customs.iter().map(|c| (c.origin(), c.name.clone())))
             .collect()
     }
 

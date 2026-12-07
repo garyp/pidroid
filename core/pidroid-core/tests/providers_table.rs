@@ -341,12 +341,20 @@ fn row_origins_union() {
 }
 
 #[test]
-fn taken_origins_shipped() {
-    let taken = Registry::new(Vec::new(), Vec::new()).taken_origins(None);
-    let origins: Vec<&str> = taken.iter().map(|(o, _)| o.as_str()).collect();
+fn provider_origins_one_per_row() {
+    let owners = Registry::new(Vec::new(), Vec::new()).provider_origins();
+    let mut want: Vec<(String, String)> = Vec::new();
     for b in BUILTINS {
-        let o = b.api_key().unwrap().origin;
-        assert_eq!(origins.iter().filter(|x| **x == o).count(), 1, "{}", b.id);
+        for o in row_origins(b) {
+            want.push((o.to_string(), b.name.to_string()));
+        }
     }
-    assert_eq!(builtin_origins().count(), taken.len());
+    assert_eq!(owners, want);
+    let mut distinct: Vec<&str> = Vec::new();
+    for (o, _) in &owners {
+        if !distinct.contains(&o.as_str()) {
+            distinct.push(o);
+        }
+    }
+    assert_eq!(distinct, builtin_origins().collect::<Vec<_>>());
 }

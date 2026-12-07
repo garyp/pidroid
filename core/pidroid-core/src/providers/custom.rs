@@ -282,15 +282,17 @@ impl CustomStore {
     /// Checks a save of `p` (`original`: `None` adds it, else it replaces provider `original`,
     /// whose name it must keep) without writing anything, in the spec's order: name; on edit,
     /// the name exists and is unchanged; base URL; plain http needs local network; the origin
-    /// is no other owner's (C3: another custom provider's, or one of `taken`, the `(origin,
-    /// owner label)` of the built-ins and MCP servers); the models; the caps.
+    /// is no MCP server's (`mcp`, the `(origin, owner label)` of the saved servers); on local
+    /// network, no built-in's (`builtins`, [`crate::providers::builtin_owners`]); the models;
+    /// the caps. Custom providers may share an origin.
     pub fn prepare(
         &self,
         p: CustomProvider,
         original: Option<&str>,
-        taken: &[(String, String)],
+        mcp: &[(String, String)],
+        builtins: &[(String, String)],
     ) -> Result<PreparedSave, ProvidersError> {
-        let p = check(&self.providers, p, original, taken)?;
+        let p = check(&self.providers, p, original, mcp, builtins)?;
         let mut next = self.providers.clone();
         let drops_key = match original.and_then(|o| next.iter().position(|x| x.name == o)) {
             Some(i) => {
@@ -393,7 +395,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<CustomProvider>, ProvidersError> {
     let stored: Stored = serde_json::from_value(v).map_err(|e| corrupt(e.to_string()))?;
     let mut out: Vec<CustomProvider> = Vec::new();
     for p in stored.providers {
-        let checked = check(&out, p.clone(), None, &[]).map_err(|e| corrupt(e.to_string()))?;
+        let checked = check(&out, p.clone(), None, &[], &[]).map_err(|e| corrupt(e.to_string()))?;
         if checked != p {
             return Err(corrupt(format!(
                 "provider {} is not stored normalized",
@@ -405,13 +407,14 @@ fn parse(bytes: &[u8]) -> Result<Vec<CustomProvider>, ProvidersError> {
     Ok(out)
 }
 
-/// `p` checked against the save rules and the other providers (all of `providers` but
-/// `original`) and `taken`, normalized (see [`CustomStore::prepare`] for the order).
+/// `p` checked against the save rules, `mcp` and `builtins`, normalized (see
+/// [`CustomStore::prepare`] for the order).
 fn check(
     providers: &[CustomProvider],
     mut p: CustomProvider,
     original: Option<&str>,
-    taken: &[(String, String)],
+    mcp: &[(String, String)],
+    builtins: &[(String, String)],
 ) -> Result<CustomProvider, ProvidersError> {
     if !valid_name(&p.name) {
         return invalid(NAME_RULE);
@@ -433,14 +436,13 @@ fn check(
     }
     p.base_url = normalize_base_url(&p.base_url, p.local_network)?;
     let origin = p.origin();
-    let owner = providers
-        .iter()
-        .filter(|x| x.name != p.name)
-        .map(|x| (x.origin(), x.name.clone()))
-        .chain(taken.iter().cloned())
-        .find(|(o, _)| *o == origin);
-    if let Some((_, owner)) = owner {
-        return invalid(taken_text(&owner));
+    if let Some((_, owner)) = mcp.iter().find(|(o, _)| *o == origin) {
+        return invalid(taken_text(owner));
+    }
+    if p.local_network {
+        if let Some((_, row)) = builtins.iter().find(|(o, _)| *o == origin) {
+            return invalid(local_network_text(row));
+        }
     }
     for i in 0..p.models.len() {
         check_model(&mut p.models[i])?;
@@ -458,10 +460,15 @@ fn check(
     Ok(p)
 }
 
-/// The refusal of a save on an origin `owner` uses (C3); `owner` is a provider's name or
-/// `MCP server <name>`.
+/// The refusal of a save on an origin `owner` uses; `owner` is `MCP server <name>` (or, for an
+/// MCP save, a provider's name).
 pub(crate) fn taken_text(owner: &str) -> String {
     format!("{owner} already uses this server; use it, or change the URL")
+}
+
+/// The refusal of local network on a built-in row's server.
+pub(crate) fn local_network_text(row: &str) -> String {
+    format!("On my local network can't be used with {row}'s server")
 }
 
 /// Checks model `m`, trimming its display name (an empty one is none).
@@ -503,6 +510,17 @@ pub(crate) fn valid_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_origin_config_passes_check() {
+        let one = |n: &str| {
+            format!(
+                r#"{{"name":"{n}","baseUrl":"https://a.example/v1","localNetwork":false,"key":false,"models":[]}}"#
+            )
+        };
+        let bytes = format!(r#"{{"version":1,"providers":[{},{}]}}"#, one("a"), one("c"));
+        assert!(check_config(bytes.as_bytes()).is_ok());
+    }
 
     #[test]
     fn keys() {

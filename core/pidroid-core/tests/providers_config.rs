@@ -111,7 +111,7 @@ fn refused<T: std::fmt::Debug>(r: Result<T, ProvidersError>) -> String {
 
 /// Saves `p` straight into `store` (no other owners' origins).
 fn store_save(store: &mut CustomStore, p: CustomProvider, original: Option<&str>) {
-    let prepared = store.prepare(p, original, &[]).unwrap();
+    let prepared = store.prepare(p, original, &[], &[]).unwrap();
     store.commit_prepared(prepared).unwrap();
 }
 
@@ -298,7 +298,7 @@ async fn version_and_garbage_refused() {
 }
 
 /// Every Save error of the Copy table, in the spec's order: name; on edit, the name exists and
-/// is unchanged; base URL; http needs local network; collisions; models; caps (the 16-provider
+/// is unchanged; base URL; http needs local network; MCP and built-in origins; models; caps (the 16-provider
 /// cap is `caps_16_and_200`'s). A key that breaks its rule is refused before anything is saved.
 #[tokio::test]
 async fn save_errors() {
@@ -334,10 +334,8 @@ async fn save_errors() {
     bad_model.base_url = "http://h.example/v1".into();
     assert_eq!(invalid(save(bad_model.clone(), None).await), HTTP_RULE);
     bad_model.base_url = "https://X.example/v2".into();
-    assert_eq!(
-        invalid(save(bad_model.clone(), None).await),
-        "x already uses this server; use it, or change the URL"
-    );
+    // Another provider's origin is no refusal: the next rule broken (the model id) is.
+    assert_eq!(invalid(save(bad_model.clone(), None).await), MODEL_ID_RULE);
     let mut y = provider("y", "https://y.example/v1");
     y.models = vec![model("a b")];
     assert_eq!(invalid(save(y.clone(), None).await), MODEL_ID_RULE);
@@ -468,7 +466,7 @@ fn caps_16_and_200() {
             None,
         );
     }
-    let r = store.prepare(provider("p16", "https://p16.example"), None, &[]);
+    let r = store.prepare(provider("p16", "https://p16.example"), None, &[], &[]);
     assert_eq!(refused(r), "At most 16 custom providers");
     // Editing at the cap is not adding; 200 models fit, 201 do not.
     let mut edit = provider("p0", "https://p0.example");
@@ -476,33 +474,41 @@ fn caps_16_and_200() {
     store_save(&mut store, edit.clone(), Some("p0"));
     edit.models.push(model("m200"));
     assert_eq!(
-        refused(store.prepare(edit, Some("p0"), &[])),
+        refused(store.prepare(edit, Some("p0"), &[], &[])),
         "At most 200 models"
     );
     assert_eq!(store.providers().len(), 16);
 }
 
-/// C3: one origin, one owner, in both save orders.
+/// Providers may share an origin; an MCP server shares none with a provider (either save
+/// order); local network is refused on a built-in row's origin.
 #[tokio::test]
-async fn collisions() {
+async fn shared_origin_rules() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path()).await;
     let taken =
         |owner: &str| format!("{owner} already uses this server; use it, or change the URL");
     if let Some(row) = keyed_row() {
-        let r = app
-            .save_custom_provider(provider("b", &format!("{}/v1", row.origin)), None, None)
-            .await;
-        assert_eq!(invalid(r), taken(&row.name));
+        let url = format!("{}/v1", row.origin);
+        app.save_custom_provider(provider("b", &url), None, None)
+            .await
+            .unwrap();
+        let mut lan = provider("bl", &url);
+        lan.local_network = true;
+        assert_eq!(
+            invalid(app.save_custom_provider(lan, None, None).await),
+            format!("On my local network can't be used with {}'s server", row.name)
+        );
     }
-    app.save_custom_provider(provider("a", "https://a.example/v1"), None, None)
+    for name in ["a", "c"] {
+        app.save_custom_provider(provider(name, "https://a.example/v1"), None, None)
+            .await
+            .unwrap();
+    }
+    app.save_custom_provider(provider("d", "https://a.example/other"), None, None)
         .await
         .unwrap();
-    let r = app
-        .save_custom_provider(provider("b", "https://a.example/other"), None, None)
-        .await;
-    assert_eq!(invalid(r), taken("a"));
-    // Editing a provider is not a collision with itself.
+    // Editing a provider on a shared origin saves.
     app.save_custom_provider(
         provider("a", "https://a.example/v2"),
         Some("a".into()),
@@ -514,9 +520,10 @@ async fn collisions() {
         .await
         .unwrap();
     let r = app
-        .save_custom_provider(provider("b", "https://mcp.example.com/v1"), None, None)
+        .save_custom_provider(provider("e", "https://mcp.example.com/v1"), None, None)
         .await;
     assert_eq!(invalid(r), taken("MCP server docs"));
+    // The reverse order: the provider first, then the MCP server.
     match app
         .save_mcp_server(mcp_input("other", "https://a.example/mcp"))
         .await
@@ -525,6 +532,99 @@ async fn collisions() {
         other => panic!("{other:?}"),
     }
     app.shutdown().await.unwrap();
+}
+
+/// A stored `providers.json` with two providers on one origin opens, and its bytes pass the
+/// restore check.
+#[test]
+fn providers_json_shared_origin_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let bytes = serde_json::to_vec(&serde_json::json!({"version": 1, "providers": [
+        {"name": "a", "baseUrl": "https://a.example/v1", "localNetwork": false, "key": false,
+         "models": []},
+        {"name": "c", "baseUrl": "https://a.example/v1", "localNetwork": false, "key": false,
+         "models": []}]}))
+    .unwrap();
+    std::fs::write(config.join("providers.json"), &bytes).unwrap();
+    let store = CustomStore::open(&config).unwrap();
+    assert_eq!(store.providers().len(), 2);
+}
+
+/// Local network is refused on a built-in row's server however the URL is spelled, on every
+/// origin a row lists (Review focus 3, 4).
+#[test]
+fn local_network_refusal_sees_normalized_origin() {
+    let store = CustomStore::open(&tempfile::tempdir().unwrap().path().join("c")).unwrap();
+    let builtins = pidroid_core::providers::builtin_owners();
+    let lan = |url: &str| CustomProvider {
+        local_network: true,
+        ..provider("z", url)
+    };
+    if let Some(row) = keyed_row() {
+        let text = format!("On my local network can't be used with {}'s server", row.name);
+        let host = row.origin.trim_start_matches("https://").to_string();
+        for url in [
+            format!("HTTPS://{}:443/v1/", host.to_ascii_uppercase()),
+            format!("https://{host}/"),
+        ] {
+            assert_eq!(
+                refused(store.prepare(lan(&url), None, &[], &builtins)),
+                text,
+                "{url}"
+            );
+        }
+        store
+            .prepare(lan(&format!("https://{host}:8443/v1")), None, &[], &builtins)
+            .unwrap();
+    }
+    // Every origin a row lists beyond its api_key one.
+    for b in pidroid_core::providers::BUILTINS {
+        for o in pidroid_core::providers::row_origins(b).into_iter().skip(1) {
+            let got = refused(store.prepare(lan(&format!("{o}/v1")), None, &[], &builtins));
+            assert!(
+                got.starts_with("On my local network can't be used with "),
+                "{o}: {got}"
+            );
+        }
+    }
+}
+
+/// Edits on a shared origin: turning local network on there is refused; two providers on one
+/// URL stay editable.
+#[test]
+fn edit_rules_shared_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = CustomStore::open(&dir.path().join("c")).unwrap();
+    let builtins = pidroid_core::providers::builtin_owners();
+    if let Some(row) = keyed_row() {
+        let f = provider("f", &format!("{}/v1", row.origin));
+        store_save_with(&mut store, f.clone(), None, &builtins);
+        let mut lan = f;
+        lan.local_network = true;
+        assert_eq!(
+            refused(store.prepare(lan, Some("f"), &[], &builtins)),
+            format!("On my local network can't be used with {}'s server", row.name)
+        );
+    }
+    for n in ["g", "h"] {
+        store_save_with(&mut store, provider(n, "https://g.example/v1"), None, &builtins);
+    }
+    let mut g = provider("g", "https://g.example/v1");
+    g.models = vec![model("m1")];
+    store_save_with(&mut store, g, Some("g"), &builtins);
+    assert_eq!(store.get("g").unwrap().models.len(), 1);
+}
+
+fn store_save_with(
+    store: &mut CustomStore,
+    p: CustomProvider,
+    original: Option<&str>,
+    builtins: &[(String, String)],
+) {
+    let prepared = store.prepare(p, original, &[], builtins).unwrap();
+    store.commit_prepared(prepared).unwrap();
 }
 
 /// A save whose config write fails changes nothing: the file and the list stay as they were.
@@ -1176,7 +1276,7 @@ async fn routes_from_save() {
         assert!(!reg.usable().contains(&id.to_string()));
     }
     assert_eq!(
-        reg.taken_origins(None)
+        reg.provider_origins()
             .into_iter()
             .filter(|(o, _)| o == "https://x.example")
             .collect::<Vec<_>>(),

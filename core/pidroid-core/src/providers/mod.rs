@@ -53,6 +53,19 @@ pub fn row_origins(b: &BuiltinProvider) -> Vec<&'static str> {
     out
 }
 
+/// `(origin, row name)` for each row and each of its [`row_origins`], in table order. An origin
+/// two rows share appears once per row.
+pub fn builtin_owners() -> Vec<(String, String)> {
+    BUILTINS
+        .iter()
+        .flat_map(|b| {
+            row_origins(b)
+                .into_iter()
+                .map(|o| (o.to_owned(), b.name.to_owned()))
+        })
+        .collect()
+}
+
 /// Every built-in row's origins ([`row_origins`]), deduplicated, in table order.
 pub fn builtin_origins() -> impl Iterator<Item = &'static str> {
     let mut out: Vec<&'static str> = Vec::new();
