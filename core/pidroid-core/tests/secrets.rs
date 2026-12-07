@@ -824,6 +824,7 @@ fn binding_slot_rules() {
                 slot("x-api-key", ""),
                 slot("authorization", "Bearer "),
                 slot("x-goog-api-key", ""),
+                slot("x-extra", ""),
             ],
         ),
         slotted(
@@ -1305,4 +1306,31 @@ fn unknown_kind_refused() {
     write_json(root, &v);
     assert_delete_hint(&store.list().unwrap_err());
     assert_delete_hint(&store.bindings_with_values_for_test().unwrap_err());
+}
+
+/// A binding holds one to three header slots: three are stored and listed, a fourth is refused.
+#[test]
+fn three_slots_stored_four_refused() {
+    let slot = |h: &str, p: &str| AuthSlot {
+        header: h.into(),
+        prefix: p.into(),
+    };
+    let three = SecretBinding {
+        auths: vec![
+            slot("x-api-key", ""),
+            slot("authorization", "Bearer "),
+            slot("x-goog-api-key", ""),
+        ],
+        ..binding("three")
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    store.set(three.clone(), VALUE).unwrap();
+    assert_eq!(store.list().unwrap(), vec![key(three.clone())]);
+
+    let mut four = three;
+    four.name = "four".into();
+    four.auths.push(slot("x-extra", ""));
+    let err = store.set(four, VALUE).unwrap_err().to_string();
+    assert!(err.contains("needs 1-3 header slots, not 4"), "{err}");
 }

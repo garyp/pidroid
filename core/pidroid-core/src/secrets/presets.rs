@@ -15,6 +15,14 @@ pub enum ApiPreset {
     MistralConversations,
     /// `google-generative-ai`: `x-goog-api-key: <key>`.
     GoogleGenerativeAi,
+    /// `typesafe-system-one`: `authorization: Bearer <key>` (pi-ai `json-request.js` L48).
+    TypesafeSystemOne,
+    /// `openai-decisions`: `authorization: Bearer <key>` (pi-ai `json-request.js` L48).
+    OpenAiDecisions,
+    /// `openrouter-images`: `authorization: Bearer <key>` (pi-ai `json-request.js` L48).
+    OpenRouterImages,
+    /// `openrouter-chat-images`: `authorization: Bearer <key>` (pi-ai `json-request.js` L48).
+    OpenRouterChatImages,
 }
 
 impl ApiPreset {
@@ -26,6 +34,10 @@ impl ApiPreset {
             "openai-responses" => Some(Self::OpenAiResponses),
             "mistral-conversations" => Some(Self::MistralConversations),
             "google-generative-ai" => Some(Self::GoogleGenerativeAi),
+            "typesafe-system-one" => Some(Self::TypesafeSystemOne),
+            "openai-decisions" => Some(Self::OpenAiDecisions),
+            "openrouter-images" => Some(Self::OpenRouterImages),
+            "openrouter-chat-images" => Some(Self::OpenRouterChatImages),
             _ => None,
         }
     }
@@ -34,9 +46,13 @@ impl ApiPreset {
     pub fn slot(&self) -> AuthSlot {
         let (header, prefix) = match self {
             Self::AnthropicMessages => ("x-api-key", ""),
-            Self::OpenAiCompletions | Self::OpenAiResponses | Self::MistralConversations => {
-                ("authorization", "Bearer ")
-            }
+            Self::OpenAiCompletions
+            | Self::OpenAiResponses
+            | Self::MistralConversations
+            | Self::TypesafeSystemOne
+            | Self::OpenAiDecisions
+            | Self::OpenRouterImages
+            | Self::OpenRouterChatImages => ("authorization", "Bearer "),
             Self::GoogleGenerativeAi => ("x-goog-api-key", ""),
         };
         AuthSlot {

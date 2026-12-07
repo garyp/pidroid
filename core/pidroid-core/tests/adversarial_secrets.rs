@@ -584,3 +584,68 @@ async fn placeholder_in_both_slots_refused() {
         .headers
         .contains(&("authorization".into(), format!("Bearer {SECRET}"))));
 }
+
+/// Spec Review focus 6: a key with three header slots is sent in one of them. The placeholder
+/// alone in any slot is substituted (header names in any case, `authorization` with its prefix);
+/// in two slots, or with a stray prefix, the request is refused before it is sent.
+#[tokio::test]
+async fn placeholder_in_one_of_three_slots() {
+    let Some(id) = keyed_id() else { return };
+    let server = ScriptedServer::start(vec![
+        ok_route("/k"),
+        ok_route("/a"),
+        ok_route("/g"),
+    ])
+    .await;
+    let a = server.origin();
+    let p = placeholder(&id);
+    let v = run(
+        egress_with(
+            &id,
+            &[&a],
+            &[&a],
+            vec![
+                slot("x-api-key", ""),
+                slot("authorization", "Bearer "),
+                slot("x-goog-api-key", ""),
+            ],
+        ),
+        &a,
+        &a,
+        &format!(
+            r#"const P = {};
+               return {{
+                 k: await open({{ url: a + "/k", headers: [["x-api-key", P]] }}),
+                 a: await open({{ url: a + "/a", headers: [["authorization", "Bearer " + P]] }}),
+                 g: await open({{ url: a + "/g", headers: [["X-Goog-Api-Key", P]] }}),
+                 two: await open({{ url: a + "/two", headers: [["x-api-key", P], ["x-goog-api-key", P]] }}),
+                 stray: await open({{ url: a + "/stray", headers: [["x-goog-api-key", "Bearer " + P]] }}),
+               }};"#,
+            json!(p)
+        ),
+    )
+    .await;
+    assert_eq!(v["k"], "ok");
+    assert_eq!(v["a"], "ok");
+    assert_eq!(v["g"], "ok");
+    let two = v["two"].as_str().unwrap();
+    assert!(two.starts_with("PlaceholderMisuse:"), "{two}");
+    assert!(two.contains("is sent in one header of a request"), "{two}");
+    let stray = v["stray"].as_str().unwrap();
+    assert!(stray.starts_with("PlaceholderMisuse:"), "{stray}");
+    assert!(
+        stray.contains("is only allowed as the whole value of its bound header"),
+        "{stray}"
+    );
+    assert!(!two.contains(SECRET) && !stray.contains(SECRET));
+    let reqs = server.requests();
+    let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/k", "/a", "/g"], "refused requests were never sent");
+    assert!(reqs[0].headers.contains(&("x-api-key".into(), SECRET.into())));
+    assert!(reqs[1]
+        .headers
+        .contains(&("authorization".into(), format!("Bearer {SECRET}"))));
+    assert!(reqs[2]
+        .headers
+        .contains(&("x-goog-api-key".into(), SECRET.into())));
+}

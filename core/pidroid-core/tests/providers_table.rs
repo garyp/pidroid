@@ -4,7 +4,7 @@
 mod common;
 
 use common::{keyed_row, BUILTIN_TABLE};
-use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::egress::{AuthSlot, SecretBinding, MAX_AUTH_SLOTS};
 use pidroid_core::providers::oauth::{CHATGPT, OPENROUTER_OAUTH, SIWC_CLIENT_ID};
 use pidroid_core::providers::registry::Registry;
 use pidroid_core::providers::{
@@ -103,7 +103,24 @@ fn slots_follow_presets() {
             }
         }
         assert_eq!(m.auth_slots(), want, "{}", b.id);
-        assert!((1..=2).contains(&want.len()), "{}", b.id);
+        assert!((1..=MAX_AUTH_SLOTS).contains(&want.len()), "{}", b.id);
+    }
+}
+
+/// Q13: the classifier and image APIs send their key as a Bearer token (pi-ai
+/// `dist/api/json-request.js` L48), so each has a preset with that slot.
+#[test]
+fn non_chat_presets_bearer() {
+    for api in [
+        "typesafe-system-one",
+        "openai-decisions",
+        "openrouter-images",
+        "openrouter-chat-images",
+    ] {
+        let preset = ApiPreset::from_api(api).unwrap_or_else(|| panic!("no preset for {api}"));
+        let slot = preset.slot();
+        assert_eq!(slot.header, "authorization", "{api}");
+        assert_eq!(slot.prefix, "Bearer ", "{api}");
     }
 }
 

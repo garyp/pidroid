@@ -21,7 +21,7 @@ use super::cipher::open_private;
 use super::SecretError;
 
 /// The only format this build reads and writes. Format 3 (plan 2g, C1, C20): each entry seals
-/// `{binding, credential}`, a binding with one or two header slots and its auth method, and a
+/// `{binding, credential}`, a binding with one to three header slots and its auth method, and a
 /// credential tagged by `kind`, under a key file of
 /// [`KEY_FILE_FORMAT`](super::KEY_FILE_FORMAT) 1. Format 2 (one header per binding, a bare
 /// value) is refused.

@@ -27,8 +27,9 @@ use super::{origin_of, EgressError, PROVIDER_TAG};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
-/// Most header slots one binding has (C1: OpenRouter's `x-api-key` and `authorization`).
-pub const MAX_AUTH_SLOTS: usize = 2;
+/// Most header slots one binding has (C1: OpenRouter's `x-api-key` and `authorization`; A15:
+/// OpenCode's three).
+pub const MAX_AUTH_SLOTS: usize = 3;
 
 /// A header that may carry a secret, and the text before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -125,7 +125,7 @@ impl OAuthMethod {
 impl ApiKeyMethod {
     /// The header slots of the key: the preset of each of [`Self::apis`] ([`ApiPreset`]), one
     /// per header, in API order. An API without a preset gives no slot (the table test checks
-    /// every shipped API has one).
+    /// every shipped API has one). A row has one to `MAX_AUTH_SLOTS` slots (P19).
     pub fn auth_slots(&self) -> Vec<AuthSlot> {
         let mut slots: Vec<AuthSlot> = Vec::new();
         for slot in self.apis.iter().filter_map(|a| ApiPreset::from_api(a)).map(|p| p.slot()) {
