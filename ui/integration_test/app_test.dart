@@ -346,7 +346,8 @@ Future<void> closeSheet(WidgetTester tester) async {
 }
 
 /// Closes the required model picker with its `Cancel` (a required sheet has no barrier tap or
-/// drag: `model_picker.dart` `_showSheet`).
+/// drag: `model_picker.dart` `_showSheet`), then waits out the refusal's snackbar, which
+/// otherwise covers the composer's Send.
 Future<void> cancelRequiredPicker(WidgetTester tester) async {
   await tap(tester, inSheet(find.widgetWithText(TextButton, 'Cancel')));
   await waitUntil(
@@ -354,6 +355,7 @@ Future<void> cancelRequiredPicker(WidgetTester tester) async {
     () => find.byType(BottomSheet).evaluate().isEmpty,
     'the required picker closed',
   );
+  await snackbarGone(tester);
 }
 
 /// The pending approval card that shows [text], once it shows.
