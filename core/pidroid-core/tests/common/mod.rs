@@ -189,6 +189,24 @@ pub fn chat_path(m: &RowModel) -> String {
     format!("{}{suffix}", base.path().trim_end_matches('/'))
 }
 
+/// The path model `m` of a shipped row posts to when its API is a classifier or image API (not a
+/// chat one), or `None` for an API without a wire path here. pi-ai 1.8.0 resolves each against the
+/// model's base URL with a trailing `/`: System One `systemone` (`dist/api/typesafe-system-one.js`
+/// L20), Decisions `decisions` (`openai-decisions.js` L141), OpenRouter images `images`
+/// (`openrouter-images.js` L16) and chat images `chat/completions`, not streamed
+/// (`openrouter-chat-images.js` L17, L43). `codemode.rs` `classify_each_row` scripts each.
+pub fn non_chat_path(m: &RowModel) -> Option<String> {
+    let suffix = match m.api.as_str() {
+        "typesafe-system-one" => "systemone",
+        "openai-decisions" => "decisions",
+        "openrouter-images" => "images",
+        "openrouter-chat-images" => "chat/completions",
+        _ => return None,
+    };
+    let base = url::Url::parse(&m.base_url).expect("a model base URL");
+    Some(format!("{}/{suffix}", base.path().trim_end_matches('/')))
+}
+
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
 pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
     Arc::new(FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).unwrap())

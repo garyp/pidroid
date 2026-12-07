@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{test_config, tool_details, TEST_KEY};
-use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{card_fields, Defaults, Mode};
 use pidroid_core::broker::{
@@ -684,6 +684,183 @@ text("classified");"#
         1
     );
     within("close", agent.close()).await.unwrap();
+}
+
+/// A minimal valid reply of non-chat `api` (pi-ai 1.8.0): System One's `answers` by question id with the wire type
+/// `noul` for a bool (`system-one-shared.js` L43–89); Decisions' `answers` list by `name`, a bool as a `predicate`
+/// (`openai-decisions.js` L97–115); OpenRouter images' `data[].b64_json` with its `media_type`
+/// (`openrouter-images.js` L58–90); chat images' `choices[0].message.images[].image_url.url`, a data URL
+/// (`openrouter-chat-images.js` L48–92).
+fn non_chat_reply(api: &str) -> Value {
+    let classifier_usage = json!({ "input_tokens": 7, "output_tokens": 1 });
+    match api {
+        "typesafe-system-one" => json!({
+            "answers": { "q": { "type": "noul", "noul": 0.9 } },
+            "usage": classifier_usage,
+        }),
+        "openai-decisions" => json!({
+            "answers": [{ "name": "q", "type": "predicate", "probability": 0.9 }],
+            "usage": classifier_usage,
+        }),
+        "openrouter-images" => json!({ "data": [{ "b64_json": PNG, "media_type": "image/png" }] }),
+        "openrouter-chat-images" => json!({
+            "id": "gen-mock",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "images": [{ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{PNG}") } }],
+                },
+            }],
+        }),
+        other => panic!("no reply for {other}"),
+    }
+}
+
+/// A script that calls `models.classify()` (a classifier) or `models.generateImages()` (an image model) on `m` of
+/// row `provider` and writes `{"stop", "error", "answers", "images"}`; a rejection is caught as `stop: "threw"`.
+fn non_chat_script(provider: &str, m: &common::RowModel) -> String {
+    let call = match m.kind.as_str() {
+        "classifier" => format!("models.classify(m, {QUESTION})"),
+        "image" => {
+            r#"models.generateImages(m, { input: [{ type: "text", text: "a dot" }] })"#.to_string()
+        }
+        other => panic!("{}: no codemode call for a {other} model", m.id),
+    };
+    format!(
+        r#"const m = await models.getModelOfType({kind}, {provider}, {id});
+let r;
+try {{ r = await {call}; }} catch (e) {{ r = {{ stopReason: "threw", errorMessage: e.message }}; }}
+text(JSON.stringify({{ stop: r.stopReason, error: r.errorMessage ?? null, answers: r.answers ?? null, images: (r.output ?? []).filter(b => b.type === "image").length }}));"#,
+        kind = json!(m.kind),
+        provider = json!(provider),
+        id = json!(m.id),
+    )
+}
+
+/// One run of `classify_each_row`: an agent whose default model is the keyed row's, with row `provider` keyed too
+/// and both origins rewritten to one mock, runs a script that calls non-chat model `m`; `Err` says what failed.
+async fn classify_run(provider: &str, origin: &str, m: &common::RowModel) -> Result<(), String> {
+    let path = common::non_chat_path(m).ok_or_else(|| format!("no wire path for {}", m.api))?;
+    // The mock's routes are `'static`; one path per run lives for the test run.
+    let path: &'static str = Box::leak(path.into_boxed_str());
+    let keyed = common::keyed_row().expect("a keyed row carries the chat turn");
+    let dir = tempfile::tempdir().unwrap();
+    let mut messages = vec![script(&codemode_sse(&non_chat_script(provider, m)))];
+    messages.extend((0..4).map(|_| script(HELLO)));
+    let server = ScriptedServer::start(vec![
+        ("/v1/messages", messages),
+        (path, vec![json_reply(non_chat_reply(&m.api))]),
+    ])
+    .await;
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.origin_rewrites = [keyed.origin.as_str(), origin]
+        .into_iter()
+        .map(|o| (o.to_string(), server.origin()))
+        .collect();
+    store_provider_key(dir.path(), cfg.cipher.clone(), provider, TEST_KEY)
+        .map_err(|e| format!("storing the key: {e}"))?;
+    let agent = within("start", Agent::start(cfg))
+        .await
+        .map_err(|e| format!("start: {e}"))?;
+    let ran = within("submit", agent.submit("run it", "r1", None)).await;
+    let results = tool_results(&agent).await;
+    within("close", agent.close())
+        .await
+        .map_err(|e| format!("close: {e}"))?;
+    ran.map_err(|e| format!("turn: {e}"))?;
+    let text = results.first().ok_or("no codemode result")?;
+    if !text.starts_with("Script completed") {
+        return Err(format!("script: {text}"));
+    }
+    let seen = script_json(text, "stop");
+    if seen["stop"] != "stop" {
+        return Err(format!("{}: {}", seen["stop"], seen["error"]));
+    }
+    let answered = match m.kind.as_str() {
+        "classifier" => seen["answers"] == json!({ "q": { "type": "bool", "probability": 0.9 } }),
+        _ => seen["images"] == 1,
+    };
+    if !answered {
+        return Err(format!("unexpected result {seen}"));
+    }
+    // One request on the API's path, the key only in its `authorization: Bearer`; the chat turns carry the keyed
+    // row's key, so every other request is checked for the key in the URL or body only.
+    let requests = server.requests();
+    let on_path: Vec<_> = requests.iter().filter(|r| r.path == path).collect();
+    if on_path.len() != 1 {
+        return Err(format!("{} requests on {path}", on_path.len()));
+    }
+    for r in &requests {
+        let url = format!("{}?{}", r.path, r.query);
+        if url.contains(TEST_KEY) || String::from_utf8_lossy(&r.body).contains(TEST_KEY) {
+            return Err(format!("the key in the URL or body of {url}"));
+        }
+    }
+    let carrying: Vec<_> = on_path[0]
+        .headers
+        .iter()
+        .filter(|(_, v)| v.contains(TEST_KEY))
+        .collect();
+    let bearer = format!("Bearer {TEST_KEY}");
+    if carrying.len() != 1 || carrying[0].0 != "authorization" || carrying[0].1 != bearer {
+        return Err(format!(
+            "the key in {carrying:?}, not `authorization: {bearer}`"
+        ));
+    }
+    // Egress only to the two origins, and to the row's.
+    let policy = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    let audit = policy.audit_tail(100_000).unwrap();
+    let egress: BTreeSet<String> = audit
+        .iter()
+        .filter(|a| a.kind == "Egress")
+        .map(|a| a.detail["origin"].as_str().unwrap_or_default().to_string())
+        .collect();
+    if !egress.contains(origin) || egress.iter().any(|o| o != origin && *o != keyed.origin) {
+        return Err(format!("egress to {egress:?}"));
+    }
+    if let Some(a) = audit
+        .iter()
+        .find(|a| a.kind == "PlaceholderRefused" || a.kind == "PlaceholderMisuse")
+    {
+        return Err(format!("audit {}: {}", a.kind, a.detail));
+    }
+    Ok(())
+}
+
+/// Phase 2i Q18: every classifier and image model of the shipped table (`builtin-models.json`'s non-chat entries) runs
+/// through codemode against a mock of its API's wire path ([`common::non_chat_path`]): the call resolves with
+/// `stopReason: "stop"`, the mock saw one request there with the row's key only in `authorization: Bearer`, and no
+/// other origin was reached. Rows are data: nothing here names a provider (C21).
+#[tokio::test(flavor = "multi_thread")]
+async fn classify_each_row() {
+    let _serial = SERIAL.lock().await;
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    for row in common::builtin_rows() {
+        for m in common::row_models(&row.id)
+            .into_iter()
+            .filter(|m| m.kind != "chat")
+        {
+            let res = classify_run(&row.id, &row.origin, &m).await;
+            ran += 1;
+            eprintln!(
+                "classify {:<44} {:<40} {}",
+                format!("{}/{}", row.id, m.api),
+                m.id,
+                res.as_ref()
+                    .map_or_else(|e| format!("FAIL: {e}"), |()| "pass".into())
+            );
+            if let Err(e) = res {
+                failed.push(format!("{}/{}: {e}", row.id, m.api));
+            }
+        }
+    }
+    eprintln!("classify_each_row: {ran} runs");
+    assert!(ran > 0, "the table ships no classifier or image model");
+    assert!(failed.is_empty(), "failed rows:\n{}", failed.join("\n"));
 }
 
 // ---- Plan 2c Task 6: codemode's nested calls ask on the card ----

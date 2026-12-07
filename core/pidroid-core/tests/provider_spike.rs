@@ -709,6 +709,26 @@ fn every_shipped_api_spiked() {
     }
 }
 
+/// Preflight F8: every classifier and image API a shipped row uses (the APIs of its models that are not `chat`) has a
+/// wire path in `codemode.rs` `classify_each_row`'s path table ([`common::non_chat_path`]), which runs each through
+/// codemode.
+#[test]
+fn every_non_chat_api_classified() {
+    let mut seen = 0;
+    for row in builtin_rows() {
+        for m in row_models(&row.id).into_iter().filter(|m| m.kind != "chat") {
+            assert!(
+                common::non_chat_path(&m).is_some(),
+                "{}: no classify_each_row wire path for {}",
+                row.id,
+                m.api
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "the table ships no classifier or image model");
+}
+
 /// A `'static` copy of `s` (a spike row built from the fixtures lives for the test run).
 fn leak(s: impl Into<String>) -> &'static str {
     Box::leak(s.into().into_boxed_str())

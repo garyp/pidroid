@@ -548,3 +548,32 @@ pub fn tool_call_sse(api: Api, id: &str, tool: &str, input: &str, model: &str) -
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// OpenCode's rows put a gateway prefix before each API's own path (`/inference/go/...`);
+    /// [`api_of`] routes them by the suffix alone, so the in-app mock answers J46's paths.
+    #[test]
+    fn api_of_prefixed_paths() {
+        for (path, api) in [
+            ("/inference/anthropic/v1/messages", Api::AnthropicMessages),
+            (
+                "/inference/go/anthropic/v1/messages",
+                Api::AnthropicMessages,
+            ),
+            (
+                "/inference/openai/v1/chat/completions",
+                Api::OpenAiCompletions,
+            ),
+            ("/inference/go/openai/v1/responses", Api::OpenAiResponses),
+            (
+                "/inference/google/v1beta/models/m:streamGenerateContent",
+                Api::GoogleGenerativeAi,
+            ),
+        ] {
+            assert_eq!(api_of("POST", path), Some(api), "{path}");
+        }
+    }
+}
