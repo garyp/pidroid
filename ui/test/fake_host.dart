@@ -28,6 +28,9 @@ class FakeHost implements Host {
   /// Thrown by [openSignIn]; e.g. `HostError('no browser', code: 'no_browser')`.
   HostError? signInError;
 
+  /// Run by [openSignIn] before it returns (e.g. to end the sign-in early).
+  void Function()? onOpenSignIn;
+
   @override
   Future<String?> takeRoute() async {
     final r = pendingRoute;
@@ -124,6 +127,7 @@ class FakeHost implements Host {
   @override
   Future<void> openSignIn(String url, String title) async {
     calls.add('openSignIn($url, $title)');
+    onOpenSignIn?.call();
     if (signInError case final e?) throw e;
   }
 

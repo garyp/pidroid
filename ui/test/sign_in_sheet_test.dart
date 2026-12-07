@@ -37,6 +37,7 @@ Future<void> _open(
                 gateway: gateway,
                 host: host,
                 signIn: _signIn,
+                states: watchSignInNow(gateway, _signIn.id),
                 pasteAfter: pasteAfter,
               ),
             ),

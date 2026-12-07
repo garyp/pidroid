@@ -18,12 +18,26 @@ bool isTerminal(UiSignInPhase phase) => switch (phase) {
   UiSignInPhase.waiting || UiSignInPhase.exchanging => false,
 };
 
+/// Watches sign-in [id] from now on, for one listener that may come later: states that arrive
+/// before it listens are kept for it. Rust refuses to watch a sign-in that has ended, so the
+/// caller subscribes right after the start, before opening the browser (final review M1).
+/// A caller that ends up not listening cancels it with `listen(null).cancel()`.
+Stream<UiSignInState> watchSignInNow(Gateway gateway, String id) {
+  final out = StreamController<UiSignInState>();
+  final sub = gateway
+      .watchSignIn(id)
+      .listen(out.add, onError: out.addError, onDone: out.close);
+  // Not awaited: a listener's cancel (e.g. `firstWhere`'s) does not wait on the source's.
+  out.onCancel = () => unawaited(sub.cancel());
+  return out.stream;
+}
+
 /// The waiting sheet for a started sign-in [signIn] (Copy, "Waiting sheet"): the
 /// line "Waiting for (provider) in your browser…", a progress indicator and **Cancel** ([Gateway.cancelSignIn]).
 /// After [pasteAfter], `Browser didn't come back?` opens the field `Paste the address from the
 /// browser` with **Continue** ([Gateway.finishSignIn]); a refusal shows under the field.
 ///
-/// The sheet listens to [Gateway.watchSignIn]; on a terminal state it calls [Host.endSignIn]
+/// The sheet listens to [states] (from [watchSignInNow]); on a terminal state it calls [Host.endSignIn]
 /// and pops with that state (its message is Rust's: the caller shows it). It is closed only by
 /// its own buttons or a terminal state; Back cancels the sign-in. Closing it in any way ends
 /// the host's foreground service.
@@ -32,6 +46,7 @@ Future<UiSignInState?> showSignInSheet(
   required Gateway gateway,
   required Host host,
   required UiSignIn signIn,
+  required Stream<UiSignInState> states,
   Duration pasteAfter = const Duration(seconds: 20),
 }) => showModalBottomSheet<UiSignInState>(
   context: context,
@@ -45,6 +60,7 @@ Future<UiSignInState?> showSignInSheet(
       gateway: gateway,
       host: host,
       signIn: signIn,
+      states: states,
       pasteAfter: pasteAfter,
     ),
   ),
@@ -55,12 +71,14 @@ class _SignInSheet extends StatefulWidget {
     required this.gateway,
     required this.host,
     required this.signIn,
+    required this.states,
     required this.pasteAfter,
   });
 
   final Gateway gateway;
   final Host host;
   final UiSignIn signIn;
+  final Stream<UiSignInState> states;
   final Duration pasteAfter;
 
   @override
@@ -80,7 +98,7 @@ class _SignInSheetState extends State<_SignInSheet> {
   @override
   void initState() {
     super.initState();
-    _sub = widget.gateway.watchSignIn(widget.signIn.id).listen(
+    _sub = widget.states.listen(
       (s) {
         if (isTerminal(s.phase)) _close(s);
       },

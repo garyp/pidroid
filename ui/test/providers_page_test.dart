@@ -440,6 +440,28 @@ void main() {
     expect(find.widgetWithText(OutlinedButton, 'Sign out'), findsOneWidget);
   });
 
+  // M1: a sign-in that ends while the browser opens (before the sheet's first frame) still
+  // shows its real result: the page watches it before opening the browser.
+  testWidgets('early_end_before_sheet_shows_result', (tester) async {
+    final gateway = openai();
+    final host = FakeHost()
+      ..onOpenSignIn = () {
+        gateway.signInStates.add(
+          const UiSignInState(
+            phase: UiSignInPhase.done,
+            message: 'Signed in to OpenAI.',
+          ),
+        );
+        gateway.signInEnded = true;
+      };
+    await _openAlpha(tester, gateway, host: host, name: 'OpenAI');
+    await tester.tap(find.text('Sign in with ChatGPT'));
+    await tester.pumpAndSettle();
+    expect(find.text('Signed in to OpenAI.'), findsOneWidget);
+    expect(find.text('No sign-in is running with that id'), findsNothing);
+    expect(find.textContaining('Waiting for'), findsNothing);
+  });
+
   testWidgets('sheet_failure_shows_under_section', (tester) async {
     final gateway = openai();
     await _openAlpha(tester, gateway, name: 'OpenAI');

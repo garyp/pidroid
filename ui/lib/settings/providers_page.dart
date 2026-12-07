@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Flutter 3.47 deprecated this library; see shell.dart.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -276,22 +278,30 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
         if (mounted) setState(() => _error = errorText(e));
         return;
       }
+      // Watch before the browser opens: Rust refuses an ended sign-in, and one can end before
+      // the sheet's first frame (M1).
+      final states = watchSignInNow(widget.gateway, s.id);
       try {
         await widget.host.openSignIn(s.url, s.providerName);
       } on HostError catch (e) {
         final noBrowser = e.code == 'no_browser';
         widget.gateway.cancelSignIn(s.id, noBrowser: noBrowser);
         result = noBrowser
-            ? await _failure(s.id)
+            ? await _failure(states)
             : UiSignInState(phase: UiSignInPhase.failed, message: errorText(e));
+        if (!noBrowser) unawaited(states.listen(null).cancel());
       }
       if (result == null) {
-        if (!mounted) return;
+        if (!mounted) {
+          unawaited(states.listen(null).cancel());
+          return;
+        }
         result = await showSignInSheet(
           context,
           gateway: widget.gateway,
           host: widget.host,
           signIn: s,
+          states: states,
         );
       }
     } finally {
@@ -304,14 +314,13 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
 
   /// The failure Rust words for a sign-in the host could not open (`Sign-in failed: no
   /// browser`); this text if Rust says nothing in time.
-  Future<UiSignInState> _failure(String id) async {
+  Future<UiSignInState> _failure(Stream<UiSignInState> states) async {
     const fallback = UiSignInState(
       phase: UiSignInPhase.failed,
       message: 'Sign-in failed: no browser',
     );
     try {
-      return await widget.gateway
-          .watchSignIn(id)
+      return await states
           .firstWhere((s) => isTerminal(s.phase))
           .timeout(const Duration(seconds: 2), onTimeout: () => fallback);
     } catch (_) {

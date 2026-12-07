@@ -400,9 +400,20 @@ class FakeGateway implements Gateway {
     return signInStart;
   }
 
+  /// Set once the sign-in has ended: like Rust, [watchSignIn] then refuses the id.
+  bool signInEnded = false;
+
   @override
   Stream<UiSignInState> watchSignIn(String id) {
     calls.add('watchSignIn($id)');
+    if (signInEnded) {
+      return Stream.error(
+        const UiError(
+          code: 'invalid',
+          message: 'No sign-in is running with that id',
+        ),
+      );
+    }
     return signInStates.stream;
   }
 
