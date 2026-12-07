@@ -88,6 +88,9 @@ pub struct RemoteFactory {
     /// Test-only: the last runtime this started.
     #[cfg(feature = "test-hooks")]
     last: Mutex<std::sync::Weak<Inner>>,
+    /// Test-only: a pause inside a cancellation, given to the runtimes this starts.
+    #[cfg(feature = "test-hooks")]
+    cancel_delay: Mutex<Duration>,
 }
 
 impl RemoteFactory {
@@ -96,6 +99,8 @@ impl RemoteFactory {
             spawner,
             #[cfg(feature = "test-hooks")]
             last: Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            cancel_delay: Mutex::default(),
         }
     }
 
@@ -117,6 +122,14 @@ impl RemoteFactory {
             }
             None => false,
         }
+    }
+
+    /// Test-only: runtimes started from now on pause `delay` inside each cancellation, between
+    /// taking the request out of those in flight and recording it as cancelled (a reply that
+    /// comes in that pause must still find it).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_cancel_delay(&self, delay: Duration) {
+        *self.cancel_delay.lock().unwrap_or_else(|e| e.into_inner()) = delay;
     }
 
     /// Test-only: whether everything of the last runtime this started (or failed to start) is
@@ -197,6 +210,8 @@ impl RuntimeFactory for RemoteFactory {
             tasks,
             limits,
             threads: Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            cancel_delay: *self.cancel_delay.lock().unwrap_or_else(|e| e.into_inner()),
         });
         // Until the runtime is handed out, a failed start releases everything: the threads and
         // the dispatcher hold `inner` and wait on senders it holds.
@@ -306,6 +321,9 @@ struct Inner {
     limits: RuntimeLimits,
     /// The writer and reader threads, joined at shutdown.
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Test-only: [`RemoteFactory::debug_cancel_delay`].
+    #[cfg(feature = "test-hooks")]
+    cancel_delay: Duration,
 }
 
 impl Inner {
@@ -442,12 +460,19 @@ impl Inner {
     fn handle(self: &Arc<Self>, msg: RuntimeChild, body: Message, last_id: &mut u64) -> Result<(), String> {
         match msg {
             RuntimeChild::CallReply { id, result } => {
-                let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                let Some(pending) = pending else {
-                    if self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
-                        return Ok(());
+                // `pending` is held while `cancelled` is checked (lock order: `pending`, then
+                // `cancelled`, as in [`PendingGuard`]): a request moves between them atomically.
+                let pending = {
+                    let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    match pending.remove(&id) {
+                        Some(p) => p,
+                        None => {
+                            if self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                                return Ok(());
+                            }
+                            return Err(format!("a reply to request {id}, which is not in flight"));
+                        }
                     }
-                    return Err(format!("a reply to request {id}, which is not in flight"));
                 };
                 let res = result.map(|()| body).map_err(|e| match e {
                     WireRuntimeError::HeapExhausted => RuntimeError::HeapExhausted,
@@ -558,7 +583,7 @@ impl Inner {
 }
 
 /// When its request is dropped before the reply (cancelled), moves it from the requests in
-/// flight (whose walls count) to the cancelled ones (whose reply is dropped).
+/// flight (whose walls count) to the cancelled ones (whose reply is dropped), under both locks.
 /// Past [`MAX_CANCELLED`] the child is killed (off the async threads).
 struct PendingGuard {
     inner: Arc<Inner>,
@@ -571,10 +596,16 @@ impl Drop for PendingGuard {
         if pending.remove(&self.id).is_none() || self.inner.dead.load(Ordering::SeqCst) {
             return;
         }
+        #[cfg(feature = "test-hooks")]
+        std::thread::sleep(self.inner.cancel_delay);
+        // Still under `pending`'s lock (then `cancelled`'s, the reader's order): a reply sees
+        // the request in one of the two.
+        let full = !note_cancelled(
+            &mut self.inner.cancelled.lock().unwrap_or_else(|e| e.into_inner()),
+            self.id,
+        );
         drop(pending);
-        let mut cancelled = self.inner.cancelled.lock().unwrap_or_else(|e| e.into_inner());
-        if !note_cancelled(&mut cancelled, self.id) {
-            drop(cancelled);
+        if full {
             log::warn!(target: "pidroid::runtime", "over {MAX_CANCELLED} cancelled requests await the runtime child; killing it");
             let inner = self.inner.clone();
             inner.tasks.clone().spawn_blocking(move || inner.die());

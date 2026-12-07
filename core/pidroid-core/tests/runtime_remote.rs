@@ -819,3 +819,38 @@ async fn too_many_cancelled_requests_kill() {
     );
     rt.shutdown().await;
 }
+
+/// A reply that comes while its request is being cancelled is dropped, never taken for a reply
+/// to a request not in flight: with a pause inside each cancellation (test hook), cancellations
+/// raced against replies never kill the child.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_racing_reply_keeps_the_child() {
+    let factory = remote();
+    factory.debug_cancel_delay(Duration::from_millis(30));
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    rt.load_module(
+        "m",
+        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    for i in 0..40u64 {
+        let ms = i % 4;
+        // The reply comes within the cancellation's pause.
+        let call = rt.call("m", "wait", format!("[{ms}]").into());
+        let _ = tokio::time::timeout(Duration::from_micros(200 * (i % 5)), call).await;
+        assert_eq!(
+            within("call", rt.call("m", "wait", "[0]".into()))
+                .await
+                .map(|m| m.json),
+            Ok("0".to_string()),
+            "round {i}"
+        );
+    }
+    assert!(alive(pid));
+    rt.shutdown().await;
+}
