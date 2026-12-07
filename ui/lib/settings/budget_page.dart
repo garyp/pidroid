@@ -43,6 +43,15 @@ class _BudgetPageState extends State<BudgetPage> {
   }
 
   @override
+  void didUpdateWidget(covariant BudgetPage old) {
+    super.didUpdateWidget(old);
+    if (old.host != widget.host) {
+      CardShield.acquire(widget.host);
+      CardShield.release(old.host);
+    }
+  }
+
+  @override
   void dispose() {
     CardShield.release(widget.host);
     _requests.dispose();

@@ -126,10 +126,11 @@ class MainActivity : FlutterFragmentActivity() {
      * so it is not filtered (D15). Main thread.
      */
     fun setCardShield(on: Boolean) {
-        // The content root filters every touch to its children when the Flutter view is not
-        // found (it always is once Flutter draws).
-        val target = flutterView(window.decorView) ?: findViewById(android.R.id.content)
-        target?.filterTouchesWhenObscured = on
+        // Both the Flutter view and the content root, which filters every touch to its children:
+        // the filter holds even before the Flutter view exists, and an off call clears every
+        // view an on call set.
+        flutterView(window.decorView)?.filterTouchesWhenObscured = on
+        findViewById<View>(android.R.id.content)?.filterTouchesWhenObscured = on
         window.setHideOverlayWindows(on)
     }
 

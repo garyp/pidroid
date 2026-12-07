@@ -361,4 +361,25 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
+
+  // Review M3: a quick double tap does not confirm; the second tap must come after Arming.delay.
+  testWidgets('cut_diff_double_tap_does_not_install', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Install without seeing 120 lines'),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    await tester.tap(again);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(again);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    expect(again, findsOneWidget, reason: 'still waiting for the second tap');
+    await tester.pump(Arming.delay);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
 }

@@ -35,6 +35,15 @@ class _GrantsPageState extends State<GrantsPage> {
   }
 
   @override
+  void didUpdateWidget(covariant GrantsPage old) {
+    super.didUpdateWidget(old);
+    if (old.host != widget.host) {
+      CardShield.acquire(widget.host);
+      CardShield.release(old.host);
+    }
+  }
+
+  @override
   void dispose() {
     CardShield.release(widget.host);
     super.dispose();

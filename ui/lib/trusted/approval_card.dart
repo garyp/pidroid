@@ -9,7 +9,6 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
 import 'keys_note.dart';
-import 'shield.dart';
 import 'trusted_frame.dart';
 
 /// A pending approval as the trusted card (spec §7.3): every text is Rust's, from
@@ -23,8 +22,8 @@ import 'trusted_frame.dart';
 /// unless the user picked a duration on this card (ruling Final I1).
 ///
 /// Its buttons are armed ([ArmedButtons]): disabled until the card has been fully on screen
-/// for [Arming.delay], and again after Rust changes what it shows. While it is in the tree it
-/// holds the overlay shield ([CardShield]) on [host].
+/// for [Arming.delay], and again after Rust changes what it shows. While it is on stage (its tab
+/// shows, its route is current) it holds the overlay shield ([CardShield]) on [host].
 class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
@@ -103,22 +102,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
   void initState() {
     super.initState();
     _scope = _defaultScope(widget.approval);
-    CardShield.acquire(widget.host);
-  }
-
-  @override
-  void dispose() {
-    CardShield.release(widget.host);
-    super.dispose();
   }
 
   @override
   void didUpdateWidget(ApprovalCard old) {
     super.didUpdateWidget(old);
-    if (old.host != widget.host) {
-      CardShield.acquire(widget.host);
-      CardShield.release(old.host);
-    }
     if (old.approval.id != widget.approval.id) {
       _scope = _defaultScope(widget.approval);
       _picked = false;
@@ -211,6 +199,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final domainLabel =
         (once ? a.domainLabel : null) ?? 'Allow site and subdomains';
     return ArmedButtons(
+      shieldHost: widget.host,
       contentKey: contentKey(a),
       builder: (context, armed) =>
           _card(context, a, page, armed, siteLabel, domainLabel),

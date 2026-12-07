@@ -12,7 +12,6 @@ import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
 import 'extension_card.dart'
     show CutInstall, collapsedDiffLines, cutInstallAgain, cutInstallLabel;
-import 'shield.dart';
 import 'trusted_frame.dart';
 
 /// The Inbox card of a skill the agent proposed (`propose_skill`, plan 2d Task 6), drawn in a
@@ -24,7 +23,7 @@ import 'trusted_frame.dart';
 /// [Gateway.answerSkillProposal]; a double tap sends one call.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
-/// ([CardShield]) on [host] while it is in the tree. When Rust cut lines of the diff, the
+/// ([CardShield]) on [host] while it is on screen. When Rust cut lines of the diff, the
 /// install button reads "Install without seeing N lines" and needs a second tap
 /// ([CutInstall]).
 class SkillCard extends StatefulWidget {
@@ -68,24 +67,8 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
   ]);
 
   @override
-  void initState() {
-    super.initState();
-    CardShield.acquire(widget.host);
-  }
-
-  @override
-  void dispose() {
-    CardShield.release(widget.host);
-    super.dispose();
-  }
-
-  @override
   void didUpdateWidget(SkillCard old) {
     super.didUpdateWidget(old);
-    if (old.host != widget.host) {
-      CardShield.acquire(widget.host);
-      CardShield.release(old.host);
-    }
     if (old.proposal.id != widget.proposal.id) {
       _busy = false;
       _showAll = false;
@@ -136,6 +119,7 @@ class _SkillCardState extends State<SkillCard> with CutInstall<SkillCard> {
         : p.diffFromCurrent;
     final truncated = p.diffTruncated.toInt();
     return ArmedButtons(
+      shieldHost: widget.host,
       contentKey: _contentKey(p),
       builder: (context, armed) => TrustedFrame(
         child: Column(

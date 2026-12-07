@@ -216,6 +216,15 @@ class _McpServerViewState extends State<McpServerView>
   }
 
   @override
+  void didUpdateWidget(covariant McpServerView old) {
+    super.didUpdateWidget(old);
+    if (old.host != widget.host) {
+      CardShield.acquire(widget.host);
+      CardShield.release(old.host);
+    }
+  }
+
+  @override
   void dispose() {
     stopWatching();
     CardShield.release(widget.host);

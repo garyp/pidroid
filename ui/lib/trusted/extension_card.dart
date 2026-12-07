@@ -11,7 +11,6 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
-import 'shield.dart';
 import 'trusted_frame.dart';
 
 /// Source-change lines shown before **Show all**.
@@ -28,21 +27,28 @@ String cutInstallLabel(int truncated) =>
 const cutInstallAgain = 'Tap again to install';
 
 /// The two-tap install of a cut diff (W14): the first tap only arms a confirm state, and a
-/// second tap within [cutInstallConfirm] answers. Mixed into the extension and skill cards.
+/// second tap at least [Arming.delay] later and within [cutInstallConfirm] answers; a quicker
+/// second tap (a habitual double tap) is ignored. Mixed into the extension and skill cards.
 mixin CutInstall<T extends StatefulWidget> on State<T> {
   Timer? _confirmTimer;
+
+  /// Until [Arming.delay] after the first tap: a second tap is ignored.
+  Timer? _gapTimer;
 
   /// The first tap was given; the next one, within [cutInstallConfirm], installs.
   bool get confirming => _confirmTimer != null;
 
   /// A tap on the install button: with a cut diff, the first tap arms [confirming].
   void tapInstall({required bool cut, required void Function() install}) {
+    // Too soon after the first tap: a double tap, not a second look.
+    if (confirming && _gapTimer != null) return;
     if (!cut || confirming) {
       cancelConfirm();
       install();
       return;
     }
     setState(() {
+      _gapTimer = Timer(Arming.delay, () => _gapTimer = null);
       _confirmTimer = Timer(cutInstallConfirm, () {
         if (mounted) setState(() => _confirmTimer = null);
       });
@@ -52,6 +58,8 @@ mixin CutInstall<T extends StatefulWidget> on State<T> {
   void cancelConfirm() {
     _confirmTimer?.cancel();
     _confirmTimer = null;
+    _gapTimer?.cancel();
+    _gapTimer = null;
   }
 
   @override
@@ -69,7 +77,7 @@ mixin CutInstall<T extends StatefulWidget> on State<T> {
 /// [Gateway.answerExtensionProposal]; a double tap sends one call.
 ///
 /// The buttons are armed ([ArmedButtons]), and the card holds the overlay shield
-/// ([CardShield]) on [host] while it is in the tree. When Rust cut lines of the diff, Install
+/// ([CardShield]) on [host] while it is on screen. When Rust cut lines of the diff, Install
 /// reads "Install without seeing N lines" and needs a second tap ([CutInstall]).
 class ExtensionCard extends StatefulWidget {
   const ExtensionCard({
@@ -120,24 +128,8 @@ class _ExtensionCardState extends State<ExtensionCard>
   ]);
 
   @override
-  void initState() {
-    super.initState();
-    CardShield.acquire(widget.host);
-  }
-
-  @override
-  void dispose() {
-    CardShield.release(widget.host);
-    super.dispose();
-  }
-
-  @override
   void didUpdateWidget(ExtensionCard old) {
     super.didUpdateWidget(old);
-    if (old.host != widget.host) {
-      CardShield.acquire(widget.host);
-      CardShield.release(old.host);
-    }
     if (old.proposal.id != widget.proposal.id) {
       _busy = false;
       _showAll = false;
@@ -189,6 +181,7 @@ class _ExtensionCardState extends State<ExtensionCard>
         if (!k.shownInFull) k,
     ];
     return ArmedButtons(
+      shieldHost: widget.host,
       contentKey: _contentKey(p),
       builder: (context, armed) => TrustedFrame(
         child: Column(

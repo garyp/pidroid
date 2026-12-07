@@ -8,8 +8,9 @@ import '../host.dart';
 /// (`filterTouchesWhenObscured`) and hides other apps' overlays (`setHideOverlayWindows`).
 ///
 /// Reference-counted per [Host]: the first [acquire] turns it on and the last [release] turns
-/// it off, so two cards on screen keep it on until both are gone. Each holder acquires it in
-/// `initState` and releases it in `dispose`. A host failure is ignored: the card still works,
+/// it off, so two cards on screen keep it on until both are gone. A card holds it while it is
+/// on stage (`ArmedButtons.shieldHost`: its tab shows, its route is current); a granting
+/// Settings page from `initState` to `dispose` (it is a pushed route of its own). A host failure is ignored: the card still works,
 /// it is only unshielded.
 class CardShield {
   CardShield._();
@@ -24,6 +25,7 @@ class CardShield {
 
   static void release(Host host) {
     final n = _held[host] ?? 0;
+    assert(n > 0, 'CardShield.release without acquire');
     if (n <= 1) {
       _held.remove(host);
       if (n == 1) _set(host, false);
