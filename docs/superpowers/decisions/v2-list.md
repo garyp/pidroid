@@ -20,5 +20,9 @@ Each phase gets its own design (brainstorming where marked) and an upstream chec
 | 14 | Binary files | `download` tool, binary-capable codemode (`fetch`, `fs`). |
 | 15 | Projects | Then, as a follow-up phase, a surface pane per project (reuses Phase 13). Own brainstorm. |
 
+Phases 7–9 share one design, made before Phase 7 (owner, 2026-12-07): subagents, forking from a message and
+scheduled runs are all variations of forking conversations and keeping conversation trees. The design starts from
+what Pi Durable provides for these (check the latest upstream first) and may add a shared foundation phase before 7.
+
 Grouping was the controller's call (owner: "combine it into different phases as you see fit"). The order within the
 list is the owner's.
