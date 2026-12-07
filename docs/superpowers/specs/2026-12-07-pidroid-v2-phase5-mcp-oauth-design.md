@@ -95,7 +95,7 @@ credential", and OAuth lives in the manager (`P2/docs/mcp-durable.md` L46–L47,
 - **The agent opening a consent page.** Only a tap in trusted UI starts a sign-in. The agent learns that a server
   needs one and can only tell the user.
 - **A listener left open** (2h): bound to `127.0.0.1`, for the sign-in's lifetime, one matching callback.
-- **Migration code** (`CLAUDE.md`). `mcp.json` goes to version 2 and refuses version 1 (D10).
+- **Migration code** (`CLAUDE.md`). `mcp.json` goes to version 3 and refuses version 2 and older (D10; Phase 4 took 2).
 
 ## Constraints
 
@@ -167,13 +167,13 @@ L13–L18). DCR is deprecated as of 2026-07-28 but stays for at least twelve mon
 
 ## Design
 
-### Server configuration (`mcp.json` version 2)
+### Server configuration (`mcp.json` version 3)
 
 `McpServer.auth` (`CORE/mcp/config.rs` L106–L121) becomes a tagged value:
 
 ```json
-{"version":2,"servers":[{"name":"sentry","url":"https://mcp.sentry.dev/mcp","description":"","on":true,
-  "localNetwork":false,"askAlways":false,"auth":{"kind":"oauth","clientId":null}}]}
+{"version":3,"servers":[{"name":"sentry","url":"https://mcp.sentry.dev/mcp","description":"","on":true,
+  "localNetwork":false,"readOnlyAuto":false,"pins":null,"auth":{"kind":"oauth","clientId":null}}]}
 ```
 
 - `{"kind":"token","header":"authorization","prefix":"Bearer "}` is 2e's static token, unchanged in meaning.
@@ -181,7 +181,7 @@ L13–L18). DCR is deprecated as of 2026-07-28 but stays for at least twelve mon
   (D2), at most 256 visible ASCII characters.
 - `null`: no authentication. Such a server can still be found to need sign-in ([Finding out](#finding-out-that-a-server-needs-sign-in)).
 
-`CONFIG_VERSION` becomes 2 (`config.rs` L31); version 1 is refused with `McpError::Version`'s "delete the data
+`CONFIG_VERSION` becomes 3 (it is 2 since Phase 4 Task 4, which added `readOnlyAuto` and `pins`); versions 2 and 1 are refused with `McpError::Version`'s "delete the data
 directory" (L66–L67), as `CLAUDE.md` asks. Discovery results, client registrations and tokens are **not** in
 `mcp.json`: they are in the sealed credential (next section), so export, which leaves `keys/secrets.sealed` out,
 carries only "this server signs in".
@@ -567,7 +567,7 @@ same-state forgery is impossible without `state`, and a mismatched answer is nev
     `NeedsSignIn` and keeps the refresh token; 403 `insufficient_scope` never renews;
   - egress: the 401 is recorded only for an endpoint hop of the current generation; a 401 elsewhere on the origin is
     not; the token goes only to the exact endpoint; an expired MCP sign-in is refused `mcp_sign_in_needed`;
-  - storage: `mcp.json` v2 round trip and v1 refused; a URL change and a removal delete the credential; export holds
+  - storage: `mcp.json` v3 round trip, with `readOnlyAuto` and `pins` kept, and v2 and v1 refused; a URL change and a removal delete the credential; export holds
     `auth.kind` and no token; the expired-means-no-access rule for both providers and MCP;
   - redacted `Debug` on every new type (2h C22, `debug_output_redacts_tokens` extended) and the no-token-exposure
     scan (2h) over `ui_*` results, audit rows, logs, notices, `mcp_config` and error text.
@@ -626,7 +626,7 @@ At phase end, not now:
 ## Left to the planner
 
 - Task order. Suggested: the mocks; `AuthHttp::discovered`; discovery and the parity vectors; client identity; the
-  session's MCP target and the `iss` check; `mcp.json` v2 and the credential; the 401 observation and
+  session's MCP target and the `iss` check; `mcp.json` v3 and the credential; the 401 observation and
   `mcp_unauthorized`; refresh; mid-phase run; Flutter; journeys; full run.
 - Whether `McpPlan` lives in `signin/` or `mcp/`.
 
@@ -677,7 +677,7 @@ D9. **Authorization server endpoints are always https; the local-network flag li
    - **Ruling:** allowed when the AS shares the server's origin and that origin is https; a LAN AS on another origin
      or on http is refused. **Why:** `SPEC/security-considerations.mdx` L42, and the local-network flag was granted
      for one URL (2e decision 11). **Cost if wrong:** some home-lab setups need the AS behind the same origin.
-D10. **`mcp.json` goes to version 2; version 1 is refused.** (`CLAUDE.md`.) The secrets format stays 3.
+D10. **`mcp.json` goes to version 3; version 2 and older are refused.** (`CLAUDE.md`.) The secrets format stays 3.
 D11. **`offline_access` is added when the AS lists it.** pi does not add it; the spec allows it
    (`SPEC/index.mdx` L328). **Why:** without a refresh token, a phone user signs in again every token lifetime.
    **Cost if wrong:** some consent screens list "offline access"; an AS that refuses the scope fails the sign-in,
@@ -695,9 +695,10 @@ D15. **Issuer comparison is exact.** pi-mcp trims a trailing slash (`PMO/discove
 D16. **Expired means no access token, for every `oauth` credential.** (The credential.) **Cost if wrong:** a provider
    credential with access and no refresh would now count as usable; 2h's exchange always stores a refresh token, so
    none exists.
-D17. **Read-only defaults and pins are Phase 4's.** A sign-in bumps the generation so they are re-evaluated; Phase 5
-   adds no auto-allow. Fable row 3(c), whether a new server defaults to "Ask before every tool", matters more once
-   servers hold the user's account data, and Phase 4 should rule on it before release.
+D17. **Read-only defaults and pins are Phase 4's.** Phase 4 Task 4 ruled that a new server asks before every tool and
+   that "Allow read-only tools without asking" is an opt-in on the server page, pinned to tool and instructions digests.
+   A sign-in bumps the generation so the pins are compared with the signed-in list; Phase 5 adds no auto-allow. A save
+   that changes the auth kind or client id clears the opt-in and pins, as a URL change does (plan P11).
 
 ## Owner items
 
@@ -705,4 +706,4 @@ D17. **Read-only defaults and pins are Phase 4's.** A sign-in bumps the generati
    the project) for `client.json` as shown in [Client identity](#client-identity). Until then builds use DCR (D1).
 2. **Client name.** DCR and CIMD send `client_name: "PiDroid"` and, for CIMD, a `client_uri`. Please confirm the name
    and the project page URL.
-3. **Ask before every tool** for signed-in servers (D17): a Phase 4 ruling that this phase relies on.
+3. ~~**Ask before every tool** for signed-in servers (D17)~~: closed by Phase 4 Task 4 (ask by default, opt-in read-only auto-allow).
