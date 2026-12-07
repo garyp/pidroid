@@ -351,7 +351,7 @@ impl App {
 
     /// Applies `store`'s providers and the keys stored now to a running `agent` (C4); nothing
     /// without one.
-    async fn apply(
+    pub(crate) async fn apply(
         &self,
         agent: Option<&Agent>,
         store: &CustomStore,

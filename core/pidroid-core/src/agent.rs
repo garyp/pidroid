@@ -1380,6 +1380,12 @@ impl Agent {
         self.settings.policy.dismiss_notice(id)
     }
 
+    /// The trusted policy store (F2): sign-in audit rows and the install id are written through
+    /// it while the agent runs.
+    pub(crate) fn policy(&self) -> &Arc<PolicyStore> {
+        &self.settings.policy
+    }
+
     /// The sealed secrets (core-only, like grants). A change applies to egress from its next
     /// hop.
     pub fn secrets(&self) -> AgentSecrets<'_> {

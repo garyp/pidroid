@@ -183,6 +183,23 @@ pub struct AppConfig {
     /// instead of [`SUSPEND_REPORT_TIMEOUT`] (3 s).
     #[cfg(feature = "test-hooks")]
     pub debug_suspend_report_timeout: Option<Duration>,
+    /// Test-only: the sign-in overrides (plan Decision 5). `None` keeps the build's own values.
+    #[cfg(feature = "test-hooks")]
+    pub debug_sign_in: Option<DebugSignIn>,
+}
+
+/// Test-only sign-in overrides (plan Decision 5, F4).
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Default)]
+pub struct DebugSignIn {
+    /// The ChatGPT `client_id` sent instead of [`crate::providers::oauth::SIWC_CLIENT_ID`]: the
+    /// mock's `pidroid-test-client` (the debug APK and the desktop tests).
+    pub client_id: Option<String>,
+    /// The loopback port every method binds instead of its own (`0`: any free port). Only the
+    /// desktop tests set it; the debug APK keeps SIWC on 1455 (F4).
+    pub port: Option<u16>,
+    /// How long a sign-in waits instead of [`crate::providers::oauth::SIGN_IN_TIMEOUT`].
+    pub timeout: Option<Duration>,
 }
 
 impl AppConfig {
@@ -200,6 +217,8 @@ impl AppConfig {
             debug_close_gate: None,
             #[cfg(feature = "test-hooks")]
             debug_suspend_report_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_sign_in: None,
         }
     }
 
@@ -210,6 +229,33 @@ impl AppConfig {
             return t;
         }
         SUSPEND_REPORT_TIMEOUT
+    }
+
+    /// The ChatGPT `client_id` a sign-in sends (C2; Decision 5 in test-hooks builds).
+    pub(crate) fn sign_in_client_id(&self) -> String {
+        #[cfg(feature = "test-hooks")]
+        if let Some(id) = self.debug_sign_in.as_ref().and_then(|d| d.client_id.clone()) {
+            return id;
+        }
+        crate::providers::oauth::SIWC_CLIENT_ID.to_owned()
+    }
+
+    /// The loopback port a sign-in of a method whose own port is `own` binds (`0`: any).
+    pub(crate) fn sign_in_port(&self, own: u16) -> u16 {
+        #[cfg(feature = "test-hooks")]
+        if let Some(p) = self.debug_sign_in.as_ref().and_then(|d| d.port) {
+            return p;
+        }
+        own
+    }
+
+    /// How long a sign-in waits for the browser.
+    pub(crate) fn sign_in_timeout(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(t) = self.debug_sign_in.as_ref().and_then(|d| d.timeout) {
+            return t;
+        }
+        crate::providers::oauth::SIGN_IN_TIMEOUT
     }
 }
 
@@ -515,6 +561,12 @@ pub struct App {
     rt: OnceLock<tokio::runtime::Handle>,
     /// The task id of the one surface link approval outstanding ([`App::open_link`]).
     pub(crate) ui_open: Mutex<Option<String>>,
+    /// The one running sign-in (C14; `ui/signin.rs`), until it ends.
+    pub(crate) sign_in: Mutex<Option<Arc<crate::signin::session::SignInSession>>>,
+    /// Serializes sign-in starts, so a start ends the running sign-in before it binds.
+    pub(crate) sign_in_start: tokio::sync::Mutex<()>,
+    /// The sign-in HTTP client (Decision 2): every token exchange, and the refresher's.
+    pub(crate) auth_http: Arc<crate::egress::auth_http::AuthHttp>,
     /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
     #[cfg(feature = "test-hooks")]
     panic_next_resume: AtomicBool,
@@ -554,6 +606,14 @@ impl App {
     pub fn new(cfg: AppConfig) -> Arc<Self> {
         // Shared with every agent this app starts (and so with its egress).
         let mcp_state = cfg.agent.mcp.clone();
+        #[cfg(feature = "test-hooks")]
+        let dns_overrides = cfg.agent.debug_dns_overrides.clone();
+        #[cfg(not(feature = "test-hooks"))]
+        let dns_overrides = Vec::new();
+        let auth_http = Arc::new(crate::egress::auth_http::AuthHttp::new(
+            cfg.agent.origin_rewrites.clone(),
+            dns_overrides,
+        ));
         Arc::new_cyclic(|me| Self {
             cfg,
             agent: RwLock::new(None),
@@ -592,6 +652,9 @@ impl App {
             kick: watch::Sender::new(()),
             rt: OnceLock::new(),
             ui_open: Mutex::new(None),
+            sign_in: Mutex::new(None),
+            sign_in_start: tokio::sync::Mutex::new(()),
+            auth_http,
             #[cfg(feature = "test-hooks")]
             panic_next_resume: AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
@@ -881,7 +944,12 @@ impl App {
     /// The wait for calls in flight is bounded by `close_timeout` too. Past it, the agent is
     /// left in the slot unclosed, the status becomes `Failed`, [`WakePlan::OFF`] is applied and
     /// the result is [`AgentError::CloseTimeout`]: the restore path kills the process next.
+    ///
+    /// A running sign-in ends first, as a cancel does (`ui/signin.rs`).
     pub async fn shutdown(&self) -> Result<(), AppError> {
+        // A sign-in ends first: its listener closes and the end is audited (which takes
+        // `boot_lock`). An exchange already sent still finishes on its own task.
+        self.end_sign_in().await;
         let _boot = self.boot_lock.lock().await;
         let bound = self.cfg.agent.close_timeout;
         let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
@@ -1971,6 +2039,15 @@ impl<'a> McpKeys<'a> {
         })
     }
 
+    /// The policy store of the agent in the slot, or the data directory's own while none runs
+    /// (F2): sign-in audit rows and the install id go through it.
+    pub(crate) fn policy(&self) -> &Arc<PolicyStore> {
+        match self {
+            Self::Agent(a) => a.policy(),
+            Self::Offline { policy, .. } => policy,
+        }
+    }
+
     /// Every stored secret's binding with its credential's state. Never values.
     pub(crate) fn list(&self) -> Result<Vec<(SecretBinding, CredentialState)>, AppError> {
         let list = match self {
@@ -1997,7 +2074,6 @@ impl<'a> McpKeys<'a> {
     }
 
     /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).
-    #[allow(dead_code)] // the sign-in flows (later tasks) are its callers
     pub(crate) fn put_credential(
         &self,
         binding: SecretBinding,

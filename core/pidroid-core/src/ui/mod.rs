@@ -10,6 +10,7 @@ frb_hidden! {
     pub mod export_md;
     mod inbox;
     pub(crate) mod providers;
+    mod signin;
 }
 
 pub(crate) use app::ConvFeed;

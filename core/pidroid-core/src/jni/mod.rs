@@ -117,11 +117,22 @@ const MOCK_LLM_ORIGIN: &str = "http://llm.test";
 /// `.test`, `example.com` is a registrable domain under the Public Suffix List.
 const MOCK_SUBDOMAIN_ORIGINS: [&str; 2] = ["http://example.com", "http://www.example.com"];
 
-/// Every shipped built-in provider's origin rewritten to the debug build's mock `to`: the mock
-/// model answers for every row, none being the debug build's own (C21).
+/// Every shipped built-in provider's origin, and every sign-in method's authorize and token
+/// origin ([`crate::providers::auth_origins`]), rewritten to the debug build's mock `to`, each
+/// once: the mock model answers for every row, none being the debug build's own (C21), and the
+/// mock OAuth server stands in for every sign-in (C9).
 pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
-    crate::providers::builtin_origins()
-        .map(|o| (o.to_string(), to.to_string()))
+    let mut origins: Vec<String> = crate::providers::builtin_origins()
+        .map(str::to_string)
+        .collect();
+    for o in crate::providers::auth_origins() {
+        if !origins.contains(&o) {
+            origins.push(o);
+        }
+    }
+    origins
+        .into_iter()
+        .map(|o| (o, to.to_string()))
         .collect()
 }
 
@@ -238,6 +249,16 @@ fn init(
         cfg.cache_dir
             .join(crate::ui::export_md::EXPORT_STAGING_DIR),
     );
+    // The debug APK signs in to the mock with the client id it requires; SIWC keeps its own
+    // port 1455 there (`port: None`), as a release build does (Decision 5, F4).
+    #[cfg(feature = "test-hooks")]
+    {
+        app_cfg.debug_sign_in = Some(crate::app::DebugSignIn {
+            client_id: Some("pidroid-test-client".into()),
+            port: None,
+            timeout: None,
+        });
+    }
     let app = App::new(app_cfg);
     // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).
     crate::ui::api::attach(app.clone(), rt.handle().clone());

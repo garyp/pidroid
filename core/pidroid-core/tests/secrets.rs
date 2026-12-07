@@ -22,6 +22,7 @@ use pidroid_core::secrets::{
 use pidroid_core::signin::exchange::{KeyAnswer, TokenAnswer};
 use pidroid_core::signin::listener::{Callback, Expect, Outcome};
 use pidroid_core::signin::pkce::Pkce;
+use pidroid_core::signin::session::SignInSession;
 use zeroize::Zeroizing;
 
 /// A test value only; never a real key.
@@ -1123,6 +1124,14 @@ fn debug_output_redacts_tokens() {
         format!("{raw:?}"),
         format!("{raw:#?}"),
     ]);
+    // Plan 2h Task 6: a running sign-in holds the verifier, `state`, `nonce` and the random path.
+    let session = SignInSession::debug_for_test(
+        "MARK-VERIFIER",
+        "MARK-STATE",
+        "MARK-NONCE",
+        "/oauth/callback/MARK-PATH",
+    );
+    values.extend([format!("{session:?}"), format!("{session:#?}")]);
     for out in values {
         for marker in [
             "MARK-KEY",
@@ -1132,6 +1141,7 @@ fn debug_output_redacts_tokens() {
             "MARK-PATH",
             "MARK-STATE",
             "MARK-CODE",
+            "MARK-NONCE",
         ] {
             assert!(!out.contains(marker), "{out}");
         }
