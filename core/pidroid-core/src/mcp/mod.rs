@@ -282,7 +282,7 @@ impl McpState {
         self.lock().status.get(server).cloned()
     }
 
-    /// Bumped on every status or endpoint change.
+    /// Bumped on every status or endpoint change, and on every recorded `tools/list` page.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -444,7 +444,9 @@ impl McpState {
     /// replaces what was known, a later one (`params.cursor`) adds to it. A tool whose name
     /// breaks the capability identifier rule is left out and counted as skipped; a name seen
     /// already and tools past [`MAX_MCP_TOOLS`] are left out. The broker's read-only defaults
-    /// for the server then follow (none when it asks before every tool or is off).
+    /// for the server then follow (none when it asks before every tool or is off). Watchers of
+    /// [`Self::changes`] are told: the runtime can report the server connected before egress
+    /// reaches the answer's end, and Settings must not keep the tool count of that report.
     pub fn record_page_at(
         &self,
         server: &str,
@@ -470,6 +472,8 @@ impl McpState {
             }
         }
         inner.apply(server);
+        drop(inner);
+        self.changed();
         true
     }
 }

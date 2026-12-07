@@ -1103,6 +1103,29 @@ mod tests {
         assert!(s.observed("docs").0.is_empty());
     }
 
+    /// A recorded `tools/list` page tells the watchers (Settings' tool count), so a runtime
+    /// report of `connected` that came first is not left showing no tools.
+    #[test]
+    fn observer_finish_bumps_changes() {
+        let s = Arc::new(state());
+        let changes = s.changes();
+        let seen = *changes.borrow();
+        let mut o = Observer::new(
+            s.clone(),
+            s.endpoint_for(&Url::parse("https://mcp.test/v1?x=1").unwrap())
+                .unwrap(),
+            json!(1),
+            true,
+            s.generation("docs"),
+            "application/json".into(),
+        );
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "echo"}]}});
+        o.push(answer.to_string().as_bytes());
+        o.finish();
+        assert_eq!(s.observed("docs").0.len(), 1);
+        assert_ne!(*changes.borrow(), seen, "the page was recorded without a change");
+    }
+
     #[test]
     fn observer_cap() {
         let s = Arc::new(state());
