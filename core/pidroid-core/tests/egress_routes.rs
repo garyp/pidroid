@@ -933,4 +933,18 @@ async fn tag_case_and_repeats() {
         f.refused_places(),
         ["header:x-pidroid-provider", "header:x-pidroid-provider"]
     );
+
+    // A placeholder in the tag is a misplaced placeholder: refused, nothing sent, audited.
+    let misuse = json!([["x-pidroid-provider", "pidroid-secret:provider-custom-p"]]);
+    let m = refused(&f.fetch("POST", &url, misuse).await, "PlaceholderMisuse");
+    assert!(m.contains("pidroid-secret:provider-custom-p"), "{m}");
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        f.refused_places(),
+        [
+            "header:x-pidroid-provider",
+            "header:x-pidroid-provider",
+            "header:x-pidroid-provider"
+        ]
+    );
 }

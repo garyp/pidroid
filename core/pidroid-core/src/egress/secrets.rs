@@ -260,7 +260,8 @@ pub(super) fn is_claim_refusal(e: &EgressError) -> bool {
         if m.ends_with(&format!(": {NAMES_TWO}")) || m.contains(NOT_THE_KEYS))
 }
 
-/// Reads the claim of `req`'s hop, before any value is read. Removes every tag header
+/// Reads the claim of `req`'s hop, before any value is read. Refuses a placeholder in a tag
+/// header (`PlaceholderMisuse`) first. Removes every tag header
 /// ([`PROVIDER_TAG`], any case) into `req.provider_tag`, so the tag is never sent; a hop
 /// without one keeps the tag an earlier hop read. Refuses, in this order:
 /// - the keys of two providers (`PlaceholderMisuse`, Q3). A header is provider `p`'s key when
@@ -272,6 +273,21 @@ pub(super) fn hop_claim(
     req: &mut PreparedRequest,
     bindings: &[(SecretBinding, String)],
 ) -> Result<Claim, EgressError> {
+    // A placeholder never rides the tag: refused as misplaced before the tag is read.
+    let tag_misuse = req.headers.iter().find_map(|h| {
+        h.name
+            .eq_ignore_ascii_case(PROVIDER_TAG)
+            .then(|| placeholder_in(h.value.as_bytes()))
+            .flatten()
+            .map(|p| (p, h.name.clone()))
+    });
+    if let Some((p, name)) = tag_misuse {
+        return Err(misuse(
+            p,
+            format!("header:{name}"),
+            "is not allowed in the provider tag",
+        ));
+    }
     let mut tags = Vec::new();
     req.headers.retain(|h| {
         let tag = h.name.eq_ignore_ascii_case(PROVIDER_TAG);
@@ -707,6 +723,19 @@ mod tests {
                 "{headers:?}"
             );
         }
+        // A placeholder in the tag is misplaced, not a provider id: refused, the tag not read.
+        let mut r = req(url, &[("X-PiDroid-Provider", "pidroid-secret:provider-p")], None);
+        match claim_err(hop_claim(&mut r, &b)) {
+            EgressError::PlaceholderMisuse { place, detail } => {
+                assert_eq!(place, "header:X-PiDroid-Provider");
+                assert_eq!(
+                    detail,
+                    "pidroid-secret:provider-p is not allowed in the provider tag"
+                );
+            }
+            e => panic!("{e:?}"),
+        }
+        assert_eq!(r.provider_tag, None);
         // Key `p` with tag `p` passes; with tag `q` it is refused.
         let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
         let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "p")], None);
