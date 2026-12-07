@@ -28,6 +28,65 @@ if ! cargo nextest --version >/dev/null 2>&1; then
   echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
   exit 1
 fi
+if ! cargo deny --version >/dev/null 2>&1; then
+  echo "FAIL: cargo-deny is missing: cargo install cargo-deny --version 0.22.3 --locked" >&2
+  exit 1
+fi
+
+# Supply-chain audits. A finding always fails the run. When the advisory database cannot be fetched
+# (no network), the audit warns and goes on, unless PIDROID_REQUIRE_AUDIT=1 (the phase-end run).
+audit_unreachable() {
+  echo "WARNING: $1 could not reach its database; not checked" >&2
+  if [ "${PIDROID_REQUIRE_AUDIT:-0}" = "1" ]; then
+    echo "FAIL: PIDROID_REQUIRE_AUDIT=1 and $1 was not checked" >&2
+    exit 1
+  fi
+}
+
+echo "== supply chain: cargo deny =="
+# core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
+# The fetch is a separate step so that "no network" is told apart from a finding.
+if cargo deny fetch db; then
+  cargo deny --offline check advisories bans sources
+else
+  audit_unreachable "cargo deny"
+fi
+
+echo "== supply chain: npm audit =="
+# npm has no ignore list: findings listed in NPM_AUDIT_IGNORE (GHSA id, reason, review date) are
+# filtered out; any other high or critical advisory fails.
+npm_audit_json="$(mktemp)"
+(cd "$ROOT/runtime-js" && npm audit --omit=dev --audit-level=high --json >"$npm_audit_json" 2>/dev/null) || true
+NPM_AUDIT_IGNORE='{
+  "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in 4.6.6) comes in through @a2ui/web_core 0.17.0 and @a2ui/agent 0.3.0, both latest, which pin zod ^3; no fix exists. It exhausts memory on oversized constrained collections, bounded by the JS heap limits of the isolated child (Rust is the boundary). Review at the end of Phase 5 (triaged 2026-12-07)."
+}' node - "$npm_audit_json" <<'JS'
+const fs = require("fs");
+const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8") || "{}");
+if (!report.vulnerabilities) {
+  console.error("WARNING: npm audit could not reach its database; not checked");
+  if (process.env.PIDROID_REQUIRE_AUDIT === "1") {
+    console.error("FAIL: PIDROID_REQUIRE_AUDIT=1 and npm audit was not checked");
+    process.exit(1);
+  }
+  process.exit(0);
+}
+const ignore = JSON.parse(process.env.NPM_AUDIT_IGNORE);
+const failing = [];
+for (const [name, v] of Object.entries(report.vulnerabilities)) {
+  if (v.severity !== "high" && v.severity !== "critical") continue;
+  for (const via of v.via) {
+    if (typeof via === "string") continue;
+    const id = String(via.url || "").split("/").pop();
+    if (ignore[id]) console.log(`ignored ${id} (${name}): ${ignore[id]}`);
+    else failing.push(`${name}: ${via.title} ${via.url}`);
+  }
+}
+if (failing.length) {
+  console.error("FAIL: npm audit found high or critical advisories:\n  " + [...new Set(failing)].join("\n  "));
+  process.exit(1);
+}
+JS
+rm -f "$npm_audit_json"
 
 echo "== core: no test hooks =="
 # pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
