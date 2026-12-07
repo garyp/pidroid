@@ -91,6 +91,9 @@ impl std::fmt::Debug for Credential {
     }
 }
 
+/// A check of the stored credential, run under the write lock (`None`: no entry).
+type Keep<'a> = Box<dyn FnOnce(Option<&Credential>) -> bool + 'a>;
+
 /// What `Debug` prints in place of a secret.
 struct Redacted;
 const REDACTED: Redacted = Redacted;
@@ -299,30 +302,7 @@ impl SecretStore {
         keep: impl FnOnce(Option<&Credential>) -> bool,
     ) -> Result<bool, SecretError> {
         let binding = prepare(binding, &new)?;
-        let name = binding.name.clone();
-        let entry = Entry {
-            binding,
-            credential: new,
-        };
-        let plain = Zeroizing::new(serde_json::to_vec(&entry).expect("entries serialize"));
-        drop(entry);
-        let sealed = self.cipher.seal(&plain, name.as_bytes())?;
-        let synced = {
-            let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            let mut entries = file::read_entries(&self.path)?;
-            let current = match entries.get(&name) {
-                Some(e) => Some(self.open_entry(&name, e)?.credential),
-                None => None,
-            };
-            if !keep(current.as_ref()) {
-                return Ok(false);
-            }
-            entries.insert(name.clone(), STANDARD.encode(sealed));
-            file::replace(&self.path, &file::encode(entries))?;
-            file::sync_dir(&self.path)
-        };
-        self.audit(name, false);
-        synced.map(|()| true)
+        self.write_entry_if(binding, new, Some(Box::new(keep)))
     }
 
     /// [`Self::set`] for a server the user marked as on their local network (an MCP server's
@@ -360,6 +340,19 @@ impl SecretStore {
         binding: SecretBinding,
         credential: Credential,
     ) -> Result<(), SecretError> {
+        self.write_entry_if(binding, credential, None).map(|_| ())
+    }
+
+    /// The one write path: seals the entry under `binding.name` (the name is its AAD), then,
+    /// under the write lock, writes it unless `keep` is given and refuses the entry now stored
+    /// (`None` when absent). Audits `SecretChanged` once the rename has happened, durable or not,
+    /// and only then. Returns whether it wrote.
+    fn write_entry_if(
+        &self,
+        binding: SecretBinding,
+        credential: Credential,
+        keep: Option<Keep<'_>>,
+    ) -> Result<bool, SecretError> {
         let name = binding.name.clone();
         let entry = Entry {
             binding,
@@ -371,13 +364,21 @@ impl SecretStore {
         let synced = {
             let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let mut entries = file::read_entries(&self.path)?;
+            if let Some(keep) = keep {
+                let current = match entries.get(&name) {
+                    Some(e) => Some(self.open_entry(&name, e)?.credential),
+                    None => None,
+                };
+                if !keep(current.as_ref()) {
+                    return Ok(false);
+                }
+            }
             entries.insert(name.clone(), STANDARD.encode(sealed));
             file::replace(&self.path, &file::encode(entries))?;
             file::sync_dir(&self.path)
         };
-        // The file changed once the rename succeeded, durable or not: audit it either way.
         self.audit(name, false);
-        synced
+        synced.map(|()| true)
     }
 
     /// Deletes secret `name` and audits `SecretChanged`. Removing a name that is not stored
@@ -484,6 +485,15 @@ fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
 /// Validates `credential` under `binding` and returns the binding with bare origins. The expired
 /// shape (an `oauth` with no tokens) is valid; an empty API key is not.
 fn prepare(mut binding: SecretBinding, credential: &Credential) -> Result<SecretBinding, SecretError> {
+    if let Credential::Oauth(c) = credential {
+        // The credential's method is the binding's: the registry counts it by the binding.
+        if c.method != binding.method {
+            return Err(SecretError::InvalidBinding(format!(
+                "secret {:?}: the sign-in method {:?} is not the binding's {:?}",
+                binding.name, c.method, binding.method
+            )));
+        }
+    }
     match credential {
         Credential::ApiKey { key } => validate(&binding, key, false)?,
         Credential::Oauth(c) if c.access.is_empty() && c.refresh.is_empty() && c.expires_ms == 0 => {

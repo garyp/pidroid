@@ -59,6 +59,14 @@ fn key(b: SecretBinding) -> (SecretBinding, CredentialState) {
     )
 }
 
+/// `binding(name)` recorded as method `method` (an OAuth credential's method is its binding's).
+fn method_bound(name: &str, method: &str) -> SecretBinding {
+    SecretBinding {
+        method: method.into(),
+        ..binding(name)
+    }
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
@@ -914,14 +922,14 @@ fn oauth_in_bindings_with_values() {
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("k"), VALUE).unwrap();
     store
-        .debug_put_credential(binding("o"), oauth(true))
+        .debug_put_credential(method_bound("o", "test-oauth"), oauth(true))
         .unwrap();
     assert_eq!(
         store.list().unwrap(),
         vec![
             key(binding("k")),
             (
-                binding("o"),
+                method_bound("o", "test-oauth"),
                 CredentialState {
                     kind: CredentialKind::Oauth,
                     expired: false
@@ -934,7 +942,7 @@ fn oauth_in_bindings_with_values() {
         values,
         vec![
             (binding("k"), VALUE.to_string()),
-            (binding("o"), "test-access".to_string())
+            (method_bound("o", "test-oauth"), "test-access".to_string())
         ]
     );
     let mut r = request(&[("x-api-key", "pidroid-secret:o")]);
@@ -953,7 +961,7 @@ fn expired_shape_validates() {
     let meta = BTreeMap::from([("clientId".to_string(), "c".to_string())]);
     store
         .put_credential(
-            binding("provider-openai"),
+            method_bound("provider-openai", "chatgpt"),
             Credential::Oauth(OAuthCredential::expired_shape("chatgpt", Some(meta))),
         )
         .unwrap();
@@ -995,7 +1003,7 @@ fn list_reports_state_no_value() {
     store.set(binding("a"), "MARK-KEY").unwrap();
     store
         .put_credential(
-            binding("b"),
+            method_bound("b", "test-oauth"),
             Credential::Oauth(OAuthCredential {
                 access: Zeroizing::new("MARK-ACCESS".into()),
                 refresh: Zeroizing::new("MARK-REFRESH".into()),
@@ -1020,7 +1028,7 @@ fn put_credential_replaces_atomically() {
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("provider-openai"), VALUE).unwrap();
     store
-        .put_credential(binding("provider-openai"), oauth(true))
+        .put_credential(method_bound("provider-openai", "test-oauth"), oauth(true))
         .unwrap();
     assert_eq!(sealed_json(root)["secrets"].as_object().unwrap().len(), 1);
     let listed = store.list().unwrap();
@@ -1071,6 +1079,24 @@ fn debug_output_redacts_tokens() {
     }
 }
 
+/// A `Credential::Oauth` whose method is not its binding's is refused at write, by both writers.
+#[test]
+fn oauth_method_must_match_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    // `oauth()` is method "test-oauth"; `binding()` is "api_key".
+    let err = store
+        .put_credential(binding("provider-openai"), oauth(false))
+        .unwrap_err();
+    assert!(matches!(err, SecretError::InvalidBinding(_)), "{err}");
+    let err = store
+        .replace_if_for_test(binding("provider-openai"), oauth(false), |_| true)
+        .unwrap_err();
+    assert!(matches!(err, SecretError::InvalidBinding(_)), "{err}");
+    assert!(!err.to_string().contains("test-access"), "{err}");
+    assert!(store.list().unwrap().is_empty());
+}
+
 /// F1: `credential` opens one entry with its meta; an absent name is `None`.
 #[test]
 fn credential_reads_one_entry() {
@@ -1085,7 +1111,7 @@ fn credential_reads_one_entry() {
         }
     });
     store
-        .put_credential(binding("provider-openai"), cred.clone())
+        .put_credential(method_bound("provider-openai", "test-oauth"), cred.clone())
         .unwrap();
     store.set(binding("other"), VALUE).unwrap();
     let (b, got) = store
@@ -1104,7 +1130,7 @@ fn replace_if_compares_under_lock() {
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
     let store = Arc::new(store);
-    let b = || binding("provider-openai");
+    let b = || method_bound("provider-openai", "test-oauth");
     store.set(b(), VALUE).unwrap();
     // `keep` false: untouched.
     assert!(!store

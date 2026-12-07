@@ -978,7 +978,7 @@ async fn statuses() {
     app.shutdown().await.unwrap();
 }
 
-/// Plan Decision 16: an `oauth` credential is no credential in 2g.
+/// An `oauth` credential bound to a method the row does not list is no credential.
 #[tokio::test]
 async fn oauth_credential_not_usable() {
     let Some(row) = keyed_row() else { return };
@@ -987,9 +987,10 @@ async fn oauth_credential_not_usable() {
         let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
         let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
         let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy);
-        let binding = builtin_binding(builtin(&row.id).unwrap()).unwrap();
+        let mut binding = builtin_binding(builtin(&row.id).unwrap()).unwrap();
+        binding.method = "unlisted_oauth".into();
         let oauth = Credential::Oauth(OAuthCredential {
-            method: "oauth".into(),
+            method: "unlisted_oauth".into(),
             access: Zeroizing::new("test-access".into()),
             refresh: Zeroizing::new("test-refresh".into()),
             expires_ms: i64::MAX,
@@ -1051,7 +1052,7 @@ async fn ui_methods_order() {
                     api_key.clone()
                 ]
             ),
-            _ => assert_eq!(p.methods, [api_key.clone()], "{}", p.id),
+            _ => assert_eq!(p.methods, std::slice::from_ref(&api_key), "{}", p.id),
         }
         let active = p.has_key.then(|| "api_key".to_string());
         assert_eq!(p.active_method, active, "{}", p.id);
