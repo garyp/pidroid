@@ -24,7 +24,10 @@ test("generated_files_up_to_date", () => {
  * `baseUrl`, and an api-key auth (or none). `getModels()` lists the chat models, `getAllModels()` every model (pi-ai
  * 1.8.0 `dist/models.d.ts` L98).
  */
-function fake({ id = "fake", baseUrl = "https://api.fake.example/v1", models, apiKey }) {
+function fake(opts) {
+  const { id = "fake", models, apiKey } = opts;
+  // An explicit `baseUrl: undefined` means no base URL of its own (a destructuring default would replace it).
+  const baseUrl = "baseUrl" in opts ? opts.baseUrl : "https://api.fake.example/v1";
   const all = models.map((m, i) => ({ id: `m${i}`, input: ["text"], ...m }));
   return {
     id,

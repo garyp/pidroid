@@ -6,8 +6,8 @@
 // It loads every provider factory pi-ai 1.8.0 registers (`dist/providers/all.js`: one `import { xProvider } from
 // "./x.js"` per factory, and `builtinProviders()` calls each) and calls each one. Every model is judged, of every type
 // (chat, classifier and image: `provider.getAllModels?.() ?? provider.getModels()`, pi-ai 1.8.0 `dist/models.d.ts`
-// L98), since codemode reaches the classifier and image models of a shipped factory (spec "Models of every type"). A
-// provider ships when
+// L98), since codemode reaches the classifier and image models of a shipped factory (spec "Models of every type").
+// A provider ships when
 //   - it has models (pi-ai's `typesafe` has only a classifier, and ships as a key-only row);
 //   - every model's `api` is one PiDroid supports ([`SUPPORTED_APIS`]: each has a header preset in Rust,
 //     `secrets/presets.rs` `ApiPreset::from_api`, and is bundled once the factory is imported);
@@ -17,17 +17,18 @@
 //     and those that come back as `auth.apiKey` are the row's key env names, in the order asked; the first is `env`
 //     unless an override names another of them (other auth entries, such as `oauth`, are ignored: C20).
 // Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). Rows may share an origin
-// (Phase 2i: egress attributes each request to its provider by key or tag), so no row is skipped because of another.
-// An override's `skip` skips a provider with a reason that names the phase that owns it (plan Decision P1), where
-// pi-ai's data would hit another rule first or the rules would ship it: `sign-in flow in Phase 2j` for GitHub Copilot
-// (its login replaces the catalog base URL with the account's endpoint, pi-ai 1.8.0 `dist/providers/github-copilot.js`
+// (Phase 2i: egress attributes each request to its provider by key or tag), so no row is skipped because of another. An
+// override's `skip` skips a provider with a reason that names the phase that owns it (plan Decision P1), where pi-ai's
+// data would hit another rule first or the rules would ship it: `sign-in flow in Phase 2j` for GitHub Copilot (its
+// login replaces the catalog base URL with the account's endpoint, pi-ai 1.8.0 `dist/providers/github-copilot.js`
 // L12–14), OpenAI Codex (OAuth only) and Radius (its catalog depends on the credential); `account settings in a later
 // phase` for the providers that need a region, resource, project or account value (Amazon Bedrock, Azure, Cloudflare
 // Workers AI, Google Vertex; Cloudflare AI Gateway hits the account rule itself). A pi-ai id starting with `custom-`
 // stops the generator: it would collide with PiDroid's custom provider ids.
 //
-// The rows `{id, name, origin, env, apis}` (`apis`: every model's API, sorted) are sorted by name (case-insensitive, by the lowercase name's code units,
-// as Rust's `table_alphabetical` sorts; display order only, C21). It writes, through `write-if-changed.mjs`:
+// The rows `{id, name, origin, env, apis}` (`apis`: every model's API, sorted) are sorted by name (case-insensitive, by
+// the lowercase name's code units, as Rust's `table_alphabetical` sorts; display order only, C21). It writes, through
+// `write-if-changed.mjs`:
 //   - src/providers.generated.ts: `BUILTIN_FACTORIES`, one import per row;
 //   - test/fixtures/providers/builtin-table.json: the rows, which Rust's table must equal (`table_matches_fixture`);
 //   - test/fixtures/providers/builtin-models.json: per row, one model per API, of every type (`{api, type, id, baseUrl,

@@ -100,7 +100,8 @@ pub fn builtin_rows() -> Vec<Row> {
         .collect()
 }
 
-/// The chat APIs a shipped row may use (each has a [`text_sse`] fixture and a [`chat_path`]).
+/// The chat APIs a shipped row may use (each has a [`text_sse`] fixture and a [`chat_path`];
+/// `providers_table.rs` `chat_apis_have_fixtures` checks both lists agree).
 pub const CHAT_APIS: [&str; 5] = [
     "anthropic-messages",
     "google-generative-ai",

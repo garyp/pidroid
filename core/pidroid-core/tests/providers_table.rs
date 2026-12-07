@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{key_only_rows, keyed_row, BUILTIN_TABLE, CHAT_APIS};
+use common::{
+    builtin_rows, key_only_rows, keyed_row, row_models, text_sse, BUILTIN_TABLE, CHAT_APIS,
+};
 use pidroid_core::egress::{AuthSlot, SecretBinding, MAX_AUTH_SLOTS};
 use pidroid_core::providers::oauth::{CHATGPT, OPENROUTER_OAUTH, SIWC_CLIENT_ID};
 use pidroid_core::providers::registry::Registry;
@@ -85,6 +87,20 @@ fn shared_origins_have_distinct_bindings() {
         }
     }
     assert!(pairs > 0, "no two shipped rows share an origin");
+}
+
+/// [`CHAT_APIS`] stays in step with the helpers: each has a `text_sse` fixture, and every chat
+/// model of the models fixture speaks one of them.
+#[test]
+fn chat_apis_have_fixtures() {
+    for api in CHAT_APIS {
+        assert!(text_sse(api).contains("data:"), "{api}: a text fixture");
+    }
+    for r in builtin_rows() {
+        for m in row_models(&r.id).into_iter().filter(|m| m.kind == "chat") {
+            assert!(CHAT_APIS.contains(&m.api.as_str()), "{}: {}", r.id, m.api);
+        }
+    }
 }
 
 /// A key-only row (Q17: pi-ai's classifier-only providers) ships, and lists no chat API.
