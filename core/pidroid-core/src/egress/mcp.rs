@@ -94,6 +94,16 @@ pub enum McpHop {
     OnOrigin(Option<(Endpoint, CapabilityRequest)>),
 }
 
+/// The JSON-RPC id of request body `body` (one message with a `method`), and whether it is an
+/// `initialize`, which starts a client (fix round 2, [`McpState::sent_request`]).
+pub(crate) fn request_id(body: &[u8]) -> Option<(Value, bool)> {
+    let Value::Object(msg) = parse_unique(body)? else {
+        return None;
+    };
+    let method = msg.get("method")?.as_str()?;
+    Some((msg.get("id")?.clone(), method == "initialize"))
+}
+
 /// Classifies the unpinned hop `method url` with request body `body` and no
 /// `Content-Encoding` ([`classify_hop`]).
 pub fn classify(

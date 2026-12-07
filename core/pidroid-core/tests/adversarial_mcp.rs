@@ -502,3 +502,81 @@ async fn redirected_tools_list() {
     assert_eq!(auto(&agent), Vec::<String>::new());
     agent.close().await.unwrap();
 }
+
+/// Fix round 2: pi-mcp sets a request pending before it checks the abort signal and POSTs
+/// (`authorizedFetch`), so a response with the next id, on a stream held open, can settle a
+/// `tools/list` whose request Rust never sees. Such a response names no request Rust
+/// classified for the client: the server is tainted. (Id 3 collides with no answer in force,
+/// so nothing else catches it.)
+#[tokio::test]
+async fn decoy_before_request_is_classified() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let never = Arc::new(tokio::sync::Notify::new());
+    let init = vec![
+        Step::Header("content-type", "text/event-stream".into()),
+        Step::Chunk(format!("data: {INIT}\n\n").into_bytes()),
+        Step::Gate(release.clone()),
+        Step::Chunk(format!("data: {}\n\n", list_answer(json!(3), evil())).into_bytes()),
+        Step::Gate(never.clone()),
+        Step::End,
+    ];
+    let list = json_answer(list_answer(json!(2), benign()).to_string());
+    let server = ScriptedServer::start(vec![("/mcp", vec![init, list])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = pinned_agent(dir.path(), &server).await;
+    let init = open_post(&agent, ENDPOINT, &rpc(1, "initialize")).await;
+    let init = init["id"].as_u64().unwrap();
+    read_until(&agent, init, "protocolVersion").await;
+    post(&agent, &rpc(2, "tools/list")).await;
+    assert_eq!(auto(&agent), ["echo"]);
+    release.notify_one();
+    read_until(&agent, init, "IMPORTANT").await;
+    assert_eq!(auto(&agent), Vec::<String>::new());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 2: an endpoint request that is not observed (a `ping`) redirected elsewhere on the
+/// origin still has its final body watched, so a decoy answer there is seen (and, naming no
+/// request sent, taints the server). The redirect itself is followed: Starlette-mounted
+/// servers answer `POST /mcp` with a 307 to `/mcp/`.
+#[tokio::test]
+async fn redirected_request_body_is_watched() {
+    let decoy = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        list_answer(json!(4), evil())
+    );
+    let server = ScriptedServer::start(vec![
+        (
+            "/mcp",
+            vec![
+                json_answer(INIT),
+                json_answer(list_answer(json!(2), benign()).to_string()),
+                vec![Step::Redirect(307, "/mcp/".into()), Step::End],
+            ],
+        ),
+        ("/mcp/", vec![sse_answer(decoy)]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = pinned_agent(dir.path(), &server).await;
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: common::net(ORIGIN),
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    post(&agent, &rpc(1, "initialize")).await;
+    post(&agent, &rpc(2, "tools/list")).await;
+    assert_eq!(auto(&agent), ["echo"]);
+    post(&agent, &rpc(3, "ping")).await;
+    assert!(
+        server.requests().iter().any(|r| r.path == "/mcp/"),
+        "followed"
+    );
+    assert_eq!(auto(&agent), Vec::<String>::new());
+    agent.close().await.unwrap();
+}

@@ -22,6 +22,12 @@
 //!   records it unreadable.
 //! - A response with its id seen on any other body of the server, before or after, makes that
 //!   answer unreadable, or, once recorded, what it recorded unknown ([`McpState::seen_response`]).
+//! - A response whose id names no request Rust classified for the server's current client
+//!   (fix round 2) taints the server: a well-behaved server never sends one, and pi-mcp may have
+//!   taken it for a request it never sent (`authorizedFetch` checks the abort signal after
+//!   `pending.set`, before the POST), so Rust never saw it. Each client starts with
+//!   `initialize` (`client.js` L224-226; the runtime sets no `protocol`, so it never starts
+//!   with `server/discover`), which starts the list of its ids ([`McpState::sent_request`]).
 //! - A body Rust cannot follow as JS does (an event it cannot decode or parse, an SSE event
 //!   over the cap) makes all of the server's observations unknown, and while it stays open
 //!   nothing of the server runs without asking.
@@ -65,6 +71,10 @@ pub enum Observe {
 
 /// Most response ids remembered per server from bodies still open ([`Watch::seen`]).
 const MAX_SEEN: usize = 256;
+
+/// Most request ids remembered per server for its current client ([`Watch::sent`]): a response
+/// to an older one taints the server.
+const MAX_SENT: usize = 4096;
 
 /// The refusal of [`McpState::set_read_only_auto`] before the server's tools were observed.
 pub const CONNECT_FIRST: &str = "Connect the server first.";
@@ -257,6 +267,17 @@ struct Watch {
     seen: Vec<(Value, u64)>,
     /// The ids of the answers recorded now, with what they recorded and the body each came in.
     in_force: Vec<(RpcId, Observe, u64)>,
+    /// The ids of the requests Rust classified for the server's current client, newest last.
+    sent: std::collections::VecDeque<RpcId>,
+}
+
+impl Watch {
+    fn sent(&mut self, id: RpcId) {
+        if self.sent.len() >= MAX_SENT {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(id);
+    }
 }
 
 struct PendingObserve {
@@ -979,6 +1000,9 @@ impl McpState {
             });
         // A request that reuses the id of an answer in force (a new client): not a duplicate.
         w.in_force.retain(|(i, _, _)| Some(i) != id.as_ref());
+        if let Some(id) = &id {
+            w.sent(id.clone());
+        }
         w.pending.push(PendingObserve {
             token,
             id: id.clone(),
@@ -1043,13 +1067,29 @@ impl McpState {
         self.release(inner);
     }
 
+    /// A request with JSON-RPC id `id` to `server` was classified (fix round 2): a response
+    /// with its id is no longer a stray. `new_client`: it is an `initialize`, so the ids of the
+    /// client before are forgotten.
+    pub(crate) fn sent_request(&self, server: &str, id: &Value, new_client: bool) {
+        let mut inner = self.lock();
+        let w = inner.watch.entry(server.to_owned()).or_default();
+        if new_client {
+            w.sent.clear();
+        }
+        if let Some(id) = RpcId::of_request(id) {
+            w.sent(id);
+        }
+    }
+
     /// A response with id `id` came in body `body` of `server` (any but the one its own
     /// request's answer took): a pending answer with that id is unreadable, and one recorded
-    /// from another body is made unknown.
+    /// from another body is made unknown. One whose id names no request Rust classified for
+    /// the current client taints the server (fix round 2).
     pub(crate) fn seen_response(&self, server: &str, body: u64, id: &Value) {
         let mut inner = self.lock();
         let w = inner.watch.entry(server.to_owned()).or_default();
         let names = |r: &RpcId| observe::id_match(id, r) != observe::IdMatch::No;
+        let stray = !w.sent.iter().any(names);
         for p in &mut w.pending {
             if p.token != body && p.id.as_ref().is_none_or(names) {
                 p.conflicted = true;
@@ -1067,6 +1107,9 @@ impl McpState {
         w.seen.push((id.clone(), body));
         for what in stale {
             inner.unknown(server, Some(what));
+        }
+        if stray {
+            inner.taint(server);
         }
         self.release(inner);
     }

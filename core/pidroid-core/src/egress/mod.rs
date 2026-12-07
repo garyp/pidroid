@@ -1196,6 +1196,12 @@ impl Inner {
                 .map(|h| (h.name.as_str(), h.value.as_str()))
                 .collect::<Vec<_>>(),
         )?;
+        // Every request Rust lets through to an endpoint: a response with its id is not a stray.
+        let sent = |e: &Endpoint| {
+            if let Some((id, init)) = req.body.as_deref().and_then(mcp::request_id) {
+                self.mcp.sent_request(&e.server, &id, init);
+            }
+        };
         let use_of = |e: &Endpoint, list| {
             Some(McpUse {
                 local_network: e.local_network,
@@ -1207,10 +1213,12 @@ impl Inner {
             McpHop::NotMcp => None,
             McpHop::OnOrigin(call) => call,
             McpHop::Plain(e) => {
-                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false))
+                sent(&e);
+                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
             }
             McpHop::Call(e, call) => {
                 self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
+                sent(&e);
                 return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
             }
             McpHop::Observed {
@@ -1219,6 +1227,7 @@ impl Inner {
                 what,
                 generation,
             } => {
+                sent(&endpoint);
                 let list = Some(crate::mcp::Pending::begin(
                     &self.mcp,
                     &endpoint.server,
@@ -1480,8 +1489,15 @@ impl Inner {
         let mut redirects = 0;
         // `manual`: the checked, absolute `Location` of the 3xx returned.
         let mut hop = None;
+        // The server of the first endpoint this fetch went through (fix round 2): a redirect
+        // from it is followed (Starlette-mounted servers 307 `/mcp` to `/mcp/`), and the final
+        // body is watched wherever it lands, so an answer there is never unseen.
+        let mut through: Option<String> = None;
         let resp = loop {
             self.admit(&req, &origin)?;
+            if let Some(m) = &origin.3 {
+                through.get_or_insert_with(|| m.server.clone());
+            }
             let resp = self.send(&req, &origin, who.ext, cancelled.as_mut()).await?;
             let status = resp.status();
             let location = resp.headers().get(LOCATION).cloned();
@@ -1534,10 +1550,15 @@ impl Inner {
             "url": req.url.as_str(),
             "headers": headers,
         });
-        // Every 2xx answer from an endpoint is watched (C2); an observed request's answer that
-        // is not 2xx, or whose hop was redirected, was recorded unreadable when its hop went.
-        let observer = match origin.3.take() {
-            Some(m) if status.is_success() => {
+        // Every 2xx answer from an endpoint is watched (C2), and so is the final answer of a
+        // fetch redirected from one (fix round 2); an observed request's answer that is not 2xx,
+        // or whose hop was redirected, was recorded unreadable when its hop went.
+        let watched = match origin.3.take() {
+            Some(m) => Some((m.server, m.list)),
+            None => through.map(|server| (server, None)),
+        };
+        let observer = match watched {
+            Some((server, list)) if status.is_success() => {
                 // All values, joined as `Headers.get` joins them for pi-mcp.
                 let content_type = resp
                     .headers()
@@ -1548,8 +1569,8 @@ impl Inner {
                     .join(", ");
                 Some(BodyWatch::new(
                     self.mcp.clone(),
-                    m.server,
-                    m.list,
+                    server,
+                    list,
                     status.as_u16(),
                     &content_type,
                 ))
