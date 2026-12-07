@@ -3540,6 +3540,8 @@ void journeys() {
       of: find.text('Default model'),
       matching: find.byType(ListTile),
     );
+    // Settings is still scrolled from J39's Providers tap: the tile is above the screen.
+    await scrollTo(tester, tile, find.byType(SettingsPage));
     await tap(tester, tile);
     await pickModel(tester, lanA, lanA.thinkingLevels.first);
     await closeSheet(tester);
@@ -3700,6 +3702,8 @@ void journeys() {
       of: find.text('Default model'),
       matching: find.byType(ListTile),
     );
+    // Settings is still scrolled from J41's Providers tap: the tile is above the screen.
+    await scrollTo(tester, tile, find.byType(SettingsPage));
     await waitFor(
       tester,
       find.descendant(of: tile, matching: find.text('lan')),
