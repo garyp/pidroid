@@ -94,6 +94,17 @@ pub enum AuditKind {
     ExtensionDisabled {
         name: String,
     },
+    /// A provider sign-in ended (Decision 15); `outcome` is a short code, never token text.
+    SignIn {
+        provider: String,
+        method: String,
+        outcome: String,
+    },
+    /// A sign-in's tokens were renewed, or the renewal failed.
+    SignInRefresh {
+        provider: String,
+        outcome: String,
+    },
     Export,
     Restore {
         grants_restored: u32,

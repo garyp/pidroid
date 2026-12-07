@@ -398,3 +398,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "signin_listener"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_exchange"
+required-features = ["test-hooks"]

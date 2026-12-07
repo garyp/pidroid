@@ -116,6 +116,7 @@
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
 
+pub mod auth_http;
 pub mod mcp;
 pub mod routes;
 mod secrets;
@@ -526,17 +527,7 @@ impl Egress {
         // Ignore the error: a provider may already be installed (by an earlier Egress).
         let _ = rustls::crypto::ring::default_provider().install_default();
 
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let tls = tls_config();
 
         let resolver = ssrf::SsrfResolver::new(cfg.dns_overrides);
         let client = client(&tls, &resolver, None).expect("egress HTTP client");
@@ -659,9 +650,25 @@ impl Egress {
     }
 }
 
+/// The TLS client config every egress client shares: ring + webpki roots, `h2` and `http/1.1`.
+pub(crate) fn tls_config() -> rustls::ClientConfig {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default TLS versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    tls
+}
+
 /// The HTTP client (ring + webpki roots, no proxy, no automatic redirects) over `resolver`.
 /// `pin`: `host` connects to that address only, never resolved (a local-network hop).
-fn client(
+pub(crate) fn client(
     tls: &rustls::ClientConfig,
     resolver: &ssrf::SsrfResolver,
     pin: Option<(&str, IpAddr)>,
@@ -681,7 +688,7 @@ fn client(
 }
 
 /// Normalises test-only origin rewrites; ignores them outside `test-hooks` builds.
-fn rewrites(list: Vec<(String, String)>) -> HashMap<String, Url> {
+pub(crate) fn rewrites(list: Vec<(String, String)>) -> HashMap<String, Url> {
     if !cfg!(feature = "test-hooks") {
         if !list.is_empty() {
             log::error!(target: "pidroid::egress", "origin rewrites need the test-hooks feature; ignoring them");

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
+use pidroid_core::egress::auth_http::AuthAnswer;
 use pidroid_core::egress::{
     check_and_substitute, AuthSlot, PreparedHeader, PreparedRequest, SecretBinding,
 };
@@ -18,6 +19,7 @@ use pidroid_core::secrets::{
     OAuthAccount, OAuthCredential, PlainKey, SecretCipher, SecretError, SecretStore, KEY_FILE,
     SECRETS_FILE,
 };
+use pidroid_core::signin::exchange::{KeyAnswer, TokenAnswer};
 use pidroid_core::signin::listener::{Callback, Expect, Outcome};
 use pidroid_core::signin::pkce::Pkce;
 use zeroize::Zeroizing;
@@ -1098,6 +1100,28 @@ fn debug_output_redacts_tokens() {
         format!("{callback:?}"),
         format!("{callback:#?}"),
         format!("{:?}", Outcome::Claimed(callback)),
+    ]);
+    // Plan 2h Task 5 (F12): the exchange answers and the raw HTTP answer.
+    let token = TokenAnswer {
+        access: Zeroizing::new("MARK-ACCESS".into()),
+        refresh: Some(Zeroizing::new("MARK-REFRESH".into())),
+        expires_in: 1,
+        scopes: vec![],
+    };
+    let key = KeyAnswer {
+        key: Zeroizing::new("MARK-KEY".into()),
+    };
+    let raw = AuthAnswer {
+        status: 200,
+        body: Zeroizing::new(b"MARK-CODE".to_vec()),
+    };
+    values.extend([
+        format!("{token:?}"),
+        format!("{token:#?}"),
+        format!("{key:?}"),
+        format!("{key:#?}"),
+        format!("{raw:?}"),
+        format!("{raw:#?}"),
     ]);
     for out in values {
         for marker in [
