@@ -1,54 +1,34 @@
 [
   {
     "id": "amazon-bedrock",
-    "reason": "api bedrock-converse-stream not supported"
+    "reason": "account settings in a later phase"
   },
   {
     "id": "azure",
-    "reason": "api azure-openai-responses not supported"
+    "reason": "account settings in a later phase"
   },
   {
     "id": "cloudflare-ai-gateway",
-    "reason": "base URL needs account settings"
+    "reason": "account settings in a later phase"
   },
   {
     "id": "cloudflare-workers-ai",
-    "reason": "base URL needs account settings"
+    "reason": "account settings in a later phase"
   },
   {
     "id": "github-copilot",
-    "reason": "base URL needs account settings"
+    "reason": "sign-in flow in Phase 2j"
   },
   {
     "id": "google-vertex",
-    "reason": "api google-vertex not supported"
+    "reason": "account settings in a later phase"
   },
   {
     "id": "openai-codex",
-    "reason": "api openai-codex-responses not supported"
-  },
-  {
-    "id": "opencode",
-    "reason": "several origins"
-  },
-  {
-    "id": "opencode-go",
-    "reason": "several origins"
-  },
-  {
-    "id": "qwen-token-plan-individual",
-    "reason": "origin already owned by qwen-token-plan"
-  },
-  {
-    "id": "qwen-token-plan-individual-cn",
-    "reason": "origin already owned by qwen-token-plan-cn"
+    "reason": "sign-in flow in Phase 2j"
   },
   {
     "id": "radius",
-    "reason": "api pi-messages not supported"
-  },
-  {
-    "id": "typesafe",
-    "reason": "no chat models"
+    "reason": "sign-in flow in Phase 2j"
   }
 ]

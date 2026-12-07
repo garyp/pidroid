@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{keyed_row, BUILTIN_TABLE};
+use common::{key_only_rows, keyed_row, BUILTIN_TABLE, CHAT_APIS};
 use pidroid_core::egress::{AuthSlot, SecretBinding, MAX_AUTH_SLOTS};
 use pidroid_core::providers::oauth::{CHATGPT, OPENROUTER_OAUTH, SIWC_CLIENT_ID};
 use pidroid_core::providers::registry::Registry;
@@ -43,31 +43,62 @@ fn ids_unique_and_not_custom() {
     assert!(builtin("custom-x").is_none());
 }
 
-/// One origin, one owner (spec C3; final review M2): no two built-in rows reach the same origin,
-/// so egress never has two built-in routes, keys or `model:` decisions for one origin. The
-/// generator skips a later row on a taken origin (`origin already owned by <id>`).
+/// Rows may share an origin (Phase 2i, A12): egress tells them apart by key and tag, so two rows
+/// whose origins meet still have their own id, secret and placeholder, and each row's binding
+/// names its own secret. At least one such pair ships (pi-ai 1.8.0's OpenCode and Qwen rows).
 #[test]
-fn origins_have_one_owner() {
-    let origins_of = |b: &pidroid_core::providers::BuiltinProvider| -> Vec<&'static str> {
-        b.auth_methods
-            .iter()
-            .flat_map(|m| match m {
-                AuthMethod::ApiKey(k) => vec![k.origin],
-                AuthMethod::OAuth(o) => o.origins.to_vec(),
-            })
-            .collect()
+fn shared_origins_have_distinct_bindings() {
+    let binding = |b: &BuiltinProvider| {
+        let s = builtin_binding(b).unwrap_or_else(|| panic!("{} has no binding", b.id));
+        assert_eq!(
+            s.name,
+            secret_name(b.id),
+            "{}: its binding names its own secret",
+            b.id
+        );
+        s
     };
-    for (i, b) in BUILTINS.iter().enumerate() {
-        for o in origins_of(b) {
-            for other in &BUILTINS[..i] {
-                assert!(
-                    !origins_of(other).contains(&o),
-                    "{} and {} share {o}",
-                    other.id,
-                    b.id
-                );
+    let mut pairs = 0;
+    for (i, a) in BUILTINS.iter().enumerate() {
+        binding(a);
+        let a_origins = row_origins(a);
+        for b in &BUILTINS[..i] {
+            if !row_origins(b).iter().any(|o| a_origins.contains(o)) {
+                continue;
             }
+            pairs += 1;
+            assert_ne!(a.id, b.id);
+            assert_ne!(
+                secret_name(a.id),
+                secret_name(b.id),
+                "{} and {}",
+                b.id,
+                a.id
+            );
+            assert_ne!(
+                binding(a).placeholder(),
+                binding(b).placeholder(),
+                "{} and {}",
+                b.id,
+                a.id
+            );
         }
+    }
+    assert!(pairs > 0, "no two shipped rows share an origin");
+}
+
+/// A key-only row (Q17: pi-ai's classifier-only providers) ships, and lists no chat API.
+#[test]
+fn key_only_rows_exist() {
+    let rows = key_only_rows();
+    assert!(!rows.is_empty(), "no key-only row ships");
+    for r in rows {
+        assert!(
+            r.apis.iter().all(|a| !CHAT_APIS.contains(&a.as_str())),
+            "{}: {:?}",
+            r.id,
+            r.apis
+        );
     }
 }
 

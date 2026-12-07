@@ -36,7 +36,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         key_hint: None,
         auth_methods: &[
             AuthMethod::ApiKey(ApiKeyMethod {
-                apis: &["openai-completions"],
+                apis: &["openai-completions", "typesafe-system-one"],
                 origin: "https://inference.baseten.co",
                 env: "BASETEN_API_KEY",
             }),
@@ -217,9 +217,45 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         auth_methods: &[
             AuthMethod::OAuth(oauth::CHATGPT),
             AuthMethod::ApiKey(ApiKeyMethod {
-                apis: &["openai-responses"],
+                apis: &["openai-decisions", "openai-responses"],
                 origin: "https://api.openai.com",
                 env: "OPENAI_API_KEY",
+            }),
+        ],
+    },
+    BuiltinProvider {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        key_hint: None,
+        auth_methods: &[
+            AuthMethod::ApiKey(ApiKeyMethod {
+                apis: &[
+                    "anthropic-messages",
+                    "google-generative-ai",
+                    "openai-completions",
+                    "openai-responses",
+                    "typesafe-system-one",
+                ],
+                origin: "https://opencode.ai",
+                env: "OPENCODE_API_KEY",
+            }),
+        ],
+    },
+    BuiltinProvider {
+        id: "opencode",
+        name: "OpenCode Zen",
+        key_hint: None,
+        auth_methods: &[
+            AuthMethod::ApiKey(ApiKeyMethod {
+                apis: &[
+                    "anthropic-messages",
+                    "google-generative-ai",
+                    "openai-completions",
+                    "openai-responses",
+                    "typesafe-system-one",
+                ],
+                origin: "https://opencode.ai",
+                env: "OPENCODE_API_KEY",
             }),
         ],
     },
@@ -230,9 +266,39 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         auth_methods: &[
             AuthMethod::OAuth(oauth::OPENROUTER_OAUTH),
             AuthMethod::ApiKey(ApiKeyMethod {
-                apis: &["anthropic-messages", "openai-completions"],
+                apis: &[
+                    "anthropic-messages",
+                    "openai-completions",
+                    "openrouter-chat-images",
+                    "openrouter-images",
+                    "typesafe-system-one",
+                ],
                 origin: "https://openrouter.ai",
                 env: "OPENROUTER_API_KEY",
+            }),
+        ],
+    },
+    BuiltinProvider {
+        id: "qwen-token-plan-individual",
+        name: "Qwen Token Plan Individual",
+        key_hint: None,
+        auth_methods: &[
+            AuthMethod::ApiKey(ApiKeyMethod {
+                apis: &["openai-completions"],
+                origin: "https://token-plan.maas.qwencloudapi.com",
+                env: "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+            }),
+        ],
+    },
+    BuiltinProvider {
+        id: "qwen-token-plan-individual-cn",
+        name: "Qwen Token Plan Individual CN",
+        key_hint: None,
+        auth_methods: &[
+            AuthMethod::ApiKey(ApiKeyMethod {
+                apis: &["openai-completions"],
+                origin: "https://token-plan.maas.qianwenaiapi.com",
+                env: "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
             }),
         ],
     },
@@ -273,12 +339,24 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         ],
     },
     BuiltinProvider {
+        id: "typesafe",
+        name: "TypeSafe",
+        key_hint: None,
+        auth_methods: &[
+            AuthMethod::ApiKey(ApiKeyMethod {
+                apis: &["typesafe-system-one"],
+                origin: "https://api.typesafe.ai",
+                env: "TYPESAFE_API_KEY",
+            }),
+        ],
+    },
+    BuiltinProvider {
         id: "vercel-ai-gateway",
         name: "Vercel AI Gateway",
         key_hint: None,
         auth_methods: &[
             AuthMethod::ApiKey(ApiKeyMethod {
-                apis: &["anthropic-messages"],
+                apis: &["anthropic-messages", "typesafe-system-one"],
                 origin: "https://ai-gateway.vercel.sh",
                 env: "AI_GATEWAY_API_KEY",
             }),

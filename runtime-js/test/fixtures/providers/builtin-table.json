@@ -23,7 +23,8 @@
     "origin": "https://inference.baseten.co",
     "env": "BASETEN_API_KEY",
     "apis": [
-      "openai-completions"
+      "openai-completions",
+      "typesafe-system-one"
     ]
   },
   {
@@ -159,7 +160,34 @@
     "origin": "https://api.openai.com",
     "env": "OPENAI_API_KEY",
     "apis": [
+      "openai-decisions",
       "openai-responses"
+    ]
+  },
+  {
+    "id": "opencode-go",
+    "name": "OpenCode Go",
+    "origin": "https://opencode.ai",
+    "env": "OPENCODE_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "google-generative-ai",
+      "openai-completions",
+      "openai-responses",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode Zen",
+    "origin": "https://opencode.ai",
+    "env": "OPENCODE_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "google-generative-ai",
+      "openai-completions",
+      "openai-responses",
+      "typesafe-system-one"
     ]
   },
   {
@@ -169,6 +197,27 @@
     "env": "OPENROUTER_API_KEY",
     "apis": [
       "anthropic-messages",
+      "openai-completions",
+      "openrouter-chat-images",
+      "openrouter-images",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual",
+    "name": "Qwen Token Plan Individual",
+    "origin": "https://token-plan.maas.qwencloudapi.com",
+    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual-cn",
+    "name": "Qwen Token Plan Individual CN",
+    "origin": "https://token-plan.maas.qianwenaiapi.com",
+    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    "apis": [
       "openai-completions"
     ]
   },
@@ -200,12 +249,22 @@
     ]
   },
   {
+    "id": "typesafe",
+    "name": "TypeSafe",
+    "origin": "https://api.typesafe.ai",
+    "env": "TYPESAFE_API_KEY",
+    "apis": [
+      "typesafe-system-one"
+    ]
+  },
+  {
     "id": "vercel-ai-gateway",
     "name": "Vercel AI Gateway",
     "origin": "https://ai-gateway.vercel.sh",
     "env": "AI_GATEWAY_API_KEY",
     "apis": [
-      "anthropic-messages"
+      "anthropic-messages",
+      "typesafe-system-one"
     ]
   },
   {

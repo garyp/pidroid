@@ -4,6 +4,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "Ling-3.0-flash",
         "baseUrl": "https://api.ant-ling.com/v1",
         "images": false
@@ -15,6 +16,7 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "claude-fable-5",
         "baseUrl": "https://api.anthropic.com",
         "images": true
@@ -26,9 +28,17 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
         "baseUrl": "https://inference.baseten.co/v1",
         "images": false
+      },
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "decision-models/baseten-bison-latest",
+        "baseUrl": "https://inference.baseten.co/v1",
+        "images": true
       }
     ]
   },
@@ -37,6 +47,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "gpt-oss-120b",
         "baseUrl": "https://api.cerebras.ai/v1",
         "images": false
@@ -48,6 +59,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "deepseek-flash",
         "baseUrl": "https://api.deepseek.com",
         "images": true
@@ -59,12 +71,14 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "accounts/fireworks/models/deepseek-v4p1-flash",
         "baseUrl": "https://api.fireworks.ai/inference",
         "images": true
       },
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "accounts/fireworks/models/glm-5p3",
         "baseUrl": "https://api.fireworks.ai/inference/v1",
         "images": false
@@ -76,6 +90,7 @@
     "models": [
       {
         "api": "google-generative-ai",
+        "type": "chat",
         "id": "deep-research-max-preview-04-2026",
         "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
         "images": true
@@ -87,6 +102,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "openai/gpt-oss-120b",
         "baseUrl": "https://api.groq.com/openai/v1",
         "images": false
@@ -98,6 +114,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "Amazon-FMR/Ergo",
         "baseUrl": "https://router.huggingface.co/v1",
         "images": false
@@ -109,6 +126,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "k3",
         "baseUrl": "https://api.kimi.com/coding/v1",
         "images": true
@@ -120,6 +138,7 @@
     "models": [
       {
         "api": "openai-responses",
+        "type": "chat",
         "id": "muse-ember-1.0",
         "baseUrl": "https://api.meta.ai/v1",
         "images": true
@@ -131,6 +150,7 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "MiniMax-M2.7",
         "baseUrl": "https://api.minimax.io/anthropic",
         "images": false
@@ -142,6 +162,7 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "MiniMax-M2.7",
         "baseUrl": "https://api.minimaxi.com/anthropic",
         "images": false
@@ -153,6 +174,7 @@
     "models": [
       {
         "api": "mistral-conversations",
+        "type": "chat",
         "id": "codestral-2508",
         "baseUrl": "https://api.mistral.ai",
         "images": false
@@ -164,6 +186,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "kimi-k2.6",
         "baseUrl": "https://api.moonshot.ai/v1",
         "images": true
@@ -175,6 +198,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "kimi-k2.6",
         "baseUrl": "https://api.moonshot.cn/v1",
         "images": true
@@ -186,6 +210,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "minimaxai/minimax-m3.1-flash",
         "baseUrl": "https://integrate.api.nvidia.com/v1",
         "images": true
@@ -197,8 +222,96 @@
     "models": [
       {
         "api": "openai-responses",
+        "type": "chat",
         "id": "chat-latest",
         "baseUrl": "https://api.openai.com/v1",
+        "images": true
+      },
+      {
+        "api": "openai-decisions",
+        "type": "classifier",
+        "id": "gpt-6-luna",
+        "baseUrl": "https://api.openai.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "opencode-go",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "type": "chat",
+        "id": "claude-haiku-5-5",
+        "baseUrl": "https://opencode.ai/inference/go/anthropic",
+        "images": true
+      },
+      {
+        "api": "google-generative-ai",
+        "type": "chat",
+        "id": "gemini-4-argon",
+        "baseUrl": "https://opencode.ai/inference/go/google/v1beta",
+        "images": true
+      },
+      {
+        "api": "openai-completions",
+        "type": "chat",
+        "id": "beam-contributor",
+        "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+        "images": false
+      },
+      {
+        "api": "openai-responses",
+        "type": "chat",
+        "id": "gpt-5.6-luna",
+        "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+        "images": true
+      },
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "gemini-decision-1",
+        "baseUrl": "https://opencode.ai/inference/go/systemone/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "opencode",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "type": "chat",
+        "id": "claude-fable-5",
+        "baseUrl": "https://opencode.ai/inference/anthropic",
+        "images": true
+      },
+      {
+        "api": "google-generative-ai",
+        "type": "chat",
+        "id": "gemini-3.5-flash",
+        "baseUrl": "https://opencode.ai/inference/google/v1beta",
+        "images": true
+      },
+      {
+        "api": "openai-completions",
+        "type": "chat",
+        "id": "big-pickle",
+        "baseUrl": "https://opencode.ai/inference/openai/v1",
+        "images": false
+      },
+      {
+        "api": "openai-responses",
+        "type": "chat",
+        "id": "gpt-5",
+        "baseUrl": "https://opencode.ai/inference/openai/v1",
+        "images": true
+      },
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "gemini-decision-1",
+        "baseUrl": "https://opencode.ai/inference/systemone/v1",
         "images": true
       }
     ]
@@ -208,15 +321,62 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "~anthropic/claude-fable-latest",
         "baseUrl": "https://openrouter.ai/api",
         "images": true
       },
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "~deepseek/deepseek-flash-latest",
         "baseUrl": "https://openrouter.ai/api/v1",
         "images": true
+      },
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "~liquid/d1-latest",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "images": true
+      },
+      {
+        "api": "openrouter-chat-images",
+        "type": "image",
+        "id": "google/gemini-2.5-flash-image",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "images": true
+      },
+      {
+        "api": "openrouter-images",
+        "type": "image",
+        "id": "black-forest-labs/flux-3-image",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual",
+    "models": [
+      {
+        "api": "openai-completions",
+        "type": "chat",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "type": "chat",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        "images": false
       }
     ]
   },
@@ -225,6 +385,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "deepseek-v4-flash-0731",
         "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
         "images": false
@@ -236,6 +397,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "deepseek-v4-flash-0731",
         "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
         "images": false
@@ -247,8 +409,21 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "deepseek-ai/DeepSeek-V4.1-Flash",
         "baseUrl": "https://api.together.ai/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "typesafe",
+    "models": [
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "jev-latest",
+        "baseUrl": "https://api.typesafe.ai/v1/",
         "images": true
       }
     ]
@@ -258,8 +433,16 @@
     "models": [
       {
         "api": "anthropic-messages",
+        "type": "chat",
         "id": "alibaba/qwen-3-14b",
         "baseUrl": "https://ai-gateway.vercel.sh",
+        "images": false
+      },
+      {
+        "api": "typesafe-system-one",
+        "type": "classifier",
+        "id": "baseten/bison-1",
+        "baseUrl": "https://ai-gateway.vercel.sh/typesafe/v1",
         "images": false
       }
     ]
@@ -269,6 +452,7 @@
     "models": [
       {
         "api": "openai-responses",
+        "type": "chat",
         "id": "grok-4.3",
         "baseUrl": "https://api.x.ai/v1",
         "images": true
@@ -280,6 +464,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "mimo-v2.6-flash",
         "baseUrl": "https://api.xiaomimimo.com/v1",
         "images": true
@@ -291,6 +476,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "mimo-v2.6-flash",
         "baseUrl": "https://token-plan-ams.xiaomimimo.com/v1",
         "images": true
@@ -302,6 +488,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "mimo-v2.6-flash",
         "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
         "images": true
@@ -313,6 +500,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "mimo-v2.6-flash",
         "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
         "images": true
@@ -324,6 +512,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "glm-4.7",
         "baseUrl": "https://api.z.ai/api/coding/paas/v4",
         "images": false
@@ -335,6 +524,7 @@
     "models": [
       {
         "api": "openai-completions",
+        "type": "chat",
         "id": "glm-5.3",
         "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
         "images": false

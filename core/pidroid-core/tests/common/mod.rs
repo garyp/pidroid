@@ -26,8 +26,9 @@ pub const TEST_KEY: &str = "test-key";
 pub const BUILTIN_TABLE: &str =
     include_str!("../../../../runtime-js/test/fixtures/providers/builtin-table.json");
 
-/// Per shipped row, one chat model per API from pi-ai's catalog (`gen-builtins.mjs`): the first
-/// of each API, in catalog order, so a row's first entry is the model a boot on it starts with.
+/// Per shipped row, one model per API from pi-ai's catalog (`gen-builtins.mjs`), of every type:
+/// the first of each API, chat models first, then classifiers, then image models, each in catalog
+/// order, so a chat row's first entry is the chat model a boot on it starts with.
 pub const BUILTIN_MODELS: &str =
     include_str!("../../../../runtime-js/test/fixtures/providers/builtin-models.json");
 
@@ -35,12 +36,15 @@ pub const BUILTIN_MODELS: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowModel {
     pub api: String,
+    /// pi-ai's model type: `chat`, `classifier` or `image`.
+    pub kind: String,
     pub id: String,
     pub base_url: String,
     pub images: bool,
 }
 
-/// Row `id`'s models in [`BUILTIN_MODELS`] (empty for an id that does not ship).
+/// Row `id`'s models in [`BUILTIN_MODELS`], in fixture order (chat first; empty for an id that
+/// does not ship).
 pub fn row_models(id: &str) -> Vec<RowModel> {
     let all: Value = serde_json::from_str(BUILTIN_MODELS).expect("the models fixture is JSON");
     all.as_array()
@@ -50,6 +54,7 @@ pub fn row_models(id: &str) -> Vec<RowModel> {
         .flat_map(|r| r["models"].as_array().cloned().unwrap_or_default())
         .map(|m| RowModel {
             api: m["api"].as_str().expect("api").into(),
+            kind: m["type"].as_str().expect("type").into(),
             id: m["id"].as_str().expect("id").into(),
             base_url: m["baseUrl"].as_str().expect("baseUrl").into(),
             images: m["images"].as_bool().expect("images"),
@@ -95,6 +100,38 @@ pub fn builtin_rows() -> Vec<Row> {
         .collect()
 }
 
+/// The chat APIs a shipped row may use (each has a [`text_sse`] fixture and a [`chat_path`]).
+pub const CHAT_APIS: [&str; 5] = [
+    "anthropic-messages",
+    "google-generative-ai",
+    "mistral-conversations",
+    "openai-completions",
+    "openai-responses",
+];
+
+/// Whether row `id` has a chat model in [`BUILTIN_MODELS`].
+fn has_chat_model(id: &str) -> bool {
+    row_models(id).iter().any(|m| m.kind == "chat")
+}
+
+/// The shipped rows with at least one chat model, in table order: the rows a chat turn can run
+/// on.
+pub fn chat_rows() -> Vec<Row> {
+    builtin_rows()
+        .into_iter()
+        .filter(|r| has_chat_model(&r.id))
+        .collect()
+}
+
+/// The shipped rows with no chat model (key-only rows: their models serve codemode only), in
+/// table order.
+pub fn key_only_rows() -> Vec<Row> {
+    builtin_rows()
+        .into_iter()
+        .filter(|r| !has_chat_model(&r.id))
+        .collect()
+}
+
 /// The keyed built-in a test sets up (plan Decision 12): the first row, in table order, whose
 /// boot model ([`row_models`]' first) speaks `anthropic-messages` at its origin's root, so the
 /// shared mock fixtures (`fixtures/anthropic_hello.sse` and the others, posted to `/v1/messages`)
@@ -109,13 +146,11 @@ pub fn keyed_row() -> Option<Row> {
     })
 }
 
-/// A second shipped row, other than [`keyed_row`]; `None` when fewer than two ship (the case is
-/// then skipped).
+/// A second shipped row with a chat model ([`chat_rows`]), other than [`keyed_row`]; `None` when
+/// fewer than two ship (the case is then skipped).
 pub fn other_row() -> Option<Row> {
     let keyed = keyed_row();
-    builtin_rows()
-        .into_iter()
-        .find(|r| keyed.as_ref() != Some(r))
+    chat_rows().into_iter().find(|r| keyed.as_ref() != Some(r))
 }
 
 /// The `text.sse` mock answer (the text `Spike answer.`) of each API a shipped row may use, from

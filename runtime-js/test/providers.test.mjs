@@ -60,13 +60,15 @@ test("builtin_parity", async () => {
   for (const row of TABLE) {
     const provider = BUILTIN_FACTORIES[row.id]();
     assert.equal(provider.id, row.id);
-    assert.ok(provider.getModels().length > 0, `${row.id} has chat models`);
-    assert.equal(new URL(provider.baseUrl).origin, row.origin, `${row.id} origin`);
+    const models = provider.getAllModels?.() ?? provider.getModels();
+    assert.ok(models.length > 0, `${row.id} has models`);
+    // A factory without a base URL of its own (OpenCode) is placed by its models' origin, checked below.
+    if (provider.baseUrl) assert.equal(new URL(provider.baseUrl).origin, row.origin, `${row.id} origin`);
     const { asked, result } = await resolveAuth(provider, { [row.env]: `pidroid-secret:provider-${row.id}` });
     assert.ok(asked.includes(row.env), `${row.id} asks ${row.env}: ${asked}`);
     assert.equal(result?.auth?.apiKey, `pidroid-secret:provider-${row.id}`, `${row.id} sends the placeholder as its key`);
-    // Each chat model's API is one the row lists (so its header slots cover it), and on the row's origin.
-    for (const m of provider.getModels()) {
+    // Each model's API, of every type, is one the row lists (so its header slots cover it), and on the row's origin.
+    for (const m of models) {
       assert.ok(row.apis.includes(m.api), `${row.id} model ${m.id} uses ${m.api}`);
       assert.equal(new URL(m.baseUrl).origin, row.origin, `${row.id} model ${m.id} origin`);
     }

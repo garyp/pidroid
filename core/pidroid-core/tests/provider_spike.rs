@@ -22,7 +22,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{builtin_rows, config_without_key, row_models, test_config, tool_results, within};
+use common::{
+    builtin_rows, chat_rows, config_without_key, row_models, test_config, tool_results, within,
+};
 use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::models::AgentChoice;
@@ -682,13 +684,19 @@ async fn spike_cold_boot_ms() {
     );
 }
 
-/// C23: every API a shipped row uses has its mock fixtures (`tests/fixtures/providers/<api>/{text,tool}.sse`) and a
-/// wire shape here.
+/// C23: every chat API a shipped row uses (the APIs of its `chat` models) has its mock fixtures
+/// (`tests/fixtures/providers/<api>/{text,tool}.sse`) and a wire shape here. The classifier and image APIs run through
+/// codemode instead (`codemode.rs` `classify_each_row`).
 #[test]
 fn every_shipped_api_spiked() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/providers");
     for row in builtin_rows() {
-        for api in &row.apis {
+        let chat_apis: Vec<String> = row_models(&row.id)
+            .into_iter()
+            .filter(|m| m.kind == "chat")
+            .map(|m| m.api)
+            .collect();
+        for api in &chat_apis {
             for f in ["text.sse", "tool.sse"] {
                 assert!(dir.join(api).join(f).is_file(), "{}: no {api}/{f}", row.id);
             }
@@ -706,22 +714,24 @@ fn leak(s: impl Into<String>) -> &'static str {
     Box::leak(s.into().into_boxed_str())
 }
 
-/// C23: one streamed-text turn per row and API of the generated table, on the model `builtin-models.json` lists for
-/// it, against the row's mock: the key only in that API's header slot (the row's binding), nowhere else, and egress to
-/// no other origin. Rows are data: nothing here names a provider (C21).
+/// C23: one streamed-text turn per chat row and chat API of the generated table, on the model `builtin-models.json`
+/// lists for it, against the row's mock: the key only in that API's header slot (the row's binding), nowhere else, and
+/// egress to no other origin. The classifier and image models run through codemode (`codemode.rs`). Rows are data:
+/// nothing here names a provider (C21).
 #[tokio::test(flavor = "multi_thread")]
 async fn spike_each_row() {
     let mut failed = Vec::new();
     let mut ran = 0;
     for row in builtin_rows() {
-        let models = row_models(&row.id);
         assert_eq!(
-            models.len(),
+            row_models(&row.id).len(),
             row.apis.len(),
             "{}: one model per API",
             row.id
         );
-        for m in models {
+    }
+    for row in chat_rows() {
+        for m in row_models(&row.id).into_iter().filter(|m| m.kind == "chat") {
             let api = api_named(&m.api)
                 .unwrap_or_else(|| panic!("{}: no wire shape for {}", row.id, m.api));
             let slot = ApiPreset::from_api(&m.api)

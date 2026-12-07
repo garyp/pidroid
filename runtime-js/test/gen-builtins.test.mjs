@@ -19,14 +19,20 @@ test("generated_files_up_to_date", () => {
   assert.equal(r.status, 0, `gen-builtins --check: ${r.stderr}`);
 });
 
-/** A fake pi-ai provider: chat models `models` ({api, baseUrl}), `baseUrl`, and an api-key auth (or none). */
+/**
+ * A fake pi-ai provider: models `models` ({api, baseUrl, type?}; no `type` is a chat model, as pi-ai's `getModelType`),
+ * `baseUrl`, and an api-key auth (or none). `getModels()` lists the chat models, `getAllModels()` every model (pi-ai
+ * 1.8.0 `dist/models.d.ts` L98).
+ */
 function fake({ id = "fake", baseUrl = "https://api.fake.example/v1", models, apiKey }) {
+  const all = models.map((m, i) => ({ id: `m${i}`, input: ["text"], ...m }));
   return {
     id,
     name: "Fake",
     baseUrl,
     auth: apiKey === undefined ? { oauth: { name: "Fake (subscription)" } } : { apiKey },
-    getModels: () => models.map((m, i) => ({ id: `m${i}`, input: ["text"], ...m })),
+    getModels: () => all.filter(m => (m.type ?? "chat") === "chat"),
+    getAllModels: () => all,
   };
 }
 
@@ -60,17 +66,27 @@ test("rules_table", async () => {
         models: [{ api: "openai-completions", baseUrl: "https://{account}.x.com/v1" }],
         apiKey: envKey("FAKE_API_KEY"),
       }),
-      "base URL needs account settings",
+      "account settings in a later phase",
     ],
-    ["no base URL of its own", fake({ baseUrl: null, models: [ok], apiKey: envKey("FAKE_API_KEY") }), "several origins"],
+    // No base URL of its own counts no origin (spec "Generator and table", A11): its models' origins decide.
+    [
+      "no base URL, models on two origins",
+      fake({ baseUrl: undefined, models: [ok, { api: "openai-completions", baseUrl: "https://other.example/v1" }], apiKey: envKey("FAKE_API_KEY") }),
+      "several origins",
+    ],
+    // Every model is judged, of every type (A21): a classifier on an unsupported API skips the row.
+    [
+      "a classifier on an unsupported api",
+      fake({ models: [ok, { api: "z-classify", baseUrl: ok.baseUrl, type: "classifier" }], apiKey: envKey("FAKE_API_KEY") }),
+      "api z-classify not supported",
+    ],
     [
       "plain http",
       fake({ baseUrl: "http://api.fake.example/v1", models: [{ api: "openai-completions", baseUrl: "http://api.fake.example/v1" }], apiKey: envKey("FAKE_API_KEY") }),
       "not https",
     ],
     ["OAuth-only auth", fake({ models: [ok] }), "auth is not an env API key"],
-    // A provider with a base URL but no chat models (pi-ai's `typesafe` lists only a classifier).
-    ["no chat models", fake({ models: [], apiKey: envKey("FAKE_API_KEY") }), "no chat models"],
+    ["no models", fake({ models: [], apiKey: envKey("FAKE_API_KEY") }), "no models"],
     [
       "a key only as a Bearer header",
       fake({
@@ -94,6 +110,16 @@ test("rules_table", async () => {
     apis: ["anthropic-messages", "openai-completions"],
   });
   assert.deepEqual(shipped.keyEnvs, ["FAKE_API_KEY", "FAKE_KEY"]);
+  // No base URL of its own, models on one origin: ships on that origin.
+  const noBase = await judge(fake({ baseUrl: undefined, models: [ok], apiKey: envKey("FAKE_API_KEY") }));
+  assert.equal(noBase.row?.origin, "https://api.fake.example");
+  // A classifier-only provider on a supported API ships (a key-only row), listing its classifier's API.
+  const classifier = { api: "typesafe-system-one", baseUrl: ok.baseUrl, type: "classifier" };
+  const keyOnly = await judge(fake({ models: [classifier], apiKey: envKey("FAKE_API_KEY") }));
+  assert.deepEqual(keyOnly.row?.apis, ["typesafe-system-one"]);
+  // Every model's API is listed, sorted, of every type.
+  const mixed = await judge(fake({ models: [ok, classifier, { api: "openrouter-images", baseUrl: ok.baseUrl, type: "image" }], apiKey: envKey("FAKE_API_KEY") }));
+  assert.deepEqual(mixed.row?.apis, ["openai-completions", "openrouter-images", "typesafe-system-one"]);
   // An override picks another of the row's key env names, and only one of them.
   assert.equal((await judge(fake({ models: [ok], apiKey: envKey("FAKE_API_KEY", "FAKE_KEY") }), "FAKE_KEY")).row.env, "FAKE_KEY");
   await assert.rejects(judge(fake({ models: [ok], apiKey: envKey("FAKE_API_KEY") }), "OTHER"), /not one of its key env names/);
@@ -110,14 +136,21 @@ test("skips_have_reasons", async () => {
   }
   assert.deepEqual(skipped, [...skipped].sort(), "skipped ids sorted");
   assert.deepEqual(shipped.filter(id => skipped.includes(id)), [], "no id both shipped and skipped");
-  // One origin, one owner (C3; final review M2): no two shipped rows share an origin, and a row skipped for it
-  // names a shipped owner of the same origin.
-  const origins = TABLE.map(r => r.origin);
-  assert.deepEqual(origins.filter((o, i) => origins.indexOf(o) !== i), [], "shared origins");
-  for (const s of SKIPPED) {
-    const owner = /^origin already owned by (\S+)$/.exec(s.reason)?.[1];
-    if (owner !== undefined) assert.ok(shipped.includes(owner), `${s.id}: its owner ${owner} ships`);
-  }
+  // The Values table's eight skips, each reason naming the phase that owns the row (plan Decision P1). Rows may share an
+  // origin (Phase 2i), so no row is skipped for another's.
+  const account = "account settings in a later phase";
+  const signin = "sign-in flow in Phase 2j";
+  assert.deepEqual(SKIPPED, [
+    { id: "amazon-bedrock", reason: account },
+    { id: "azure", reason: account },
+    { id: "cloudflare-ai-gateway", reason: account },
+    { id: "cloudflare-workers-ai", reason: account },
+    { id: "github-copilot", reason: signin },
+    { id: "google-vertex", reason: account },
+    { id: "openai-codex", reason: signin },
+    { id: "radius", reason: signin },
+  ]);
+  for (const s of SKIPPED) assert.doesNotMatch(s.reason, /origin already owned/, s.id);
   // Every factory pi-ai registers (dist/providers/all.js `builtinProviders()`) is shipped or skipped.
   const { builtinProviders } = await import(
     pathToFileURL(path.resolve("node_modules/@earendil-works/pi-ai/dist/providers/all.js")).href
@@ -131,6 +164,54 @@ test("skips_have_reasons", async () => {
     const row = TABLE.find(r => r.id === id);
     assert.deepEqual(models.map(m => m.api).sort(), row.apis, `${id}: one model per API`);
     for (const m of models) assert.equal(new URL(m.baseUrl).origin, row.origin, `${id} ${m.id}`);
+  }
+});
+
+// The five rows Phase 2i ships (spec "Generator and table"; Values table "New rows").
+test("new_rows_ship", () => {
+  const ids = TABLE.map(r => r.id);
+  for (const id of ["opencode", "opencode-go", "qwen-token-plan-individual", "qwen-token-plan-individual-cn", "typesafe"]) {
+    assert.ok(ids.includes(id), `${id} ships`);
+  }
+  const opencode = TABLE.find(r => r.id === "opencode");
+  assert.deepEqual(opencode.apis, [
+    "anthropic-messages",
+    "google-generative-ai",
+    "openai-completions",
+    "openai-responses",
+    "typesafe-system-one",
+  ]);
+  assert.equal(opencode.origin, "https://opencode.ai");
+  const typesafe = TABLE.find(r => r.id === "typesafe");
+  assert.deepEqual(typesafe.apis, ["typesafe-system-one"]);
+  assert.equal(typesafe.origin, "https://api.typesafe.ai");
+  assert.equal(typesafe.env, "TYPESAFE_API_KEY");
+  assert.equal(TABLE.length, 35);
+});
+
+// A21: each row lists every model's API, of every type, and the models fixture one model per API with its type, chat
+// models first, so a row's first entry is a chat model when it has one.
+test("non_chat_apis_listed", async () => {
+  const { builtinProviders } = await import(
+    pathToFileURL(path.resolve("node_modules/@earendil-works/pi-ai/dist/providers/all.js")).href
+  );
+  const providers = new Map(builtinProviders().map(p => [p.id, p]));
+  const ORDER = ["chat", "classifier", "image"];
+  for (const row of TABLE) {
+    const provider = providers.get(row.id);
+    const all = provider.getAllModels?.() ?? provider.getModels();
+    assert.deepEqual(row.apis, [...new Set(all.map(m => m.api))].sort(), `${row.id}: apis`);
+    const { models } = MODELS.find(m => m.id === row.id);
+    assert.deepEqual(models.map(m => m.api).sort(), row.apis, `${row.id}: one model per API`);
+    for (const m of models) {
+      assert.deepEqual(Object.keys(m), ["api", "type", "id", "baseUrl", "images"], `${row.id} ${m.id}: shape`);
+      const upstream = all.find(x => x.id === m.id && x.api === m.api);
+      assert.ok(upstream, `${row.id} ${m.id} is a pi-ai model`);
+      assert.equal(m.type, upstream.type ?? "chat", `${row.id} ${m.id}: type`);
+    }
+    const ranks = models.map(m => ORDER.indexOf(m.type));
+    assert.ok(!ranks.includes(-1), `${row.id}: known types`);
+    assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b), `${row.id}: chat first, then classifier, then image`);
   }
 });
 
@@ -167,9 +248,18 @@ test("overrides_name_shipped_rows", () => {
 // GitHub Copilot's endpoint is per account in practice (pi-ai 1.8.0 `dist/providers/github-copilot.js` L12–14: "The
 // login replaces the catalog base URL with the account's endpoint"), so an override skips it.
 test("github_copilot_skipped", () => {
-  assert.equal(readOverrides()["github-copilot"]?.skip, "base URL needs account settings");
+  assert.equal(readOverrides()["github-copilot"]?.skip, "sign-in flow in Phase 2j");
   assert.ok(!TABLE.some(r => r.id === "github-copilot"));
-  assert.deepEqual(SKIPPED.find(s => s.id === "github-copilot"), { id: "github-copilot", reason: "base URL needs account settings" });
+  assert.deepEqual(SKIPPED.find(s => s.id === "github-copilot"), { id: "github-copilot", reason: "sign-in flow in Phase 2j" });
+});
+
+test("isReason", () => {
+  assert.equal(REASONS.signin, "sign-in flow in Phase 2j");
+  assert.equal(REASONS.account, "account settings in a later phase");
+  assert.ok(isReason(REASONS.signin));
+  assert.ok(isReason(REASONS.account));
+  assert.ok(!isReason("origin already owned by qwen-token-plan"));
+  assert.equal(REASONS.shared, undefined);
 });
 
 test("override_skip_honored_and_checked", async () => {
@@ -192,7 +282,7 @@ test("override_skip_honored_and_checked", async () => {
   await assert.rejects(generate({ overrides: { "no-such-provider": { skip: REASONS.account } } }), /no-such-provider/);
   fs.rmSync(dir, { recursive: true, force: true });
   assert.ok(isReason(REASONS.none));
-  assert.equal(REASONS.none, "no chat models");
+  assert.equal(REASONS.none, "no models");
 });
 
 // Plan 2h Task 1: an override's `oauth` lists method constants `oauth.rs` exports; they come first in the row.

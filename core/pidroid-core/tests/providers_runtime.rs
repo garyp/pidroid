@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use common::{
-    builtin_rows, chat_path, config_without_key, keyed_row, other_row, row_models, script,
+    chat_path, chat_rows, config_without_key, keyed_row, other_row, row_models, script,
     test_config, text_sse, tool_call_sse, within, Row, TEST_KEY, TEXT_ANSWER,
 };
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome};
@@ -219,12 +219,12 @@ async fn boot_gate() {
 }
 
 /// C21, Decision 8 (moved from Task 4, preflight P6): no provider is required. With only one
-/// shipped row's key stored (each row in turn, a fresh data directory each), the agent boots and
+/// chat row's key stored (each row in turn, a fresh data directory each), the agent boots and
 /// a turn reaches that row's mock with the key in one of the row's header slots; with no key
 /// stored it does not start.
 #[tokio::test]
 async fn first_key_of_any_row_boots() {
-    for row in builtin_rows() {
+    for row in chat_rows() {
         let b = builtin(&row.id).expect("a shipped row");
         let slots = builtin_binding(b).expect("a keyed row").auths;
         // Any path: the mock answers 404 for paths it has no script for, after recording them.
@@ -338,7 +338,7 @@ async fn provider_neutrality() {
     within("shutdown", app.shutdown()).await.unwrap();
 
     // Only a built-in other than anthropic.
-    let Some(row) = builtin_rows().into_iter().find(|r| r.id != "anthropic") else {
+    let Some(row) = chat_rows().into_iter().find(|r| r.id != "anthropic") else {
         return;
     };
     let server = row_server(&row).await;

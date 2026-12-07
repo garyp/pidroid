@@ -66,13 +66,21 @@ test("bundle_holds_every_shipped_factory", () => {
   assert.ok(inOutput.some(p => p.includes("node_modules/openai/")), "the openai SDK is bundled");
 });
 
-/** The SDK package each shipped API's implementation imports (`pi-ai/dist/api/<api>.js`); Mistral's needs none. */
+/**
+ * The SDK package each shipped API's implementation imports (`pi-ai/dist/api/<api>.js`). Mistral's needs none, nor do
+ * the classifier and image APIs (Phase 2i), which post with pi-ai's own fetch helpers (`dist/api/json-request.js`,
+ * `classifier-shared.js`, `system-one-shared.js`).
+ */
 const API_SDKS = {
   "openai-completions": "openai",
   "openai-responses": "openai",
   "anthropic-messages": "@anthropic-ai/sdk",
   "google-generative-ai": "@google/genai",
   "mistral-conversations": null,
+  "openai-decisions": null,
+  "openrouter-chat-images": null,
+  "openrouter-images": null,
+  "typesafe-system-one": null,
 };
 
 /**

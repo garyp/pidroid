@@ -4,29 +4,35 @@
 // nothing; exits 1 naming each file that would change). `npm run gen:builtins` runs the first.
 //
 // It loads every provider factory pi-ai 1.8.0 registers (`dist/providers/all.js`: one `import { xProvider } from
-// "./x.js"` per factory, and `builtinProviders()` calls each) and calls each one. A provider ships when
-//   - it has chat models (pi-ai's `typesafe` has only a classifier);
-//   - every chat model's `api` is one PiDroid supports ([`SUPPORTED_APIS`]: each has a header preset in Rust,
+// "./x.js"` per factory, and `builtinProviders()` calls each) and calls each one. Every model is judged, of every type
+// (chat, classifier and image: `provider.getAllModels?.() ?? provider.getModels()`, pi-ai 1.8.0 `dist/models.d.ts`
+// L98), since codemode reaches the classifier and image models of a shipped factory (spec "Models of every type"). A
+// provider ships when
+//   - it has models (pi-ai's `typesafe` has only a classifier, and ships as a key-only row);
+//   - every model's `api` is one PiDroid supports ([`SUPPORTED_APIS`]: each has a header preset in Rust,
 //     `secrets/presets.rs` `ApiPreset::from_api`, and is bundled once the factory is imported);
-//   - the provider's `baseUrl` and every chat model's share one `https` origin with no `{…}` placeholder (a factory
-//     without a base URL of its own counts as a second origin);
+//   - the provider's `baseUrl`, when it has one, and every model's share one `https` origin with no `{…}` placeholder
+//     (a factory without a base URL of its own, such as OpenCode's, is placed by its models);
 //   - its `auth.apiKey` resolves its key from one or more env names: each name the resolver asks is answered alone,
 //     and those that come back as `auth.apiKey` are the row's key env names, in the order asked; the first is `env`
 //     unless an override names another of them (other auth entries, such as `oauth`, are ignored: C20).
-// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). A provider that passes but
-// whose origin an earlier one (in pi-ai's registration order) already ships on is skipped too, as
-// `origin already owned by <id>`: one origin, one owner (spec C3), so egress never has two built-in routes for one
-// origin (final review M2). An override's `skip` skips a
-// provider the rules would ship, with that reason (one of [`REASONS`]): GitHub Copilot's catalog base URL is replaced by
-// the account's endpoint at login (pi-ai 1.8.0 `dist/providers/github-copilot.js` L12–14), so it is per account in
-// practice. A pi-ai id starting with `custom-` stops the generator: it would collide with PiDroid's custom provider ids.
+// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). Rows may share an origin
+// (Phase 2i: egress attributes each request to its provider by key or tag), so no row is skipped because of another.
+// An override's `skip` skips a provider with a reason that names the phase that owns it (plan Decision P1), where
+// pi-ai's data would hit another rule first or the rules would ship it: `sign-in flow in Phase 2j` for GitHub Copilot
+// (its login replaces the catalog base URL with the account's endpoint, pi-ai 1.8.0 `dist/providers/github-copilot.js`
+// L12–14), OpenAI Codex (OAuth only) and Radius (its catalog depends on the credential); `account settings in a later
+// phase` for the providers that need a region, resource, project or account value (Amazon Bedrock, Azure, Cloudflare
+// Workers AI, Google Vertex; Cloudflare AI Gateway hits the account rule itself). A pi-ai id starting with `custom-`
+// stops the generator: it would collide with PiDroid's custom provider ids.
 //
-// The rows `{id, name, origin, env, apis}` are sorted by name (case-insensitive, by the lowercase name's code units,
+// The rows `{id, name, origin, env, apis}` (`apis`: every model's API, sorted) are sorted by name (case-insensitive, by the lowercase name's code units,
 // as Rust's `table_alphabetical` sorts; display order only, C21). It writes, through `write-if-changed.mjs`:
 //   - src/providers.generated.ts: `BUILTIN_FACTORIES`, one import per row;
 //   - test/fixtures/providers/builtin-table.json: the rows, which Rust's table must equal (`table_matches_fixture`);
-//   - test/fixtures/providers/builtin-models.json: per row, one chat model per API (the first of that API in catalog
-//     order; the first entry is the model a boot on the row starts with), for the Rust spike's mocks;
+//   - test/fixtures/providers/builtin-models.json: per row, one model per API, of every type (`{api, type, id, baseUrl,
+//     images}`, the first of that API in catalog order; chat models first, then classifiers, then image models, so a
+//     chat row's first entry is the model a boot on the row starts with), for the Rust spike's mocks;
 //   - test/fixtures/providers/builtin-skipped.json: `[{id, reason}]`, sorted by id;
 //   - ../core/pidroid-core/src/providers/builtin_table.rs: `BUILTINS`, with each row's `key_hint` from
 //     scripts/builtin-overrides.json (`{"<id>": {"keyHint"?: "<host/path>", "env"?: "<one of the row's key envs>",
@@ -37,38 +43,48 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { getModelType } from "@earendil-works/pi-ai/models";
 import { writeIfChanged } from "./write-if-changed.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PI_AI = path.join(root, "node_modules/@earendil-works/pi-ai");
 const PI_AI_VERSION = "1.8.0";
 
-/** The pi-ai APIs PiDroid supports: each has an `ApiPreset` (Rust) and runs on QuickJS (plan 2g Task 1). */
+/**
+ * The pi-ai APIs PiDroid supports: each has an `ApiPreset` (Rust) and runs on QuickJS (plan 2g Task 1). The five chat
+ * APIs, then the classifier and image APIs (Phase 2i), which send their key as a Bearer token.
+ */
 export const SUPPORTED_APIS = Object.freeze([
   "anthropic-messages",
   "google-generative-ai",
   "mistral-conversations",
   "openai-completions",
   "openai-responses",
+  "openai-decisions",
+  "openrouter-chat-images",
+  "openrouter-images",
+  "typesafe-system-one",
 ]);
 
-/** The skip reasons, in the order the rules are checked. */
+/**
+ * The skip reasons, in the order the rules are checked; `signin` is given by overrides only. A phased reason names the
+ * phase that will ship the row.
+ */
 export const REASONS = Object.freeze({
-  none: "no chat models",
+  none: "no models",
   api: api => `api ${api} not supported`,
-  account: "base URL needs account settings",
+  account: "account settings in a later phase",
+  signin: "sign-in flow in Phase 2j",
   origins: "several origins",
   https: "not https",
   auth: "auth is not an env API key",
-  shared: id => `origin already owned by ${id}`,
 });
 
 /** Whether `reason` is one of [`REASONS`]. */
 export function isReason(reason) {
   return (
     /^api \S+ not supported$/.test(reason) ||
-    /^origin already owned by \S+$/.test(reason) ||
-    [REASONS.none, REASONS.account, REASONS.origins, REASONS.https, REASONS.auth].includes(reason)
+    [REASONS.none, REASONS.account, REASONS.signin, REASONS.origins, REASONS.https, REASONS.auth].includes(reason)
   );
 }
 
@@ -123,20 +139,21 @@ function originOf(url) {
 
 /**
  * Judges one pi-ai provider (a factory's result) by the rules above: `{ row, keyEnvs, models }` when it ships (`row`
- * without `keyHint`; `models` the chat models), else `{ reason }`. `envOverride`: the override's `env`, if any.
+ * without `keyHint`; `models` every model, of every type), else `{ reason }`. `envOverride`: the override's `env`, if
+ * any.
  */
 export async function judge(provider, envOverride) {
   if (String(provider.id).startsWith("custom-")) {
     throw new Error(`pi-ai provider ${provider.id} would collide with PiDroid's custom provider ids (custom-<name>)`);
   }
-  const models = provider.getModels();
+  const models = provider.getAllModels?.() ?? provider.getModels();
   if (models.length === 0) return { reason: REASONS.none };
   const apis = [];
   for (const m of models) {
     if (!SUPPORTED_APIS.includes(m.api)) return { reason: REASONS.api(m.api) };
     if (!apis.includes(m.api)) apis.push(m.api);
   }
-  const origins = [provider.baseUrl, ...models.map(m => m.baseUrl)].map(originOf);
+  const origins = [...(provider.baseUrl ? [provider.baseUrl] : []), ...models.map(m => m.baseUrl)].map(originOf);
   if (origins.includes("account")) return { reason: REASONS.account };
   const distinct = [...new Set(origins)];
   if (distinct.length !== 1) return { reason: REASONS.origins };
@@ -190,13 +207,23 @@ async function loadFactories(piAi = PI_AI) {
   return out;
 }
 
-/** One chat model per API (the first of each in catalog order), in order of first appearance. */
+/** pi-ai's model types, in the order the models fixture lists them. */
+const MODEL_TYPES = ["chat", "classifier", "image"];
+
+/**
+ * One model per API, of every type (the first of each API in catalog order): chat entries first, then classifier, then
+ * image, each group in order of first appearance. `type` is pi-ai's `getModelType` (`chat` when absent).
+ */
 function modelsPerApi(models) {
   const seen = new Map();
   for (const m of models) {
-    if (!seen.has(m.api)) seen.set(m.api, { api: m.api, id: m.id, baseUrl: m.baseUrl, images: m.input.includes("image") });
+    const type = getModelType(m);
+    if (!MODEL_TYPES.includes(type)) throw new Error(`model ${m.provider}/${m.id} has unknown type ${type}`);
+    if (!seen.has(m.api)) {
+      seen.set(m.api, { api: m.api, type, id: m.id, baseUrl: m.baseUrl, images: (m.input ?? []).includes("image") });
+    }
   }
-  return [...seen.values()];
+  return MODEL_TYPES.flatMap(t => [...seen.values()].filter(m => m.type === t));
 }
 
 /** A Rust string literal for plain ASCII text (no quote, backslash or control character). */
@@ -289,11 +316,6 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
     const res = await judge(f.provider, overrides[f.provider.id]?.env);
     if (res.reason !== undefined) {
       skipped.push({ id: f.provider.id, reason: res.reason });
-      continue;
-    }
-    const owner = rows.find(r => r.origin === res.row.origin);
-    if (owner !== undefined) {
-      skipped.push({ id: f.provider.id, reason: REASONS.shared(owner.id) });
       continue;
     }
     rows.push(res.row);
