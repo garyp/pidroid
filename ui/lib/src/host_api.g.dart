@@ -520,6 +520,28 @@ class PidroidHostApi {
     )
     ;
   }
+
+  /// The overlay shield (W3 C3, Decision 15): while [on], the Flutter view drops touches that
+  /// pass through another app's window (`filterTouchesWhenObscured`) and the activity's window
+  /// hides other apps' overlays (`setHideOverlayWindows`, `HIDE_OVERLAY_WINDOWS`). Dart's
+  /// `CardShield` reference-counts it: on while a trusted card or a granting Settings page
+  /// shows. Runs on the main thread.
+  Future<void> setCardShield(bool on) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.setCardShield$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[on]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
 }
 
 /// What the Android host pushes to the UI.

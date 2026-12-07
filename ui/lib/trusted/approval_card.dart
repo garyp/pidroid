@@ -1,10 +1,15 @@
+import 'dart:convert';
+
 // Flutter 3.47 deprecated this library; see shell.dart.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'arming.dart';
 import 'keys_note.dart';
+import 'shield.dart';
 import 'trusted_frame.dart';
 
 /// A pending approval as the trusted card (spec §7.3): every text is Rust's, from
@@ -16,14 +21,22 @@ import 'trusted_frame.dart';
 /// page's URL, once), the agent's words, one small duration choice, the site hint on a page
 /// card, and the buttons. The duration applies to whichever Allow is tapped; Deny is Once
 /// unless the user picked a duration on this card (ruling Final I1).
+///
+/// Its buttons are armed ([ArmedButtons]): disabled until the card has been fully on screen
+/// for [Arming.delay], and again after Rust changes what it shows. While it is in the tree it
+/// holds the overlay shield ([CardShield]) on [host].
 class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
     required this.approval,
     required this.onAnswer,
+    required this.host,
   });
 
   final UiApproval approval;
+
+  /// Holds the overlay shield while the card shows.
+  final Host host;
 
   /// Answers the approval. [reach] is what an Allow covers: the request, its site (only
   /// offered when `approval.siteAllowed`) or the site and its subdomains (only with
@@ -62,15 +75,50 @@ class _ApprovalCardState extends State<ApprovalCard> {
     return a.onceAllowed ? UiScope.once : UiScope.oneHour;
   }
 
+  /// What the card shows, as Rust sent it ([ArmedButtons.contentKey]): every field the card
+  /// draws or answers by, JSON-encoded so that lists compare by value. Never a local choice.
+  static String contentKey(UiApproval a) => jsonEncode([
+    a.id,
+    a.tool,
+    a.what,
+    a.whatTool,
+    a.whatToolAt.toString(),
+    a.whatHost,
+    a.whatHostAt.toString(),
+    [
+      for (final f in a.fields) [f.name, f.value],
+    ],
+    a.agentSays,
+    a.onceAllowed,
+    a.siteAllowed,
+    a.localNetwork,
+    a.domain,
+    a.siteLabel,
+    a.domainLabel,
+    a.usesKeys,
+    a.keysNote,
+  ]);
+
   @override
   void initState() {
     super.initState();
     _scope = _defaultScope(widget.approval);
+    CardShield.acquire(widget.host);
+  }
+
+  @override
+  void dispose() {
+    CardShield.release(widget.host);
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(ApprovalCard old) {
     super.didUpdateWidget(old);
+    if (old.host != widget.host) {
+      CardShield.acquire(widget.host);
+      CardShield.release(old.host);
+    }
     if (old.approval.id != widget.approval.id) {
       _scope = _defaultScope(widget.approval);
       _picked = false;
@@ -157,6 +205,26 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Widget build(BuildContext context) {
     final a = widget.approval;
     final page = _page(a);
+    // Rust's text for the site buttons while Once is picked: the hour they grant then.
+    final once = _scope == UiScope.once;
+    final siteLabel = (once ? a.siteLabel : null) ?? 'Allow site';
+    final domainLabel =
+        (once ? a.domainLabel : null) ?? 'Allow site and subdomains';
+    return ArmedButtons(
+      contentKey: contentKey(a),
+      builder: (context, armed) =>
+          _card(context, a, page, armed, siteLabel, domainLabel),
+    );
+  }
+
+  Widget _card(
+    BuildContext context,
+    UiApproval a,
+    bool page,
+    bool armed,
+    String siteLabel,
+    String domainLabel,
+  ) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final label = theme.textTheme.labelMedium?.copyWith(
@@ -167,6 +235,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
     // A `net` card (Rust names its host) shows its URL alone; a device action's fields keep
     // their labels.
     final unlabelled = a.whatHost != null;
+    // Disabled until armed, and while an answer is in flight.
+    final open = armed && !_busy;
     return TrustedFrame(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -256,7 +326,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 ],
                 selected: {_scope},
                 showSelectedIcon: false,
-                onSelectionChanged: _busy
+                onSelectionChanged: !open
                     ? null
                     : (s) => setState(() {
                         _scope = s.single;
@@ -287,33 +357,33 @@ class _ApprovalCardState extends State<ApprovalCard> {
             runSpacing: 8,
             children: [
               OutlinedButton(
-                onPressed: !_busy ? () => _answer(false) : null,
+                onPressed: open ? () => _answer(false) : null,
                 child: const Text('Deny'),
               ),
               if (a.localNetwork)
                 FilledButton(
-                  onPressed: !_busy ? () => _answer(true) : null,
+                  onPressed: open ? () => _answer(true) : null,
                   child: const Text('Allow once'),
                 )
               else if (page) ...[
                 FilledButton(
-                  onPressed: !_busy ? () => _answer(true) : null,
+                  onPressed: open ? () => _answer(true) : null,
                   child: const Text('Allow page'),
                 ),
                 FilledButton.tonal(
-                  onPressed: !_busy ? () => _answer(true, UiReach.site) : null,
-                  child: const Text('Allow site'),
+                  onPressed: open ? () => _answer(true, UiReach.site) : null,
+                  child: Text(siteLabel),
                 ),
                 if (a.domain != null)
                   FilledButton.tonal(
-                    onPressed: !_busy
+                    onPressed: open
                         ? () => _answer(true, UiReach.siteAndSubdomains)
                         : null,
-                    child: const Text('Allow site and subdomains'),
+                    child: Text(domainLabel),
                   ),
               ] else
                 FilledButton(
-                  onPressed: !_busy ? () => _answer(true) : null,
+                  onPressed: open ? () => _answer(true) : null,
                   child: const Text('Allow'),
                 ),
             ],

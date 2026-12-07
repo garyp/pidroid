@@ -7,6 +7,7 @@ import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
@@ -46,6 +47,9 @@ Future<void> _pump(WidgetTester tester, Widget child) async {
     ),
   );
   await tester.pumpAndSettle();
+  // Past the arming delay (W3 C2).
+  await tester.pump(Arming.delay);
+  await tester.pumpAndSettle();
 }
 
 Finder _inCard(Finder f) =>
@@ -64,7 +68,11 @@ void main() {
       tester,
       SingleChildScrollView(
         padding: const EdgeInsets.all(12),
-        child: SkillCard(proposal: _proposal(), gateway: gateway),
+        child: SkillCard(
+          proposal: _proposal(),
+          gateway: gateway,
+          host: FakeHost(),
+        ),
       ),
     );
     // Trusted chrome: the frame, the title and the buttons are the app's own, outside any
@@ -123,7 +131,11 @@ void main() {
     await _pump(
       tester,
       SingleChildScrollView(
-        child: SkillCard(proposal: _proposal(replaces: true), gateway: gateway),
+        child: SkillCard(
+          proposal: _proposal(replaces: true),
+          gateway: gateway,
+          host: FakeHost(),
+        ),
       ),
     );
     expect(_inCard(find.text('Update skill trip?')), findsOneWidget);
@@ -164,7 +176,11 @@ void main() {
     await _pump(
       tester,
       SingleChildScrollView(
-        child: SkillCard(proposal: _proposal(), gateway: FakeGateway()),
+        child: SkillCard(
+          proposal: _proposal(),
+          gateway: FakeGateway(),
+          host: FakeHost(),
+        ),
       ),
     );
     expect(_inCard(find.textContaining('more lines not shown')), findsNothing);
@@ -174,9 +190,48 @@ void main() {
         child: SkillCard(
           proposal: _proposal(diffTruncated: 7),
           gateway: FakeGateway(),
+          host: FakeHost(),
         ),
       ),
     );
     expect(_inCard(find.text('7 more lines not shown')), findsOneWidget);
+  });
+
+  // W14: Add with lines Rust left out of the diff takes two taps, the second within 5 s.
+  testWidgets('cut_diff_needs_two_taps', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    await _pump(
+      tester,
+      SingleChildScrollView(
+        child: SkillCard(
+          proposal: _proposal(diffTruncated: 7),
+          gateway: gateway,
+          host: host,
+        ),
+      ),
+    );
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    final install = find.widgetWithText(
+      FilledButton,
+      'Install without seeing 7 lines',
+    );
+    expect(install, findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Add'), findsNothing);
+    await tester.tap(install);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    expect(again, findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(install, findsOneWidget);
+    await tester.tap(install);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSkillProposal(sk_1, true)']);
+    await tester.pumpWidget(const SizedBox());
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
 }

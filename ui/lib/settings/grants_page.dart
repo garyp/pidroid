@@ -3,16 +3,20 @@
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/shield.dart';
 import 'settings_page.dart';
 
 /// Settings → Permissions: each grant in force (capability, target, mode, scope, expiry)
-/// with **Revoke**. Targets can name agent-chosen paths: plain text only.
+/// with **Revoke**. Targets can name agent-chosen paths: plain text only. Holds the overlay
+/// shield ([CardShield]) on [host] while open (Decision 15, amended).
 class GrantsPage extends StatefulWidget {
-  const GrantsPage({super.key, required this.gateway});
+  const GrantsPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+  final Host host;
 
   @override
   State<GrantsPage> createState() => _GrantsPageState();
@@ -26,7 +30,14 @@ class _GrantsPageState extends State<GrantsPage> {
   @override
   void initState() {
     super.initState();
+    CardShield.acquire(widget.host);
     _load();
+  }
+
+  @override
+  void dispose() {
+    CardShield.release(widget.host);
+    super.dispose();
   }
 
   Future<void> _load() async {

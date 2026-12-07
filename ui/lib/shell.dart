@@ -606,6 +606,7 @@ class _StatusPlaceholder extends StatelessWidget {
 Future<void> openSurfaceLink(
   BuildContext context,
   Gateway gateway,
+  Host host,
   Uri url,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
@@ -630,7 +631,8 @@ Future<void> openSurfaceLink(
   await showDialog<void>(
     context: context,
     useRootNavigator: true,
-    builder: (_) => _LinkApproval(gateway: gateway, id: id, tell: tell),
+    builder: (_) =>
+        _LinkApproval(gateway: gateway, host: host, id: id, tell: tell),
   );
 }
 
@@ -640,11 +642,13 @@ Future<void> openSurfaceLink(
 class _LinkApproval extends StatefulWidget {
   const _LinkApproval({
     required this.gateway,
+    required this.host,
     required this.id,
     required this.tell,
   });
 
   final Gateway gateway;
+  final Host host;
   final String id;
   final void Function(String text) tell;
 
@@ -709,7 +713,11 @@ class _LinkApprovalState extends State<_LinkApproval> {
                 padding: EdgeInsets.all(24),
                 child: Center(child: CircularProgressIndicator()),
               )
-            : ApprovalCard(approval: approval, onAnswer: _answer),
+            : ApprovalCard(
+                approval: approval,
+                host: widget.host,
+                onAnswer: _answer,
+              ),
       ),
     );
   }

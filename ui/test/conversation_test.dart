@@ -11,6 +11,7 @@ import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/arming.dart';
 
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
@@ -205,6 +206,7 @@ void main() {
       greaterThan(tester.getTopLeft(find.byType(ToolRow)).dy),
     );
     expect(find.byTooltip('Waiting for you'), findsOneWidget);
+    await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerApproval(apr_9, allow: true, scope: once)']);

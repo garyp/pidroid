@@ -55,7 +55,11 @@ import java.util.concurrent.Executors
  * `copyToTarget` and `shareFile` take only such a file ([ExportFiles.staged]), and
  * `copyToTarget` writes only to the URI the Markdown save picker just returned ([saveTarget]).
  */
-class HostChannel(private val activity: Activity) : PidroidHostApi {
+class HostChannel(
+    private val activity: Activity,
+    /** Applies the overlay shield ([MainActivity.setCardShield]). */
+    private val cardShield: (Boolean) -> Unit,
+) : PidroidHostApi {
     /** For blocking work: outlives a destroyed activity. */
     private val app: Context get() = activity.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -269,6 +273,9 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
     }
 
     override fun endSignIn() = SignInService.stop(activity)
+
+    /** The overlay shield, on or off (W3 C3); `CardShield` in Dart reference-counts it. */
+    override fun setCardShield(on: Boolean) = cardShield(on)
 
     /**
      * Opens a picker with [launch], unless the one [pending] answers is already up; on false,

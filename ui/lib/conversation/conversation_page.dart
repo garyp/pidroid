@@ -252,6 +252,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: ApprovalCard(
               key: ValueKey(approval.id),
               approval: approval,
+              host: widget.host,
               onAnswer: (allow, scope, reach) =>
                   _answer(approval.id, allow, scope, reach),
             ),
@@ -263,7 +264,7 @@ class _ConversationPageState extends State<ConversationPage> {
   /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
   /// catalogs across rebuilds.
   Future<void> _openLink(Uri url) =>
-      openSurfaceLink(context, widget.gateway, url);
+      openSurfaceLink(context, widget.gateway, widget.host, url);
 
   @override
   Widget build(BuildContext context) {

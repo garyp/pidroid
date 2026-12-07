@@ -5,11 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import app.pidroid.core.Native
 import app.pidroid.lifecycle.UserStop
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 
 /**
@@ -21,7 +24,7 @@ import io.flutter.embedding.engine.FlutterEngine
  */
 class MainActivity : FlutterFragmentActivity() {
     /** Exists before Flutter configures its engine, which may happen during `super.onCreate`. */
-    private val host = HostChannel(this)
+    private val host = HostChannel(this, ::setCardShield)
 
     private lateinit var askNotifications: ActivityResultLauncher<String>
 
@@ -112,6 +115,32 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onDestroy() {
         host.close()
         super.onDestroy()
+    }
+
+    /**
+     * The overlay shield (W3 C3, Decision 15): while [on], the Flutter view drops a touch that
+     * passed through another app's window, wholly or partly ([View.setFilterTouchesWhenObscured]),
+     * and this window hides other apps' overlays ([android.view.Window.setHideOverlayWindows],
+     * under `HIDE_OVERLAY_WINDOWS`). Dart's `CardShield` turns it on while a trusted card or a
+     * Settings page that grants something shows, and off after; the chat never grants anything,
+     * so it is not filtered (D15). Main thread.
+     */
+    fun setCardShield(on: Boolean) {
+        // The content root filters every touch to its children when the Flutter view is not
+        // found (it always is once Flutter draws).
+        val target = flutterView(window.decorView) ?: findViewById(android.R.id.content)
+        target?.filterTouchesWhenObscured = on
+        window.setHideOverlayWindows(on)
+    }
+
+    private fun flutterView(view: View): FlutterView? {
+        if (view is FlutterView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                flutterView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
     }
 
     companion object {

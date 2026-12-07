@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The overlay shield (W3 C3): Window.setHideOverlayWindows while a trusted card or a
+         granting Settings page shows. A normal permission. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 
     <!-- Package visibility (targetSdk 37) for the sign-in Custom Tab: CustomTabsClient.getPackageName
          finds a Custom Tabs browser only if these are visible (developer.chrome.com, "Custom Tabs

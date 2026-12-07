@@ -142,6 +142,8 @@ UiApproval pageApproval({
   String? agentSays,
   List<String> usesKeys = const [],
   String? keysNote,
+  String? siteLabel,
+  String? domainLabel,
 }) {
   final host = Uri.parse(url).hasPort
       ? '${Uri.parse(url).host}:${Uri.parse(url).port}'
@@ -169,6 +171,8 @@ UiApproval pageApproval({
     siteAllowed: method == 'GET' && !localNetwork,
     localNetwork: localNetwork,
     domain: domain,
+    siteLabel: siteLabel,
+    domainLabel: domainLabel,
     usesKeys: usesKeys,
     keysNote: keysNote,
   );
@@ -189,12 +193,69 @@ UiApproval netApproval() => pageApproval(
 /// The owner's example (app-test fix-ups Task 6): a search page on www.google.com.
 const googleUrl = 'https://www.google.com/search?q=x';
 
-UiApproval googleApproval({String? domain = 'google.com'}) => pageApproval(
+UiApproval googleApproval({
+  String? domain = 'google.com',
+  String? siteLabel,
+  String? domainLabel,
+}) => pageApproval(
   id: 'apr_google',
   tool: 'web_fetch',
   url: googleUrl,
   domain: domain,
+  siteLabel: siteLabel,
+  domainLabel: domainLabel,
 );
+
+/// Rust's site-button texts while the selector shows Once (Task 6): those buttons grant 1 hour.
+UiApproval googleHourApproval() => googleApproval(
+  siteLabel: 'Allow site for 1 hour',
+  domainLabel: 'Allow site and subdomains for 1 hour',
+);
+
+/// An MCP call with an integer past 2^53, as Rust shows it: its source text, as sent (C4).
+const hugeArguments = '{"n":1000000000000000000000000000001}';
+
+UiApproval hugeIntegerApproval() => UiApproval(
+  id: 'apr_huge',
+  taskId: 'task_huge',
+  tool: 'docs_echo',
+  what: 'docs_echo wants to call the tool echo on the MCP server docs',
+  whatTool: 'docs_echo',
+  whatToolAt: 0,
+  whatHostAt: 0,
+  fields: const [UiField(name: 'arguments', value: hugeArguments)],
+  createdMs: 1764200000000,
+  onceAllowed: true,
+  siteAllowed: false,
+  localNetwork: false,
+  usesKeys: const [],
+);
+
+/// A redirect hop egress pinned to a device on the local network, as Rust builds its card: the
+/// host and the URL name the pinned address (C4).
+UiApproval pinnedIpApproval() {
+  const lead =
+      'web_fetch wants to open a page on a device on your local network: ';
+  const host = 'nas.example (192.168.1.5)';
+  return UiApproval(
+    id: 'apr_pinned_ip',
+    taskId: 'task_pinned_ip',
+    tool: 'web_fetch',
+    what: '$lead$host',
+    whatTool: 'web_fetch',
+    whatToolAt: 0,
+    whatHost: host,
+    whatHostAt: lead.length,
+    fields: const [
+      UiField(name: 'url', value: 'http://nas.example/admin (192.168.1.5)'),
+    ],
+    createdMs: 1764200000000,
+    onceAllowed: true,
+    siteAllowed: false,
+    localNetwork: true,
+    usesKeys: const [],
+  );
+}
 
 /// A POST: no site options.
 UiApproval postApproval() => pageApproval(

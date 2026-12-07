@@ -422,6 +422,14 @@ build unless it says otherwise:
     child, important, control) and the `strict` line in `docs/perf/2026-12-07-phase4-split.md`.
     This item also covers Task 11's `selftest/perf` `turn_times` on the Pixel (Task 11 adds its
     pass line).
+39a. **Overlay shield (Phase 4, W3 C3):** on the Pixel, install any overlay app that holds
+    `SYSTEM_ALERT_WINDOW` (a screen-dimmer or floating-bubble app) and grant it "Display over
+    other apps". With an approval card in the Inbox, have the overlay cover the card partly, then
+    fully, and tap the card's buttons through it each time; repeat on Settings → MCP servers →
+    a server's page, Settings → Budgets and Settings → Permissions. **Pass:** the tap is dropped
+    while the card or page shows, and the overlay is hidden meanwhile
+    (`filterTouchesWhenObscured`, `setHideOverlayWindows`); after leaving the card or page, the
+    overlay shows again.
 
 ## Attachments
 

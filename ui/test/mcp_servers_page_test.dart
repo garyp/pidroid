@@ -57,11 +57,19 @@ const writeTool = UiMcpTool(
   autoAllowed: false,
 );
 
-Future<void> pumpPage(WidgetTester tester, FakeGateway gateway) async {
+Future<void> pumpPage(
+  WidgetTester tester,
+  FakeGateway gateway, {
+  FakeHost? host,
+}) async {
   tester.view.physicalSize = const Size(800, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(MaterialApp(home: McpServersPage(gateway: gateway)));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: McpServersPage(gateway: gateway, host: host ?? FakeHost()),
+    ),
+  );
   await tester.pumpAndSettle();
 }
 

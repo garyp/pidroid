@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/shield.dart';
 import 'mcp_server_sheet.dart';
 import 'settings_page.dart';
 
@@ -16,10 +18,14 @@ import 'settings_page.dart';
 /// connection error, the instructions and every tool name, title and description come from the
 /// runtime or the server (untrusted) and are drawn only inside [AgentContentFrame]; how many
 /// characters Rust cut from them is Rust's count, drawn outside.
+///
+/// The server view holds the overlay shield ([CardShield]) on [host] while open (F5, Decision
+/// 15, amended): its read-only toggle lets tools run without asking.
 class McpServersPage extends StatefulWidget {
-  const McpServersPage({super.key, required this.gateway});
+  const McpServersPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+  final Host host;
 
   @override
   State<McpServersPage> createState() => _McpServersPageState();
@@ -106,8 +112,11 @@ class _McpServersPageState extends State<McpServersPage>
                 child: InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) =>
-                          McpServerView(gateway: widget.gateway, name: s.name),
+                      builder: (_) => McpServerView(
+                        gateway: widget.gateway,
+                        host: widget.host,
+                        name: s.name,
+                      ),
                     ),
                   ),
                   child: Padding(
@@ -174,9 +183,17 @@ class _StateLine extends StatelessWidget {
 /// It follows the live list, so a reconnect, or Rust turning auto-allow off after the server
 /// changed, shows here.
 class McpServerView extends StatefulWidget {
-  const McpServerView({super.key, required this.gateway, required this.name});
+  const McpServerView({
+    super.key,
+    required this.gateway,
+    required this.host,
+    required this.name,
+  });
 
   final Gateway gateway;
+
+  /// Holds the overlay shield while the view is open.
+  final Host host;
   final String name;
 
   @override
@@ -194,12 +211,14 @@ class _McpServerViewState extends State<McpServerView>
   @override
   void initState() {
     super.initState();
+    CardShield.acquire(widget.host);
     startWatching();
   }
 
   @override
   void dispose() {
     stopWatching();
+    CardShield.release(widget.host);
     super.dispose();
   }
 

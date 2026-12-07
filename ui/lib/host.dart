@@ -76,6 +76,11 @@ abstract interface class Host {
 
   /// Stops the sign-in foreground service (a no-op when it already stopped).
   Future<void> endSignIn();
+
+  /// Turns the overlay shield on or off (W3 C3): touches through another app's window are
+  /// dropped and other apps' overlays hidden while [on]. Call it only through `CardShield`,
+  /// which reference-counts it.
+  Future<void> setCardShield(bool on);
 }
 
 /// A failed host call; [message] is for the user.
@@ -180,4 +185,7 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
 
   @override
   Future<void> endSignIn() => _guard(_api.endSignIn);
+
+  @override
+  Future<void> setCardShield(bool on) => _guard(() => _api.setCardShield(on));
 }

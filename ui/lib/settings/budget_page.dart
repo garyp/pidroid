@@ -7,17 +7,21 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/shield.dart';
 import 'settings_page.dart';
 
 /// Settings → Budgets: today's model requests and bytes against their limits, the session's
 /// spend per model (from the runtime's `usage_json`: plain text, never trusted), and the two
-/// daily limits (empty: unlimited) with **Save**.
+/// daily limits (empty: unlimited) with **Save**. Holds the overlay shield ([CardShield]) on
+/// [host] while open (Decision 15, amended): saving raises a limit.
 class BudgetPage extends StatefulWidget {
-  const BudgetPage({super.key, required this.gateway});
+  const BudgetPage({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+  final Host host;
 
   @override
   State<BudgetPage> createState() => _BudgetPageState();
@@ -34,11 +38,13 @@ class _BudgetPageState extends State<BudgetPage> {
   @override
   void initState() {
     super.initState();
+    CardShield.acquire(widget.host);
     _load(fill: true);
   }
 
   @override
   void dispose() {
+    CardShield.release(widget.host);
     _requests.dispose();
     _bytes.dispose();
     super.dispose();

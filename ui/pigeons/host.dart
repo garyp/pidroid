@@ -103,6 +103,13 @@ abstract class PidroidHostApi {
 
   /// Stops `SignInService`; a no-op when it already stopped.
   void endSignIn();
+
+  /// The overlay shield (W3 C3, Decision 15): while [on], the Flutter view drops touches that
+  /// pass through another app's window (`filterTouchesWhenObscured`) and the activity's window
+  /// hides other apps' overlays (`setHideOverlayWindows`, `HIDE_OVERLAY_WINDOWS`). Dart's
+  /// `CardShield` reference-counts it: on while a trusted card or a granting Settings page
+  /// shows. Runs on the main thread.
+  void setCardShield(bool on);
 }
 
 /// What the Android host pushes to the UI.

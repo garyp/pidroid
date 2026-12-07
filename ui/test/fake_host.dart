@@ -135,4 +135,15 @@ class FakeHost implements Host {
   Future<void> endSignIn() async {
     calls.add('endSignIn');
   }
+
+  @override
+  Future<void> setCardShield(bool on) async {
+    calls.add('setCardShield($on)');
+  }
+
+  /// The shield calls in [calls], in order.
+  List<String> get shieldCalls => [
+    for (final c in calls)
+      if (c.startsWith('setCardShield')) c,
+  ];
 }

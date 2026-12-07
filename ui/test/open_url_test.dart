@@ -8,6 +8,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
+import 'package:pidroid/trusted/arming.dart';
 
 import 'fake_gateway.dart';
 
@@ -124,6 +125,7 @@ void main() {
       find.ancestor(of: card, matching: find.byType(Dialog)),
       findsOneWidget,
     );
+    await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(

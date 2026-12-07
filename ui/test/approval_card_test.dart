@@ -6,9 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
+import 'fake_host.dart';
 
 typedef Answer = Future<void> Function(
   bool allow,
@@ -21,6 +23,8 @@ Future<void> pumpCard(
   UiApproval approval, {
   Answer? onAnswer,
   Size size = const Size(400, 700),
+  FakeHost? host,
+  bool arm = true,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -33,12 +37,21 @@ Future<void> pumpCard(
           padding: const EdgeInsets.all(12),
           child: ApprovalCard(
             approval: approval,
+            host: host ?? FakeHost(),
             onAnswer: onAnswer ?? (_, _, _) async {},
           ),
         ),
       ),
     ),
   );
+  await tester.pumpAndSettle();
+  // Past the arming delay (W3 C2), unless the test is about it.
+  if (arm) await armed(tester);
+}
+
+/// Waits out [Arming.delay] and one frame.
+Future<void> armed(WidgetTester tester) async {
+  await tester.pump(Arming.delay);
   await tester.pumpAndSettle();
 }
 
@@ -239,6 +252,7 @@ void main() {
             body: SingleChildScrollView(
               child: ApprovalCard(
                 approval: netApproval(),
+                host: FakeHost(),
                 onAnswer: (_, _, _) async {},
               ),
             ),
@@ -623,5 +637,109 @@ void main() {
     await pumpCard(tester, fsApproval());
     expect(inCard(find.textContaining('saved key')), findsNothing);
     expect(inCard(find.byIcon(Icons.key_outlined)), findsNothing);
+  });
+
+  // Task 6: with Once picked, the site buttons grant 1 hour, and say so in Rust's words.
+  testWidgets('site_button_shows_rust_label', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
+    await pumpCard(
+      tester,
+      googleHourApproval(),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+      size: const Size(400, 1200),
+    );
+    // The selector starts at 1 hour: the plain texts.
+    expect(inCard(find.text('Allow site')), findsOneWidget);
+    expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
+    expect(inCard(find.text('Allow site for 1 hour')), findsNothing);
+    await tester.tap(inCard(find.text('Once')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow site')), findsNothing);
+    expect(inCard(find.text('Allow site and subdomains')), findsNothing);
+    expect(inCard(find.text('Allow site for 1 hour')), findsOneWidget);
+    expect(
+      inCard(find.text('Allow site and subdomains for 1 hour')),
+      findsOneWidget,
+    );
+    // Allow page keeps Once.
+    expect(inCard(find.text('Allow page')), findsOneWidget);
+    await tester.tap(inCard(find.text('Allow site for 1 hour')));
+    await tester.pumpAndSettle();
+    expect(answers, [(true, UiScope.once, UiReach.site)]);
+
+    // The domain button too, on its own card.
+    answers.clear();
+    await pumpCard(
+      tester,
+      pageApproval(
+        id: 'apr_google_2',
+        tool: 'web_fetch',
+        url: googleUrl,
+        domain: 'google.com',
+        siteLabel: 'Allow site for 1 hour',
+        domainLabel: 'Allow site and subdomains for 1 hour',
+      ),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+      size: const Size(400, 1200),
+    );
+    await tester.tap(inCard(find.text('Once')));
+    await tester.pumpAndSettle();
+    await tester.tap(inCard(find.text('Allow site and subdomains for 1 hour')));
+    await tester.pumpAndSettle();
+    expect(answers, [(true, UiScope.once, UiReach.siteAndSubdomains)]);
+
+    // Back to Always: the plain texts again.
+    await pumpCard(tester, googleHourApproval(), size: const Size(400, 1200));
+    await tester.tap(inCard(find.text('Always')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow site')), findsOneWidget);
+    expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
+
+    // Without Rust's labels, Once keeps the plain texts.
+    await pumpCard(tester, googleApproval(), size: const Size(400, 1200));
+    await tester.tap(inCard(find.text('Once')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow site')), findsOneWidget);
+    expect(inCard(find.text('Allow site and subdomains')), findsOneWidget);
+  });
+
+  // W3 C4: integers as their source text, as sent.
+  testWidgets('card_huge_integer', (tester) async {
+    await pumpCard(tester, hugeIntegerApproval());
+    expect(inCard(find.text(hugeArguments)), findsOneWidget);
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/card_huge_integer.png'),
+    );
+  });
+
+  // W3 C4: a hop pinned to a device on the local network names `<host> (<pinned IP>)`.
+  testWidgets('card_local_network_pinned_ip', (tester) async {
+    await pumpCard(tester, pinnedIpApproval());
+    expect(whatSpans(tester, pinnedIpApproval().what).last, (
+      'nas.example (192.168.1.5)',
+      Look.bold,
+    ));
+    expect(
+      inCard(find.text('http://nas.example/admin (192.168.1.5)')),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('Allow once')), findsOneWidget);
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/card_local_network_pinned_ip.png'),
+    );
+  });
+
+  // W3 C4: the selector shows what will be granted; with Once, the site button says 1 hour.
+  testWidgets('card_site_hour', (tester) async {
+    await pumpCard(tester, googleHourApproval(), size: const Size(400, 900));
+    await tester.tap(inCard(find.text('Once')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text('Allow site for 1 hour')), findsOneWidget);
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/card_site_hour.png'),
+    );
   });
 }

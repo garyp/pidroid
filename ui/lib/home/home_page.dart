@@ -80,7 +80,7 @@ class _HomePageState extends State<HomePage> {
   /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
   /// catalogs across rebuilds.
   Future<void> _openLink(Uri url) =>
-      openSurfaceLink(context, widget.gateway, url);
+      openSurfaceLink(context, widget.gateway, widget.host, url);
 
   @override
   Widget build(BuildContext context) => SurfaceServices(

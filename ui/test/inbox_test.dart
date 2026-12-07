@@ -13,6 +13,7 @@ import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
+import 'package:pidroid/trusted/arming.dart';
 
 import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
@@ -151,6 +152,7 @@ void main() {
       ),
     );
     await tester.ensureVisible(find.text('Allow site and subdomains'));
+    await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
     await tester.tap(find.text('Allow site and subdomains'));
     await tester.pumpAndSettle();
     expect(gateway.calls, [
@@ -418,6 +420,7 @@ void main() {
       tester.getTopLeft(card).dy,
       lessThan(tester.getTopLeft(find.byType(NoticeCard)).dy),
     );
+    await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);

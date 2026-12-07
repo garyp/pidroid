@@ -56,6 +56,7 @@ import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 
@@ -372,6 +373,7 @@ Future<void> answerCard(
   String label, {
   String? scope,
 }) async {
+  await waitArmed(tester, card);
   if (scope != null) {
     await tap(tester, find.descendant(of: card, matching: find.text(scope)));
   }
@@ -385,6 +387,16 @@ Future<void> answerCard(
       ),
     ),
   );
+}
+
+/// Shows all of [card] (a card taller than the screen fills it, buttons at the bottom), then
+/// waits out its arming (W3 C2): [Arming.delay] and one frame. Its buttons take no tap before.
+Future<void> waitArmed(WidgetTester tester, Finder card) async {
+  await waitFor(tester, card, timeout: const Duration(seconds: 5));
+  await Scrollable.ensureVisible(tester.element(card.first), alignment: 1);
+  await tester.pump();
+  await tester.pump(Arming.delay);
+  await tester.pump();
 }
 
 /// [finder] inside the open drawer.
@@ -715,6 +727,7 @@ Future<void> allowOnce(WidgetTester tester, Finder card) async {
     matching: find.widgetWithText(FilledButton, 'Allow once'),
   );
   if (once.evaluate().isNotEmpty) {
+    await waitArmed(tester, card);
     await tap(tester, once);
   } else {
     await answerCard(tester, card, 'Allow', scope: 'Once');
@@ -1406,6 +1419,7 @@ void main() {
       tester,
       find.descendant(of: card, matching: anyText('/files/notes.md')),
     );
+    await waitArmed(tester, card);
     await tap(
       tester,
       find.descendant(
@@ -1785,6 +1799,7 @@ void journeys() {
       find.descendant(of: card, matching: find.text(skillMd)),
       timeout: const Duration(seconds: 5),
     );
+    await waitArmed(tester, card);
     await tap(
       tester,
       find.descendant(
@@ -1855,6 +1870,7 @@ void journeys() {
         timeout: const Duration(seconds: 5),
       );
     }
+    await waitArmed(tester, install);
     await tap(
       tester,
       find.descendant(
@@ -2040,6 +2056,7 @@ void journeys() {
       find.descendant(of: install, matching: anyText('Tests: passed: 1 test')),
       timeout: const Duration(seconds: 5),
     );
+    await waitArmed(tester, install);
     await tap(
       tester,
       find.descendant(

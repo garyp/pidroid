@@ -58,7 +58,7 @@ class SettingsPage extends StatelessWidget {
         Icons.verified_user_outlined,
         'Permissions',
         'What you allowed or denied',
-        (_) => GrantsPage(gateway: gateway),
+        (_) => GrantsPage(gateway: gateway, host: host),
       ),
       (
         Icons.history,
@@ -70,7 +70,7 @@ class SettingsPage extends StatelessWidget {
         Icons.speed,
         'Budgets',
         'Daily model limits and spend',
-        (_) => BudgetPage(gateway: gateway),
+        (_) => BudgetPage(gateway: gateway, host: host),
       ),
       (
         Icons.lock_outline,
@@ -94,7 +94,7 @@ class SettingsPage extends StatelessWidget {
         Icons.hub_outlined,
         'MCP servers',
         'Tools from servers you connect',
-        (_) => McpServersPage(gateway: gateway),
+        (_) => McpServersPage(gateway: gateway, host: host),
       ),
       (
         Icons.edit_note,

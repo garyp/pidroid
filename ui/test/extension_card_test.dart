@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
@@ -15,8 +16,9 @@ import 'fake_gateway.dart';
 Future<void> pumpCard(
   WidgetTester tester,
   UiExtensionProposal proposal,
-  FakeGateway gateway,
-) async {
+  FakeGateway gateway, {
+  FakeHost? host,
+}) async {
   tester.view.physicalSize = const Size(400, 1000);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -26,11 +28,18 @@ Future<void> pumpCard(
       home: Scaffold(
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(12),
-          child: ExtensionCard(proposal: proposal, gateway: gateway),
+          child: ExtensionCard(
+            proposal: proposal,
+            gateway: gateway,
+            host: host ?? FakeHost(),
+          ),
         ),
       ),
     ),
   );
+  await tester.pumpAndSettle();
+  // Past the arming delay (W3 C2).
+  await tester.pump(Arming.delay);
   await tester.pumpAndSettle();
 }
 
@@ -282,5 +291,74 @@ void main() {
     final long = inCard(find.text('long'));
     expect(long, findsOneWidget);
     expect(framed(long), isTrue);
+  });
+
+  // W14: Install with lines Rust left out of the diff takes two taps, the second within 5 s.
+  testWidgets('cut_diff_needs_two_taps', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    final install = find.widgetWithText(
+      FilledButton,
+      'Install without seeing 120 lines',
+    );
+    expect(install, findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsNothing);
+    await tester.tap(install);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    expect(again, findsOneWidget);
+    // Too late: the confirm state ends after 5 s, and the next tap starts it again.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(install, findsOneWidget);
+    await tester.tap(install);
+    await tester.pump(const Duration(seconds: 4));
+    expect(gateway.calls, isEmpty);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('whole_diff_installs_in_one_tap', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(), gateway);
+    expect(find.textContaining('without seeing'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('extension_card_armed_and_shielded', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ExtensionCard(
+              proposal: updateProposal(),
+              gateway: gateway,
+              host: host,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pump();
+    expect(gateway.calls, isEmpty, reason: 'not armed yet');
+    await tester.pump(Arming.delay);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    await tester.pumpWidget(const SizedBox());
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
 }

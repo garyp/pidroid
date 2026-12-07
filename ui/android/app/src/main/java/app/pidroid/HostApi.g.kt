@@ -332,6 +332,14 @@ interface PidroidHostApi {
   fun openSignIn(url: String, title: String)
   /** Stops `SignInService`; a no-op when it already stopped. */
   fun endSignIn()
+  /**
+   * The overlay shield (W3 C3, Decision 15): while [on], the Flutter view drops touches that
+   * pass through another app's window (`filterTouchesWhenObscured`) and the activity's window
+   * hides other apps' overlays (`setHideOverlayWindows`, `HIDE_OVERLAY_WINDOWS`). Dart's
+   * `CardShield` reference-counts it: on while a trusted card or a granting Settings page
+   * shows. Runs on the main thread.
+   */
+  fun setCardShield(on: Boolean)
 
   companion object {
     /** The codec used by PidroidHostApi. */
@@ -616,6 +624,24 @@ interface PidroidHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               api.endSignIn()
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.setCardShield$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val onArg = args[0] as Boolean
+            val wrapped: List<Any?> = try {
+              api.setCardShield(onArg)
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

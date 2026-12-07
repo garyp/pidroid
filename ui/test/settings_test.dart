@@ -68,7 +68,7 @@ void main() {
 
   testWidgets('revoke_grant', (tester) async {
     final gateway = FakeGateway()..nextGrants = [_grant];
-    await pumpPage(tester, GrantsPage(gateway: gateway));
+    await pumpPage(tester, GrantsPage(gateway: gateway, host: FakeHost()));
     expect(find.text('fs:/files:write'), findsOneWidget);
     expect(find.textContaining('/files/notes and below'), findsOneWidget);
     expect(find.byType(TrustedFrame), findsNothing);
@@ -97,7 +97,7 @@ void main() {
           keysNote: note,
         ),
       ];
-    await pumpPage(tester, GrantsPage(gateway: gateway));
+    await pumpPage(tester, GrantsPage(gateway: gateway, host: FakeHost()));
     expect(find.text(note), findsOneWidget);
     double y(Finder f) => tester.getTopLeft(f).dy;
     expect(y(find.text(note)), greaterThan(y(find.text('Allow · Always'))));
@@ -137,7 +137,7 @@ void main() {
             '{"models":{"anthropic/claude-x":{"input":120,"output":45,'
             '"cost":{"total":0.0123}}},"tools":{}}',
       );
-    await pumpPage(tester, BudgetPage(gateway: gateway));
+    await pumpPage(tester, BudgetPage(gateway: gateway, host: FakeHost()));
     expect(find.textContaining('anthropic/claude-x'), findsOneWidget);
     expect(find.textContaining('120 in'), findsOneWidget);
     final requests = find.widgetWithText(TextField, 'Requests per day');

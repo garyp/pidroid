@@ -75,6 +75,7 @@ class _InboxPageState extends State<InboxPage> {
             child: ApprovalCard(
               key: ValueKey(a.id),
               approval: a,
+              host: widget.host,
               onAnswer: (allow, scope, reach) => gateway.answerApproval(
                 a.id,
                 allow: allow,
@@ -91,6 +92,7 @@ class _InboxPageState extends State<InboxPage> {
               key: ValueKey(p.id),
               proposal: p,
               gateway: gateway,
+              host: widget.host,
             ),
           ),
         for (final s in inbox.skills)
@@ -101,6 +103,7 @@ class _InboxPageState extends State<InboxPage> {
               key: ValueKey(s.id),
               proposal: s,
               gateway: gateway,
+              host: widget.host,
             ),
           ),
         for (final n in inbox.notices)
