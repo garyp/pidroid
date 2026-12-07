@@ -3063,8 +3063,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 18)
-      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -3082,8 +3082,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       localNetwork: dco_decode_bool(arr[13]),
       domain: dco_decode_opt_String(arr[14]),
       siteLabel: dco_decode_opt_String(arr[15]),
-      usesKeys: dco_decode_list_String(arr[16]),
-      keysNote: dco_decode_opt_String(arr[17]),
+      domainLabel: dco_decode_opt_String(arr[16]),
+      usesKeys: dco_decode_list_String(arr[17]),
+      keysNote: dco_decode_opt_String(arr[18]),
     );
   }
 
@@ -4770,6 +4771,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_localNetwork = sse_decode_bool(deserializer);
     var var_domain = sse_decode_opt_String(deserializer);
     var var_siteLabel = sse_decode_opt_String(deserializer);
+    var var_domainLabel = sse_decode_opt_String(deserializer);
     var var_usesKeys = sse_decode_list_String(deserializer);
     var var_keysNote = sse_decode_opt_String(deserializer);
     return UiApproval(
@@ -4789,6 +4791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       localNetwork: var_localNetwork,
       domain: var_domain,
       siteLabel: var_siteLabel,
+      domainLabel: var_domainLabel,
       usesKeys: var_usesKeys,
       keysNote: var_keysNote,
     );
@@ -6646,6 +6649,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.localNetwork, serializer);
     sse_encode_opt_String(self.domain, serializer);
     sse_encode_opt_String(self.siteLabel, serializer);
+    sse_encode_opt_String(self.domainLabel, serializer);
     sse_encode_list_String(self.usesKeys, serializer);
     sse_encode_opt_String(self.keysNote, serializer);
   }

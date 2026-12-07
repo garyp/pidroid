@@ -3545,6 +3545,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
         let mut var_domain = <Option<String>>::sse_decode(deserializer);
         let mut var_siteLabel = <Option<String>>::sse_decode(deserializer);
+        let mut var_domainLabel = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
@@ -3564,6 +3565,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             local_network: var_localNetwork,
             domain: var_domain,
             site_label: var_siteLabel,
+            domain_label: var_domainLabel,
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
         };
@@ -4845,6 +4847,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.local_network.into_into_dart().into_dart(),
             self.domain.into_into_dart().into_dart(),
             self.site_label.into_into_dart().into_dart(),
+            self.domain_label.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
         ]
@@ -6948,6 +6951,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <bool>::sse_encode(self.local_network, serializer);
         <Option<String>>::sse_encode(self.domain, serializer);
         <Option<String>>::sse_encode(self.site_label, serializer);
+        <Option<String>>::sse_encode(self.domain_label, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
     }

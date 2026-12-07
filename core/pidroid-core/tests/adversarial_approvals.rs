@@ -192,6 +192,57 @@ async fn huge_integer_shown_as_sent() {
     agent.close().await.unwrap();
 }
 
+/// Arguments whose keys are not in sorted order, declared at the gate as the runtime writes
+/// them: one card, showing the text that is sent, and its Once answer lets that very call
+/// through with no second card.
+#[tokio::test]
+async fn unsorted_arguments_one_card() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server).await;
+    let args = r#"{"text":"hi","b":2,"a":[1,{"z":0,"y":1}]}"#;
+    let gate_raw = |task: &str| {
+        format!(
+            r#"{{"taskId":"{task}","tool":"write","requests":[{{"kind":"mcp","server":"docs","tool":"echo","args":{args}}}]}}"#
+        )
+    };
+    let check = |json: String| async {
+        let out = agent
+            .debug_host_call("broker_check", Message::json(json))
+            .await
+            .unwrap();
+        serde_json::from_str::<Value>(&out.json).unwrap()
+    };
+    let asked = check(gate_raw("t1")).await;
+    assert_eq!(asked["verdict"], "ask", "{asked}");
+    let cards = agent.approvals().pending().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(
+        arguments(&cards[0]),
+        args,
+        "the card shows the text as sent"
+    );
+    agent
+        .approvals()
+        .answer(&cards[0].id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let opened = check(gate_raw("t1")).await;
+    assert_eq!(opened["verdict"], "allow", "{opened}");
+    let k = opened["lease"].as_str().unwrap().to_string();
+    // pi-mcp's body: the same `JSON.stringify` text, inside the JSON-RPC message.
+    let body = call_body(1, "echo", args);
+    post(&agent, body.as_bytes(), Some(&k)).await.unwrap();
+    assert!(
+        agent.approvals().pending().unwrap().is_empty(),
+        "no second card"
+    );
+    let sent = bodies(&server);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains(args), "{}", sent[0]);
+    agent.close().await.unwrap();
+}
+
 /// The card shows arguments as written (escapes kept, whitespace dropped), card-safe, and says
 /// where it is cut.
 #[tokio::test]
@@ -365,6 +416,37 @@ async fn local_network_card_shows_pinned_ip() {
     assert_eq!(url[0].value, "http://nas.example/admin (192.168.1.20)");
     // Only Once or Deny: no site button, so no site label.
     assert_eq!(v.site_label, None);
+    assert_eq!(v.domain_label, None);
+}
+
+/// "Allow site and subdomains" states its real duration too: with Once selected it reads
+/// `Allow site and subdomains for 1 hour`, and Rust answers it for 1 hour.
+#[test]
+fn domain_label_states_hour() {
+    let f = fixture();
+    let b = &f.broker;
+    let id = ask(b, "t1", &page("https://a.example.com/x"));
+    let v = debug_approval_view(&card(b, &id));
+    assert_eq!(v.domain.as_deref(), Some("example.com"));
+    assert_eq!(
+        v.domain_label.as_deref(),
+        Some("Allow site and subdomains for 1 hour")
+    );
+    let answer = answer_of(true, UiScope::Once, UiReach::SiteAndSubdomains);
+    assert_eq!(answer, ApprovalAnswer::AllowSubdomains(GrantScope::OneHour));
+    b.answer(&id, answer).unwrap();
+    let list = b.admin().list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].capability.to_string(), "net:https://example.com");
+    assert_eq!(list[0].target, Target::Subdomains);
+    assert_eq!(list[0].scope, GrantScope::OneHour);
+    let row = audit(&f.store, "ApprovalAnswered").pop().unwrap();
+    assert_eq!(row.detail["answer"], "domain");
+    assert_eq!(row.detail["scope"], "1h");
+    // No subdomain button (no registrable domain): no label.
+    let v = debug_approval_view(&card(b, &ask(b, "t2", &page("https://a.example/x"))));
+    assert_eq!(v.domain, None);
+    assert_eq!(v.domain_label, None);
 }
 
 /// The site button states its real duration: with Once selected it reads `Allow site for 1
@@ -404,6 +486,7 @@ fn site_label_states_hour() {
     let v = debug_approval_view(&card(b, &grant));
     assert!(v.site_allowed && !v.once_allowed);
     assert_eq!(v.site_label, None);
+    assert_eq!(v.domain_label, None);
     let post = CapabilityRequest::new(
         Capability::Net {
             origin: "https://c.example".into(),
@@ -417,6 +500,7 @@ fn site_label_states_hour() {
     let v = debug_approval_view(&card(b, &ask(b, "t3", &post)));
     assert!(!v.site_allowed);
     assert_eq!(v.site_label, None);
+    assert_eq!(v.domain_label, None);
 }
 
 /// The audit row of an answer says which button: a site answer is told from a page answer.

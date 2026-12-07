@@ -104,6 +104,11 @@ class UiApproval {
   /// duration (no site button, or no Once on the card).
   final String? siteLabel;
 
+  /// Rust's text for the "Allow site and subdomains" button while the selector shows Once:
+  /// `Allow site and subdomains for 1 hour` on a card with a `domain` and Once (answered as
+  /// 1 hour, as the site button). `None` when the button uses the selector's duration.
+  final String? domainLabel;
+
   /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
   /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
   /// every other card.
@@ -130,6 +135,7 @@ class UiApproval {
     required this.localNetwork,
     this.domain,
     this.siteLabel,
+    this.domainLabel,
     required this.usesKeys,
     this.keysNote,
   });
@@ -152,6 +158,7 @@ class UiApproval {
       localNetwork.hashCode ^
       domain.hashCode ^
       siteLabel.hashCode ^
+      domainLabel.hashCode ^
       usesKeys.hashCode ^
       keysNote.hashCode;
 
@@ -176,6 +183,7 @@ class UiApproval {
           localNetwork == other.localNetwork &&
           domain == other.domain &&
           siteLabel == other.siteLabel &&
+          domainLabel == other.domainLabel &&
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote;
 }

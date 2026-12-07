@@ -323,6 +323,10 @@ pub struct UiApproval {
     /// the site button with Once as 1 hour). `None` when the button uses the selector's
     /// duration (no site button, or no Once on the card).
     pub site_label: Option<String>,
+    /// Rust's text for the "Allow site and subdomains" button while the selector shows Once:
+    /// `Allow site and subdomains for 1 hour` on a card with a `domain` and Once (answered as
+    /// 1 hour, as the site button). `None` when the button uses the selector's duration.
+    pub domain_label: Option<String>,
     /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
     /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
     /// every other card.

@@ -264,6 +264,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         local_network: p.local_network,
         domain: p.domain.clone(),
         site_label: p.site_label.clone(),
+        domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
     }
@@ -413,6 +414,7 @@ mod tests {
             uses_keys: Vec::new(),
             pinned_ip: None,
             site_label: None,
+            domain_label: None,
         }
     }
 

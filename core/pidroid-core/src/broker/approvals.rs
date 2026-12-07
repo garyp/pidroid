@@ -93,10 +93,16 @@ pub struct PendingApproval {
     /// `AllowSite(OneHour)`, [`crate::ui::api::approval::answer_of`]); `None` when the button
     /// answers with the duration selected (no site button, or no "Once" on the card).
     pub site_label: Option<String>,
+    /// The "Allow site and subdomains" button's text on the same terms ([`DOMAIN_FOR_HOUR`]:
+    /// with Once selected the trusted UI answers it as `AllowSubdomains(OneHour)`); `None`
+    /// when the card offers no such button or no "Once".
+    pub domain_label: Option<String>,
 }
 
 /// The site button's text on a card whose "Once" a site answer does not take (Copy, W3 C4).
 pub const SITE_FOR_HOUR: &str = "Allow site for 1 hour";
+/// The subdomain button's text on a card whose "Once" a site answer does not take (W3 C4).
+pub const DOMAIN_FOR_HOUR: &str = "Allow site and subdomains for 1 hour";
 
 /// The built-in tool with which the agent asks for a capability. Its call does nothing but
 /// ask, so a lease on it (`Allow(Once)`, ruling O9) would end unused with that call:
@@ -797,15 +803,20 @@ impl Broker {
                 };
                 let what = card_what(&tool, &request, pinned_ip);
                 let once_allowed = tool != REQUEST_GRANT;
+                let domain = subdomain_offer(&request, local, pinned)
+                    .as_deref()
+                    .and_then(site::domain_of);
                 let site = !local && site_allowed(&request);
                 Ok(PendingApproval {
                     once_allowed,
                     site_allowed: site,
                     site_label: (site && once_allowed).then(|| SITE_FOR_HOUR.to_owned()),
                     pinned_ip,
-                    domain: subdomain_offer(&request, local, pinned)
-                        .as_deref()
-                        .and_then(site::domain_of),
+                    domain_label: domain
+                        .as_ref()
+                        .filter(|_| once_allowed)
+                        .map(|_| DOMAIN_FOR_HOUR.to_owned()),
+                    domain,
                     local_network: local,
                     id: ApprovalId(id),
                     task_id,

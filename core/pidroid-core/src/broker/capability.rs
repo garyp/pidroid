@@ -797,7 +797,8 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
     }
 }
 
-/// Most characters of an MCP call's `arguments` on its card, `…` included.
+/// The card shows an MCP call's `arguments` cut after this many characters, with
+/// `… (<n> characters)` after them ([`card_arguments`]).
 pub const CARD_ARGUMENTS_CHARS: usize = 2000;
 
 /// An MCP call's arguments as its card shows them (W3 C4): their source text `args_text`,

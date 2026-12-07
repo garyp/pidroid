@@ -34,7 +34,7 @@ use tokio::sync::{oneshot, watch};
 pub(crate) use approvals::{Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
-    PendingApproval, REQUEST_GRANT, SITE_FOR_HOUR,
+    PendingApproval, DOMAIN_FOR_HOUR, REQUEST_GRANT, SITE_FOR_HOUR,
 };
 use capability::{
     default_mode, CapabilityRequest, Defaults, Mode, Params,
