@@ -510,11 +510,12 @@ mod tests {
     #[test]
     fn ui_fixtures_pass_shape_checks() {
         let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui");
-        let mut paths: Vec<_> = std::fs::read_dir(ui.join("test/fixtures/surfaces"))
+        // (The emulator test's `hello_surface.json` was a copy of `hello.json`; it went with
+        // `home_shows_pinned_surface`, journey audit 2026-12-07.)
+        let paths: Vec<_> = std::fs::read_dir(ui.join("test/fixtures/surfaces"))
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
-        paths.push(ui.join("integration_test/fixtures/hello_surface.json"));
         assert!(paths.len() > 2);
         for p in paths {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
