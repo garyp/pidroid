@@ -988,18 +988,30 @@ Future<void> back(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 400));
 }
 
+/// The built-in rows, in table order, without those that have no chat model (`modelCount` 0,
+/// TypeSafe). `modelCount` counts the running agent's chat models whatever the key, but it is 0
+/// for every row while the agent is stopped (`UiProvider.modelCount`; J1 starts with no key), so
+/// rows are skipped only while some row has a model.
+Future<List<UiProvider>> chatBuiltins(Gateway g) async {
+  final builtins = [
+    for (final p in await g.providers())
+      if (p.kind == 'builtin') p,
+  ];
+  final running = builtins.any((p) => p.modelCount > 0);
+  return [
+    for (final p in builtins)
+      if (!running || p.modelCount > 0) p,
+  ];
+}
+
 /// The journey rows **A** and **B** (plan 2g Decision 12, spec C21): built-in ids from the
 /// defines `PIDROID_JOURNEY_A` / `PIDROID_JOURNEY_B` (default `ant-ling` and `baseten`, the first
 /// two shipped rows that are not Anthropic, rulings Task 1 decision 7); a row the table does not
 /// ship falls back to the next built-in in table order, Anthropic last. `b` is null when fewer
 /// than two built-ins ship; J37 then fails ([journeyB]). Built-ins with no chat model
-/// (`modelCount` 0, TypeSafe) are skipped; `modelCount` counts the running agent's chat models
-/// whatever the key, so unkeyed chat rows stay.
+/// (TypeSafe) are skipped as [chatBuiltins] says.
 Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
-  final builtins = [
-    for (final p in await g.providers())
-      if (p.kind == 'builtin' && p.modelCount > 0) p,
-  ];
+  final builtins = await chatBuiltins(g);
   final ordered = [
     for (final id in [_journeyA, _journeyB])
       ...builtins.where((p) => p.id == id),
@@ -1095,10 +1107,7 @@ Future<void> removeBuiltinKey(WidgetTester tester, String name) async {
 /// The first two built-in rows, in table order, that share an address (`originHost`); rows
 /// with no chat model are skipped as in [journeyRows]. Throws when no two share one.
 Future<(UiProvider, UiProvider)> sharedOriginRows(Gateway g) async {
-  final builtins = [
-    for (final p in await g.providers())
-      if (p.kind == 'builtin' && p.modelCount > 0) p,
-  ];
+  final builtins = await chatBuiltins(g);
   for (var i = 0; i < builtins.length; i++) {
     for (var j = i + 1; j < builtins.length; j++) {
       if (builtins[i].originHost == builtins[j].originHost) {
