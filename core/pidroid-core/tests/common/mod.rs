@@ -147,6 +147,19 @@ pub fn keyed_row() -> Option<Row> {
     })
 }
 
+/// The first two shipped chat rows ([`chat_rows`]) that share an `origin`, in table order (rows
+/// are data, 2g Decision 12): the pair the shared-origin tests run on. `None` when no two share
+/// one (the tests are then skipped).
+pub fn shared_rows() -> Option<(Row, Row)> {
+    let rows = chat_rows();
+    rows.iter().enumerate().find_map(|(i, x)| {
+        rows[i + 1..]
+            .iter()
+            .find(|y| y.origin == x.origin)
+            .map(|y| (x.clone(), y.clone()))
+    })
+}
+
 /// A second shipped row with a chat model ([`chat_rows`]), other than [`keyed_row`]; `None` when
 /// fewer than two ship (the case is then skipped).
 pub fn other_row() -> Option<Row> {

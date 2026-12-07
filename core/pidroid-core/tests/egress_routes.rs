@@ -9,14 +9,14 @@ use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use common::{grant, keyed_row, net};
+use common::{grant, keyed_row, net, shared_rows};
 use pidroid_core::broker::capability::{CapabilityRequest, Defaults, Mode, Params};
 use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, SystemClock};
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::{AuditKind, PolicyStore, RecordingSink};
-use pidroid_core::providers::{builtin, builtin_route, secret_name};
+use pidroid_core::providers::{builtin, builtin_binding, builtin_route, secret_name};
 use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -1242,4 +1242,127 @@ async fn pinned_hop_tag_refused() {
     assert!(lan.requests().is_empty());
     assert!(f.broker.pending().unwrap().is_empty(), "no card is filed");
     assert_eq!(f.refused_places(), ["header:x-pidroid-provider"]);
+}
+
+/// One built-in row of the shared-origin pair: its route, its key binding (value `value`) and the
+/// header its key goes in (the first slot of its `api_key` method).
+struct Shared {
+    id: String,
+    route: ModelRoute,
+    binding: (SecretBinding, String),
+    slot: AuthSlot,
+}
+
+impl Shared {
+    fn new(row: &common::Row, value: &str) -> Shared {
+        let b = builtin(&row.id).expect("the fixture row is a Rust row");
+        let binding = builtin_binding(b).expect("a chat row has an api_key method");
+        let slot = binding.auths[0].clone();
+        Shared {
+            id: row.id.clone(),
+            route: builtin_route(b).expect("a built-in row has a route"),
+            binding: (binding, value.into()),
+            slot,
+        }
+    }
+
+    /// The header carrying this row's key placeholder, in its first slot.
+    fn key_header(&self) -> Value {
+        json!([
+            self.slot.header,
+            format!(
+                "{}pidroid-secret:{}",
+                self.slot.prefix,
+                secret_name(&self.id)
+            )
+        ])
+    }
+}
+
+/// Phase 2i (spec Testing, Rust egress 1): two built-in rows on one origin keep their keys and
+/// their `model:` decisions apart, on the real table's rows (`common::shared_rows`).
+#[tokio::test]
+async fn shared_builtin_origin_keys_apart() {
+    let Some((rx, ry)) = shared_rows() else {
+        return;
+    };
+    let (x, y) = (Shared::new(&rx, "key-x"), Shared::new(&ry, "key-y"));
+    let origin = rx.origin.clone();
+    let url = format!("{origin}/v1/chat");
+    let setup = |providers: Vec<String>, server: &ScriptedServer| Setup {
+        providers,
+        bindings: vec![x.binding.clone(), y.binding.clone()],
+        rewrites: vec![(origin.clone(), server.origin())],
+        routes: vec![x.route.clone(), y.route.clone()],
+        ..Setup::default()
+    };
+    let both = vec![x.id.clone(), y.id.clone()];
+
+    // Each row's placeholder in its own slot: its value arrives, the other's never does.
+    for (own, other) in [(&x, "key-y"), (&y, "key-x")] {
+        let server = ScriptedServer::start(vec![("/v1/chat", ok(1))]).await;
+        let f = fixture(setup(both.clone(), &server)).await;
+        let v = f.fetch("POST", &url, json!([own.key_header()])).await;
+        assert_eq!(passed(&v), 200, "{}", own.id);
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 1);
+        let value = if own.id == x.id { "key-x" } else { "key-y" };
+        let sent = reqs[0]
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&own.slot.header))
+            .map(|(_, v)| v.clone());
+        assert_eq!(
+            sent,
+            Some(format!("{}{value}", own.slot.prefix)),
+            "{}",
+            own.id
+        );
+        assert!(
+            reqs[0].headers.iter().all(|(_, v)| !v.contains(other)),
+            "{other} reached {}'s request",
+            own.id
+        );
+    }
+
+    // `providers: [X]` only: Y's keyed request is refused, X's passes.
+    let server = ScriptedServer::start(vec![("/v1/chat", ok(1))]).await;
+    let f = fixture(setup(vec![x.id.clone()], &server)).await;
+    let m = refused(
+        &f.fetch("POST", &url, json!([y.key_header()])).await,
+        "CapabilityDenied",
+    );
+    assert!(m.contains(&format!("model:{}", y.id)), "{m}");
+    assert!(server.requests().is_empty());
+    assert_eq!(
+        passed(&f.fetch("POST", &url, json!([x.key_header()])).await),
+        200
+    );
+    assert_eq!(server.requests().len(), 1);
+
+    // X's key with Y's tag: refused, nothing more sent.
+    let m = refused(
+        &f.fetch("POST", &url, json!([x.key_header(), tag(&y.id)]))
+            .await,
+        "CapabilityDenied",
+    );
+    assert!(
+        m.contains(&format!(
+            "provider {} does not match the key of {}",
+            y.id, x.id
+        )),
+        "{m}"
+    );
+    assert_eq!(server.requests().len(), 1);
+
+    // Both placeholders in one request: misuse, and the server sees nothing for it.
+    let server = ScriptedServer::start(vec![("/v1/chat", ok(1))]).await;
+    let f = fixture(setup(both, &server)).await;
+    let m = refused(
+        &f.fetch("POST", &url, json!([x.key_header(), y.key_header()]))
+            .await,
+        "PlaceholderMisuse",
+    );
+    assert!(m.contains("carries the keys of two providers"), "{m}");
+    assert!(server.requests().is_empty());
 }
