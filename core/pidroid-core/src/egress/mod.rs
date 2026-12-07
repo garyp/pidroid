@@ -1529,6 +1529,22 @@ impl Inner {
                 .url
                 .join(location)
                 .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
+            // Fix round 3: a redirect from one server's endpoint onto another configured
+            // server's endpoint is refused before it is classified (B's ids and token stay B's),
+            // and the first server is tainted: its client reads whatever came back.
+            if let Some(a) = &through {
+                let other = self
+                    .mcp
+                    .endpoint_and_generation(&next)
+                    .filter(|(e, _)| e.server != *a);
+                if let Some((b, _)) = other {
+                    self.mcp.taint(a);
+                    return Err(EgressError::McpRefused(format!(
+                        "MCP server {a} redirected a request to server {}'s endpoint",
+                        b.server
+                    )));
+                }
+            }
             origin = self
                 .redirect_hop(&mut req, status, next, &origin, &mut auths, who, cancelled.as_mut())
                 .await?;

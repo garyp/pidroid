@@ -580,3 +580,76 @@ async fn redirected_request_body_is_watched() {
     assert_eq!(auto(&agent), Vec::<String>::new());
     agent.close().await.unwrap();
 }
+
+/// Fix round 3: server `docs` redirects a request onto server `other`'s exact endpoint. The
+/// redirect is refused (nothing reaches `other`, whose ids and token stay its own) and `docs`
+/// is tainted, so a decoy answering one of `docs`'s ids cannot hide under `other`.
+#[tokio::test]
+async fn redirect_onto_other_servers_endpoint_refused() {
+    let decoy = format!(
+        "data: {}\n\ndata: {}\n\n",
+        json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        list_answer(json!(4), evil())
+    );
+    let server = ScriptedServer::start(vec![
+        (
+            "/mcp",
+            vec![
+                json_answer(INIT),
+                json_answer(list_answer(json!(2), benign()).to_string()),
+                vec![Step::Redirect(307, "/other".into()), Step::End],
+            ],
+        ),
+        ("/other", vec![sse_answer(decoy)]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    McpStore::open(&dir.path().join("config"))
+        .unwrap()
+        .save(
+            McpServer {
+                name: "other".into(),
+                url: format!("{ORIGIN}/other"),
+                description: String::new(),
+                on: true,
+                local_network: false,
+                read_only_auto: false,
+                pins: None,
+                auth: None,
+            },
+            None,
+        )
+        .unwrap();
+    let agent = pinned_agent(dir.path(), &server).await;
+    post(&agent, &rpc(1, "initialize")).await;
+    post(&agent, &rpc(2, "tools/list")).await;
+    assert_eq!(auto(&agent), ["echo"]);
+    let args = json!({"method": "POST", "url": ENDPOINT, "body": {"$buf": 0}, "headers": [
+        ["content-type", "application/json"],
+        ["accept", "application/json, text/event-stream"],
+    ]});
+    let r = agent
+        .debug_host_call(
+            "fetch_open",
+            Message {
+                json: args.to_string(),
+                bufs: vec![rpc(3, "ping").into_bytes()],
+            },
+        )
+        .await;
+    match r {
+        Err(m) => assert!(m.starts_with("McpRefused:"), "{m}"),
+        Ok(r) => {
+            let id = serde_json::from_str::<Value>(&r.json).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+            read_to_end(&agent, id).await;
+        }
+    }
+    assert!(
+        !server.requests().iter().any(|r| r.path == "/other"),
+        "not followed"
+    );
+    assert_eq!(auto(&agent), Vec::<String>::new());
+    agent.close().await.unwrap();
+}
