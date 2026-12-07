@@ -1,7 +1,9 @@
 //! The JS runtime: one QuickJS-ng runtime per actor thread, driven by tokio.
 
+#[cfg(feature = "engine")]
 mod actor;
 mod cpu;
+#[cfg(feature = "engine")]
 mod quickjs;
 mod sandbox;
 
@@ -13,11 +15,13 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 
+#[cfg(feature = "engine")]
 pub use actor::RuntimeHandle;
 pub use cpu::ThreadCpuClock;
+#[cfg(feature = "engine")]
+pub use sandbox::QuickJsSandbox;
 pub use sandbox::{
-    QuickJsSandbox, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES,
-    SANDBOX_WALL,
+    SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
 };
 
 /// Resource limits for one runtime.
@@ -162,8 +166,8 @@ pub trait AgentRuntime: Send + Sync {
     /// Loads an ES module from QuickJS bytecode written by this core's `rquickjs` (the agent
     /// bundle, compiled in `build.rs`) and evaluates it like [`AgentRuntime::load_module`].
     /// QuickJS keeps pointing into `bytecode`, hence `'static`. QuickJS does not verify
-    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::agent::BUNDLE_BYTECODE`]
-    /// as `agent` and each [`crate::agent::BUNDLE_CHUNKS`] entry under its own name, byte for
+    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::bundle::BUNDLE_BYTECODE`]
+    /// as `agent` and each [`crate::bundle::BUNDLE_CHUNKS`] entry under its own name, byte for
     /// byte (the same guard covers bytecode a [`ModuleSource`] serves an import).
     /// A load failure is an error; there is no fallback to source.
     async fn load_bytecode(
@@ -224,7 +228,7 @@ pub const AGENT_MODULE: &str = "agent";
 pub const NOT_A_CHUNK: &str = "not an agent chunk";
 
 /// The [`ModuleSource`] of a runtime that loads the agent bundle (spec C24, plan 2g Decision
-/// 24): it serves the bundle's chunks ([`crate::agent::BUNDLE_CHUNKS`], the build's manifest)
+/// 24): it serves the bundle's chunks ([`crate::bundle::BUNDLE_CHUNKS`], the build's manifest)
 /// and passes every other name to the source it wraps unchanged.
 ///
 /// - A relative import from `agent` or from a chunk that lands in `chunks/` resolves to that
@@ -242,9 +246,10 @@ pub const NOT_A_CHUNK: &str = "not an agent chunk";
 /// called with a literal, but a shared-realm extension could steer one by patching built-ins.
 /// That gains nothing: the result is either a manifest chunk (the bundle's own bytecode) or a
 /// name the wrapped source serves, which the extension could import itself (final review, T16).
+#[cfg(feature = "engine")]
 pub struct AgentChunks<M: ModuleSource> {
     inner: M,
-    /// Serve [`crate::agent::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
+    /// Serve [`crate::bundle::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
     #[cfg(feature = "test-hooks")]
     from_source: bool,
     /// The chunks loaded, in load order.
@@ -252,6 +257,7 @@ pub struct AgentChunks<M: ModuleSource> {
     loaded: std::sync::Mutex<Vec<String>>,
 }
 
+#[cfg(feature = "engine")]
 impl<M: ModuleSource> AgentChunks<M> {
     /// Chunks as bytecode, every other name from `inner`.
     pub fn new(inner: M) -> Self {
@@ -264,8 +270,8 @@ impl<M: ModuleSource> AgentChunks<M> {
         }
     }
 
-    /// Test-only: chunks as source ([`crate::agent::BUNDLE_CHUNK_SOURCES`]), for a runtime that
-    /// loads the bundle's entry from source ([`crate::agent::BUNDLE`]).
+    /// Test-only: chunks as source ([`crate::bundle::BUNDLE_CHUNK_SOURCES`]), for a runtime that
+    /// loads the bundle's entry from source ([`crate::bundle::BUNDLE`]).
     #[cfg(feature = "test-hooks")]
     pub fn from_source(inner: M) -> Self {
         Self {
@@ -290,13 +296,15 @@ impl<M: ModuleSource> AgentChunks<M> {
 }
 
 /// Whether `name` is a chunk of the build's manifest.
+#[cfg(feature = "engine")]
 fn is_chunk(name: &str) -> bool {
-    crate::agent::BUNDLE_CHUNKS.iter().any(|(n, _)| *n == name)
+    crate::bundle::BUNDLE_CHUNKS.iter().any(|(n, _)| *n == name)
 }
 
 /// Whether `name` is a manifest chunk name or ends with one after a `/`.
+#[cfg(feature = "engine")]
 fn named_like_chunk(name: &str) -> bool {
-    crate::agent::BUNDLE_CHUNKS.iter().any(|(c, _)| {
+    crate::bundle::BUNDLE_CHUNKS.iter().any(|(c, _)| {
         name.strip_suffix(c)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
     })
@@ -305,6 +313,7 @@ fn named_like_chunk(name: &str) -> bool {
 /// The path import `name` names from module `base`, if it is in the chunk directory: a relative
 /// `name` (`./`, `../`) joined onto `base`'s directory, any other `name` itself. `None` for a
 /// path outside `chunks/` or one that climbs above the root.
+#[cfg(feature = "engine")]
 fn chunk_path(base: &str, name: &str) -> Option<String> {
     let path = if name.starts_with("./") || name.starts_with("../") {
         let mut parts: Vec<&str> = base.split('/').collect();
@@ -325,6 +334,7 @@ fn chunk_path(base: &str, name: &str) -> Option<String> {
     path.starts_with("chunks/").then_some(path)
 }
 
+#[cfg(feature = "engine")]
 impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
     fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
         if let Some(path) = chunk_path(base, name) {
@@ -343,7 +353,10 @@ impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
     }
 
     fn load(&self, name: &str) -> Result<ModuleCode, String> {
-        if let Some((_, bytecode)) = crate::agent::BUNDLE_CHUNKS.iter().find(|(n, _)| *n == name) {
+        if let Some((_, bytecode)) = crate::bundle::BUNDLE_CHUNKS
+            .iter()
+            .find(|(n, _)| *n == name)
+        {
             #[cfg(feature = "test-hooks")]
             {
                 self.loaded
@@ -351,7 +364,7 @@ impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
                     .unwrap_or_else(|e| e.into_inner())
                     .push(name.to_string());
                 if self.from_source {
-                    let (_, source) = crate::agent::BUNDLE_CHUNK_SOURCES
+                    let (_, source) = crate::bundle::BUNDLE_CHUNK_SOURCES
                         .iter()
                         .find(|(n, _)| *n == name)
                         .expect("every chunk has its source");
@@ -431,9 +444,11 @@ pub trait RuntimeFactory: Send + Sync {
 }
 
 /// Spawns QuickJS runtimes ([`RuntimeHandle`]).
+#[cfg(feature = "engine")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QuickJsFactory;
 
+#[cfg(feature = "engine")]
 impl RuntimeFactory for QuickJsFactory {
     fn spawn(
         &self,
@@ -447,7 +462,7 @@ impl RuntimeFactory for QuickJsFactory {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
 
@@ -487,7 +502,7 @@ mod tests {
     #[test]
     fn chunk_resolution_table() {
         let chunks = AgentChunks::new(Paths);
-        let real = crate::agent::BUNDLE_CHUNKS
+        let real = crate::bundle::BUNDLE_CHUNKS
             .first()
             .expect("the bundle has chunks")
             .0;
@@ -501,21 +516,53 @@ mod tests {
             (real, format!("./{file}"), ok(real)),
             (real, format!("../{real}"), ok(real)),
             // An unknown chunk, from the bundle or a chunk.
-            ("agent", "./chunks/x-0000.mjs".into(), refused("./chunks/x-0000.mjs")),
-            (real, "./chunks/x-0000.mjs".into(), refused("./chunks/x-0000.mjs")),
+            (
+                "agent",
+                "./chunks/x-0000.mjs".into(),
+                refused("./chunks/x-0000.mjs"),
+            ),
+            (
+                real,
+                "./chunks/x-0000.mjs".into(),
+                refused("./chunks/x-0000.mjs"),
+            ),
             (real, "./x-0000.mjs".into(), refused("./x-0000.mjs")),
             // An extension's own `chunks/` directory is its own (Lazy chunks Decision 3).
-            (ext, "./chunks/x-0000.mjs".into(), ok("ext:g@1/chunks/x-0000.mjs")),
+            (
+                ext,
+                "./chunks/x-0000.mjs".into(),
+                ok("ext:g@1/chunks/x-0000.mjs"),
+            ),
             // Climbing out of `chunks/` and back.
             ("agent", "./chunks/../agent".into(), ok("agent")),
-            (real, "./chunks/../agent".into(), refused("./chunks/../agent")),
+            (
+                real,
+                "./chunks/../agent".into(),
+                refused("./chunks/../agent"),
+            ),
             // `..` above the root: not a chunk path, so the wrapped source resolves it, and a
             // result named like a chunk is refused.
-            ("agent", format!("../{real}"), refused(&format!("../{real}"))),
+            (
+                "agent",
+                format!("../{real}"),
+                refused(&format!("../{real}")),
+            ),
             (ext, format!("../{real}"), refused(&format!("../{real}"))),
-            ("agent", format!("../../{real}"), refused(&format!("../../{real}"))),
-            (real, format!("../../{real}"), refused(&format!("../../{real}"))),
-            (ext, format!("../../{real}"), refused(&format!("../../{real}"))),
+            (
+                "agent",
+                format!("../../{real}"),
+                refused(&format!("../../{real}")),
+            ),
+            (
+                real,
+                format!("../../{real}"),
+                refused(&format!("../../{real}")),
+            ),
+            (
+                ext,
+                format!("../../{real}"),
+                refused(&format!("../../{real}")),
+            ),
             // Absolute, and with a query.
             ("agent", format!("/{real}"), refused(&format!("/{real}"))),
             (ext, format!("/{real}"), refused(&format!("/{real}"))),

@@ -99,19 +99,9 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-/// The agent bundle's entry as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no
-/// function source text inside). Every agent boots from it; its chunks ([`BUNDLE_CHUNKS`]) load
-/// through [`AgentChunks`] when it imports them (spec C24).
-pub const BUNDLE_BYTECODE: &[u8] = include_bytes!(env!("PIDROID_AGENT_BYTECODE"));
-
-// `BUNDLE_CHUNKS` and (test hooks) `BUNDLE_CHUNK_SOURCES`, written by `build.rs`.
-include!(concat!(env!("OUT_DIR"), "/agent_chunks.rs"));
-
-/// The agent bundle entry's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded
-/// only in test-hooks builds ([`AgentConfig::debug_boot_from_source`]), with its chunks'
-/// ([`BUNDLE_CHUNK_SOURCES`]); the shipped build has no JS source.
-#[cfg(feature = "test-hooks")]
-pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
+// The agent bundle (`BUNDLE_BYTECODE`, `BUNDLE_CHUNKS`, `DURABLE_VERSION` and, with test hooks,
+// `BUNDLE` and `BUNDLE_CHUNK_SOURCES`), embedded by pidroid-runtime's `build.rs`.
+pub use pidroid_runtime::bundle::*;
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
 pub const HARNESS_DB: &str = "harness.db";

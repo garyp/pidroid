@@ -1,5 +1,5 @@
 // The fetch shim names a request's tool call by its signal (plan 2c Task 5, owner answer 8). The shim
-// (core/pidroid-core/src/shims/globals.js) runs here in a fresh Node `vm` context with its own globals: the few Rust
+// (core/runtime/src/shims/globals.js) runs here in a fresh Node `vm` context with its own globals: the few Rust
 // natives it reaches are stubbed with Node's equivalents, and `fetch_open` records what Rust would get and refuses.
 // The same file runs in QuickJS in core/pidroid-core/tests/shims.rs.
 import test from "node:test";
@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const SHIM = fs.readFileSync(new URL("../../core/pidroid-core/src/shims/globals.js", import.meta.url), "utf8");
+const SHIM = fs.readFileSync(new URL("../../core/runtime/src/shims/globals.js", import.meta.url), "utf8");
 
 /** The Rust natives the shim uses in these tests (shims/natives.rs), from Node. */
 function natives() {

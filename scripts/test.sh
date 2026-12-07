@@ -91,6 +91,7 @@ rm -f "$npm_audit_json"
 echo "== core: no test hooks =="
 # pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
 # `cargo nextest run -p pidroid-core` does not build: build it first, so it is never missing or stale.
+# Phase 4 Task 5 adds the runtime child's binary: this line then gains `-p pidroid-runtime`.
 cargo build -p pidroid-codemode --bins
 # The lib's unit tests only, which include the one test of the no-hooks build
 # (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every

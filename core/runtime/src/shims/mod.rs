@@ -8,7 +8,7 @@
 //! job) and fills in the rest.
 //!
 //! `fetch` (with `Headers`, `Request`, `Response` and a minimal `ReadableStream`) runs over the
-//! `fetch_open` / `fetch_read` / `fetch_abort` host functions of [`crate::egress::Egress`],
+//! `fetch_open` / `fetch_read` / `fetch_abort` host functions of `pidroid_core::egress::Egress`,
 //! which `globals.js` captures from `globalThis.__host` (installed before the shims). Without
 //! them `fetch` rejects with a `TypeError`. All egress policy lives in Rust.
 

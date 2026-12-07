@@ -13,9 +13,13 @@ crate-type = ["rlib", "cdylib"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
 
 [features]
+default = ["in-process-runtime"]
+# The JS engine in this library (pidroid-runtime's `engine`: QuickJS, the shims and the agent
+# bundle's bytes), for running the agent runtime in process.
+in-process-runtime = ["pidroid-runtime/engine"]
 # Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
 # C25), which the debug JNI starts. A release build links neither.
-test-hooks = ["dep:test-support"]
+test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks"]
 
 # The converter's child process (convert.rs `ChildRunner`): it links only the converter crate,
 # never this library. Tests find it through `CARGO_BIN_EXE_pidroid-convert`, the CLI next to its
@@ -27,7 +31,9 @@ test = false
 doc = false
 
 [dependencies]
-rquickjs = { workspace = true }
+# The JS runtime, its shims, the boundary encoding and the agent bundle (Phase 4 Task 3), re-exported
+# as `runtime`, `shims`, `boundary` and in `agent`. It never depends on this crate.
+pidroid-runtime = { path = "../runtime", default-features = false }
 tokio = { workspace = true }
 futures = { workspace = true }
 thiserror = { workspace = true }
@@ -91,8 +97,6 @@ test-support = { path = "../test-support", optional = true }
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
 [build-dependencies]
-# Compiles the agent bundle to bytecode (build.rs); the same pinned version the target links.
-rquickjs = { workspace = true }
 typify = { workspace = true }
 schemars = { workspace = true }
 serde_json = { workspace = true }
@@ -102,14 +106,13 @@ flate2 = { workspace = true }
 sha2 = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
-# rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's
-# libclang (set LIBCLANG_PATH). Host builds keep the bundled bindings.
-rquickjs = { workspace = true, features = ["bindgen"] }
 jni = { workspace = true }
 android_logger = { workspace = true }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
+# Runs transpiled extension code in a bare QuickJS (tests/ext_transpile.rs).
+rquickjs = { workspace = true }
 # Builds test images (tests/attachments.rs); never linked into the library.
 image = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

@@ -55,7 +55,7 @@ impl Bufs {
     }
 
     /// As [`Bufs::take`], but the bytes stay: a call run again (after an approval it asked
-    /// for, `crate::vfs`) finds them again.
+    /// for, `pidroid_core::vfs`) finds them again.
     pub fn get(&self, v: &Value) -> Option<&[u8]> {
         self.inbound.get(buf_index(v)?)?.as_deref()
     }

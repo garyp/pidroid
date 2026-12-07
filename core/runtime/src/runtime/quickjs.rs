@@ -21,7 +21,8 @@ use rquickjs::{
 
 use super::cpu::ThreadCpuClock;
 use super::{
-    HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES,
+    HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
+    MAX_CALL_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
@@ -115,7 +116,7 @@ impl Tripwire {
     /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.14.0
     /// `quickjs.c` L31710) is the file name of the function `n` frames down, `JS_ATOM_NULL`
     /// for a native frame or past the stack's end. Module names are the file names of their
-    /// functions, and only the loader (`crate::ext::loader`) names modules `ext:…`; code
+    /// functions, and only the loader (`pidroid_core::ext::loader`) names modules `ext:…`; code
     /// compiled by `eval` or `new Function` is `<input>` and is passed over. Allocation-free
     /// for ASCII names (`JS_ToCStringLen2` returns the string's own bytes), so it is safe in
     /// the allocator's refusal path. Must run on the actor thread inside a QuickJS call.
@@ -227,7 +228,8 @@ unsafe impl Allocator for CappedAllocator {
         let p = RustAllocator.alloc(size);
         if !p.is_null() {
             // SAFETY: `p` was just allocated by `RustAllocator`.
-            self.used.fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+            self.used
+                .fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
         }
         p
     }
@@ -239,13 +241,15 @@ unsafe impl Allocator for CappedAllocator {
         let p = RustAllocator.calloc(count, size);
         if !p.is_null() {
             // SAFETY: `p` was just allocated by `RustAllocator`.
-            self.used.fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+            self.used
+                .fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
         }
         p
     }
 
     unsafe fn dealloc(&mut self, ptr: *mut u8) {
-        self.used.fetch_sub(RustAllocator::usable_size(ptr), Ordering::Relaxed);
+        self.used
+            .fetch_sub(RustAllocator::usable_size(ptr), Ordering::Relaxed);
         RustAllocator.dealloc(ptr);
     }
 
@@ -257,7 +261,8 @@ unsafe impl Allocator for CappedAllocator {
         let p = RustAllocator.realloc(ptr, new_size);
         if !p.is_null() {
             self.used.fetch_sub(old, Ordering::Relaxed);
-            self.used.fetch_add(RustAllocator::usable_size(p), Ordering::Relaxed);
+            self.used
+                .fetch_add(RustAllocator::usable_size(p), Ordering::Relaxed);
         }
         p
     }
@@ -280,7 +285,7 @@ unsafe impl Allocator for CappedAllocator {
 /// - timer firing, through the [`ResumeHook`] the timer native calls just before its promise
 ///   settles;
 /// - `fetch_read` resolution: `fetch_read` is an ordinary host function
-///   (`crate::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
+///   (`pidroid_core::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
 ///   starts the slice before each body chunk is handed to JS.
 ///
 /// A trip sets the actor's poison flag and records a CPU cause, so the first command to
@@ -452,12 +457,8 @@ impl Engine {
             .await
             .map_err(|e| RuntimeError::Js(e.to_string()))?;
         let ctx_slot = trip.clone();
-        ctx.with(move |ctx| {
-            ctx_slot
-                .ctx
-                .store(ctx.as_raw().as_ptr(), Ordering::Relaxed)
-        })
-        .await;
+        ctx.with(move |ctx| ctx_slot.ctx.store(ctx.as_raw().as_ptr(), Ordering::Relaxed))
+            .await;
         let host_slice = slice.clone();
         let resume_slice = slice.clone();
         let resume = ResumeHook(Arc::new(move || !resume_slice.start()));
@@ -682,8 +683,8 @@ impl Engine {
 
 /// The bytecode guard. QuickJS does not verify bytecode, so crafted bytes could corrupt memory:
 /// only the bytecode this crate's build script wrote is ever read, byte for byte, and only under
-/// the name it was compiled as: [`crate::agent::BUNDLE_BYTECODE`] as `agent`, each
-/// [`crate::agent::BUNDLE_CHUNKS`] entry under its manifest name. The name inside the bytecode is
+/// the name it was compiled as: [`crate::bundle::BUNDLE_BYTECODE`] as `agent`, each
+/// [`crate::bundle::BUNDLE_CHUNKS`] entry under its manifest name. The name inside the bytecode is
 /// the one QuickJS registers, so loading it under another would not rename it. A refusal's text
 /// becomes the load's error.
 ///
@@ -691,7 +692,7 @@ impl Engine {
 /// crate's pinned rquickjs (same QuickJS source and BC_VERSION, which the reader checks), and
 /// they are `'static` because QuickJS keeps pointing into them.
 pub(super) fn admit_bytecode(name: &str, bytes: &[u8]) -> Result<(), String> {
-    use crate::agent::{BUNDLE_BYTECODE, BUNDLE_CHUNKS};
+    use crate::bundle::{BUNDLE_BYTECODE, BUNDLE_CHUNKS};
     let own = if name == super::AGENT_MODULE {
         Some(BUNDLE_BYTECODE)
     } else {
@@ -764,14 +765,19 @@ impl Loader for SourceLoader {
         name: &str,
         attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        source_call(ctx, attributes, || self.0.load(name), |code| match code {
-            ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source),
-            ModuleCode::Bytecode(bytes) => {
-                admit_bytecode(name, bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
-                // SAFETY: `admit_bytecode` passed them.
-                unsafe { Module::load(ctx.clone(), bytes) }
-            }
-        })
+        source_call(
+            ctx,
+            attributes,
+            || self.0.load(name),
+            |code| match code {
+                ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source),
+                ModuleCode::Bytecode(bytes) => {
+                    admit_bytecode(name, bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
+                    // SAFETY: `admit_bytecode` passed them.
+                    unsafe { Module::load(ctx.clone(), bytes) }
+                }
+            },
+        )
     }
 }
 

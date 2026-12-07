@@ -19,7 +19,6 @@ frb_hidden! {
     pub mod a2ui;
     pub mod agent;
     pub mod app;
-    pub mod boundary;
     pub mod broker;
     pub mod codemode;
     #[cfg(feature = "test-hooks")]
@@ -44,9 +43,7 @@ frb_hidden! {
     pub mod policy;
     pub mod providers;
     pub mod resources;
-    pub mod runtime;
     pub mod secrets;
-    pub mod shims;
     pub mod signin;
     pub mod skills;
     pub mod storage;
@@ -57,6 +54,10 @@ frb_hidden! {
 }
 mod frb_generated;
 pub mod ui;
+
+// The JS runtime lives in its own crate (Phase 4 Task 3), which never depends on this one; these
+// keep its modules at their old paths.
+pub use pidroid_runtime::{boundary, runtime, shims};
 
 /// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
 #[cfg(target_os = "android")]

@@ -1,0 +1,48 @@
+[package]
+name = "pidroid-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# The JS runtime (Phase 4 Task 3): QuickJS, PiDroid's Web API shims, the boundary encoding and the
+# embedded agent bundle, split out of pidroid-core so it can run in a process of its own (Android's
+# isolated `:runtime` service). It must never depend on pidroid-core (as pidroid-codemode). Without
+# `engine`, it builds only what pidroid-core needs to drive a runtime it does not host: the traits,
+# `Message`, `boundary`, the sandbox job and error types and `bundle::DURABLE_VERSION`.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["engine"]
+# QuickJS, the shims, the agent bundle's bytes (`bundle::BUNDLE_BYTECODE`, `bundle::BUNDLE_CHUNKS`)
+# and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
+engine = ["dep:rquickjs", "dep:sha2", "dep:url", "dep:form_urlencoded", "dep:getrandom"]
+# Debug and test builds only: the bundle's JS source (`bundle::BUNDLE`,
+# `bundle::BUNDLE_CHUNK_SOURCES`) and the probes pidroid-core's test hooks load. The source is
+# the engine's to run, so it turns the engine on.
+test-hooks = ["engine"]
+
+[dependencies]
+rquickjs = { workspace = true, optional = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+log = { workspace = true }
+rustix = { workspace = true }
+sha2 = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+form_urlencoded = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+
+[build-dependencies]
+# Compiles the agent bundle to bytecode (build.rs); the same pinned version the target links.
+rquickjs = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's
+# libclang (set LIBCLANG_PATH). Host builds keep the bundled bindings.
+rquickjs = { workspace = true, features = ["bindgen"], optional = true }

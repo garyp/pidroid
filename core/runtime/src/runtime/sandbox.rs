@@ -17,10 +17,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{
-    AgentChunks, HostTable, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits,
-    Trust, AGENT_MODULE,
-};
+#[cfg(feature = "engine")]
+use super::{AgentChunks, RuntimeHandle, Trust, AGENT_MODULE};
+use super::{HostTable, Message, ModuleSource, RuntimeError, RuntimeLimits};
 
 /// The sandbox's heap cap.
 pub const SANDBOX_HEAP_BYTES: usize = 128 << 20;
@@ -97,9 +96,11 @@ pub trait SandboxRuntime: Send + Sync {
 
 /// The QuickJS sandbox: each job gets a new [`RuntimeHandle`] on a thread named
 /// `pidroid-sandbox`.
+#[cfg(feature = "engine")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct QuickJsSandbox;
 
+#[cfg(feature = "engine")]
 #[async_trait::async_trait]
 impl SandboxRuntime for QuickJsSandbox {
     async fn run(&self, job: SandboxJob) -> Result<Message, SandboxError> {
@@ -127,7 +128,7 @@ impl SandboxRuntime for QuickJsSandbox {
         .map_err(|e| SandboxError::Start(e.to_string()))?;
         let work = async {
             if load_bundle {
-                rt.load_bytecode(AGENT_MODULE, crate::agent::BUNDLE_BYTECODE, Trust::Bundled)
+                rt.load_bytecode(AGENT_MODULE, crate::bundle::BUNDLE_BYTECODE, Trust::Bundled)
                     .await?;
             }
             let load = std::panic::AssertUnwindSafe(|| modules.load(&module));

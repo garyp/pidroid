@@ -136,7 +136,8 @@ impl RuntimeHandle {
         source: String,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        self.load_code(name, ModuleCode::Source(source), trust).await
+        self.load_code(name, ModuleCode::Source(source), trust)
+            .await
     }
 
     /// Loads and evaluates a module from QuickJS bytecode (see [`AgentRuntime::load_bytecode`]).

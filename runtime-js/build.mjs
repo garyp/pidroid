@@ -169,7 +169,7 @@ const unusedPrelude = {
 // `import()` (`dist/api/<api>.lazy.js`), and esbuild's `splitting` puts each such import, with what only it uses (its
 // SDK), in a chunk of its own, which the runtime loads on the API's first request. Code shared by several imports
 // lands in shared chunks. Names are hashed; dist/agent/manifest.json lists the entry and every chunk, and
-// core/pidroid-core/build.rs compiles exactly those files to bytecode. The conformance bundle stays one module.
+// core/runtime/build.rs compiles exactly those files to bytecode. The conformance bundle stays one module.
 const AGENT_DIR = "dist/agent";
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
