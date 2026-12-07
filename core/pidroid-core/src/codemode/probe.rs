@@ -31,7 +31,7 @@ use super::wire::{
     encode_frame, read_frame, ChildFrame, Deterministic, HostFrame, StartFrame, VmLimits,
     VmMessage, VmReply, VmStart, VmTool, CODEMODE_COMPUTE_MS, MAX_CODEMODE_REPLY_BYTES,
 };
-use super::{CodemodeChild, CodemodeProcess, CodemodeSpawner, ProcessEvent, RunEnd};
+use super::{ChildProcess, CodemodeProcess, CodemodeSpawner, ProcessEvent, RunEnd};
 
 /// The VM's clock start in every probe run (any fixed instant: the scripts do not read it).
 const STARTED_AT: f64 = 1_768_471_200_000.0;
@@ -383,7 +383,7 @@ fn stop(spawner: &Arc<dyn CodemodeSpawner>, after: Duration) -> Result<f64, Stri
     }))
     .map_err(|n| format!("stop: a start frame of {n} bytes"))?;
     let stop_frame = encode_frame(&HostFrame::Stop {}).map_err(|n| format!("{n}"))?;
-    let CodemodeChild {
+    let ChildProcess {
         mut to_child,
         from_child,
         mut killer,

@@ -5,6 +5,9 @@
 
 pub mod boundary;
 pub mod bundle;
+#[cfg(feature = "engine")]
+pub mod child;
 pub mod runtime;
 #[cfg(feature = "engine")]
 pub mod shims;
+pub mod wire;

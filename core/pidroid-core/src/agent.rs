@@ -80,11 +80,12 @@ use crate::models::{check_choice, parse_models, read_default, store_default, Age
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
+use crate::runtime_child::{DesktopSpawner, ProcessSandbox};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode,
-    QuickJsFactory, QuickJsSandbox, RuntimeError,
+    QuickJsFactory, RuntimeError, SandboxRuntime,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::providers::custom::{CustomProvider, CustomStore};
@@ -366,6 +367,11 @@ pub struct AgentConfig {
     /// a `pidroid-codemode` child from next to the current executable
     /// ([`ChildSpawner::beside_current_exe`]). Android passes its isolated `CodemodeService`.
     pub codemode_spawner: Arc<dyn CodemodeSpawner>,
+    /// Where extensions' tests run ([`ExtTests`]): each sandbox job in a fresh child process;
+    /// default a `pidroid-runtime` child from next to the current executable
+    /// ([`ProcessSandbox`] over [`DesktopSpawner::beside_current_exe`]). Android passes its
+    /// isolated runtime service (Task 7).
+    pub sandbox: Arc<dyn SandboxRuntime>,
     /// The device actions of `pidroid:device` ([`crate::device`]): Android passes its
     /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
     /// `Unsupported: no device provider`.
@@ -476,6 +482,7 @@ impl AgentConfig {
             shared: None,
             converter: Arc::new(ChildRunner::beside_current_exe()),
             codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
+            sandbox: Arc::new(ProcessSandbox::new(Arc::new(DesktopSpawner::beside_current_exe()))),
             device: None,
             conversation: None,
             cache_dir: std::env::temp_dir(),
@@ -929,7 +936,7 @@ impl Agent {
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
         ));
-        let tests = ExtTests::new(Arc::new(QuickJsSandbox), transpile.clone());
+        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone());
         #[cfg(feature = "test-hooks")]
         tests.debug_hold(cfg.debug_ext_tests_hold);
         #[cfg(feature = "test-hooks")]

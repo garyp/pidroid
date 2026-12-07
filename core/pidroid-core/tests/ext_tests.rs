@@ -16,7 +16,8 @@ use pidroid_core::ext::{
     read_draft, ExtTests, ExtensionStore, Snapshot, TestError, TestReport, TranspileCache,
 };
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::runtime::{QuickJsSandbox, SandboxLimits};
+use pidroid_core::runtime::SandboxLimits;
+use pidroid_core::runtime_child::{DesktopSpawner, ProcessSandbox};
 use serde_json::json;
 use test_support::ScriptedServer;
 
@@ -24,10 +25,17 @@ fn converter() -> Arc<ChildRunner> {
     Arc::new(ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")))
 }
 
-/// An `ExtTests` over the QuickJS sandbox and a transpile cache under `dir` with the real converter.
+/// The sandbox in a `pidroid-runtime` child process, as the agent runs it.
+fn process_sandbox() -> Arc<ProcessSandbox> {
+    Arc::new(ProcessSandbox::new(Arc::new(
+        DesktopSpawner::beside_current_exe(),
+    )))
+}
+
+/// An `ExtTests` over the process sandbox and a transpile cache under `dir` with the real converter.
 fn ext_tests(dir: &Path) -> ExtTests {
     let cache = Arc::new(TranspileCache::new(dir.join("ext-js"), converter()));
-    ExtTests::new(Arc::new(QuickJsSandbox), cache)
+    ExtTests::new(process_sandbox(), cache)
 }
 
 fn fixture(name: &str) -> Snapshot {
@@ -334,7 +342,7 @@ async fn slow_transpile_is_converter_failed() {
             dir.join("ext-js"),
             Arc::new(Slow(Duration::from_millis(delay_ms))),
         ));
-        ExtTests::new(Arc::new(QuickJsSandbox), cache).with_limits(SandboxLimits {
+        ExtTests::new(process_sandbox(), cache).with_limits(SandboxLimits {
             wall: Duration::from_secs(wall_s),
             ..SandboxLimits::default()
         })

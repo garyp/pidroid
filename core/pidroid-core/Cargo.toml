@@ -334,6 +334,10 @@ name = "sandbox"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "sandbox_process"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "ext_tests"
 required-features = ["test-hooks"]
 

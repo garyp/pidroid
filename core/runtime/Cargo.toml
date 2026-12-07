@@ -17,11 +17,22 @@ crate-type = ["rlib", "cdylib"]
 default = ["engine"]
 # QuickJS, the shims, the agent bundle's bytes (`bundle::BUNDLE_BYTECODE`, `bundle::BUNDLE_CHUNKS`)
 # and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
-engine = ["dep:rquickjs", "dep:sha2", "dep:url", "dep:form_urlencoded", "dep:getrandom"]
+engine = ["dep:rquickjs", "dep:sha2", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc"]
 # Debug and test builds only: the bundle's JS source (`bundle::BUNDLE`,
 # `bundle::BUNDLE_CHUNK_SOURCES`) and the probes pidroid-core's test hooks load. The source is
 # the engine's to run, so it turns the engine on.
 test-hooks = ["engine"]
+
+# The child process of `ProcessSandbox` (pidroid-core's `runtime_child`): `pidroid-runtime sandbox`
+# serves one sandbox job over `wire` frames on stdin and stdout (Phase 4 Task 5). With `test-hooks`,
+# `pidroid-runtime hostile <case>` sends the core bad frames for its tests; a build without the
+# feature has no such mode.
+[[bin]]
+name = "pidroid-runtime"
+path = "src/bin/pidroid-runtime.rs"
+required-features = ["engine"]
+test = false
+doc = false
 
 [dependencies]
 rquickjs = { workspace = true, optional = true }
@@ -29,6 +40,8 @@ tokio = { workspace = true }
 futures = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
+# The frames' headers (`wire`).
+serde = { workspace = true }
 async-trait = { workspace = true }
 log = { workspace = true }
 rustix = { workspace = true }
@@ -36,6 +49,8 @@ sha2 = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 form_urlencoded = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
+# `_exit` in the child process (`child`), as pidroid-codemode's child.
+libc = { workspace = true, optional = true }
 
 [build-dependencies]
 # Compiles the agent bundle to bytecode (build.rs); the same pinned version the target links.

@@ -89,10 +89,19 @@ JS
 rm -f "$npm_audit_json"
 
 echo "== core: no test hooks =="
-# pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
-# `cargo nextest run -p pidroid-core` does not build: build it first, so it is never missing or stale.
-# Phase 4 Task 5 adds the runtime child's binary: this line then gains `-p pidroid-runtime`.
+# pidroid-core's codemode and sandbox tests run the `pidroid-codemode` and `pidroid-runtime` binaries,
+# other packages', which `cargo nextest run -p pidroid-core` does not build: build them first, so
+# they are never missing or stale (F10).
 cargo build -p pidroid-codemode --bins
+# F9: the sandbox child as it ships, without test hooks: it has no hostile mode, and a job still
+# runs in it (`job_runs_in_child`). Every later pass uses the test-hooks child built after it.
+cargo build -p pidroid-runtime --bins
+if grep -a -q -E 'stall-mid-frame|oversize-frame|request-with-buffers' target/debug/pidroid-runtime; then
+  echo "FAIL: pidroid-runtime built without test hooks has the hostile mode" >&2
+  exit 1
+fi
+cargo nextest run -p pidroid-core --features test-hooks --test sandbox_process job_runs_in_child
+cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
 # The lib's unit tests only, which include the one test of the no-hooks build
 # (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
 # integration test has the same assertions in the test-hooks pass below, so repeating them here

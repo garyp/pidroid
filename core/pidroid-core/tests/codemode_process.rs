@@ -229,7 +229,7 @@ struct Noting {
 }
 
 impl CodemodeSpawner for Noting {
-    fn spawn(&self) -> Result<pidroid_core::codemode::CodemodeChild, String> {
+    fn spawn(&self) -> Result<pidroid_core::runtime_child::ChildProcess, String> {
         let child = self.inner.spawn()?;
         self.pids.lock().unwrap().extend(child.pid());
         Ok(child)

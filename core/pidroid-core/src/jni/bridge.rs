@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use serde_json::{json, Value};
 
 use crate::broker::PendingApproval;
-use crate::codemode::{CodemodeChild, CodemodeSpawner};
+use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::device::{Device, DeviceOp};
 use crate::convert::{ConvertError, Converter, Op};
 use crate::secrets::{KeyWrapper, SecretError};
@@ -558,7 +558,7 @@ fn codemode_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
 
 impl CodemodeSpawner for AndroidCodemodeSpawner {
     /// `HostBridge.codemodeSpawn()`: `[handle, readFd, writeFd]`. Blocks while the service binds.
-    fn spawn(&self) -> Result<CodemodeChild, String> {
+    fn spawn(&self) -> Result<ChildProcess, String> {
         let ids = upcall(&self.vm, |env| {
             let out = env
                 .call_method(
@@ -593,7 +593,7 @@ impl CodemodeSpawner for AndroidCodemodeSpawner {
         let (from_child, to_child) =
             unsafe { (File::from_raw_fd(read_fd), File::from_raw_fd(write_fd)) };
         let (vm, bridge) = (self.vm.clone(), self.bridge.clone());
-        Ok(CodemodeChild::new(to_child, from_child, None, move || {
+        Ok(ChildProcess::new(to_child, from_child, None, move || {
             codemode_kill(&vm, &bridge, handle)
         }))
     }

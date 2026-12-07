@@ -43,6 +43,7 @@ frb_hidden! {
     pub mod policy;
     pub mod providers;
     pub mod resources;
+    pub mod runtime_child;
     pub mod secrets;
     pub mod signin;
     pub mod skills;

@@ -36,6 +36,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::runtime::{json_host_fn, HostFn, HostTable};
+use crate::runtime_child::Killer;
+/// A script's child process: the runtime child's, re-used ([`crate::runtime_child`]).
+pub use crate::runtime_child::ChildProcess;
 
 pub use child::{ChildSpawner, CHILD_EXE};
 /// The frames and the VM's message types (the `pidroid-codemode` crate's, without its VM).
@@ -64,72 +67,7 @@ pub const STOPPED_UNEXPECTEDLY: &str = "the script's process stopped unexpectedl
 pub trait CodemodeSpawner: Send + Sync {
     /// A new process, never one used before, with its two pipe ends. Blocking (Android binds a
     /// service).
-    fn spawn(&self) -> Result<CodemodeChild, String>;
-}
-
-/// One child process: the pipe the core writes frames to, the one it reads frames from, and
-/// how to kill it.
-pub struct CodemodeChild {
-    to_child: File,
-    from_child: File,
-    killer: Killer,
-}
-
-impl CodemodeChild {
-    /// A child reached through `to_child` and `from_child`; `kill` ends it for good and reaps
-    /// it (desktop: SIGKILL and wait; Android: unbind). `pid` is the process id, when this
-    /// process can see it.
-    pub fn new(
-        to_child: File,
-        from_child: File,
-        pid: Option<u32>,
-        kill: impl FnOnce() + Send + 'static,
-    ) -> Self {
-        Self {
-            to_child,
-            from_child,
-            killer: Killer {
-                pid,
-                kill: Some(Box::new(kill)),
-            },
-        }
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        self.killer.pid
-    }
-
-    /// Closes the core's write end (the child exits at the end of its input), then kills it.
-    pub fn kill(self) {
-        let Self {
-            to_child,
-            from_child,
-            mut killer,
-        } = self;
-        drop(to_child);
-        killer.kill();
-        drop(from_child);
-    }
-}
-
-/// Kills a child once; dropping it kills it too.
-struct Killer {
-    pid: Option<u32>,
-    kill: Option<Box<dyn FnOnce() + Send>>,
-}
-
-impl Killer {
-    fn kill(&mut self) {
-        if let Some(kill) = self.kill.take() {
-            kill();
-        }
-    }
-}
-
-impl Drop for Killer {
-    fn drop(&mut self) {
-        self.kill();
-    }
+    fn spawn(&self) -> Result<ChildProcess, String>;
 }
 
 /// What a run gives its caller, in order: the VM's messages, then one [`ProcessEvent::End`].
@@ -497,7 +435,7 @@ impl Inner {
             );
             return None;
         };
-        let CodemodeChild {
+        let ChildProcess {
             to_child,
             from_child,
             killer,
@@ -649,7 +587,7 @@ impl CodemodeProcess {
             format!("the script's start is {n} bytes, more than the limit of {MAX_FRAME_BYTES}")
         })?;
         let child = spawner.spawn()?;
-        let CodemodeChild {
+        let ChildProcess {
             to_child,
             from_child,
             killer,

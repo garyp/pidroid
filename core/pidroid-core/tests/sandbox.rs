@@ -1,5 +1,6 @@
 //! `SandboxRuntime`: one capability-free QuickJS engine per job, on a thread of its own
-//! (plan 2b Task 3).
+//! (plan 2b Task 3). Phase 4 Task 5 runs each case that takes no host function on
+//! `ProcessSandbox` too (`*_in_child`), which runs the job in a `pidroid-runtime` child.
 
 mod common;
 
@@ -15,6 +16,7 @@ use pidroid_core::runtime::{
     HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox, SandboxError, SandboxJob,
     SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
 };
+use pidroid_core::runtime_child::{DesktopSpawner, ProcessSandbox};
 
 struct MapModules {
     resolve: HashMap<(String, String), String>,
@@ -56,6 +58,11 @@ impl ModuleSource for MapModules {
     }
 }
 
+/// The sandbox in a child process (needs `pidroid-runtime` built, F10).
+fn process_sandbox() -> ProcessSandbox {
+    ProcessSandbox::new(Arc::new(DesktopSpawner::beside_current_exe()))
+}
+
 /// A job calling `main` of module `m` (source `src`) with `args`, without the bundle.
 fn job(src: &str, args: &str) -> SandboxJob {
     SandboxJob {
@@ -80,9 +87,8 @@ fn default_limits() {
     assert_eq!(SANDBOX_WALL, Duration::from_secs(30));
 }
 
-#[tokio::test]
-async fn runs_one_module_and_returns() {
-    let out = QuickJsSandbox
+async fn runs_one_module_and_returns_on(sb: &dyn SandboxRuntime) {
+    let out = sb
         .run(job("export const main = (a) => a + 1;", "[41]"))
         .await
         .unwrap();
@@ -90,18 +96,38 @@ async fn runs_one_module_and_returns() {
 }
 
 #[tokio::test]
-async fn bundle_is_the_real_durable() {
+async fn runs_one_module_and_returns() {
+    runs_one_module_and_returns_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn runs_one_module_and_returns_in_child() {
+    runs_one_module_and_returns_on(&process_sandbox()).await;
+}
+
+async fn bundle_is_the_real_durable_on(sb: &dyn SandboxRuntime) {
     let src = r#"import { virtualModules } from "agent";
 export const main = () => typeof virtualModules["@earendil-works/pi-durable"].MemoryStorage;"#;
     let mut j = job(src, "[]");
     j.modules = MapModules::new(&[(("m", "agent"), "agent")], &[("m", src)]);
     j.load_bundle = true;
-    let out = QuickJsSandbox.run(j).await.unwrap();
+    let out = sb.run(j).await.unwrap();
     assert_eq!(out, Message::json(r#""function""#));
 }
 
 #[tokio::test]
-async fn sandbox_has_no_host_functions() {
+async fn bundle_is_the_real_durable() {
+    bundle_is_the_real_durable_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn bundle_is_the_real_durable_in_child() {
+    bundle_is_the_real_durable_on(&process_sandbox()).await;
+}
+
+async fn sandbox_has_no_host_functions_on(sb: &dyn SandboxRuntime) {
     let src = r#"export async function main() {
   let fetched;
   try { await fetch("https://example.com"); fetched = "resolved"; }
@@ -110,11 +136,22 @@ async fn sandbox_has_no_host_functions() {
 }"#;
     let mut j = job(src, "[]");
     j.load_bundle = true;
-    let out = QuickJsSandbox.run(j).await.unwrap();
+    let out = sb.run(j).await.unwrap();
     let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
     assert_eq!(v["host"], "undefined");
     let fetched = v["fetched"].as_str().unwrap();
     assert!(fetched.contains("fetch is unavailable"), "{fetched}");
+}
+
+#[tokio::test]
+async fn sandbox_has_no_host_functions() {
+    sandbox_has_no_host_functions_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn sandbox_has_no_host_functions_in_child() {
+    sandbox_has_no_host_functions_on(&process_sandbox()).await;
 }
 
 #[tokio::test]
@@ -141,9 +178,8 @@ async fn runs_on_its_own_thread_with_only_its_host() {
     assert_eq!(out, Message::json(r#""undefined""#));
 }
 
-#[tokio::test]
-async fn cpu_and_heap_limits() {
-    let spin = QuickJsSandbox
+async fn cpu_and_heap_limits_on(sb: &dyn SandboxRuntime) {
+    let spin = sb
         .run(job("export function main() { for (;;) {} }", "[]"))
         .await;
     assert_eq!(spin, Err(SandboxError::Limit));
@@ -153,13 +189,23 @@ async fn cpu_and_heap_limits() {
         "[]",
     );
     bomb.limits.runtime.heap_bytes = 32 << 20;
-    assert_eq!(QuickJsSandbox.run(bomb).await, Err(SandboxError::Limit));
+    assert_eq!(sb.run(bomb).await, Err(SandboxError::Limit));
+}
+
+#[tokio::test]
+async fn cpu_and_heap_limits() {
+    cpu_and_heap_limits_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn cpu_and_heap_limits_in_child() {
+    cpu_and_heap_limits_on(&process_sandbox()).await;
 }
 
 /// A job that catches the heap cap's `out of memory` error and returns normally still hit its
 /// limit (plan 2b Task 5: a test runner catches every case's error).
-#[tokio::test]
-async fn caught_out_of_memory_is_a_limit() {
+async fn caught_out_of_memory_is_a_limit_on(sb: &dyn SandboxRuntime) {
     let mut bomb = job(
         r#"export function main() {
   try { const a = []; for (;;) a.push(new Array(1e6)); } catch (e) { return String(e); }
@@ -167,7 +213,18 @@ async fn caught_out_of_memory_is_a_limit() {
         "[]",
     );
     bomb.limits.runtime.heap_bytes = 32 << 20;
-    assert_eq!(QuickJsSandbox.run(bomb).await, Err(SandboxError::Limit));
+    assert_eq!(sb.run(bomb).await, Err(SandboxError::Limit));
+}
+
+#[tokio::test]
+async fn caught_out_of_memory_is_a_limit() {
+    caught_out_of_memory_is_a_limit_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn caught_out_of_memory_is_a_limit_in_child() {
+    caught_out_of_memory_is_a_limit_on(&process_sandbox()).await;
 }
 
 /// Sets its flag when dropped: the engine (and the host table holding it) is gone.
@@ -249,19 +306,28 @@ impl ModuleSource for PanickingModules {
     }
 }
 
-#[tokio::test]
-async fn panicking_module_source_is_js() {
+async fn panicking_module_source_is_js_on(sb: &dyn SandboxRuntime) {
     let mut j = job("", "[]");
     j.modules = Arc::new(PanickingModules);
     assert_eq!(
-        QuickJsSandbox.run(j).await,
+        sb.run(j).await,
         Err(SandboxError::Js("module source failed".into()))
     );
 }
 
 #[tokio::test]
-async fn load_and_call_errors_are_js() {
-    let res = QuickJsSandbox
+async fn panicking_module_source_is_js() {
+    panicking_module_source_is_js_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn panicking_module_source_is_js_in_child() {
+    panicking_module_source_is_js_on(&process_sandbox()).await;
+}
+
+async fn load_and_call_errors_are_js_on(sb: &dyn SandboxRuntime) {
+    let res = sb
         .run(job(
             "export function main() { throw new Error('nope'); }",
             "[]",
@@ -273,10 +339,21 @@ async fn load_and_call_errors_are_js() {
     }
     let mut missing = job("", "[]");
     missing.module = "absent".into();
-    match QuickJsSandbox.run(missing).await {
+    match sb.run(missing).await {
         Err(SandboxError::Js(e)) => assert!(e.contains("absent"), "{e}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn load_and_call_errors_are_js() {
+    load_and_call_errors_are_js_on(&QuickJsSandbox).await;
+}
+
+/// Phase 4 Task 5: the same job in a `pidroid-runtime` child process.
+#[tokio::test]
+async fn load_and_call_errors_are_js_in_child() {
+    load_and_call_errors_are_js_on(&process_sandbox()).await;
 }
 
 #[tokio::test]
