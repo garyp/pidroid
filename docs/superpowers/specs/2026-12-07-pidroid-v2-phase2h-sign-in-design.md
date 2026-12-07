@@ -310,8 +310,9 @@ No headers or account id are needed. This satisfies 2g's last OAuth bullet (C6).
 - **The way back to the app.** Android 15 and later block background activity starts (AnythingLLM PR above). The
   success page therefore has a `Return to PiDroid` link to `pidroid://sign-in-done`.
   - A new `SignInReturnActivity` handles that link. It has no UI, is exported and has the `BROWSABLE` category.
-  - It starts `MainActivity` with `CLEAR_TOP | SINGLE_TOP`, which closes the tab if the tab is in PiDroid's task, and
-    then finishes.
+  - It starts `MainActivity` with `NEW_TASK | CLEAR_TOP | SINGLE_TOP`, which closes the tab if the tab is in PiDroid's
+    task, and then finishes. `NEW_TASK` (fix round 1): the activity is exported, so without it an app that fires the link
+    without `NEW_TASK` would get a second `MainActivity` and Flutter engine inside its own task (task hijacking).
   - It ignores any data in the intent, so any page may link to it without harm (C18).
 - Kotlin never sees a token. The authorize URL has only `state` and the challenge.
 

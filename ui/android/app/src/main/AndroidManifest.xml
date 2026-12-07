@@ -12,6 +12,20 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Package visibility (targetSdk 37) for the sign-in Custom Tab: CustomTabsClient.getPackageName
+         finds a Custom Tabs browser only if these are visible (developer.chrome.com, "Custom Tabs
+         and package visibility"). Not permissions. -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <!-- No backup and no device transfer: the data key is wrapped by this device's Keystore,
          and an old secrets.sealed must not come back through a restore.
          enforceIntentFilter (Android 16 "Safer Intents", P1-4): explicit intents from other

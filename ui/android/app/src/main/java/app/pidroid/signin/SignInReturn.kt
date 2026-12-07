@@ -12,7 +12,9 @@ object SignInReturn {
     fun intent(ctx: Context): Intent =
         Intent().setClassName(ctx.packageName, targetClassName()).addFlags(flags())
 
-    fun flags(): Int = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+    /** `NEW_TASK`: the link is exported, so a caller's task must never host a `MainActivity`. */
+    fun flags(): Int =
+        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
 
     fun targetClassName(): String = "app.pidroid.MainActivity"
 }
