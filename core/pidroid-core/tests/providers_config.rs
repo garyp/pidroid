@@ -497,7 +497,10 @@ async fn shared_origin_rules() {
         lan.local_network = true;
         assert_eq!(
             invalid(app.save_custom_provider(lan, None, None).await),
-            format!("On my local network can't be used with {}'s server", row.name)
+            format!(
+                "On my local network can't be used with {}'s server",
+                row.name
+            )
         );
     }
     for name in ["a", "c"] {
@@ -563,7 +566,10 @@ fn local_network_refusal_sees_normalized_origin() {
         ..provider("z", url)
     };
     if let Some(row) = keyed_row() {
-        let text = format!("On my local network can't be used with {}'s server", row.name);
+        let text = format!(
+            "On my local network can't be used with {}'s server",
+            row.name
+        );
         let host = row.origin.trim_start_matches("https://").to_string();
         for url in [
             format!("HTTPS://{}:443/v1/", host.to_ascii_uppercase()),
@@ -576,7 +582,12 @@ fn local_network_refusal_sees_normalized_origin() {
             );
         }
         store
-            .prepare(lan(&format!("https://{host}:8443/v1")), None, &[], &builtins)
+            .prepare(
+                lan(&format!("https://{host}:8443/v1")),
+                None,
+                &[],
+                &builtins,
+            )
             .unwrap();
     }
     // Every origin a row lists beyond its api_key one.
@@ -605,11 +616,19 @@ fn edit_rules_shared_origin() {
         lan.local_network = true;
         assert_eq!(
             refused(store.prepare(lan, Some("f"), &[], &builtins)),
-            format!("On my local network can't be used with {}'s server", row.name)
+            format!(
+                "On my local network can't be used with {}'s server",
+                row.name
+            )
         );
     }
     for n in ["g", "h"] {
-        store_save_with(&mut store, provider(n, "https://g.example/v1"), None, &builtins);
+        store_save_with(
+            &mut store,
+            provider(n, "https://g.example/v1"),
+            None,
+            &builtins,
+        );
     }
     let mut g = provider("g", "https://g.example/v1");
     g.models = vec![model("m1")];
