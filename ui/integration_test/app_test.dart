@@ -64,7 +64,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 49;
+const _expected = 50;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -3416,8 +3416,10 @@ void journeys() {
     await tester.pump(const Duration(milliseconds: 400));
   });
 
-  // Plan 2g Task 15: providers (J37–J41). They run last before the budget and export checks:
-  // J39 changes the default and J41 removes every built-in key.
+  // Plan 2g Task 15 and plan 2h: providers and sign-in (J37–J45). They run last before the
+  // budget and export checks: J39 changes the default, J41 removes every built-in key, and
+  // J42–J45 leave no built-in credential behind (export_restore's continuation assumes J41's
+  // providers).
 
   pidroidTest('provider_second_builtin', (tester) async {
     // J37: a second built-in's key (row **B**); its model answers with the key in its own
@@ -3712,6 +3714,76 @@ void journeys() {
       find.descendant(of: tile, matching: find.text('lan')),
     );
     showsNoName(find.byType(SettingsPage), builtins, 'Settings');
+  });
+
+  pidroidTest('sign_in_openrouter', (tester) async {
+    // J42: sign in with OpenRouter in the browser (a Custom Tab on the mock's `/auth` page,
+    // rewritten to the test-support server in the debug build), back through `Return to
+    // PiDroid`; a turn on an OpenRouter model answers with the key the exchange made. Until
+    // J45 signs out of both providers (plan 2h Task 13), this journey signs out of
+    // OpenRouter at its end, so the export check still sees J41's providers.
+    final g = RustGateway();
+    final row = (await g.providers()).firstWhere((p) => p.id == 'openrouter');
+    final name = row.name;
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    await openProvider(tester, name);
+    final away = _lifecycle.away;
+    // The browser's own screens: Chrome's first-run buttons when they show, the mock's
+    // `Allow`, then the listener's success page and its link back to the app.
+    drive(
+      'tap? Use without an account ; tap? No thanks ; tap? Accept & continue ; '
+      'tap Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
+      'tap Return to PiDroid',
+    );
+    // The waiting sheet's progress never settles: frames are pumped by time from here on.
+    await tapAway(tester, find.widgetWithText(ListTile, 'Sign in with $name'));
+    await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+    await waitFor(
+      tester,
+      find.text('Signed in to $name.'),
+      timeout: const Duration(seconds: 30),
+    );
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Sign in with $name'),
+        matching: find.text('Signed in'),
+      ),
+    );
+    await snackbarGone(tester);
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    final model = (await listedModels(tester, row.id)).first;
+    await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, model, model.thinkingLevels.first);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      statsBadge(name),
+      timeout: const Duration(seconds: 10),
+    );
+    final before = _answers().length;
+    await send(tester, 'hello');
+    // The mock checked the key its `/api/v1/auth/keys` exchange issued.
+    await waitAnswer(tester, before, 'auth ok');
+    // Signed out again (moves to J45 with plan 2h Task 13).
+    await openSettings(tester, 'Providers');
+    await openProvider(tester, name);
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Sign out'));
+    await tap(
+      tester,
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Sign out'),
+      ),
+    );
+    await waitFor(tester, find.text('Signed out of $name.'));
+    final after = (await g.providers()).firstWhere((p) => p.id == row.id);
+    if (after.hasKey) throw StateError('$name still holds a credential');
+    await settledBack(tester); // the provider's page
+    await snackbarGone(tester);
   });
 
   pidroidTest('budget_counts_requests', (tester) async {

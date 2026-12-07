@@ -701,6 +701,20 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (Providers, the required picker, Chat, Settings) → frb → core (the boot gate on any usable
   provider, the registry) → JS (`openai-completions`) → mock.
 
+### J42. Sign in with OpenRouter
+
+- **Preconditions:** the J41 data dir (no built-in credential; the default model is `lan-a`).
+- **Steps:** Settings → Providers → OpenRouter → `Sign in with OpenRouter`. Then `DRIVE` taps `Allow` in the
+  browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
+  `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
+  and `DRIVE` taps `Return to PiDroid`. Then a new conversation, pick an OpenRouter model, and send `hello`.
+  Until plan 2h Task 13 moves it into J45, the journey ends by signing out of OpenRouter (`Sign out` → `Sign out`),
+  so the export check still sees J41's providers.
+- **Expected:** `Signed in to OpenRouter.`; the status is `Signed in`; the answer holds `auth ok`. After the sign-out,
+  `Signed out of OpenRouter.` and OpenRouter holds no credential.
+- **Crosses:** UI → frb → core (session, listener, exchange) → Android (`SignInService`, Custom Tab,
+  `SignInReturnActivity`) → Chrome → mock.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -833,6 +847,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J39 A provider loses its key: no fallback | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_no_fallback` |
 | J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_rules` |
 | J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_only` (every built-in key removed in place of a fresh install) |
+| J42 Sign in with OpenRouter | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_openrouter` |
 
 ### Run notes
 
