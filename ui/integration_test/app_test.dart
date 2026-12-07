@@ -3999,6 +3999,7 @@ void journeys() {
         ),
       );
     }
+    await settledBack(tester); // Providers: Settings has the drawer
     for (final (id, title) in [
       (_j42Conversation, 'hello openrouter'),
       (_j43Conversation, 'hello chatgpt'),
