@@ -20,6 +20,11 @@
 # passed + failed is not its expected test count (a test lost across a resume), on a crash of the app
 # (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
+# Fail-fast (journey audit Part 2): the run stops at once, prints the rest of the log and the app's
+# last lines, deletes the emulator and exits 1 on the first DRIVE-FAIL, the first `FAIL` line, a
+# crash of the app, or QUIET_S seconds (default 60; 300 for perf, htmlperf and mmrprobe) with no
+# new test line. KEEP_GOING=1 skips the stop on a `FAIL` line, running to DONE to count every
+# failure (a DRIVE-FAIL, a crash or the silence still stop the run).
 #
 # Drives (the user journeys, docs/testing/user-journeys.md): a test that needs what only the
 # device's own UI can do (the system pickers, the notification shade, Home, Back) logs
@@ -101,7 +106,8 @@ ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" | node -e '
 echo "asset $ASSET" >&2
 
 echo "== create the emulator ==" >&2
-# The default inactivity timeout (60 s) ends the session while a test waits for an alarm.
+# The default inactivity timeout (60 s) is too short: no input reaches the device while the
+# native suites run (only drives send any), and the ui suite can go minutes without a drive.
 EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inactivity-timeout 10m --json | node -e '
   const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const id = j.id ?? j.sessionId ?? j.session?.id;
@@ -543,27 +549,56 @@ FILTER='
 PRINTED=0
 FOLLOWS=0
 STREAM_ENDED=
+# No new test line for this long fails the run (the app is stuck, e.g. behind another app, where
+# a pump waits for ever). About twice the longest gap measured in passing runs (2026-12-07, with
+# the debug 10 s heartbeat; drives excluded): 28 s in `ui`, 11 s in `all`. The line at the end of
+# each run prints the run's own longest gap. The measurement suites (perf, htmlperf, mmrprobe)
+# were not measured and keep 300 s. Keep it under run.cloud's 10-minute idle end.
+case "$SUITE" in
+  perf | htmlperf | mmrprobe) QUIET_S="${QUIET_S:-300}" ;;
+  *) QUIET_S="${QUIET_S:-60}" ;;
+esac
+LAST_LINE=$SECONDS
+MAX_QUIET=0 # the longest gap so far, printed at the end to keep QUIET_S honest
+# Stops the run at once (journey audit Part 2): the rest of the log, the app's last lines, exit 1;
+# the EXIT trap deletes the emulator. The verdict is the one the end of the run would reach.
+fail_fast() {
+  sleep 3 # the rest of a crash report or of the failing test's lines
+  node -e "$FILTER" "$RAW" >"$LOG"
+  tail -n +$((PRINTED + 1)) "$LOG"
+  echo "FAILED (fail-fast, $((SECONDS - LAUNCHED)) s after the launch): $1" >&2
+  echo "the app's last log lines:" >&2
+  grep -E 'Pidroid|pidroid|flutter|AndroidRuntime|FATAL|ActivityManager: (Kill|Process)' "$RAW" | tail -n 40 >&2 || true
+  kill "$LOGS_PID" 2>/dev/null || true
+  exit 1
+}
 while :; do
   node -e "$FILTER" "$RAW" >"$LOG"
   tail -n +$((PRINTED + 1)) "$LOG"
-  PRINTED=$(wc -l <"$LOG")
-  # Each new DRIVE line, once, in order.
+  n_lines=$(wc -l <"$LOG")
+  if [ "$n_lines" -gt "$PRINTED" ]; then
+    if [ $((SECONDS - LAST_LINE)) -gt "$MAX_QUIET" ]; then MAX_QUIET=$((SECONDS - LAST_LINE)); fi
+    LAST_LINE=$SECONDS
+  fi
+  PRINTED=$n_lines
+  grep -q 'SELFTEST DONE' "$LOG" && break
+  # A crash or a FAIL stops the run before any new drive: a DRIVE line logged after it is the
+  # next test's (seen 2026-12-07: user_stop_pauses' terminate ran after kill_resume's FAIL).
+  if grep -q '^CRASH ' "$LOG"; then fail_fast "$PACKAGE crashed"; fi
+  if [ -z "${KEEP_GOING:-}" ] && grep -q '^FAIL ' "$LOG"; then
+    fail_fast "$(grep -m1 '^FAIL ' "$LOG")"
+  fi
+  # Each new DRIVE line, once, in order. The loop runs in this shell (input from a process
+  # substitution), so fail_fast's exit ends the script.
   while read -r line; do
     n="${line#DRIVE }"
     n="${n%% *}"
     case "$DRIVES_DONE" in *" $n "*) continue ;; esac
     DRIVES_DONE="$DRIVES_DONE$n "
-    drive "${line#DRIVE }" || true
+    drive "${line#DRIVE }" || fail_fast "drive $n failed: $(grep "^DRIVE-FAIL $n:" "$DRIVE_LOG" | tail -1)"
+    # A drive can take minutes: it is not the app being quiet.
+    LAST_LINE=$SECONDS
   done < <(grep '^DRIVE [0-9]' "$LOG" || true)
-  grep -q 'SELFTEST DONE' "$LOG" && break
-  if grep -q '^CRASH ' "$LOG"; then
-    sleep 3 # the rest of the crash report
-    node -e "$FILTER" "$RAW" >"$LOG"
-    tail -n +$((PRINTED + 1)) "$LOG"
-    echo "FAILED: $PACKAGE crashed" >&2
-    kill "$LOGS_PID" 2>/dev/null || true
-    exit 1
-  fi
   # The emulator's logcat is never quiet for long (the system logs every few seconds): a
   # follower that wrote nothing for 45 s has stalled without ending (seen 2026-12-02: no line
   # for 23 minutes after a re-follow). Stop it and follow again like an ended one.
@@ -610,6 +645,9 @@ while :; do
     STREAM_ENDED=1
     break
   fi
+  if [ $((SECONDS - LAST_LINE)) -ge "$QUIET_S" ]; then
+    fail_fast "no test output for $QUIET_S s (the app is stuck, perhaps behind another app)"
+  fi
   [ $((SECONDS - LAUNCHED)) -ge "$TIMEOUT_S" ] && break
   if [ "$SUITE" = ui ] && [ "$PRINTED" -eq 0 ] && [ $((SECONDS - LAUNCHED)) -ge 90 ]; then
     # The integration_test binding ran nothing without a test driver.
@@ -620,6 +658,7 @@ while :; do
 done
 kill "$LOGS_PID" 2>/dev/null || true
 wait "$LOGS_PID" 2>/dev/null || true
+echo "longest gap between test lines (drives excluded): $MAX_QUIET s (QUIET_S $QUIET_S)" >&2
 
 if [ -n "$AFTER_TERMINATE" ]; then
   echo "== the exit record after terminate-app ==" >&2
