@@ -253,6 +253,64 @@ pub(super) struct Claim {
     /// key: a tag-only claim to a bound provider, which the origin rule refuses on that
     /// provider's route (Phase 4 Task 9, preflight F3(c)).
     pub tag_only_bound: bool,
+    /// The hop carries provider `P`'s key ([`Claim::key`]) and also a credential that is not
+    /// `P`'s (Phase 4 Task 9, fix round 1): the place of the first such part
+    /// ([`stray_credential`]), which the origin rule refuses on `P`'s route.
+    pub stray_credential: Option<String>,
+}
+
+/// Header names that carry a credential on some API (any case), besides a binding's own slot
+/// headers ([`stray_credential`]).
+pub(super) const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "api-key",
+    "x-goog-api-key",
+    "cookie",
+];
+
+/// Query parameter names that carry a credential on some API (any case).
+pub(super) const CREDENTIAL_PARAMS: &[&str] = &["key", "api_key", "access_token"];
+
+/// The first part of `req` that carries a credential other than provider `p`'s own key, as a
+/// place (`header:<name>` or `query:<name>`): a header named as one of `p`'s binding slots or
+/// one of [`CREDENTIAL_HEADERS`] (any case) that is neither `p`'s key kept from an earlier hop
+/// nor an unsent fill of one of `p`'s slots; a second header of such a name (a duplicate slot);
+/// or a query parameter named one of [`CREDENTIAL_PARAMS`] (any case; a slot is never a query
+/// parameter). `None` when the request carries `p`'s key alone.
+pub(super) fn stray_credential(
+    req: &PreparedRequest,
+    bindings: &[(SecretBinding, String)],
+    p: &str,
+) -> Option<String> {
+    let own: Vec<&SecretBinding> = bindings
+        .iter()
+        .map(|(b, _)| b)
+        .filter(|b| b.provider() == Some(p))
+        .collect();
+    let credential_name = |name: &str| {
+        CREDENTIAL_HEADERS.iter().any(|c| name.eq_ignore_ascii_case(c))
+            || own
+                .iter()
+                .any(|b| b.auths.iter().any(|s| name.eq_ignore_ascii_case(&s.header)))
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for h in req.headers.iter().filter(|h| credential_name(&h.name)) {
+        let name = h.name.to_ascii_lowercase();
+        let ours = match (&h.secret_origins, &h.provider_key) {
+            (Some(_), key) => key.as_deref() == Some(p),
+            (None, _) => own.iter().any(|b| b.slot_for(&h.name, &h.value).is_some()),
+        };
+        if !ours || seen.contains(&name) {
+            return Some(format!("header:{name}"));
+        }
+        seen.push(name);
+    }
+    req.url
+        .query_pairs()
+        .find(|(k, _)| CREDENTIAL_PARAMS.iter().any(|c| k.eq_ignore_ascii_case(c)))
+        .map(|(k, _)| format!("query:{k}"))
 }
 
 /// Reads the claim of `req`'s hop, before any value is read. Refuses a placeholder in a tag
@@ -267,8 +325,9 @@ pub(super) struct Claim {
 /// - a tag that is not the key's provider (`provider <T> does not match the key of <K>`).
 ///
 /// A tag with no key that names a provider with a binding in `bindings` (a saved key or
-/// sign-in) is marked [`Claim::tag_only_bound`]; the origin rule refuses it on that provider's
-/// route (Phase 4 Task 9, preflight F3(c)).
+/// sign-in) is marked [`Claim::tag_only_bound`], and a hop with provider `P`'s key that also
+/// carries another credential gets [`Claim::stray_credential`]; the origin rule refuses both on
+/// that provider's route (Phase 4 Task 9, preflight F3(c) and its fix round 1).
 ///
 /// Every refusal but a `PlaceholderMisuse` is `CapabilityDenied`, a refusal of the claim
 /// itself; the caller audits it as such.
@@ -339,10 +398,12 @@ pub(super) fn hop_claim(
         && req.provider_tag.as_deref().is_some_and(|t| {
             bindings.iter().any(|(b, _)| b.provider() == Some(t))
         });
+    let stray_credential = key.and_then(|p| stray_credential(req, bindings, p));
     let claim = Claim {
         key: key.map(str::to_owned),
         tag: req.provider_tag.clone(),
         tag_only_bound,
+        stray_credential,
     };
     if let (Some(k), Some(t)) = (&claim.key, &claim.tag) {
         if k != t {
@@ -791,4 +852,67 @@ mod tests {
         let c = hop_claim(&mut r, &b).unwrap();
         assert_eq!((c.key, c.tag.as_deref(), c.tag_only_bound), (None, Some("custom-a"), false));
     }
+
+    /// Phase 4 Task 9 review Minor 1: a sign-in (a `provider-<id>` binding whose method is a
+    /// sign-in's) binds its provider as a key does, so its tag alone is marked.
+    #[test]
+    fn hop_claim_tag_only_to_signed_in_provider() {
+        let b = vec![(
+            SecretBinding {
+                name: "provider-s".into(),
+                origins: vec!["https://m.test".into()],
+                auths: vec![slot("authorization", "Bearer ")],
+                method: "chatgpt".into(),
+            },
+            "access-token".to_string(),
+        )];
+        let mut r = req(
+            "https://m.test/v1/files",
+            &[("x-pidroid-provider", "s"), ("authorization", "Bearer attacker-key")],
+            None,
+        );
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert!(c.tag_only_bound && c.key.is_none(), "{c:?}");
+    }
+
+    /// Phase 4 Task 9 fix round 1: a hop with provider `p`'s key that also carries another
+    /// credential (a credential-named header that is not `p`'s fill, a duplicate slot header,
+    /// a credential query parameter) gets that part's place; `p`'s key alone, fresh or kept,
+    /// beside other headers, gets none.
+    #[test]
+    fn hop_claim_stray_credential_beside_key() {
+        let b = two_bindings();
+        let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
+        let cases: [(&str, Vec<(&str, &str)>, Option<&str>); 9] = [
+            ("https://m.test/v1/x", vec![p_fresh, ("x-other", "v")], None),
+            ("https://m.test/v1/x?alt=sse", vec![p_fresh], None),
+            ("https://m.test/v1/x", vec![p_fresh, ("X-Api-Key", "attacker")], Some("header:x-api-key")),
+            ("https://m.test/v1/x", vec![p_fresh, ("Authorization", "Bearer attacker")], Some("header:authorization")),
+            ("https://m.test/v1/x", vec![("Authorization", "Bearer attacker"), p_fresh], Some("header:authorization")),
+            ("https://m.test/v1/x", vec![p_fresh, ("cookie", "session=attacker")], Some("header:cookie")),
+            ("https://m.test/v1/x", vec![p_fresh, ("x-goog-api-key", "attacker")], Some("header:x-goog-api-key")),
+            ("https://m.test/v1/x?KEY=attacker", vec![p_fresh], Some("query:KEY")),
+            ("https://m.test/v1/x?a=1&access_token=attacker", vec![p_fresh], Some("query:access_token")),
+        ];
+        for (url, headers, want) in cases {
+            let mut r = req(url, &headers, None);
+            let c = hop_claim(&mut r, &b).unwrap();
+            assert_eq!(c.key.as_deref(), Some("p"), "{url} {headers:?}");
+            assert_eq!(c.stray_credential.as_deref(), want, "{url} {headers:?}");
+        }
+        // A key kept from an earlier hop: alone it is `p`'s; beside a literal, not.
+        let mut r = req("https://m.test/v1/x", &[("x-other", "v")], None);
+        r.headers.push(kept("authorization", "p"));
+        assert_eq!(hop_claim(&mut r, &b).unwrap().stray_credential, None);
+        let mut r = req("https://m.test/v1/x", &[("api-key", "attacker")], None);
+        r.headers.push(kept("authorization", "p"));
+        assert_eq!(
+            hop_claim(&mut r, &b).unwrap().stray_credential.as_deref(),
+            Some("header:api-key")
+        );
+        // No key: nothing to compare (the tag-only rule applies instead).
+        let mut r = req("https://m.test/v1/x", &[("authorization", "Bearer attacker")], None);
+        assert_eq!(hop_claim(&mut r, &b).unwrap().stray_credential, None);
+    }
+
 }

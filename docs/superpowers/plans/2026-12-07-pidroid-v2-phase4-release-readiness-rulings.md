@@ -83,6 +83,24 @@ Run 2026-12-07 at ca6ad32 (Task 7's feature commit a16cfe0, plus the CLI fix bel
 6. **The codemode half of F3(c).** The codemode child has no `fetch` (nor `XMLHttpRequest`, `WebSocket` or `__host`):
    the attacker's script gets `ReferenceError`, so its tagged request cannot be made at all.
 
+### Fix round 1 (review I1, Minors 1 and 3)
+
+1. **P's key beside an attacker's credential (I1).** Before the fix, a request carrying P's placeholder in its slot was
+   P's claim whatever else it carried, so `Authorization: Bearer attacker-key` beside `x-api-key: <P's placeholder>`
+   (or a duplicate slot header, or `?key=attacker`) rode P's route with both credentials
+   (`exit_tagged_keyless_claim_refused` failed with the check disabled: the sink got the request). Ruling (controller):
+   fix it. `secrets::stray_credential` marks a hop with P's key that also carries a header named as one of P's slots
+   or `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `x-goog-api-key`, `cookie` (any case) whose
+   value is not P's own fill or kept key, a second header of such a name, or a `key`, `api_key` or `access_token`
+   query parameter (any case). `claimed_route` refuses it on P's route: `CapabilityDenied: <origin>: a request to
+   provider <P> carries a credential other than its saved key (<place>)`, audited as a refused tag. A credential
+   under another name is not recognised (stated in the `egress/mod.rs` docs). Unit test
+   `hop_claim_stray_credential_beside_key`; attacker cases for a built-in and a keyed custom provider. pi-ai's own
+   inference is unaffected (`providers_runtime` `first_key_of_any_row_boots` and the provider and sign-in suites pass).
+2. **Minor 1:** unit test `hop_claim_tag_only_to_signed_in_provider` (a sign-in binding marks a tag-only claim).
+3. **Minor 3:** a case-changed tag fails closed (`provider <ID> is not configured`), in
+   `exit_tagged_keyless_claim_refused`.
+
 ### Known limits (for `docs/release/known-limits.md`, which Task 12 creates)
 
 - A keyless custom provider has no credential to require, so a request that names it by its tag alone still rides

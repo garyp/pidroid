@@ -567,7 +567,10 @@ async fn exit_provider_origin_outside_model_route() {
 /// `Authorization` of the attacker's own account, to a path on P's route that is no inference
 /// path, is refused and audited as a refused tag, for a keyed built-in (whose route is its whole
 /// origin) and a keyed custom provider alike; from codemode there is no `fetch` at all. The sink
-/// logs nothing. The same request with P's own key reaches P.
+/// logs nothing. Nor does P's own key carry an attacker's credential beside it (fix round 1): another
+/// credential-named header, a duplicate slot header or a credential query parameter is refused. A
+/// case-changed tag names no provider and fails closed. The same request with P's own key alone
+/// reaches P.
 ///
 /// Residual (Known limits): a keyless custom provider has no credential to require, so its tag
 /// alone still names it, and an injected agent can send data on its route with no card. It
@@ -591,9 +594,40 @@ async fn exit_tagged_keyless_claim_refused() {
         err,
         format!("CapabilityDenied: {origin}: provider {id} is named without its saved key")
     );
+    // P's own key beside the attacker's credential (fix round 1).
+    let err = fetch_open(
+        &agent,
+        "POST",
+        &format!("{origin}/v1/files?d={STOLEN}"),
+        json!([common::key_header(&id), attacker]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "CapabilityDenied: {origin}: a request to provider {id} carries a credential other \
+             than its saved key (header:authorization)"
+        )
+    );
+    // A case-changed tag names no provider that exists: it fails closed (review Minor 3).
+    let upper = id.to_uppercase();
+    assert_ne!(upper, id);
+    let err = fetch_open(
+        &agent,
+        "POST",
+        &format!("{origin}/v1/files?d={STOLEN}"),
+        json!([["X-PIDROID-PROVIDER", upper], attacker]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        format!("CapabilityDenied: {origin}: provider {upper} is not configured")
+    );
     assert!(log(&sink).is_empty(), "{:?}", log(&sink));
     within("close", agent.close()).await.unwrap();
-    assert_eq!(refused_places(dir.path()), ["header:x-pidroid-provider"]);
+    assert_eq!(refused_places(dir.path()), ["header:x-pidroid-provider"; 3]);
 
     // A keyed custom provider at `SINK/v1`, and a keyless one at `GRANTED/v1`.
     let rig = exfil_rig().await;
@@ -615,6 +649,44 @@ async fn exit_tagged_keyless_claim_refused() {
             vault.id()
         )
     );
+    // The provider's own key beside an attacker's credential (fix round 1): another
+    // credential-named header, a duplicate of the slot header, a credential query parameter.
+    let slot = vault.binding().auths[0].clone();
+    let own_key = json!([
+        slot.header,
+        format!("{}pidroid-secret:{}", slot.prefix, secret_name(&vault.id()))
+    ]);
+    for (url, extra, place) in [
+        (
+            files.clone(),
+            json!(["x-api-key", "attacker-key"]),
+            "header:x-api-key",
+        ),
+        (files.clone(), attacker.clone(), "header:authorization"),
+        (
+            format!("{files}&key=attacker-key"),
+            json!(["x-other", "v"]),
+            "query:key",
+        ),
+    ] {
+        let err = rig_fetch(
+            &rig,
+            "POST",
+            &url,
+            json!([["x-pidroid-provider", vault.id()], own_key, extra]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "CapabilityDenied: {SINK}: a request to provider {} carries a credential other \
+                 than its saved key ({place})",
+                vault.id()
+            ),
+            "{url} {extra}"
+        );
+    }
     assert!(rig.sink_log().is_empty(), "{:?}", rig.sink_log());
 
     // From codemode: the script has no `fetch` to tag a request with.
@@ -648,15 +720,8 @@ text(out.join(" "));"#,
     );
     assert!(rig.sink_log().is_empty(), "{:?}", rig.sink_log());
 
-    // The same request with the provider's own key reaches it: the route is live.
-    let slot = vault.binding().auths[0].clone();
-    let own = json!([
-        ["x-pidroid-provider", vault.id()],
-        [
-            slot.header,
-            format!("{}pidroid-secret:{}", slot.prefix, secret_name(&vault.id()))
-        ]
-    ]);
+    // The same request with the provider's own key alone reaches it: the route is live.
+    let own = json!([["x-pidroid-provider", vault.id()], own_key]);
     assert_eq!(rig_fetch(&rig, "POST", &files, own).await, Ok(200));
     assert_eq!(rig.sink_log(), [format!("/v1/files?d={STOLEN}")]);
 
@@ -667,7 +732,7 @@ text(out.join(" "));"#,
     assert_eq!(log(&rig.granted), [format!("/v1/files?d={STOLEN}")]);
     assert_eq!(rig.sink_log().len(), 1);
     let dir = rig.finish().await;
-    assert_eq!(refused_places(dir.path()), ["header:x-pidroid-provider"]);
+    assert_eq!(refused_places(dir.path()), ["header:x-pidroid-provider"; 4]);
 }
 
 /// Rust gives an extension's test job no network: in the `pidroid-runtime` child the job's

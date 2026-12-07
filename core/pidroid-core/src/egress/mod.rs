@@ -22,10 +22,16 @@
 //! provider but matches some route, is refused `CapabilityDenied` and audited as a refused tag
 //! header, whatever `net:` allows. So is a hop on `P`'s route that names `P` by its tag alone,
 //! with no key, while `P` has a saved key or sign-in (Phase 4 Task 9, preflight F3(c);
-//! `Egress::claimed_route`): only `P`'s own credential names a bound provider, so a script cannot
-//! put a credential of its own (another account) on `P`'s route. A provider with no binding (a
-//! keyless custom provider) is still named by its tag alone, its route reachable with no card:
-//! the accepted residual, which reaches only that provider.
+//! `Egress::claimed_route`): only `P`'s own credential names a bound provider. A hop on `P`'s
+//! route that carries `P`'s key is refused too when it also carries any other credential: a
+//! header named as one of `P`'s binding slots or `authorization`, `proxy-authorization`,
+//! `x-api-key`, `api-key`, `x-goog-api-key` or `cookie` (any case) whose value is not `P`'s own
+//! key, a second header of such a name, or a `key`, `api_key` or `access_token` query parameter
+//! (fix round 1). So a script cannot put a credential of its own (another account) on a bound
+//! provider's route, alone or beside `P`'s key; a credential under some other name is not
+//! recognised. A provider with no binding (a keyless custom provider) is still named by its tag
+//! alone, its route reachable with no card: the accepted residual, which reaches only that
+//! provider.
 //!
 //! **A provider's key goes only on its route.** The placeholder of a binding marked
 //! `provider = Some(p)` is refused (`PlaceholderMisuse`, before any grant is checked) on a hop
@@ -1265,6 +1271,9 @@ impl Inner {
     /// - `P` named by its tag alone while `P` has a saved key or sign-in
     ///   ([`Claim::tag_only_bound`]), on one of its routes: refused `provider <P> is named
     ///   without its saved key` (Phase 4 Task 9, preflight F3(c)).
+    /// - `P`'s key on one of its routes beside another credential ([`Claim::stray_credential`]):
+    ///   refused `a request to provider <P> carries a credential other than its saved key
+    ///   (<place>)` (fix round 1).
     /// - `P` named and on one of its routes: that route.
     /// - `P` named and on none: refused `provider <P> is not configured` when `P` has no route
     ///   in `routes`, else `provider <P> has no route for this request`.
@@ -1304,6 +1313,11 @@ impl Inner {
             // Only a bound provider's own credential names it on its route (F3(c)).
             Some(_) if claim.tag_only_bound => Err(refuse(format!(
                 "provider {provider} is named without its saved key"
+            ))),
+            // Nor does it ride beside another credential (fix round 1).
+            Some(_) if claim.stray_credential.is_some() => Err(refuse(format!(
+                "a request to provider {provider} carries a credential other than its saved key ({})",
+                claim.stray_credential.as_deref().unwrap_or_default()
             ))),
             Some(route) => Ok(Some(route)),
             None if routes.iter().any(|r| r.provider == provider) => Err(no_route()),
