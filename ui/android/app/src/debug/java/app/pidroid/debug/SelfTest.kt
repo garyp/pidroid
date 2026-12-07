@@ -503,12 +503,18 @@ object SelfTest {
         Log.i(TAG, "resources_unpack_ms=${out.getLong("ms")}")
     }
 
-    /** Stores the dummy key (the mock must be up) and checks the agent runs. */
+    /**
+     * Stores the dummy key (the mock must be up), checks the agent runs, and makes sure a
+     * conversation is shown for the turns: a fresh install has no default model and shows none
+     * (spec C5), so the first call opens one on the keyed row's model (`ensureConversation`).
+     */
     private fun storeTestKey() {
         DebugHooks.mockError?.let { throw IllegalStateException(it) }
         val stored = JSONObject(Native.setProviderKey(TEST_KEY))
         check(!stored.has("error")) { "setProviderKey: ${stored.getString("error")}" }
         check(stored.optString("status") == "running") { "after setProviderKey: $stored" }
+        val shown = call("ensureConversation")
+        if (shown.getBoolean("created")) info("conversation", "opened ${shown.getString("conversationId")}")
     }
 
     private fun mock(): MockProvider =

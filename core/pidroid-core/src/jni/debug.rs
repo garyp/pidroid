@@ -325,6 +325,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "envConformance" => env_conformance(core()?, &parse::<SourceArgs>(op, args)?.source),
         "bootTimes" => boot_times(core()?, parse(op, args)?),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
+        "ensureConversation" => ensure_conversation(core()?),
         "transcript" => transcript(core()?),
         "renderUiProbe" => render_ui_probe(core()?),
         "renderHistoryProbe" => render_history_probe(core()?),
@@ -659,6 +660,44 @@ fn with_probe_agent<T>(
 
 /// The bundle's module name (`agent.rs` `MODULE`).
 const MODULE_NAME: &str = "agent";
+
+/// A conversation for the self-tests' turns: with none shown (a fresh install has no default
+/// model and shows none, spec C5), a new one on the first model pi-ai lists for the row
+/// `Native.setProviderKey` keys ([`crate::ui::providers::interim_provider`]), at its first
+/// thinking level, opened; no default is stored. `{"conversationId", "created"}`.
+fn ensure_conversation(core: &Core) -> Result<Value, String> {
+    core.rt.block_on(async {
+        let shown = core
+            .app
+            .with_agent(async |agent: &Agent| agent.selected_conversation())
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = core.app.submit_target().or(shown) {
+            return Ok(json!({ "conversationId": id, "created": false }));
+        }
+        let row = crate::ui::providers::interim_provider().ok_or("no built-in provider ships")?;
+        let models = core.app.models().await.map_err(|e| e.to_string())?;
+        let model = models
+            .iter()
+            .find(|m| m.provider == row.id)
+            .ok_or_else(|| format!("no model of {} is listed", row.id))?;
+        let level = model
+            .thinking_levels
+            .first()
+            .ok_or_else(|| format!("{} has no thinking level", model.id))?;
+        let choice = crate::models::AgentChoice {
+            provider: row.id.to_owned(),
+            model_id: model.id.clone(),
+            thinking_level: level.clone(),
+        };
+        let id = core
+            .app
+            .new_conversation(Some(choice))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(json!({ "conversationId": id, "created": true }))
+    })
+}
 
 /// The running agent's transcript: `{"transcript": [[role, text]]}`.
 fn transcript(core: &Core) -> Result<Value, String> {
