@@ -10,14 +10,17 @@
 mod common;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use common::{gate, lease, net, test_config, within};
+use common::{gate, keyed_row, lease, net, test_config, within};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::{Capability, Mode, Params};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::mcp::{Endpoint, McpServer, McpStore, MAX_OBSERVED_BYTES};
+use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
 use test_support::{McpTestConfig, McpTestServer, ScriptedServer, Step};
@@ -250,6 +253,55 @@ async fn endpoint_needs_no_net_card_other_paths_do() {
     refused(query, "CapabilityRequired");
     assert_eq!(server.requests().len(), 1);
     agent.close().await.unwrap();
+}
+
+/// Phase 2i (review I1): the provider check runs before the MCP check. A request tagged with a
+/// configured provider that the endpoint is not on is refused `has no route`, one with an
+/// unknown tag `is not configured`, both audited at the tag and with nothing sent; the same
+/// request untagged still passes as MCP.
+#[tokio::test]
+async fn tagged_request_to_endpoint_refused_before_mcp() {
+    let provider = keyed_row().expect("a keyed built-in row").id;
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    let tagged = |name: &str| {
+        json!([
+            ["content-type", "application/json"],
+            ["accept", "application/json, text/event-stream"],
+            ["x-pidroid-provider", name]
+        ])
+    };
+    let body = rpc(1, "initialize", json!({}));
+    for (name, text) in [
+        (provider.as_str(), "has no route for this request"),
+        ("custom-zz", "is not configured"),
+    ] {
+        let m = refused(
+            fetch(&agent, "POST", ENDPOINT, tagged(name), Some(&body), None).await,
+            "CapabilityDenied",
+        );
+        assert_eq!(
+            m,
+            format!("CapabilityDenied: {ORIGIN}: provider {name} {text}")
+        );
+    }
+    assert!(server.requests().is_empty());
+    let (status, _) = post(&agent, &body, None).await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(server.requests().len(), 1);
+    agent.close().await.unwrap();
+
+    let places: Vec<String> =
+        PolicyStore::in_data_dir(Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap()))
+            .unwrap()
+            .audit_tail(10_000)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == "PlaceholderRefused")
+            .map(|r| r.detail["place"].as_str().unwrap().to_string())
+            .collect();
+    assert_eq!(places, ["header:x-pidroid-provider"; 2]);
 }
 
 #[tokio::test]

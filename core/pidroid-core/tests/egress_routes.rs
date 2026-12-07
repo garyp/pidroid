@@ -971,6 +971,36 @@ fn tag(provider: &str) -> Value {
     json!(["x-pidroid-provider", provider])
 }
 
+/// Phase 2i (review I2): a tagged keyless request that is redirected on its own route sends no
+/// tag on either hop, and files no refusal.
+#[tokio::test]
+async fn tag_not_sent_on_redirect_hop() {
+    let server = ScriptedServer::start(vec![
+        ("/p/a", vec![vec![Step::Redirect(307, "/p/b".into())]]),
+        ("/p/b", ok(1)),
+    ])
+    .await;
+    let f = fixture(Setup {
+        providers: vec!["custom-p".into()],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![route_of("custom-p", "/p/")],
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch(
+            "POST",
+            &format!("{CUSTOM_ORIGIN}/p/a"),
+            json!([["X-PiDroid-Provider", "custom-p"]]),
+        )
+        .await;
+    assert_eq!(passed(&v), 200);
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs.iter().all(|r| !has_tag(r)), "the tag was sent");
+    assert!(f.refused_places().is_empty());
+}
+
 /// Phase 2i (A1, P3): a keyless hop is checked as the provider its tag names, whichever other
 /// route on the origin also matches it.
 #[tokio::test]
