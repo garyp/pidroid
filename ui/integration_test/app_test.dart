@@ -992,11 +992,13 @@ Future<void> back(WidgetTester tester) async {
 /// defines `PIDROID_JOURNEY_A` / `PIDROID_JOURNEY_B` (default `ant-ling` and `baseten`, the first
 /// two shipped rows that are not Anthropic, rulings Task 1 decision 7); a row the table does not
 /// ship falls back to the next built-in in table order, Anthropic last. `b` is null when fewer
-/// than two built-ins ship; J37 then fails ([journeyB]).
+/// than two built-ins ship; J37 then fails ([journeyB]). Built-ins with no chat model
+/// (`modelCount` 0, TypeSafe) are skipped; `modelCount` counts the running agent's chat models
+/// whatever the key, so unkeyed chat rows stay.
 Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
   final builtins = [
     for (final p in await g.providers())
-      if (p.kind == 'builtin') p,
+      if (p.kind == 'builtin' && p.modelCount > 0) p,
   ];
   final ordered = [
     for (final id in [_journeyA, _journeyB])
@@ -1077,6 +1079,34 @@ Future<void> openProvider(WidgetTester tester, String name) async {
   await scrollTo(tester, row, providers);
   await tap(tester, row);
   await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
+}
+
+/// In Settings → Providers: opens the built-in row [name], **Remove key**, the dialog's
+/// **Remove**, waits for `Key removed.`; back to Providers.
+Future<void> removeBuiltinKey(WidgetTester tester, String name) async {
+  await openProvider(tester, name);
+  await tap(tester, find.widgetWithText(OutlinedButton, 'Remove key'));
+  await tap(tester, find.widgetWithText(FilledButton, 'Remove'));
+  await waitFor(tester, find.text('Key removed.'));
+  await settledBack(tester); // Providers
+  await snackbarGone(tester);
+}
+
+/// The first two built-in rows, in table order, that share an address (`originHost`); rows
+/// with no chat model are skipped as in [journeyRows]. Throws when no two share one.
+Future<(UiProvider, UiProvider)> sharedOriginRows(Gateway g) async {
+  final builtins = [
+    for (final p in await g.providers())
+      if (p.kind == 'builtin' && p.modelCount > 0) p,
+  ];
+  for (var i = 0; i < builtins.length; i++) {
+    for (var j = i + 1; j < builtins.length; j++) {
+      if (builtins[i].originHost == builtins[j].originHost) {
+        return (builtins[i], builtins[j]);
+      }
+    }
+  }
+  throw StateError('no two built-in rows share an address');
 }
 
 /// In Settings → Providers: **Add custom provider**, then the empty page's [name] and [url].
@@ -2907,7 +2937,7 @@ void journeys() {
     await tester.pump(const Duration(milliseconds: 400));
   });
 
-  // Plan 2g Task 15 and plan 2h: providers and sign-in (J37, J38, J42, J43, J45). They run
+  // Plan 2g Task 15 and plan 2h: providers and sign-in (J37, J38, J46, J42, J43, J45). They run
   // last before the budget and export checks. J38's keyless `lan` stays: the backup leaves the
   // keys out (`keys/secrets.sealed`), so after the restore `lan` is the usable provider that
   // lets export_restore's continuation find the core running. J39 (a key removed, the default's
@@ -2984,6 +3014,77 @@ void journeys() {
     final after = (await budgetRequests(tester)).used;
     if (after < before + 2) {
       throw StateError('Budgets counted $before, then $after requests');
+    }
+  });
+
+  pidroidTest('provider_shared_origin', (tester) async {
+    // J46: two built-ins on one address, each with its own key; each page says where the key
+    // goes, each row's model answers with its own key, the stats badge names the row, and
+    // removing the keys leaves the default as it was.
+    final g = RustGateway();
+    final (first, second) = await sharedOriginRows(g);
+    if (first.hasKey || second.hasKey) {
+      throw StateError('J46 needs both rows keyless');
+    }
+    final host = first.originHost;
+    final defaultBefore = await g.defaultAgent();
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    for (final row in [first, second]) {
+      await openProvider(tester, row.name);
+      await waitFor(
+        tester,
+        find.textContaining('Sent only to $host.'),
+        timeout: const Duration(seconds: 5),
+      );
+      final field = find.widgetWithText(TextField, 'API key');
+      await waitFor(tester, field, timeout: const Duration(seconds: 5));
+      setText(tester, field, 'test-key');
+      await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
+      await waitFor(tester, find.text('Key saved.'));
+      await settledBack(tester); // Providers
+      await snackbarGone(tester);
+    }
+    var n = 0;
+    for (final row in [first, second]) {
+      n++;
+      final model = (await listedModels(tester, row.id)).first;
+      await openNewConversation(tester);
+      await openModelPicker(tester);
+      // The row's group header (Rust text); the search by its name brings it into the list.
+      setText(tester, inSheet(find.byType(TextField)), row.name);
+      await waitFor(
+        tester,
+        inSheet(find.byWidgetPredicate((w) => w is Text && w.data == row.name)),
+      );
+      await pickModel(tester, model, model.thinkingLevels.first);
+      await closeSheet(tester);
+      await waitFor(
+        tester,
+        statsBadge(row.name),
+        timeout: const Duration(seconds: 10),
+      );
+      final before = _answers().length;
+      await send(tester, 'hello shared $n');
+      await waitAnswer(tester, before, 'auth ok');
+      await waitFor(tester, statsBadge(row.name));
+    }
+    await openSettings(tester, 'Providers');
+    for (final row in [first, second]) {
+      await removeBuiltinKey(tester, row.name);
+    }
+    final left = [
+      for (final p in await g.providers())
+        if ((p.id == first.id || p.id == second.id) && p.hasKey) p.id,
+    ];
+    if (left.isNotEmpty) throw StateError('keys left on $left');
+    final after = await g.defaultAgent();
+    if (after.provider != defaultBefore.provider ||
+        after.modelId != defaultBefore.modelId) {
+      throw StateError(
+        'the default moved from ${defaultBefore.provider}/${defaultBefore.modelId} '
+        'to ${after.provider}/${after.modelId}',
+      );
     }
   });
 

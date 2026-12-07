@@ -723,10 +723,25 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (Providers, the required picker, Chat, Settings) → frb → core (the boot gate on any usable
   provider, the registry) → JS (`openai-completions`) → mock.
 
+### J46. Two built-in providers on one address
+
+- **Preconditions:** the J38 data dir; neither shared row has a key (`sharedOriginRows`: the first two built-in
+  rows in table order with the same origin host, skipping rows with no chat model; today `opencode` and
+  `opencode-go`). Else it fails at once (`J46 needs both rows keyless`). It reads no other journey's state.
+- **Steps:** for each of the two rows: Settings → Providers → the row → `API key` `test-key` → Save key; back.
+  Then for each row: a new conversation; search the row's name in the stats line's picker; pick its first listed
+  model and first level; close the sheet; send `hello shared 1` (first row) or `hello shared 2` (second). Then
+  each row → **Remove key** → **Remove**.
+- **Expected:** `Key saved.` twice; both pages show `Sent only to <the same host>.`; each answer holds
+  `auth ok` and its stats badge is that row's name; `Key removed.` twice; afterwards neither row has a key and the
+  default model is what it was before J46 (picks are per conversation).
+- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, `ChatStatsLine`) → frb `set_provider_key`,
+  `remove_provider_credential` → core egress (the key names the provider) → JS → mock.
+
 ### J42. Sign in with OpenRouter
 
-- **Preconditions:** the J38 data dir: **A** (J1) and **B** (J37) keyed, `lan` set up, the default an **A**
-  model (J22); OpenRouter has no credential.
+- **Preconditions:** J46's data dir: **A** (J1) and **B** (J37) keyed, `lan` set up (J38), the two shared rows
+  keyless again (J46), the default an **A** model (J22); OpenRouter has no credential.
 - **Steps:** Settings → Providers → OpenRouter → `Sign in with OpenRouter`. Then `DRIVE` taps `Allow` in the
   browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
   `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
@@ -932,6 +947,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J43 Sign in with ChatGPT | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_in_chatgpt`; cancelling from the waiting sheet: `signin_app.rs` `cancel_ends_and_frees_port`, `sign_in_sheet_test.dart` `waiting_text_and_cancel` (journey audit 2026-12-07) |
 | J44 A sign-in that expires again | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | desktop and widget only (journey audit 2026-12-07): `signin_refresh.rs` `invalid_grant_expires`, `under_margin_refreshes_first`, `model_picker_test.dart` `sign_in_again_reason`, `providers_page_test.dart` `method_rows_per_status` (was `ui:sign_in_expired_again`) |
 | J45 Sign out of both | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_out_both` |
+| J46 Two built-in providers on one address | not (new in plan 2i; desktop `egress_routes.rs`, `providers_runtime.rs`) | `ui:provider_shared_origin` |
 
 ### Run notes
 
