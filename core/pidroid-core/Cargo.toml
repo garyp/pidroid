@@ -346,6 +346,14 @@ name = "sandbox_process"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "runtime_remote"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "runtime_teardown"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "ext_tests"
 required-features = ["test-hooks"]
 

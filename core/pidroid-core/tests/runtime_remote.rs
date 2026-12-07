@@ -1,0 +1,513 @@
+//! Part B (Phase 4 Task 10): the agent's runtime in a `pidroid-runtime` child process
+//! ([`RemoteFactory`] over the desktop spawner). The core answers the child's host calls and
+//! imports, and treats every frame from it as hostile: a breach, silence past the core's own
+//! wall, or the child's death kills it and reads as `Poisoned`, so the agent reopens the Harness.
+//!
+//! Needs the child binary built with test hooks (its hostile modes):
+//! `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`.
+
+mod common;
+
+use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::FutureExt;
+use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::runtime::{
+    json_host_fn, AgentRuntime, HostTable, ModuleCode, ModuleSource, NoModules, QuickJsFactory,
+    RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
+};
+use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
+use serde_json::json;
+use test_support::{ScriptedServer, Step};
+
+const MIB: usize = 1024 * 1024;
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+const RENDER_UI: &str = include_str!("fixtures/anthropic_render_ui.sse");
+
+fn spawner() -> DesktopSpawner {
+    let s = DesktopSpawner::beside_current_exe();
+    assert!(
+        s.exe().is_file(),
+        "{} is missing: build it with `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`",
+        s.exe().display()
+    );
+    s
+}
+
+fn remote() -> Arc<RemoteFactory> {
+    Arc::new(RemoteFactory::new(Arc::new(spawner())))
+}
+
+/// A factory whose children run `pidroid-runtime hostile-runtime <case>`.
+fn hostile(case: &str) -> Arc<RemoteFactory> {
+    Arc::new(RemoteFactory::new(Arc::new(
+        spawner().debug_args(&["hostile-runtime", case]),
+    )))
+}
+
+fn limits(heap_bytes: usize, cpu_slice_ms: u64) -> RuntimeLimits {
+    RuntimeLimits {
+        heap_bytes,
+        cpu_slice: Duration::from_millis(cpu_slice_ms),
+        trusted_load_slice: RuntimeLimits::default().trusted_load_slice,
+    }
+}
+
+/// `h`: answers its argument.
+fn echo_host() -> HostTable {
+    HashMap::from([(
+        "h".to_string(),
+        json_host_fn(|s: String| async move { Ok(s) }.boxed()),
+    )])
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Waits until process `pid` is gone (killed and reaped).
+async fn gone(pid: u32) {
+    within("the child's death", async {
+        while alive(pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// Whether a thread of this process is named `name`.
+fn thread_alive(name: &str) -> bool {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return false;
+    };
+    tasks.flatten().any(|t| {
+        std::fs::read_to_string(t.path().join("comm")).is_ok_and(|comm| comm.trim_end() == name)
+    })
+}
+
+/// A hostile child's breach: the call fails `Poisoned`, the child is killed and reaped, and
+/// every later call fails `Poisoned` too.
+async fn breach_kills(case: &str) {
+    let factory = hostile(case);
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().expect("the desktop child's pid");
+    assert!(alive(pid));
+    let t0 = Instant::now();
+    let res = within(case, rt.call("m", "f", "[]".into())).await;
+    assert_eq!(res, Err(RuntimeError::Poisoned), "{case}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "{case}: killed at the breach, not at the wall ({:?})",
+        t0.elapsed()
+    );
+    gone(pid).await;
+    assert_eq!(
+        rt.call("m", "f", "[]".into()).await,
+        Err(RuntimeError::Poisoned)
+    );
+    rt.shutdown().await;
+}
+
+/// Rust refuses a host call to a name the core never listed: the child is killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn host_call_unknown_name_kills() {
+    breach_kills("unknown-host").await;
+}
+
+/// Rust refuses a reply to a request it never made, and a child request id used twice: the child
+/// is killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn host_reply_id_mismatch_kills() {
+    breach_kills("reply-id-mismatch").await;
+    breach_kills("host-id-reuse").await;
+}
+
+/// Rust refuses a reply whose head lists more bytes than `boundary.rs` lets one message carry,
+/// before reading them: the child is killed.
+#[tokio::test(flavor = "multi_thread")]
+async fn message_over_cap_kills() {
+    breach_kills("oversize-reply").await;
+}
+
+/// Rust kills a child that stays silent while a request is in flight, at its own wall
+/// (`cpu_slice` × 4, at least 10 s), without relying on the child's watchdog.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_child_hits_core_wall() {
+    let factory = hostile("silent");
+    let rt = factory
+        .spawn(limits(64 * MIB, 100), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    let t0 = Instant::now();
+    let res = within("silent call", rt.call("m", "f", "[]".into())).await;
+    let took = t0.elapsed();
+    assert_eq!(res, Err(RuntimeError::Poisoned));
+    assert!(
+        took >= Duration::from_secs(10) && took < Duration::from_secs(14),
+        "killed after {took:?}"
+    );
+    gone(pid).await;
+    rt.shutdown().await;
+}
+
+/// A call that waits in a JS timer longer than the wall is not killed: the child's engine thread
+/// answers its pings, so the core hears from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_child_is_not_killed() {
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(64 * MIB, 100), echo_host(), Arc::new(NoModules))
+        .unwrap();
+    rt.load_module(
+        "m",
+        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); const [reply] = await __host.h('\"done\"'); return JSON.parse(reply) }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let out = within("wait", rt.call("m", "wait", "[12000]".into()))
+        .await
+        .unwrap();
+    assert_eq!(out.json, r#""done""#);
+    rt.shutdown().await;
+}
+
+/// The heap cap and the CPU slice are the child's: it reports each (and the core forwards the
+/// limit), and no runtime thread runs in the core.
+#[tokio::test(flavor = "multi_thread")]
+async fn heap_cap_and_cpu_slice_reported_by_child() {
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(32 * MIB, 2000), HashMap::new(), Arc::new(NoModules))
+        .unwrap();
+    assert!(
+        !thread_alive("pidroid-js"),
+        "the runtime's engine thread is in the core"
+    );
+    rt.load_module(
+        "m",
+        r#"export function grow(){
+             const keep = [];
+             for (let i = 0; ; i++) keep.push(String(i).padEnd(1024 * 1024, "x"));
+           }"#
+        .into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let err = within("grow", rt.call("m", "grow", "[]".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err, RuntimeError::HeapExhausted);
+    assert_eq!(rt.limit_culprit(), Some(None));
+    assert_eq!(
+        rt.call("m", "grow", "[]".into()).await,
+        Err(RuntimeError::Poisoned)
+    );
+    rt.shutdown().await;
+
+    let rt = factory
+        .spawn(limits(256 * MIB, 200), HashMap::new(), Arc::new(NoModules))
+        .unwrap();
+    assert_eq!(rt.limit_culprit(), None);
+    rt.load_module(
+        "m",
+        "export function spin(){ while (true) {} }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let t0 = Instant::now();
+    let err = within("spin", rt.call("m", "spin", "[]".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err, RuntimeError::CpuBudgetExceeded);
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    assert_eq!(rt.limit_culprit(), Some(None));
+    assert_eq!(
+        rt.call("m", "spin", "[]".into()).await,
+        Err(RuntimeError::Poisoned)
+    );
+    rt.shutdown().await;
+}
+
+/// The child names the installed extension whose code hit the limit, and the core forwards it,
+/// as the in-process runtime reports it.
+#[tokio::test(flavor = "multi_thread")]
+async fn limit_culprit_forwarded() {
+    let factories: [Arc<dyn RuntimeFactory>; 2] = [Arc::new(QuickJsFactory), remote()];
+    let mut seen = Vec::new();
+    for factory in factories {
+        let rt = factory
+            .spawn(limits(256 * MIB, 200), HashMap::new(), Arc::new(NoModules))
+            .unwrap();
+        rt.load_module(
+            "ext:spinner@1.2.0/index.js",
+            "export function spin(){ while (true) {} }".into(),
+            Trust::Untrusted,
+        )
+        .await
+        .unwrap();
+        let err = within(
+            "spin",
+            rt.call("ext:spinner@1.2.0/index.js", "spin", "[]".into()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, RuntimeError::CpuBudgetExceeded);
+        seen.push(rt.limit_culprit());
+        rt.shutdown().await;
+    }
+    assert_eq!(seen[1], Some(Some("spinner@1.2.0".to_string())));
+    assert_eq!(seen[0], seen[1]);
+}
+
+/// Serves `x` as bytecode that is not the bundle's: the core can only name it, and the child
+/// admits a name only for its own embedded agent chunks.
+struct ForeignBytecode;
+
+impl ModuleSource for ForeignBytecode {
+    fn resolve(&self, _base: &str, name: &str) -> Result<String, String> {
+        Ok(name.to_string())
+    }
+
+    fn load(&self, _name: &str) -> Result<ModuleCode, String> {
+        Ok(ModuleCode::Bytecode(b"\x02not bytecode"))
+    }
+}
+
+/// The child loads only its own embedded bytecode: a `load_bytecode` of any other name, and an
+/// import the core answers with bytecode under a name that is no agent chunk, are refused in the
+/// child, and the runtime goes on working.
+#[tokio::test(flavor = "multi_thread")]
+async fn foreign_bytecode_refused_in_child() {
+    let factory = remote();
+    let rt = factory
+        .spawn(
+            limits(64 * MIB, 2000),
+            HashMap::new(),
+            Arc::new(ForeignBytecode),
+        )
+        .unwrap();
+    let err = rt
+        .load_bytecode("foreign", b"\x02not bytecode", Trust::Bundled)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::Js(e) if e.contains("the runtime child has no embedded bytecode named foreign")),
+        "{err:?}"
+    );
+    let err = rt
+        .load_module(
+            "m",
+            "import 'x'; export const y = 1".into(),
+            Trust::Untrusted,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::Js(e) if e.contains("bytecode x names no agent chunk")),
+        "{err:?}"
+    );
+    rt.load_module("ok", "export const v = 7".into(), Trust::Untrusted)
+        .await
+        .unwrap();
+    rt.load_module(
+        "m2",
+        "import { v } from 'ok'; export function get(){ return v }".into(),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(rt.call("m2", "get", "[]".into()).await.unwrap().json, "7");
+    rt.shutdown().await;
+}
+
+/// The model calls a `/workspace` write, `render_ui` and `tool_search`, one per answer, then
+/// answers: the turn in the child gives the transcript and tool results the in-process one does.
+#[tokio::test(flavor = "multi_thread")]
+async fn turn_against_mock_remote() {
+    let mut runs = Vec::new();
+    let factories: [Arc<dyn RuntimeFactory>; 2] = [Arc::new(QuickJsFactory), remote()];
+    for factory in factories {
+        let answers = [
+            tool_calls_sse(&[(
+                "write",
+                json!({"path": "/workspace/remote.txt", "content": "written in a turn"}),
+            )]),
+            RENDER_UI.to_string(),
+            tool_call_sse("tool_search", &json!({"query": "render"})),
+            HELLO.to_string(),
+        ];
+        let scripts: Vec<Vec<Step>> = answers.iter().map(|a| script(a)).collect();
+        let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(dir.path(), &server.origin());
+        cfg.runtime_factory = factory;
+        let agent = within("start", Agent::start(cfg)).await.unwrap();
+        within("submit", agent.submit("do the three things", "r1", None))
+            .await
+            .unwrap();
+        assert!(agent.approvals().pending().unwrap().is_empty());
+        let written = std::fs::read_to_string(dir.path().join("vfs/workspace/remote.txt")).unwrap();
+        assert_eq!(written, "written in a turn");
+        let transcript = within("transcript", agent.transcript()).await.unwrap();
+        let results = tool_results(&agent).await;
+        assert_eq!(results.len(), 3, "{results:?}");
+        assert_eq!(server.requests().len(), 4);
+        within("close", agent.close()).await.unwrap();
+        runs.push((transcript, results));
+    }
+    assert_eq!(runs[0], runs[1]);
+}
+
+/// A stalled first answer, then the hello answer.
+async fn stalled_server() -> ScriptedServer {
+    let mut stalled: Vec<Step> = script(HELLO).into_iter().take(3).collect();
+    stalled.push(Step::Sleep(Duration::from_secs(600)));
+    ScriptedServer::start(vec![("/v1/messages", vec![stalled, script(HELLO)])]).await
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// The child dies mid-turn: the agent discards the runtime and reopens the Harness in a fresh
+/// child, and Durable's restart count goes up by exactly one; the turn then completes once.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_death_mid_turn_counts_once() {
+    let server = stalled_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = remote();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+    let before = within("restart_count", agent.restart_count())
+        .await
+        .unwrap();
+    let first = factory.last_pid().unwrap();
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
+    within("model request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // Longer than Durable's 1000 ms `persistWithinMs`, so the partial stream is committed.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(factory.kill_runtime_child());
+    gone(first).await;
+    let res = within("in-flight submit", turn).await.unwrap();
+    assert!(
+        matches!(res, Err(AgentError::RuntimeRestarted)),
+        "in-flight submit: {res:?}"
+    );
+    let second = factory.last_pid().unwrap();
+    assert_ne!(first, second, "a fresh child");
+    let after = within("restart_count", agent.restart_count())
+        .await
+        .unwrap();
+    assert_eq!(after, before + 1, "restarts {before} -> {after}");
+    within("resume", agent.resume()).await.unwrap();
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
+    );
+    assert_eq!(server.requests().len(), 2);
+    let agent = Arc::into_inner(agent).expect("the turn let go of the agent");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Decision 4: the child dies with no task in flight; the next call finds it dead and the agent
+/// reopens the Harness, and the restart count does not move.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_death_idle_counts_nothing() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = remote();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    let before = within("restart_count", agent.restart_count())
+        .await
+        .unwrap();
+    let first = factory.last_pid().unwrap();
+    assert!(factory.kill_runtime_child());
+    gone(first).await;
+    // The call that finds the child dead restarts the runtime and reports that.
+    let res = within("restart_count", agent.restart_count()).await;
+    assert!(
+        matches!(res, Err(AgentError::RuntimeRestarted)),
+        "first call after the death: {res:?}"
+    );
+    assert_ne!(factory.last_pid().unwrap(), first, "a fresh child");
+    let after = within("restart_count", agent.restart_count())
+        .await
+        .unwrap();
+    assert_eq!(after, before, "an idle death is no restart");
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Counts spawns, then fails each.
+struct Counted(Arc<AtomicUsize>, Arc<RemoteFactory>);
+
+impl RuntimeFactory for Counted {
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+        modules: Arc<dyn ModuleSource>,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.spawn(limits, host, modules)
+    }
+}
+
+/// A runtime child that cannot start (no binary; a child that exits at once) fails the agent's
+/// start: nothing falls back to an in-process runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_spawn_failure_does_not_start_agent() {
+    let missing = Arc::new(RemoteFactory::new(Arc::new(DesktopSpawner::new(
+        "/nonexistent/pidroid-runtime",
+    ))));
+    let exits = Arc::new(RemoteFactory::new(Arc::new(
+        spawner().debug_args(&["no-such-mode"]),
+    )));
+    for factory in [missing, exits] {
+        let dir = tempfile::tempdir().unwrap();
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let mut cfg = test_config(dir.path(), "http://127.0.0.1:9");
+        cfg.runtime_factory = Arc::new(Counted(spawns.clone(), factory));
+        let res = within("start", Agent::start(cfg)).await;
+        let err = res
+            .err()
+            .expect("the agent started without its runtime child");
+        assert!(
+            err.to_string()
+                .contains("the runtime child could not start"),
+            "{err}"
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 1, "one attempt, no fallback");
+        assert!(!thread_alive("pidroid-js"), "an in-process runtime started");
+    }
+}

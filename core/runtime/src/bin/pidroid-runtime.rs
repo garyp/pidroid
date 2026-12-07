@@ -2,7 +2,9 @@
 //! frames in on stdin, frames out on stdout. It links only this crate, never pidroid-core.
 //!
 //! - `pidroid-runtime sandbox`: one sandbox job ([`pidroid_runtime::child::serve_sandbox`]).
-//! - `pidroid-runtime hostile <case>` (test hooks only): sends the core a bad frame.
+//! - `pidroid-runtime runtime`: the agent's runtime ([`pidroid_runtime::child::serve_runtime`]).
+//! - `pidroid-runtime hostile <case>` and `hostile-runtime <case>` (test hooks only): send the core
+//!   bad frames.
 
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
@@ -26,10 +28,15 @@ fn main() {
         .as_slice()
     {
         ["sandbox"] => pidroid_runtime::child::serve_sandbox(input, output),
+        ["runtime"] => pidroid_runtime::child::serve_runtime(input, output),
         #[cfg(feature = "test-hooks")]
         ["hostile", case] => pidroid_runtime::child::serve_hostile(case, input, output),
+        #[cfg(feature = "test-hooks")]
+        ["hostile-runtime", case] => {
+            pidroid_runtime::child::serve_hostile_runtime(case, input, output)
+        }
         _ => {
-            eprintln!("usage: pidroid-runtime sandbox");
+            eprintln!("usage: pidroid-runtime sandbox|runtime");
             std::process::exit(2)
         }
     }

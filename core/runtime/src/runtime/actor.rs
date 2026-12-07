@@ -38,6 +38,8 @@ enum Command {
         args: Message,
         reply: Reply<Message>,
     },
+    /// Answered by the actor's receive loop on the actor thread, as soon as the thread is free.
+    Ping(oneshot::Sender<()>),
     /// Stops the actor now, even while other handles or in-flight commands remain.
     Shutdown,
 }
@@ -184,6 +186,14 @@ impl RuntimeHandle {
         .await
     }
 
+    /// Waits until the actor thread is free to answer (no JS running on it); `false` once the
+    /// actor is gone. A remote runtime's child pings while it has work in flight, so its core
+    /// can tell a busy or waiting engine from a wedged one (`child::serve_runtime`).
+    pub async fn ping(&self) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Command::Ping(reply)).is_ok() && rx.await.is_ok()
+    }
+
     async fn request<T>(&self, cmd: impl FnOnce(Reply<T>) -> Command) -> Result<T, RuntimeError> {
         let (reply, rx) = oneshot::channel();
         // A closed channel or a dropped reply means the actor thread or command task died.
@@ -276,9 +286,14 @@ fn actor_main(
         let drive = tokio::task::spawn_local(engine.drive());
 
         while let Some(cmd) = rx.recv().await {
-            if matches!(cmd, Command::Shutdown) {
-                break;
-            }
+            let cmd = match cmd {
+                Command::Shutdown => break,
+                Command::Ping(reply) => {
+                    let _ = reply.send(());
+                    continue;
+                }
+                cmd => cmd,
+            };
             let engine = engine.clone();
             let poison = poison.clone();
             tokio::task::spawn_local(async move {
@@ -314,7 +329,9 @@ fn actor_main(
                             .await;
                         let _ = reply.send(res);
                     }
-                    Command::Shutdown => unreachable!("handled by the receive loop"),
+                    Command::Shutdown | Command::Ping(_) => {
+                        unreachable!("handled by the receive loop")
+                    }
                 }
             });
         }

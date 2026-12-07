@@ -8,7 +8,9 @@
 //! binary (checked 2026-12-03: a leaked `Persistent` aborts a test binary there with SIGABRT). Each case tears the runtime down both ways the app does: dropping every handle (the
 //! actor stops on its own) and `shutdown` followed by a fresh runtime (recycling).
 
-use std::collections::HashMap;
+mod common;
+
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -251,4 +253,107 @@ async fn oom_in_job_then_recycle() {
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
         fresh_runtime_works("td-oom-recycl2").await;
     }
+}
+
+/// This test process's live children whose name starts with `comm` (cut to 15 bytes).
+fn children_named(comm: &str) -> BTreeSet<u32> {
+    let me = std::process::id();
+    let mut out = BTreeSet::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid …`.
+        let Some((head, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let name = head.split_once(" (").map_or("", |(_, c)| c);
+        let ppid = rest.split(' ').nth(1).and_then(|p| p.parse::<u32>().ok());
+        if name.starts_with(comm) && ppid == Some(me) {
+            out.insert(pid);
+        }
+    }
+    out
+}
+
+fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Rust kills a runtime's children when it discards the runtime (2c parked minor, L67): with the
+/// runtime in a child (Part B) and a codemode script computing in a child of its own, a discard
+/// (the runtime hit its CPU limit) kills both, and no pid of theirs survives; the agent goes on
+/// in a fresh runtime child.
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_kills_children() {
+    use pidroid_core::agent::Agent;
+    use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
+    use test_support::ScriptedServer;
+
+    const SPIN: &str = include_str!("fixtures/codemode_spin.sse");
+    const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![common::script(SPIN), common::script(HELLO)],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = Arc::new(RemoteFactory::new(Arc::new(
+        DesktopSpawner::beside_current_exe(),
+    )));
+    let mut cfg = common::test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(common::within("start", Agent::start(cfg)).await.unwrap());
+    let runtime = factory.last_pid().expect("the runtime child's pid");
+    assert_eq!(children_named("pidroid-runtime"), BTreeSet::from([runtime]));
+
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("spin", "r1", None).await });
+    let script = common::within("the script's child", async {
+        loop {
+            if let Some(pid) = children_named("pidroid-codemod").into_iter().next() {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(pid_alive(script), "the script's child is computing");
+
+    // The discard: the runtime's CPU limit trips, and the agent replaces it.
+    common::within("poison", agent.debug_poison_runtime())
+        .await
+        .unwrap();
+    // Killed by the discard, not by the script's own 10 s compute limit.
+    for pid in [runtime, script] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while pid_alive(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("child {pid} outlived the discard by 2 s"));
+    }
+    let fresh = factory.last_pid().unwrap();
+    assert_ne!(fresh, runtime);
+    assert_eq!(
+        children_named("pidroid-runtime"),
+        BTreeSet::from([fresh]),
+        "only the fresh runtime child is left"
+    );
+    let _ = common::within("the turn", turn).await;
+    let agent = Arc::into_inner(agent).expect("the turn let go of the agent");
+    common::within("close", agent.close()).await.unwrap();
+    common::within("the last child's death", async {
+        while pid_alive(fresh) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(children_named("pidroid-runtime").is_empty());
+    assert!(children_named("pidroid-codemod").is_empty());
 }

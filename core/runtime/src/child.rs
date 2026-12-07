@@ -9,17 +9,24 @@
 //! It also exits at once when its input ends or breaks, on a frame it does not expect, when its
 //! output breaks and on a panic: the core sees its output end without `Done`.
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::FutureExt;
+
 use crate::runtime::{
-    HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox, RuntimeLimits, SandboxError,
-    SandboxJob, SandboxLimits, SandboxRuntime,
+    AgentRuntime, HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox,
+    RuntimeError, RuntimeHandle, RuntimeLimits, SandboxError, SandboxJob, SandboxLimits,
+    SandboxRuntime, Trust,
 };
+#[cfg(feature = "test-hooks")]
+use crate::wire::write_frame;
 use crate::wire::{
-    read_message, write_message, SandboxChild, SandboxCore, WireModule, WireSandboxError,
+    check_message, read_message, read_runtime, write_message, write_runtime, RuntimeChild,
+    RuntimeCore, SandboxChild, SandboxCore, WireModule, WireRuntimeError, WireSandboxError,
     MAX_HEADER_BYTES,
 };
 
@@ -284,5 +291,475 @@ pub fn serve_hostile(case: &str, input: File, output: File) -> ! {
             stall()
         }
         _ => exit_now(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The agent's runtime in a child process (Part B).
+// ---------------------------------------------------------------------------------------------
+
+/// How often the child shows the core it is alive ([`RuntimeChild::Alive`]) while a request is
+/// in flight. The core's wall (at least 10 s) counts silence from the last frame.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+
+/// The runtime child's state shared by its threads: the output pipe, and the requests it has
+/// made of the core and waits on.
+struct RuntimeShared {
+    output: Mutex<File>,
+    /// Host calls waiting for their `HostReply`, by id.
+    host_waiting: Mutex<HashMap<u64, HostWaiter>>,
+    /// The one import request (the engine thread asks one at a time) waiting for its answer.
+    module_waiting: Mutex<Option<(u64, std::sync::mpsc::SyncSender<RuntimeCore>)>>,
+    /// The child's request ids: host calls and imports share one sequence.
+    next_id: AtomicU64,
+    /// Core requests not yet answered.
+    in_flight: AtomicUsize,
+    /// Whether [`RuntimeChild::Limit`] went out.
+    limit_sent: AtomicBool,
+}
+
+type HostWaiter = tokio::sync::oneshot::Sender<(Result<(), String>, Message)>;
+
+impl RuntimeShared {
+    /// Sends `msg` with `body`; a broken pipe ends the process.
+    fn send(&self, msg: RuntimeChild, body: &Message) {
+        let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        if write_runtime(&mut *out, msg, body).is_err() {
+            exit_now();
+        }
+    }
+
+    /// Answers core request `id` with `res`, after [`RuntimeChild::Limit`] if the runtime has hit
+    /// a limit that was not reported yet. A result too large to send becomes a `Js` error.
+    fn reply(&self, rt: &RuntimeHandle, id: u64, res: Result<Message, RuntimeError>) {
+        let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(culprit) = AgentRuntime::limit_culprit(rt) {
+            if !self.limit_sent.swap(true, Ordering::SeqCst)
+                && write_runtime(
+                    &mut *out,
+                    RuntimeChild::Limit { culprit },
+                    &Message::default(),
+                )
+                .is_err()
+            {
+                exit_now();
+            }
+        }
+        let (result, body) = match res {
+            Ok(m) => (Ok(()), m),
+            Err(e) => (Err(wire_error(e)), Message::default()),
+        };
+        match write_runtime(&mut *out, RuntimeChild::CallReply { id, result }, &body) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                let too_big = RuntimeChild::CallReply {
+                    id,
+                    result: Err(WireRuntimeError::Js(bounded(format!(
+                        "the result is too large to send: {e}"
+                    )))),
+                };
+                if write_runtime(&mut *out, too_big, &Message::default()).is_err() {
+                    exit_now();
+                }
+            }
+            Err(_) => exit_now(),
+        }
+    }
+
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+fn wire_error(e: RuntimeError) -> WireRuntimeError {
+    match e {
+        RuntimeError::HeapExhausted => WireRuntimeError::HeapExhausted,
+        RuntimeError::CpuBudgetExceeded => WireRuntimeError::CpuBudgetExceeded,
+        RuntimeError::Poisoned => WireRuntimeError::Poisoned,
+        RuntimeError::Js(e) => WireRuntimeError::Js(bounded(e)),
+    }
+}
+
+/// The runtime's imports, asked of the core: each request waits on the engine thread for the
+/// answer the input loop hands over. A broken pipe or a wrong answer ends the process.
+struct CoreModules(Arc<RuntimeShared>);
+
+impl CoreModules {
+    fn ask(&self, ask: impl FnOnce(u64) -> RuntimeChild) -> RuntimeCore {
+        let id = self.0.next_id();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        *self
+            .0
+            .module_waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((id, tx));
+        self.0.send(ask(id), &Message::default());
+        rx.recv().unwrap_or_else(|_| exit_now())
+    }
+}
+
+impl ModuleSource for CoreModules {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        check_names(base, name)?;
+        match self.ask(|id| RuntimeChild::Resolve {
+            id,
+            base: base.to_string(),
+            name: name.to_string(),
+        }) {
+            RuntimeCore::Resolved { result, .. } => result,
+            _ => exit_now(),
+        }
+    }
+
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
+        check_names("", name)?;
+        match self.ask(|id| RuntimeChild::Load {
+            id,
+            name: name.to_string(),
+        }) {
+            RuntimeCore::ModuleReply { result, .. } => match result? {
+                WireModule::Source(s) => Ok(ModuleCode::Source(s)),
+                WireModule::Bytecode { name } => chunk_bytecode(&name),
+            },
+            _ => exit_now(),
+        }
+    }
+}
+
+/// The host function `name` of the child's runtime: forwards each call to the core as a
+/// [`RuntimeChild::HostCall`] and waits for its [`RuntimeCore::HostReply`]. A request over a
+/// message cap is refused here, as the engine refuses one over its own.
+fn remote_host_fn(shared: Arc<RuntimeShared>, name: String) -> HostFn {
+    Arc::new(move |m: Message| {
+        let shared = shared.clone();
+        let name = name.clone();
+        async move {
+            let lens: Vec<usize> = m.bufs.iter().map(Vec::len).collect();
+            check_message(m.json.len(), &lens)?;
+            let id = shared.next_id();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            shared
+                .host_waiting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, tx);
+            shared.send(RuntimeChild::HostCall { id, name }, &m);
+            match rx.await {
+                Ok((Ok(()), reply)) => Ok(reply),
+                Ok((Err(e), _)) => Err(e),
+                // The input loop is gone: the process is ending.
+                Err(_) => Err("the core went away".to_string()),
+            }
+        }
+        .boxed()
+    })
+}
+
+/// The embedded bytecode a [`RuntimeCore::LoadBytecode`] names: the agent bundle as `agent`, a
+/// chunk under its manifest name. Nothing else: bytecode never crosses the pipe, so the core
+/// cannot make the child read bytes it did not embed (the runtime's own guard,
+/// `admit_bytecode`, then checks the pair again).
+fn own_bytecode(name: &str) -> Result<&'static [u8], String> {
+    if name == crate::runtime::AGENT_MODULE {
+        return Ok(crate::bundle::BUNDLE_BYTECODE);
+    }
+    crate::bundle::BUNDLE_CHUNKS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, b)| *b)
+        .ok_or_else(|| format!("the runtime child has no embedded bytecode named {name}"))
+}
+
+fn trust(bundled: bool) -> Trust {
+    if bundled {
+        Trust::Bundled
+    } else {
+        Trust::Untrusted
+    }
+}
+
+/// Serves the agent's runtime (Part B): reads [`RuntimeCore::Start`], starts one QuickJS runtime
+/// ([`RuntimeHandle`], as `QuickJsFactory` does) whose host table holds one forwarding function
+/// per name the core listed, answers `Start` as request 0, then serves the core's requests
+/// concurrently until its input ends, [`RuntimeCore::Shutdown`] or a frame out of protocol, and
+/// exits. Never returns.
+///
+/// - Loads and calls run as tasks; each ends with one [`RuntimeChild::CallReply`], after a
+///   [`RuntimeChild::Limit`] once the runtime has hit a limit.
+/// - Imports are asked of the core ([`CoreModules`]); a `Bytecode` answer names an agent chunk,
+///   which the child loads from its own copy.
+/// - While a request is in flight, a thread pings the engine thread about once a second and
+///   sends [`RuntimeChild::Alive`] when it answers, so the core's wall sees a wedged engine.
+pub fn serve_runtime(input: File, output: File) -> ! {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("pidroid-runtime: {info}");
+        exit_now();
+    }));
+    let mut input = input;
+    let (limits, names) = match read_runtime::<RuntimeCore>(&mut input) {
+        Ok((
+            RuntimeCore::Start {
+                heap_bytes,
+                cpu_slice_ms,
+                trusted_load_ms,
+                host,
+            },
+            _,
+        )) => (
+            RuntimeLimits {
+                heap_bytes: usize::try_from(heap_bytes).unwrap_or(usize::MAX),
+                cpu_slice: Duration::from_millis(cpu_slice_ms),
+                trusted_load_slice: Duration::from_millis(trusted_load_ms),
+            },
+            host,
+        ),
+        _ => exit_now(),
+    };
+    let shared = Arc::new(RuntimeShared {
+        output: Mutex::new(output),
+        host_waiting: Mutex::default(),
+        module_waiting: Mutex::default(),
+        next_id: AtomicU64::new(1),
+        in_flight: AtomicUsize::new(0),
+        limit_sent: AtomicBool::new(false),
+    });
+    let host: HostTable = names
+        .into_iter()
+        .map(|n| (n.clone(), remote_host_fn(shared.clone(), n)))
+        .collect();
+    let tasks = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(_) => exit_now(),
+    };
+    let modules: Arc<dyn ModuleSource> = Arc::new(CoreModules(shared.clone()));
+    let rt = match RuntimeHandle::spawn_with_modules(limits, host, modules) {
+        Ok(rt) => rt,
+        Err(e) => {
+            shared.reply_start(Err(e));
+            exit_now()
+        }
+    };
+    shared.reply_start(Ok(()));
+
+    {
+        let shared = shared.clone();
+        let rt = rt.clone();
+        let handle = tasks.handle().clone();
+        let spawned = std::thread::Builder::new()
+            .name("pidroid-alive".into())
+            .spawn(move || loop {
+                std::thread::sleep(HEARTBEAT);
+                if shared.in_flight.load(Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                if !handle.block_on(rt.ping()) {
+                    exit_now();
+                }
+                shared.send(RuntimeChild::Alive, &Message::default());
+            });
+        if spawned.is_err() {
+            exit_now();
+        }
+    }
+
+    let mut last_id = 0u64;
+    loop {
+        let (msg, body) = match read_runtime::<RuntimeCore>(&mut input) {
+            Ok(frame) => frame,
+            Err(_) => exit_now(),
+        };
+        let request = match &msg {
+            RuntimeCore::LoadModule { id, .. }
+            | RuntimeCore::LoadBytecode { id, .. }
+            | RuntimeCore::Call { id, .. } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = request {
+            if id <= last_id {
+                exit_now();
+            }
+            last_id = id;
+            shared.in_flight.fetch_add(1, Ordering::SeqCst);
+        }
+        let run =
+            |id: u64, op: futures::future::BoxFuture<'static, Result<Message, RuntimeError>>| {
+                let shared = shared.clone();
+                let rt = rt.clone();
+                tasks.spawn(async move {
+                    let res = op.await;
+                    shared.reply(&rt, id, res);
+                    shared.in_flight.fetch_sub(1, Ordering::SeqCst);
+                });
+            };
+        match msg {
+            RuntimeCore::LoadModule {
+                id,
+                name,
+                source,
+                bundled,
+            } => {
+                let rt = rt.clone();
+                run(
+                    id,
+                    async move {
+                        rt.load_module_with(&name, source, trust(bundled))
+                            .await
+                            .map(|()| Message::default())
+                    }
+                    .boxed(),
+                );
+            }
+            RuntimeCore::LoadBytecode { id, name, bundled } => {
+                let rt = rt.clone();
+                run(
+                    id,
+                    async move {
+                        let bytes = own_bytecode(&name).map_err(RuntimeError::Js)?;
+                        rt.load_bytecode(&name, bytes, trust(bundled))
+                            .await
+                            .map(|()| Message::default())
+                    }
+                    .boxed(),
+                );
+            }
+            RuntimeCore::Call { id, module, export } => {
+                let rt = rt.clone();
+                run(
+                    id,
+                    async move { rt.call(&module, &export, body).await }.boxed(),
+                );
+            }
+            RuntimeCore::HostReply { id, result } => {
+                let waiter = shared
+                    .host_waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                match waiter {
+                    Some(tx) => {
+                        let _ = tx.send((result, body));
+                    }
+                    None => exit_now(),
+                }
+            }
+            answer @ (RuntimeCore::ModuleReply { .. } | RuntimeCore::Resolved { .. }) => {
+                let id = match &answer {
+                    RuntimeCore::ModuleReply { id, .. } | RuntimeCore::Resolved { id, .. } => *id,
+                    _ => unreachable!(),
+                };
+                let waiting = shared
+                    .module_waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                match waiting {
+                    Some((want, tx)) if want == id => {
+                        let _ = tx.send(answer);
+                    }
+                    _ => exit_now(),
+                }
+            }
+            RuntimeCore::Start { .. } | RuntimeCore::Shutdown => exit_now(),
+        }
+    }
+}
+
+impl RuntimeShared {
+    /// Answers `Start` (request 0).
+    fn reply_start(&self, res: Result<(), RuntimeError>) {
+        let result = res.map_err(wire_error);
+        let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        if write_runtime(
+            &mut *out,
+            RuntimeChild::CallReply { id: 0, result },
+            &Message::default(),
+        )
+        .is_err()
+        {
+            exit_now();
+        }
+    }
+}
+
+/// Test hooks only: the hostile modes of `pidroid-runtime hostile-runtime <case>`. Each answers
+/// `Start`, then breaks the runtime protocol in its own way once the core sends a `Call`.
+#[cfg(feature = "test-hooks")]
+pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
+    let mut input = input;
+    let mut output = output;
+    let host = match read_runtime::<RuntimeCore>(&mut input) {
+        Ok((RuntimeCore::Start { host, .. }, _)) => host,
+        _ => exit_now(),
+    };
+    fn send_to(output: &mut File, msg: RuntimeChild, body: Message) {
+        if write_runtime(output, msg, &body).is_err() {
+            exit_now();
+        }
+    }
+    send_to(
+        &mut output,
+        RuntimeChild::CallReply {
+            id: 0,
+            result: Ok(()),
+        },
+        Message::default(),
+    );
+    let mut broke = false;
+    loop {
+        let Ok((msg, _)) = read_runtime::<RuntimeCore>(&mut input) else {
+            exit_now()
+        };
+        let RuntimeCore::Call { id, .. } = msg else {
+            continue;
+        };
+        if broke {
+            continue;
+        }
+        broke = true;
+        let mut send = |msg: RuntimeChild, body: Message| send_to(&mut output, msg, body);
+        match case {
+            // Never answers, never pings.
+            "silent" => {}
+            // A host function the core never listed.
+            "unknown-host" => send(
+                RuntimeChild::HostCall {
+                    id: 1,
+                    name: "no-such-host".into(),
+                },
+                Message::json("[]"),
+            ),
+            // A reply to a request the core never made.
+            "reply-id-mismatch" => send(
+                RuntimeChild::CallReply {
+                    id: id + 1000,
+                    result: Ok(()),
+                },
+                Message::json("null"),
+            ),
+            // The same host call id twice.
+            "host-id-reuse" => {
+                let name = host.first().cloned().unwrap_or_default();
+                let call = || RuntimeChild::HostCall {
+                    id: 1,
+                    name: name.clone(),
+                };
+                send(call(), Message::json("[]"));
+                send(call(), Message::json("[]"));
+            }
+            // A reply whose head lists more buffer bytes than one message may carry.
+            "oversize-reply" => {
+                let head = serde_json::json!({
+                    "msg": {"Head": {"msg": {"CallReply": {"id": id, "result": {"Ok": null}}},
+                                     "parts": [0, crate::runtime::MAX_CALL_BYTES + 1]}},
+                    "bufs": []
+                });
+                let _ = write_frame(&mut output, &head["msg"], &[]);
+            }
+            _ => exit_now(),
+        }
     }
 }

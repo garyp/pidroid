@@ -14,7 +14,8 @@ use pidroid_core::broker::{
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtensionStore, Snapshot};
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::runtime::Message;
+use pidroid_core::runtime::{Message, QuickJsFactory, RuntimeFactory};
+use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
 use serde_json::{json, Value};
 
@@ -236,13 +237,29 @@ pub fn non_chat_path(m: &RowModel) -> Option<String> {
     Some(format!("{}/{suffix}", base.path().trim_end_matches('/')))
 }
 
+/// The environment variable that picks the agent tests' runtime factory ([`factory`]).
+pub const TEST_RUNTIME_VAR: &str = "PIDROID_TEST_RUNTIME";
+
+/// The runtime factory the agent tests boot on: with `PIDROID_TEST_RUNTIME=remote`, each runtime
+/// runs in a `pidroid-runtime` child ([`RemoteFactory`] over the desktop spawner); otherwise in
+/// process ([`QuickJsFactory`]). [`test_config`] sets it; tests that wrap a factory wrap this one.
+pub fn factory() -> Arc<dyn RuntimeFactory> {
+    match std::env::var(TEST_RUNTIME_VAR).as_deref() {
+        Ok("remote") => Arc::new(RemoteFactory::new(Arc::new(
+            DesktopSpawner::beside_current_exe(),
+        ))),
+        Ok("" | "in-process") | Err(_) => Arc::new(QuickJsFactory),
+        Ok(other) => panic!("{TEST_RUNTIME_VAR}={other}: expected remote or in-process"),
+    }
+}
+
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
 pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
     Arc::new(FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).unwrap())
 }
 
-/// The config every integration test boots an [`pidroid_core::agent::Agent`] with: data under
-/// `dir`, the dummy key [`TEST_KEY`] stored as the [`keyed_row`]'s key under a `FileKeyCipher`
+/// The config every integration test boots an [`pidroid_core::agent::Agent`] with: the runtime
+/// [`factory`] picks, data under `dir`, the dummy key [`TEST_KEY`] stored as the [`keyed_row`]'s key under a `FileKeyCipher`
 /// in `dir`, requests for every built-in origin rewritten to `mock_origin` (a loopback mock)
 /// and fast retries.
 ///
@@ -287,6 +304,7 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
         .map(|o| (o.to_string(), mock_origin.to_string()))
         .collect();
     cfg.retry_base_delay_ms = Some(100);
+    cfg.runtime_factory = factory();
     // Desktop only: skip the per-file `/resources` fsync (about a second per start).
     cfg.debug_skip_resources_sync = true;
     cfg

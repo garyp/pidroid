@@ -1,6 +1,7 @@
-//! The JS runtime in a child process (Phase 4, W1). Part A: [`ProcessSandbox`] runs each sandbox
-//! job (an extension's tests) in a fresh `pidroid-runtime` child, which the core kills at the
-//! job's wall and on any breach. The pattern is codemode's ([`crate::codemode`]):
+//! The JS runtime in a child process (Phase 4, W1 and W4). Part A: [`ProcessSandbox`] runs each
+//! sandbox job (an extension's tests) in a fresh `pidroid-runtime` child, which the core kills at
+//! the job's wall and on any breach. Part B: [`RemoteFactory`] runs the agent's runtime in one
+//! (its own module doc). The pattern is codemode's ([`crate::codemode`]):
 //!
 //! - **desktop, the CLI and tests:** [`DesktopSpawner`], the `pidroid-runtime` binary of the
 //!   `pidroid-runtime` crate, which never depends on this one;
@@ -13,6 +14,7 @@
 //! [`STOPPED_UNEXPECTEDLY`].
 
 mod desktop;
+mod remote;
 
 use std::fs::File;
 use std::sync::Arc;
@@ -25,6 +27,7 @@ use pidroid_runtime::wire::{
 };
 
 pub use desktop::{DesktopSpawner, RUNTIME_CHILD_EXE, RUNTIME_CHILD_MEMORY_BYTES};
+pub use remote::{remote_wall, RemoteFactory, RemoteRuntime, MIN_REMOTE_WALL};
 pub(crate) use desktop::{beside_current_exe, spawn_capped};
 
 /// Why a sandbox job failed when its child broke the protocol or died.
@@ -37,7 +40,7 @@ pub const NO_HOST_FUNCTIONS: &str = "a sandbox job in a child process takes no h
 pub enum ChildKind {
     /// One sandbox job ([`ProcessSandbox`]).
     Sandbox,
-    /// The agent's runtime (Task 10).
+    /// The agent's runtime ([`RemoteFactory`]).
     Runtime,
 }
 

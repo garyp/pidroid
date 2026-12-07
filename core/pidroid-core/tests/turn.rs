@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
 use pidroid_core::runtime::{
-    AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
-    RuntimeLimits,
+    AgentRuntime, HostTable, ModuleSource, RuntimeError, RuntimeFactory, RuntimeLimits,
 };
 use pidroid_core::secrets::SecretError;
 use test_support::{ScriptedServer, Step};
@@ -324,7 +323,7 @@ impl RuntimeFactory for GatedFactory {
             self.entered.notify_one();
             let _ = self.release.lock().unwrap().recv();
         }
-        QuickJsFactory.spawn(limits, host, modules)
+        common::factory().spawn(limits, host, modules)
     }
 }
 

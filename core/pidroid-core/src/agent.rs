@@ -342,7 +342,10 @@ pub struct AgentConfig {
     /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
     /// a small value so retried 429/529 responses do not slow them down.
     pub retry_base_delay_ms: Option<u32>,
-    /// Makes the agent's runtimes (one at start, one after each discard).
+    /// Makes the agent's runtimes (one at start, one after each discard). Default: in process
+    /// ([`QuickJsFactory`]). [`crate::runtime_child::RemoteFactory`] runs each in a child process
+    /// (Part B); a runtime that cannot start fails the start or restart, and nothing falls back
+    /// to another factory.
     pub runtime_factory: Arc<dyn RuntimeFactory>,
     /// Wall time and the local day, shared by the broker and the model budget.
     pub clock: Arc<dyn Clock>,
