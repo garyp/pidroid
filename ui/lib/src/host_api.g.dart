@@ -480,6 +480,46 @@ class PidroidHostApi {
     )
     ;
   }
+
+  /// Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
+  /// default browser when none supports them, and starts `SignInService` (a short foreground
+  /// service, notification `Signing in to <title>…`). Only `https://` URLs, and in debug
+  /// builds `http://127.0.0.1:<port>/…`, are opened. Fails `no_browser` (no app can open it)
+  /// or `host`.
+  Future<void> openSignIn(String url, String title) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.openSignIn$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[url, title]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  /// Stops `SignInService`; a no-op when it already stopped.
+  Future<void> endSignIn() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.endSignIn$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
 }
 
 /// What the Android host pushes to the UI.

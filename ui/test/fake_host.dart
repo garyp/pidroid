@@ -25,6 +25,9 @@ class FakeHost implements Host {
   HostError? copyError;
   HostError? shareError;
 
+  /// Thrown by [openSignIn]; e.g. `HostError('no browser', code: 'no_browser')`.
+  HostError? signInError;
+
   @override
   Future<String?> takeRoute() async {
     final r = pendingRoute;
@@ -116,5 +119,16 @@ class FakeHost implements Host {
   Future<void> shareFile(String path, String mime) async {
     calls.add('shareFile($path, $mime)');
     if (shareError case final e?) throw e;
+  }
+
+  @override
+  Future<void> openSignIn(String url, String title) async {
+    calls.add('openSignIn($url, $title)');
+    if (signInError case final e?) throw e;
+  }
+
+  @override
+  Future<void> endSignIn() async {
+    calls.add('endSignIn');
   }
 }

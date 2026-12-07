@@ -47,6 +47,28 @@
             android:name=".restore.RestoreActivity"
             android:exported="false"
             android:process=":restore" />
+        <!-- Provider sign-in (plan 2h Task 10): a short foreground service that keeps the process
+             alive while the browser is up; started by HostChannel.openSignIn. -->
+        <service
+            android:name=".signin.SignInService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <!-- The success page's "Return to PiDroid" link. Exported because a browser opens it; it
+             has no UI and ignores the incoming intent (SignInReturn). -->
+        <activity
+            android:name=".signin.SignInReturnActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="pidroid"
+                    android:host="sign-in-done" />
+            </intent-filter>
+        </activity>
         <!-- Started and stopped only by the wake plan Rust computes (Waker). -->
         <service
             android:name=".lifecycle.AgentService"

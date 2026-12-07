@@ -68,13 +68,24 @@ abstract interface class Host {
   /// Shows the share chooser for [path] (a staged conversation export) as [mime]. Throws
   /// [HostError] (`Open PiDroid to share.` when no activity is resumed).
   Future<void> shareFile(String path, String mime);
+
+  /// Opens the sign-in page [url] in a Custom Tab (the default browser without one) and starts
+  /// the short foreground service that keeps the process alive meanwhile; [title] is the
+  /// provider's name. Throws [HostError] (`code` `no_browser` when no app can open it).
+  Future<void> openSignIn(String url, String title);
+
+  /// Stops the sign-in foreground service (a no-op when it already stopped).
+  Future<void> endSignIn();
 }
 
 /// A failed host call; [message] is for the user.
 class HostError implements Exception {
-  const HostError(this.message, {this.cancelled = false});
+  const HostError(this.message, {this.cancelled = false, this.code});
 
   final String message;
+
+  /// The host's error code (`host`, `cancelled`, `no_browser`), as the platform sent it.
+  final String? code;
 
   /// The user closed a picker without choosing: nothing to show.
   final bool cancelled;
@@ -102,7 +113,11 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
     try {
       return await call();
     } on PlatformException catch (e) {
-      throw HostError(e.message ?? e.code, cancelled: e.code == 'cancelled');
+      throw HostError(
+        e.message ?? e.code,
+        cancelled: e.code == 'cancelled',
+        code: e.code,
+      );
     }
   }
 
@@ -158,4 +173,11 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
   @override
   Future<void> shareFile(String path, String mime) =>
       _guard(() => _api.shareFile(path, mime));
+
+  @override
+  Future<void> openSignIn(String url, String title) =>
+      _guard(() => _api.openSignIn(url, title));
+
+  @override
+  Future<void> endSignIn() => _guard(_api.endSignIn);
 }

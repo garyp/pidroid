@@ -322,6 +322,16 @@ interface PidroidHostApi {
    * when no activity of the app is resumed.
    */
   fun shareFile(path: String, mime: String)
+  /**
+   * Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
+   * default browser when none supports them, and starts `SignInService` (a short foreground
+   * service, notification `Signing in to <title>…`). Only `https://` URLs, and in debug
+   * builds `http://127.0.0.1:<port>/…`, are opened. Fails `no_browser` (no app can open it)
+   * or `host`.
+   */
+  fun openSignIn(url: String, title: String)
+  /** Stops `SignInService`; a no-op when it already stopped. */
+  fun endSignIn()
 
   companion object {
     /** The codec used by PidroidHostApi. */
@@ -571,6 +581,41 @@ interface PidroidHostApi {
             val mimeArg = args[1] as String
             val wrapped: List<Any?> = try {
               api.shareFile(pathArg, mimeArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.openSignIn$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val urlArg = args[0] as String
+            val titleArg = args[1] as String
+            val wrapped: List<Any?> = try {
+              api.openSignIn(urlArg, titleArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.endSignIn$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.endSignIn()
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

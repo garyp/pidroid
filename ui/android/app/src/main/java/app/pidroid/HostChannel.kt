@@ -1,7 +1,10 @@
 package app.pidroid
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -14,10 +17,14 @@ import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
 import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
+import app.pidroid.signin.SignInService
+import app.pidroid.signin.SignInUrl
 import io.flutter.plugin.common.BinaryMessenger
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -221,6 +228,41 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
         // The chooser starts only from the resumed activity, on this (main) thread.
         if (!ResumedActivity.start(DeviceProvider.buildShareIntent(app, args))) throw failure("Open PiDroid to share.")
     }
+
+    /**
+     * Provider sign-in (plan 2h Task 10): starts [SignInService], then opens [url] in a Custom
+     * Tab, or in the default browser when none supports them. Runs on the main thread, from the
+     * visible activity (a foreground service may only start from one). With no app to open
+     * it, the service is stopped again and the error is `no_browser`.
+     */
+    override fun openSignIn(url: String, title: String) {
+        val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (!SignInUrl.allowed(url, debug)) throw failure("Not a sign-in address.")
+        if (!ResumedActivity.any()) throw failure("Open PiDroid to sign in.")
+        val uri = Uri.parse(url)
+        try {
+            SignInService.start(activity, title)
+        } catch (e: RuntimeException) {
+            throw failure("Could not start the sign-in service: ${e.message ?: e}")
+        }
+        try {
+            if (CustomTabsClient.getPackageName(activity, null) != null) {
+                CustomTabsIntent.Builder().build().launchUrl(activity, uri)
+            } else {
+                activity.startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE),
+                )
+            }
+        } catch (e: ActivityNotFoundException) {
+            SignInService.stop(activity)
+            throw FlutterError("no_browser", "no browser", null)
+        } catch (e: RuntimeException) {
+            SignInService.stop(activity)
+            throw failure("Could not open the browser: ${e.message ?: e}")
+        }
+    }
+
+    override fun endSignIn() = SignInService.stop(activity)
 
     /**
      * Opens a picker with [launch], unless the one [pending] answers is already up; on false,

@@ -35,6 +35,7 @@ import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertNative
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.AgentService
+import app.pidroid.signin.SignInService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
 import app.pidroid.lifecycle.UserStop
@@ -166,6 +167,7 @@ object SelfTest {
         "lifecycle" to listOf(
             "active_turn_arms_heartbeat" to ::activeTurnArmsHeartbeat,
             "idle_stops_service" to ::idleStopsService,
+            "signInService" to ::signInService,
             "clock_matches_platform" to ::clockMatchesPlatform,
             "boot_rearms_alarm" to ::bootRearmsAlarm,
             "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
@@ -586,6 +588,26 @@ object SelfTest {
         check(out.getString("outcome") == "answered") { "turn: $out" }
         waitFor(5_000, "stopped service, released wakelock and no alarm") {
             !AgentService.running && !Waker.wakelockHeld() && !Waker.isArmed(ctx.context)
+        }
+    }
+
+    /**
+     * Plan 2h Task 10 (C4): the sign-in service goes foreground (its `sign-in` notification is
+     * posted) through the helper `HostChannel.openSignIn` uses, and `endSignIn`'s stop ends it.
+     */
+    private fun signInService(ctx: Ctx) {
+        val app = ctx.context
+        val nm = app.getSystemService(NotificationManager::class.java)
+        fun posted() = nm.activeNotifications.any { it.notification.channelId == SignInService.CHANNEL }
+        try {
+            SignInService.start(app, "TestProvider")
+            waitFor(5_000, "sign-in service foreground with its notification") { SignInService.running && posted() }
+            val n = nm.activeNotifications.first { it.notification.channelId == SignInService.CHANNEL }.notification
+            check(n.extras.getString(Notification.EXTRA_TITLE) == "Signing in to TestProvider…") { "title: ${n.extras}" }
+            SignInService.stop(app)
+            waitFor(5_000, "sign-in service stopped, notification gone") { !SignInService.running && !posted() }
+        } finally {
+            SignInService.stop(app)
         }
     }
 

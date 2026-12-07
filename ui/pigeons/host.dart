@@ -6,7 +6,7 @@
 // The output (lib/src/host_api.g.dart, android/.../HostApi.g.kt) is committed; scripts/test.sh
 // fails when it is stale. Kotlin implements [PidroidHostApi] in HostChannel.kt, which keeps the
 // security rules (Routes, isPickedTarget, F2 share-in URIs); failures are
-// `FlutterError("host" | "cancelled", <message for the user>)`.
+// `FlutterError("host" | "cancelled" | "no_browser", <message for the user>)`.
 import 'package:pigeon/pigeon.dart';
 
 @ConfigurePigeon(
@@ -93,6 +93,16 @@ abstract class PidroidHostApi {
   /// through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
   /// when no activity of the app is resumed.
   void shareFile(String path, String mime);
+
+  /// Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
+  /// default browser when none supports them, and starts `SignInService` (a short foreground
+  /// service, notification `Signing in to <title>…`). Only `https://` URLs, and in debug
+  /// builds `http://127.0.0.1:<port>/…`, are opened. Fails `no_browser` (no app can open it)
+  /// or `host`.
+  void openSignIn(String url, String title);
+
+  /// Stops `SignInService`; a no-op when it already stopped.
+  void endSignIn();
 }
 
 /// What the Android host pushes to the UI.

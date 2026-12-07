@@ -148,6 +148,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
     implementation("androidx.core:core:1.19.1")
+    // Provider sign-in: the Custom Tab (HostChannel.openSignIn).
+    implementation("androidx.browser:browser:1.10.0")
     testImplementation("junit:junit:4.13.2")
 }
 
