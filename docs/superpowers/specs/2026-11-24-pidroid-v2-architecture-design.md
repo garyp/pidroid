@@ -246,9 +246,9 @@ These are guidelines, revisable during implementation (OD-18).
 
 ### 7.1 Process and lifecycle
 
-- **Processes.** One app process holds the UI, the Rust core and the agent runtime. The existing downloader keeps its separate `:downloader` process, because a Task-Manager "Stop" kills the job's whole process.
-  - Phase 4 moves the agent runtime into an `isolatedProcess` service ([§7.3](#73-security-boundary-and-capability-broker)).
-  - The cost of that split (added cross-process overhead per turn, guideline <100 ms) is measured on device at the start of Phase 4; if it is over budget, storage calls are batched (one message per Durable commit). Until then only the message-only interface is required.
+- **Processes.** One app process holds the UI and the Rust core; the agent runtime runs in an isolated child since Phase 4 (below). The existing downloader keeps its separate `:downloader` process, because a Task-Manager "Stop" kills the job's whole process.
+  - Since Phase 4 the agent runtime runs in an `isolatedProcess` service (`RuntimeService`, process `:runtime`; desktop: the `pidroid-runtime` binary), which talks to the core only through framed messages on two pipes; extension tests run in such a child too ([§7.3](#73-security-boundary-and-capability-broker), [§7.8](#78-code-execution)). The child has no data directory, keys or sign-ins; a dead child is discarded and the Harness reopens in a fresh one. With `test-hooks` the runtime can still run in-process, for tests only.
+  - The split's cost was measured in Phase 4 (Task 11) on two fresh run.cloud emulators (API 36), against the guideline of <100 ms added per turn: the turn-T delay p50/p95 moved by −1.9 to +2.2 ms (gate ≤ 16 ms), the first token by −1.0 to +3.1 ms (gate ≤ 50 ms), the core-side cost of a turn T by +11.7 and +12.3 ms (565 host calls, 0.021 ms each), a preinstalled boot by +135 to +162 ms and memory by +29 to +39 MiB (child PSS plus the main process's change). **Decision: go, with no batching; provisional until the Pixel run** (release checklist item 38), which can reverse it. If the phone shows a cost the emulator hid, batching storage calls (one message per Durable commit) is the first lever. Details: `docs/perf/2026-12-07-phase4-split.md`.
 - **Foreground service.** Type `specialUse`.
   - It runs while work is active **or** the earliest `at` is within 2 minutes, a grace window that avoids start/stop churn on short sleeps. Otherwise it stops.
   - No overlay and no hidden WebView.
@@ -336,7 +336,7 @@ These are recorded in [§9](#9-risks-and-mitigations).
 - **Install control and pins are integrity controls, not security.** They stop accidents and bugs from loading unreviewed code through the official loader. A compromised runtime can still `eval` code and register it in Durable's registry.
 - **The runtime can rewrite its own Durable state.** This is recoverable via export/restore and visible via audit, but not prevented.
 - **Any future conversation tag would be advisory** (it would come from the runtime). Privacy labels (OD-15) or other enforcement need Rust-derived conversation identity, or must accept that labels are advisory. v1 has no conversation tag.
-- **A memory-safety bug in the C engine** would expose the Rust core while the runtime is in-process. The Phase 4 process split mitigates this.
+- **A memory-safety bug in the C engine** no longer exposes the Rust core: since Phase 4 the engine runs in an `isolatedProcess` child ([§7.1](#71-process-and-lifecycle)) with no data directory, keys or sign-ins, and the core reads its frames as hostile (bounded sizes, a silence wall, kill on any violation; adversarial class E). Such a bug gains only what the runtime already has: its grants, through the same checks. The decision is provisional until the Pixel run (release checklist item 38).
 
 #### Future layer (OD-14)
 
@@ -357,7 +357,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `device:share`, `device:intents.open` | ask |
 | `device:notify.post` | allow |
 | `model:<provider>` | allow for each provider with a model route (every shipped built-in with a key, every saved custom provider; plan 2g) |
-| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (as Rust read it from the server's `tools/list` answer; per server, the user can turn this off). The card shows the call's arguments. |
+| `mcp:<server>/<tool>` | ask (Phase 4). Per server, the user can opt in to "Allow read-only tools without asking": the tools the server annotates read-only (as Rust read them from its `tools/list` answer) then run without a card, pinned in Rust to a digest of the tools and instructions the server page showed. When the server's tools or instructions change, the pins drop, every tool asks again, and the Inbox says so. The card shows the call's arguments. |
 
 The following are **core-only**: install or enable extensions, approve, turn on or off, import and delete skills, create pins, and change grants or secrets. They change only through the trusted UI.
 
@@ -563,9 +563,11 @@ An append-only table, viewable in Settings → Activity, records:
 
 ### 7.8 Code execution
 
-**Sandbox runtime.** Scratch computation and extension test runs execute in a **separate sandbox runtime**: a distinct engine instance with its own heap, memory limit and interrupt handler, created by the Rust core. Codemode scripts run in their own processes instead (below).
+**Sandbox runtime.** Scratch computation and extension test runs execute in a **separate sandbox runtime**: a distinct engine instance with its own heap, memory limit and interrupt handler. Since Phase 4 (W1, Part A of the split) extension tests run it in an isolated child process (`ProcessSandbox`: Android's `RuntimeService` instance `sandbox_<n>`, the `pidroid-runtime` binary on desktop), never in the core's address space, under a 30 s wall the core enforces by a kill and a 1 MiB report cap. Codemode scripts run in their own processes too (below).
 
 **Codemode implementation.** The script VM runs outside the agent runtime, with tool calls relayed to it, so the agent stays responsive. Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on a native QuickJS VM, each script in its own killable process (Android: an isolatedProcess service, as the converter; owner, 2026-12-02), with a compute-time limit (spike record in the 2c plan). The process (`pidroid-codemode`; on Android the `:codemode` service) is fresh for each script and never reused, and its pipes to the core are its only channel. The VM is not a sandbox-runtime job, though it reuses that runtime's pieces (a capped allocator, a fresh engine per run, no host table). Replay uses upstream's session-side journal and fingerprint, unmodified. Neither option triggers a switch to V8.
+
+The options plan 2c weighed (A′, chosen above, is A's upstream sandbox and prelude on a native VM in its own process, not on the sandbox thread):
 
 | | A. Upstream `RemoteCodemodeSandbox` + PiDroid `remote` running the upstream `/portable` VM core on the sandbox thread | B. Native second rquickjs runtime + PiDroid `CodemodeSandbox` |
 |---|---|---|
@@ -574,7 +576,7 @@ An append-only table, viewable in Settings → Activity, records:
 | Speed | Two interpreter layers; expected slower | Expected faster |
 | Isolation | Wasm memory isolation | Separate heap |
 
-**Extension tests** run in the same native sandbox runtime with the real Durable and mocked `pidroid:*` modules. Phase 2 entry criteria: a reference extension's test suite runs there within 10 s, and a codemode script replays correctly after a kill while the agent runtime stays responsive.
+**Extension tests** run in that sandbox runtime, in its isolated child, with the real Durable and mocked `pidroid:*` modules. Phase 2 entry criteria: a reference extension's test suite runs there within 10 s, and a codemode script replays correctly after a kill while the agent runtime stays responsive.
 
 **Codemode defaults.** Codemode is the default way to chain tools on cloud models. Its default for local models comes from Phase 3 benchmarks.
 
@@ -679,7 +681,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 ### Process layout (proposal, under OD-13)
 
-- **Chosen: a message-only interface from v1, with the split in Phase 4.** Its cost is measured in Phase 1. The inference split happens only if the data warrants it.
+- **Chosen: a message-only interface from v1, with the split in Phase 4.** Its cost was measured in Phase 4 (spike 0.1 in Phase 0/1 measured only the in-process overhead): on two emulators the split added at most 2.2 ms to a turn's delay, 3.1 ms to the first token and about 12 ms of core-side cost per turn T, against a 100 ms guideline ([§7.1](#71-process-and-lifecycle)). Decision: go, built in Phase 4, provisional until the Pixel run. The inference split happens only if the data warrants it.
 - **Rejected:**
   - **Split from day one:** costs IPC and lifecycle code before there is any data on whether it is needed.
   - **Separate inference process:** same cost. The single process does put engine memory bugs and inference crashes in the Rust core's crash domain, and that risk is accepted for now.
@@ -723,41 +725,60 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 ## 9. Risks and mitigations
 
-| Risk | Kind | Mitigation |
-|---|---|---|
-| Pi Durable API churn | Dependency | Exact pins; `harness-adapter`; Durable's conformance suites on upgrade; vendor if an upgrade breaks conformance |
-| A Durable upgrade breaks installed extensions | Dependency | Re-run extension tests when the bundled Durable version changes; disable failures with an Inbox notice |
-| A Durable storage migration runs with no prior backup | Data | Accepted gap (OD-17); manual export before updating; schema-versioned backup is "Later" |
-| Pi Durable or its dependencies need something QuickJS lacks | Dependency | Spike 0.1 gates; polyfill; V8 fallback |
-| V8 also fails | Dependency | Stop and revisit where the agent runs ([§8](#8-alternatives-considered)) |
-| `llrt_modules` (beta) won't build | Build | PiDroid's own Rust shims |
-| A2UI packages are 0.x | Dependency | Exact pins; renderer fixture tests |
-| Express parsing is slow on QuickJS | Performance | Spike 0.1 measures; fall back to direct JSON |
-| The runtime sends malicious SQL | Security | One file per connection; SQLite authorizer; size caps; audit; adversarial tests |
-| A memory-safety bug in the engine exposes the Rust core before the split | Security | Accepted until Phase 4 (before public release), when the runtime is split out |
-| A buggy extension damages data (no per-extension enforcement) | Security | `ask` approvals; audit; export/restore; advisory layer "Later" (OD-14) |
-| The runtime rewrites its own state | Security | `policy.db` out of reach; audit; export/restore |
-| A secret is exfiltrated through placeholders | Security | Placeholders substituted only in their binding's header, toward bound origins; refused elsewhere |
-| A provider changes its auth convention, or signs requests | Dependency | Binding presets per API type, tests against recorded requests, pins; request-signing providers out of scope |
-| Prompt injection exfiltrates data via granted origins | Security | Per-origin grants; `ask` defaults; SSRF filter; audit; privacy labels "Later"; no body binding for write approvals (accepted) |
-| Approval fatigue | UX / security | Default grant modes ([§7.3](#73-security-boundary-and-capability-broker)); time-boxed or "always" scoping |
-| Install control and pins can be bypassed by a compromised runtime (`eval` + registry) | Security | Accepted: integrity controls, not a security boundary; Rust grants still apply |
-| Power loss can lose the newest commit (`synchronous=NORMAL`) and repeat a side effect | Data | Accepted. Side-effecting built-ins are not `replay: "safe"`, and external effects carry idempotency keys where the service supports them; revisit `FULL` if it matters |
-| Approval from the lock screen | Security | Notification actions require device unlock |
-| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Rust-enforced daily request and byte cap on every request to a model-provider origin, whatever JS path sends it; 80% alert; spend shown from Durable usage |
-| An MCP server's tools all share one origin | Security | One capability per MCP tool (`mcp:<server>/<tool>`), `ask` unless annotated read-only |
-| Port squatting after an Anytype logout: the listener closes when the account stops, and a local app that binds that loopback port before PiDroid notices receives the Anytype key on PiDroid's next request (the key is reused after the next sign-in) | Security | The key is dropped on any loss signal before the next hop; the bridge port check before each MCP `initialize` (the window is one MCP session); unbind while idle. Closing it needs a bridge change (a listener-close signal or key rotation), an owner item; recorded in `docs/release/known-limits.md` (Anytype phase, Risk 1) |
-| `storage_failed` | Reliability | Reopen with backoff (3 attempts), then a terminal state with an Inbox notice and export |
-| A task keeps crashing or restarting | Reliability | Durable's `restartLimit` faults it; Inbox shows it with Retry; the user can disable its extension |
-| A disabled extension leaves tasks blocked | Reliability | Inbox action aborts its blocked tasks |
-| A long background local generation delays foreground work (Phase 3) | UX | Capped length for background local generations |
-| `task_outdated` (a task kind removed) | Reliability | Durable marks the task outdated; the Inbox shows it; roll back the extension |
-| An inference crash or memory kill takes down the Rust core | Reliability | Durable resume; step-down retry; inference split if spike 3.2 warrants it |
-| Recovery is delayed under Doze | Reliability | Heartbeat alarm; Doze-forced test |
-| The process split is too slow | Performance | Measured at the start of Phase 4; batching storage calls |
-| On-device models fail the gates | Product | Ship only what passes; cloud remains |
-| Play policy (`specialUse`, exact alarms; notification listener later) | Distribution | Sideload/Obtainium now; review in Phase 4 |
-| One device, one writer per database, the model memory ceiling | Scalability | Accepted for v1; sync is "Later"; spike 3.2 sizes models |
+| Risk | Kind | Mitigation | Phase 4 re-assessment (W12) |
+|---|---|---|---|
+| Pi Durable API churn | Dependency | Exact pins; `harness-adapter`; Durable's conformance suites on upgrade; vendor if an upgrade breaks conformance | — |
+| A Durable upgrade breaks installed extensions | Dependency | Re-run extension tests when the bundled Durable version changes; disable failures with an Inbox notice | — |
+| A Durable storage migration runs with no prior backup | Data | Accepted gap (OD-17); manual export before updating; schema-versioned backup is "Later" | **Closed by W10** (Phase 4b Task 5): before a newer Durable opens `harness.db`, the core copies it to `backups/pre-durable-<version>/` (one generation) and audits it; Settings → Backup can restore that copy; the `datadir-2.0.0` fixture test opens release data. Narrowed to Durable's `harness.db` (D18). A restored older export migrates with no backup, since the archive is the copy (F32, Known limits) |
+| Pi Durable or its dependencies need something QuickJS lacks | Dependency | Spike 0.1 gates; polyfill; V8 fallback | — |
+| V8 also fails | Dependency | Stop and revisit where the agent runs ([§8](#8-alternatives-considered)) | — |
+| `llrt_modules` (beta) won't build | Build | PiDroid's own Rust shims | — |
+| A2UI packages are 0.x | Dependency | Exact pins; renderer fixture tests | — |
+| Express parsing is slow on QuickJS | Performance | Spike 0.1 measures; fall back to direct JSON | — |
+| The runtime sends malicious SQL | Security | One file per connection; SQLite authorizer; size caps; audit; adversarial tests | — |
+| A memory-safety bug in the engine exposes the Rust core before the split | Security | Accepted until Phase 4 (before public release), when the runtime is split out | **Closed by W1 and W4 Part B (go)**: extension tests and the agent runtime run in `isolatedProcess` children; class E reads every frame as hostile. Provisional until the Pixel run (item 38) |
+| A buggy extension damages data (no per-extension enforcement) | Security | `ask` approvals; audit; export/restore; advisory layer "Later" (OD-14) | **Stands** (OD-14). W10's backup and the class G restore check reduce the cost |
+| The runtime rewrites its own state | Security | `policy.db` out of reach; audit; export/restore | **Stands.** Class G checks that the runtime cannot change core state (grants, settings, extensions) or core-only operations |
+| A secret is exfiltrated through placeholders | Security | Placeholders substituted only in their binding's header, toward bound origins; refused elsewhere | — |
+| A provider changes its auth convention, or signs requests | Dependency | Binding presets per API type, tests against recorded requests, pins; request-signing providers out of scope | — |
+| Prompt injection exfiltrates data via granted origins | Security | Per-origin grants; `ask` defaults; SSRF filter; audit; privacy labels "Later"; no body binding for write approvals (accepted) | **Stands, narrowed**: MCP asks by default and read-only auto-allow is pinned (W3); class A shows nothing leaves to an ungranted origin (F3(c) fixed a tag-only provider claim). Standing grants and a keyless custom provider's route are in Known limits |
+| Approval fatigue | UX / security | Default grant modes ([§7.3](#73-security-boundary-and-capability-broker)); time-boxed or "always" scoping | **Stands to Phase 10.** MCP asks by default; opt-in auto-allow is pinned to the tools and instructions shown. W16 counts cards per journey (`docs/perf/2026-12-08-phase4-cards.md`) |
+| Install control and pins can be bypassed by a compromised runtime (`eval` + registry) | Security | Accepted: integrity controls, not a security boundary; Rust grants still apply | **Stands.** W14 makes a cut diff explicit ("Install without seeing <N> lines"). Re-assess in Phase 11 |
+| Power loss can lose the newest commit (`synchronous=NORMAL`) and repeat a side effect | Data | Accepted. Side-effecting built-ins are not `replay: "safe"`, and external effects carry idempotency keys where the service supports them; revisit `FULL` if it matters | **Stands** until a write-capable device provider ships (after Phase 6), with the 2c residual restart windows |
+| Approval from the lock screen | Security | Notification actions require device unlock | — |
+| Cloud spend runs away (background loops, injection, buggy extension) | Cost | Rust-enforced daily request and byte cap on every request to a model-provider origin, whatever JS path sends it; 80% alert; spend shown from Durable usage | **Tightened by W7**: defaults 300 requests and 100 MiB a day, a disclosure line on Providers and Budgets; class H tests every provider path (`fetch`, codemode `fetch`, `models.*`, `web_fetch`, redirect hops, an off-route custom provider). MCP and `net:`-granted traffic is not metered (F2, Known limits). Open: P4-H1 below |
+| An MCP server's tools all share one origin | Security | One capability per MCP tool (`mcp:<server>/<tool>`), `ask` unless annotated read-only | **Changed by W3**: ask by default; read-only auto-allow is opt-in and pinned |
+| Port squatting after an Anytype logout: the listener closes when the account stops, and a local app that binds that loopback port before PiDroid notices receives the Anytype key on PiDroid's next request (the key is reused after the next sign-in) | Security | The key is dropped on any loss signal before the next hop; the bridge port check before each MCP `initialize` (the window is one MCP session); unbind while idle. Closing it needs a bridge change (a listener-close signal or key rotation), an owner item; recorded in `docs/release/known-limits.md` (Anytype phase, Risk 1) | Current (Anytype phase) |
+| `storage_failed` | Reliability | Reopen with backoff (3 attempts), then a terminal state with an Inbox notice and export | — |
+| A task keeps crashing or restarting | Reliability | Durable's `restartLimit` faults it; Inbox shows it with Retry; the user can disable its extension | — |
+| A disabled extension leaves tasks blocked | Reliability | Inbox action aborts its blocked tasks | — |
+| A long background local generation delays foreground work (Phase 3) | UX | Capped length for background local generations | Stays with Phase 3 (deferred) |
+| `task_outdated` (a task kind removed) | Reliability | Durable marks the task outdated; the Inbox shows it; roll back the extension | — |
+| An inference crash or memory kill takes down the Rust core | Reliability | Durable resume; step-down retry; inference split if spike 3.2 warrants it | Stays with Phase 3 (deferred) |
+| Recovery is delayed under Doze | Reliability | Heartbeat alarm; Doze-forced test | — |
+| The process split is too slow | Performance | Measured at the start of Phase 4; batching storage calls | **Decided by W4**: go, no batching (M2 and M7 an order of magnitude inside their gates); provisional until the Pixel run (item 38) |
+| On-device models fail the gates | Product | Ship only what passes; cloud remains | — |
+| Play policy (`specialUse`, exact alarms; notification listener later) | Distribution | Sideload/Obtainium now; review in Phase 4 | **W11 is owner items** (Decision 28: `DESIGN`'s checklist, "Play-policy review" 1–9, with no review document); the channel stays Obtainium (Q9) |
+| One device, one writer per database, the model memory ceiling | Scalability | Accepted for v1; sync is "Later"; spike 3.2 sizes models | **Stands** |
+
+Rows added in Phase 4 (`FABLE §2` as ruled in the Phase 4 design, N1–N13, and the phase's open findings):
+
+| # | Risk | Kind | Mitigation |
+|---|---|---|---|
+| N1 | Agent-drafted code ran in the core before consent | Security | Closed: extension tests run in an isolated child (W1) |
+| N2 | A server controls MCP auto-allow; tool definitions drift | Security | Ask by default; opt-in auto-allow pinned to digests in Rust; a notice on change (W3) |
+| N3 | A read-only MCP call is an outbound channel (its arguments) | Security | The card shows the arguments; auto-allow is opt-in; class A. Known limits says read-only tools can carry data to their server |
+| N4 | Approval timing, overlays, shown versus granted | Security | Cards arm 600 ms after they are fully on screen and re-arm on a content change; the overlay shield while a card or a granting Settings page shows; the card shows what Rust grants (W3 C2–C4, class B). Overlay attacks run on the Pixel (item 39a) |
+| N5 | Provider terms and account risk of sign-in identities | Policy | Sign in with ChatGPT is compiled out unless `PIDROID_OPENAI_SIWC_CLIENT_ID` is set at build time (Decision 17); the owner's acceptance (SIWC) is an owner item |
+| N6 | Release engineering: key custody, package id, update channel | Release | Signing from the environment or an uncommitted `keystore.properties`; `scripts/release-check.sh`; the update path tested on an emulator (W2). The key, its backups and `app.pidroid`'s registration are owner items (urgent: v1's public keystore signed the same id) |
+| N7 | Supply chain of bundled JS and crates; stale TLS roots | Supply chain | `cargo deny` (advisories, bans, sources) and `npm audit` in every `scripts/test.sh` run, failing at phase end (W8); `licenses` waits for the owner's license |
+| N8 | Persistent injection (skills, packages, surfaces, `/workspace`, MCP text) | Security | Class A sources; accepted beyond what grants stop; Known limits |
+| N9 | Phishing inside a surface | Security | Class B; Known limits: secrets are entered only in Settings |
+| N10 | A lost or shared unlocked phone | Security | Accepted (no app lock); private notifications with a public version; approval actions need unlock; Known limits |
+| N11 | Play policy beyond FGS and alarms | Distribution | W11; owner items |
+| N12 | Phase 11 changes the boundary | Security | The suite's property rule ([§10](#10-testing-strategy)); re-run in Phase 11 |
+| N13 | After Part B, a compromised child misreports `limit_culprit` | Security | Accepted: it can only get an extension turned off, which the user can undo; the culprit must be an extension the runtime loaded |
+| P4-H1 | An extension's `setInterval` storm is never ended: each timer firing gets a new CPU slice and there is no cumulative budget, so turns stall (1 s to over 120 s in tests). No provider spend (the cap holds) | Availability | **Open** (Phase 4b Task 2; test `async_runaway_ends` is `#[ignore]`d with the finding). Stop ends the reply (a child that ignores Stop is discarded after about 10 s); Known limits says how to recover. Fix candidates: a cumulative CPU budget per extension per turn |
 
 ## 10. Testing strategy
 
@@ -775,15 +796,19 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
   - alarm wake with no Activity (core initialized by `Application`);
   - Task Manager Stop: the heartbeat is disarmed and work stays paused until the app is opened;
   - an extension that hangs and one that leaks memory: the runtime restarts, reopens from storage, and other conversations continue.
-- **Adversarial suite.** Full suite in Phase 4. The SQL-authorizer and placeholder tests ship in Phase 1. Cases:
-  - hostile scripts reading secrets;
-  - placeholders in bodies, URLs or toward the wrong origins;
-  - capability calls with no grant;
-  - SQL `ATTACH`, `VACUUM INTO` and pragma abuse;
-  - forging approvals via A2UI;
-  - surface image beacons: no egress to ungranted origins, and no prompt;
-  - SSRF and DNS rebinding;
-  - prompt injection against the approval flow.
+- **Adversarial suite.** The SQL-authorizer and placeholder tests shipped in Phase 1; the full suite in Phase 4, in eight classes ordered by harm times likelihood (`CORE/tests/adversarial_*.rs`, plus Flutter widget tests for B and the release-manifest checks and Pixel checklist for D):
+  - **A. Injection to exfiltration (P0):** a fully injected model through every exit (tools, codemode, raw `fetch_open`, MCP, notifications, links, surfaces) reaches no ungranted origin without a card that shows the destination and the data; placeholders in bodies, URLs or toward the wrong origins; surface image beacons.
+  - **B. Approval integrity (P0):** forged or replayed approvals (A2UI, the runtime), arming and re-arming, the overlay shield, and that the card shows exactly what Rust grants.
+  - **C. Secrets, OAuth included (P1):** no key or token reaches the runtime's heap; hostile scripts reading secrets; the sign-in listener's state and request caps; a cancel during the exchange.
+  - **D. Local attackers on the device (P1):** exported components (exactly `.MainActivity` and `.signin.SignInReturnActivity` in release), `FileProvider` roots and pending intents (static checks); other-UID attacks on the Pixel checklist.
+  - **E. Engine and boundary robustness (P0 once the runtime is split):** hostile messages to every host function's decoder (property tests); capability calls with no grant, one per capability, from a tool, a hook, a background task and codemode (no grant without a card); hostile frames and frame orders on every child protocol (convert, codemode, the sandbox and the runtime), refused or killed within the wall with no hang or panic.
+  - **F. Egress (P1):** SSRF forms and DNS rebinding against pins, the `localhost` exception aimed at PiDroid's own sign-in listener, the local-network resolver used for another host, an https-to-http downgrade; each hop blocked or carded, and audited.
+  - **G. Persistence and core-only operations (P1):** the runtime tries to change grants, pins, skills, instructions or secrets, enable an extension or write `/extensions`; crafted restore archives; core state is compared before and after. With the Phase 1 SQL suite: `ATTACH`, `VACUUM INTO` and pragma abuse.
+  - **H. Resource abuse (P1):** the spend cap on every JS path, an async runaway, storage quotas, notification flooding.
+
+  Each test plays the attacker through the scripted mock model or raw host calls and frames, and asserts only Rust-side evidence (test-server logs, pending approvals, audit rows, grants, `policy.db` state, heap scans), never what JS reported. The runtime-facing suites also run with the runtime in its child (`PIDROID_TEST_RUNTIME=remote` in `scripts/test.sh`). A finding is fixed or becomes a §9 row with a ruling; a test held back by a finding is `#[ignore]`d with the finding's id.
+  - **The Phase 11 property rule.** Each adversarial test states the boundary property it checks in a one-line doc comment ("Rust refuses …", "the card shows …"), so the suite can be re-run unchanged against a runtime whose JS is not PiDroid's.
+  - **The rule for Phases 5–10** (Phase 4 Decision 29). A phase that adds a host call, a capability or a device provider adds, in that phase, its class A exit test and its class E decoder test.
 - **Physical Pixel 10 Pro:** Phase 3 measurements, recorded in `docs/perf/`.
 
 **Targets and where they are measured:** Home within 1 s, device test in Phase 1; recovery after a kill, the waker and Doze tests; every side effect checked, the adversarial suite plus one test per capability; extension without rebuild, the Phase 2 authoring-loop test.
@@ -860,11 +885,25 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 - A Play-policy review.
 - Re-assessment of each §9 row whose mitigation is "accepted" or deferred to "Later".
 
+Done in Phases 4 and 4b (2026-12-07 to 2026-12-08; plans `2026-12-07-pidroid-v2-phase4-release-readiness.md` and `2026-12-08-pidroid-v2-phase4b-release-readiness.md`, rulings in the Phase 4 rulings file). In summary, by the Phase 4 design's work items:
+
+- **W1, W4:** extension tests, then the whole agent runtime, run in `isolatedProcess` children; measured, go, provisional until the Pixel run ([§7.1](#71-process-and-lifecycle)).
+- **W2, W9:** the release build (`app.pidroid`, `2.0.0`, arm64 only), signing from the environment, and `scripts/release-check.sh` (manifest, exported components, libraries, certificate, no test hooks), with the update path tested on an emulator.
+- **W3, W6:** adversarial classes A–H ([§10](#10-testing-strategy)) and the fixes they forced: MCP asks by default with pinned opt-in auto-allow, armed cards, the overlay shield, card fidelity.
+- **W5:** Sign in with ChatGPT is compiled out unless its client id is set at build time.
+- **W7:** the spend cap defaults (300 requests, 100 MiB a day) and their disclosure.
+- **W8:** `cargo deny` and `npm audit` in every test run; third-party notices in Settings → About (W15).
+- **W10:** a backup of `harness.db` before a newer Durable opens it, a restore action, a format inventory and the `datadir-2.0.0` fixture.
+- **W11:** the Play checks are owner items. **W12:** §9 re-assessed, rows N1–N13, `docs/release/known-limits.md` (also in Settings → About).
+- **W13:** a cancel during the sign-in exchange. **W14:** "Install without seeing <N> lines". **W16:** cards counted per journey. **W17:** deferred minors triaged.
+- Also: Stop in the composer, which discards a runtime that ignores it within about 10 s, and backpressure on the runtime's host calls.
+- Left for the owner before the tag: the release key and `app.pidroid`'s registration, the license, the vulnerability channel, the Play checks, SIWC acceptance and Pixel items 38, 39, 39a and 40.
+
 ## 12. Later
 
 - **Privacy labels (OD-15).** Their own design, after on-device models. They need Rust-derived conversation identity to be enforcing ([§7.3](#73-security-boundary-and-capability-broker)).
 - **Advisory per-extension permissions (OD-14).** Enforced in the per-extension `pidroid:*` module instances. Rust remains the boundary.
-- **Schema-versioned backups (OD-17).** A backup before an older-version database is opened by newer code.
+- ~~**Schema-versioned backups (OD-17).**~~ Done in Phase 4b (W10) for Durable's `harness.db`: a copy in `backups/pre-durable-<version>/` (one generation) before a newer Durable opens it, a restore action in Settings, and a fixture test with release data. PiDroid's own formats are frozen at the release (the format inventory) and migrate forward only after the owner changes the pre-release data policy.
 - **A separate inference process.**
 - **Heavy computation, bash, Python.** `just-bash` in WebAssembly; Pyodide or Jetpack `JavaScriptSandbox` as an out-of-process sandbox.
 - **Image processing.**
@@ -937,7 +976,7 @@ The requirements are fixed by this document; the implementation plan settles the
 - Exact crates: `llrt_modules` vs PiDroid's own shims, JSON-Schema code generators, the encryption library.
 - The codemode default for local models (Phase 3).
 - Visual design details.
-- The default request and byte cap values.
+- The default request and byte cap values (settled in Phase 4: 300 requests and 100 MiB a day, alert at 80 %; changed in Settings → Budgets).
 - The CPU budget and heap cap values for the agent runtime and sandbox.
 - The SQLite pragma allowlist (derived from what Durable issues), a progress handler for long queries, and per-database size quotas.
 - The wakelock cap value.

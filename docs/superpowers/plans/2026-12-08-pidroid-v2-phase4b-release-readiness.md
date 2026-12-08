@@ -673,18 +673,18 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
 
 **Files:** Modify `scripts/emulator-selftest.sh` (W16) and `ui/integration_test/app_test.dart`, and create `docs/perf/2026-12-xx-phase4-cards.md`. Modify `docs/testing/user-journeys.md`, `docs/release/known-limits.md`, `SPEC`, this plan (Entry record) and the rulings file `PLANS/2026-12-07-pidroid-v2-phase4-release-readiness-rulings.md`.
 
-- [ ] **Step 1: W16, card counts.** The `ui` run's driver counts the `PidroidTest CARD shown <kind>` and `CARD answered
+- [x] **Step 1: W16, card counts.** The `ui` run's driver counts the `PidroidTest CARD shown <kind>` and `CARD answered
       <kind>` lines per journey, which the integration test's card helpers (`cardWith`, `answerCard`, `allowOnce`,
       `answerWithoutCard`) print through the `PidroidTest` printer (F26), and writes a per-journey table to
       `docs/perf/2026-12-xx-phase4-cards.md`. The file says the table counts cards the journey answered. Check it with
       `bash -n scripts/emulator-selftest.sh` and a dry parse of a saved log.
-- [ ] **Step 2: Full runs** (PATH exported, `PIDROID_REQUIRE_AUDIT=1`): `scripts/test.sh` PASS, with Flutter and Android
+- [x] **Step 2: Full runs** (PATH exported, `PIDROID_REQUIRE_AUDIT=1`): `scripts/test.sh` PASS, with Flutter and Android
       steps run and the audits checked. `scripts/emulator-selftest.sh ui` PASS, with every journey and drive OK (38 of
       38). `scripts/emulator-selftest.sh all` PASS (48: it gains `runtime_child_isolated`), plus any test Tasks 1–5 added to those suites (G5). `splitprobe`,
       `splitlifecycle` are outside `all`, so name each and run it: PASS. `update_check` runs only inside `scripts/emulator-release.sh --update` (G17). `scripts/emulator-release.sh
       --update` PASS, on either install path (F1). Print the count of `#[ignore]`d adversarial tests with each finding's
       §9 row (F30). Fix every failure with its own commit before going on.
-- [ ] **Step 3: Records.**
+- [x] **Step 3: Records.**
   - The "Last runs" paragraph of `user-journeys.md`: counts, durations, commit, `bootMs`.
   - The Entry record below.
   - The rulings file:
@@ -696,7 +696,7 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
     - the owner items and "also waiting" list;
     - deferred minors per `DESIGN`'s triage table.
   - Known limits: Part B's final status.
-- [ ] **Step 4: Architecture spec updates** (`DESIGN` "Architecture spec updates", amended). Cite rows by section and
+- [x] **Step 4: Architecture spec updates** (`DESIGN` "Architecture spec updates", amended). Cite rows by section and
       row text, never by line number (F27, G6):
   - §7.1 (the Phase 4 split bullet and the measured-cost bullet) and §8 "Chosen: a message-only interface from v1, with the split in Phase 4" (the measured cost and decision, "provisional until the Pixel run"; "measured in Phase 1" corrected);
   - §7.3 (the memory-safety bullet) and the §9 row "A memory-safety bug in the engine exposes the Rust core before the split" (per the decision);
@@ -711,13 +711,18 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
   The §9 rows "A long background local generation delays foreground work (Phase 3)" and "An inference crash or memory
   kill takes down the Rust core" stay with Phase 3. The "Cloud spend runs away" row is this phase's to update, and the
   Anytype "Port squatting after an Anytype logout" row is already current.
-- [ ] **Step 5: Commit** by path: `test: phase 4 full run; architecture spec follows plan 4`.
+- [x] **Step 5: Commit** by path: `test: phase 4 full run; architecture spec follows plan 4`.
 
 ---
 
 ## Entry record
 
-- Phase end (Task 6): *to fill.*
+- Phase end (Task 6), 2026-12-08 at 5b4044a: `PIDROID_REQUIRE_AUDIT=1 scripts/test.sh` PASS (36m26s; workspace 1871,
+  remote pass 128, Flutter 480, runtime-js 307); emulator `ui` 38/38, `all` 48/48, `splitlifecycle` 2/2, `splitprobe`
+  1/1, `perf` 6/6; `scripts/emulator-release.sh --update` PASS on the restore-state path. Two test faults fixed
+  (e33daa4, 5b4044a); W16 in 3ea146e and `docs/perf/2026-12-08-phase4-cards.md`. One `#[ignore]`d adversarial test
+  (P4-H1, §9). Part B: go, provisional until Pixel item 38. `SPEC` updated (§7.1, §7.3, §7.8, §8, §9, §10, §11, §12,
+  §14). Records: the rulings file's "Phase 4b end (Task 6)". Open for the owner: the owner items there.
 
 ---
 

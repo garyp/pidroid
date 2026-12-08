@@ -98,6 +98,9 @@ PiDroid 2.0.
 - **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every
   request it makes goes through PiDroid's checks first. If that process crashes or Android stops it, PiDroid starts
   a new one and picks the work up again (at most once a minute on its own; otherwise at your next action).
+- **The separate AI process costs a little memory and start-up time.** On test devices it used about 30–40 MB more
+  memory and added about 0.15 seconds when PiDroid starts; a reply itself was not measurably slower. These numbers
+  come from emulators and may differ on your phone.
 - **Stop ends a reply, sometimes by restarting the AI process.** While a reply runs, the send button in a
   conversation becomes Stop. Stop asks the AI process to end the reply; if the reply has not ended within about
   10 seconds (for example because code in that process was taken over and ignores the request), PiDroid discards

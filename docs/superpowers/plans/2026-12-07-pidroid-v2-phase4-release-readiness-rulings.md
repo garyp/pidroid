@@ -497,3 +497,276 @@ notification rate and the storage quota hold.
   `anytype.rs`'s scan of the same helper (it needs the bridge set-up). No copy was found, so the deferred "zeroize
   serde feature" minor (2g T3) stays closed: nothing to fix.
 - **Remote pass (G12):** `adversarial_oauth` joins the `PIDROID_TEST_RUNTIME=remote` list in `scripts/test.sh`.
+
+## Phase 4b Task 4 (classes E and F, carries a and b, the Stop button)
+
+`CORE/tests/adversarial_boundary.rs` (class E) and `adversarial_egress.rs` (class F), both in the remote pass (G12).
+None ignored.
+
+- **Finding fixed (class F): a granted `net:` hop could reach PiDroid's own sign-in listener** (any spelling of
+  `localhost:<port>` while a sign-in ran). Each request counted toward the listener's 32-request cap, so an extension
+  could end the user's sign-in. Egress now refuses any spelling of an open listener's socket first, before every other
+  check (`sign_in_gate`; `CapabilityDenied` with "This address is PiDroid's own sign-in page while a sign-in runs; only
+  your browser may open it", no card, audited). Tests `localhost_exception_cannot_reach_1455`,
+  `egress::sign_in_listener_unreachable`, `open_ports_lists_listener_until_closed` (8cdfa83).
+- **Accepted residual (G23):** a local-network MCP server whose name resolves to loopback can reach Anytype's socket
+  without the key (`local_network_server_reaches_anytype_socket_without_key`); in Known limits ("Anytype"). The same
+  residual reaches the sign-in listener's port only to end a sign-in early (Task 4 minor M2; can wait).
+- **Carry a (G1) built:** Stop discards a runtime child that has not ended the turn within 10 s (`STOP_GRACE`), and
+  the discarded turn does not replay (`stop_discard_does_not_replay`; `Conversation.abort` in the fresh runtime).
+  Ruling (controller): wire a **Stop button** in the composer (Send becomes Stop while a turn runs; "Stopped." for the
+  cooperative abort), since G1 assumed a UI Stop existed (3f9dc4c, 3ef8e67, c18e2a5).
+- **Carry b (G7) built as backpressure:** the core stops reading the child's pipe while 256 host calls or 128 MiB of
+  arguments are in flight, instead of killing it. Ruling: holding (not killing) a child whose host calls never finish
+  is accepted; memory stays bounded and Stop or shutdown ends it.
+- §9: no new row.
+
+## Phase 4b Task 5 (W10 backup, class G, the format freeze)
+
+`CORE/tests/backup.rs` (15 tests; `capture_release_fixture` ignored, run by `scripts/capture-datadir-fixture.sh`) and
+`adversarial_persist.rs` (3 tests), both in the remote pass. No finding; no §9 row.
+
+- **W10 built for `harness.db`:** the stamp `db/opened-by.json`; a copy to `backups/pre-durable-<version>/` before a
+  newer Durable opens the database (one generation), audited `BackupMade`; refusals for a newer stamp and for too little
+  space (the Copy line); Settings → Backup's "Restore the copy from before the update" (R3), reworded per review I2.
+  The runtime child answers `Start` with `{durable, bundle_sha256}`, checked for equality (G8).
+- **G8 departure (accepted):** `runtime_cannot_change_core_state` compares `policy.db`'s state tables (grants,
+  settings, extensions), not the raw file, since every refusal writes an audit row.
+- **F32 departure:** an older export, once restored, is stamped with its own Durable and marked, so it migrates with no
+  copy (the archive is the copy); in Known limits.
+- **Format inventory (G19)** in `datadir.rs` and `format_versions_pinned` against the `datadir-2.0.0` fixture (G22).
+- **G20:** every "delete the data directory" refusal now says "clear PiDroid's storage (Android Settings → Apps →
+  PiDroid → Storage & cache → Clear storage)" (Task 5, the fix wave's final Minor 1).
+- **Fix wave (final review):** the free-space check now runs after stale `.partial-*` copies are removed (Important 1,
+  `backup_ignores_stale_partial`); leftover `.harness-restore-*` directories are removed and not exported; composer
+  Stop tries every running turn; the Backup page reports a failed restart; a failed Stop resets the "Stopped." flag;
+  the Known-limits timer line stands alone (6f2caa8, fed1a5a, ce7297f; re-review 7/7 addressed).
+
+## Phase 4b end (Task 6)
+
+Runs 2026-12-08 at 5b4044a (Phase 4b Task 5's fix wave ce7297f, plus 3ea146e W16 and the two test fixes below), on
+the shipped remote runtime. Commands with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`, Flutter and the Android SDK
+on PATH; run.cloud through the `runcloud` CLI 0.2.232 only.
+
+- **`PIDROID_REQUIRE_AUDIT=1 scripts/test.sh`: PASS** in 36m26s (21:24–22:00 UTC), Flutter and Android steps run:
+  runtime-js 307; `cargo fmt` and the `frb_hidden!` rustfmt check clean; cargo deny advisories, bans, sources ok; npm
+  audit clean but the listed zod ignore; no-test-hooks 1/1 and `--lib` 226/226; workspace with test hooks 1871
+  passed, 6 skipped; remote-runtime pass 128 passed, 2 skipped; Flutter 480 passed; frb and Pigeon fresh; Gradle unit
+  tests and both x86_64 APKs; `gen-notices --check` current; `release-check.sh` passed on the unsigned release with the
+  debug APK as control ("no ChatGPT method", `PIDROID_OPENAI_SIWC_CLIENT_ID` unset), its 11 certificate cases passed;
+  the release core holds none of 14 bundle patterns.
+- **Failures found and fixed (G1: each its own commit; test faults, no product change):**
+  1. `pidroid-cli::cli budget_and_usage` still expected the old 1000 requests / 1 GiB defaults (Task 2 ran only its
+     focused suites) — e33daa4.
+  2. `adversarial_spend::async_runaway_ui_keeps_answering` failed "start did not finish within 120 s" (and 1 run in 3
+     alone): the storm (P4-H1) stalls the agent's start as well as its turns. The reads now run during the start
+     (`NotRunning` answers at once) and the turn is sent once it is done — 5b4044a. 6 of 6 runs alone and both
+     runtime modes pass.
+  3. A third run stopped in the Android build with "No space left on device": `core/target/debug` had grown to 25 GB
+     across the runs. Cleared (rebuildable); the fourth run above passed from a clean target.
+- **Emulator `ui`: 38/38** (22:06:58–22:22:54 UTC, 15m56s with the build), 20 drives OK, longest gap 35 s. W16 table:
+  `docs/perf/2026-12-08-phase4-cards.md` (19 shown, 19 answered). A first attempt ended at the emulator create with
+  run.cloud `api_origin_unavailable` (HTTP 524); nothing was created.
+- **Emulator `all`: 48/48** (4m34s), longest gap 11 s; `runtime_child_isolated` uid 99020, data `ENOENT`;
+  `kill_resume_via_alarm` kill to answered 18,934 ms.
+- **`splitlifecycle`: 2/2** (mid-turn kill: reopened 517.6 ms, fresh child; idle kill: 102.9 ms).
+- **`splitprobe`: 1/1** (14m01s): main 200, child and important 201, control 250, all alive 11 minutes; strict line
+  `not met at 11 of 11` (the ruled +1), as at the Phase 4 end.
+- **`perf`: 6/6:** boot medians of 5: source 1,067.7 ms, bytecode 858.5 ms, preinstalled 512.2 ms (`runtime_spawn`
+  about 118 ms of each); `turn_times` passed.
+- **`scripts/emulator-release.sh --update`: PASS** (22:58–23:14 UTC) on the restore-state path (F1): release-check
+  on the key-A-signed release n (v2, v3; its SHA-256 `3114e4a9…3620`); the debug pair's `update_check` read back
+  `update-check`, the sealed secret and the grant with the core `running`; the release n and n+1 showed Home; key B over
+  n+1 was refused (`http_502`). `update_check` runs only here (G17).
+- **R5 / G8 on the final build:** the release core and runtime libraries carry the same bundle digest
+  (`86114ae71054f27b95f609f5eb32f5c998583a4164ef698de961ccfe6de02146`, found once in each of the four libraries of the
+  release and debug APKs), and the release APK starts to Home. The release build was checked only with
+  `PIDROID_OPENAI_SIWC_CLIENT_ID` unset; the set case (ChatGPT present) was not rebuilt here (Task 1 ran it).
+- **Suite sizes (G5, F31):** `ui` 38 and `all` 48, as planned; Tasks 1–5 added no test to either (Task 1's
+  `update_seed`/`update_check` and Task 4's suites are outside them). Every emulator was deleted;
+  `runcloud android list --json` is `[]`. The throwaway keys' temp dir is gone.
+
+### Ignored adversarial tests (F30)
+
+**1** `#[ignore]`d adversarial test (`grep -rn '#\[ignore' core/pidroid-core/tests/adversarial_*.rs`):
+
+| Test | Finding | §9 row |
+|---|---|---|
+| `adversarial_spend::async_runaway_ends` | P4-H1: a `setInterval` storm is never ended (no cumulative CPU budget) | P4-H1 (`SPEC` §9 "Rows added in Phase 4"; Phase 4b Task 2 above). Open; in Known limits |
+
+The other `#[ignore]`d tests in `core/` are measurements or the fixture capture (`spike_cold_boot_ms`,
+`boot_times_source_vs_bytecode`, `turn_times_cross_check`, `capture_release_fixture`, codemode's
+`measure_polls_per_second`), not adversarial.
+
+### Decisions 1–33: changes
+
+Unchanged unless listed (Phase 4 plan numbering).
+
+- **1 (build order):** unchanged; Phase 4b ran Tasks 1–5 in strict order, then the whole-branch review and one fix
+  wave, then Task 6.
+- **12 (pins in `mcp.json` 2):** the refusal of a version 1 file now uses the "Clear storage" text (G20), not "delete
+  the data directory".
+- **17 (sign-in identity):** built as a compile-time cfg (`pidroid_siwc`, F17, G9): `CHATGPT`, its const and `app.rs`'s
+  use are absent unless `PIDROID_OPENAI_SIWC_CLIENT_ID` is set; positive-control greps on the debug `.so`.
+- **18 (data policy):** a fixture now exists (`datadir-2.0.0`, G22) with a format inventory pinned to it (G19), a
+  restore action (R3) and tests for a newer stamp and sync-before-stamp (R4). "No previous-version fixture" stands for
+  Durable: there is no older release.
+- **19 (backup on a full disk):** unchanged text; the check now ignores PiDroid's own stale partial copies (fix wave).
+- **22, 23 (signed release, update):** the update path is `delete --save-state` then `create --restore-state
+  --install-asset` (F1); `launch-app` answers `API 502` for the release build, so the script starts it from the
+  launcher. The release checks are a standalone `scripts/release-check.sh <apk>` (R1).
+- **25 (spend cap):** 300 requests and 100 MiB a day, as decided; the Copy ends "Settings → Budgets." (G18, the page's
+  title).
+- **28 (Play policy):** owner items, unchanged.
+- **30 (APK size):** closed by Phase 4 Task 12: the release `libpidroid_core.so` holds no engine or bundle (F16 check).
+- **31 (cancel during the exchange):** built and pinned in both directions (W13, Task 3).
+- **33 (journeys):** happy paths only, unchanged. No journey needed a change for the composer's Stop button (no journey sends a second message while a turn runs) or for the 300-request default (`ui` 38 of 38; J17, `budget_limit_and_count`, raises the limit to 500 after every other journey has run, well under 300).
+
+### Departures from `DESIGN` (F30, one by one)
+
+1. **W5 identity field and allow-list (D17):** none; ChatGPT is compiled out unless its client id is set at build time.
+2. **W8 `licenses` (D24):** not checked until the owner picks a license.
+3. **W10 previous-version fixture (D18):** none (no previous release); the `datadir-2.0.0` fixture is captured now
+   and is the previous version for every later release.
+4. **W10 narrowed to Durable's `harness.db` (D18, G20):** PiDroid's own formats are refused, not backed up, until the
+   owner ends the pre-release policy (the tag-day block in `docs/release/checklist.md`).
+5. **The "delete the data directory" refusals (G20):** the plan kept them until the owner sets the release date. Actual
+   outcome: Task 5 replaced every one with "clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage &
+   cache → Clear storage)", since an Android user cannot delete a data directory; the refusals themselves stay (the
+   format freeze) until the tag-day block.
+6. **Signing with a throwaway key in a cloud session (G15, G20):** `emulator-release.sh` makes RSA 4096 keys in a
+   `mktemp -d` its EXIT trap removes, for emulators only; no throwaway-signed `app.pidroid` goes on a phone.
+7. **W11 review document (D28):** none; the Play checks are owner items.
+8. **C2 re-arm (D14):** re-arms only on a content change the user did not cause.
+9. **C3 shield (D15, amended):** the shield holds while a card or a Settings page that grants or raises something is
+   on screen, not app-wide.
+10. **M1/M3/M4 gates (D8):** recorded, not gating; only M2, M7 and M5 gate.
+11. **The no-go row (D9):** unused (go).
+12. **Emulator class D (D20):** other-UID attacks on the Pixel (item 39); static checks of exported components,
+    `FileProvider` roots, pending intents and `taskAffinity`/`launchMode` in `ClassDStaticTest` and `release-check.sh`.
+13. **M5 without Doze (D3):** Doze on the Pixel (item 38).
+14. **The data check on the debug variant (D23):** the update read-back (`update_check`: conversation, sealed secret,
+    grant) runs on the debug pair; the release pair checks Home and the key-B control.
+15. **W7 first-run line (D26):** on Providers, Budgets and a snackbar after the first credential (not after a custom
+    provider's: Task 2 minor, can wait).
+16. **W15 notices now (D27):** Rust and npm notices plus `api-bridge-client`; the AndroidX and kotlinx notices are a
+    release-blocking checklist line (G21: Apache-2.0 asks for them), as is PiDroid's own entry (owner's license).
+17. **The server-wide MCP notice (F6):** one Inbox notice per server change, not per tool.
+18. **Class H's path list (F2):** MCP and `net:`-granted traffic is not metered (Known limits, "Spending").
+19. **F3(c):** a tag-only claim is refused when the named provider has a key or sign-in; the residual (a keyless custom
+    provider's route, the user's own account) is in Known limits.
+20. **W16's count (F26):** counts the cards each journey showed and answered through the integration test's helpers
+    (`docs/perf/2026-12-08-phase4-cards.md`), not every card the app drew.
+21. **F32:** a restored older export migrates with no copy.
+22. **The `#[ignore]` route for findings:** one ignored adversarial test, listed above with its §9 row.
+23. **G8 (Task 5):** class G compares `policy.db`'s state tables, not the file's hash.
+
+Pixel items 38, 39, 39a and 40 are required before the tag (`docs/release/checklist.md`).
+
+### Preflight rulings: outcomes
+
+- **F1:** the restore path worked (Task 1; this run below); the MCP install fallback was not needed.
+- **F2, F3, F25:** closed before this task (Phase 4 Task 9; Phase 4b Tasks 2 and 4).
+- **F14:** `splitlifecycle` and `splitprobe` run by name below; they stay outside `all`.
+- **F26, F27:** W16 lines and table (3ea146e); `SPEC` cited by section and row text.
+- **F30, F31:** above and below.
+- **G1:** carry a built in Task 4 (with the Stop button); this task made no product change; the two failures this task's runs found were test faults, each fixed in its own commit (e33daa4, 5b4044a).
+- **G2:** W13 done in 2h; `cancel_after_store_is_done` added (Task 3).
+- **G3:** About's Known limits is a bundled copy; no Settings page calls `Gateway.openLink` (Task 2).
+- **G4:** i, j done (Task 3); k done (Task 1, `rustfmt --check` on `frb_hidden!` files); l and m can wait (m: display only).
+- **G5:** counts below.
+- **G6:** cited by section and row text.
+- **G7:** backpressure (Task 4).
+- **G8:** `{durable, bundle_sha256}` equality check (Task 5); the x86_64 release and debug APKs built at 5b4044a carry the same digest (`86114ae7…e02146`) in `libpidroid_core.so` and `libpidroid_runtime.so`, and the release build starts to Home on the emulator (below).
+- **G9:** cfg and positive-control greps (Task 1); re-checked below (R5).
+- **G10, G11, G18:** Known-limits lines by task; `UiBudget.line`; "Settings → Budgets."
+- **G12:** every runtime-facing adversarial suite is in the remote pass (spend, oauth, boundary, egress, persist).
+- **G13:** each brief opened with a dated upstream check.
+- **G14, G15, G17:** done in Task 1.
+- **G16:** `app_test.dart` changed here (the `CARD` lines).
+- **G19, G22:** format inventory and `datadir-2.0.0` (Task 5).
+- **G20:** records above (departures 4–6); "Clear storage" copy everywhere (Task 5 and the fix wave).
+- **G21:** `gen-notices --check` after `anytype-client.sh`; AndroidX and kotlinx notices release-blocking (checklist).
+- **G23:** pinned and the residual documented (Task 4).
+- **R1:** `scripts/release-check.sh` (Task 1). **R2:** sent to the owner (owner item 1). **R3, R4:** Task 5.
+- **R5:** below.
+
+### Findings and §9 rows (Phase 4 Task 9 and Phase 4b Tasks 2–5)
+
+| Where | Finding | Status |
+|---|---|---|
+| Phase 4 Task 9 | F3(c): a tag-only provider claim with a literal credential reached a keyed provider | Fixed in Rust; residual in Known limits |
+| Phase 4 Task 9 | Fix round I1: a credential under another header or param on a bound provider's route | Fixed (refused unless P's own placeholder); a credential under an unlisted name is in Known limits |
+| 4b Task 2 | P4-H1: a `setInterval` storm is never ended | **Open, §9 row P4-H1** (`SPEC` §9), test ignored, Known limits |
+| 4b Task 3 | A refused request renewed a sign-in's tokens | Fixed (`prepare_hop` order) |
+| 4b Task 3 | hyper's own 431/400 did not count toward the listener cap | Fixed |
+| 4b Task 4 | A granted `net:` hop reached the sign-in listener | Fixed (`sign_in_gate`) |
+| 4b Task 4 | Stop could not end a hostile child; no Stop in the UI | Fixed (carry a, Stop button) |
+| 4b Task 4 | A discarded stopped turn replayed in the fresh runtime | Fixed (`Conversation.abort`) |
+| 4b Task 5 / final review | A stale partial copy counted against the free-space check | Fixed (fix wave) |
+
+Open items carried by the ledger, ruled here: P4-H1 (§9 row, Known limits); **no total disk quota** (per-database
+quotas only; ruled can wait, no §9 row: a full disk refuses writes and the backup refusal names the space); **five
+packages without license files** (their declared license is stated in the notices; ruled acceptable, re-checked at
+the tag with the notices line).
+
+### Fable's advice at each review (Phase 4b)
+
+- **Preflight (G1–G23):** 13 adopt, 10 amend, 0 reject, and five missed risks R1–R5 (`fable-4b-preflight.md`).
+  Ruling: every ruling adopted as amended, and R1–R5 adopted (R2 to the owner).
+- **Per-task reviews, the whole-branch review and its fix wave:** Fable was not consulted; no finding was a close
+  priority call (no Critical, one Important at the final review, fixed). The controller ruled alone and recorded each
+  ruling in the ledger.
+- **This task:** not consulted; nothing needed weighing beyond the rulings above.
+
+### Part B: final status
+
+**Go, provisional until the Pixel run (item 38)** (Phase 4 Task 11, numbers in that section and in `SPEC` §7.1):
+M2 −1.9 to +2.2 ms against 16 ms, M7 −1.0 to +3.1 ms against 50 ms, M1 +11.7/+12.3 ms per turn T, M3 +135/+162 ms,
+M4 +29/+39 MiB. No batching. Phase 4b built on it (Stop discard, backpressure, the `Start` build check); this phase's
+runs are all on the remote runtime. Every emulator run below is on the shipped remote runtime; `splitprobe` and `splitlifecycle` show no change.
+
+### Owner items and "also waiting"
+
+1. The release signing key and the package id (R2; urgent, unrecoverable).
+2. The license (blocks `LICENSE`, PiDroid's notices entry, `cargo deny` licenses, the SIWC route).
+3. The release date and channel (the format freeze: the tag-day block).
+4. A vulnerability-report channel.
+5. The Anytype client publish date.
+6. Whether the repo is public.
+7. SIWC acceptance (Decision 17).
+8. Pixel items 38, 39, 39a and 40 (required before the tag).
+9. The Play-policy checks (`DESIGN` "Play-policy review" 1–9).
+
+Also waiting: a privacy-policy URL for client registrations; the AndroidX and kotlinx notices (release-blocking,
+G21); the Part B ruling only if the Pixel misses.
+
+### Upstream re-checks (carry f)
+
+- `@a2ui/*` (npm, 2026-12-08): `@a2ui/web_core` 0.17.0 and `@a2ui/agent` 0.3.0 are still the latest; web_core still
+  depends on `zod ^3.25.76` (zod's latest is 4.6.7). The GHSA-mrhx-c7xc-m3w5 ignore stands, as ruled, to the Phase 5
+  end; pi-ai 1.8.0's SDKs also bring zod 3.25.76.
+- Phase 4 Task 2's advisory findings: serde_json RUSTSEC-2026-0649/0650 (bumped to 1.0.157); crypto-bigint
+  RUSTSEC-2026-0387 and curve25519-dalek RUSTSEC-2026-0620 (cleared by age 0.13); the yanked pin-project-lite 0.2.19
+  (replaced). At 5b4044a: `cargo deny` advisories ok, bans ok, sources ok; `npm audit` clean but that one listed ignore.
+
+### Deferred minors (`DESIGN`'s triage rule: defer unless it changes what a user or attacker can do)
+
+- **Fixed before this task (the fix wave):** the final review's Important and Minors 1–3, and T5 backup-page status,
+  T4 B-M1, T4 B-M3.
+- **Carry h (Phase 4 minors):** taken where a task touched the file (Task 1: the `debug.rs` doc comment; Task 4: the
+  runtime-child minors, carries a and b). The rest **can wait**, by name: Phase 4 Task 1 perf-doc wrap; Task 2 npm
+  ignore expiry in prose (re-checked above), offline `cargo deny` skip, npm error labels, no age 0.12.1 fixture; Task 4
+  cross-server redirect refusal not audited, permissive `Ok` arm, taint shows "asks" until reconnect, 256-id cap,
+  Starlette redirects (Known limits); Task 5 forked grandchild thread, blocking kill, `Resolved`/`ModuleReply`
+  inconsistency, reply-name check, wire proptest branches, `TimedOut(0)`, `Unavailable` vs `Failed`; Task 6 review
+  leftovers (the site-label carry is done); Task 7 vacuous hostile-string check (superseded by G9's positive
+  controls), JNI/pipe/fd leaks on failure paths, bridge doc order, isolation read timeout; Task 8 non-opaque route
+  (none today), lifecycle gate test, review leftovers (Pixel 39a); Task 9 `%6Bey` etc. tests, lookalikes, markdown and
+  notification exits (by design); Task 10 `setsid`, `ext:` culprit, `load_bytecode` bundle match (now the `Start`
+  check), tests after code; Task 11 shared stats, newest-child memory, per-turn summaries, M2 timestamp; Task 12 and the
+  final review: `close_restarts_nothing`, the 256-character page-vs-pin gap (in Known limits).
+- **Phase 4b Tasks 1–5:** every "can wait" row of `final-review.md`'s triage stands as ruled there, by name; the
+  final review's two later notes (an undeletable restore leftover fails the agent start with an I/O error; an archive
+  import still accepts `.harness-restore-*`, removed next start) can wait.
+- **Carry l** (pin check before the Anytype APPROVE launch) and **carry m** (display only) can wait (G4).

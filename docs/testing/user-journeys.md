@@ -835,7 +835,19 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-08, run.cloud API 36, the Anytype MCP phase end, Task 10): `ui` 38 of 38 (failed=0, expected=38) at
+Last runs (2026-12-08, run.cloud API 36, the Phase 4b phase end, Task 6, at 5b4044a; doc-only changes uncommitted):
+`ui` 38 of 38 (failed=0, expected=38) in 15m56s with the build (22:06:58–22:22:54 UTC), all 20 drives OK, longest gap
+between test lines 35 s; J17 (`budget_limit_and_count`) and every journey before it fit the new 300-request default,
+and no journey needed a change for the composer's Stop button. W16's card table (19 cards shown, 19 answered, in 13
+tests) is `docs/perf/2026-12-08-phase4-cards.md`. `all` 48 of 48 (failed=0) in 4m34s with the build, longest gap 11 s,
+`runtime_child_isolated` uid 99020, `kill_resume_via_alarm` kill to answered 18,934 ms; the core's start line reads
+`bootMs` 4.5 ms. `splitlifecycle` 2 of 2 (reopened 517.6 ms after a mid-turn kill, 102.9 ms idle); `splitprobe` 1 of 1
+(main 200, child 201 for all 11 minutes, the ruled +1). `perf` 6 of 6: `bootMs` medians of 5, source 1,067.7 ms,
+bytecode 858.5 ms, preinstalled 512.2 ms (`runtime_spawn` about 118 ms of each). `scripts/test.sh` passed at 5b4044a in
+36m26s with the Flutter and Android steps and `PIDROID_REQUIRE_AUDIT=1`: runtime-js 307, workspace 1871 passed (6
+skipped), remote-runtime pass 128 passed (2 skipped), Flutter 480 passed. `scripts/emulator-release.sh --update` passed in 16m08s on the restore-state path: `update_check` read back the conversation, the sealed secret and the grant (core `running`), the release n and n+1 showed Home, key B was refused. A first `ui` attempt ended before
+any test when run.cloud answered `api_origin_unavailable` (HTTP 524) to the emulator create; nothing was created.
+Before (2026-12-08, run.cloud API 36, the Anytype MCP phase end, Task 10): `ui` 38 of 38 (failed=0, expected=38) at
 a5ad50a in 15m59s with the build, all 20 drives OK; J47 (`anytype_fake`, the in-APK fake bridge) passes in 24.4 s (its
 call after the port move logs the raw `Connection refused` harness text, a known limit). `all` 48 of 48 (failed=0) at
 a5ad50a in 4m55s with the build. `scripts/test.sh` passed at a5ad50a (about 30 minutes) with the Flutter and Android
