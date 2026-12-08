@@ -53,6 +53,7 @@ export {
   debugSetConversationRows,
   retryConversation,
   stopConversation,
+  abortAfterDiscard,
   submitUiMessage,
   debugReport,
   blockedTasks,

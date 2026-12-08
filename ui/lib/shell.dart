@@ -135,7 +135,7 @@ class _PidroidShellState extends State<PidroidShell> {
   String? _turn;
 
   /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
-  /// throws), it is not reported as a failure.
+  /// throws, reported as `Stopped.`), it is not reported as a failure.
   bool _stopAsked = false;
   late final AppLifecycleListener _lifecycle;
 
@@ -356,8 +356,11 @@ class _PidroidShellState extends State<PidroidShell> {
             );
     } catch (e) {
       // A stopped turn whose runtime was discarded throws; its input was admitted, and the
-      // user ended it: nothing to report or put back.
-      if (_stopAsked) return;
+      // user ended it: it reads `Stopped.`, and nothing is put back.
+      if (_stopAsked) {
+        _tell('Stopped.');
+        return;
+      }
       _tell(sendFailure(e));
       rethrow;
     } finally {

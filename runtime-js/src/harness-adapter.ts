@@ -1305,6 +1305,17 @@ export async function stopConversation(id: string): Promise<void> {
   await (await conversationFor(id)).abort(BACKGROUND_CONTEXT);
 }
 
+/**
+ * Stop, finished in a fresh runtime: aborts listed conversation `id`'s work, as `stopConversation` does. Rust calls it
+ * while bringing up the runtime that replaces one a Stop discarded (`Agent::stop_turn`), before anything else calls
+ * this runtime: the discarded child never aborted the work, so `Harness.open` recovered its run as pending, and without
+ * this the first `resume` would run it again (another model request). Durable's own `Conversation.abort()` (pi-durable
+ * 1.8.0 README "Abort and Subagents") commits the abort mark first, so the recovered run ends `aborted` without running.
+ */
+export async function abortAfterDiscard(id: string): Promise<void> {
+  await (await conversationFor(id)).abort(BACKGROUND_CONTEXT);
+}
+
 /** Test-only: aborts the work of the conversation shown, as a user cancelling the turn. */
 export async function debugAbort(): Promise<void> {
   await (await conversationFor()).abort(BACKGROUND_CONTEXT);

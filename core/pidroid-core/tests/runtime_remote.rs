@@ -475,6 +475,63 @@ async fn stop_discards_heartbeating_child() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Phase 4b Task 4 fix round 1: a turn stopped by discarding its runtime stays stopped. The
+/// fresh runtime does not replay it: the model is asked nothing more for it, and the
+/// conversation is idle with no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_discard_does_not_replay() {
+    use pidroid_core::agent::StopOutcome;
+    let server = stalled_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = hostile("ignore-stop");
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+    let first = factory.last_pid().unwrap();
+    let (id, turn) = stalled_turn(&agent, &server).await;
+    let stopped = within("stop", agent.stop_turn(&id)).await.unwrap();
+    assert_eq!(stopped, StopOutcome::Discarded);
+    let res = within("the turn", turn).await.unwrap();
+    assert!(matches!(res, Err(AgentError::RuntimeRestarted)), "{res:?}");
+    gone(first).await;
+    // The fresh runtime runs whatever Durable left to run.
+    within("resume", agent.resume()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    within("resume again", agent.resume()).await.unwrap();
+    assert_eq!(server.requests().len(), 1, "the stopped turn was replayed");
+    let transcript = within("transcript", agent.transcript_of(Some(&id)))
+        .await
+        .unwrap();
+    assert_eq!(transcript, pairs(&[("user", "hello")]));
+    // The conversation reads stopped (its run ended `aborted`), not running.
+    within("select", agent.select_conversation(&id))
+        .await
+        .unwrap();
+    let mut window = agent.ui_window();
+    within("the stopped state", async {
+        loop {
+            {
+                let w = window.borrow_and_update();
+                if let Some(w) = w.as_ref().filter(|w| w.conversation_id == id) {
+                    if !w.live.busy
+                        && w.live
+                            .failure
+                            .as_deref()
+                            .is_some_and(|f| f.starts_with("aborted"))
+                    {
+                        return;
+                    }
+                }
+            }
+            window.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!(server.requests().len(), 1);
+    let agent = Arc::into_inner(agent).unwrap();
+    within("close", agent.close()).await.unwrap();
+}
+
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))

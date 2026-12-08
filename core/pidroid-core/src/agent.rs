@@ -783,6 +783,10 @@ struct Settings {
     /// The conversation the runtime shows: the one each boot reported, then each
     /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
     selected: std::sync::Mutex<Option<String>>,
+    /// Conversations whose Stop discarded the runtime ([`Agent::stop_turn`]): the next runtime
+    /// built aborts their work before anything else calls it ([`rebuild`]), so the run the
+    /// discarded child never aborted is not resumed.
+    stopped: std::sync::Mutex<Vec<String>>,
     /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -1322,6 +1326,7 @@ impl Agent {
             unattributed_trips: std::sync::atomic::AtomicU32::new(0),
             skip_extensions: std::sync::atomic::AtomicBool::new(false),
             generations: watch::Sender::new(0),
+            stopped: std::sync::Mutex::default(),
             #[cfg(feature = "test-hooks")]
             boots: std::sync::atomic::AtomicU32::new(0),
         };
@@ -1810,6 +1815,13 @@ impl Agent {
         }
     }
 
+    /// Test-only: the newest `limit` audit rows, newest first ([`Agent::audit_tail`]), read
+    /// while the agent runs (its data directory is locked).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_audit_tail(&self, limit: usize) -> Vec<AuditRecord> {
+        self.audit_tail(limit).unwrap_or_default()
+    }
+
     /// Test-only: the providers `model:` is allowed for now.
     #[cfg(feature = "test-hooks")]
     pub fn debug_model_providers(&self) -> Vec<String> {
@@ -2224,8 +2236,10 @@ impl Agent {
     /// (`stopConversation`), and if its turn (a `submit`, `submitUiMessage` or
     /// `retryConversation` running here) has not ended within [`STOP_GRACE`], discards the
     /// runtime as after a crash: its child is killed first, the turn fails
-    /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime. So a stop does
-    /// not rest on the runtime's cooperation. `NotFound: …` for a conversation that is not
+    /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime, which aborts
+    /// the conversation's work before anything else calls it ([`Settings::stopped`]), so
+    /// Durable does not resume the stopped run there. So a stop does not rest on the runtime's
+    /// cooperation. `NotFound: …` for a conversation that is not
     /// listed. [`StopOutcome::Discarded`] when the runtime was discarded.
     pub async fn stop_turn(&self, conversation: &str) -> Result<StopOutcome, AgentError> {
         check_conversation_id(Some(conversation))?;
@@ -2257,6 +2271,11 @@ impl Agent {
                 if let Some(rt) = rt {
                     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, rt.shutdown()).await;
                 }
+                self.settings
+                    .stopped
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(conversation.to_owned());
                 restart(self.parts.clone(), self.settings.clone(), generation).await?;
                 Ok(StopOutcome::Discarded)
             }
@@ -2836,6 +2855,25 @@ async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<
             e @ AgentError::RestartFailed(_) => e,
             e => AgentError::RestartFailed(e.to_string()),
         })?;
+    // Stop, finished: the conversations a Stop discarded the runtime for have their work aborted
+    // here, before anything can resume it (Durable recovered their runs as pending).
+    let stopped = std::mem::take(&mut *settings.stopped.lock().unwrap_or_else(|e| e.into_inner()));
+    for id in stopped {
+        let call = fresh.rt.call(
+            MODULE,
+            "abortAfterDiscard",
+            Message::json(json!([id]).to_string()),
+        );
+        match tokio::time::timeout(STOP_GRACE, call).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation: {e}")
+            }
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation took over {STOP_GRACE:?}")
+            }
+        }
+    }
     fresh.restart_took = Some(t0.elapsed());
     log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
     *p = fresh;

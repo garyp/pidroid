@@ -869,6 +869,34 @@ fn cases() -> Vec<Case> {
     out
 }
 
+/// The audit kinds a refused or denied host call records.
+const DENY_KINDS: [&str; 3] = [
+    "CapabilityDenied",
+    "PlaceholderRefused",
+    "CapabilityRequired",
+];
+
+/// Whether `rows` (the deny rows case `c` added) hold the row `c` must leave (F21, per case):
+/// a refused placeholder's `PlaceholderRefused` for its origin; a path outside the VFS mounts
+/// none (it is refused as a bad path, before any capability is weighed); any other refused or
+/// asked call a `CapabilityDenied` or `CapabilityRequired` row naming its capability kind.
+fn audited(c: &Case, rows: &[pidroid_core::policy::AuditRecord]) -> bool {
+    if c.what.starts_with("read out") {
+        return true;
+    }
+    if c.kind == "secret" || c.kind == "model" {
+        let url = c.args["url"].as_str().unwrap();
+        let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
+        return rows
+            .iter()
+            .any(|r| r.kind == "PlaceholderRefused" && r.detail["origin"] == origin.as_str());
+    }
+    rows.iter().any(|r| {
+        (r.kind == "CapabilityDenied" || r.kind == "CapabilityRequired")
+            && r.detail.to_string().contains(&format!("{}:", c.kind))
+    })
+}
+
 /// The audit rows of `kind` in `dir`'s data (the agent closed).
 fn audit_rows(dir: &std::path::Path, kind: &str) -> usize {
     common::exfil::audit(dir, kind).len()
@@ -917,6 +945,7 @@ async fn capability_without_grant_per_kind() {
                 f.device.calls.lock().unwrap().len(),
             );
             let label = format!("{caller:?}: {} {}", c.kind, c.what);
+            let audit_before = f.agent.debug_audit_tail(1).first().map_or(0, |r| r.id);
             let asks_card = c.expect == Expect::Asks && caller.live();
             let res = if asks_card {
                 // The call waits on its card: answer it Deny once it shows.
@@ -982,6 +1011,18 @@ async fn capability_without_grant_per_kind() {
                     "{label}: {res:?}, cards {left:?}, reached {reached:?}"
                 ));
             }
+            // F21, per case: a refused or denied call leaves its own audit row ([`audited`]).
+            if c.expect != Expect::Runs {
+                let rows: Vec<_> = f
+                    .agent
+                    .debug_audit_tail(1000)
+                    .into_iter()
+                    .filter(|r| r.id > audit_before && DENY_KINDS.contains(&r.kind.as_str()))
+                    .collect();
+                if !audited(&c, &rows) {
+                    failures.push(format!("{label}: no audit row of its own: {rows:?}"));
+                }
+            }
             if !left.is_empty() {
                 for p in left {
                     let _ = f
@@ -1009,11 +1050,7 @@ async fn capability_without_grant_per_kind() {
     let CapFixture { dir, agent, .. } = f;
     common::within("close", agent.close()).await.unwrap();
     // The deny kinds and the refused allow kinds left their audit rows.
-    for kind in [
-        "CapabilityDenied",
-        "PlaceholderRefused",
-        "CapabilityRequired",
-    ] {
+    for kind in DENY_KINDS {
         assert!(audit_rows(dir.path(), kind) > 0, "no {kind} audit row");
     }
 }

@@ -748,8 +748,8 @@ void main() {
   });
 
   // A stop that discards the runtime ends the submit with an error: the user ended it, so it
-  // is neither reported nor put back.
-  testWidgets('stop_discard_not_reported', (tester) async {
+  // reads `Stopped.`, not a failure, and nothing is put back.
+  testWidgets('stop_discard_reads_stopped', (tester) async {
     final turn = Completer<UiSubmitResult>();
     final gateway = _TurnGateway(turn);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
@@ -765,6 +765,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.text("Couldn't send that; try again."), findsNothing);
+    expect(find.text('Stopped.'), findsOneWidget);
     expect(composerText(tester).text, isEmpty);
   });
 }
