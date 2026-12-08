@@ -72,8 +72,8 @@ mod mcp;
 mod oauth;
 
 pub use api::{
-    api_of, auth, before_last, has_text_delta, images, last_tool_result, last_user_text, text_sse,
-    tool_call_sse, Api, Auth, ToolResult, KEY,
+    api_of, auth, before_last, has_text_delta, images, last_tool_result, last_user_text, perf_sse,
+    text_sse, tool_call_sse, Api, Auth, PerfEvent, ToolResult, KEY,
 };
 pub use mcp::MCP_TOKEN;
 pub use oauth::{OAuthArm, MOCK_ISSUED_CLIENT_ID, MOCK_TEST_CLIENT_ID};
@@ -126,6 +126,16 @@ pub const FAIL_ATTEMPTS: u32 = 4;
 pub const MCP_COUNT_MARKER: &str = "pidroid-mcp-count";
 /// Call ids of [`CALL_MARKER`] replies start with this.
 const CALL_ID: &str = "toolu_c";
+/// `pidroid-perf:<first>:<closing>:<gapMs>:<tag>` (Phase 4 Task 11, the split's measurement): a
+/// reply of `<first>` text chunks, one SSE event each, `<gapMs>` apart, chunk `i` carrying
+/// `[<tag>.<i>] ` (`<tag>`: letters, digits and `-`, one per turn).
+/// With `<closing>` > 0 the reply then calls three tools (a `/workspace` write, `render_ui` and
+/// `tool_search`), and the request with their results gets `<closing>` more chunks, numbered
+/// on. The mock records each request's serve time and when it wrote each chunk
+/// ([`MockProvider::perf_take`]).
+pub const PERF_MARKER: &str = "pidroid-perf:";
+/// Call ids of [`PERF_MARKER`] replies start with this.
+const PERF_ID: &str = "toolu_p";
 
 /// The plain answer's fixture and the scripted turns' (the same files the core's tests use).
 const HELLO_SSE: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
@@ -190,6 +200,13 @@ static PROBE_RE: LazyLock<Regex> =
 static PROBE_USER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"{}([^{WS}]+)", regex::escape(PROBE_USER_MARKER))).unwrap()
 });
+static PERF_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"{}(\d+):(\d+):(\d+):([A-Za-z0-9-]+)",
+        regex::escape(PERF_MARKER)
+    ))
+    .unwrap()
+});
 static FAIL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"{}([^{WS}]+)", regex::escape(FAIL_MARKER))).unwrap());
 static PATH_RE: LazyLock<Regex> =
@@ -220,6 +237,18 @@ pub(crate) struct State {
     /// The next model request is answered 401 ([`MockProvider::arm_model_401`]).
     unauthorized_armed: AtomicBool,
     oauth: oauth::OAuthState,
+    /// What the [`PERF_MARKER`] replies did since the last [`MockProvider::perf_take`].
+    perf: Arc<Mutex<PerfLog>>,
+}
+
+/// What the [`PERF_MARKER`] replies did ([`MockProvider::perf_take`]).
+#[derive(Debug, Default, Clone)]
+pub struct PerfLog {
+    /// Each perf request's serve time: from its arrival to its last event written.
+    pub serve: Vec<Duration>,
+    /// When the mock wrote chunk `i` to its connection (its event handed to the HTTP body), by
+    /// chunk index.
+    pub sent: Vec<Option<std::time::Instant>>,
 }
 
 /// The mock, serving until dropped (the debug APK keeps it for the process's life).
@@ -253,6 +282,7 @@ impl MockProvider {
             stall_release: Arc::new(Notify::new()),
             unauthorized_armed: AtomicBool::new(false),
             oauth: oauth::OAuthState::default(),
+            perf: Arc::new(Mutex::new(PerfLog::default())),
         });
         let (stop, stopped) = oneshot::channel::<()>();
         let sh = state.clone();
@@ -321,6 +351,11 @@ impl MockProvider {
             .stall_ms
             .store(pause.as_millis() as u64, Ordering::SeqCst);
         self.state.stall_armed.store(true, Ordering::SeqCst);
+    }
+
+    /// What the [`PERF_MARKER`] replies did since the last call (then cleared).
+    pub fn perf_take(&self) -> PerfLog {
+        std::mem::take(&mut *self.state.perf.lock().unwrap())
     }
 
     /// Ends every stall in progress now (the reply then goes on as usual) and disarms the next.
@@ -464,6 +499,9 @@ fn model(
         return reply(500, Some("application/json"), &[], err.into());
     }
     let model = model_of(api, path, body);
+    if let Some(events) = perf_reply(state, api, &model, body) {
+        return perf_stream(state, events);
+    }
     let last = last_user_text(api, body);
     // The fixtures all name their call `toolu_1`; a real call id is unique, and the feed keys tool
     // rows by it, so each scripted reply gets its own.
@@ -508,6 +546,90 @@ fn model(
                 }
             }
         }
+    });
+    let mut r = Response::new(Either::Right(ChanBody(rx)));
+    r.headers_mut()
+        .insert("content-type", "text/event-stream".parse().unwrap());
+    r.headers_mut()
+        .insert("cache-control", "no-cache".parse().unwrap());
+    r
+}
+
+/// A [`PERF_MARKER`] request's reply events and their pacing, or None: its first reply (the last
+/// user text holds the marker), or its closing one (the last message is a perf call's result; its
+/// marker is the request's last one before that message).
+fn perf_reply(state: &State, api: Api, model: &str, body: &str) -> Option<(Vec<PerfEvent>, u64)> {
+    let parse = |c: regex::Captures| -> Option<(usize, usize, u64, String)> {
+        Some((
+            c[1].parse().ok()?,
+            c[2].parse().ok()?,
+            c[3].parse().ok()?,
+            c[4].to_string(),
+        ))
+    };
+    if let Some(r) = last_tool_result(api, body) {
+        if !r.call_id.starts_with(PERF_ID) {
+            return None;
+        }
+        let (first, closing, gap, tag) =
+            parse(PERF_RE.captures_iter(&before_last(api, body)).last()?)?;
+        return Some((perf_sse(api, &tag, first, closing, &[], model), gap));
+    }
+    let (first, closing, gap, tag) = parse(PERF_RE.captures(&last_user_text(api, body)?)?)?;
+    let calls = if closing == 0 {
+        Vec::new()
+    } else {
+        let id = || {
+            format!(
+                "{PERF_ID}{}",
+                state.calls.fetch_add(1, Ordering::SeqCst) + 1
+            )
+        };
+        let ui = fixture_call(SCRIPTS[1].1)
+            .1
+            .map(|(_, input)| input)
+            .unwrap_or_default();
+        vec![
+            (
+                id(),
+                "write".to_string(),
+                r#"{"path":"/workspace/perf.md","content":"perf"}"#.to_string(),
+            ),
+            (id(), "render_ui".to_string(), ui),
+            (
+                id(),
+                "tool_search".to_string(),
+                r#"{"query":"perf"}"#.to_string(),
+            ),
+        ]
+    };
+    Some((perf_sse(api, &tag, 0, first, &calls, model), gap))
+}
+
+/// Streams a perf reply: each event as one chunk, `gap` ms after each text chunk, recording when
+/// each chunk was handed to the body and the request's serve time.
+fn perf_stream(state: &State, (events, gap): (Vec<PerfEvent>, u64)) -> Resp {
+    let t0 = std::time::Instant::now();
+    let (tx, rx) = mpsc::channel::<Bytes>(64);
+    let log = state.perf.clone();
+    tokio::spawn(async move {
+        for (ev, index) in events {
+            if tx.send(Bytes::from(ev)).await.is_err() {
+                return;
+            }
+            if let Some(i) = index {
+                let now = std::time::Instant::now();
+                {
+                    let mut log = log.lock().unwrap();
+                    if log.sent.len() <= i {
+                        log.sent.resize(i + 1, None);
+                    }
+                    log.sent[i] = Some(now);
+                }
+                tokio::time::sleep(Duration::from_millis(gap)).await;
+            }
+        }
+        log.lock().unwrap().serve.push(t0.elapsed());
     });
     let mut r = Response::new(Either::Right(ChanBody(rx)));
     r.headers_mut()

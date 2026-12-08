@@ -198,12 +198,21 @@ object SelfTest {
         // A probe, not part of `all` (Phase 4 Task 1, M5): whether the isolated runtime child,
         // bound without BIND_NOT_PERCEPTIBLE, keeps the foreground AgentService's importance.
         SPLIT_PROBE to listOf("runtime_child_importance" to ::runtimeChildImportance),
+        // Not part of `all` (Phase 4 Task 11, M5): the isolated agent runtime's recovery from a
+        // killed child. It selects the isolated runtime itself and returns to the in-process
+        // default after each test. On go (Task 12) both move into `lifecycle`.
+        SPLIT_LIFECYCLE to listOf(
+            "runtime_child_kill_mid_turn" to { ctx -> runtimeChildKill(ctx, midTurn = true) },
+            "runtime_child_kill_idle" to { ctx -> runtimeChildKill(ctx, midTurn = false) },
+        ),
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
             "boot_bytecode_preinstalled" to { ctx -> bootTimes(ctx, source = false, preinstalled = true) },
             "render_ui_32k" to ::renderUi32k,
             "render_history" to ::renderHistory,
+            // Phase 4 Task 11: the isolated runtime's cost, A B A B (M1–M4, M6, M7).
+            "turn_times" to ::turnTimes,
         ),
     )
 
@@ -296,10 +305,13 @@ object SelfTest {
     private const val HTML_PERF = "htmlperf"
     private const val MMR_PROBE = "mmrprobe"
     private const val SPLIT_PROBE = "splitprobe"
+    private const val SPLIT_LIFECYCLE = "splitlifecycle"
 
     private fun testsOf(suite: String) =
         if (suite == "all") {
-            suites.filterKeys { it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE }.values.flatten()
+            suites.filterKeys {
+                it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE && it != SPLIT_LIFECYCLE
+            }.values.flatten()
         } else {
             suites[suite]
         }
@@ -437,6 +449,136 @@ object SelfTest {
                 (if (c.has("error")) " error=${c.getString("error")}" else "")
         }
         info("render_history", lines.joinToString("; "))
+    }
+
+    /** Turns per block of [turnTimes], of each kind. */
+    private const val TURN_TIMES_TURNS = 10
+
+    /** Turn T's first reply (its closing reply is half as long), and the long reply's chunks. */
+    private const val TURN_T_CHUNKS = 200
+    private const val LONG_REPLY_CHUNKS = 2000
+
+    /**
+     * Suite `perf` (Phase 4 Task 11, the design's "Measurement method"): the agent runtime in
+     * process (A) and in the isolated `RuntimeService` (B), in blocks A B A B against the in-app
+     * mock. Each block selects its mode (`selectRuntime`), boots 5 fresh agents with `/resources`
+     * preinstalled (`bootTimes`, M3), then runs [TURN_TIMES_TURNS] turns T ([TURN_T_CHUNKS]
+     * chunks, a `/workspace` write, `render_ui` and `tool_search`, then half as many chunks) and
+     * as many long-reply turns ([LONG_REPLY_CHUNKS] chunks), 5 ms apart (`turnTimes`), and logs
+     * each block (`block` lines). The last lines give each metric per mode, the mean of its two
+     * blocks, and B minus A (`M1`..`M7` lines; M5 is suite `splitlifecycle`'s). A record, not a
+     * gate: the decision is made from these lines (Decisions 8–10). Back in process at the end.
+     */
+    private fun turnTimes(ctx: Ctx) {
+        val name = "turn_times"
+        val blocks = mutableListOf<Pair<Boolean, JSONObject>>()
+        try {
+            for ((i, remote) in listOf(false, true, false, true).withIndex()) {
+                call("selectRuntime", JSONObject().put("remote", remote))
+                val boot = call("bootTimes", JSONObject().put("n", 5).put("source", false).put("preinstalled", true))
+                val out = call(
+                    "turnTimes",
+                    JSONObject().put("turns", TURN_TIMES_TURNS).put("chunks", TURN_T_CHUNKS).put("longChunks", LONG_REPLY_CHUNKS),
+                )
+                out.put("bootMedianMs", boot.getDouble("median"))
+                val mode = if (remote) "B(remote)" else "A(in-process)"
+                for (kind in listOf("T", "long")) {
+                    val b = out.getJSONObject(kind)
+                    val turns = b.getJSONArray("turns")
+                    for (t in 0 until turns.length()) {
+                        val o = turns.getJSONObject(t)
+                        info(
+                            name,
+                            "turn block=$i $mode kind=$kind #$t wall=${f1(o.getDouble("wallMs"))} serve=${f1(o.getDouble("serveMs"))} " +
+                                "overhead=${f1(o.getDouble("overheadMs"))} firstToken=${o.opt("firstTokenMs")?.let { if (it is Number) f1(it.toDouble()) else "null" }} " +
+                                "delay p50=${f1(o.getDouble("delayMedianMs"))} p95=${f1(o.getDouble("delayP95Ms"))} max=${f1(o.getDouble("delayMaxMs"))} " +
+                                "chunks=${o.getInt("chunks")} unseen=${o.getInt("unseen")}",
+                        )
+                    }
+                    info(
+                        name,
+                        "block $i $mode kind=$kind wall=${f1(b.getDouble("wallMedianMs"))} serve=${f1(b.getDouble("serveMedianMs"))} " +
+                            "overhead=${f1(b.getDouble("overheadMedianMs"))} firstToken=${f1(b.getDouble("firstTokenMedianMs"))} " +
+                            "delay p50=${f1(b.getDouble("delayMedianMs"))} p95=${f1(b.getDouble("delayP95Ms"))} unseen=${b.getInt("unseen")} " +
+                            "callsPerTurn=${b.getJSONObject("callsPerTurn")}",
+                    )
+                    check(b.getInt("unseen") == 0) { "block $i $kind: ${b.getInt("unseen")} chunks never reached the feed" }
+                }
+                val mem = out.getJSONObject("memory")
+                info(name, "block $i $mode boot=${f1(boot.getDouble("median"))} ms childPss=${mem.getLong("childPssKb")} KiB mainPss=${mem.getLong("mainPssKb")} KiB")
+                blocks += remote to out
+            }
+        } finally {
+            call("selectRuntime", JSONObject().put("remote", false))
+        }
+        // Each metric per mode: the mean of its two blocks.
+        fun mean(remote: Boolean, f: (JSONObject) -> Double) =
+            blocks.filter { it.first == remote }.map { f(it.second) }.average()
+        fun line(metric: String, f: (JSONObject) -> Double) {
+            val a = mean(false, f)
+            val b = mean(true, f)
+            info(name, "$metric A=${f1(a)} B=${f1(b)} added=${f1(b - a)}")
+        }
+        for (kind in listOf("T", "long")) {
+            line("M1 $kind overhead ms") { it.getJSONObject(kind).getDouble("overheadMedianMs") }
+            line("M2 $kind delay p50 ms") { it.getJSONObject(kind).getDouble("delayMedianMs") }
+            line("M2 $kind delay p95 ms") { it.getJSONObject(kind).getDouble("delayP95Ms") }
+            line("M7 $kind first token ms") { it.getJSONObject(kind).getDouble("firstTokenMedianMs") }
+        }
+        val crossings = mean(true) { o ->
+            val c = o.getJSONObject("T").getJSONObject("callsPerTurn")
+            c.keys().asSequence().sumOf { c.getJSONObject(it).getDouble("calls") }
+        }
+        info(name, "M1 T host calls per turn ${f1(crossings)}")
+        line("M3 boot ms") { it.getDouble("bootMedianMs") }
+        line("M4 main PSS KiB") { it.getJSONObject("memory").getLong("mainPssKb").toDouble() }
+        info(name, "M4 child PSS KiB ${f1(mean(true) { it.getJSONObject("memory").getLong("childPssKb").toDouble() })}")
+        for (kind in listOf("T", "long")) {
+            val shares = mean(true) { o ->
+                val c = o.getJSONObject(kind).getJSONObject("callsPerTurn")
+                val all = c.keys().asSequence().sumOf { c.getJSONObject(it).getDouble("calls") }
+                c.keys().asSequence().filter { it.startsWith("sql_") }.sumOf { c.getJSONObject(it).getDouble("calls") } / all
+            }
+            val fetch = mean(true) { o ->
+                val c = o.getJSONObject(kind).getJSONObject("callsPerTurn")
+                val all = c.keys().asSequence().sumOf { c.getJSONObject(it).getDouble("calls") }
+                (c.optJSONObject("fetch_read")?.getDouble("calls") ?: 0.0) / all
+            }
+            info(name, "M6 $kind share sql_*=${f1(100 * shares)}% fetch_read=${f1(100 * fetch)}%")
+        }
+    }
+
+    private fun f1(x: Double) = "%.1f".format(x)
+
+    /**
+     * Suite `splitlifecycle` (Phase 4 Task 11, M5): with the isolated runtime selected, a scratch
+     * agent's runtime child is killed (`killRuntimeChild`: the core closes its pipe and unbinds
+     * the service) [midTurn] (a stalled mock reply, committed, while the child's engine runs a
+     * 1.5 s JS loop) or idle after a turn. Passes when the call that finds the child dead
+     * reopens the Harness in a fresh child (another pid), the restart count rises by exactly one
+     * mid-turn and not at all when idle, and the killed child's process is gone: its binder stops
+     * answering a ping within 5 s ([RuntimeClient.killedChildAlive]). Logs the time from the kill
+     * to the reopened runtime. Back in process at the end.
+     */
+    private fun runtimeChildKill(ctx: Ctx, midTurn: Boolean) {
+        val name = if (midTurn) "runtime_child_kill_mid_turn" else "runtime_child_kill_idle"
+        call("selectRuntime", JSONObject().put("remote", true))
+        try {
+            val out = call("killRuntimeChild", JSONObject().put("midTurn", midTurn))
+            info(name, out.toString())
+            val before = out.getInt("before")
+            val after = out.getInt("after")
+            val expected = before + if (midTurn) 1 else 0
+            check(after == expected) { "restarts $before -> $after, not $expected" }
+            val first = out.optInt("firstPid", -1)
+            val second = out.optInt("secondPid", -1)
+            check(first > 0 && second > 0 && first != second) { "no fresh child: pids $first -> $second" }
+            check(first != Process.myPid()) { "the killed runtime ran in the app's own process" }
+            waitFor(5_000, "the killed child's process gone (pid $first)") { RuntimeClient.killedChildAlive(first) == false }
+            info(name, "reopened ${f1(out.getDouble("reopenedMs"))} ms after the kill; child $first gone, fresh child $second")
+        } finally {
+            call("selectRuntime", JSONObject().put("remote", false))
+        }
     }
 
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */

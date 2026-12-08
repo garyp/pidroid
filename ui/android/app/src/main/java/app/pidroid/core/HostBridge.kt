@@ -104,6 +104,17 @@ class HostBridge(context: Context) {
     }
 
     /**
+     * The split's perf record (Phase 4 Task 11, M4; the debug build's `turnTimes` op):
+     * `[child, main]` PSS in KiB. The child's is the newest runtime child's own report
+     * ([RuntimeClient.runtimeMemoryKb], hostile, -1 when none); the main process's is
+     * `Debug.getMemoryInfo`'s total.
+     */
+    fun runtimeMemory(): LongArray {
+        val main = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
+        return longArrayOf(RuntimeClient.runtimeMemoryKb(), main.totalPss.toLong())
+    }
+
+    /**
      * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]
      * `share` or `notify.post` with [argsJson]; a share becomes a notification unless an
      * activity is resumed ([ResumedActivity]). Returns `{"shown": …}` or `{"error": message}`.

@@ -583,7 +583,11 @@ async fn flood_kills(case: &str, host: HostTable) {
     let t0 = Instant::now();
     let res = within(case, rt.call("m", "f", "[]".into())).await;
     assert_eq!(res, Err(RuntimeError::Poisoned), "{case}");
-    assert!(t0.elapsed() < Duration::from_secs(8), "{case}: {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(8),
+        "{case}: {:?}",
+        t0.elapsed()
+    );
     gone(pid).await;
     let grew = rss().saturating_sub(before);
     assert!(grew < 400 * MIB, "{case}: the core grew {} MiB", grew / MIB);
@@ -634,7 +638,9 @@ async fn foreign_culprit_is_no_culprit() {
     let rt = hostile("foreign-culprit")
         .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
         .unwrap();
-    let err = within("f", rt.call("m", "f", "[]".into())).await.unwrap_err();
+    let err = within("f", rt.call("m", "f", "[]".into()))
+        .await
+        .unwrap_err();
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
     assert_eq!(rt.limit_culprit(), Some(None));
     rt.shutdown().await;
@@ -678,7 +684,8 @@ async fn cancelled_request_reply_is_dropped() {
     let pid = factory.last_pid().unwrap();
     rt.load_module(
         "m",
-        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }".into(),
+        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }"
+            .into(),
         Trust::Untrusted,
     )
     .await
@@ -806,7 +813,10 @@ async fn too_many_cancelled_requests_kill() {
         .unwrap();
     let pid = factory.last_pid().unwrap();
     for n in 0..=pidroid_core::runtime_child::MAX_CANCELLED {
-        assert!(rt.call("m", "f", "[]".into()).now_or_never().is_none(), "{n}");
+        assert!(
+            rt.call("m", "f", "[]".into()).now_or_never().is_none(),
+            "{n}"
+        );
         // Paced so the queue to the child (which reads) never nears its own cap.
         if n % 256 == 255 {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -833,7 +843,8 @@ async fn cancel_racing_reply_keeps_the_child() {
     let pid = factory.last_pid().unwrap();
     rt.load_module(
         "m",
-        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }".into(),
+        "export async function wait(ms){ await new Promise(r => setTimeout(r, ms)); return ms }"
+            .into(),
         Trust::Untrusted,
     )
     .await
@@ -853,4 +864,72 @@ async fn cancel_racing_reply_keeps_the_child() {
     }
     assert!(alive(pid));
     rt.shutdown().await;
+}
+
+/// Phase 4 Task 11's desktop cross-check of the emulator's `perf` `turn_times` (a record, not a
+/// gate): turn T (200 chunks, three tool calls, 100 chunks) and the long-reply turn (2,000
+/// chunks), 5 ms apart, A B A B in process and in a child, `PIDROID_PERF_TURNS` (default 10)
+/// turns of each per block, against the mock model. Prints each block's pooled numbers. Run
+/// with `cargo nextest run -p pidroid-core --features test-hooks --test runtime_remote
+/// --run-ignored only turn_times_cross_check --no-capture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement (Phase 4 Task 11), run by hand"]
+async fn turn_times_cross_check() {
+    use pidroid_core::perf::{
+        block_json, perf_conversation, probe_config, run_turns, SwitchFactory, TurnSpec,
+    };
+    let turns: usize = std::env::var("PIDROID_PERF_TURNS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let mock = test_support::mock_provider::MockProvider::start(0).unwrap();
+    let factory = Arc::new(SwitchFactory::new(remote()));
+    let specs = [
+        (
+            "T",
+            TurnSpec {
+                first: 200,
+                closing: 100,
+                gap_ms: 5,
+            },
+        ),
+        (
+            "long",
+            TurnSpec {
+                first: 2000,
+                closing: 0,
+                gap_ms: 5,
+            },
+        ),
+    ];
+    for (round, remote_on) in [false, true, false, true].into_iter().enumerate() {
+        factory.select(remote_on);
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = probe_config(
+            &dir.path().join("agent"),
+            Some(&mock.origin()),
+            factory.clone(),
+        )
+        .unwrap();
+        let agent = within("start", Agent::start(cfg)).await.unwrap();
+        let conversation = perf_conversation(&agent).await.unwrap();
+        for (kind, spec) in specs {
+            let times = run_turns(
+                &agent,
+                &mock,
+                factory.stats(),
+                &conversation,
+                &format!("{round}-{kind}"),
+                spec,
+                turns,
+            )
+            .await
+            .unwrap();
+            let mut block = block_json(&times, remote_on);
+            block.as_object_mut().unwrap().remove("turns");
+            let mode = if remote_on { "remote" } else { "in-process" };
+            println!("TURN_TIMES round={round} mode={mode} kind={kind} {block}");
+        }
+        within("close", agent.close()).await.unwrap();
+    }
 }

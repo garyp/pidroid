@@ -325,9 +325,11 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv" "$cm" "$dbgcm" "$rtl" "$dbgrtl"' EXIT
   unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_runtime.so >"$rtl"
   unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_runtime.so >"$dbgrtl"
-  # The positive checks: the entry and the serve loop are in the runtime's own library.
+  # The positive checks: the entry and both serve loops (a sandbox job, the agent's runtime,
+  # Task 11) are in the runtime's own library.
   "$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_runtime_RuntimeNative_serve >/dev/null
   "$nm" -C "$dbgrtl" | grep 'pidroid_runtime::child::serve_sandbox' >/dev/null
+  "$nm" -C "$dbgrtl" | grep 'pidroid_runtime::child::serve_runtime' >/dev/null
   for lib in "$rtl" "$dbgrtl"; do
     if "$nm" -C "$lib" 2>/dev/null | grep 'pidroid_core::' >/dev/null ||
        grep -a -q 'pidroid-core/src/' "$lib"; then

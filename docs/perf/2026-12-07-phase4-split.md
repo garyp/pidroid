@@ -1,4 +1,115 @@
-# Phase 4 runtime split: M5 lifecycle probe (measured 2026-12-07)
+# Phase 4 runtime split: M5 lifecycle probe (2026-12-07) and the split's cost (Task 11, 2026-12-08)
+
+## Decision (Task 11): go, provisional until the Pixel run (README item 38)
+
+**Go (provisional until the Pixel run, README item 38).** On two fresh run.cloud emulators the
+isolated runtime adds, against the in-process one, M2 (streaming delay per chunk) at most +0.6 ms
+at the median and +2.2 ms at p95, and M7 (first token) at most +3.1 ms. Both gates (≤ 16 ms, ≤
+50 ms) hold in both runs with a wide margin, and M5 passes (Task 1's probe, ruled, plus
+`splitlifecycle`). M1 (added work per turn T) is +11.7 and +12.3 ms, below the 50 ms that would
+send the work to batching, so no batching lever is applied. Decisions 8–10 make this an emulator
+go; the Pixel run (item 38) can reverse it. Task 12 takes its go branch.
+
+## Task 11: what the split costs
+
+Method (the design's "Measurement method"; suite `perf`, test `turn_times`): one debug APK, the
+agent runtime in process (A, `QuickJsFactory`) or in a `RuntimeService` child (B, `RemoteFactory`
+over `AndroidRuntimeSpawner`, instance `runtime_<n>`), chosen per block by the debug op
+`selectRuntime`. Blocks A B A B; each block boots 5 fresh agents (`bootTimes`, preinstalled, M3),
+then a fresh scratch agent runs 10 turns T and 10 long-reply turns (`turnTimes`) against the
+in-app mock (`pidroid-perf:`): turn T is 200 text chunks, three tool calls (a `/workspace` write,
+`render_ui`, `tool_search`) and 100 more chunks; the long reply is 2,000 chunks; chunks are 5 ms
+apart. Each mode's number is the mean of its two blocks; "added" is B minus A.
+
+- **M1** is the median per turn of wall time minus the mock's serve time.
+- **M2** is each chunk's delay from the mock's write (the chunk's arrival; with no network, the
+  egress side of the device) to the first UI feed push (`Agent::ui_window`) that shows it,
+  pooled over every chunk of the block's turns (about 3,000 for T and 20,000 for long). The mock's
+  write is the zero rather than egress's `fetch_read`, because the runtime pulls chunks: a chunk
+  waits in the socket until the runtime asks, so a zero at the read would hide the crossing.
+- **M7** is the median time from the submit to the first push showing chunk 0.
+- **M4** is the child's own PSS (`IRuntime.memory()`, a self-report, hostile, for this record only)
+  and the main process's `Debug.getMemoryInfo` total PSS, both read after the turns T.
+- **M6** counts host calls by name across the factory (every runtime's host table wrapped); each
+  host call is one `HostCall` and one `HostReply` frame in B.
+
+Device: run.cloud emulator, Android 16 / API 36, `sdk_gphone64_x86_64`, debug APK (x86_64, release
+`libpidroid_core.so` with test hooks).
+
+| Metric | Run 1 (emulator `95ab57e0`) A / B / added | Run 2 (emulator `5740a4b4`) A / B / added | Gate |
+|---|---|---|---|
+| M1 turn T overhead (ms) | 64.8 / 76.5 / **+11.7** | 61.7 / 74.0 / **+12.3** | > 50 sends to batching |
+| M1 long-reply overhead (ms) | 25.6 / 28.3 / +2.7 | 23.9 / 26.1 / +2.2 | |
+| M1 per crossing (565 host calls per turn T) | +0.021 ms | +0.022 ms | |
+| M2 turn T delay p50 (ms) | 106.7 / 106.4 / **−0.3** | 108.4 / 106.6 / **−1.9** | ≤ 16 |
+| M2 turn T delay p95 (ms) | 165.1 / 167.4 / **+2.2** | 167.0 / 167.5 / **+0.6** | ≤ 16 |
+| M2 long delay p50 (ms) | 66.1 / 66.7 / +0.6 | 66.4 / 66.7 / +0.3 | ≤ 16 |
+| M2 long delay p95 (ms) | 129.1 / 130.2 / +1.1 | 131.9 / 131.8 / −0.1 | ≤ 16 |
+| M7 turn T first token (ms) | 196.4 / 199.5 / **+3.1** | 196.5 / 198.1 / **+1.6** | ≤ 50 |
+| M7 long first token (ms) | 197.7 / 199.8 / +2.1 | 200.9 / 199.8 / −1.0 | ≤ 50 |
+| M3 boot, preinstalled (ms) | 396.5 / 558.8 / +162.2 | 393.0 / 528.4 / +135.4 | recorded (guideline +150) |
+| M4 child PSS (KiB) | 83,099 | 78,518 | recorded |
+| M4 main PSS (KiB) | 293,843 / 240,742 / −53,101 | 377,271 / 339,048 / −38,223 | recorded |
+| M4 net (child + main change) | +29,998 KiB (29 MiB) | +40,295 KiB (39 MiB) | guideline 60 MB |
+| M6 turn T shares | `sql_*` 39.1 %, `fetch_read` 54.3 % | the same | |
+| M6 long-reply shares | `sql_*` 8.0 %, `fetch_read` 86.6 % | the same | |
+| M5 | `splitlifecycle` 2/2 (below) | | pass |
+
+Every chunk reached the feed (`unseen=0` in every block) and every turn answered.
+
+**Reading M2 and M7.** Both modes show about 100–170 ms from a chunk to the screen. That is
+upstream's own pacing, not the split: Durable commits the streaming partial every
+`partialIntervalMs` = 100 ms (pi-durable 1.8.0 `dist/harness/agent.js` L18–19, `DEFAULT_PROGRESS_POLICY`;
+the design's "1 s" is older upstream), and the feed pushes at most once per `UI_PUSH_MS` = 100 ms
+(`runtime-js/src/ui-feed.ts`). The split's share is the difference, which is within ±2 ms; with
+those 100 ms steps, a difference below about 2 ms is noise.
+
+**Reading M3.** The child adds about 135–160 ms to a cold agent start (bind the isolated
+`RuntimeService`, start its process, load `libpidroid_runtime.so`, then the same bytecode load).
+It is recorded, not gated (Decision 8); with the preinstalled boot at about 530–560 ms, Home stays
+well under the spec's 1 s.
+
+**M6 and batching.** `fetch_read` is the largest share, but M1 is far below the batching band, so
+no lever applies. Host calls per turn T: `fetch_read` 307, `sql_run` 109, `sql_all` 38, `sql_get`
+24, `sql_begin`/`sql_commit` 24 each, `ui_conversation` 19 (the full breakdown is in the
+`block … callsPerTurn` lines).
+
+### M5 (Task 11 part): `splitlifecycle`
+
+Emulator `0f10ff8e` (2026-12-07), suite `splitlifecycle`, 2/2:
+
+- `runtime_child_kill_mid_turn`: restarts 0 → 1, child 7069 killed during a stalled turn while
+  its engine ran a 1.5 s JS loop, gone (binder dead) and replaced by 7095; the Harness reopened
+  540 ms after the kill.
+- `runtime_child_kill_idle`: restarts 0 → 0, child 7118 gone, fresh child 7142; reopened 513 ms
+  after the kill (found at the next call).
+
+### Desktop cross-check (`runtime_remote.rs` `turn_times_cross_check`, `#[ignore]`d)
+
+Linux x86_64 cloud container, the unoptimized `dev` test build (`cargo nextest … --run-ignored only
+turn_times_cross_check`), the same workload, A B A B, 10 turns of each kind per block, means of the two blocks:
+
+| Metric | A (in process) | B (child) | added |
+|---|---|---|---|
+| M1 turn T overhead (ms) | 139.5 | 234.1 | +94.6 |
+| M1 long overhead (ms) | 65.9 | 84.2 | +18.3 |
+| M2 turn T delay p50 / p95 (ms) | 102.6 / 158.5 | 87.6 / 142.6 | −15.0 / −15.9 |
+| M2 long delay p50 / p95 (ms) | 59.6 / 105.4 | 56.9 / 104.6 | −2.7 / −0.8 |
+| M7 turn T / long first token (ms) | 198.9 / 201.4 | 198.2 / 201.2 | −0.7 / −0.2 |
+
+A cross-check only, not a gate: the gates hold here too (M2 and M7 do not grow). M1 is larger than on
+the emulator because the desktop test build is unoptimized (debug serde and frame code on both
+sides of each of the 565 crossings), while the APK's libraries are release builds. Chunks reach
+the feed slightly sooner from the child, likely because the in-process engine shares the core's process with the
+host calls it makes, and in the child the JS runs on its own CPU.
+
+### Pixel (owner, README item 38)
+
+| Device | Android version (API) | M1 T added | M2 T p50 / p95 added | M7 T added | M3 added | `splitlifecycle` |
+|---|---|---|---|---|---|---|
+| Pixel (owner's device) | pending | pending | pending | pending | pending | pending |
+
+# Task 1: M5 lifecycle probe (measured 2026-12-07)
 
 ## Verdict
 

@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::jni::objects::{JByteArray, JIntArray, JObject, JString, JValue};
+#[cfg(feature = "test-hooks")]
+use ::jni::objects::JLongArray;
 use ::jni::refs::Global;
 use ::jni::{jni_sig, jni_str, Env, JavaVM};
 use zeroize::Zeroizing;
@@ -601,9 +603,10 @@ impl CodemodeSpawner for AndroidCodemodeSpawner {
     }
 }
 
-/// The JS runtime's child processes on Android (Phase 4 Task 7): each spawn binds a new isolated
-/// `RuntimeService` process (`HostBridge.runtimeSpawn`, Kotlin's `RuntimeClient.spawn`, instance
-/// `sandbox_<n>`), which serves the child over two pipes Kotlin detaches for Rust. Killing one
+/// The JS runtime's child processes on Android (Phase 4 Tasks 7 and 11): each spawn binds a new
+/// isolated `RuntimeService` process (`HostBridge.runtimeSpawn`, Kotlin's `RuntimeClient.spawn`,
+/// instance `sandbox_<n>` for a sandbox job, `runtime_<n>` for an agent runtime, one per runtime
+/// generation), which serves the child over two pipes Kotlin detaches for Rust. Killing one
 /// closes Rust's write end first (the child exits at the end of its input), then unbinds it
 /// (`HostBridge.runtimeKill`), and the system kills the isolated process. The pid Kotlin returns
 /// is the child's own report (`IRuntime.probe`): test evidence only, never signalled.
@@ -631,6 +634,13 @@ fn runtime_kind(kind: ChildKind) -> i32 {
 }
 
 /// `HostBridge.runtimeKill(handle)`: unbinds the service; logged, never fails the caller.
+///
+/// Safe to call synchronously on any thread, a tokio worker included (`RemoteRuntime`'s drop
+/// kills its child there, Phase 4 Task 11 carry): the upcall attaches the thread for the call
+/// only, and `RuntimeClient.kill` takes no lock the main thread holds. `Context.unbindService`
+/// is one synchronous binder call to the system (which then tells the isolated process
+/// one-way), and the binding's callbacks run on `RuntimeClient`'s own executor, never the main
+/// looper, so nothing waits on this process's main thread or on the core.
 fn runtime_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
     let killed = upcall(vm, |env| {
         env.call_method(
@@ -644,6 +654,34 @@ fn runtime_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
     });
     if let Err(e) = killed {
         log::warn!("runtimeKill({handle}): {e}");
+    }
+}
+
+/// Test-only (the `perf` self-test, M4): `HostBridge.runtimeMemory()`, `[child, main]` PSS in KiB.
+/// The child's is its own report (`IRuntime.memory`, from the newest runtime child still bound,
+/// -1 when none): a hostile number, for the perf record only. The main process's is
+/// `Debug.getMemoryInfo`'s total PSS.
+#[cfg(feature = "test-hooks")]
+impl AndroidBridge {
+    pub fn runtime_memory(&self) -> Result<(i64, i64), String> {
+        upcall(&self.vm, |env| {
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("runtimeMemory"),
+                    jni_sig!("()[J"),
+                    &[],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("runtimeMemory returned null".to_string());
+            }
+            let a = JLongArray::cast_local(env, out).map_err(|e| caught(env, e))?;
+            let mut kb = [0i64; 2];
+            a.get_region(env, 0, &mut kb).map_err(|e| caught(env, e))?;
+            Ok((kb[0], kb[1]))
+        })
     }
 }
 

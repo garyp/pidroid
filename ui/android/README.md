@@ -420,8 +420,12 @@ build unless it says otherwise:
     killed after <m> min`, the same pid at every `sample`) and its adj is at most
     `max(main + 1, 100)` (the ruling in the perf file). Record the Android version, the `adj_series` lines (main,
     child, important, control) and the `strict` line in `docs/perf/2026-12-07-phase4-split.md`.
-    This item also covers Task 11's `selftest/perf` `turn_times` on the Pixel (Task 11 adds its
-    pass line).
+    Then (Task 11) run `selftest/perf` on the Pixel (about 15 minutes; leave the screen on) and
+    `selftest/splitlifecycle`. Copy the `turn_times` lines `M1` to `M7` into the perf file's Pixel
+    table. **Pass:** `splitlifecycle` passes, and `M2 T delay p50` and `M2 T delay p95` are each
+    at most 16 ms added (a miss counts only when both miss), and `M7 T first token` at most 50 ms
+    added (100 after batching). The emulator's go is provisional until this run; a miss goes to
+    the owner with the numbers (Decision 9).
 39a. **Overlay shield (Phase 4, W3 C3):** on the Pixel, install any overlay app that holds
     `SYSTEM_ALERT_WINDOW` (a screen-dimmer or floating-bubble app) and grant it "Display over
     other apps". With an approval card in the Inbox, have the overlay cover the card partly, then
@@ -636,3 +640,17 @@ op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
 `cacheDir/boot-<i>` with `test-key` under a plain key and the mock origin, timing
 `Agent::start` and closing the agent before the next boot; each logs
 `INFO boot_<mode>: ms=[...] median=... max=...`. Results: `docs/perf/2026-11-26-phase1b-boot.md`.
+`turn_times` (Phase 4 Task 11) runs the agent runtime in process (A) and in the isolated
+`RuntimeService` (B), blocks A B A B, with the debug ops `selectRuntime {remote}`, `bootTimes`
+(preinstalled, M3) and `turnTimes {turns, chunks, longChunks}`: per block 10 turns T (200 chunks,
+a `/workspace` write, `render_ui` and `tool_search`, 100 chunks) and 10 long-reply turns (2,000
+chunks), the chunks 5 ms apart from the mock (`pidroid-perf:`). It logs each turn and block, then
+`M1`..`M7` lines (each mode the mean of its two blocks, and B minus A). Results:
+`docs/perf/2026-12-07-phase4-split.md`.
+
+Suite `splitlifecycle` (Phase 4 Task 11, M5; not part of `all`): selects the isolated runtime itself
+(and the in-process one after), then `runtime_child_kill_mid_turn` and `runtime_child_kill_idle`
+kill a scratch agent's runtime child (debug op `killRuntimeChild {midTurn}`) during a stalled turn
+with the child busy in JS, and idle after a turn. Each passes when a fresh child takes over, the
+restart count rises by one mid-turn and not at all when idle, and the killed child's binder stops
+answering within 5 s (its process is gone). On go, Task 12 moves both into `lifecycle`.

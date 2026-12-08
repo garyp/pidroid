@@ -39,6 +39,8 @@ frb_hidden! {
     pub mod models;
     #[cfg(target_os = "android")]
     mod jni;
+    #[cfg(feature = "test-hooks")]
+    pub mod perf;
     pub mod pi_package;
     pub mod policy;
     pub mod providers;

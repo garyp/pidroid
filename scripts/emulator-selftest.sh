@@ -2,7 +2,7 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe
+#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
@@ -103,9 +103,10 @@ echo "asset $ASSET" >&2
 echo "== create the emulator ==" >&2
 # The default inactivity timeout (60 s) is too short: no input reaches the device while the
 # native suites run (only drives send any), and the ui suite can go minutes without a drive.
-# splitprobe goes up to 11 minutes with only two drives (Home, then a memory warning at minute 5).
+# splitprobe goes up to 11 minutes with only two drives (Home, then a memory warning at minute 5),
+# and perf's turn_times (Phase 4 Task 11) about 12 minutes with none.
 INACTIVITY=10m
-if [ "$SUITE" = splitprobe ]; then INACTIVITY=20m; fi
+if [ "$SUITE" = splitprobe ] || [ "$SUITE" = perf ]; then INACTIVITY=20m; fi
 EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inactivity-timeout "$INACTIVITY" --json | node -e '
   const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const id = j.id ?? j.sessionId ?? j.session?.id;

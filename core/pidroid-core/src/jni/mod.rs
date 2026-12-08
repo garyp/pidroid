@@ -50,6 +50,10 @@ struct Core {
     /// pid from it (`extTests`).
     #[cfg(feature = "test-hooks")]
     sandbox: Arc<ProcessSandbox>,
+    /// The debug build's runtime factory (Phase 4 Task 11): in process until the `selectRuntime`
+    /// op picks the isolated `RuntimeService` child for the runtimes started after it.
+    #[cfg(feature = "test-hooks")]
+    runtimes: Arc<crate::perf::SwitchFactory>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -218,6 +222,18 @@ fn init(
     // (runtime_child, Phase 4 Task 7).
     let sandbox = Arc::new(ProcessSandbox::new(Arc::new(bridge.runtime_spawner())));
     agent.sandbox = sandbox.clone();
+    // The agent's runtime: in process (the default until Task 12). The debug build can run it in
+    // an isolated `RuntimeService` process too (`ChildKind::Runtime`, one bound per runtime
+    // generation and unbound at its discard), chosen by the `selectRuntime` op (Task 11).
+    #[cfg(feature = "test-hooks")]
+    let runtimes = {
+        let remote = crate::runtime_child::RemoteFactory::new(Arc::new(bridge.runtime_spawner()));
+        Arc::new(crate::perf::SwitchFactory::new(Arc::new(remote)))
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        agent.runtime_factory = runtimes.clone();
+    }
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
     // Surface media are staged in `<cacheDir>/media/` (media.rs).
@@ -291,6 +307,8 @@ fn init(
         mock_origin: cfg.mock_origin,
         #[cfg(feature = "test-hooks")]
         sandbox,
+        #[cfg(feature = "test-hooks")]
+        runtimes,
     };
     if CORE.set(core).is_err() {
         unreachable!("CORE is set only under INIT");

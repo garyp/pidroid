@@ -106,3 +106,75 @@ Run 2026-12-07 at ca6ad32 (Task 7's feature commit a16cfe0, plus the CLI fix bel
 - A keyless custom provider has no credential to require, so a request that names it by its tag alone still rides
   its model route with no card: an injected agent can send data there, and it reaches only that provider's own
   server (`exit_tagged_keyless_claim_refused`).
+
+## Task 11 (the split measured and decided)
+
+### Decision: go, provisional until the Pixel run (README item 38)
+
+By Decisions 8–10, on two fresh run.cloud emulators (API 36), the isolated runtime adds:
+
+| Gate | Run 1 (`95ab57e0`) | Run 2 (`5740a4b4`) | Limit |
+|---|---|---|---|
+| M2 turn T delay p50 / p95 | −0.3 / +2.2 ms | −1.9 / +0.6 ms | ≤ 16 ms (a miss needs both, in both runs) |
+| M2 long reply p50 / p95 | +0.6 / +1.1 ms | +0.3 / −0.1 ms | ≤ 16 ms |
+| M7 first token, turn T / long | +3.1 / +2.1 ms | +1.6 / −1.0 ms | ≤ 50 ms |
+| M5 | Task 1's probe (ruled pass) and `splitlifecycle` 2/2 | | pass |
+| M1 turn T (not a gate; > 50 ms sends to batching) | +11.7 ms (0.021 ms per crossing, 565 host calls) | +12.3 ms | |
+| M3 boot, preinstalled (recorded) | +162.2 ms | +135.4 ms | guideline +150 |
+| M4 child PSS + main change (recorded) | 83,099 KiB − 53,101 KiB = +29 MiB | 78,518 KiB − 38,223 KiB = +39 MiB | guideline 60 MB |
+| M6 turn T shares | `sql_*` 39.1 %, `fetch_read` 54.3 % | the same | |
+
+**Ruling: go, provisional until the Pixel run (README item 38).** No batching lever: M1 is a quarter of the
+batching threshold, and M2 and M7 are inside the gates by an order of magnitude. Task 12 takes its go branch. Cost if
+wrong: the Pixel shows a cost the emulator hides (its CPU is slower per core, binder and pipes cost more); item 38
+can reverse the go, and the batching levers are still there. Details and method:
+`docs/perf/2026-12-07-phase4-split.md`.
+
+### Questions decided in Task 11
+
+1. **Instance name `runtime_<n>`, not `runtime-<generation>`.** `bindIsolatedService` accepts only
+   `[a-zA-Z0-9_.]+` (Task 7 ruling 1). `<n>` is `RuntimeClient`'s spawn counter: `RemoteFactory` spawns one child per
+   runtime generation, so each generation has its own instance and process, bound with Task 1's flag
+   (`RuntimeClient.BIND_FLAGS`, `BIND_AUTO_CREATE`) and unbound at its discard. The core's generation number does not
+   cross JNI. Cost if wrong: none seen; a name never repeats in a process.
+2. **`selectRuntime` is a factory switch.** The debug build's agents (the App's and every scratch agent of the
+   debug ops) get `perf::SwitchFactory`, which spawns in process or in a child as last selected: the choice applies
+   at the next runtime spawn, so at the next agent start or runtime restart. It also counts host calls by name for
+   M6. The default stays in process; the release build is unchanged (Task 12 switches it). Cost if wrong: none for
+   release.
+3. **M2's zero is the mock's write of the chunk, not egress's `fetch_read`.** The runtime pulls chunks, so a chunk
+   waits in the socket until the runtime asks for it; timing from the read would hide the crossing. With the mock on
+   loopback in the same process, its write is the chunk's arrival. The end is the first `ui_window` push showing
+   the chunk (the brief's "UI feed event"). Cost if wrong: none, both modes are timed the same way.
+4. **Turn T's three tool calls come in one reply** (parallel `tool_use` blocks), then one closing reply. The mock
+   sends each chunk as one SSE event, 5 ms apart (`pidroid-perf:<first>:<closing>:<gapMs>:<tag>`); each chunk carries
+   a per-turn tag so earlier turns' text in the feed is not counted. Cost if wrong: the numbers move by a few ms;
+   both modes see the same workload.
+5. **`killRuntimeChild {midTurn}` runs the whole M5 scenario** in one op on a scratch agent (`$TMPDIR/split-kill`):
+   a self-test cannot hold an agent across ops. Mid-turn: a stalled mock reply past Durable's partial interval,
+   then a 1.5 s JS busy loop in the child, then the kill (carry c: a runaway child is ended by the unbind). The
+   self-test checks the killed child's binder stops answering a ping within 5 s (`RuntimeClient.killedChildAlive`):
+   the main process cannot see an isolated process in `/proc`. Cost if wrong: none.
+6. **The child's PSS is its own `IRuntime.memory()`** (preflight F14), a hostile `long` used for the perf record only.
+7. **Carry (b): the Android kill is safe on a tokio worker.** `RemoteRuntime::drop` kills synchronously; on Android
+   that is a JNI upcall (attached for the call only) to `RuntimeClient.kill`, which takes no lock held while
+   waiting and calls `unbindService`: one binder call to the system, which tells the child one-way; the binding's
+   callbacks run on `RuntimeClient`'s own executor, never the main looper. So nothing waits on the main thread or
+   the core. Evidence: the same upcall ran without a stall about 12 times per `perf` run (each remote agent close:
+   `shutdown` kills on a blocking-pool thread) and in both kill tests (from the JNI thread inside `block_on`). The
+   drop path itself (a worker thread, reached only when a runtime is dropped without `shutdown`) was not hit on the
+   device; its safety rests on the code reading above. Documented at `runtime_kill` (`jni/bridge.rs`) and
+   `RuntimeClient.kill`. Cost if wrong: a stalled worker at a dropped runtime, seen in `RuntimeClient`'s
+   `unbound … in <us>` log line.
+8. **Carry (d), the idle child's death, is left to Task 12.** Telling the agent of an idle death needs a death
+   signal on `AgentRuntime` and a watcher in the agent: not cheap here. Today an idle death is found at the next
+   runtime call (513 ms to reopen on the emulator); JS timers of the dead runtime wait until then. Task 12 decides.
+9. **M3 at +135–162 ms is recorded, not gated** (Decision 8; the design's +150 is a guideline). Cold start with the
+   child is about 530–560 ms, under the 1 s Home target.
+10. **Outside the brief's Files:** `core/pidroid-core/src/perf.rs` (new, test-hooks only: one measurement shared by
+    the device op and the desktop cross-check), `core/test-support` (the mock's `pidroid-perf:` replies),
+    `HostBridge.kt` and `RuntimeClient.kt` (memory read, kill evidence, `runtime_<n>`), `scripts/emulator-selftest.sh`
+    (the `perf` suite's run.cloud inactivity timeout raised to 20 minutes: run 1's first try was ended by run.cloud's
+    10-minute idle timeout mid-`turn_times`), `scripts/test.sh` (checks `serve_runtime` is in the debug runtime
+    library), `core/.config/nextest.toml` (the cross-check's timeout), and a `cargo fmt` of Task 10's
+    `runtime_remote.rs`.

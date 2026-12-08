@@ -28,7 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * self-test `runtime_child_importance` (suite `splitprobe`) measures that on the emulator (M5).
  *
  * Task 7: [spawn] binds a fresh process per child (an extension test job), serves it over two
- * pipes ([IRuntime.serve]) and hands Rust the core's ends; [kill] unbinds it.
+ * pipes ([IRuntime.serve]) and hands Rust the core's ends; [kill] unbinds it. Task 11: the
+ * agent's runtime is such a child too (kind 1), one per runtime generation.
  *
  * [Bound.close] unbinds; the system then kills the isolated process (AOSP `OomAdjuster`:
  * "isolated not needed").
@@ -46,9 +47,23 @@ object RuntimeClient {
     private val instances = AtomicInteger()
     private val spawned = ConcurrentHashMap<Int, Bound>()
 
+    /** Kind 1 children still bound, by handle (for [runtimeMemoryKb]). */
+    private val runtimes = ConcurrentHashMap<Int, IRuntime>()
+
+    /**
+     * The binders of the last [KILLED_KEPT] children [kill] unbound, by their self-reported pid:
+     * the self-tests' evidence that the process is gone (`pingBinder` fails once it died).
+     */
+    private val killed = java.util.ArrayDeque<Pair<Int, IBinder>>()
+    private const val KILLED_KEPT = 8
+
+    /** Kind 1: the agent's runtime (Rust's `ChildKind::Runtime`). */
+    const val KIND_RUNTIME = 1
+
     /**
      * A fresh [RuntimeService] process serving one child of [kind] (0: a sandbox job, Rust's
-     * `ChildKind::Sandbox`), bound under a new instance name (`sandbox_<n>`) with [BIND_FLAGS]:
+     * `ChildKind::Sandbox`; 1: the agent's runtime, `ChildKind::Runtime`, one per runtime
+     * generation), bound under a new instance name (`sandbox_<n>` or `runtime_<n>`) with [BIND_FLAGS]:
      * `[handle, readFd, writeFd, pid]`, where Rust (`jni/bridge.rs` `AndroidRuntimeSpawner`)
      * reads the child's frames from `readFd`, writes its own to `writeFd` and owns both. `pid` is
      * the child's own report ([IRuntime.probe], -1 when it is not a number): test evidence only,
@@ -58,10 +73,11 @@ object RuntimeClient {
     fun spawn(context: Context, kind: Int): IntArray {
         val handle = instances.incrementAndGet()
         // `bindIsolatedService` accepts only `[a-zA-Z0-9_.]+` (AOSP ActivityManagerService).
-        val bound = bind(context, "sandbox_$handle")
+        val bound = bind(context, if (kind == KIND_RUNTIME) "runtime_$handle" else "sandbox_$handle")
         spawned[handle] = bound
         try {
             val pid = bound.service.probe().substringBefore(' ').toIntOrNull() ?: -1
+            bound.pid = pid
             val (inRead, inWrite) = ParcelFileDescriptor.createPipe()
             val (outRead, outWrite) = ParcelFileDescriptor.createPipe()
             try {
@@ -72,6 +88,7 @@ object RuntimeClient {
                 outRead.close()
                 throw e
             }
+            if (kind == KIND_RUNTIME) runtimes[handle] = bound.service
             return intArrayOf(handle, outRead.detachFd(), inWrite.detachFd(), pid)
         } catch (e: Throwable) {
             kill(handle)
@@ -79,13 +96,47 @@ object RuntimeClient {
         }
     }
 
-    /** Unbinds [handle]'s service, if still bound; the system then kills its process. */
+    /**
+     * Unbinds [handle]'s service, if still bound; the system then kills its process. Safe on any
+     * thread, the core's own included: it takes no lock another thread holds while waiting, and
+     * `unbindService` is one binder call to the system (the binding's callbacks run on
+     * [callbacks], never the main looper).
+     */
     fun kill(handle: Int) {
-        spawned.remove(handle)?.close()
+        runtimes.remove(handle)
+        val bound = spawned.remove(handle) ?: return
+        synchronized(killed) {
+            killed.addLast(bound.pid to bound.service.asBinder())
+            while (killed.size > KILLED_KEPT) killed.removeFirst()
+        }
+        bound.close()
     }
 
-    /** A bound [RuntimeService] process; [close] unbinds it (once). */
+    /**
+     * Self-test evidence: whether the process of the killed child that reported [pid] still
+     * answers a binder ping; null when no recent kill had that pid.
+     */
+    fun killedChildAlive(pid: Int): Boolean? =
+        synchronized(killed) { killed.lastOrNull { it.first == pid }?.second }?.pingBinder()
+
+    /**
+     * The newest bound runtime child's own PSS in KiB ([IRuntime.memory], self-reported, for the
+     * perf record only), or -1 when none is bound or it does not answer.
+     */
+    fun runtimeMemoryKb(): Long {
+        val newest = runtimes.keys.maxOrNull() ?: return -1
+        return try {
+            runtimes[newest]?.memory() ?: -1
+        } catch (e: RemoteException) {
+            -1
+        }
+    }
+
+    /** A bound [RuntimeService] process; [close] unbinds it (once). [pid] is its own report. */
     class Bound(val service: IRuntime, private val unbind: () -> Unit) : Closeable {
+        @Volatile
+        var pid: Int = -1
+
         override fun close() = unbind()
     }
 
@@ -125,12 +176,13 @@ object RuntimeClient {
         val unbound = AtomicBoolean(false)
         val unbind = {
             if (unbound.compareAndSet(false, true)) {
-                Log.i(TAG, "unbinding $instance")
+                val t0 = System.nanoTime()
                 try {
                     app.unbindService(conn)
                 } catch (e: IllegalArgumentException) {
                     // Already unbound by the system.
                 }
+                Log.i(TAG, "unbound $instance on ${Thread.currentThread().name} in ${(System.nanoTime() - t0) / 1000} us")
             }
         }
         val intent = Intent(app, RuntimeService::class.java)

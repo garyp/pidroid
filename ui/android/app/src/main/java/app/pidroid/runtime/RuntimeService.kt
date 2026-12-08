@@ -2,6 +2,7 @@ package app.pidroid.runtime
 
 import android.app.Service
 import android.content.Intent
+import android.os.Debug
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -19,10 +20,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * [IRuntime.probe] reports the process's pid and `oom_score_adj` (the M5 lifecycle probe, and
  * the pid [RuntimeClient.spawn] hands Rust). [IRuntime.serve] serves one child (Task 7: a sandbox
- * job, an extension's tests) over two pipes: [RuntimeClient] binds each child under a new
+ * job, an extension's tests; Task 11: the agent's runtime) over two pipes: [RuntimeClient] binds each child under a new
  * instance name, so no process is ever reused, and the core kills it by unbinding (the system
  * kills an isolated process with no service left, AOSP `OomAdjuster` "isolated not needed").
  * The job's limits are in Rust (`core/runtime/src/child.rs`); the core enforces its wall.
+ * [IRuntime.memory] reports the process's own PSS (the perf record, M4).
  */
 class RuntimeService : Service() {
     private val served = AtomicBoolean(false)
@@ -57,6 +59,8 @@ class RuntimeService : Service() {
             // engine runs on a thread of its own too, `RuntimeHandle::spawn_named`).
             Thread(null, { RuntimeNative.serve(inFd, outFd, kind) }, "runtime-serve").start()
         }
+
+        override fun memory(): Long = Debug.getPss()
     }
 
     override fun onBind(intent: Intent): IBinder {

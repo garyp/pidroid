@@ -135,6 +135,35 @@ struct BootArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SelectArgs {
+    remote: bool,
+}
+
+/// `turnTimes`: `turns` turns T (`chunks` chunks, three tool calls, `chunks / 2` more), then
+/// `turns` long-reply turns of `longChunks` chunks (none when 0), the chunks `gapMs` apart.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TurnTimesArgs {
+    turns: usize,
+    chunks: usize,
+    long_chunks: usize,
+    #[serde(default = "default_gap_ms")]
+    gap_ms: u64,
+}
+
+fn default_gap_ms() -> u64 {
+    5
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct KillArgs {
+    /// Kill during a turn (with the runtime busy in JS), or with nothing in flight.
+    mid_turn: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StallArgs {
     #[serde(default)]
     ms: Option<u64>,
@@ -413,6 +442,14 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "transpile" => transpile(core()?, parse(op, args)?),
         "extTests" => ext_tests(core()?),
         "codemodeProbe" => codemode_probe(core()?, parse(op, args)?),
+        // Phase 4 Task 11: the agent runtime in process or in the isolated `RuntimeService`.
+        "selectRuntime" => {
+            let remote = parse::<SelectArgs>(op, args)?.remote;
+            core()?.runtimes.select(remote);
+            Ok(json!({ "remote": remote }))
+        }
+        "turnTimes" => turn_times(core()?, parse(op, args)?),
+        "killRuntimeChild" => kill_runtime_child(core()?, parse(op, args)?),
         "debugCountValue" => debug_count_value(core()?),
         "suspended" => Ok(json!({ "suspended": core()?.app.debug_suspended() })),
         // The debug APK's heartbeat and tick (`AppConfig`, set in the jni init), so the
@@ -532,6 +569,8 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
         );
         let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
         cfg.debug_boot_from_source = a.source;
+        // In process or in a child, as `selectRuntime` chose (M3).
+        cfg.runtime_factory = core.runtimes.clone();
         if let Some(to) = &core.mock_origin {
             cfg.origin_rewrites = builtin_mock_rewrites(to);
         }
@@ -562,6 +601,186 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
         .map(|(n, ts)| json!([n, median(ts)]))
         .collect();
     Ok(json!({ "ms": ms, "median": median(&ms), "phases": phases }))
+}
+
+/// `turnTimes` (Phase 4 Task 11, the split's measurement): a fresh scratch agent in
+/// `$TMPDIR/perf-turns` on the runtime `selectRuntime` chose, against the in-app mock, runs
+/// [`TurnTimesArgs`]' turns ([`perf::measure_turn`]) and reports each block
+/// ([`perf::block_json`]): `{remote, T, long, memory: {childPssKb, mainPssKb}}`. `memory` is read
+/// after the turns T: the child's PSS is its own report (`IRuntime.memory`, hostile, for the perf
+/// record only; -1 in process), the main process's is `Debug.getMemoryInfo`'s.
+fn turn_times(core: &Core, a: TurnTimesArgs) -> Result<Value, String> {
+    use crate::perf::{block_json, perf_conversation, probe_config, run_turns, TurnSpec};
+    if a.turns == 0 || a.chunks < 2 {
+        return Err("turnTimes: turns must be at least 1 and chunks at least 2".into());
+    }
+    let remote = core.runtimes.remote_selected();
+    let mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mock = mock.as_ref().ok_or("the mock is not running")?;
+    let dir = std::env::temp_dir().join("perf-turns");
+    let cfg = probe_config(&dir, core.mock_origin.as_deref(), core.runtimes.clone())?;
+    let stats = core.runtimes.stats().clone();
+    let t_spec = TurnSpec {
+        first: a.chunks,
+        closing: a.chunks / 2,
+        gap_ms: a.gap_ms,
+    };
+    let long_spec = TurnSpec {
+        first: a.long_chunks,
+        closing: 0,
+        gap_ms: a.gap_ms,
+    };
+    let out = core.rt.block_on(async {
+        let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+        let res = async {
+            let conversation = perf_conversation(&agent).await?;
+            let t = run_turns(&agent, mock, &stats, &conversation, "t", t_spec, a.turns).await?;
+            let (child, main) = core.bridge.runtime_memory()?;
+            let long = if a.long_chunks > 0 {
+                run_turns(&agent, mock, &stats, &conversation, "l", long_spec, a.turns).await?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, String>(json!({
+                "remote": remote,
+                "T": block_json(&t, remote),
+                "long": block_json(&long, remote),
+                "memory": { "childPssKb": if remote { child } else { -1 }, "mainPssKb": main },
+            }))
+        }
+        .await;
+        let closed = agent.close().await.map_err(|e| format!("close: {e}"));
+        let out = res?;
+        closed?;
+        Ok::<_, String>(out)
+    })?;
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        log::warn!("turnTimes: {}: {e}", dir.display());
+    }
+    Ok(out)
+}
+
+/// `killRuntimeChild {midTurn}` (Phase 4 Task 11, M5; needs `selectRuntime {remote: true}`): a
+/// fresh scratch agent in `$TMPDIR/split-kill` on the isolated runtime kills its child
+/// (`RemoteFactory::kill_runtime_child`: closes the pipe, unbinds the service), either mid-turn
+/// (a stalled mock reply, committed, with the runtime busy in a 1.5 s JS loop) or with nothing in
+/// flight after a turn. `{midTurn, before, after, reopenedMs, firstPid, secondPid, busy?}`:
+/// `before` and `after` are `Agent::restart_count` around the kill; `reopenedMs` is from the
+/// kill to the call that found the child dead returning (the Harness reopened in a fresh child).
+/// The pids are the children's own reports (test evidence only).
+fn kill_runtime_child(core: &Core, a: KillArgs) -> Result<Value, String> {
+    use crate::agent::AgentError;
+    use crate::perf::{perf_conversation, probe_config};
+    use std::time::{Duration, Instant};
+    if !core.runtimes.remote_selected() {
+        return Err("killRuntimeChild: select the isolated runtime first (selectRuntime)".into());
+    }
+    let factory = core.runtimes.remote().clone();
+    let mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mock = mock.as_ref().ok_or("the mock is not running")?;
+    let dir = std::env::temp_dir().join("split-kill");
+    let cfg = probe_config(&dir, core.mock_origin.as_deref(), core.runtimes.clone())?;
+    let s = |e: AgentError| e.to_string();
+    let out = core.rt.block_on(async {
+        let agent = Arc::new(Agent::start(cfg).await.map_err(s)?);
+        let res = async {
+            let conversation = perf_conversation(&agent).await?;
+            let mut busy = None;
+            let (before, first, kill_at, found) = if a.mid_turn {
+                let served = mock.served();
+                mock.arm_stall_for(Duration::from_secs(60));
+                let turn = {
+                    let agent = agent.clone();
+                    let conversation = conversation.clone();
+                    let text = format!("{} split kill", test_support::mock_provider::STALL_MARKER);
+                    tokio::spawn(async move {
+                        agent.submit(&text, "kill-mid", Some(&conversation)).await
+                    })
+                };
+                let wait = Instant::now() + Duration::from_secs(20);
+                while mock.served() == served {
+                    if Instant::now() > wait {
+                        return Err("the stalled turn never reached the mock".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // Past Durable's partial interval, so the stream so far is committed.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let before = agent.restart_count().await.map_err(s)?;
+                let first = factory.last_pid();
+                let looping = {
+                    let agent = agent.clone();
+                    tokio::spawn(async move {
+                        agent
+                            .debug_eval("const t = Date.now();
+while (Date.now() - t < 1500) {}
+return 0;")
+                            .await
+                    })
+                };
+                // The loop holds the child's engine thread when the kill comes.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let kill_at = Instant::now();
+                if !factory.kill_runtime_child() {
+                    return Err("no runtime child to kill".to_string());
+                }
+                let found = tokio::time::timeout(Duration::from_secs(30), turn)
+                    .await
+                    .map_err(|_| "the in-flight turn did not end within 30 s".to_string())?
+                    .map_err(|e| e.to_string())?;
+                busy = Some(format!("{:?}", looping.await.map_err(|e| e.to_string())?));
+                mock.release_stall();
+                (before, first, kill_at, found.map(|_| ()))
+            } else {
+                agent
+                    .submit("split kill idle", "kill-idle", Some(&conversation))
+                    .await
+                    .map_err(s)?;
+                let before = agent.restart_count().await.map_err(s)?;
+                let first = factory.last_pid();
+                let kill_at = Instant::now();
+                if !factory.kill_runtime_child() {
+                    return Err("no runtime child to kill".to_string());
+                }
+                let found = agent.restart_count().await.map(|_| ());
+                (before, first, kill_at, found)
+            };
+            let reopened = kill_at.elapsed();
+            match found {
+                Err(AgentError::RuntimeRestarted) => {}
+                other => {
+                    return Err(format!(
+                        "the call that found the child dead returned {other:?}, not RuntimeRestarted"
+                    ))
+                }
+            }
+            let second = factory.last_pid();
+            let after = agent.restart_count().await.map_err(s)?;
+            if a.mid_turn {
+                agent.resume().await.map_err(s)?;
+            }
+            Ok(json!({
+                "midTurn": a.mid_turn,
+                "before": before,
+                "after": after,
+                "reopenedMs": reopened.as_secs_f64() * 1000.0,
+                "firstPid": first,
+                "secondPid": second,
+                "busy": busy,
+            }))
+        }
+        .await;
+        mock.release_stall();
+        let agent = Arc::into_inner(agent).ok_or("the scenario still holds the agent")?;
+        let closed = agent.close().await.map_err(|e| format!("close: {e}"));
+        let out = res?;
+        closed?;
+        Ok::<_, String>(out)
+    })?;
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        log::warn!("killRuntimeChild: {}: {e}", dir.display());
+    }
+    Ok(out)
 }
 
 /// The median of `xs` (the mean of the middle two for an even count); `xs` is not empty.

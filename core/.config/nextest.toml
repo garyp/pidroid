@@ -46,3 +46,11 @@ filter = '''
   | (binary(=app) & test(=tick_reapplies_while_active))
 '''
 threads-required = "num-cpus"
+
+# The split's desktop cross-check (Phase 4 Task 11, `#[ignore]`d, run by hand): 40 turns T and 40
+# long-reply turns at the mock's pace take about 10 minutes, so it gets 20, and all the CPUs so its
+# timings are not shared.
+[[profile.default.overrides]]
+filter = 'binary(=runtime_remote) & test(=turn_times_cross_check)'
+slow-timeout = { period = "120s", terminate-after = 10 }
+threads-required = "num-cpus"

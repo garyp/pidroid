@@ -549,6 +549,118 @@ pub fn tool_call_sse(api: Api, id: &str, tool: &str, input: &str, model: &str) -
     }
 }
 
+/// One event of a perf stream ([`perf_sse`]): its SSE text, and the perf chunk index it carries.
+pub type PerfEvent = (String, Option<usize>);
+
+/// A paced perf reply (`pidroid-perf:`, Phase 4 Task 11) as `api`'s SSE events: `count` text
+/// deltas, chunk `i` carrying `[<tag>.<i>] ` for `i` from `first`, one event each; then, when `calls` is
+/// not empty, those tool calls `(id, tool, input)` and a `tool_use` stop. Anthropic messages and
+/// OpenAI completions only (the desktop tests' API and the debug APK's); any other API gets one
+/// text event of the whole reply.
+pub fn perf_sse(
+    api: Api,
+    tag: &str,
+    first: usize,
+    count: usize,
+    calls: &[(String, String, String)],
+    model: &str,
+) -> Vec<PerfEvent> {
+    let text = |i: usize| format!("[{tag}.{i}] ");
+    let mut out: Vec<PerfEvent> = Vec::new();
+    match api {
+        Api::AnthropicMessages => {
+            out.push((anthropic_start(model), None));
+            out.push((
+                sse(
+                    "content_block_start",
+                    &json!({"type": "content_block_start", "index": 0,
+                        "content_block": {"type": "text", "text": ""}}),
+                ),
+                None,
+            ));
+            for i in first..first + count {
+                out.push((
+                    sse(
+                        "content_block_delta",
+                        &json!({"type": "content_block_delta", "index": 0,
+                            "delta": {"type": "text_delta", "text": text(i)}}),
+                    ),
+                    Some(i),
+                ));
+            }
+            out.push((
+                sse(
+                    "content_block_stop",
+                    &json!({"type": "content_block_stop", "index": 0}),
+                ),
+                None,
+            ));
+            for (k, (id, tool, input)) in calls.iter().enumerate() {
+                let index = k + 1;
+                let ev = sse(
+                    "content_block_start",
+                    &json!({"type": "content_block_start", "index": index,
+                        "content_block": {"type": "tool_use", "id": id, "name": tool, "input": {}}}),
+                ) + &sse(
+                    "content_block_delta",
+                    &json!({"type": "content_block_delta", "index": index,
+                        "delta": {"type": "input_json_delta", "partial_json": input}}),
+                ) + &sse(
+                    "content_block_stop",
+                    &json!({"type": "content_block_stop", "index": index}),
+                );
+                out.push((ev, None));
+            }
+            let stop = if calls.is_empty() {
+                "end_turn"
+            } else {
+                "tool_use"
+            };
+            out.push((anthropic_end(stop), None));
+        }
+        Api::OpenAiCompletions | Api::MistralConversations => {
+            out.push((
+                chunk(
+                    model,
+                    json!({"role": "assistant", "content": ""}),
+                    None,
+                    false,
+                ),
+                None,
+            ));
+            for i in first..first + count {
+                out.push((
+                    chunk(model, json!({"content": text(i)}), None, false),
+                    Some(i),
+                ));
+            }
+            for (k, (id, tool, input)) in calls.iter().enumerate() {
+                out.push((
+                    chunk(
+                        model,
+                        json!({"tool_calls": [{"index": k, "id": id, "type": "function",
+                            "function": {"name": tool, "arguments": input}}]}),
+                        None,
+                        false,
+                    ),
+                    None,
+                ));
+            }
+            let finish = if calls.is_empty() {
+                "stop"
+            } else {
+                "tool_calls"
+            };
+            out.push((chunk(model, json!({}), Some(finish), true) + DONE, None));
+        }
+        _ => {
+            let all: String = (first..first + count).map(text).collect();
+            out.push((text_sse(api, &all, model), None));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
