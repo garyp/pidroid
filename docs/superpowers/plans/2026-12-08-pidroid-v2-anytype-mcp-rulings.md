@@ -168,6 +168,49 @@ Each is the controller's ruling as recorded, with its cost if wrong.
     phases). *Cost if wrong:* two small reverts.
 13. **Task 10** (this task) follows F8 (notes into the Phase 4b plan), F9 (`all` 48, `ui` 38) and F19 (use the cached
     Anytype APK and verify its certificate; the download is only the fallback).
+14. **Final review** (with fixes): one fix wave for I1 (a)–(c), I2, M1, M2, M4, M5 and M6, all small and in this
+    phase's code; M3 (pre-existing, broad) and the reviewer's "can wait" items are recorded in "Deferred items and
+    their rulings", some as Phase 4b carries. *Cost if wrong:* one more round in Phase 4b.
+
+## Deferred items and their rulings
+
+Everything a task review or the ledger sent "→ final review", with the final whole-branch review's triage
+(`.superpowers/sdd/2026-12-08-pidroid-v2-anytype-mcp/final-review.md`, at `f1b077b`) and the ruling taken after it
+(ledger: one fix wave for I1, I2, M1, M2, M4, M5 and M6; M3 and the "can wait" items carry into Phase 4b). **Fixed
+(fix wave)** means fixed in the fix wave after `f1b077b`; **Phase 4b carry** means Phase 4b picks it up; **Can wait**
+means no phase is committed to it; **Closed** needs nothing.
+
+| Item (where it came from) | Ruling | Why |
+|---|---|---|
+| Raw transport text ("Connection refused", "MCP connection closed", a 401) reaches the agent after a revoke, port move or lost listener (Task 9 concern, Task 10 review; final review I1) | **Fixed (fix wave)**: egress refuses a refused/reset or 401 Anytype hop with the link's Copy; mcp-http ends a call on a removed Anytype connection with the same Copy; tests and J47 assert the text. The window while the server is unlisted (a new call names a tool the agent no longer has) stays a Known limit | Spec Copy "Agent, not connected"; hit on every revoke and port move |
+| `RULINGS` lacks the deferred list (Task 10 review Minor 2; final review I2) | **Fixed (fix wave)**: this table | A durable record in the merged tree |
+| FlightGuard clears a newer flight of the same generation (Task 5; final review M1) | **Fixed (fix wave)**: the guard names its flight by its channel; test `flight_guard_clears_only_its_own_flight` | Single flight; no key leak |
+| The port-check connect runs on the caller's (egress's) runtime (final review M2) | **Fixed (fix wave)**: spawned on the attached runtime; test `port_check_connect_outlives_the_callers_runtime` | A runtime rebuild could leave an untracked binding |
+| Plain, un-zeroized clones of every secret on most hops, now the Anytype key too (`egress/mod.rs` `filtered`; final review M3, pre-existing) | **Phase 4b carry** | Hardening of the "memory-only, zeroized" story; the key never leaves Rust |
+| An approval with no agent running reads "Not connected" (Decision 13; final review M4) | **Fixed (fix wave)**: "Allowed. PiDroid connects when a conversation starts." with no failure styling | A success must not read as a failure |
+| Stale cooldown line (Task 8 Minor 2; final review M5) | **Fixed (fix wave)**: the line goes once the state changes | UX |
+| `scripts/test.sh`'s Anytype checks can exit silently or pass vacuously (Task 7; final review M6) | **Fixed (fix wave)**: explicit `FAIL` guards | Phase 4b Task 1 absorbs these checks in its fuller manifest check |
+| Hard-coded `build-tools/37.0.0` in test.sh (Task 7) | **Fixed (fix wave)**, with M6: read from `app/build.gradle.kts` | Harmless before |
+| Task 9 Minor 2: J47's post-rotate step asserted nothing | **Fixed (fix wave)**, with I1: it asserts the Copy | How I1 is proven on a device |
+| Status reset ignores description and header edits (`mcp/mod.rs`, Task 5) | Can wait | Display only: a stale "connected" until the runtime reports again |
+| A collided Http server stays in `mcp_config` (`mcp/host.rs`, Task 5 Minor 6) | Can wait | Egress refuses its every hop and its row shows the Collision Copy; skipping it in `config_fn` is a later tidy-up |
+| A "local network" server whose hostname resolves to loopback reaches Anytype's socket (Task 5, pre-existing) | Can wait; the Known limit stands | Keyless hop, Anytype answers 401/403; later hardening: check `lan_client`'s resolved addresses with `reaches_socket` |
+| `cargo fmt` skips `frb_hidden!` modules, so test.sh's fmt check misses them (Task 4) | **Phase 4b carry** (its CI work) | Style only |
+| Optional pin check before the APPROVE launch (Task 7) | **Phase 4b carry** (hardening) | Needs an uninstall plus a same-name impostor between a connect and the tap; the impostor never gets the key |
+| Task 7: a failed connect keeps the `Bound` entry (comment) | Can wait | Harmless |
+| Task 1: `.new-*` nesting, the "timed out" grep, an interrupted copy, dir mode 0700 | Can wait | Dev script; failures are visible and re-runnable |
+| The library's own unit tests unrun (Maven Central 429) | Can wait (owner item 7) | Upstream tests; the real-fork run exercised the library |
+| Task 2: refusal texts not asserted; no tests for two refusals; duplicated pin setup; the package-change leg lacks a re-assert | Can wait | Test precision only |
+| Task 2: `host.rs` import not rustfmt'd | Closed | Formatted in Task 4's style commit |
+| Task 3 Minor 3: sealed values not zeroized on replace | **Phase 4b carry**, with M3 | Pre-existing; hardening |
+| Task 3 Minor 5: `decode_found` accepts duplicates and a package in both lists | Can wait | Trusted wins in `run_connect`; harmless |
+| Task 3 Minor 6: fmt diff noise | Closed | Already in the history |
+| Task 4 M4: a 6.5 s real sleep in `idle_close_during_backoff_unbinds` | Can wait | Suite speed only |
+| Task 4 M5: `endpoint_changed` bypasses `with_runtime` | Can wait | A poisoned runtime is recovered by the next call or the death watch |
+| Task 5: `CpuBudgetExceeded` once under overload (debug) | Can wait; track | Not seen in 15 runs or at phase end |
+| Task 6: optional `kind`/`sessionScoped`/`install`; no assert that the next call opens a new session | Can wait | Defaults are safe (`=== true`) |
+| Task 8: empty-package guard; no retry after a failed auto-save; the untestable 1 s boundary | Can wait | UX polish |
+| Task 10 review Minor 5: stale Decision 2 and 15 text in the plan body | **Fixed (fix wave)**: the plan body now says what was built and points here | `RULINGS` had the correct text |
 
 ## The owner's answers (2026-12-08)
 
