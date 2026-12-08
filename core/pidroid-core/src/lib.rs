@@ -18,6 +18,7 @@ macro_rules! frb_hidden {
 frb_hidden! {
     pub mod a2ui;
     pub mod agent;
+    pub mod anytype;
     pub mod app;
     pub mod broker;
     pub mod codemode;

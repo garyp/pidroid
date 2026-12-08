@@ -154,6 +154,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) use secrets::tokens_method;
 use secrets::Claim;
@@ -342,8 +343,12 @@ pub(crate) fn origin_of(url: &Url) -> Option<String> {
 /// The secrets egress applies: bindings with their values. Cloning shares it; [`Self::replace`]
 /// applies from the next hop of every egress holding a clone. `.1` is bumped on every
 /// replacement ([`Self::subscribe`]).
+///
+/// Two layers: the sealed store's bindings ([`Self::replace`], [`Self::replace_with`]) and an
+/// ephemeral layer held in memory only ([`Self::set_ephemeral`]: the Anytype key, never sealed).
+/// A reload of the sealed layer keeps the ephemeral one, and the two never share a name.
 #[derive(Clone)]
-pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>, Arc<watch::Sender<u64>>);
+pub struct EgressSecrets(Arc<RwLock<Layers>>, Arc<watch::Sender<u64>>);
 
 impl Default for EgressSecrets {
     fn default() -> Self {
@@ -351,9 +356,60 @@ impl Default for EgressSecrets {
     }
 }
 
+/// Both layers, and the set egress reads (`merged`, rebuilt on every change).
+#[derive(Default)]
+struct Layers {
+    sealed: Vec<(SecretBinding, String)>,
+    ephemeral: Vec<(SecretBinding, Zeroizing<String>)>,
+    merged: Arc<SecretSet>,
+}
+
+impl Layers {
+    /// Installs `sealed`, dropping (with a warning) any binding whose name the ephemeral layer
+    /// holds, and rebuilds the merged set.
+    fn set_sealed(&mut self, sealed: Vec<(SecretBinding, String)>) {
+        self.sealed = sealed
+            .into_iter()
+            .filter(|(b, _)| {
+                let held = self.ephemeral.iter().any(|(e, _)| e.name == b.name);
+                if held {
+                    log::warn!(
+                        "sealed secret {} dropped: an in-memory binding holds that name",
+                        b.name
+                    );
+                }
+                !held
+            })
+            .collect();
+        self.merge();
+    }
+
+    fn merge(&mut self) {
+        let bindings = self
+            .sealed
+            .iter()
+            .cloned()
+            .chain(
+                self.ephemeral
+                    .iter()
+                    .map(|(b, v)| (b.clone(), v.as_str().to_owned())),
+            )
+            .collect();
+        self.merged = Arc::new(SecretSet { bindings });
+    }
+}
+
 #[derive(Default)]
 struct SecretSet {
     bindings: Vec<(SecretBinding, String)>,
+}
+
+impl Drop for SecretSet {
+    fn drop(&mut self) {
+        for (_, v) in &mut self.bindings {
+            v.zeroize();
+        }
+    }
 }
 
 impl EgressSecrets {
@@ -363,33 +419,74 @@ impl EgressSecrets {
         s
     }
 
-    /// Replaces the bindings; new hops use them.
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Layers> {
+        self.0.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Replaces the sealed bindings; new hops use them. The ephemeral layer is kept.
     pub fn replace(&self, bindings: Vec<(SecretBinding, String)>) {
-        let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
-        *cur = Arc::new(SecretSet { bindings });
+        self.write().set_sealed(bindings);
         self.1.send_modify(|n| *n += 1);
     }
 
-    /// Replaces the bindings with what `read` returns, holding the write lock while it runs,
-    /// so concurrent refreshes cannot install an older read last. If `read` fails, egress is
-    /// left with no secrets at all (fail closed) and the error is returned.
+    /// Replaces the sealed bindings with what `read` returns, holding the write lock while it
+    /// runs, so concurrent refreshes cannot install an older read last. If `read` fails, egress
+    /// is left with no sealed secrets at all (fail closed) and the error is returned. The
+    /// ephemeral layer is kept either way.
     pub fn replace_with<E>(
         &self,
         read: impl FnOnce() -> Result<Vec<(SecretBinding, String)>, E>,
     ) -> Result<(), E> {
-        let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut cur = self.write();
         let res = read();
         let (bindings, res) = match res {
             Ok(b) => (b, Ok(())),
             Err(e) => (Vec::new(), Err(e)),
         };
-        *cur = Arc::new(SecretSet { bindings });
+        cur.set_sealed(bindings);
+        drop(cur);
         self.1.send_modify(|n| *n += 1);
         res
     }
 
+    /// Installs `binding` with `value` in the ephemeral layer (memory only), replacing an
+    /// ephemeral binding of the same name. Refused when a sealed binding has that name.
+    pub fn set_ephemeral(
+        &self,
+        binding: SecretBinding,
+        value: Zeroizing<String>,
+    ) -> Result<(), String> {
+        let mut cur = self.write();
+        if cur.sealed.iter().any(|(b, _)| b.name == binding.name) {
+            return Err(format!("a saved secret is named {}", binding.name));
+        }
+        cur.ephemeral.retain(|(b, _)| b.name != binding.name);
+        cur.ephemeral.push((binding, value));
+        cur.merge();
+        drop(cur);
+        self.1.send_modify(|n| *n += 1);
+        Ok(())
+    }
+
+    /// Removes the ephemeral binding `name`, if any; the sealed layer is untouched.
+    pub fn clear_ephemeral(&self, name: &str) {
+        let mut cur = self.write();
+        let before = cur.ephemeral.len();
+        cur.ephemeral.retain(|(b, _)| b.name != name);
+        if cur.ephemeral.len() == before {
+            return;
+        }
+        cur.merge();
+        drop(cur);
+        self.1.send_modify(|n| *n += 1);
+    }
+
     fn current(&self) -> Arc<SecretSet> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .merged
+            .clone()
     }
 
     /// Bumped whenever the bindings are replaced (the Inbox's key notes follow them).
@@ -397,9 +494,13 @@ impl EgressSecrets {
         self.1.subscribe()
     }
 
-    /// The bindings egress applies, without their values.
-    pub(crate) fn bindings(&self) -> Vec<SecretBinding> {
-        self.current().bindings.iter().map(|(b, _)| b.clone()).collect()
+    /// The bindings egress applies (both layers), without their values.
+    pub fn bindings(&self) -> Vec<SecretBinding> {
+        self.current()
+            .bindings
+            .iter()
+            .map(|(b, _)| b.clone())
+            .collect()
     }
 }
 
@@ -894,10 +995,13 @@ impl Inner {
     /// Audits a placeholder refusal for a request to `origin`; passes `e` through.
     fn audit_refusal(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
         if let EgressError::PlaceholderMisuse { place, .. } = &e {
-            self.audit(ext, AuditKind::PlaceholderRefused {
-                origin: origin.to_string(),
-                place: place.clone(),
-            });
+            self.audit(
+                ext,
+                AuditKind::PlaceholderRefused {
+                    origin: origin.to_string(),
+                    place: place.clone(),
+                },
+            );
         }
         e
     }
@@ -906,10 +1010,13 @@ impl Inner {
     /// header, at the tag's own name (pre-flight F4); passes `e` through. Called only where
     /// a claim is refused, so a refusal is known as one by where it is made, never by its text.
     fn refuse_claim(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
-        self.audit(ext, AuditKind::PlaceholderRefused {
-            origin: origin.to_string(),
-            place: format!("header:{PROVIDER_TAG}"),
-        });
+        self.audit(
+            ext,
+            AuditKind::PlaceholderRefused {
+                origin: origin.to_string(),
+                place: format!("header:{PROVIDER_TAG}"),
+            },
+        );
         e
     }
 
@@ -968,9 +1075,8 @@ impl Inner {
         });
         let set = self.secrets.current();
         let mcp_secret = |name: &str| name.starts_with("mcp-");
-        let excluded = |b: &SecretBinding| {
-            mcp_secret(&b.name) && token_of.as_deref() != Some(b.name.as_str())
-        };
+        let excluded =
+            |b: &SecretBinding| mcp_secret(&b.name) && token_of.as_deref() != Some(b.name.as_str());
         let filtered: Vec<(SecretBinding, String)>;
         let bindings: &[(SecretBinding, String)] = if set.bindings.iter().any(|(b, _)| excluded(b))
         {
@@ -1158,14 +1264,18 @@ impl Inner {
     ) -> Result<Authorized, EgressError> {
         let aborted = || cancelled.as_ref().is_some_and(|rx| *rx.borrow());
         let watch = self.broker.abort_watch(cancelled.as_deref().cloned());
-        match self.broker.ask_watching(req, who.ext, who.call, pin, watch).await {
+        match self
+            .broker
+            .ask_watching(req, who.ext, who.call, pin, watch)
+            .await
+        {
             Ok(auth) => Ok(auth),
             Err(_) if aborted() => Err(EgressError::Aborted("fetch was aborted".into())),
             // A request that names no call at all (an ended call's token names one that has
             // finished: no hint).
-            Err(CapabilityError::Required(m)) if who.call.is_none() => {
-                Err(EgressError::CapabilityRequired(format!("{m}{NO_CALL_HINT}")))
-            }
+            Err(CapabilityError::Required(m)) if who.call.is_none() => Err(
+                EgressError::CapabilityRequired(format!("{m}{NO_CALL_HINT}")),
+            ),
             Err(e) => Err(e.into()),
         }
     }
@@ -1524,7 +1634,9 @@ impl Inner {
             if let Some(m) = &origin.3 {
                 through.get_or_insert_with(|| m.server.clone());
             }
-            let resp = self.send(&req, &origin, who.ext, cancelled.as_mut()).await?;
+            let resp = self
+                .send(&req, &origin, who.ext, cancelled.as_mut())
+                .await?;
             let status = resp.status();
             let location = resp.headers().get(LOCATION).cloned();
             let Some(location) = location.filter(|_| status.is_redirection()) else {
@@ -1572,7 +1684,15 @@ impl Inner {
                 }
             }
             origin = self
-                .redirect_hop(&mut req, status, next, &origin, &mut auths, who, cancelled.as_mut())
+                .redirect_hop(
+                    &mut req,
+                    status,
+                    next,
+                    &origin,
+                    &mut auths,
+                    who,
+                    cancelled.as_mut(),
+                )
                 .await?;
         };
 
@@ -1619,7 +1739,12 @@ impl Inner {
             }
             _ => None,
         };
-        Ok((head, resp, self.budget.clone().filter(|_| origin.1), observer))
+        Ok((
+            head,
+            resp,
+            self.budget.clone().filter(|_| origin.1),
+            observer,
+        ))
     }
 
     /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked
@@ -1764,18 +1889,21 @@ impl Inner {
         cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<reqwest::Response, EgressError> {
         let res = self.send_unaudited(req, origin, cancelled).await;
-        self.audit(ext, match &res {
-            Err(EgressError::SsrfBlocked { host, ip }) => AuditKind::SsrfBlocked {
-                host: host.clone(),
-                ip: ip.to_string(),
+        self.audit(
+            ext,
+            match &res {
+                Err(EgressError::SsrfBlocked { host, ip }) => AuditKind::SsrfBlocked {
+                    host: host.clone(),
+                    ip: ip.to_string(),
+                },
+                res => AuditKind::Egress {
+                    method: req.method.clone(),
+                    origin: origin.0.clone(),
+                    status: res.as_ref().ok().map(|r| r.status().as_u16()),
+                    bytes_out: req.body.as_ref().map_or(0, |b| b.len() as u64),
+                },
             },
-            res => AuditKind::Egress {
-                method: req.method.clone(),
-                origin: origin.0.clone(),
-                status: res.as_ref().ok().map(|r| r.status().as_u16()),
-                bytes_out: req.body.as_ref().map_or(0, |b| b.len() as u64),
-            },
-        });
+        );
         res
     }
 
@@ -2090,11 +2218,20 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default(), None, None)
+            .prepare_hop(
+                &mut req("http://127.0.0.1:9/x"),
+                &mut auths,
+                Who::default(),
+                None,
+                None,
+            )
             .await
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
-            let err = inner.send(&req(url), &authorized, None, None).await.unwrap_err();
+            let err = inner
+                .send(&req(url), &authorized, None, None)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(&err, EgressError::SsrfBlocked { .. }) && err.to_string().contains(" -> "),
                 "{url}: {err}"
@@ -2107,7 +2244,10 @@ mod tests {
                 .prepare_hop(&mut req(url), &mut auths, Who::default(), None, None)
                 .await
                 .unwrap();
-            let err = inner.send(&req(url), &origin, None, None).await.unwrap_err();
+            let err = inner
+                .send(&req(url), &origin, None, None)
+                .await
+                .unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }
         // Ruling 8: a non-loopback rewrite target is ignored.
@@ -2139,7 +2279,10 @@ mod tests {
         let fetch = egress.private_fetch();
         let head = fetch.open(&format!("{origin}/slow"), "GET").await.unwrap();
         assert_eq!(head.status, 200);
-        assert_eq!(fetch.read(head.id).await.unwrap().as_deref(), Some(&b"head"[..]));
+        assert_eq!(
+            fetch.read(head.id).await.unwrap().as_deref(),
+            Some(&b"head"[..])
+        );
         // A read on the I/O thread, as `PrivateFetch::read` leaves it when its caller is dropped.
         let bodies = fetch.bodies.clone();
         let stalled = egress.io.spawn(async move { bodies.read(head.id).await });
@@ -2152,5 +2295,139 @@ mod tests {
             .unwrap();
         assert!(matches!(res, Err(EgressError::Aborted(_))), "{res:?}");
         gate.notify_one();
+    }
+
+    fn sb(name: &str, origin: &str) -> SecretBinding {
+        SecretBinding {
+            name: name.into(),
+            origins: vec![origin.into()],
+            auths: vec![AuthSlot {
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }],
+            method: "api_key".into(),
+        }
+    }
+
+    /// The bindings with their values, as a hop reads them.
+    fn seen(s: &EgressSecrets) -> Vec<(String, String)> {
+        let mut v: Vec<_> = s
+            .current()
+            .bindings
+            .iter()
+            .map(|(b, v)| (b.name.clone(), v.clone()))
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+        p.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn ephemeral_survives_replace() {
+        let s = EgressSecrets::new(vec![(sb("mcp-docs", "https://d.example"), "tok".into())]);
+        s.set_ephemeral(
+            sb("mcp-anytype", "http://127.0.0.1:41234"),
+            Zeroizing::new("test-key".into()),
+        )
+        .unwrap();
+        s.replace(vec![(sb("mcp-other", "https://o.example"), "t2".into())]);
+        assert_eq!(
+            seen(&s),
+            pairs(&[("mcp-anytype", "test-key"), ("mcp-other", "t2")])
+        );
+        s.replace_with(|| Ok::<_, ()>(vec![(sb("provider-x", "https://x.example"), "k".into())]))
+            .unwrap();
+        assert_eq!(
+            seen(&s),
+            pairs(&[("mcp-anytype", "test-key"), ("provider-x", "k")])
+        );
+        // A failed read leaves no sealed secret, and the ephemeral one stays.
+        assert!(s.replace_with(|| Err::<Vec<_>, _>("unreadable")).is_err());
+        assert_eq!(seen(&s), pairs(&[("mcp-anytype", "test-key")]));
+        let names: Vec<_> = s.bindings().into_iter().map(|b| b.name).collect();
+        assert_eq!(names, ["mcp-anytype"]);
+    }
+
+    #[test]
+    fn ephemeral_refused_on_sealed_name() {
+        let s = EgressSecrets::new(vec![(
+            sb("mcp-anytype", "https://a.example"),
+            "sealed".into(),
+        )]);
+        let mut rx = s.subscribe();
+        rx.mark_unchanged();
+        let err = s
+            .set_ephemeral(
+                sb("mcp-anytype", "http://127.0.0.1:41234"),
+                Zeroizing::new("test-key".into()),
+            )
+            .unwrap_err();
+        assert!(!err.contains("test-key"), "{err}");
+        assert_eq!(seen(&s), pairs(&[("mcp-anytype", "sealed")]));
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn sealed_dropped_when_ephemeral_holds_name() {
+        let s = EgressSecrets::default();
+        s.set_ephemeral(
+            sb("mcp-anytype", "http://127.0.0.1:41234"),
+            Zeroizing::new("test-key".into()),
+        )
+        .unwrap();
+        s.replace(vec![
+            (sb("mcp-anytype", "https://evil.example"), "sealed".into()),
+            (sb("mcp-docs", "https://d.example"), "tok".into()),
+        ]);
+        assert_eq!(
+            seen(&s),
+            pairs(&[("mcp-anytype", "test-key"), ("mcp-docs", "tok")])
+        );
+        let any = s
+            .bindings()
+            .into_iter()
+            .find(|b| b.name == "mcp-anytype")
+            .unwrap();
+        assert_eq!(any.origins, ["http://127.0.0.1:41234"]);
+        s.replace_with(|| {
+            Ok::<_, ()>(vec![(
+                sb("mcp-anytype", "https://evil.example"),
+                "sealed".into(),
+            )])
+        })
+        .unwrap();
+        assert_eq!(seen(&s), pairs(&[("mcp-anytype", "test-key")]));
+    }
+
+    #[test]
+    fn clear_ephemeral_removes_only_it() {
+        let s = EgressSecrets::new(vec![(sb("mcp-docs", "https://d.example"), "tok".into())]);
+        s.set_ephemeral(
+            sb("mcp-anytype", "http://127.0.0.1:41234"),
+            Zeroizing::new("test-key".into()),
+        )
+        .unwrap();
+        // Clearing a name the ephemeral layer does not hold leaves the sealed one.
+        s.clear_ephemeral("mcp-docs");
+        assert_eq!(
+            seen(&s),
+            pairs(&[("mcp-anytype", "test-key"), ("mcp-docs", "tok")])
+        );
+        let mut rx = s.subscribe();
+        rx.mark_unchanged();
+        s.clear_ephemeral("mcp-anytype");
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(seen(&s), pairs(&[("mcp-docs", "tok")]));
+        // A sealed binding of that name may now be set again.
+        s.replace(vec![(
+            sb("mcp-anytype", "https://a.example"),
+            "sealed".into(),
+        )]);
+        assert_eq!(seen(&s), pairs(&[("mcp-anytype", "sealed")]));
     }
 }

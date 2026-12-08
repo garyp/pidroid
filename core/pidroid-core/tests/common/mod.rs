@@ -19,6 +19,7 @@ use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
 use serde_json::{json, Value};
 
+pub mod anytype;
 #[cfg(feature = "test-hooks")]
 pub mod exfil;
 pub mod heap;

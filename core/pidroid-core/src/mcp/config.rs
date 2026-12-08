@@ -97,7 +97,12 @@ pub enum McpError {
 
 /// How a server is reached with its credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum McpAuth {
     /// A token the user entered, sent in `header` after `prefix`.
     Token { header: String, prefix: String },
@@ -228,7 +233,11 @@ impl Serialize for McpPins {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let hex = crate::skills::hex;
         StoredPins {
-            tools: self.tools.iter().map(|(k, v)| (k.clone(), hex(v))).collect(),
+            tools: self
+                .tools
+                .iter()
+                .map(|(k, v)| (k.clone(), hex(v)))
+                .collect(),
             instructions: self.instructions.as_ref().map(|d| hex(d)),
         }
         .serialize(s)
@@ -400,7 +409,11 @@ impl McpStore {
 
     /// Sets server `name`'s read-only auto-allow: `Some(pins)` turns it on pinned to `pins`,
     /// `None` turns it off and clears the pins. Written atomically.
-    pub fn set_read_only_auto(&mut self, name: &str, pins: Option<McpPins>) -> Result<(), McpError> {
+    pub fn set_read_only_auto(
+        &mut self,
+        name: &str,
+        pins: Option<McpPins>,
+    ) -> Result<(), McpError> {
         let mut next = self.servers.clone();
         let s = next
             .iter_mut()
@@ -604,7 +617,7 @@ fn valid_name(name: &str) -> bool {
 
 /// A valid Android application id: at least two dot-separated segments, each starting with a
 /// letter and holding only letters, digits and `_`, at most 255 bytes.
-fn valid_package(p: &str) -> bool {
+pub(crate) fn valid_package(p: &str) -> bool {
     p.len() <= MAX_PACKAGE_BYTES
         && p.split('.').count() >= 2
         && p.split('.').all(|seg| {

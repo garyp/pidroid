@@ -1,0 +1,724 @@
+//! The Anytype link: one server's connection state, its memory-only key and its reconnects
+//! (`DESIGN` "Connection state machine", "Loss and reconnect").
+//!
+//! Locking (preflight F7): the link's lock is short and is never held across an
+//! [`AnytypeHost`] call. The host may call [`AnytypeLink::lost`] on the thread a connect waits
+//! on, so `lost` and [`AnytypeLink::hop_failed`] only bump the generation, drop the key and
+//! endpoint under the lock, and send to the link's task.
+//!
+//! Generations: every change that makes a connect in flight meaningless (a store change, a
+//! loss, a detach) bumps [`AnytypeLink`]'s generation first. A connect's result is applied only
+//! if the generation is the one it started under (Review Focus 1); a late result installs
+//! nothing.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use super::{
+    code, decode_found, endpoint_addr, secret_binding, AnytypeFound, AnytypeHost, AnytypeReply,
+    BACKOFF_MS, CONNECT_TIMEOUT_MS, MAX_TRIES,
+};
+use crate::egress::EgressSecrets;
+use crate::mcp::{secret_name, AnytypeTier, McpState};
+
+/// Where an Anytype server's connection is. Only the link writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnytypeState {
+    /// Not bound: no runtime, or the server is off.
+    Idle,
+    /// A connect is in flight.
+    Connecting,
+    /// The key and the endpoint are installed.
+    Ready { port: u16, generation: u64 },
+    /// The key was dropped and try `attempt` of a reconnect is scheduled.
+    Reconnecting { attempt: u32 },
+    /// Anytype has not allowed PiDroid (`APPROVAL_REQUIRED`).
+    ApprovalNeeded,
+    /// Anytype has no account signed in (`NOT_LOGGED_IN`).
+    NotSignedIn,
+    /// No bridge app with the stored package is installed.
+    NotInstalled,
+    /// The stored package offers the bridge but matches no trusted certificate.
+    Untrusted,
+    /// The connect failed with `code`, and no retry is left.
+    Failed { code: i32 },
+}
+
+impl AnytypeState {
+    /// The state's name (Caps, `anytype_state`).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Connecting => "connecting",
+            Self::Ready { .. } => "ready",
+            Self::Reconnecting { .. } => "reconnecting",
+            Self::ApprovalNeeded => "approval-needed",
+            Self::NotSignedIn => "not-signed-in",
+            Self::NotInstalled => "not-installed",
+            Self::Untrusted => "untrusted",
+            Self::Failed { .. } => "failed",
+        }
+    }
+
+    /// The line Settings shows and the agent is told (Copy).
+    pub fn line(&self) -> String {
+        match self {
+            Self::Idle => "Not connected".into(),
+            Self::Connecting => "Connecting…".into(),
+            Self::Ready { .. } => "Connected".into(),
+            Self::Reconnecting { .. } => "Reconnecting…".into(),
+            Self::ApprovalNeeded => "Anytype has not allowed PiDroid yet.".into(),
+            Self::NotSignedIn => "Open Anytype and sign in, then tap Reconnect.".into(),
+            Self::NotInstalled => "Anytype with connected apps is not installed. PiDroid works with Anytype builds that include the connected-apps bridge (Android 15 or newer).".into(),
+            Self::Untrusted => "An app that offers the Anytype bridge is installed, but it is not signed by a build PiDroid trusts, so PiDroid will not connect to it.".into(),
+            Self::Failed { code } => {
+                format!("Anytype could not connect ({}). Tap Reconnect.", code_name(*code))
+            }
+        }
+    }
+}
+
+/// A connect code as the Failed line names it.
+fn code_name(c: i32) -> String {
+    match c {
+        code::NOT_LOGGED_IN => "NOT_LOGGED_IN".into(),
+        code::START_FAILED => "START_FAILED".into(),
+        code::API_FAILED => "API_FAILED".into(),
+        code::INTERNAL => "INTERNAL".into(),
+        n => format!("code {n}"),
+    }
+}
+
+/// The Anytype server of the store, as the link needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnytypeServer {
+    pub name: String,
+    pub package: String,
+    pub tier: AnytypeTier,
+    pub on: bool,
+}
+
+/// How a hop to the Anytype endpoint showed that the key or the listener is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopFailure {
+    /// The endpoint answered 401.
+    Unauthorized,
+    /// The connection was refused or reset.
+    Refused,
+}
+
+/// What the link's task is asked to do.
+enum Cmd {
+    /// Connect now (runtime start, a store change), retrying on the backoff.
+    Connect,
+    /// The key was dropped: reconnect on the backoff.
+    Lost,
+    /// `tries` connects already failed (a Settings connect): continue on the backoff.
+    Backoff { tries: u32 },
+}
+
+/// While the runtime runs: where the key goes, and the task that reconnects.
+struct Attached {
+    secrets: EgressSecrets,
+    rt: tokio::runtime::Handle,
+    tx: mpsc::UnboundedSender<Cmd>,
+    task: JoinHandle<()>,
+}
+
+/// A connect's outcome, shared by everyone waiting on its flight.
+#[derive(Clone)]
+struct Settled {
+    state: AnytypeState,
+    /// The code of a failure that the backoff retries; `None`: the run ends.
+    retry: Option<i32>,
+}
+
+struct Inner {
+    server: Option<AnytypeServer>,
+    state: AnytypeState,
+    attached: Option<Attached>,
+    /// The installed endpoint, and the name of the key's ephemeral binding.
+    installed: Option<(SocketAddr, AnytypeTier)>,
+    key_name: Option<String>,
+    last_addr: Option<SocketAddr>,
+    /// The connect in flight: the generation it started under, and its outcome once known.
+    flight: Option<(u64, watch::Receiver<Option<Settled>>)>,
+}
+
+/// One Anytype server's link to the bridge.
+pub struct AnytypeLink {
+    me: Weak<Self>,
+    host: Option<Arc<dyn AnytypeHost>>,
+    /// Where Task 4 installs the endpoint.
+    #[allow(dead_code)]
+    mcp: Arc<McpState>,
+    pins: Vec<String>,
+    generation: AtomicU64,
+    inner: Mutex<Inner>,
+    changes: watch::Sender<u64>,
+}
+
+impl AnytypeLink {
+    /// A link with no server. `host` is `None` where no bridge exists (desktop): a connect then
+    /// finds nothing installed. `pins` are passed to every find ([`super::trusted_certs`]).
+    pub fn new(
+        host: Option<Arc<dyn AnytypeHost>>,
+        mcp: Arc<McpState>,
+        pins: Vec<String>,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            host,
+            mcp,
+            pins,
+            generation: AtomicU64::new(0),
+            inner: Mutex::new(Inner {
+                server: None,
+                state: AnytypeState::Idle,
+                attached: None,
+                installed: None,
+                key_name: None,
+                last_addr: None,
+                flight: None,
+            }),
+            changes: watch::Sender::new(0),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn bump(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn set_state(&self, g: &mut Inner, st: AnytypeState) {
+        if g.state != st {
+            log::info!("anytype: {} -> {}", g.state.name(), st.name());
+            g.state = st;
+            self.changes.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Drops the key and the endpoint.
+    fn drop_key(&self, g: &mut Inner) {
+        if let Some(name) = g.key_name.take() {
+            if let Some(a) = &g.attached {
+                a.secrets.clear_ephemeral(&name);
+            }
+        }
+        if g.installed.take().is_some() {
+            self.changes.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Unbinds `package` on a blocking thread (on `rt` when given, else the current runtime;
+    /// inline only outside any runtime).
+    fn close_later(&self, package: String, rt: Option<tokio::runtime::Handle>) {
+        let Some(host) = self.host.clone() else {
+            return;
+        };
+        match rt.or_else(|| tokio::runtime::Handle::try_current().ok()) {
+            Some(rt) => {
+                rt.spawn_blocking(move || host.close(&package));
+            }
+            None => host.close(&package),
+        }
+    }
+
+    /// Takes the store's Anytype server (`None`: there is none). A change of server, package,
+    /// tier or on drops the key and endpoint and makes any connect in flight meaningless; while
+    /// attached and on, a new connect starts.
+    pub fn configure(&self, server: Option<AnytypeServer>) {
+        let close = {
+            let mut g = self.lock();
+            if g.server == server {
+                return;
+            }
+            self.bump();
+            self.drop_key(&mut g);
+            let old_bound = g
+                .server
+                .as_ref()
+                .filter(|s| s.on)
+                .map(|s| s.package.clone());
+            let new_on = server.as_ref().filter(|s| s.on).map(|s| s.package.clone());
+            let close = old_bound
+                .filter(|p| new_on.as_deref() != Some(p.as_str()) || g.attached.is_none())
+                .filter(|_| g.attached.is_some() || g.flight.is_some())
+                .map(|p| (p, g.attached.as_ref().map(|a| a.rt.clone())));
+            g.server = server;
+            match (&g.attached, new_on) {
+                (Some(a), Some(_)) => {
+                    let _ = a.tx.send(Cmd::Connect);
+                    self.set_state(&mut g, AnytypeState::Connecting);
+                }
+                _ => self.set_state(&mut g, AnytypeState::Idle),
+            }
+            close
+        };
+        if let Some((pkg, rt)) = close {
+            self.close_later(pkg, rt);
+        }
+    }
+
+    /// The runtime started: the key may go to `secrets`. Starts a connect in the background
+    /// when the server is on. A no-op while attached.
+    pub fn attach(&self, secrets: EgressSecrets) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            log::error!("anytype: attach outside a runtime");
+            return;
+        };
+        let mut g = self.lock();
+        if g.attached.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let task = rt.spawn(run_loop(self.me.clone(), rx));
+        if g.server.as_ref().is_some_and(|s| s.on) {
+            let _ = tx.send(Cmd::Connect);
+            self.set_state(&mut g, AnytypeState::Connecting);
+        }
+        g.attached = Some(Attached {
+            secrets,
+            rt,
+            tx,
+            task,
+        });
+    }
+
+    /// The runtime stopped: stops the reconnects, drops the key and the endpoint, unbinds and
+    /// sets `Idle`.
+    pub fn detach(&self) {
+        let (att, pkg) = {
+            let mut g = self.lock();
+            if g.attached.is_none() {
+                return;
+            }
+            self.bump();
+            self.drop_key(&mut g);
+            let att = g.attached.take().expect("attached");
+            self.set_state(&mut g, AnytypeState::Idle);
+            let pkg = g
+                .server
+                .as_ref()
+                .filter(|s| s.on)
+                .map(|s| s.package.clone());
+            (att, pkg)
+        };
+        att.task.abort();
+        if let Some(pkg) = pkg {
+            self.close_later(pkg, Some(att.rt.clone()));
+        }
+    }
+
+    /// The installed bridge apps. A host failure or a refused answer counts as nothing found.
+    pub async fn find(&self) -> AnytypeFound {
+        let Some(host) = self.host.clone() else {
+            return AnytypeFound::default();
+        };
+        let pins = self.pins.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let json = serde_json::to_string(&pins).expect("pins serialize");
+            host.find(&json).and_then(|a| decode_found(&a, &pins))
+        })
+        .await;
+        match res {
+            Ok(Ok(found)) => found,
+            Ok(Err(e)) => {
+                log::warn!("anytype: find failed: {e}");
+                AnytypeFound::default()
+            }
+            Err(e) => {
+                log::warn!("anytype: find did not finish: {e}");
+                AnytypeFound::default()
+            }
+        }
+    }
+
+    /// Connects now (a Settings action, or a connect while attached) and returns the state it
+    /// ends in. Joins a connect already in flight (single flight).
+    pub async fn connect_now(&self) -> AnytypeState {
+        let attached = self.lock().attached.is_some();
+        let (settled, started) = self
+            .attempt(
+                true,
+                attached.then_some(AnytypeState::Reconnecting { attempt: 2 }),
+            )
+            .await;
+        if started && settled.retry.is_some() {
+            if let Some(a) = &self.lock().attached {
+                let _ = a.tx.send(Cmd::Backoff { tries: 1 });
+            }
+        }
+        settled.state
+    }
+
+    /// The bridge app `package` lost its binding: drops the key and the endpoint, then
+    /// reconnects on the backoff. Never waits on a connect (F7).
+    pub fn lost(&self, package: &str) {
+        let mut g = self.lock();
+        if !g
+            .server
+            .as_ref()
+            .is_some_and(|s| s.on && s.package == package)
+        {
+            return;
+        }
+        self.drop_after_loss(&mut g);
+    }
+
+    /// A hop to server `server`'s endpoint failed as `why`: as [`Self::lost`].
+    pub fn hop_failed(&self, server: &str, why: HopFailure) {
+        let mut g = self.lock();
+        if !g.server.as_ref().is_some_and(|s| s.on && s.name == server) {
+            return;
+        }
+        log::info!("anytype: endpoint hop failed: {why:?}");
+        self.drop_after_loss(&mut g);
+    }
+
+    fn drop_after_loss(&self, g: &mut Inner) {
+        if g.attached.is_none() {
+            return;
+        }
+        self.bump();
+        self.drop_key(g);
+        if let Some(a) = &g.attached {
+            let _ = a.tx.send(Cmd::Lost);
+        }
+        self.set_state(g, AnytypeState::Reconnecting { attempt: 1 });
+    }
+
+    /// Server `server`'s state; `None` when it is not the Anytype server.
+    pub fn state(&self, server: &str) -> Option<AnytypeState> {
+        let g = self.lock();
+        g.server
+            .as_ref()
+            .filter(|s| s.name == server)
+            .map(|_| g.state.clone())
+    }
+
+    /// The last address an endpoint was installed at (kept after a loss).
+    pub fn last_addr(&self) -> Option<SocketAddr> {
+        self.lock().last_addr
+    }
+
+    /// The installed endpoint's address and tier, while `Ready`.
+    pub fn installed(&self) -> Option<(SocketAddr, AnytypeTier)> {
+        self.lock().installed
+    }
+
+    /// Bumped on every change of state or endpoint.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// One connect, single flight: joins the flight of the current generation, waits out an
+    /// older one, or starts one. `connecting`: show `Connecting` while it runs. `on_retry`: the
+    /// state a failure the backoff retries leaves (`None`: `Failed`). `.1`: this call started it.
+    async fn attempt(&self, connecting: bool, on_retry: Option<AnytypeState>) -> (Settled, bool) {
+        enum Step {
+            Done(Settled),
+            Join(watch::Receiver<Option<Settled>>, bool),
+            WaitOld(watch::Receiver<Option<Settled>>),
+        }
+        loop {
+            let step = {
+                let mut g = self.lock();
+                let gen = self.generation.load(Ordering::SeqCst);
+                match &g.flight {
+                    Some((fg, rx)) if *fg == gen => Step::Join(rx.clone(), false),
+                    Some((_, rx)) => Step::WaitOld(rx.clone()),
+                    None => match (g.server.clone().filter(|s| s.on), self.me.upgrade()) {
+                        (Some(server), Some(me)) => {
+                            let (tx, rx) = watch::channel(None);
+                            g.flight = Some((gen, rx.clone()));
+                            if connecting {
+                                self.set_state(&mut g, AnytypeState::Connecting);
+                            }
+                            let on_retry = on_retry.clone();
+                            tokio::spawn(async move {
+                                let guard = FlightGuard(me.clone(), gen);
+                                let settled = me.run_connect(gen, server, on_retry).await;
+                                // Cleared before the waiters wake, so none sees a finished flight.
+                                drop(guard);
+                                let _ = tx.send(Some(settled));
+                            });
+                            Step::Join(rx, true)
+                        }
+                        (None, _) => Step::Done(Settled {
+                            state: AnytypeState::Idle,
+                            retry: None,
+                        }),
+                        (_, None) => Step::Done(Settled {
+                            state: g.state.clone(),
+                            retry: None,
+                        }),
+                    },
+                }
+            };
+            match step {
+                Step::Done(s) => return (s, false),
+                Step::WaitOld(mut rx) => {
+                    let _ = rx.wait_for(Option::is_some).await;
+                    tokio::task::yield_now().await;
+                }
+                Step::Join(mut rx, started) => {
+                    let settled = match rx.wait_for(Option::is_some).await {
+                        Ok(s) => s.clone().expect("settled"),
+                        Err(_) => self.stale(),
+                    };
+                    return (settled, started);
+                }
+            }
+        }
+    }
+
+    /// Finds the stored package, connects to it and applies the reply. No lock is held across
+    /// a host call.
+    async fn run_connect(
+        &self,
+        gen: u64,
+        server: AnytypeServer,
+        on_retry: Option<AnytypeState>,
+    ) -> Settled {
+        let Some(host) = self.host.clone() else {
+            return self.settle(
+                gen,
+                &server,
+                Reply::State(AnytypeState::NotInstalled),
+                on_retry,
+            );
+        };
+        // Decision 6: the pin is checked again before every bind.
+        let found = self.find().await;
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return self.stale();
+        }
+        let Some(pin) = found
+            .trusted
+            .iter()
+            .find(|(p, _)| *p == server.package)
+            .map(|(_, pin)| pin.clone())
+        else {
+            let st = if found.untrusted.contains(&server.package) {
+                AnytypeState::Untrusted
+            } else {
+                AnytypeState::NotInstalled
+            };
+            return self.settle(gen, &server, Reply::State(st), on_retry);
+        };
+        let pkg = server.package.clone();
+        let res =
+            tokio::task::spawn_blocking(move || host.connect(&pkg, &pin, CONNECT_TIMEOUT_MS)).await;
+        let reply = match res {
+            Ok(Ok(r)) => Reply::Host(r),
+            Ok(Err(e)) => {
+                log::warn!("anytype: connect failed: {e}");
+                Reply::Code(code::INTERNAL)
+            }
+            Err(e) => {
+                log::warn!("anytype: connect did not finish: {e}");
+                Reply::Code(code::INTERNAL)
+            }
+        };
+        self.settle(gen, &server, reply, on_retry)
+    }
+
+    fn stale(&self) -> Settled {
+        Settled {
+            state: self.lock().state.clone(),
+            retry: None,
+        }
+    }
+
+    /// Applies a connect's reply, if it is still the current generation's and the server is
+    /// unchanged. A late reply installs nothing, and its binding is closed unless the current
+    /// server still wants that package bound.
+    fn settle(
+        &self,
+        gen: u64,
+        server: &AnytypeServer,
+        reply: Reply,
+        on_retry: Option<AnytypeState>,
+    ) -> Settled {
+        let mut close = None;
+        let settled = {
+            let mut g = self.lock();
+            let rt = g.attached.as_ref().map(|a| a.rt.clone());
+            let current =
+                self.generation.load(Ordering::SeqCst) == gen && g.server.as_ref() == Some(server);
+            if !current {
+                let wanted = g.attached.is_some()
+                    && g.server
+                        .as_ref()
+                        .is_some_and(|s| s.on && s.package == server.package);
+                if reply.is_ok() && !wanted {
+                    close = Some((server.package.clone(), rt));
+                }
+                Settled {
+                    state: g.state.clone(),
+                    retry: None,
+                }
+            } else {
+                let (st, retry) = self.apply(&mut g, server, reply, on_retry);
+                // Bound only while the runtime runs (Decision 13); a failure unbinds.
+                if g.attached.is_none() || matches!(st, AnytypeState::Failed { .. }) {
+                    close = Some((server.package.clone(), rt));
+                }
+                self.set_state(&mut g, st.clone());
+                Settled { state: st, retry }
+            }
+        };
+        if let Some((pkg, rt)) = close {
+            self.close_later(pkg, rt);
+        }
+        settled
+    }
+
+    /// The state a current reply leads to; installs the key and endpoint on a good OK.
+    fn apply(
+        &self,
+        g: &mut Inner,
+        server: &AnytypeServer,
+        reply: Reply,
+        on_retry: Option<AnytypeState>,
+    ) -> (AnytypeState, Option<i32>) {
+        let reply = match reply {
+            Reply::State(st) => return (st, None),
+            Reply::Code(c) => AnytypeReply {
+                code: c,
+                base_url: None,
+                api_key: None,
+            },
+            Reply::Host(r) => r,
+        };
+        match reply.code {
+            code::OK => {
+                let addr = reply.base_url.as_deref().and_then(endpoint_addr);
+                let key = reply.api_key.filter(|k| !k.is_empty());
+                let (Some(addr), Some(key)) = (addr, key) else {
+                    log::warn!("anytype: malformed endpoint");
+                    return (
+                        AnytypeState::Failed {
+                            code: code::INTERNAL,
+                        },
+                        None,
+                    );
+                };
+                let Some(a) = &g.attached else {
+                    return (AnytypeState::Idle, None);
+                };
+                let binding = secret_binding(&server.name, addr);
+                if let Err(e) = a.secrets.set_ephemeral(binding, key) {
+                    log::warn!("anytype: key not installed: {e}");
+                    return (
+                        AnytypeState::Failed {
+                            code: code::INTERNAL,
+                        },
+                        None,
+                    );
+                }
+                g.key_name = Some(secret_name(&server.name));
+                g.installed = Some((addr, server.tier));
+                g.last_addr = Some(addr);
+                self.changes.send_modify(|n| *n += 1);
+                let generation = self.generation.load(Ordering::SeqCst);
+                let port = addr.port();
+                (AnytypeState::Ready { port, generation }, None)
+            }
+            code::NOT_LOGGED_IN => (AnytypeState::NotSignedIn, None),
+            code::APPROVAL_REQUIRED => (AnytypeState::ApprovalNeeded, None),
+            code::NOT_INSTALLED => (AnytypeState::NotInstalled, None),
+            code::UNTRUSTED => (AnytypeState::Untrusted, None),
+            c => {
+                let st = match (&g.attached, on_retry) {
+                    (Some(_), Some(st)) => st,
+                    _ => AnytypeState::Failed { code: c },
+                };
+                let retry = matches!(st, AnytypeState::Reconnecting { .. }).then_some(c);
+                (st, retry)
+            }
+        }
+    }
+
+    /// One reconnect run, from `cmd`. Returns the command that cut it short, if any.
+    async fn run(&self, cmd: Cmd, rx: &mut mpsc::UnboundedReceiver<Cmd>) -> Option<Cmd> {
+        let mut tries = match cmd {
+            Cmd::Connect => {
+                let on_retry = AnytypeState::Reconnecting { attempt: 2 };
+                let (s, _) = self.attempt(true, Some(on_retry)).await;
+                s.retry?;
+                1
+            }
+            Cmd::Lost => 0,
+            Cmd::Backoff { tries } => tries,
+        };
+        let mut waits = 0;
+        while tries < MAX_TRIES {
+            let wait = Duration::from_millis(BACKOFF_MS[waits.min(BACKOFF_MS.len() - 1)]);
+            waits += 1;
+            tokio::select! {
+                cmd = rx.recv() => return cmd,
+                _ = tokio::time::sleep(wait) => {}
+            }
+            // Another connect (a Settings action) settled it meanwhile.
+            if !matches!(self.lock().state, AnytypeState::Reconnecting { .. }) {
+                return None;
+            }
+            tries += 1;
+            let on_retry =
+                (tries < MAX_TRIES).then_some(AnytypeState::Reconnecting { attempt: tries + 1 });
+            let (s, _) = self.attempt(false, on_retry).await;
+            s.retry?;
+        }
+        None
+    }
+}
+
+/// The link's task while attached: runs each command's reconnect run; aborted on detach.
+async fn run_loop(link: Weak<AnytypeLink>, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+    while let Some(mut cmd) = rx.recv().await {
+        loop {
+            let Some(l) = link.upgrade() else {
+                return;
+            };
+            match l.run(cmd, &mut rx).await {
+                Some(next) => cmd = next,
+                None => break,
+            }
+        }
+    }
+}
+
+/// A connect's reply, or the state a find already decided.
+enum Reply {
+    State(AnytypeState),
+    Code(i32),
+    Host(AnytypeReply),
+}
+
+impl Reply {
+    fn is_ok(&self) -> bool {
+        matches!(self, Self::Host(r) if r.code == code::OK)
+    }
+}
+
+/// Clears the link's flight of generation `.1` when its connect task ends (or panics).
+struct FlightGuard(Arc<AnytypeLink>, u64);
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        let mut g = self.0.lock();
+        if g.flight.as_ref().is_some_and(|(fg, _)| *fg == self.1) {
+            g.flight = None;
+        }
+    }
+}
