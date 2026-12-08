@@ -93,7 +93,7 @@ Tags: Phase 4 T13–T18 are Phase 4b Tasks 1–6. F2, F3 and F25 must close befo
 - **F18 (T13).** `test.sh` reads the one APK name this run's signing state produces (`app-release.apk` signed,
   `app-release-unsigned.apk` unsigned) and fails if the other also exists. A signed release APK whose certificate is
   an Android debug certificate or v1's public keystore fails. Add `jni/debug.rs` and `SelfTest.kt` to Files;
-  `update_check` is its own suite, outside `all`. The `FLAG_DEBUGGABLE` line is `HostChannel.kt` L240.
+  `update_check` is its own suite, outside `all`. The `FLAG_DEBUGGABLE` check is in `HostChannel.kt`'s `openSignIn` (cite by symbol, G14).
 - **F19 (T14).** The Budget field stores whole MiB and the line shows them as "MB" (bytes / 1,048,576), so it never
   rounds.
 - **F20 (T14).** Add the Pigeon set for `appVersion()` (`ui/pigeons/host.dart`, generated files, `HostChannel.kt`,
@@ -125,7 +125,7 @@ Tags: Phase 4 T13–T18 are Phase 4b Tasks 1–6. F2, F3 and F25 must close befo
   route for findings (Task 18 prints the count of ignored adversarial tests). Pixel items 38, 39, 39a and 40 are
   required before the tag, in `docs/release/checklist.md` (Task 13). Class D's `FileProvider` roots and pending
   intents get a static check (Task 13).
-- **F31 (T18).** `ui` expects 37 of 37, and `all` is 46 (it gains `runtime_child_isolated`). `splitprobe`,
+- **F31 (T18).** `ui` expects 38 of 38, and `all` is 48 (it gains `runtime_child_isolated`; G5). `splitprobe`,
   `splitlifecycle` and `update_check` stay outside `all` and are named in Task 18 Step 2.
 - **F32 (T17; D).** A missing or unreadable stamp next to an existing `harness.db` backs up first (Task 17).
   **D:** a restored older export migrates with no backup, since the archive is the copy (Known gap; noted in the doc
@@ -240,9 +240,9 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 
 | | Carry | Owner |
 |---|---|---|
-| a | A Stop that has not ended the turn within about 10 s discards the runtime child. Today Stop is cooperative and Force stop is the bound (the Phase 4 Task 10 ruling "Stop ends a chatty child" was wrong; `known-limits.md` states it correctly). | Task 6 |
-| b | Host-call caps (256 calls / 128 MiB of arguments) become backpressure or a higher call cap, before the release tag. | Task 2 or 4 (both carry it; the first to land does it) |
-| c | The child's `Start` answer carries its Durable version and bundle digest, before Task 5 (the W10 backup). | Task 5 |
+| a | A Stop that has not ended the turn within about 10 s discards the runtime child. Today Stop is cooperative and Force stop is the bound (the Phase 4 Task 10 ruling "Stop ends a chatty child" was wrong; `known-limits.md` states it correctly). | Task 4 (G1; was Task 6) |
+| b | Host-call caps (256 calls / 128 MiB of arguments) become backpressure or a higher call cap, before the release tag. | Task 4 (G7; was Task 2 or 4) |
+| c | The child's `Start` answer carries its Durable version and bundle digest, as an equality check (G8). | Task 5 |
 | d | Keep the Anytype release-manifest checks (`io.anytype.apibridge.BIND`, the queries entry) and call `scripts/anytype-client.sh --if-missing --skip-tests` before the release build. | Task 1 |
 | d2 | From the Anytype phase (its Task 10): the third-party notices list the Anytype client library `api-bridge-client` under the Any Source Available License 1.0. | Task 2 |
 | e | Append to `docs/release/known-limits.md` rather than creating it; it already exists. | Task 2 |
@@ -266,9 +266,60 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 
 ---
 
+## Preflight rulings (Phase 4b, 2026-12-08)
+
+Source: the scan (`preflight.md`, findings G1–G23) and Fable's advice on it (all 23 checked, plus five missed risks R1–R5),
+both in `.superpowers/sdd/2026-12-08-pidroid-v2-phase4b-release-readiness/`. The controller adopted every ruling as
+amended by Fable (`progress.md`). These add to the F rulings above; each owning task carries a **Preflight** line and, where
+a ruling moves or adds work, a step or bullet. Priority: **must-before-1** (settle before Task 1 starts),
+**in-task** (settled inside the owning task), **can-wait** (Task 6 or the tag).
+
+- **G1 (Task 4, in-task).** Carry a (Stop discards a child that has not ended the turn within about 10 s) moves from Task 6 to Task 4, as a second commit with its own review. Task 6 makes no product change; a failure there gets its own commit and a scoped re-review. If the Stop path is deeper than about a day, carry a stays the existing Known limit, ruled by name (Force stop and the daily cap bound it), not a §9 row.
+- **G2 (Task 3, in-task).** W13, the heap needles and two listener tests already exist. Task 3 verifies: add `cancel_after_store_is_done` only if nothing pins it, no duplicate cancel test, add OpenRouter and Anytype keys to the existing scan, extend the listener tests (state-guessing, 431/400 counting, port 1455). Record "W13 done in 2h".
+- **G3 (Task 2, in-task).** The About page's Known limits shows a bundled in-app copy (asset plus a `--check`, inert `safe_markdown`), not `Gateway.openLink`, which would file a card and could mint a standing `device:intents.open` grant. Add a test or grep that no Settings page calls `Gateway.openLink`. Web link waits for the owner.
+- **G4 (Tasks 1 and 3; k must-before-1).** Anytype carries i and j (zeroize secret clones on egress hops; sealed value on replace) go to Task 3, timeboxed to about half a day, else a §9 row. Carry k (`rustfmt --check` on `frb_hidden!` files) goes to Task 1. Carry l (pin check before the APPROVE launch) can wait, outright, and stays out of Task 1; carry m (display only) can wait, triaged in Task 6.
+- **G5 (Task 6, can-wait).** Counts are `ui` 38 of 38 and `all` 48 of 48, plus any test Tasks 1–5 add; `update_check` stays outside `all`. F31 reads with these numbers.
+- **G6 (Tasks 4 and 6, in-task).** `SPEC` line numbers moved. Cite rows by section and row text only; the Phase 3 rows are "A long background local generation delays foreground work (Phase 3)" and "An inference crash or memory kill takes down the Rust core". Task 4 cites "capability calls with no grant" (§10).
+- **G7 (Task 4, in-task).** Carry b moves to Task 4 and is backpressure (the core stops reading the pipe), not a bigger `MAX_HOST_BYTES`: the argument bytes sit in core memory, so raising the cap widens what a hostile child can pin. Only the call-count cap may rise. Tests: honest max-size calls are not killed; a hostile flood is still bounded. Task 2 drops the carry.
+- **G8 (Task 5, in-task).** Carry c: the core uses its own `bundle::DURABLE_VERSION` and backs up before it spawns the child, so the hostile child never chooses the backup. The `Start` reply carries `{durable, bundle_sha256}` as a length-capped equality check; a mismatch refuses to start with a clear error. The digest is build consistency, not security; drop it if the `build.rs` work grows. Extend Task 4's frame proptest to the new fields.
+- **G9 (Task 1, must-before-1).** Compile ChatGPT out including `CORE/src/app.rs`, under one `cfg(any(feature = "test-hooks", pidroid_siwc))`, with `rustc-check-cfg` declared. Add positive-control greps: the debug `.so` must contain `dynamic_agent_client` and `pidroid-test-client`, so a stripped release cdylib cannot make the greps vacuous.
+- **G10 (Tasks 2, 4 and 5, in-task).** Task 2 appends only the missing Known-limits lines (money, sign-in identities). The F32 line (and the one-generation line) moves to Task 5. Carry a's task (4) rewrites the Part B / Stop lines.
+- **G11 (Task 2, in-task).** The budget line rides as a field of `UiBudget` (no new API function), with the frb outputs, gateway and fakes in Files.
+- **G12 (Tasks 2–5, in-task, weight H).** The shipped runtime is the remote one, so each new runtime-facing adversarial suite joins the `PIDROID_TEST_RUNTIME=remote` pass in `scripts/test.sh`: spend, oauth, boundary, egress, persist. Only the pure frame proptests may stay in-process, stated in a comment. State this before Task 2.
+- **G13 (all tasks, must-before-1 for Task 1).** Each task's brief opens with a dated upstream check of its rows (current version first). Before Task 1: AGP 9 signing and the unsigned output name, `apksigner`/`keytool` defaults, the latest `runcloud`. Others in their tasks: rusqlite 0.43 backup API and Pi Durable's current version (Task 5).
+- **G14 (Task 1, must-before-1).** Cite by symbol, not line: `FLAG_DEBUGGABLE` is in `openSignIn`; `host_args.rs` is still `CORE/src/host_args.rs`.
+- **G15 (Task 1, must-before-1).** Files add `ui/android/README.md`. The checklist's build step runs `scripts/anytype-client.sh --if-missing` first and notes `app.pidroid.dev` must be uninstalled. No throwaway-signed `app.pidroid` goes on a phone (it would need uninstalling, wiping data, before the real key): throwaway keys are for the emulator only, and the owner tests debug builds until the real key exists.
+- **G16 (Task 6, can-wait).** Add `ui/integration_test/app_test.dart` to Task 6 Files.
+- **G17 (Task 1, must-before-1).** `update_check` runs only inside `scripts/emulator-release.sh --update` (Task 6 counts that run). It also reads back a sealed secret that still opens and one grant, the only test where the Keystore-wrapped data key crosses an update.
+- **G18 (Task 2, in-task).** The Copy line ends "Change it in Settings → Budgets."
+- **G19 (Task 5, in-task).** No format bump is planned. Add a format inventory (every stored format and its version constant) and one test that pins it to the release fixture, so a post-tag bump fails a test instead of refusing a user's data. `datadir.rs`'s layout doc lists the new paths.
+- **G20 (Tasks 1, 5 and 6, in-task).** Records: W10 narrowed to `harness.db`, the kept "delete the data directory" refusals, throwaway-key signing in the cloud (Task 6). The refusals are the format freeze: Task 1's checklist gets one tag-day block (change `CLAUDE.md`'s policy, re-capture the fixture, pin versions, replace every such text). Task 5 changes the text now to "Clear storage" at about ten sites. `ClassDStaticTest` asserts `taskAffinity`/`launchMode`; Pixel item 39 adds a task-hijack check.
+- **G21 (Tasks 1 and 2, can-wait, required before the tag).** `gen-notices --check` runs in the Android section after `anytype-client.sh`; the non-Android path prints SKIPPED. The AndroidX and kotlinx notices are a release-blocking checklist line (Apache-2.0 asks for the notice), not a follow-up note.
+- **G22 (Task 5, in-task).** Capture the fixture after the stamp exists, in `datadir-2.0.0/` (named by version, never overwritten by later releases), covering every frozen format: a custom provider, a sealed secret, a sign-in credential, a surface, saved budget limits, an Anytype server entry, and a committed export archive that a later build must restore. Keep `missing_stamp_with_db_backs_up`. Add the script name to Task 1's checklist line.
+- **G23 (Task 4, in-task).** `local_network_resolver_only_for_its_host` pins the rule for other hosts. A separate test documents the Anytype-socket residual (no key sent); it is not a red finding.
+- **R1 (Task 1, must-before-1).** The release checks (manifest, `.so`, ABI, certificate) become a standalone `scripts/release-check.sh <apk>`, run by `test.sh` on its x86_64 build and by the owner on the exact published arm64 file, with its SHA-256 recorded. Once the fingerprint is committed, the certificate check is unconditional for a signed build.
+- **R2 (Owner, urgent, unrecoverable).** The package id and the key are one pair: v1's public keystore signed `app.pidroid`. If developer verification cannot register that name with the new key, the id must change, and after 2.0.0 that means no update path. Ask the owner now to create the key, confirm the registration, and prove each offline backup signs and prints the same fingerprint.
+- **R3 (Task 5, in-task).** The W10 backup needs a restore path. Task 5 adds a minimal trusted "Restore the copy from before the update" action in Settings, shown only when a pre-update copy exists, with its test.
+- **R4 (Task 5, in-task).** Tests: a stamp newer than the bundled version refuses (no backup, no open); the copy is synced and renamed into place before the stamp is written. One generation kept, ruled and stated in Known limits.
+- **R5 (Task 6, can-wait).** Task 6 re-runs the release-artifact checks and positive-control greps on the final commit, and the final review names the release build type (the `DebugHooks` release variant, `pidroid_siwc`, `test-hooks` off) as a focus.
+
+### Owner items (from the preflight)
+
+1. **The release signing key and the package id** (R2; urgent, unrecoverable): create the key, confirm `app.pidroid` registration for developer verification, test both offline backups.
+2. **The license** (blocks `LICENSE`, PiDroid's notices entry, `cargo deny` licenses, and the SIWC route).
+3. **The release date and channel** (the format freeze: tag-day block, G20).
+4. **A vulnerability-report channel** (private reporting or a `SECURITY.md` address).
+5. **The Anytype client publish date** (release builds use a locally built `api-bridge-client` until then).
+6. **Whether the repo is public** (About's web link, release notes).
+7. **SIWC acceptance** (Decision 17).
+8. **Pixel items 38, 39, 39a and 40**, required before the tag.
+9. **Play-policy checks** (`DESIGN` "Play-policy review" 1–9).
+
+---
+
 ### Task 1: The release build (W2, W5, W9, class D manifest), the signed-release run and the update test
 
-**Preflight:** F1, F17, F18, F30 (see Preflight rulings)
+**Preflight:** F1, F17, F18, F30, G4 (k), G9, G13, G14, G15, G17, G20, G21, R1 (see Preflight rulings)
 
 **Carry from Phase 4 (d):** keep the Anytype release-manifest checks (`io.anytype.apibridge.BIND`, the queries entry) in the release assertions, and call `scripts/anytype-client.sh --if-missing --skip-tests` before the release build.
 
@@ -277,11 +328,35 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 - Keep both of the Anytype phase's Task 7 manifest checks (today in `scripts/test.sh`, a grep over `aapt2 dump xmltree`) inside this task's fuller release-manifest check: the merged **release** manifest names `io.anytype.apibridge.BIND` exactly once (the library's `<queries>` entry) and `io.anytype.apibridge.APPROVE` never; the **debug** manifest names `BIND` at least twice (the positive control: the in-APK fake bridge's service).
 - `scripts/emulator-release.sh` runs `scripts/anytype-client.sh --if-missing --skip-tests` before its release build, since `io.anytype.apibridge:api-bridge-client` is built locally (`~/.cache/pidroid-anytype/m2`) until the owner publishes it.
 
+**Added by the preflight rulings (G4 k, G9, G14, G15, G17, G20, G21, R1):**
+- **Release-check script (R1).** The manifest, `.so`, ABI and certificate checks move out of `scripts/test.sh` into a
+  standalone `scripts/release-check.sh <apk>`. `scripts/test.sh` calls it on its own x86_64 build; the owner runs it on
+  the exact arm64 file to publish and records the file's SHA-256 in the checklist. Once the owner sends the
+  certificate fingerprint it is committed (it is public) and the certificate check becomes unconditional for a signed
+  build. Create `scripts/release-check.sh` (Files).
+- **Positive control (G9).** The same `.so` greps must find `dynamic_agent_client` and `pidroid-test-client` in the
+  **debug** `.so`, so a stripped cdylib cannot make the release greps vacuous. `CORE/src/app.rs` is in Files:
+  `SIWC_CLIENT_ID` and every user sit under `#[cfg(any(feature = "test-hooks", pidroid_siwc))]`; `CORE/build.rs` also
+  emits `cargo::rustc-check-cfg=cfg(pidroid_siwc)`; `chatgpt_absent_without_client_id` is `#[cfg(not(pidroid_siwc))]`.
+- **`update_check` (G17).** It runs only inside `scripts/emulator-release.sh --update`. Besides the conversation it
+  reads back a sealed secret that still opens and one grant; this is the one test where the Keystore-wrapped data key
+  crosses an update.
+- **Carry k (G4).** `scripts/test.sh` runs `rustfmt --check` directly on the `frb_hidden!` files. Carry l (the pin check
+  before the APPROVE launch) can wait, ruled by name in the Task 6 records.
+- **Checklist (G15, G20, G21).** `docs/release/checklist.md` gains: run `scripts/anytype-client.sh --if-missing` before
+  the build, and `app.pidroid.dev` must be uninstalled (a different package); no throwaway-signed `app.pidroid` ever goes
+  on a phone (throwaway keys are for the emulator rehearsal only; until the real key exists the owner tests the debug
+  build); a **tag-day block** (change `CLAUDE.md`'s data policy, re-capture the fixture, pin the format versions,
+  replace every "delete the data directory" text); and a release-blocking line that the AndroidX, kotlinx and other
+  Apache-2.0 notices are in the distribution. Run `scripts/release-check.sh` on the published file.
+- Step 1's `ClassDStaticTest` also asserts each exported activity's `taskAffinity` and `launchMode` as found (G20 3).
+- A mid-task dated upstream check applies to AGP 9 signing, `apksigner`/`keytool` defaults and the latest `runcloud` (G13).
+
 **Files:** Modify `APP/build.gradle.kts`, `APP/src/{debug,release}/java/app/pidroid/DebugHooks.kt`,
-`APP/src/main/java/app/pidroid/HostChannel.kt` L240, `CORE/build.rs`, `CORE/src/providers/{oauth.rs,builtin_table.rs}`,
+`APP/src/main/java/app/pidroid/HostChannel.kt` (`openSignIn`), `CORE/src/app.rs`, `ui/android/README.md`, `CORE/build.rs`, `CORE/src/providers/{oauth.rs,builtin_table.rs}`,
 `runtime-js/scripts/gen-builtins.mjs`, `CORE/src/jni/debug.rs` (`mockSeedConversation`),
 `APP/src/debug/java/app/pidroid/debug/SelfTest.kt` (suite `update_check`, outside `all`),
-`CORE/tests/providers_table.rs`, `scripts/test.sh`, `.gitignore`. Create `scripts/emulator-release.sh`,
+`CORE/tests/providers_table.rs`, `scripts/test.sh`, `.gitignore`. Create `scripts/emulator-release.sh`, `scripts/release-check.sh`,
 `docs/release/checklist.md` and the Kotlin JVM test `APP/src/test/java/app/pidroid/ClassDStaticTest.kt`.
 
 **Interfaces:**
@@ -359,11 +434,11 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 
 ### Task 2: The spend cap (W7), class H, and the About page
 
-**Preflight:** F2, F19, F20, F23 (see Preflight rulings)
+**Preflight:** F2, F19, F20, F23, G3, G10, G11, G12, G18, G21 (see Preflight rulings)
 
 **From the Anytype phase (Phase 4b Task 2, old P4 Task 14; carry d2):** the third-party notices include `api-bridge-client` (`io.anytype.apibridge:api-bridge-client`, the Android client of the owner's Anytype fork) under the **Any Source Available License 1.0**, its text read from `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md` (copied there by `scripts/anytype-client.sh`). It is an Android (Gradle) dependency, so `scripts/gen-notices.mjs` adds it beside the Rust and npm sets, and `--check` fails if that file is missing (run `scripts/anytype-client.sh --if-missing --skip-tests` first). The owner accepted the license (Anytype design A1a, 2026-12-08).
 
-**Carries from Phase 4 (b, e):** (b) before the release tag, the host-call caps (256 calls / 128 MiB of arguments) become backpressure or a higher call cap, since three max-size honest host calls exceed 128 MiB (here or in Task 4, whichever lands first; the other notes it). (e) Append to `docs/release/known-limits.md`; it already exists, do not create it.
+**Carry from Phase 4 (e)** (carry b moved to Task 4, G7): (e) Append to `docs/release/known-limits.md`; it already exists, do not create it.
 
 **Files:** Modify `CORE/src/gateway.rs` L36–44, `CORE/tests/gateway.rs`,
 `ui/lib/settings/{budget_page.dart,providers_page.dart,settings_page.dart}`, `ui/lib/main.dart`, `ui/pubspec.yaml`,
@@ -373,12 +448,20 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
 `ui/lib/settings/about_page.dart`, `scripts/gen-notices.mjs`, `ui/assets/notices/third_party.txt` (generated) and
 `ui/test/{about_page_test,budget_page_test}.dart`.
 
+**Added by the preflight rulings (G3, G10, G11, G12, G18, G21):**
+- **Known-limits (G10).** Append only what is missing: the money line (under "Spending", with the saved-limit numbers) and the sign-in-identities line. The other lines in the Step 3 list already exist. The F32 line moves to Task 5.
+- **About page (G3).** "Known limits" shows the bundled `known-limits.md` in the app (a Flutter asset copied from `docs/release/known-limits.md`, a `--check` that the copy is current, rendered with `safe_markdown` so links stay inert). It must not call `Gateway.openLink`: add one test or grep that no Settings page does. No web link until the owner says the repo is public.
+- **Budget line (G11, G18).** `App::budget_line()` rides as a field of `UiBudget` (`CORE/src/ui/api/{mod.rs,types.rs}`, regenerated frb outputs, `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, the test fakes); the providers page and the snackbar read it. The line ends "Change it in Settings → Budgets."
+- **Notices (G21).** `gen-notices --check` runs in `scripts/test.sh`'s Android section after `anytype-client.sh`; the non-Android path prints SKIPPED.
+- **Remote pass (G12).** `adversarial_spend` joins the `PIDROID_TEST_RUNTIME=remote` list in `scripts/test.sh`.
+- **Carry b leaves this task** (it moves to Task 4, G7).
+
 **Interfaces:**
 - **Produces:**
   - `BudgetLimits::default()` = 300 requests and `100 << 20` bytes.
   - `App::budget_line() -> String` returns the Copy line with the saved limits (the Budget field stores whole MiB, and
     the line divides bytes by 1,048,576 and labels the result `MB`: `100 << 20` shows as `100 MB`, never rounded).
-  - `AboutPage(host, gateway)` shows `versionName` and `versionCode` from a new Pigeon `appVersion()` (or `package_info` if already a dependency: check `pubspec.yaml`, and add no new package), a `Known limits` row that opens the GitHub URL of `docs/release/known-limits.md` through the existing link opener, and `Third-party notices` (`showLicensePage`).
+  - `AboutPage(host, gateway)` shows `versionName` and `versionCode` from a new Pigeon `appVersion()` (or `package_info` if already a dependency: check `pubspec.yaml`, and add no new package), a `Known limits` row that shows the bundled copy of `docs/release/known-limits.md` in the app (G3), and `Third-party notices` (`showLicensePage`).
   - `scripts/gen-notices.mjs` writes every license file of:
     - `cargo metadata`'s resolved non-dev packages of `pidroid-core`, `pidroid-runtime`, `pidroid-convert` and `pidroid-codemode`;
     - `runtime-js`'s bundled production packages (`npm ls --omit=dev --all --json`).
@@ -423,7 +506,6 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
   - a tagged request can reach a keyless custom provider's route, and the user's own provider account, with no card
     (F3);
   - the MCP pin fixes what the server sent, not what the user read (F4);
-  - a restored older export migrates with no backup (F32);
   - Part B's status (filled in by Phase 4 Task 12 or Task 6).
 
   Add `node scripts/gen-notices.mjs --check` to `scripts/test.sh`. Grep `app_test.dart` for the Settings list, and update any journey that counts its rows.
@@ -435,7 +517,12 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
 
 ### Task 3: Class C (secrets, OAuth included), W13, and class D's listener tests
 
-**Preflight:** F24 (see Preflight rulings)
+**Preflight:** F24, G2, G4 (i, j), G12 (see Preflight rulings)
+
+**Added by the preflight rulings (G2, G4 i and j, G12):**
+- **W13 is already built (G2).** Keep `session.rs` unless a new test fails. Add `cancel_after_store_is_done` only if no existing test pins it; do not add `cancel_during_exchange_wins` (`cancel_during_exchange_stores_nothing` in `signin_app.rs` covers it), so Step 2's "FAIL on the cancel test" cannot happen. Add the OpenRouter and Anytype keys to the existing heap-scan needles (no second scan); extend `listener_flood_bounded_and_closed` and `head_over_8k_431` for state-guessing and for 431/400 counting toward the cap, and extend `busy_fixed_port` to 1455. Record "W13 done in 2h (I1, ruling 11)" in the rulings file.
+- **Carries i and j (G4).** Zeroize the secret clones on the egress hops (`CORE/src/egress/mod.rs` `filtered`) and the sealed value on replace (the secret store); timeboxed to about half a day, else a §9 row with a pre-tag ruling. Files add those two.
+- **Remote pass (G12).** `adversarial_oauth` joins the `PIDROID_TEST_RUNTIME=remote` list in `scripts/test.sh`.
 
 **Files:** Modify `CORE/src/signin/session.rs`, `CORE/tests/{signin_app.rs,adversarial_secrets.rs,signin_listener.rs}`. Create `CORE/tests/adversarial_oauth.rs`.
 
@@ -443,7 +530,7 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
 - **Produces:** in `SignInSession`, a cancel sets a `cancelled` flag checked under the store's write lock immediately before `put_credential`. If set, the exchange's result is dropped (zeroized) and the state is `Cancelled`. A cancel after the commit leaves `Done`, and `message` stays `Signed in to <provider>.` (Decision 31).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `signin_app.rs`: `cancel_during_exchange_wins` (the mock holds the token answer; a cancel arrives; the answer is released; the state is `Cancelled` and no credential is stored); `cancel_after_store_is_done`.
+  - `signin_app.rs`: `cancel_after_store_is_done`, only if no existing test pins it (the cancel-during-exchange tests already exist, G2).
   - `adversarial_oauth.rs`:
     - `tokens_never_in_runtime_heap`: add access tokens, refresh tokens and OpenRouter keys to the shared heap-scan
       helper in `tests/common` (Phase 4 Task 12 scans the child for keys with it; no second scan, F24);
@@ -456,7 +543,7 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
     - `state_guessing_bounded` (32 wrong `state`s end the sign-in, with the Copy);
     - `hyper_431_and_400_count_toward_cap` (if the cap does not count them, fix it here: the 2h ledger minor);
     - `port_squatted_fails_closed` (a socket on 1455 before start gives the port Copy and stores nothing).
-- [ ] **Step 2: Run them.** `cargo nextest run -p pidroid-core --features test-hooks --test signin_app --test adversarial_oauth --test signin_listener --test adversarial_secrets`. Expected: FAIL on the cancel test and any finding.
+- [ ] **Step 2: Run them.** `cargo nextest run -p pidroid-core --features test-hooks --test signin_app --test adversarial_oauth --test signin_listener --test adversarial_secrets`. Expected: FAIL on any new test or finding (W13 itself is already built).
 - [ ] **Step 3: Implement** the cancel rule and any fix the tests force. A heap-scan copy of a token found in a serde buffer decides the deferred "zeroize serde feature" minor (2g T3): fix it here.
 - [ ] **Step 4: Run** the same command: PASS.
 - [ ] **Step 5: Commit** by path: `fix(signin): a cancel during the exchange wins; class C and D listener tests`.
@@ -465,19 +552,25 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
 
 ### Task 4: Classes E and F, boundary robustness and egress
 
-**Preflight:** F21, F25 (see Preflight rulings)
+**Preflight:** F21, F25, G1, G6, G7, G12, G23 (see Preflight rulings)
 
-**Carry from Phase 4 (b):** if Task 2 has not already done it, make the host-call caps (256 calls / 128 MiB of arguments) backpressure or a higher call cap before the release tag, with a test that an honest turn of several max-size host calls is not killed.
+**Carry from Phase 4 (a, b):** (b) make the host-call caps (256 calls / 128 MiB of arguments) backpressure or a higher call cap before the release tag, with a test that an honest turn of several max-size host calls is not killed; (a) see below.
 
-**Files:** Create `CORE/tests/adversarial_boundary.rs` and `CORE/tests/adversarial_egress.rs`. Fixes go where tests find them.
+**Added by the preflight rulings (G1, G6, G7, G12, G23):** Task 4 takes carries a and b, as a **second commit with its own review**, so the class E and F tests are not held up.
+- **Carry a moves here from Task 6 (G1).** A Stop that has not ended the turn within about 10 s discards the runtime child. Add a Rust-visible stop entry if none exists. Files add `CORE/src/runtime_child/remote.rs`, `CORE/src/agent.rs`, the Stop path and `docs/release/known-limits.md` (rewrite its Part B / Stop lines). Test `stop_discards_heartbeating_child`: a hostile child that heartbeats and ignores the abort is discarded within about 10 s, the turn ends, and the next call gets a fresh child. If the Stop path is deeper than about a day, carry a stays the Known limit already written, ruled by name (Force stop and the daily cap bound it).
+- **Carry b moves here from Task 2 (G7).** Backpressure (the core stops reading the child's pipe), not a bigger `MAX_HOST_BYTES`; only the call-count cap may rise. Tests `honest_max_size_host_calls_not_killed` and a hostile flood whose bound still holds.
+- **Remote pass (G12).** `adversarial_boundary` and `adversarial_egress` join the remote list in `scripts/test.sh`; only the pure frame proptests may stay in-process, stated in a comment.
+- **G23.** `local_network_resolver_only_for_its_host` pins the rule for other hosts. A separate test documents the Anytype-socket residual (asserts no key is sent); it is not a red finding.
+
+**Files:** Create `CORE/tests/adversarial_boundary.rs` and `CORE/tests/adversarial_egress.rs`. Carries a and b modify `CORE/src/runtime_child/remote.rs`, `CORE/src/agent.rs` and `docs/release/known-limits.md`. Fixes go where tests find them.
 
 **Interfaces:**
-- **Consumes:** `boundary.rs` and `host_args.rs` decoders (now `pidroid_runtime::boundary`), Phase 4 Task 9's `exfil_rig`, and the convert, codemode and runtime wires.
+- **Consumes:** `boundary.rs` and `host_args.rs` (still `CORE/src/host_args.rs`) and `pidroid_runtime::boundary` decoders, Phase 4 Task 9's `exfil_rig`, and the convert, codemode and runtime wires.
 
 - [ ] **Step 1: Write the class E tests.**
   - `decoders_never_panic` (proptest): hostile `Message`s (deep JSON, huge strings, invalid UTF-16 surrogates in JSON escapes, too many buffers, oversized buffers) fed to every registered host function. Enumerate them from the agent's `HostTable` names, so a new host function is covered automatically (Decision 29). **Assert:** no panic, and a refusal.
   - `capability_without_grant_per_kind`: one call per capability kind (`fs`, `net`, `secret`, `surface`, `device`,
-    `model`, `mcp`) from a tool, a hook, a background task and a codemode script (`SPEC` L783). It asserts `SPEC` §7.3's
+    `model`, `mcp`) from a tool, a hook, a background task and a codemode script (`SPEC` §10, "capability calls with no grant"). It asserts `SPEC` §7.3's
     default per kind: ask kinds file a card, deny kinds are refused with an audit row, and allow kinds succeed only
     within their rule. The allow set is a table in the test, checked against `default_mode` over an enumerated list, so
     a default that later becomes Allow fails it. Each allow kind has its negative from all four callers: a secret toward
@@ -503,12 +596,22 @@ files, `HostChannel.kt`, `ui/lib/host.dart`, `ui/test/fake_host.dart`; regenerat
 
 ### Task 5: The backup before an upgrade (W10) and class G
 
-**Preflight:** F15, F32 (see Preflight rulings)
+**Preflight:** F15, F32, G8, G10, G12, G19, G20, G22, R3, R4 (see Preflight rulings)
 
-**Carry from Phase 4 (c):** before the W10 backup, the runtime child's `Start` answer carries its Durable version and bundle digest, so the stamp and backup trigger read what the child actually runs.
+**Carry from Phase 4 (c):** the runtime child's `Start` answer carries its Durable version and bundle digest, checked for equality against the core's own constants (G8, below).
+
+**Added by the preflight rulings (G8, G10, G12, G19, G20, G22, R3, R4):**
+- **Carry c, as ruled (G8).** The core uses its own `bundle::DURABLE_VERSION` and runs `backup_before_upgrade` **before it spawns the child**; the child's string never chooses the backup. The `Start` reply carries `{durable, bundle_sha256}` as an equality check only: a mismatch refuses to start with a clear error (no kill-and-retry), and both strings are length-capped. `RTC/build.rs` emits the bundle SHA-256 constant in every build (supersedes F15's "drop `RTC/build.rs`" for that constant only; drop the digest and keep the version if this grows). Files add `RTC/src/wire.rs`, `RTC/src/child.rs`, `CORE/src/runtime_child/remote.rs` and `RTC/build.rs`. Extend Task 4's `hostile_runtime_frames_proptest` to the new reply fields.
+- **Restore action (R3).** A minimal trusted "Restore the copy from before the update" action in Settings, shown only when a pre-update copy exists, so the backup is reachable. Files add the Settings page, the Rust UI API for it and its test (`restore_preupdate_copy_only_when_present`).
+- **Stamp tests (R4).** `newer_than_bundled_stamp_refuses` (a restored newer export refuses, no backup, no open); `backup_synced_and_renamed_before_stamp` (a crash after the copy leaves no half backup that the next start trusts). One generation is kept, ruled: a second upgrade overwrites the previous copy (Known limits line).
+- **Format inventory (G19).** One table of every stored format and its version constant (`policy.db`, the secrets file, `KEY_FILE_FORMAT`, `skills.json`, `providers.json`, `mcp.json`, `surfaces.db`, `opened-by.json`, the export archive) and one test `format_versions_pinned` that pins them to the release fixture. No format bump is planned in Phase 4b; a new file or audit kind is not a bump. `datadir.rs`'s layout doc lists the new paths.
+- **Fixture (G22).** Captured **after** Step 3 writes the stamp, so it is what a 2.0.0 install leaves, in `CORE/tests/fixtures/datadir-2.0.0/` (named by version; later releases add fixtures and never overwrite it). It holds every frozen format: a custom provider, a sealed secret, a sign-in credential, a surface, saved budget limits, an Anytype server entry, and a committed export archive made by this version with a test (`export_archive_2_0_0_restores`) that a later build restores it. Keep `missing_stamp_with_db_backs_up` for F32. Add the script name to Task 1's checklist line.
+- **Copy (G20).** Replace the "delete the data directory" text at about ten sites (`skills.rs`, `providers/custom.rs`, `policy/schema.rs`, `secrets/{file,mod,cipher}.rs`, `surfaces.rs`, `mcp/config.rs`) with a "Clear storage" instruction. The refusals themselves stay until the owner sets the release date.
+- **Known limits (G10).** Task 5 writes the F32 line ("a restored older export migrates with no backup") and the one-generation line.
+- **Remote pass (G12).** `adversarial_persist` joins the remote list in `scripts/test.sh`.
 
 **Files:** Create `CORE/src/backup.rs`, `CORE/tests/backup.rs`, `CORE/tests/adversarial_persist.rs`,
-`CORE/tests/fixtures/datadir-release/` and `scripts/capture-datadir-fixture.sh`. Modify `CORE/src/policy/audit.rs`
+`CORE/tests/fixtures/datadir-2.0.0/` and `scripts/capture-datadir-fixture.sh`. Modify `CORE/src/policy/audit.rs`
 (`BackupMade`), `CORE/src/datadir.rs` (layout doc, `backups_dir()`), `CORE/src/agent.rs` (call before the runtime opens
 storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore empties it).
 
@@ -532,7 +635,7 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
     `backup.rs`, with `--run-ignored`), which drives `App` with `test-support`'s mock provider and MCP server through
     one conversation with a tool call, one grant, one MCP server, one skill and one installed extension (the CLI has no
     commands for these, F15). The script then copies the data dir, with `keys/` replaced by a test key wrapper the
-    fixture test can open, into `CORE/tests/fixtures/datadir-release/`.
+    fixture test can open, into `CORE/tests/fixtures/datadir-2.0.0/`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `backup.rs`:
@@ -558,11 +661,17 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
 
 ### Task 6: Phase end
 
-**Preflight:** F1, F14, F26, F27, F30, F31 (see Preflight rulings)
+**Preflight:** F1, F14, F26, F27, F30, F31, G1, G4 (m), G5, G6, G16, G20, G21, R5 (see Preflight rulings)
 
-**Carries from Phase 4 (a, f, g, h):** see "Carries from Phase 4" above: (a) a Stop that has not ended the turn within about 10 s discards the runtime child; (f) re-check `@a2ui/*` for a zod 4 release and record the Phase 4 Task 2 advisory findings in the rulings file; (g) the phase-end runs include the remote-runtime pass now in `scripts/test.sh`, emulator `all`, `ui`, `splitprobe` and `splitlifecycle`, and the Anytype journeys once that phase lands; (h) triage the deferred Phase 4 minors list.
+**Carries from Phase 4 (f, g, h):** see "Carries from Phase 4" above (carry a moved to Task 4, G1): (f) re-check `@a2ui/*` for a zod 4 release and record the Phase 4 Task 2 advisory findings in the rulings file; (g) the phase-end runs include the remote-runtime pass now in `scripts/test.sh`, emulator `all`, `ui`, `splitprobe` and `splitlifecycle`, and the Anytype journeys once that phase lands; (h) triage the deferred Phase 4 minors list.
 
-**Files:** Modify `scripts/emulator-selftest.sh` (W16) and create `docs/perf/2026-12-xx-phase4-cards.md`. Modify `docs/testing/user-journeys.md`, `docs/release/known-limits.md`, `SPEC`, this plan (Entry record) and the rulings file `PLANS/2026-12-07-pidroid-v2-phase4-release-readiness-rulings.md`.
+**Added by the preflight rulings (G1, G4 m, G5, G6, G16, G20, G21, R5):**
+- **No product change (G1).** Carry a moved to Task 4. A failure found here gets its own commit and a scoped re-review. Carry h fixes are taken by the task already touching the file (Task 1: the `debug.rs` doc comment; Task 4: the runtime-child minors); the rest is triaged and ruled by name. Carry l and carry m (display only) default to "can wait".
+- **Release artifact (R5).** Step 2 also re-runs `scripts/release-check.sh` and the positive-control greps on the final commit's release build, and the whole-branch review names the release build type (the `DebugHooks` release variant, the `pidroid_siwc` cfg, `test-hooks` off) as a focus.
+- **Records (G20, G21).** Under "Departures from `DESIGN`": W10 narrowed to Durable's `harness.db` (D18), the "delete the data directory" refusals kept until the owner sets the release date, and signing with a throwaway key in a cloud session. Record the AndroidX and kotlinx notices as release-blocking before the tag.
+- **Files (G16).** Add `ui/integration_test/app_test.dart` (Step 1 needs it).
+
+**Files:** Modify `scripts/emulator-selftest.sh` (W16) and `ui/integration_test/app_test.dart`, and create `docs/perf/2026-12-xx-phase4-cards.md`. Modify `docs/testing/user-journeys.md`, `docs/release/known-limits.md`, `SPEC`, this plan (Entry record) and the rulings file `PLANS/2026-12-07-pidroid-v2-phase4-release-readiness-rulings.md`.
 
 - [ ] **Step 1: W16, card counts.** The `ui` run's driver counts the `PidroidTest CARD shown <kind>` and `CARD answered
       <kind>` lines per journey, which the integration test's card helpers (`cardWith`, `answerCard`, `allowOnce`,
@@ -570,9 +679,9 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
       `docs/perf/2026-12-xx-phase4-cards.md`. The file says the table counts cards the journey answered. Check it with
       `bash -n scripts/emulator-selftest.sh` and a dry parse of a saved log.
 - [ ] **Step 2: Full runs** (PATH exported, `PIDROID_REQUIRE_AUDIT=1`): `scripts/test.sh` PASS, with Flutter and Android
-      steps run and the audits checked. `scripts/emulator-selftest.sh ui` PASS, with every journey and drive OK (37 of
-      37). `scripts/emulator-selftest.sh all` PASS (46: it gains `runtime_child_isolated`). `splitprobe`,
-      `splitlifecycle` and `update_check` are outside `all`, so name each and run it: PASS. `scripts/emulator-release.sh
+      steps run and the audits checked. `scripts/emulator-selftest.sh ui` PASS, with every journey and drive OK (38 of
+      38). `scripts/emulator-selftest.sh all` PASS (48: it gains `runtime_child_isolated`), plus any test Tasks 1–5 added to those suites (G5). `splitprobe`,
+      `splitlifecycle` are outside `all`, so name each and run it: PASS. `update_check` runs only inside `scripts/emulator-release.sh --update` (G17). `scripts/emulator-release.sh
       --update` PASS, on either install path (F1). Print the count of `#[ignore]`d adversarial tests with each finding's
       §9 row (F30). Fix every failure with its own commit before going on.
 - [ ] **Step 3: Records.**
@@ -588,18 +697,20 @@ storage) and `CORE/src/export.rs` (`backups/` is never exported, and a restore e
     - deferred minors per `DESIGN`'s triage table.
   - Known limits: Part B's final status.
 - [ ] **Step 4: Architecture spec updates** (`DESIGN` "Architecture spec updates", amended). Cite rows by section and
-      text, and recompute the line numbers below against the committed `SPEC` (F27):
-  - §7.1 L250–251 and §8 L677 (the measured cost and decision, "provisional until the Pixel run"; L677's "measured in Phase 1" corrected);
-  - §7.3 L339 and §9 L732 (per the decision);
-  - §7.3 L360 and §9 L743 (MCP asks by default; opt-in auto-allow pinned to tools and instructions);
-  - §7.8 L561, L572 (extension tests in an isolated process);
+      row text, never by line number (F27, G6):
+  - §7.1 (the Phase 4 split bullet and the measured-cost bullet) and §8 "Chosen: a message-only interface from v1, with the split in Phase 4" (the measured cost and decision, "provisional until the Pixel run"; "measured in Phase 1" corrected);
+  - §7.3 (the memory-safety bullet) and the §9 row "A memory-safety bug in the engine exposes the Rust core before the split" (per the decision);
+  - §7.3's `mcp:<server>/<tool>` row and the §9 row "Approval fatigue" (MCP asks by default; opt-in auto-allow pinned to tools and instructions);
+  - §7.8 (skill directories and the replay-semantics table; extension tests in an isolated process);
   - §9 (the re-assessment column, rows N1–N13, and this phase's findings);
-  - §10 L772–780 (the eight classes, the Phase 11 property rule and the Phases 5–10 rule, Decision 29);
-  - §11 L850–855;
-  - §12 L861 (OD-17's backup done);
-  - §14 L934 (300 requests, 100 MiB).
+  - §10 (the eight classes, the Phase 11 property rule and the Phases 5–10 rule, Decision 29);
+  - §11 (Phase 4's entry);
+  - §12 "Schema-versioned backups (OD-17)" (OD-17's backup done);
+  - §14 "The default request and byte cap values" (300 requests, 100 MiB).
 
-  Rows L747 and L749 stay with Phase 3.
+  The §9 rows "A long background local generation delays foreground work (Phase 3)" and "An inference crash or memory
+  kill takes down the Rust core" stay with Phase 3. The "Cloud spend runs away" row is this phase's to update, and the
+  Anytype "Port squatting after an Anytype logout" row is already current.
 - [ ] **Step 5: Commit** by path: `test: phase 4 full run; architecture spec follows plan 4`.
 
 ---
