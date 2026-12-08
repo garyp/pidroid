@@ -409,24 +409,43 @@ JS
   # approval action; the debug manifest names BIND too (positive control; 2 once the in-APK fake
   # bridge exists). `aapt2 xmltree` puts an attribute's value and its `Raw:` on one line, so
   # `grep -c` counts one per element.
+  # Every step fails loudly (final review M6): no silent `set -e` exit, no vacuous pass.
   echo "== android: the Anytype bridge in the merged manifests =="
-  aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
-  manifest_count() {
-    "$aapt2" dump xmltree --file AndroidManifest.xml "$1" | grep -c -F "$2" || true
+  # The build's own build-tools pin (app/build.gradle.kts `buildToolsVersion`).
+  build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")" || {
+    echo "FAIL: could not read buildToolsVersion from app/build.gradle.kts" >&2
+    exit 1
   }
+  aapt2="$ANDROID_HOME/build-tools/$build_tools/aapt2"
+  if [ -z "$build_tools" ] || [ ! -x "$aapt2" ]; then
+    echo "FAIL: no aapt2 for buildToolsVersion '$build_tools' ($aapt2)" >&2
+    exit 1
+  fi
   release_apk=app/build/outputs/apk/release/app-release.apk
   debug_apk=app/build/outputs/apk/debug/app-debug.apk
-  n="$(manifest_count "$release_apk" io.anytype.apibridge.BIND)"
+  release_manifest="$("$aapt2" dump xmltree --file AndroidManifest.xml "$release_apk")" || {
+    echo "FAIL: aapt2 could not read the release APK's manifest ($release_apk)" >&2
+    exit 1
+  }
+  debug_manifest="$("$aapt2" dump xmltree --file AndroidManifest.xml "$debug_apk")" || {
+    echo "FAIL: aapt2 could not read the debug APK's manifest ($debug_apk)" >&2
+    exit 1
+  }
+  # `grep -c` prints 0 (and exits 1) when nothing matches: always a number.
+  manifest_count() {
+    grep -c -F "$2" <<<"$1" || true
+  }
+  n="$(manifest_count "$release_manifest" io.anytype.apibridge.BIND)"
   if [ "$n" != 1 ]; then
     echo "FAIL: the release manifest names io.anytype.apibridge.BIND $n times, not once" >&2
     exit 1
   fi
-  n="$(manifest_count "$release_apk" io.anytype.apibridge.APPROVE)"
+  n="$(manifest_count "$release_manifest" io.anytype.apibridge.APPROVE)"
   if [ "$n" != 0 ]; then
     echo "FAIL: the release manifest names io.anytype.apibridge.APPROVE $n times" >&2
     exit 1
   fi
-  n="$(manifest_count "$debug_apk" io.anytype.apibridge.BIND)"
+  n="$(manifest_count "$debug_manifest" io.anytype.apibridge.BIND)"
   if [ "$n" -lt 1 ]; then
     echo "FAIL: the debug manifest does not name io.anytype.apibridge.BIND: the check reads nothing" >&2
     exit 1
@@ -434,7 +453,11 @@ JS
   echo "release BIND 1, APPROVE 0; debug BIND $n"
   # Only the seam names the bridge client in the shared sources (preflight F2).
   echo "== android: only LibraryAnytypePort.kt names the Anytype library =="
-  named="$(cd "$ROOT/ui/android/app" && grep -rl 'io\.anytype' src/main | sort)"
+  # grep exits 1 when nothing matches (then the comparison below fails loudly), 2 on an error.
+  named="$(cd "$ROOT/ui/android/app" && { grep -rl 'io\.anytype' src/main || [ $? -eq 1 ]; } | sort)" || {
+    echo "FAIL: could not search ui/android/app/src/main for io.anytype" >&2
+    exit 1
+  }
   if [ "$named" != src/main/java/app/pidroid/anytype/LibraryAnytypePort.kt ]; then
     printf '%s\n' "$named" >&2
     echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
@@ -442,11 +465,20 @@ JS
   fi
   # The debug APK's Anytype test pin is read only by a test-hooks core (preflight F12).
   echo "== android: the release core has no Anytype test pin =="
+  for lib in "$so" "$dbg"; do
+    if [ ! -s "$lib" ]; then
+      echo "FAIL: $lib is missing or empty: the test-pin check reads nothing" >&2
+      exit 1
+    fi
+  done
   if grep -a -q anytypeTestPin "$so"; then
     echo "FAIL: the release libpidroid_core.so contains anytypeTestPin" >&2
     exit 1
   fi
-  grep -a -c anytypeTestPin "$dbg" >/dev/null
+  if ! grep -a -q anytypeTestPin "$dbg"; then
+    echo "FAIL: the debug libpidroid_core.so lacks anytypeTestPin: the release check reads nothing" >&2
+    exit 1
+  fi
   echo "== android: the release build's libraries are stripped, the debug build's are not =="
   # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
   has_symtab() {
