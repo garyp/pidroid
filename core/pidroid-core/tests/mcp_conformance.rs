@@ -39,7 +39,7 @@ async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
         .save(
             McpServer {
                 name: "s".into(),
-                url: ENDPOINT.into(),
+                url: Some(ENDPOINT.into()),
                 description: String::new(),
                 on: true,
                 local_network: false,

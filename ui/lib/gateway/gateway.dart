@@ -262,6 +262,11 @@ abstract interface class Gateway {
   /// text to show under the form).
   Future<void> saveMcpServer(UiMcpServerInput input);
 
+  /// Adds (`originalName` unset) or edits the Anytype server, which has no URL or token. A
+  /// change of `package` or `tier` drops the server's permissions and read-only opt-in. Throws
+  /// [UiError] (`invalid`).
+  Future<void> saveAnytypeServer(UiAnytypeServerInput input);
+
   /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
   Future<void> removeMcpServer(String name);
 

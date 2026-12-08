@@ -1549,7 +1549,7 @@ async fn mcp_restore_drops_read_only_auto() {
     .unwrap();
     let server = McpServer {
         name: "docs".into(),
-        url: "https://mcp.example.com/mcp".into(),
+        url: Some("https://mcp.example.com/mcp".into()),
         description: "The docs".into(),
         on: true,
         local_network: false,

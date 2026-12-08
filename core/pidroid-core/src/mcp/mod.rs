@@ -49,8 +49,9 @@ use tokio::sync::watch;
 use url::Url;
 
 pub use config::{
-    binding, check_token, secret_name, McpAuth, McpError, McpPins, McpServer, McpStore,
-    PreparedSave, SaveEffect, CONFIG_VERSION, MAX_MCP_SERVERS,
+    binding, check_token, secret_name, AnytypeTier, McpAuth, McpError, McpPins, McpServer, McpStore,
+    PreparedSave, SaveEffect, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION, CONFIG_VERSION,
+    MAX_MCP_SERVERS,
 };
 pub use observe::{
     instructions_digest, parse_tools_list, tool_digest, RpcId, ToolsPage, MAX_OBSERVED_BYTES,
@@ -141,11 +142,12 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// Server `s`'s endpoint, when its URL parses.
+    /// Server `s`'s endpoint, when it has a URL that parses (an Anytype server has none until
+    /// its link makes one).
     pub fn of(s: &McpServer) -> Option<Self> {
         Some(Self {
             server: s.name.clone(),
-            url: Url::parse(&s.url).ok()?,
+            url: Url::parse(s.url.as_deref()?).ok()?,
             on: s.on,
             local_network: s.local_network,
             read_only_auto: s.read_only_auto,

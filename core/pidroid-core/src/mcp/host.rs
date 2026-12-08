@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{binding, secret_name, shown_reason, McpState, McpStore, Reported, ServerStatus};
+use super::{binding, secret_name, McpAuth, shown_reason, McpState, McpStore, Reported, ServerStatus};
 use crate::egress::EgressSecrets;
 use crate::ext::KnownExtensions;
 use crate::policy::{NoticeKind, PolicyStore};
@@ -78,15 +78,17 @@ fn config_fn(h: McpHost) -> HostFn {
             let bound = h.secrets.bindings();
             let mut servers = Vec::new();
             for s in store.servers().iter().filter(|s| s.on) {
+                // An Anytype server has no address until its link makes one (a later task).
+                let Some(url) = &s.url else { continue };
                 let mut headers = Map::new();
-                if let Some(auth) = &s.auth {
+                if let Some(McpAuth::Token { header, prefix }) = &s.auth {
                     let secret = secret_name(&s.name);
                     let stored = bound.iter().find(|b| b.name == secret);
                     match (stored, binding(s)) {
                         (Some(b), Some(want)) if *b == want => {
                             headers.insert(
-                                auth.header.clone(),
-                                json!(format!("{}{}", auth.prefix, want.placeholder())),
+                                header.clone(),
+                                json!(format!("{}{}", prefix, want.placeholder())),
                             );
                         }
                         // `token-needed`: not connected until a token is stored.
@@ -95,7 +97,7 @@ fn config_fn(h: McpHost) -> HostFn {
                 }
                 servers.push(json!({
                     "name": s.name,
-                    "url": s.url,
+                    "url": url,
                     "description": s.description,
                     "headers": headers,
                     // Hints only (egress enforces both), and part of the entry so that toggling

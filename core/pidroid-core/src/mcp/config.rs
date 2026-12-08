@@ -1,23 +1,27 @@
 //! The MCP server store, `<data>/config/mcp.json` (plan 2e decisions 1, 10–12).
 //!
 //! ```json
-//! {"version":2,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
+//! {"version":3,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
 //!   "description":"","on":true,"localNetwork":false,"readOnlyAuto":true,
 //!   "pins":{"tools":{"search":"<64 hex>"},"instructions":"<64 hex>"},
-//!   "auth":{"header":"authorization","prefix":"Bearer "}}]}
+//!   "auth":{"kind":"token","header":"authorization","prefix":"Bearer "}},
+//!  {"name":"anytype","url":null,"description":"...","on":true,"localNetwork":false,
+//!   "readOnlyAuto":false,"pins":null,
+//!   "auth":{"kind":"anytype","package":"io.anytype.app","tier":"small"}}]}
 //! ```
 //!
 //! A new server asks before every tool (Phase 4 W3 C1). `readOnlyAuto` is the server page's
 //! "Allow read-only tools without asking": the tools the server marks read-only run without a
 //! card while what the server reports still matches `pins`, the digests
 //! ([`super::observe::tool_digest`], [`super::observe::instructions_digest`]) of what it
-//! reported when the user turned it on. Version 2 (Phase 4 Decision 12); version 1 had
-//! `askAlways` and is refused.
+//! reported when the user turned it on. Version 3 tags `auth` (`token` or `anytype`) and makes `url`
+//! `null` for the Anytype entry (its address is the bridge's, known only at runtime); versions 1
+//! and 2 are refused.
 //!
 //! Outside the VFS, written only by trusted UI ([`crate::app::App::save_mcp_server`]),
 //! exported and restored like `config/skills.json`. A server's token is not here: it is the
-//! secret [`secret_name`] in `keys/secrets.sealed`, which export leaves out. `auth` says the
-//! server takes a token and in which header; a server whose `auth` is set but whose secret is
+//! secret [`secret_name`] in `keys/secrets.sealed`, which export leaves out. A `token` `auth` says
+//! the server takes a token and in which header; a server whose `auth` is set but whose secret is
 //! missing (after a restore, or a URL change) shows `Token needed`.
 //!
 //! Another `version` is refused with "delete the data directory" (CLAUDE.md: no migration).
@@ -37,7 +41,7 @@ use crate::broker::capability::card_unsafe;
 use crate::egress::{origin_of, AuthSlot, SecretBinding, FORBIDDEN_REQUEST_HEADERS};
 
 /// The only `mcp.json` format this build reads and writes.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 /// Most servers the store holds.
 pub const MAX_MCP_SERVERS: usize = 16;
 /// The file's name inside the config directory.
@@ -65,6 +69,17 @@ const URL_RULE: &str = "Enter an http or https URL";
 const URL_TAKEN: &str = "Another server uses this URL";
 const TOKEN_RULE: &str = "A token is sent only over https or to a server on your local network";
 const DESCRIPTION_RULE: &str = "Description must be one line of at most 250 characters";
+const ANYTYPE_URL_RULE: &str = "An Anytype server has no address";
+const ANYTYPE_LOCAL_RULE: &str = "An Anytype server is not on your local network";
+const ANYTYPE_ONE: &str = "Only one Anytype server can be added";
+const PACKAGE_RULE: &str = "Not a valid Android package name";
+
+/// The Anytype server's prefilled description (sent to the model in `mcp_servers`).
+pub const ANYTYPE_DESCRIPTION: &str = "The user's Anytype notes. Handle numbers from find last only until the next find or reconnect; for changes pass the full object id.";
+/// The package of the owner's Anytype build.
+pub const ANYTYPE_DEFAULT_PACKAGE: &str = "io.anytype.app";
+/// Longest Android package name, in bytes.
+const MAX_PACKAGE_BYTES: usize = 255;
 
 /// Why a server could not be saved, or the store not read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,16 +95,54 @@ pub enum McpError {
     Io(String),
 }
 
-/// How a server's token is sent: in `header`, after `prefix`.
+/// How a server is reached with its credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct McpAuth {
-    pub header: String,
-    pub prefix: String,
+#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum McpAuth {
+    /// A token the user entered, sent in `header` after `prefix`.
+    Token { header: String, prefix: String },
+    /// Anytype's local bridge: the app `package` and the tool `tier` of its MCP endpoint.
+    Anytype { package: String, tier: AnytypeTier },
+}
+
+/// Which of Anytype's MCP endpoints a server uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnytypeTier {
+    Small,
+    Large,
+    Full,
+}
+
+impl AnytypeTier {
+    /// The endpoint's path on Anytype's server.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Small => "/mcp/small",
+            Self::Large => "/mcp/large",
+            Self::Full => "/mcp/full",
+        }
+    }
+
+    /// The tier as `mcp.json` and the UI spell it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Large => "large",
+            Self::Full => "full",
+        }
+    }
+
+    /// The tier named `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Small, Self::Large, Self::Full]
+            .into_iter()
+            .find(|t| t.name() == name)
+    }
 }
 
 impl McpAuth {
-    /// The auth for a token in `header` (`None`: [`DEFAULT_HEADER`]): the name lowercased,
+    /// The token auth for a token in `header` (`None`: [`DEFAULT_HEADER`]): the name lowercased,
     /// with the prefix `Bearer ` for `authorization` and none for any other header (plan 2e
     /// decision 1).
     pub fn for_header(header: Option<&str>) -> Self {
@@ -103,9 +156,17 @@ impl McpAuth {
         } else {
             ""
         };
-        Self {
+        Self::Token {
             header,
             prefix: prefix.into(),
+        }
+    }
+
+    /// The token header, for a `Token` auth.
+    pub fn token_header(&self) -> Option<&str> {
+        match self {
+            Self::Token { header, .. } => Some(header),
+            Self::Anytype { .. } => None,
         }
     }
 }
@@ -116,8 +177,8 @@ impl McpAuth {
 pub struct McpServer {
     /// `^[A-Za-z0-9_-]{1,32}$`; fixed once added.
     pub name: String,
-    /// An `http(s)` URL as `url::Url` writes it.
-    pub url: String,
+    /// An `http(s)` URL as `url::Url` writes it; `None` exactly for an Anytype server.
+    pub url: Option<String>,
     /// One line for the agent; may be empty.
     pub description: String,
     pub on: bool,
@@ -130,7 +191,8 @@ pub struct McpServer {
     /// The digests of what the server reported when [`Self::read_only_auto`] was turned on;
     /// `None` while it is off.
     pub pins: Option<McpPins>,
-    /// `Some`: the server takes the token [`secret_name`] in this header.
+    /// `Some(Token)`: the server takes the token [`secret_name`] in this header.
+    /// `Some(Anytype)`: the Anytype bridge. `None`: no credential.
     pub auth: Option<McpAuth>,
 }
 
@@ -199,6 +261,9 @@ pub struct SaveEffect {
     pub url_changed: bool,
     /// An existing server's `auth` was cleared: its token goes.
     pub removed_auth: bool,
+    /// An Anytype entry's `package` or `tier` changed: another install or another tool set, so
+    /// the save is fresh like a URL change.
+    pub auth_changed: bool,
 }
 
 /// A save [`McpStore::prepare`] checked, written by [`McpStore::commit_prepared`].
@@ -216,16 +281,18 @@ pub fn secret_name(server: &str) -> String {
 }
 
 /// Where server `s`'s token may go: the origin of its URL, in its auth header. `None` when it
-/// takes no token.
+/// takes no token (an Anytype server's binding is made by its link).
 pub fn binding(s: &McpServer) -> Option<SecretBinding> {
-    let auth = s.auth.as_ref()?;
-    let origin = origin_of(&Url::parse(&s.url).ok()?)?;
+    let Some(McpAuth::Token { header, prefix }) = s.auth.as_ref() else {
+        return None;
+    };
+    let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
     Some(SecretBinding {
         name: secret_name(&s.name),
         origins: vec![origin],
         auths: vec![AuthSlot {
-            header: auth.header.clone(),
-            prefix: auth.prefix.clone(),
+            header: header.clone(),
+            prefix: prefix.clone(),
         }],
         method: "api_key".into(),
     })
@@ -306,9 +373,12 @@ impl McpStore {
         let effect = match original.and_then(|o| next.iter().position(|x| x.name == o)) {
             Some(i) => {
                 let old = std::mem::replace(&mut next[i], s.clone());
+                let anytype = |a: &Option<McpAuth>| matches!(a, Some(McpAuth::Anytype { .. }));
                 SaveEffect {
                     url_changed: old.url != next[i].url,
                     removed_auth: old.auth.is_some() && next[i].auth.is_none(),
+                    auth_changed: (anytype(&old.auth) || anytype(&next[i].auth))
+                        && old.auth != next[i].auth,
                 }
             }
             None => {
@@ -457,15 +527,43 @@ fn check(
     {
         return invalid("A server's read-only pins do not match its setting".into());
     }
-    let url = normalized_url(&s.url).ok_or_else(|| McpError::Invalid(URL_RULE.into()))?;
-    s.url = url.as_str().to_owned();
-    if let Some(auth) = &s.auth {
-        if *auth != McpAuth::for_header(Some(&auth.header)) || !valid_header(&auth.header) {
-            return invalid("The token header must be a header name PiDroid can send".into());
+    let anytype = matches!(s.auth, Some(McpAuth::Anytype { .. }));
+    let url = if anytype {
+        if s.url.is_some() {
+            return invalid(ANYTYPE_URL_RULE.into());
         }
-        if url.scheme() != "https" && !s.local_network {
-            return invalid(TOKEN_RULE.into());
+        if s.local_network {
+            return invalid(ANYTYPE_LOCAL_RULE.into());
         }
+        None
+    } else {
+        let url = s
+            .url
+            .as_deref()
+            .and_then(normalized_url)
+            .ok_or_else(|| McpError::Invalid(URL_RULE.into()))?;
+        s.url = Some(url.as_str().to_owned());
+        Some(url)
+    };
+    match (&s.auth, &url) {
+        (Some(McpAuth::Token { header, prefix }), Some(url)) => {
+            if McpAuth::for_header(Some(header))
+                != (McpAuth::Token {
+                    header: header.clone(),
+                    prefix: prefix.clone(),
+                })
+                || !valid_header(header)
+            {
+                return invalid("The token header must be a header name PiDroid can send".into());
+            }
+            if url.scheme() != "https" && !s.local_network {
+                return invalid(TOKEN_RULE.into());
+            }
+        }
+        (Some(McpAuth::Anytype { package, .. }), _) if !valid_package(package) => {
+            return invalid(PACKAGE_RULE.into());
+        }
+        _ => {}
     }
     let others = || servers.iter().filter(|x| Some(x.name.as_str()) != original);
     if let Some(x) = others().find(|x| x.name == s.name) {
@@ -477,12 +575,17 @@ fn check(
             s.name, x.name
         ));
     }
-    if others().any(|x| x.url == s.url) {
-        return invalid(URL_TAKEN.into());
+    if anytype && others().any(|x| matches!(x.auth, Some(McpAuth::Anytype { .. }))) {
+        return invalid(ANYTYPE_ONE.into());
     }
-    let origin = origin_of(&url);
-    if let Some((_, owner)) = taken.iter().find(|(o, _)| Some(o) == origin.as_ref()) {
-        return invalid(crate::providers::custom::taken_text(owner));
+    if let Some(url) = &url {
+        if others().any(|x| x.url == s.url) {
+            return invalid(URL_TAKEN.into());
+        }
+        let origin = origin_of(url);
+        if let Some((_, owner)) = taken.iter().find(|(o, _)| Some(o) == origin.as_ref()) {
+            return invalid(crate::providers::custom::taken_text(owner));
+        }
     }
     if original.is_none() && servers.len() >= MAX_MCP_SERVERS {
         return invalid(format!("At most {MAX_MCP_SERVERS} servers"));
@@ -497,6 +600,17 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// A valid Android application id: at least two dot-separated segments, each starting with a
+/// letter and holding only letters, digits and `_`, at most 255 bytes.
+fn valid_package(p: &str) -> bool {
+    p.len() <= MAX_PACKAGE_BYTES
+        && p.split('.').count() >= 2
+        && p.split('.').all(|seg| {
+            seg.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 /// The name as its tools are namespaced (`mcp__<name>` with `-`→`_`, pi-coding-agent 1.8.0
@@ -549,14 +663,14 @@ mod tests {
     fn auth_for_header() {
         assert_eq!(
             McpAuth::for_header(None),
-            McpAuth {
+            McpAuth::Token {
                 header: "authorization".into(),
                 prefix: "Bearer ".into()
             }
         );
         assert_eq!(
             McpAuth::for_header(Some(" X-Api-Key ")),
-            McpAuth {
+            McpAuth::Token {
                 header: "x-api-key".into(),
                 prefix: String::new()
             }

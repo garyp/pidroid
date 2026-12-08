@@ -39,7 +39,7 @@ const TOKEN: &str = "test-token";
 fn docs(url: &str) -> McpServer {
     McpServer {
         name: "docs".into(),
-        url: url.into(),
+        url: Some(url.into()),
         description: String::new(),
         on: true,
         local_network: false,

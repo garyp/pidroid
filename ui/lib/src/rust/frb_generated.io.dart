@@ -95,6 +95,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAgentChoice dco_decode_box_autoadd_ui_agent_choice(dynamic raw);
 
   @protected
+  UiAnytypeServerInput dco_decode_box_autoadd_ui_anytype_server_input(
+    dynamic raw,
+  );
+
+  @protected
   UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw);
 
   @protected
@@ -269,6 +274,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiAgentChoice dco_decode_ui_agent_choice(dynamic raw);
+
+  @protected
+  UiAnytypeServerInput dco_decode_ui_anytype_server_input(dynamic raw);
 
   @protected
   UiApproval dco_decode_ui_approval(dynamic raw);
@@ -538,6 +546,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiAnytypeServerInput sse_decode_box_autoadd_ui_anytype_server_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiChatAgent sse_decode_box_autoadd_ui_chat_agent(
     SseDeserializer deserializer,
   );
@@ -762,6 +775,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiAgentChoice sse_decode_ui_agent_choice(SseDeserializer deserializer);
+
+  @protected
+  UiAnytypeServerInput sse_decode_ui_anytype_server_input(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiApproval sse_decode_ui_approval(SseDeserializer deserializer);
@@ -1061,6 +1079,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_anytype_server_input(
+    UiAnytypeServerInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_chat_agent(
     UiChatAgent self,
     SseSerializer serializer,
@@ -1347,6 +1371,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_agent_choice(UiAgentChoice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_anytype_server_input(
+    UiAnytypeServerInput self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_approval(UiApproval self, SseSerializer serializer);

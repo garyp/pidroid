@@ -957,6 +957,16 @@ pub struct UiMcpServer {
     /// the page sends it back with "Allow read-only tools without asking"
     /// ([`super::set_mcp_read_only_auto`]). `None` before a tool list and a handshake were read.
     pub shown: Option<String>,
+    /// `http` (a URL and an optional token) or `anytype` (Anytype's local bridge).
+    pub kind: String,
+    /// The Anytype app's package; `None` for `http`.
+    pub package: Option<String>,
+    /// The Anytype tier (`small`, `large` or `full`); `None` for `http`.
+    pub tier: Option<String>,
+    /// The Anytype link's state; `None` until the link exists (a later task).
+    pub anytype_state: Option<String>,
+    /// The line Settings shows for that state; `None` until the link exists.
+    pub anytype_line: Option<String>,
 }
 
 /// One tool of an MCP server. Name, title and description are the server's (untrusted plain
@@ -991,6 +1001,21 @@ pub struct UiMcpServerInput {
     pub token: Option<String>,
     /// Removes the saved token (the server then takes none).
     pub clear_token: bool,
+}
+
+/// The Anytype server as the add or edit sheet saves it
+/// ([`crate::app::App::save_anytype_server`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAnytypeServerInput {
+    /// The server edited (its name cannot change); `None` adds it.
+    pub original_name: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub on: bool,
+    /// The Anytype app's package (`io.anytype.app`).
+    pub package: String,
+    /// `small`, `large` or `full`.
+    pub tier: String,
 }
 
 impl std::fmt::Debug for UiMcpServerInput {

@@ -39,6 +39,7 @@ UiMcpServer server(
   instructionsMore: instructionsMore,
   skipped: skipped,
   shown: shown,
+  kind: 'http',
 );
 
 /// A tool that runs without asking now (`autoAllowed`: Rust's verdict).

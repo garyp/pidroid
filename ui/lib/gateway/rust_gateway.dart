@@ -254,6 +254,10 @@ class RustGateway implements Gateway {
       api.saveMcpServer(input: input);
 
   @override
+  Future<void> saveAnytypeServer(UiAnytypeServerInput input) =>
+      api.saveAnytypeServer(input: input);
+
+  @override
   Future<void> removeMcpServer(String name) => api.removeMcpServer(name: name);
 
   @override

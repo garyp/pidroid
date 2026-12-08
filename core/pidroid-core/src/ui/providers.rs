@@ -293,7 +293,7 @@ impl App {
             .servers()
             .iter()
             .filter_map(|s| {
-                let origin = origin_of(&Url::parse(&s.url).ok()?)?;
+                let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
                 Some((origin, format!("MCP server {}", s.name)))
             })
             .collect();

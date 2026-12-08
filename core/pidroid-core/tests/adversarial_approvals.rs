@@ -47,7 +47,7 @@ async fn docs_agent(dir: &Path, server: &McpTestServer) -> Agent {
         .save(
             McpServer {
                 name: "docs".into(),
-                url: ENDPOINT.into(),
+                url: Some(ENDPOINT.into()),
                 description: String::new(),
                 on: true,
                 local_network: false,

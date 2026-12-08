@@ -297,6 +297,7 @@ void main() {
           readOnlyTools: [],
           instructionsMore: 0,
           skipped: 0,
+          kind: 'http',
         ),
       ];
     final pages = <String, WidgetBuilder>{

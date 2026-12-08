@@ -31,11 +31,11 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiCustomProviderInput,
-    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
-    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview,
-    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiAgentChoice, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation, UiConversationMeta,
+    UiCustomProviderInput, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
+    UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel,
+    UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
+    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -886,6 +886,11 @@ pub fn watch_mcp_servers(sink: StreamSink<Vec<UiMcpServer>>) -> Result<(), UiErr
 /// returned.
 pub async fn save_mcp_server(input: UiMcpServerInput) -> Result<(), UiError> {
     run(|app| async move { app.save_mcp_server(input).await }).await
+}
+
+/// Adds or edits the Anytype server (trusted UI only): [`crate::app::App::save_anytype_server`].
+pub async fn save_anytype_server(input: UiAnytypeServerInput) -> Result<(), UiError> {
+    run(|app| async move { app.save_anytype_server(input).await }).await
 }
 
 /// Deletes an MCP server with its token and its permissions. `invalid`: no such server.

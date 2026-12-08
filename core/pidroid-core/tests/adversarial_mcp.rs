@@ -252,7 +252,7 @@ async fn pinned_agent(dir: &Path, server: &ScriptedServer) -> Agent {
         .save(
             McpServer {
                 name: "docs".into(),
-                url: ENDPOINT.into(),
+                url: Some(ENDPOINT.into()),
                 description: String::new(),
                 on: true,
                 local_network: false,
@@ -613,7 +613,7 @@ async fn redirect_onto_other_servers_endpoint_refused() {
         .save(
             McpServer {
                 name: "other".into(),
-                url: format!("{ORIGIN}/other"),
+                url: Some(format!("{ORIGIN}/other")),
                 description: String::new(),
                 on: true,
                 local_network: false,

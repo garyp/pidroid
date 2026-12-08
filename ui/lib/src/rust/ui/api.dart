@@ -430,6 +430,10 @@ Stream<List<UiMcpServer>> watchMcpServers() =>
 Future<void> saveMcpServer({required UiMcpServerInput input}) =>
     RustLib.instance.api.crateUiApiSaveMcpServer(input: input);
 
+/// Adds or edits the Anytype server (trusted UI only): [`crate::app::App::save_anytype_server`].
+Future<void> saveAnytypeServer({required UiAnytypeServerInput input}) =>
+    RustLib.instance.api.crateUiApiSaveAnytypeServer(input: input);
+
 /// Deletes an MCP server with its token and its permissions. `invalid`: no such server.
 Future<void> removeMcpServer({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveMcpServer(name: name);

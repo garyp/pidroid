@@ -520,6 +520,13 @@ class FakeGateway implements Gateway {
   );
 
   @override
+  Future<void> saveAnytypeServer(UiAnytypeServerInput i) => _call(
+    'saveAnytypeServer(${i.originalName}, ${i.name}, ${i.description}, '
+    'on: ${i.on_}, package: ${i.package}, tier: ${i.tier})',
+    null,
+  );
+
+  @override
   Future<void> removeMcpServer(String name) =>
       _call('removeMcpServer($name)', null);
 

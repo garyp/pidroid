@@ -14,7 +14,7 @@ use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::export::{self, RestoreConfirm};
 use pidroid_core::mcp::{self, McpError, McpServer, McpStore};
-use pidroid_core::ui::api::types::{UiMcpServer, UiMcpServerInput};
+use pidroid_core::ui::api::types::{UiAnytypeServerInput, UiMcpServer, UiMcpServerInput};
 use pidroid_core::waker::RecordingPlatform;
 
 /// Test passphrase only.
@@ -50,7 +50,7 @@ fn input(name: &str, url: &str) -> UiMcpServerInput {
 fn server(name: &str, url: &str) -> McpServer {
     McpServer {
         name: name.into(),
-        url: url.into(),
+        url: Some(url.into()),
         description: String::new(),
         on: true,
         local_network: false,
@@ -101,7 +101,8 @@ fn config_roundtrip_and_version_refused() {
     let saved = McpStore::open(&config).unwrap().servers();
     assert_eq!(saved.len(), 1);
     assert_eq!(
-        saved[0].url, "https://mcp.example.com/v1/mcp",
+        saved[0].url.as_deref(),
+        Some("https://mcp.example.com/v1/mcp"),
         "stored normalized"
     );
     assert_eq!(saved[0].description, "Search the docs");
@@ -109,20 +110,20 @@ fn config_roundtrip_and_version_refused() {
         serde_json::from_slice(&std::fs::read(config.join("mcp.json")).unwrap()).unwrap();
     assert_eq!(
         raw,
-        serde_json::json!({"version": 2, "servers": [{
+        serde_json::json!({"version": 3, "servers": [{
             "name": "docs", "url": "https://mcp.example.com/v1/mcp",
             "description": "Search the docs", "on": true, "localNetwork": false,
             "readOnlyAuto": false, "pins": null,
-            "auth": {"header": "authorization", "prefix": "Bearer "}
+            "auth": {"kind": "token", "header": "authorization", "prefix": "Bearer "}
         }]})
     );
 
-    std::fs::write(config.join("mcp.json"), br#"{"version":3,"servers":[]}"#).unwrap();
+    std::fs::write(config.join("mcp.json"), br#"{"version":4,"servers":[]}"#).unwrap();
     let e = McpStore::open(&config).unwrap_err();
-    assert_eq!(e, McpError::Version(3));
+    assert_eq!(e, McpError::Version(4));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 3 is not supported; delete the data directory"
+        "mcp.json version 4 is not supported; delete the data directory"
     );
 }
 
@@ -175,7 +176,7 @@ fn v1_file_refused() {
     );
     let pin = "ab".repeat(32);
     let stored = |auto: bool, p: &str| {
-        serde_json::json!({"version": 2, "servers": [{
+        serde_json::json!({"version": 3, "servers": [{
             "name": "docs", "url": "https://mcp.example.com/v1/mcp", "description": "",
             "on": true, "localNetwork": false, "readOnlyAuto": auto,
             "pins": {"tools": {"search": p}, "instructions": null}, "auth": null
@@ -699,5 +700,294 @@ async fn mcp_save_refused_on_provider_origin() {
     app.save_mcp_server(input("docs", "https://mcp.example.com/mcp"))
         .await
         .unwrap();
+    app.shutdown().await.unwrap();
+}
+
+// ---- mcp.json version 3: the tagged `auth`, a nullable `url`, the Anytype entry ----
+
+/// The DESIGN's two example entries, in the byte order the store writes them.
+fn v3_file() -> String {
+    format!(
+        concat!(
+            r#"{{"version":3,"servers":["#,
+            r#"{{"name":"docs","url":"https://mcp.example.com/mcp","description":"","on":true,"localNetwork":false,"#,
+            r#""readOnlyAuto":false,"pins":null,"auth":{{"kind":"token","header":"authorization","prefix":"Bearer "}}}},"#,
+            r#"{{"name":"anytype","url":null,"description":"{}","on":true,"localNetwork":false,"#,
+            r#""readOnlyAuto":false,"pins":null,"auth":{{"kind":"anytype","package":"io.anytype.app","tier":"small"}}}}]}}"#
+        ),
+        mcp::config::ANYTYPE_DESCRIPTION
+    )
+}
+
+#[test]
+fn v3_round_trip_both_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("mcp.json"), v3_file()).unwrap();
+    let mut store = McpStore::open(&config).unwrap();
+    let servers = store.servers();
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[1].url, None);
+    assert_eq!(
+        servers[1].auth,
+        Some(mcp::McpAuth::Anytype {
+            package: mcp::ANYTYPE_DEFAULT_PACKAGE.into(),
+            tier: mcp::AnytypeTier::Small
+        })
+    );
+    // Any save rewrites the file; it comes back byte-equal.
+    store.set_read_only_auto("docs", None).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(config.join("mcp.json")).unwrap(),
+        v3_file()
+    );
+    assert_eq!(mcp::AnytypeTier::Large.path(), "/mcp/large");
+    assert_eq!(mcp::AnytypeTier::Full.name(), "full");
+}
+
+#[test]
+fn previous_versions_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    for (v, body) in [
+        (
+            2,
+            r#"{"version":2,"servers":[{"name":"docs","url":"https://mcp.example.com/mcp","description":"","on":true,"localNetwork":false,"readOnlyAuto":false,"pins":null,"auth":{"header":"authorization","prefix":"Bearer "}}]}"#,
+        ),
+        (1, r#"{"version":1,"servers":[]}"#),
+        (4, r#"{"version":4,"servers":[]}"#),
+    ] {
+        std::fs::write(config.join("mcp.json"), body).unwrap();
+        let e = McpStore::open(&config).unwrap_err();
+        assert_eq!(e, McpError::Version(v));
+        assert!(e.to_string().contains("delete the data directory"), "{e}");
+    }
+}
+
+fn anytype(name: &str) -> McpServer {
+    McpServer {
+        url: None,
+        description: mcp::config::ANYTYPE_DESCRIPTION.into(),
+        auth: Some(mcp::McpAuth::Anytype {
+            package: mcp::ANYTYPE_DEFAULT_PACKAGE.into(),
+            tier: mcp::AnytypeTier::Small,
+        }),
+        ..server(name, "https://unused.example/")
+    }
+}
+
+#[test]
+fn anytype_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = McpStore::open(dir.path()).unwrap();
+    let refused = |store: &mut McpStore, s: McpServer| match store.save(s, None) {
+        Err(McpError::Invalid(m)) => m,
+        other => panic!("expected invalid, got {other:?}"),
+    };
+    let mut with_url = anytype("anytype");
+    with_url.url = Some("https://a.example/mcp".into());
+    refused(&mut store, with_url);
+    let mut local = anytype("anytype");
+    local.local_network = true;
+    refused(&mut store, local);
+    let mut no_url = server("docs", "https://a.example/mcp");
+    no_url.url = None;
+    assert_eq!(refused(&mut store, no_url), "Enter an http or https URL");
+    for package in ["io..x", "1io.x", "io", &"a".repeat(256)] {
+        let mut s = anytype("anytype");
+        s.auth = Some(mcp::McpAuth::Anytype {
+            package: package.into(),
+            tier: mcp::AnytypeTier::Small,
+        });
+        assert_eq!(
+            refused(&mut store, s),
+            "Not a valid Android package name",
+            "{package}"
+        );
+    }
+    store.save(anytype("anytype"), None).unwrap();
+    assert_eq!(
+        refused(&mut store, anytype("notes")),
+        "Only one Anytype server can be added"
+    );
+    // An unknown tier or kind is a corrupt file.
+    for bad in [
+        r#"{"kind":"anytype","package":"io.anytype.app","tier":"tiny"}"#,
+        r#"{"kind":"oauth"}"#,
+    ] {
+        let file = format!(
+            r#"{{"version":3,"servers":[{{"name":"anytype","url":null,"description":"","on":true,"localNetwork":false,"readOnlyAuto":false,"pins":null,"auth":{bad}}}]}}"#
+        );
+        std::fs::write(dir.path().join("mcp.json"), file).unwrap();
+        assert!(
+            matches!(McpStore::open(dir.path()), Err(McpError::Io(_))),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn anytype_skips_url_and_token_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = McpStore::open(dir.path()).unwrap();
+    // A plain-http server with no token, and an Anytype entry (no URL, no token) beside it.
+    store
+        .save(server("plain", "http://a.example/mcp"), None)
+        .unwrap();
+    store.save(anytype("anytype"), None).unwrap();
+    assert_eq!(McpStore::open(dir.path()).unwrap().servers().len(), 2);
+}
+
+fn anytype_input(original: Option<&str>, tier: &str, description: &str) -> UiAnytypeServerInput {
+    UiAnytypeServerInput {
+        original_name: original.map(Into::into),
+        name: "anytype".into(),
+        description: description.into(),
+        on: true,
+        package: mcp::ANYTYPE_DEFAULT_PACKAGE.into(),
+        tier: tier.into(),
+    }
+}
+
+/// An Anytype server with a grant, read-only auto-allow and pins.
+async fn granted_anytype(app: &App, config: &Path) {
+    app.save_anytype_server(anytype_input(None, "small", "Notes"))
+        .await
+        .unwrap();
+    grant_find(app).await;
+    let pins = mcp::McpPins {
+        tools: [("find".to_string(), [3u8; 32])].into(),
+        instructions: None,
+    };
+    McpStore::open(config)
+        .unwrap()
+        .set_read_only_auto("anytype", Some(pins))
+        .unwrap();
+}
+
+async fn grant_find(app: &App) {
+    app.grant(GrantSpec {
+        capability: Capability::Mcp {
+            server: "anytype".into(),
+            tool: "find".into(),
+        },
+        target: Target::Any,
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn tier_or_package_change_is_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let app = app(dir.path()).await;
+    granted_anytype(&app, &config).await;
+    assert_eq!(mcp_grants(&app).await, ["mcp:anytype/find"]);
+    let prepared = McpStore::open(&config)
+        .unwrap()
+        .prepare(
+            McpServer {
+                auth: Some(mcp::McpAuth::Anytype {
+                    package: mcp::ANYTYPE_DEFAULT_PACKAGE.into(),
+                    tier: mcp::AnytypeTier::Large,
+                }),
+                ..McpStore::open(&config)
+                    .unwrap()
+                    .get("anytype")
+                    .unwrap()
+                    .clone()
+            },
+            Some("anytype"),
+            &[],
+        )
+        .unwrap();
+    assert!(prepared.effect.auth_changed);
+    app.save_anytype_server(anytype_input(Some("anytype"), "large", "Notes"))
+        .await
+        .unwrap();
+    assert!(mcp_grants(&app).await.is_empty(), "the grant is gone");
+    let s = McpStore::open(&config)
+        .unwrap()
+        .get("anytype")
+        .unwrap()
+        .clone();
+    assert!(!s.read_only_auto);
+    assert!(s.pins.is_none());
+    assert_eq!(
+        s.auth,
+        Some(mcp::McpAuth::Anytype {
+            package: mcp::ANYTYPE_DEFAULT_PACKAGE.into(),
+            tier: mcp::AnytypeTier::Large
+        })
+    );
+    // Another package is fresh too.
+    granted_again(&app, &config).await;
+    let mut other = anytype_input(Some("anytype"), "large", "Notes");
+    other.package = "io.anytype.fork".into();
+    app.save_anytype_server(other).await.unwrap();
+    assert!(mcp_grants(&app).await.is_empty());
+    app.shutdown().await.unwrap();
+}
+
+async fn granted_again(app: &App, config: &Path) {
+    grant_find(app).await;
+    let pins = mcp::McpPins {
+        tools: [("find".to_string(), [3u8; 32])].into(),
+        instructions: None,
+    };
+    McpStore::open(config)
+        .unwrap()
+        .set_read_only_auto("anytype", Some(pins))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn description_edit_keeps_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let app = app(dir.path()).await;
+    granted_anytype(&app, &config).await;
+    let mut edit = anytype_input(Some("anytype"), "small", "Other words");
+    edit.on = false;
+    app.save_anytype_server(edit).await.unwrap();
+    assert_eq!(mcp_grants(&app).await, ["mcp:anytype/find"]);
+    let s = McpStore::open(&config)
+        .unwrap()
+        .get("anytype")
+        .unwrap()
+        .clone();
+    assert_eq!(s.description, "Other words");
+    assert!(!s.on);
+    assert!(s.read_only_auto);
+    assert_eq!(s.pins.unwrap().tools["find"], [3u8; 32]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_edit_of_anytype_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    app.save_anytype_server(anytype_input(None, "small", "Notes"))
+        .await
+        .unwrap();
+    let mut edit = input("anytype", "https://a.example/mcp");
+    edit.original_name = Some("anytype".into());
+    let e = app.save_mcp_server(edit).await.unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("An Anytype server has no address to edit"),
+        "{e}"
+    );
+    let s = McpStore::open(&dir.path().join("config"))
+        .unwrap()
+        .get("anytype")
+        .unwrap()
+        .clone();
+    assert_eq!(s.url, None);
     app.shutdown().await.unwrap();
 }

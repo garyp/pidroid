@@ -125,7 +125,7 @@ use crate::egress::SecretBinding;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::PolicyStore;
 use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
-use crate::ui::api::types::{UiMcpServerInput, UiMcpTool};
+use crate::ui::api::types::{UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::{
@@ -1809,16 +1809,22 @@ impl App {
         let store_lock = self.mcp_state.lock_store();
         let mut store = McpStore::open(&self.config_dir())?;
         let old = original_name.as_deref().and_then(|o| store.get(o)).cloned();
+        if old
+            .as_ref()
+            .is_some_and(|o| matches!(o.auth, Some(McpAuth::Anytype { .. })))
+        {
+            return Err(McpError::Invalid("An Anytype server has no address to edit".into()).into());
+        }
         let takes_token =
             !clear_token && (token.is_some() || old.as_ref().is_some_and(|o| o.auth.is_some()));
         // Read-only auto-allow is set on the server page ([`App::set_mcp_read_only_auto`]); an
         // edit keeps it, unless the URL changes (a new server: it asks, decision 12).
         let kept = old.as_ref().filter(|o| {
-            mcp::config::normalized_url(&url).is_some_and(|u| u.as_str() == o.url)
+            mcp::config::normalized_url(&url).is_some_and(|u| Some(u.as_str()) == o.url.as_deref())
         });
         let server = McpServer {
             name: name.clone(),
-            url,
+            url: Some(url),
             description,
             on,
             local_network,
@@ -1846,7 +1852,7 @@ impl App {
             keys.binding_of(&secret)
                 .is_some_and(|b| Some(&b) != mcp::binding(o).as_ref())
         });
-        let fresh = old.is_none() || effect.url_changed || stale;
+        let fresh = old.is_none() || effect.url_changed || effect.auth_changed || stale;
         // Before the store names the new URL (final review T2). An answer observed after
         // `forget` and before the endpoints change is from the old URL under the new
         // generation; `replace_endpoints` drops it with the URL change (final review M2).
@@ -1870,6 +1876,74 @@ impl App {
             // placeholder), so a server that failed on the old one is connected again.
             agent.mcp_reconnect(&saved.name).await;
         }
+        if !saved.on {
+            keys.dismiss_unreachable(&saved.name)?;
+        }
+        self.publish_mcp(&store, &keys)?;
+        Ok(())
+    }
+
+    /// Adds (`original_name` unset) or edits the Anytype server (trusted UI only). It has no
+    /// URL or token: its address and key come from the Anytype link at runtime. An add, or an
+    /// edit that changes the `package` or `tier` (another install, another tool set), is
+    /// *fresh* as a URL change is: its `mcp:<name>/*` grants are revoked and its read-only set
+    /// and pins forgotten, before the store is written. A description or on/off edit keeps
+    /// them all. `Only one Anytype server can be added` and the package rule are
+    /// [`McpStore::prepare`]'s.
+    pub async fn save_anytype_server(&self, input: UiAnytypeServerInput) -> Result<(), AppError> {
+        let UiAnytypeServerInput {
+            original_name,
+            name,
+            description,
+            on,
+            package,
+            tier,
+        } = input;
+        let tier = mcp::AnytypeTier::parse(&tier)
+            .ok_or_else(|| McpError::Invalid("Choose small, large or full".into()))?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let store_lock = self.mcp_state.lock_store();
+        let mut store = McpStore::open(&self.config_dir())?;
+        let old = original_name.as_deref().and_then(|o| store.get(o)).cloned();
+        if old
+            .as_ref()
+            .is_some_and(|o| !matches!(o.auth, Some(McpAuth::Anytype { .. })))
+        {
+            return Err(McpError::Invalid("This is not the Anytype server".into()).into());
+        }
+        // Fresh: a new server, or another package or tier (the same test as
+        // `SaveEffect::auth_changed`, made first so the pins never reach the store).
+        let auth = McpAuth::Anytype { package, tier };
+        let fresh = old.as_ref().is_none_or(|o| o.auth.as_ref() != Some(&auth));
+        let kept = old.as_ref().filter(|_| !fresh);
+        let server = McpServer {
+            name,
+            url: None,
+            description,
+            on,
+            local_network: false,
+            read_only_auto: kept.is_some_and(|o| o.read_only_auto),
+            pins: kept.and_then(|o| o.pins.clone()),
+            auth: Some(auth),
+        };
+        let prepared = store.prepare(server, original_name.as_deref(), &[])?;
+        let saved = prepared.server.clone();
+        debug_assert_eq!(
+            fresh,
+            old.is_none() || prepared.effect.auth_changed,
+            "fresh and auth_changed agree"
+        );
+        if fresh {
+            keys.revoke_grants(&saved.name)?;
+            self.mcp_state.forget(&saved.name);
+        }
+        store.commit_prepared(prepared)?;
+        drop(store_lock);
+        self.mcp_state
+            .replace_endpoints(mcp::endpoints(&store.servers()));
+        self.mcp_changed(slot.as_ref()).await;
         if !saved.on {
             keys.dismiss_unreachable(&saved.name)?;
         }
@@ -1995,7 +2069,7 @@ impl App {
             .map(|s| {
                 // Stored and bound to this server's origin and header, as `binding` gives it.
                 let bound = tokens.get(&mcp::secret_name(&s.name)) == mcp::binding(s).as_ref();
-                ui_mcp_server(s, bound && s.auth.is_some(), &self.mcp_state)
+                ui_mcp_server(s, bound && takes_token(s), &self.mcp_state)
             })
             .collect();
         self.mcp_servers.send_replace(Arc::new(list.clone()));
@@ -2073,16 +2147,26 @@ impl McpView {
     }
 }
 
+/// Server `s` takes a token (its `auth` is a `Token`).
+fn takes_token(s: &McpServer) -> bool {
+    matches!(s.auth, Some(McpAuth::Token { .. }))
+}
+
 /// Server `s` for Settings ([`McpView::apply`]).
 fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServer {
+    let anytype = match &s.auth {
+        Some(McpAuth::Anytype { package, tier }) => Some((package.as_str(), *tier)),
+        _ => None,
+    };
     let mut u = UiMcpServer {
         name: s.name.clone(),
-        url: s.url.clone(),
+        // An Anytype server has no address until its link is ready (a later task).
+        url: s.url.clone().unwrap_or_default(),
         description: s.description.clone(),
         on: s.on,
         local_network: s.local_network,
         read_only_auto: s.read_only_auto,
-        auth_header: s.auth.as_ref().map(|a| a.header.clone()),
+        auth_header: s.auth.as_ref().and_then(|a| a.token_header()).map(str::to_owned),
         has_token,
         state: String::new(),
         error: None,
@@ -2092,8 +2176,13 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
         instructions_more: 0,
         skipped: 0,
         shown: None,
+        kind: if anytype.is_some() { "anytype" } else { "http" }.into(),
+        package: anytype.map(|(p, _)| p.to_owned()),
+        tier: anytype.map(|(_, t)| t.name().to_owned()),
+        anytype_state: None,
+        anytype_line: None,
     };
-    McpView::of(state, &s.name, s.on).apply(&mut u, s.auth.is_some());
+    McpView::of(state, &s.name, s.on).apply(&mut u, takes_token(s));
     u
 }
 

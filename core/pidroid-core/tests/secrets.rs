@@ -860,13 +860,13 @@ fn binding_slot_rules() {
 fn mcp_binding_one_slot() {
     let s = McpServer {
         name: "docs".into(),
-        url: "https://mcp.example.com/v1/mcp".into(),
+        url: Some("https://mcp.example.com/v1/mcp".into()),
         description: String::new(),
         on: true,
         local_network: false,
         read_only_auto: false,
         pins: None,
-        auth: Some(McpAuth {
+        auth: Some(McpAuth::Token {
             header: "authorization".into(),
             prefix: "Bearer ".into(),
         }),
