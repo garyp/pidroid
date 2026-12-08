@@ -2412,3 +2412,62 @@ async fn subdomain_grant_does_not_cover_local_hop() {
     );
     assert!(broker.pending().unwrap().is_empty());
 }
+
+/// Phase 4b Task 4 (class F): a hop to an open sign-in listener's socket is refused
+/// `CapabilityDenied` even with `net:` allowed for it, audited as a refused `net:` use, and the
+/// listener counts no request; once it closes, the ordinary rules apply again.
+#[tokio::test]
+async fn sign_in_listener_unreachable() {
+    use futures::FutureExt;
+    use pidroid_core::signin::listener::{Expect, Listener};
+    let complete: pidroid_core::signin::listener::Complete = Arc::new(|_| async { false }.boxed());
+    let expect = Expect {
+        path: "/auth/callback".into(),
+        state: None,
+        need_client_id: false,
+        claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let l = Listener::bind(0, expect, "Example".into(), complete)
+        .await
+        .unwrap();
+    let o = format!("http://localhost:{}", l.port());
+    let audit = Arc::new(RecordingSink::default());
+    let host = Arc::new(Egress::new(audited(&[&o], audit.clone()))).host_fns();
+    let v = run(
+        host,
+        &o,
+        &catching(r#"await fetch(origin + "/auth/callback")"#),
+    )
+    .await;
+    assert_refused(&v, "CapabilityDenied");
+    assert_eq!(
+        v["message"],
+        json!(format!(
+            "CapabilityDenied: {}",
+            pidroid_core::egress::SIGN_IN_UNREACHABLE
+        ))
+    );
+    assert_eq!(
+        audit
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect::<Vec<_>>(),
+        vec![AuditKind::CapabilityDenied {
+            capability: format!("net:{o}")
+        }]
+    );
+    assert!(!*l.ended().borrow(), "the listener counted no request");
+    l.close().await;
+    // Closed: an ordinary hop (nothing listens now).
+    let host = Arc::new(Egress::new(audited(&[&o], audit))).host_fns();
+    let v = run(
+        host,
+        &o,
+        &catching(r#"await fetch(origin + "/auth/callback")"#),
+    )
+    .await;
+    assert_refused(&v, "Network");
+}

@@ -150,6 +150,13 @@
 //! An `Http` server that would reach the live Anytype socket is treated as off meanwhile
 //! ([`crate::mcp::McpState::in_use_by_anytype`]).
 //!
+//! **Sign-in listeners.** While a sign-in runs, every hop that would reach its loopback
+//! listener ([`crate::signin::listener::open_ports`], any spelling of the socket as for
+//! Anytype's, pinned or not, whatever `net:` allows) is refused `CapabilityDenied`
+//! [`SIGN_IN_UNREACHABLE`] with no card, before any placeholder is substituted, and audited as
+//! a refused `net:` use: only the user's browser may reach it, and each request it receives
+//! counts toward the listener's cap, which ends the sign-in.
+//!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
 //! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
 //! origins trusted not to reflect them (owner decision 2026-11-26).
@@ -206,6 +213,10 @@ pub const PROVIDER_TAG: &str = "x-pidroid-provider";
 const MAX_REDIRECTS: usize = 10;
 /// The refusal of a hop to the live Anytype socket off its endpoint URL (Copy, Decision 11).
 pub const ANYTYPE_OFF_ENDPOINT: &str = "PiDroid reaches Anytype only through its MCP connection";
+/// The refusal of a hop that would reach the loopback listener of a sign-in in progress (Copy):
+/// only the user's browser may reach it ([`crate::signin::listener::open_ports`]).
+pub const SIGN_IN_UNREACHABLE: &str =
+    "This address is PiDroid's own sign-in page while a sign-in runs; only your browser may open it";
 /// The refusal of a 3xx from the Anytype endpoint (Copy).
 pub const ANYTYPE_REDIRECT: &str = "Anytype redirected an MCP request; PiDroid does not follow it";
 /// Most Anytype endpoint clients kept ([`Inner::anytype_client`]); the cache starts again past it.
@@ -840,6 +851,13 @@ impl Egress {
         self.inner.resolver.set_override(host, ips);
     }
 
+    /// Test-only: `host`'s next lookups get `answers` in turn, then the last one (a name that
+    /// rebinds between lookups).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_dns_answers(&self, host: &str, answers: Vec<Vec<IpAddr>>) {
+        self.inner.resolver.set_answers(host, answers);
+    }
+
     /// `fetch_open`, `fetch_read` and `fetch_abort`.
     pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
         let mut m: HashMap<String, HostFn> = HashMap::new();
@@ -1198,6 +1216,7 @@ impl Inner {
                 req.url.scheme()
             )));
         };
+        self.sign_in_gate(req, &origin, pin, who)?;
         let anytype = self.anytype_gate(req, &origin, pin, redirected, who)?;
         if let Some(a) = &anytype {
             // Nothing in PiDroid's path sends these; an extension's would only get a 403.
@@ -1537,7 +1556,7 @@ impl Inner {
             });
             if !same {
                 let e = self.anytype_link_refusal();
-                return Err(self.refuse_anytype(who.ext, &origin, e));
+                return Err(self.refuse_socket(who.ext, &origin, e));
             }
         }
         let also = match hop {
@@ -1743,7 +1762,32 @@ impl Inner {
         };
         let pin = pin.map(|p| p.ip);
         anytype_reach(&self.mcp, link, &req.url, pin, !redirected)
-            .map_err(|e| self.refuse_anytype(who.ext, origin, e))
+            .map_err(|e| self.refuse_socket(who.ext, origin, e))
+    }
+
+    /// Refuses a hop that would reach the loopback listener of a sign-in in progress (any
+    /// spelling of its socket, pinned or not, whatever `net:` allows; [`SIGN_IN_UNREACHABLE`]),
+    /// audited as a refused `net:` use, with no card.
+    fn sign_in_gate(
+        &self,
+        req: &PreparedRequest,
+        origin: &str,
+        pin: Option<HopPin>,
+        who: Who<'_>,
+    ) -> Result<(), EgressError> {
+        let pin = pin.map(|p| p.ip);
+        let listener = |port| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        if crate::signin::listener::open_ports()
+            .into_iter()
+            .any(|port| crate::mcp::reaches_socket(&req.url, pin, listener(port)))
+        {
+            return Err(self.refuse_socket(
+                who.ext,
+                origin,
+                EgressError::CapabilityDenied(SIGN_IN_UNREACHABLE.into()),
+            ));
+        }
+        Ok(())
     }
 
     /// What a hop that reached Anytype while it is not usable is refused with: the link's
@@ -1755,9 +1799,10 @@ impl Inner {
         }
     }
 
-    /// Audits an Anytype refusal of the hop to `origin` as a refused `net:` use (no card, no
-    /// notice); passes `e` through.
-    fn refuse_anytype(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
+    /// Audits the refusal of a hop to `origin` that would reach a reserved local socket
+    /// (Anytype's, a sign-in listener's) as a refused `net:` use (no card, no notice); passes `e`
+    /// through.
+    fn refuse_socket(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
         self.audit(
             ext,
             AuditKind::CapabilityDenied {
@@ -1789,7 +1834,7 @@ impl Inner {
             },
             None => check.await,
         };
-        res.map_err(|e| self.refuse_anytype(who.ext, origin, e))
+        res.map_err(|e| self.refuse_socket(who.ext, origin, e))
     }
 
     /// The client of the Anytype endpoint at `addr`: built for exactly that socket address (no

@@ -144,10 +144,13 @@ echo "== core: agent and adversarial suites on the remote runtime =="
 # Phase 4 Task 12); the pass above boots most agent tests in process (tests/common `factory()`).
 # These suites run again with each runtime in a child (the test-hooks `pidroid-runtime` built
 # above), so the shipped path has the same agent-level and adversarial evidence (final review I1).
+# Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
+# frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
+# which build their own child over test pipes) do not depend on it.
 PIDROID_TEST_RUNTIME=remote cargo nextest run -p pidroid-core --features test-hooks \
   --test turn --test agent_lifecycle --test retry --test ext_propose \
   --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
-  --test adversarial_oauth
+  --test adversarial_oauth --test adversarial_boundary --test adversarial_egress
 
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
 # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only

@@ -2525,6 +2525,74 @@ mod lifecycle {
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
+    /// Phase 4b Task 4 (class F, preflight G23): the accepted residual "a local-network MCP
+    /// server whose name points back at this phone can reach Anytype's port" (`known-limits.md`;
+    /// Anytype rulings L197). A server marked "On my local network" whose host resolves to
+    /// loopback gets the unfiltered resolver for its endpoint, so its hop reaches Anytype's
+    /// socket; it never carries the Anytype key (the key's placeholder is refused off Anytype's
+    /// own endpoint, and nothing is substituted), so Anytype refuses it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_network_server_reaches_anytype_socket_without_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = strict_server(KEY).await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app_with(dir.path(), &model, &host, |cfg| {
+            cfg.debug_mcp_off = true;
+            cfg.debug_dns_overrides
+                .push(("lan.test".into(), "127.0.0.1".parse().unwrap()));
+        });
+        app.set_ui_visible(true);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        let lan = format!("http://lan.test:{port}/mcp/small");
+        within(
+            "save lan",
+            app.save_mcp_server(UiMcpServerInput {
+                original_name: None,
+                name: "lan".into(),
+                url: lan.clone(),
+                description: String::new(),
+                on: true,
+                local_network: true,
+                auth_header: None,
+                token: None,
+                clear_token: false,
+            }),
+        )
+        .await
+        .unwrap();
+        // With the Anytype key's placeholder: refused before any connect.
+        let r = post(&app, &lan, &init()).await;
+        assert!(
+            r.as_ref()
+                .is_err_and(|e| e.starts_with("PlaceholderMisuse")),
+            "{r:?}"
+        );
+        assert!(server.requests().is_empty());
+        // Without it: the residual. The hop reaches Anytype's socket with no key, and Anytype
+        // refuses it.
+        let headers = json!([
+            ["content-type", "application/json"],
+            ["accept", "application/json, text/event-stream"],
+        ]);
+        let (status, _) = fetch(&app, "POST", &lan, headers, Some(&init()), None)
+            .await
+            .unwrap();
+        assert_eq!(status, 401);
+        assert_eq!(server.requests().len(), 1);
+        assert_eq!(auths(&server), [None]);
+        let all = server.requests();
+        assert!(
+            all.iter()
+                .all(|r| r.headers.iter().all(|(_, v)| !v.contains(KEY))),
+            "the Anytype key was sent"
+        );
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
     /// Decision 29 (class A): a tool result tells the model to fetch Anytype's REST API, and it
     /// does, through `web_fetch` inside a tool: refused with no card, and nothing is sent.
     #[tokio::test(flavor = "multi_thread")]

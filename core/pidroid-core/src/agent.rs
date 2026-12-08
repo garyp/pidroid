@@ -1765,6 +1765,15 @@ impl Agent {
         self.settings.model_routes.current().to_vec()
     }
 
+    /// Test-only: the current runtime's egress resolves `host` with `answers` in turn, then the
+    /// last one ([`Egress::debug_set_dns_answers`]: a name that rebinds between lookups).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_set_dns_answers(&self, host: &str, answers: Vec<Vec<std::net::IpAddr>>) {
+        if let Some(egress) = &self.parts.read().await.egress {
+            egress.debug_set_dns_answers(host, answers);
+        }
+    }
+
     /// Test-only: the providers `model:` is allowed for now.
     #[cfg(feature = "test-hooks")]
     pub fn debug_model_providers(&self) -> Vec<String> {

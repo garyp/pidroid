@@ -195,6 +195,38 @@ struct Shared {
 }
 
 /// A running loopback listener, bound to `127.0.0.1` only.
+/// The ports of the sign-in listeners open in this process. Egress refuses every hop that would
+/// reach one ([`crate::egress::SIGN_IN_UNREACHABLE`]): only the user's browser may, and each
+/// request it receives counts toward [`MAX_REQUESTS`], which ends the sign-in.
+static OPEN_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+/// The ports of the sign-in listeners open now.
+pub fn open_ports() -> Vec<u16> {
+    OPEN_PORTS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// A port in [`OPEN_PORTS`] while this lives.
+struct OpenPort(u16);
+
+impl OpenPort {
+    fn register(port: u16) -> Self {
+        OPEN_PORTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(port);
+        Self(port)
+    }
+}
+
+impl Drop for OpenPort {
+    fn drop(&mut self) {
+        let mut open = OPEN_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = open.iter().position(|p| *p == self.0) {
+            open.swap_remove(i);
+        }
+    }
+}
+
 pub struct Listener {
     port: u16,
     shared: Arc<Shared>,
@@ -221,7 +253,13 @@ impl Listener {
             end: Notify::new(),
             ended,
         });
-        let task = tokio::spawn(accept(listener, shared.clone()));
+        // Open until the accept task drops the socket.
+        let open = OpenPort::register(port);
+        let shared_for_task = shared.clone();
+        let task = tokio::spawn(async move {
+            let _open = open;
+            accept(listener, shared_for_task).await
+        });
         Ok(Listener {
             port,
             shared,

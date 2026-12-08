@@ -263,6 +263,14 @@ name = "adversarial_oauth"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "adversarial_boundary"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_egress"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "export"
 required-features = ["test-hooks"]
 

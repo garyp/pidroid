@@ -5,7 +5,7 @@
 //! - hostnames go through [`SsrfResolver`], which drops every blocked address except loopback
 //!   for the name `localhost`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
@@ -100,8 +100,9 @@ pub struct SsrfBlockedError {
 /// share their test-only overrides.
 #[derive(Clone)]
 pub(crate) struct SsrfResolver {
-    /// Test-only: host (lower-case) -> addresses, used instead of a real lookup.
-    overrides: Arc<RwLock<HashMap<String, Vec<IpAddr>>>>,
+    /// Test-only: host (lower-case) -> its answers, used instead of a real lookup: each lookup
+    /// takes the first, until one is left, which then answers every lookup.
+    overrides: Arc<RwLock<HashMap<String, VecDeque<Vec<IpAddr>>>>>,
     /// `false` only for [`Self::unfiltered`]: blocked addresses are kept.
     filter: bool,
 }
@@ -109,10 +110,14 @@ pub(crate) struct SsrfResolver {
 impl SsrfResolver {
     /// `overrides` are ignored (with an error log) unless built with the `test-hooks` feature.
     pub(crate) fn new(overrides: Vec<(String, IpAddr)>) -> Self {
-        let mut map: HashMap<String, Vec<IpAddr>> = HashMap::new();
+        let mut map: HashMap<String, VecDeque<Vec<IpAddr>>> = HashMap::new();
         if cfg!(feature = "test-hooks") {
             for (host, ip) in overrides {
-                map.entry(host.to_ascii_lowercase()).or_default().push(ip);
+                let answers = map.entry(host.to_ascii_lowercase()).or_default();
+                if answers.is_empty() {
+                    answers.push_back(Vec::new());
+                }
+                answers[0].push(ip);
             }
         } else if !overrides.is_empty() {
             log::error!(target: "pidroid::egress", "dns overrides need the test-hooks feature; ignoring them");
@@ -136,21 +141,35 @@ impl SsrfResolver {
     /// Test-only: `host` now resolves to `ips` (a changed DNS answer).
     #[cfg(feature = "test-hooks")]
     pub(crate) fn set_override(&self, host: &str, ips: Vec<IpAddr>) {
-        self.overrides
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(host.to_ascii_lowercase(), ips);
+        self.set_answers(host, vec![ips]);
+    }
+
+    /// Test-only: `host`'s next lookups get `answers` in turn, the last one from then on (a
+    /// name that rebinds between lookups). Empty: the next lookup is a real one.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn set_answers(&self, host: &str, answers: Vec<Vec<IpAddr>>) {
+        let mut map = self.overrides.write().unwrap_or_else(|e| e.into_inner());
+        let host = host.to_ascii_lowercase();
+        if answers.is_empty() {
+            map.remove(&host);
+        } else {
+            map.insert(host, answers.into());
+        }
     }
 
     /// Every address `host` resolves to, blocked or not.
     pub(crate) async fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
         let host = host.to_ascii_lowercase();
-        let fixed = self
-            .overrides
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&host)
-            .cloned();
+        let fixed = {
+            let mut map = self.overrides.write().unwrap_or_else(|e| e.into_inner());
+            map.get_mut(&host).and_then(|answers| {
+                if answers.len() > 1 {
+                    answers.pop_front()
+                } else {
+                    answers.front().cloned()
+                }
+            })
+        };
         Ok(match fixed {
             Some(ips) => ips,
             None => tokio::net::lookup_host((host.as_str(), 0))

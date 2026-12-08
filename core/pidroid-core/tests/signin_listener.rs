@@ -813,3 +813,16 @@ async fn close_frees_fixed_port() {
         .await
         .expect("port free right after close");
 }
+
+/// Phase 4b Task 4 (class F): an open listener's port is listed for egress to refuse
+/// (`open_ports`) from its bind until it closes, by `close()` or by ending itself.
+#[tokio::test]
+async fn open_ports_lists_listener_until_closed() {
+    use pidroid_core::signin::listener::open_ports;
+    let seen = Seen::default();
+    let l = start(expect_with(Some(STATE), true), &seen, Duration::ZERO, true).await;
+    let port = l.port();
+    assert!(open_ports().contains(&port));
+    l.close().await;
+    assert!(!open_ports().contains(&port));
+}
