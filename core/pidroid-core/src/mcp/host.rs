@@ -12,7 +12,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::{binding, secret_name, McpAuth, shown_reason, McpState, McpStore, Reported, ServerStatus};
+use super::{
+    binding, secret_name, shown_reason, McpAuth, McpState, McpStore, Reported, ServerStatus,
+};
 use crate::egress::EgressSecrets;
 use crate::ext::KnownExtensions;
 use crate::policy::{NoticeKind, PolicyStore};
@@ -44,7 +46,9 @@ pub(crate) fn host_fns(h: McpHost) -> HostTable {
 /// `ext` checked as the `mcp-http` built-in.
 fn check_ext(known: &KnownExtensions, ext: Option<&str>, name: &str) -> Result<(), String> {
     if known.check(ext)? != MCP_EXT {
-        return Err(format!("CapabilityDenied: {name} is only for the mcp-http built-in"));
+        return Err(format!(
+            "CapabilityDenied: {name} is only for the mcp-http built-in"
+        ));
     }
     Ok(())
 }

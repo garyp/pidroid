@@ -391,20 +391,14 @@ fn lone_surrogates_replaced(text: &str) -> String {
 fn js_space(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{B}'
-            | '\u{C}'
-            | '\r'
-            | ' '
-            | '\u{A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
+        '\t' | '\n' | '\u{B}' | '\u{C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
     )
 }
 
@@ -668,7 +662,10 @@ pub(crate) fn shown_text(text: &str, max: usize) -> (String, u32) {
             }
         })
         .collect();
-    (shown, u32::try_from(total.saturating_sub(max)).unwrap_or(u32::MAX))
+    (
+        shown,
+        u32::try_from(total.saturating_sub(max)).unwrap_or(u32::MAX),
+    )
 }
 
 /// `text` cut to at most `max` bytes, at a character boundary, as [`shown_text`] cleans it, and
@@ -700,7 +697,9 @@ fn tool(t: &Value) -> ObservedTool {
         description: description.map(|d| d.0),
         read_only: t.get("annotations").and_then(|a| a.get("readOnlyHint"))
             == Some(&Value::Bool(true)),
-        header_bindings: t.get("inputSchema").map_or(Some(Vec::new()), header_bindings),
+        header_bindings: t
+            .get("inputSchema")
+            .map_or(Some(Vec::new()), header_bindings),
         digest: tool_digest(t),
     }
 }
@@ -804,7 +803,9 @@ impl SchemaWalk {
 fn annotation(schema: &serde_json::Map<String, Value>, seen: &HashSet<String>) -> Option<String> {
     let header = schema.get(HEADER_ANNOTATION)?.as_str()?;
     let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
-    if header.is_empty() || !header.chars().all(token) || seen.contains(&header.to_ascii_lowercase())
+    if header.is_empty()
+        || !header.chars().all(token)
+        || seen.contains(&header.to_ascii_lowercase())
     {
         return None;
     }
@@ -969,7 +970,9 @@ mod tests {
         let s2 = RpcId::of_request(&json!("2")).unwrap();
         assert_eq!(id_match(&json!("2"), &s2), IdMatch::No, "normalized to 2");
         assert_eq!(RpcId::of_request(&json!(null)), None);
-        assert!(is_json_rpc_response(&json!({"jsonrpc": "2.0", "id": 1, "result": null})));
+        assert!(is_json_rpc_response(
+            &json!({"jsonrpc": "2.0", "id": 1, "result": null})
+        ));
         assert!(is_json_rpc_response(
             &json!({"jsonrpc": "2.0", "id": "x", "error": {"code": 1, "message": "m"}})
         ));
@@ -991,16 +994,29 @@ mod tests {
         let m = |v: Value| Item::Message(v);
         // A leading byte order mark goes; comments, other fields and named events do not count;
         // `event:` empty is `message`; data lines join with LF; one space after `:` goes.
-        let got = sse(b"\xEF\xBB\xBF: hi\nid: 1\nevent: x\ndata: 1\n\nevent:\ndata:[1,\ndata: 2]\n\n");
+        let got =
+            sse(b"\xEF\xBB\xBF: hi\nid: 1\nevent: x\ndata: 1\n\nevent:\ndata:[1,\ndata: 2]\n\n");
         assert_eq!(got, [m(json!([1, 2]))]);
         // A name with no data is forgotten at the blank line; blank data is skipped.
-        assert_eq!(sse(b"event: x\n\ndata: 3\n\ndata: \xE3\x80\x80\n\n"), [m(json!(3))]);
+        assert_eq!(
+            sse(b"event: x\n\ndata: 3\n\ndata: \xE3\x80\x80\n\n"),
+            [m(json!(3))]
+        );
         // The last event needs no blank line; a lone CR ends a line.
         assert_eq!(sse(b"data: 4\rdata\r"), [m(json!(4))]);
         // Invalid UTF-8 or a lone surrogate: read approximately; a paired one exactly.
-        assert_eq!(sse(b"data: \"\xFF\"\n\n"), [Item::Approx(json!("\u{FFFD}"))]);
-        assert_eq!(sse(b"data: \"\\ud800\"\n\n"), [Item::Approx(json!("\u{FFFD}"))]);
-        assert_eq!(sse(b"data: \"\\ud83d\\ude00\"\n\n"), [m(json!("\u{1F600}"))]);
+        assert_eq!(
+            sse(b"data: \"\xFF\"\n\n"),
+            [Item::Approx(json!("\u{FFFD}"))]
+        );
+        assert_eq!(
+            sse(b"data: \"\\ud800\"\n\n"),
+            [Item::Approx(json!("\u{FFFD}"))]
+        );
+        assert_eq!(
+            sse(b"data: \"\\ud83d\\ude00\"\n\n"),
+            [m(json!("\u{1F600}"))]
+        );
         // Not JSON to JS either, or too deep for serde_json.
         assert_eq!(sse(b"data: {oops\n\n"), [Item::Invalid]);
         let deep = format!("data: {}{}\n\n", "[".repeat(200), "]".repeat(200));

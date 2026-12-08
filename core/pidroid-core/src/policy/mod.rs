@@ -299,9 +299,11 @@ impl PolicyStore {
                 )
                 .optional()?;
             let newest = match newest {
-                Some((id, dismissed, d)) => {
-                    Some((id, dismissed, parse_json(&d)?["count"].as_u64().unwrap_or(0)))
-                }
+                Some((id, dismissed, d)) => Some((
+                    id,
+                    dismissed,
+                    parse_json(&d)?["count"].as_u64().unwrap_or(0),
+                )),
                 None => None,
             };
             match newest {

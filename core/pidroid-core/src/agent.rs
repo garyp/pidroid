@@ -56,47 +56,47 @@ use tokio::sync::{watch, RwLock};
 
 use futures::FutureExt;
 
+use crate::app::{provider_check, UnavailableReason};
 use crate::broker::capability::Defaults;
 use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
+use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
+use crate::convert::{ChildRunner, Converter};
 use crate::datadir::{DataDir, DataDirError};
+use crate::device::{Device, DeviceHost, NotifyWindow};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
+use crate::egress::routes::EgressRoutes;
+use crate::egress::TokenSource;
 use crate::egress::{
     is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
 };
-use crate::egress::routes::EgressRoutes;
-use crate::egress::TokenSource;
-use crate::signin::refresh::Refresher;
-use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
     api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
     TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
-pub use crate::models::{ModelInfo, THINKING_LEVELS};
-use crate::app::{provider_check, UnavailableReason};
+use crate::mcp::McpState;
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
-use crate::device::{Device, DeviceHost, NotifyWindow};
-use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
-use crate::convert::{ChildRunner, Converter};
-use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
+pub use crate::models::{ModelInfo, THINKING_LEVELS};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
-use crate::resources::install_resources;
-use crate::runtime::{
-    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode,
-    RuntimeError, SandboxRuntime,
-    RuntimeFactory, RuntimeLimits, Trust,
-};
 use crate::providers::custom::{CustomProvider, CustomStore};
 use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
+use crate::resources::install_resources;
+use crate::runtime::{
+    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode, RuntimeError,
+    RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
+};
+use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
 use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
+use crate::signin::refresh::Refresher;
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
 use crate::ui::api::types::{UiConversationMeta, UiTemplate};
 use crate::ui::conversation::{
-    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
+    FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
@@ -490,7 +490,9 @@ impl AgentConfig {
             shared: None,
             converter: Arc::new(ChildRunner::beside_current_exe()),
             codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
-            sandbox: Arc::new(ProcessSandbox::new(Arc::new(DesktopSpawner::beside_current_exe()))),
+            sandbox: Arc::new(ProcessSandbox::new(Arc::new(
+                DesktopSpawner::beside_current_exe(),
+            ))),
             device: None,
             conversation: None,
             cache_dir: std::env::temp_dir(),
@@ -1048,7 +1050,9 @@ impl Agent {
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
             // Root is never selected (plan 2a Task 0): without a kept selection the runtime picks.
-            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| visible_conversation_id(id))),
+            selected: std::sync::Mutex::new(
+                cfg.conversation.filter(|id| visible_conversation_id(id)),
+            ),
             #[cfg(feature = "test-hooks")]
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
@@ -1069,15 +1073,21 @@ impl Agent {
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
             #[cfg(feature = "test-hooks")]
-            codemode_compute_ms: cfg.debug_codemode_compute_ms.unwrap_or(wire::CODEMODE_COMPUTE_MS),
+            codemode_compute_ms: cfg
+                .debug_codemode_compute_ms
+                .unwrap_or(wire::CODEMODE_COMPUTE_MS),
             #[cfg(not(feature = "test-hooks"))]
             codemode_compute_ms: wire::CODEMODE_COMPUTE_MS,
             #[cfg(feature = "test-hooks")]
-            prepare_timeout: cfg.debug_prepare_timeout.unwrap_or(crate::images::PREPARE_TIMEOUT),
+            prepare_timeout: cfg
+                .debug_prepare_timeout
+                .unwrap_or(crate::images::PREPARE_TIMEOUT),
             #[cfg(not(feature = "test-hooks"))]
             prepare_timeout: crate::images::PREPARE_TIMEOUT,
             #[cfg(feature = "test-hooks")]
-            convert_timeout: cfg.debug_convert_timeout.unwrap_or(crate::html_text::CONVERT_TIMEOUT),
+            convert_timeout: cfg
+                .debug_convert_timeout
+                .unwrap_or(crate::html_text::CONVERT_TIMEOUT),
             #[cfg(not(feature = "test-hooks"))]
             convert_timeout: crate::html_text::CONVERT_TIMEOUT,
             codemode_limits: wire::VmLimits {
@@ -1451,7 +1461,9 @@ impl Agent {
     /// Test-only: how many runtimes this agent booted (one at start, one per restart).
     #[cfg(feature = "test-hooks")]
     pub fn debug_boots(&self) -> u32 {
-        self.settings.boots.load(std::sync::atomic::Ordering::SeqCst)
+        self.settings
+            .boots
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Test-only: the runtime's own pause flag (`debugSchedulingPaused`).
@@ -1669,7 +1681,9 @@ impl Agent {
     pub async fn mcp_reconnect(&self, name: &str) {
         let args = Message::json(json!([name]).to_string());
         let res = self
-            .with_runtime(|rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) })
+            .with_runtime(
+                |rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) },
+            )
             .await;
         if let Err(e) = res {
             log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
@@ -2089,11 +2103,12 @@ impl Agent {
         match self.conversation_agent(&id).await? {
             None => Err(refused(String::new(), UnavailableReason::NoDefault)),
             // The id is the runtime's (untrusted): shown only when it passes the id rule.
-            Some(c) => provider_check(&current_registry(&self.settings)?, &c.provider)
-                .map_err(|reason| {
+            Some(c) => {
+                provider_check(&current_registry(&self.settings)?, &c.provider).map_err(|reason| {
                     let shown = Some(c.model_id).filter(|m| crate::models::valid_model_id(m));
                     refused(shown.unwrap_or_default(), reason)
-                }),
+                })
+            }
         }
     }
 
@@ -2363,8 +2378,7 @@ impl Agent {
                 DEBUG_HOST.0
             );
             let shown = format!("{}{name}", crate::runtime::DEBUG_SHOWN_PREFIX);
-            rt.load_module(&shown, show, Trust::Untrusted)
-                .await?;
+            rt.load_module(&shown, show, Trust::Untrusted).await?;
             let loaded = rt.load_module(name, source, Trust::Untrusted).await;
             let hide = "delete globalThis.__host;\n".to_string();
             rt.load_module(&format!("{name}-host-hidden"), hide, Trust::Untrusted)
@@ -2533,7 +2547,9 @@ async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<
         match tokio::time::timeout(bound, p.rt.call(MODULE, "close", "[]".into())).await {
             Ok(Ok(_) | Err(RuntimeError::Poisoned)) => {}
             Ok(Err(e)) => log::warn!(target: "pidroid::agent", "closing the old harness: {e}"),
-            Err(_) => log::warn!(target: "pidroid::agent", "the old harness did not close within {bound:?}"),
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "the old harness did not close within {bound:?}")
+            }
         }
     }
     close_parts(p).await?;
@@ -2660,7 +2676,11 @@ fn boot_phases_start() {
 /// The phases of the latest [`Agent::start`], in order (test hooks).
 #[cfg(feature = "test-hooks")]
 pub fn debug_boot_phases() -> Vec<(&'static str, f64)> {
-    BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    BOOT_PHASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .1
+        .clone()
 }
 
 /// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
@@ -2677,8 +2697,8 @@ async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
         let _ = skip_sync;
         install_resources(&vfs_root)
     })
-        .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
     match res {
         Ok(true) => log::info!(
             target: "pidroid::agent",
@@ -2686,7 +2706,9 @@ async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
             t0.elapsed().as_millis()
         ),
         Ok(false) => {}
-        Err(e) => log::error!(target: "pidroid::agent", "cannot install the bundled resources: {e}"),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "cannot install the bundled resources: {e}")
+        }
     }
 }
 
@@ -2760,8 +2782,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         .host_fns(),
     );
     host.extend(settings.diag.clone().host_fns());
-    host.extend(crate::html_text::host_fns(settings.converter.clone(), settings.convert_timeout));
-    host.extend(crate::images::host_fns(settings.converter.clone(), settings.prepare_timeout));
+    host.extend(crate::html_text::host_fns(
+        settings.converter.clone(),
+        settings.convert_timeout,
+    ));
+    host.extend(crate::images::host_fns(
+        settings.converter.clone(),
+        settings.prepare_timeout,
+    ));
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),
@@ -2857,8 +2885,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // none (`null`) without one (nothing is guessed, C5), while its provider fails the
     // no-fallback checks 1–2, or (the runtime's check) while pi-ai does not list its model.
     let registry = current_registry(settings)?;
-    let default = read_default(&settings.policy)
-        .filter(|c| provider_check(&registry, &c.provider).is_ok());
+    let default =
+        read_default(&settings.policy).filter(|c| provider_check(&registry, &c.provider).is_ok());
     // Every shipped built-in and saved custom provider, each keyed one with its placeholder.
     let providers = registry.boot_providers();
     let cwd = settings.cwd.clone();
@@ -3024,7 +3052,10 @@ fn all_active_loaded(settings: &Settings) -> bool {
     let Ok(active) = settings.extensions.active() else {
         return false;
     };
-    let off = settings.turned_off.lock().unwrap_or_else(|e| e.into_inner());
+    let off = settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     active
         .iter()
         .filter(|v| !off.contains(&(v.name.clone(), v.version.clone())))
@@ -3119,7 +3150,10 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             Loaded::Ok => {
                 settings.known.insert(&v.name);
                 if v.load_error.is_some() {
-                    if let Err(e) = settings.extensions.set_load_error(&v.name, &v.version, None) {
+                    if let Err(e) = settings
+                        .extensions
+                        .set_load_error(&v.name, &v.version, None)
+                    {
                         log::error!(target: "pidroid::agent", "clearing a load error: {e}");
                     }
                 }
@@ -3225,10 +3259,18 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
     let loaded = tokio::time::timeout(left, async move {
-        rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
-            .await?;
-        rt.call(&install, "install", Message::json(json!([caps]).to_string()))
-            .await
+        rt.load_module(
+            &install,
+            source.map_err(RuntimeError::Js)?,
+            Trust::Untrusted,
+        )
+        .await?;
+        rt.call(
+            &install,
+            "install",
+            Message::json(json!([caps]).to_string()),
+        )
+        .await
     })
     .await;
     match loaded {
@@ -3279,7 +3321,9 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
             Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
-        Err(TestError::Failed(e)) => Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}")))),
+        Err(TestError::Failed(e)) => {
+            Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
+        }
         // A converter that keeps crashing is not the version's fault (fix wave M4).
         Err(TestError::Unavailable(e) | TestError::ConverterFailed(e)) => {
             Err(NotPassed::Unavailable(e))
@@ -3318,8 +3362,9 @@ async fn hot_load(
     make_active: bool,
 ) -> Result<(), AgentError> {
     let (name, version) = (v.name.as_str(), v.version.as_str());
-    let failed =
-        |reason: &str| AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")));
+    let failed = |reason: &str| {
+        AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
+    };
     // One rule with `note_trip`: an active version is turned off (it would load again in the
     // next runtime), any other one only gets its load error.
     let blame = |reason: &str| {
@@ -3389,7 +3434,11 @@ async fn hot_load(
 /// it is turned on again), with the load error [`RETEST_UNAVAILABLE`] and no notice. Holds the
 /// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
 /// interrupted mid-test keeps its old stamp, so it is never loaded untested.
-async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done: watch::Sender<()>) {
+async fn retest_pass(
+    settings: Weak<Settings>,
+    parts: Weak<RwLock<Parts>>,
+    _done: watch::Sender<()>,
+) {
     let Some(stale) = settings.upgrade().and_then(|s| {
         if s.extensions_unreadable.is_some() {
             return None;
@@ -3440,7 +3489,11 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
             Err(NotPassed::Unavailable(reason)) => {
                 log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
                 let error = ext_error_text(&format!("{RETEST_UNAVAILABLE} ({reason})"));
-                if let Err(e) = settings.extensions.set_load_error(&v.name, &v.version, Some(&error)) {
+                if let Err(e) =
+                    settings
+                        .extensions
+                        .set_load_error(&v.name, &v.version, Some(&error))
+                {
                     log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
                 }
             }
@@ -3457,7 +3510,10 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
 /// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not
 /// turned off by this agent, and extensions not skipped.
 fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersion> {
-    if settings.skip_extensions.load(std::sync::atomic::Ordering::SeqCst) {
+    if settings
+        .skip_extensions
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
         return None;
     }
     let off = settings
@@ -3501,7 +3557,10 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
             .clone();
         if activating.as_deref() == Some(key.as_str()) {
             let versions = settings.extensions.versions().unwrap_or_default();
-            if let Some(v) = versions.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
+            if let Some(v) = versions
+                .iter()
+                .find(|v| format!("{}@{}", v.name, v.version) == key)
+            {
                 log::warn!(target: "pidroid::agent", "{key} was loading when the runtime hit a limit");
                 // An active one (loaded by the re-test pass) would load again in the rebuild.
                 if v.active {
@@ -3513,12 +3572,19 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
             }
         }
         let active = settings.extensions.active().unwrap_or_default();
-        if let Some(v) = active.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
+        if let Some(v) = active
+            .iter()
+            .find(|v| format!("{}@{}", v.name, v.version) == key)
+        {
             log::warn!(target: "pidroid::agent", "{key} was running when the runtime hit a limit");
             turn_off(
                 settings,
                 v,
-                if at_load { TOO_MUCH_LOADING } else { TOO_MUCH_RUNNING },
+                if at_load {
+                    TOO_MUCH_LOADING
+                } else {
+                    TOO_MUCH_RUNNING
+                },
             );
             return;
         }
@@ -3599,7 +3665,10 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
     }
     let detail = json!({"name": v.name, "version": v.version, "reason": reason});
-    if let Err(e) = settings.policy.add_notice(NoticeKind::ExtensionFailed, detail) {
+    if let Err(e) = settings
+        .policy
+        .add_notice(NoticeKind::ExtensionFailed, detail)
+    {
         log::error!(target: "pidroid::agent", "extension notice: {e}");
     }
 }
@@ -3609,7 +3678,11 @@ pub const STILL_LOADING: &str = "An extension is still loading; try again shortl
 
 /// `provider`, `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`]
 /// passes.
-fn checked(provider: &str, model_id: &str, thinking_level: &str) -> Result<AgentChoice, AgentError> {
+fn checked(
+    provider: &str,
+    model_id: &str,
+    thinking_level: &str,
+) -> Result<AgentChoice, AgentError> {
     check_choice(provider, model_id, thinking_level)
         .map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
     Ok(AgentChoice {
@@ -3697,9 +3770,7 @@ fn ui_conversation_fn(
 /// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
 /// and sorted ([`parse_conversations`]: more than 500 rows is `LimitExceeded`), published to
 /// [`Agent::watch_conversations`]. A refused push changes nothing.
-fn ui_conversations_fn(
-    list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
-) -> HostFn {
+fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>) -> HostFn {
     json_host_fn(move |json: String| {
         let list = list.clone();
         async move {
@@ -3826,12 +3897,11 @@ fn user_instructions_get_fn(root: PathBuf) -> HostFn {
             if !v.is_object() {
                 return Err("BadHandle: user_instructions_get takes an object".to_string());
             }
-            let text = tokio::task::spawn_blocking(move || {
-                crate::datadir::read_instructions(&root)
-            })
-            .await
-            .map_err(|e| format!("BadHandle: user_instructions_get panicked: {e}"))?
-            .map_err(|e| format!("BadHandle: the instructions are unreadable: {e}"))?;
+            let text =
+                tokio::task::spawn_blocking(move || crate::datadir::read_instructions(&root))
+                    .await
+                    .map_err(|e| format!("BadHandle: user_instructions_get panicked: {e}"))?
+                    .map_err(|e| format!("BadHandle: the instructions are unreadable: {e}"))?;
             Ok(json!({ "text": text }).to_string())
         }
     })
@@ -4013,7 +4083,6 @@ fn surface_update(
     Ok(json!({ "updated": updated }))
 }
 
-
 /// The JSON of a call result the agent expects no bytes in.
 fn json_result(m: Message) -> Result<String, RuntimeError> {
     if m.bufs.is_empty() {
@@ -4146,7 +4215,10 @@ mod tests {
             &crate::secrets::PlainKey,
         );
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), Arc::new(cipher.unwrap()));
-        cfg.origin_rewrites = vec![("https://api.example.com".into(), "http://127.0.0.1:9".into())];
+        cfg.origin_rewrites = vec![(
+            "https://api.example.com".into(),
+            "http://127.0.0.1:9".into(),
+        )];
         let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteUnsupported)),

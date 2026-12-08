@@ -49,9 +49,9 @@ use tokio::sync::watch;
 use url::Url;
 
 pub use config::{
-    binding, check_token, secret_name, AnytypeTier, McpAuth, McpError, McpPins, McpServer, McpStore,
-    PreparedSave, SaveEffect, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION, CONFIG_VERSION,
-    MAX_MCP_SERVERS,
+    binding, check_token, secret_name, AnytypeTier, McpAuth, McpError, McpPins, McpServer,
+    McpStore, PreparedSave, SaveEffect, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION,
+    CONFIG_VERSION, MAX_MCP_SERVERS,
 };
 pub use observe::{
     instructions_digest, parse_tools_list, tool_digest, RpcId, ToolsPage, MAX_OBSERVED_BYTES,
@@ -416,8 +416,7 @@ impl Inner {
             (Some(pins), Some(o), Some(e))
                 if e.on
                     && !watching
-                    && o
-                        .handshake
+                    && o.handshake
                         .as_ref()
                         .is_some_and(|h| h.digest == pins.instructions) =>
             {
@@ -552,8 +551,10 @@ impl Inner {
         let current = self.generation(server) == generation;
         let recorded = match instructions.filter(|_| current) {
             Some(i) => {
-                self.observed.entry(server.to_owned()).or_default().handshake =
-                    Some(Handshake::of(i));
+                self.observed
+                    .entry(server.to_owned())
+                    .or_default()
+                    .handshake = Some(Handshake::of(i));
                 true
             }
             None => {
@@ -677,7 +678,12 @@ impl McpState {
     /// Makes `broker` (a starting agent's) the one whose read-only defaults follow this state,
     /// and gives it the read-only tools observed so far. An agent runs from now on. A dropped
     /// auto-allow is written to `config_dir`'s `mcp.json` and noticed in `policy`.
-    pub fn attach_broker(&self, broker: &Arc<Broker>, config_dir: &Path, policy: &Arc<PolicyStore>) {
+    pub fn attach_broker(
+        &self,
+        broker: &Arc<Broker>,
+        config_dir: &Path,
+        policy: &Arc<PolicyStore>,
+    ) {
         let mut inner = self.lock();
         inner.broker = Arc::downgrade(broker);
         inner.sink = Sink {
@@ -960,11 +966,7 @@ impl McpState {
     /// ([`Self::record_page_at`]), as the last page of its list.
     pub fn record_page(&self, server: &str, tools: Vec<ObservedTool>) {
         let generation = self.generation(server);
-        self.record_page_at(
-            server,
-            generation,
-            Some(ToolsPage { tools, more: false }),
-        );
+        self.record_page_at(server, generation, Some(ToolsPage { tools, more: false }));
     }
 
     /// Records one page of `server`'s `tools/list` answer, as egress read it, whatever request
@@ -1172,7 +1174,9 @@ impl McpState {
     /// Body `body` of `server` ended: its response ids and blindness go.
     pub(crate) fn end_body(&self, server: &str, body: u64) {
         let mut inner = self.lock();
-        let Some(w) = inner.watch.get_mut(server) else { return };
+        let Some(w) = inner.watch.get_mut(server) else {
+            return;
+        };
         w.seen.retain(|(_, b)| *b != body);
         if w.blind.remove(&body) {
             inner.apply(server, Vec::new());
@@ -1236,8 +1240,13 @@ impl Pending {
         if std::mem::replace(&mut self.done, true) {
             return;
         }
-        self.state
-            .conclude_observe(&self.server, self.token, self.generation, self.what, response);
+        self.state.conclude_observe(
+            &self.server,
+            self.token,
+            self.generation,
+            self.what,
+            response,
+        );
     }
 }
 

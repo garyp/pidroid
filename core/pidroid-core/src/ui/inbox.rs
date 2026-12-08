@@ -21,7 +21,10 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             let shown = crate::broker::notice_shows(&n.detail);
             let capability = match &shown {
                 Some((c, _)) => c.clone(),
-                None => n.detail["capability"].as_str().unwrap_or_default().to_owned(),
+                None => n.detail["capability"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
             };
             let body = match shown.and_then(|(_, covers)| covers) {
                 // Exactly what Always would grant (the grants screen's wording).
@@ -442,7 +445,10 @@ mod tests {
             domain: Some("google.com".into()),
             ..pending("apr_1", "\u{1F4E6}fetch", true)
         });
-        assert_eq!(v.what, "\u{1F4E6}fetch wants to open a page on www.google.com");
+        assert_eq!(
+            v.what,
+            "\u{1F4E6}fetch wants to open a page on www.google.com"
+        );
         assert_eq!(v.what_host.as_deref(), Some("www.google.com"));
         let prefix = "\u{1F4E6}fetch wants to open a page on ";
         assert_eq!(v.what_host_at, prefix.encode_utf16().count() as i64);
@@ -508,7 +514,11 @@ mod tests {
             (false, "once", Ok(Deny(GrantScope::Once))),
             (true, "site-1h", Ok(AllowSite(GrantScope::OneHour))),
             (false, "site-1h", Err("bad scope \"site-1h\"".to_string())),
-            (true, "site-once", Err("bad scope \"site-once\"".to_string())),
+            (
+                true,
+                "site-once",
+                Err("bad scope \"site-once\"".to_string()),
+            ),
             (true, "forever", Err("bad scope \"forever\"".to_string())),
         ];
         for (allow, scope, want) in cases {
@@ -766,7 +776,11 @@ mod tests {
             ("/shared/Photos", "all of /shared/Photos"),
             ("/shared/Photos/a.jpg", "/shared/Photos/a.jpg and below"),
         ] {
-            let mount = if path.starts_with("/shared") { "/shared" } else { "/files" };
+            let mount = if path.starts_with("/shared") {
+                "/shared"
+            } else {
+                "/files"
+            };
             let capability = format!("fs:{mount}:read");
             let request = json!({
                 "capability": capability,
@@ -830,9 +844,14 @@ mod tests {
         ));
         assert_eq!(off.0, "An extension was turned off");
         assert_eq!(off.1, "greeter 1.0.0: it failed to load: x");
-        for (cause, needle) in [("unreadable", "could not read"), ("restarts", "kept stopping")] {
-            let (title, body) =
-                notice_text(&notice(NoticeKind::ExtensionFailed, json!({"skipped": cause})));
+        for (cause, needle) in [
+            ("unreadable", "could not read"),
+            ("restarts", "kept stopping"),
+        ] {
+            let (title, body) = notice_text(&notice(
+                NoticeKind::ExtensionFailed,
+                json!({"skipped": cause}),
+            ));
             assert_eq!(title, "Extensions were not loaded");
             assert!(body.contains(needle), "{body}");
         }

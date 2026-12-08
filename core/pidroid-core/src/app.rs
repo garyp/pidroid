@@ -114,25 +114,25 @@ use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
 use crate::agent::{Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
-use crate::runtime::RuntimeError;
-use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
-use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
-use crate::export::{ExportError, ExportSummary};
 use crate::broker::capability::Defaults;
+use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{Broker, GrantAdmin, SystemClock};
+use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
 use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
+use crate::export::{ExportError, ExportSummary};
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
-use crate::policy::PolicyStore;
-use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
-use crate::ui::api::types::{UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
+use crate::policy::NoticeKind;
 use crate::policy::PolicyError;
+use crate::policy::PolicyStore;
+use crate::runtime::RuntimeError;
+use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
 use crate::surfaces::SurfaceError;
+use crate::ui::api::types::{UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
 use crate::ui::api::types::{
     UiExtension, UiExtensionProposal, UiInbox, UiMcpServer, UiSurface, UiToolView,
 };
 use crate::ui::ConvFeed;
-use crate::policy::NoticeKind;
 use crate::waker::{
     plan_with, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
     MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
@@ -240,7 +240,11 @@ impl AppConfig {
     /// The ChatGPT `client_id` a sign-in sends (C2; Decision 5 in test-hooks builds).
     pub(crate) fn sign_in_client_id(&self) -> String {
         #[cfg(feature = "test-hooks")]
-        if let Some(id) = self.debug_sign_in.as_ref().and_then(|d| d.client_id.clone()) {
+        if let Some(id) = self
+            .debug_sign_in
+            .as_ref()
+            .and_then(|d| d.client_id.clone())
+        {
             return id;
         }
         crate::providers::oauth::SIWC_CLIENT_ID.to_owned()
@@ -849,7 +853,14 @@ impl App {
         let target = self.resolve_target(agent)?;
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
         agent
-            .submit_input(text, request_id, Some(&target), attachments, skill, template)
+            .submit_input(
+                text,
+                request_id,
+                Some(&target),
+                attachments,
+                skill,
+                template,
+            )
             .await
             .map_err(|e| model_unavailable(e, false))
     }
@@ -1184,8 +1195,7 @@ impl App {
             // The status did not change; the waker task picks up the new wake state.
             self.kick.send_replace(());
         }
-        if let Some((approvals, notices, surfaces, extensions, skills, secrets)) = inbox_changes
-        {
+        if let Some((approvals, notices, surfaces, extensions, skills, secrets)) = inbox_changes {
             self.spawn_inbox(approvals, notices, surfaces, extensions, skills, secrets);
         }
         self.reapply().await;
@@ -1300,7 +1310,12 @@ impl App {
     /// nothing is paused, and the approvals have not changed since `seen`.
     fn may_suspend(&self, seen: Option<u64>) -> bool {
         let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
-        let approvals = self.approvals.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let approvals = self
+            .approvals
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|rx| *rx.borrow());
         self.status() == AppStatus::Running
             && !self.suspended.load(Ordering::SeqCst)
             && !self.ui_visible.load(Ordering::SeqCst)
@@ -1356,7 +1371,8 @@ impl App {
         // [`SUSPEND_REPORT_TRIES`] failed ones in a row; the normal plan then applies.
         let fresh = match slot.as_ref() {
             Some(agent) => {
-                tokio::time::timeout(self.cfg.suspend_report_timeout(), self.fresh_report(agent)).await
+                tokio::time::timeout(self.cfg.suspend_report_timeout(), self.fresh_report(agent))
+                    .await
             }
             None => return Suspend::NotNow,
         };
@@ -1569,7 +1585,12 @@ impl App {
         // last plan (the service and the wakelock) until the close has finished; the pass after
         // it applies the plan.
         if self.may_suspend(None) {
-            let seen = self.approvals.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+            let seen = self
+                .approvals
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|rx| *rx.borrow());
             if let (Some(seen), Some(app), Some(rt)) = (seen, self.me.upgrade(), self.rt.get()) {
                 if !self.suspending.swap(true, Ordering::SeqCst) {
                     rt.spawn(app.suspend_waiting(seen));
@@ -1584,7 +1605,9 @@ impl App {
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
-            self.cfg.platform.backstop(now.saturating_add(self.cfg.heartbeat_ms));
+            self.cfg
+                .platform
+                .backstop(now.saturating_add(self.cfg.heartbeat_ms));
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         self.cfg.platform.apply(&next);
@@ -1813,7 +1836,9 @@ impl App {
             .as_ref()
             .is_some_and(|o| matches!(o.auth, Some(McpAuth::Anytype { .. })))
         {
-            return Err(McpError::Invalid("An Anytype server has no address to edit".into()).into());
+            return Err(
+                McpError::Invalid("An Anytype server has no address to edit".into()).into(),
+            );
         }
         let takes_token =
             !clear_token && (token.is_some() || old.as_ref().is_some_and(|o| o.auth.is_some()));
@@ -2166,7 +2191,11 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
         on: s.on,
         local_network: s.local_network,
         read_only_auto: s.read_only_auto,
-        auth_header: s.auth.as_ref().and_then(|a| a.token_header()).map(str::to_owned),
+        auth_header: s
+            .auth
+            .as_ref()
+            .and_then(|a| a.token_header())
+            .map(str::to_owned),
         has_token,
         state: String::new(),
         error: None,
@@ -2206,7 +2235,8 @@ impl<'a> McpKeys<'a> {
         let dir = Arc::new(DataDir::open(cfg.data_dir.clone()).map_err(AgentError::from)?);
         let policy = PolicyStore::in_data_dir(dir.clone())?;
         let secrets = SecretStore::open(dir.secrets_file(), cfg.cipher.clone(), policy.clone());
-        let grants = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock)).admin();
+        let grants =
+            Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock)).admin();
         Ok(Self::Offline {
             secrets,
             grants,
