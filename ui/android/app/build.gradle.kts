@@ -150,6 +150,13 @@ dependencies {
     implementation("androidx.core:core:1.19.1")
     // Provider sign-in: the Custom Tab (HostChannel.openSignIn).
     implementation("androidx.browser:browser:1.10.0")
+    // Anytype MCP: the bridge client (AnytypeBridge), built locally from the PR source by
+    // scripts/anytype-client.sh (owner approvals 2026-12-08; license Any Source Available License 1.0).
+    implementation("io.anytype.apibridge:api-bridge-client:0.50.4")
+    // The client's public API is suspend functions and flows; pinned to the version it was built against (owner approval 2026-12-08).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    // Dispatchers.Main for the client's callbacks (owner approval 2026-12-08).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
 }
 

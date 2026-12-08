@@ -71,6 +71,33 @@ scripts/install-flutter.sh      # Flutter, frb codegen, ui/android/local.propert
 export FLUTTER_ROOT="$HOME/.cache/pidroid-flutter/3.50.1/flutter" PATH="$FLUTTER_ROOT/bin:$PATH"
 ```
 
+### The Anytype bridge client
+
+The app depends on `io.anytype.apibridge:api-bridge-client:0.50.4`, the client library of the Anytype bridge
+(pull request 1 of `garyp/anytype-kotlin`, commit `5cb15275`; license: Any Source Available License 1.0, approved by the
+owner on 2026-12-08). It is not published anywhere yet, so `scripts/anytype-client.sh` builds it from source and
+publishes it to a local Maven repository; nothing from Anytype is committed here.
+
+| Item | Path |
+|---|---|
+| Local Maven repository (`io.anytype.apibridge` only) | `~/.cache/pidroid-anytype/m2`; override with `$PIDROID_ANYTYPE_M2` (Gradle: `-Ppidroid.anytypeMavenRepo=`) |
+| Source (fetched by commit SHA, read with `git archive` only) | `~/.cache/pidroid-anytype/src`; override with `--src <git checkout>` or `$PIDROID_ANYTYPE_SRC` |
+| The library's licence | `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md` |
+
+```sh
+scripts/anytype-client.sh                  # build, run the library's own unit tests, publish
+scripts/anytype-client.sh --skip-tests     # publish without the tests
+scripts/anytype-client.sh --if-missing     # do nothing when the AAR is already published
+scripts/anytype-client.sh --src ~/anytype-kotlin   # a checkout that already has the commit (never written)
+```
+
+The tests need Robolectric's artifacts from Maven Central; when they cannot run (for example, a 429 from Central),
+the script says `tests: did not run` and still publishes. A fresh cloud session builds the library on the first
+`scripts/test.sh` or emulator run. `ui/android/settings.gradle.kts` serves the group from the local repository only;
+GitHub Packages (`maven.pkg.github.com/garyp/anytype-kotlin`) is added in front of it only when `gpr.key` (with
+`gpr.user`), `GITHUB_TOKEN` or `-Ppidroid.anytypeGithubPackages=true` is set, because it answers 401 without a
+credential and Gradle treats that as a failure.
+
 ## Build
 
 ```sh

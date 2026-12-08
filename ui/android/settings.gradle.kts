@@ -34,6 +34,44 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven("https://storage.googleapis.com/download.flutter.io")
+
+        // The Anytype bridge client (io.anytype.apibridge). It is built locally from the PR source by
+        // scripts/anytype-client.sh into this repository. GitHub Packages (where the PR's workflow
+        // will publish it) is declared only when a credential or the property says so: it answers
+        // 401 without one, which Gradle treats as a failure, not "not here". exclusiveContent keeps
+        // the group out of every other repository.
+        val gpr = java.util.Properties().also { props ->
+            val f = file("${System.getProperty("user.home")}/.gradle/gradle.properties")
+            if (f.exists()) f.inputStream().use { props.load(it) }
+        }
+        fun gprProp(name: String): String? =
+            providers.gradleProperty(name).orNull ?: gpr.getProperty(name)
+        val gprUser = gprProp("gpr.user")
+        val gprKey = gprProp("gpr.key")
+        val githubToken = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotEmpty() }
+        val useGithubPackages = gprKey != null || githubToken != null ||
+            providers.gradleProperty("pidroid.anytypeGithubPackages").orNull == "true"
+        exclusiveContent {
+            forRepositories(
+                *listOfNotNull(
+                    if (useGithubPackages) {
+                        maven("https://maven.pkg.github.com/garyp/anytype-kotlin") {
+                            credentials {
+                                username = gprUser ?: "pidroid"
+                                password = gprKey ?: githubToken ?: "proxy-injected"
+                            }
+                        }
+                    } else null,
+                    maven(
+                        uri(
+                            providers.gradleProperty("pidroid.anytypeMavenRepo")
+                                .orElse("${System.getProperty("user.home")}/.cache/pidroid-anytype/m2"),
+                        ),
+                    ),
+                ).toTypedArray(),
+            )
+            filter { includeGroup("io.anytype.apibridge") }
+        }
     }
 }
 
