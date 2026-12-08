@@ -178,3 +178,30 @@ can reverse the go, and the batching levers are still there. Details and method:
     10-minute idle timeout mid-`turn_times`), `scripts/test.sh` (checks `serve_runtime` is in the debug runtime
     library), `core/.config/nextest.toml` (the cross-check's timeout), and a `cargo fmt` of Task 10's
     `runtime_remote.rs`.
+
+## Milestone 2 (after Task 11)
+
+Run 2026-12-08 at 93daff9 (Task 11's c3a8d65, plus the test fix below).
+
+- **`scripts/test.sh`:** PASS in 34m34s (2,074 s), with the Flutter and Android steps. runtime-js 303 pass; core without
+  test hooks 1/1 and 211/211; workspace with test hooks 1732 passed, 4 skipped; Flutter 440 passed; both x86_64 APKs;
+  every symbol and strip check, including the new one (the debug runtime library holds
+  `pidroid_runtime::child::serve_runtime`).
+- **Emulator `all`** (in-process default; emulator `6596d5a5`): `SELFTEST DONE passed=46 failed=0 expected=46`.
+- **Emulator `ui`** (emulator `66ef795b`): `SELFTEST DONE passed=37 failed=0 expected=37`, 19 drives OK. Task 8's
+  arming waits (`waitArmed`) did not trip it.
+- **Emulator `splitlifecycle`** (emulator `a93031db`): 2/2. Mid-turn: restarts 0 → 1, child 7260 gone, fresh 7286,
+  reopened 505 ms after the kill. Idle: 0 → 0, child 7309 gone, fresh 7333, 502 ms.
+- **Emulator `splitprobe`** (emulator `4b27be0b`): 1/1. Main `200 ×11`, child `201 ×11`, important `201 ×11`,
+  control `250 ×11`; all alive 11 minutes; strict line `not met at 11 of 11` (the ruled +1, Task 1).
+- Every emulator started was deleted (`runcloud android list --json` is `[]`).
+
+### Failures found and fixed
+
+1. **`adversarial_exfil exit_mcp_read_only_args` failed under `scripts/test.sh`** with `NotRunning(Running)`
+   (Task 9's test; 1 in 3 runs of the suite alone). After a turn parks on a card, the App may close the agent while
+   it waits on the user; the rig's `pending()` read the agent through the test hook `App::with_agent`, which shows the
+   empty slot. A first fix made the hook reopen (c8a90e9), which broke
+   `codemode_waiting_on_card_suspends_before_the_service_stops` (it observes the closed slot through the hook), so
+   93daff9 reverts it and has the rig call `App::pending_approvals`, which reopens like every App call. 0 failures in
+   20 runs of `adversarial_exfil` with `adversarial_sql` after. Test-only; no product change.
