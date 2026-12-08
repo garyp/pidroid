@@ -50,7 +50,9 @@ rm -rf app/build/outputs/apk
   ```
 
   It checks the manifest, the libraries, the ABI and the certificate (the committed fingerprint, once there is one)
-  and prints the APK's SHA-256. Record it:
+  and prints the APK's SHA-256. Set `PIDROID_RELEASE_CERT_SHA256=<the release fingerprint>` for this run: then an
+  unsigned file fails too (without it, an unsigned APK passes with a note, so that `scripts/test.sh`'s unsigned
+  build keeps passing once the fingerprint is committed). Record it:
   - APK SHA-256: _(from release-check)_
 - [ ] **Symbols.** Archive the unstripped release `.so` files of this build privately (from
   `app/build/intermediates/merged_native_libs/release/mergeReleaseNativeLibs/out/lib/arm64-v8a/`, AGP 9), to symbolicate the owner's crash reports.
@@ -83,7 +85,8 @@ From this release on, a user's data must survive every later release. Before the
 
 - [ ] **Certificate fingerprint.** The release certificate's SHA-256 (from `release-check.sh`, or `keytool -list -v`)
   is in `README.md`, in every release note, and committed as `RELEASE_CERT_SHA256` in `scripts/release-check.sh`
-  (after that, the check is unconditional for a signed build). Obtainium and AppVerifier users pin it.
+  (after that, every signed APK is compared with it; an unsigned one fails only when `PIDROID_RELEASE_CERT_SHA256` is
+  set). Obtainium and AppVerifier users pin it.
 - [ ] **Release notes** (the GitHub release Obtainium shows): the version, what changed, the bundled versions
   (pi-ai, Pi Durable, webpki-roots), the certificate's SHA-256 and the APK's SHA-256, and known limits
   (`docs/release/known-limits.md`).

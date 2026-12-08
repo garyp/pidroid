@@ -298,6 +298,8 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   # with the debug APK as their positive control (G9). The owner runs the same script on the
   # exact arm64 file to publish (docs/release/checklist.md).
   "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
+  # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
+  "$ROOT/scripts/release-check-test.sh" "$debug_apk"
 
   so="$(mktemp)"
   rtl="$(mktemp)"

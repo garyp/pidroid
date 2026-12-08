@@ -3,6 +3,7 @@
 # exact file to publish.
 #
 #   scripts/release-check.sh [--abi <abi>] --control <debug.apk> <release.apk>
+#   scripts/release-check.sh --certificate-only <apk>   (the certificate step alone; for its tests)
 #
 # `--abi` is the one ABI the release APK must carry (default `arm64-v8a`, Decision 32; test.sh
 # checks its x86_64 build with `--abi x86_64`). `--control` is a debug APK built from the same
@@ -28,8 +29,11 @@
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
-#     signing, without v2 and v3, or, when a fingerprint is expected, with another certificate.
-# An unsigned APK passes the certificate step with a note (it cannot be installed). The last
+#     signing, without v2 and v3, or, when a fingerprint is committed or set, with another
+#     certificate;
+#   - it is unsigned while PIDROID_RELEASE_CERT_SHA256 is set (that run checks the signed release).
+# Otherwise an unsigned APK passes the certificate step with a note (it cannot be installed), even
+# with RELEASE_CERT_SHA256 committed, so test.sh's unsigned build keeps passing. The last
 # line is the APK's SHA-256, for docs/release/checklist.md.
 #
 # Needs ANDROID_HOME (aapt2 and apksigner of the build's buildToolsVersion), ANDROID_NDK_HOME
@@ -47,31 +51,86 @@ V1_CERT_SHA256=d217928cb08a8f55633f6f0e8d23b25e3b045493b5cc3c09a031b592d063c0a5
 ABI=arm64-v8a
 CONTROL=
 APK=
+CERT_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --abi) ABI="${2:?--abi needs an ABI}"; shift 2 ;;
     --control) CONTROL="${2:?--control needs the debug APK}"; shift 2 ;;
-    -*) echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk>" >&2; exit 2 ;;
+    --certificate-only) CERT_ONLY=1; shift ;;
+    -*) echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk> | $0 --certificate-only <apk>" >&2; exit 2 ;;
     *) [ -z "$APK" ] || { echo "usage: one release APK" >&2; exit 2; }; APK="$1"; shift ;;
   esac
 done
-if [ -z "$APK" ] || [ -z "$CONTROL" ]; then
-  echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk>" >&2
+if [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ]; }; then
+  echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk> | $0 --certificate-only <apk>" >&2
   exit 2
 fi
 fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
-for f in "$APK" "$CONTROL"; do
+for f in "$APK" ${CONTROL:+"$CONTROL"}; do
   [ -s "$f" ] || fail "$f is missing or empty"
 done
-: "${ANDROID_HOME:?set ANDROID_HOME}" "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
+# The signing certificate of $APK (apksigner verify).
+check_certificate() {
+  echo "== the signing certificate =="
+  local committed explicit expected verify signers dn sha
+  committed="$(tr -d ':' <<<"$RELEASE_CERT_SHA256" | tr 'A-F' 'a-f')"
+  explicit="$(tr -d ':' <<<"${PIDROID_RELEASE_CERT_SHA256:-}" | tr 'A-F' 'a-f')"
+  if [ -n "$committed" ] && [ -n "$explicit" ] && [ "$explicit" != "$committed" ]; then
+    fail "PIDROID_RELEASE_CERT_SHA256 differs from the committed RELEASE_CERT_SHA256"
+  fi
+  # A signed APK is always compared with the fingerprint, committed or set. An unsigned one (test.sh,
+  # a build before signing) fails only when PIDROID_RELEASE_CERT_SHA256 is set: that run says the
+  # file is the signed release.
+  expected="${explicit:-$committed}"
+  # --min-sdk-version 24: with the APK's own minSdk (36) apksigner checks only the v3 block and
+  # reports v2 as false even when it is there; from API 24 it checks v2 and v3 (and needs no v1).
+  if verify="$("$apksigner" verify -v --print-certs --min-sdk-version 24 "$APK" 2>&1)"; then
+    # One signer, one certificate. apksigner -v prints "Number of signers: N" and the certificate as
+    # "Signer #1 certificate SHA-256 digest: <hex>", or per scheme as "V2 Signer: certificate ..."
+    # (both seen with build-tools 36.0.0).
+    signers="$(sed -n 's/^Number of signers: //p' <<<"$verify")"
+    [ "$signers" = 1 ] || fail "${signers:-0} signers, not one"
+    cert_field() { sed -En "s/^(Signer #1 |V[0-9.]+ Signer: )certificate $1: //p" <<<"$verify" | sort -u; }
+    dn="$(cert_field DN)"
+    sha="$(cert_field 'SHA-256 digest')"
+    [ -n "$sha" ] && [ "$(wc -l <<<"$sha")" = 1 ] || fail "not exactly one signing certificate: ${sha:-none found}"
+    [ "$(wc -l <<<"$dn")" = 1 ] || fail "more than one certificate DN: $dn"
+    grep -qx 'Verified using v1 scheme (JAR signing): false' <<<"$verify" || fail "the APK has a JAR (v1) signature"
+    grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$verify" || fail "the APK has no v2 signature"
+    grep -qx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$verify" || fail "the APK has no v3 signature"
+    case "$dn" in *"CN=Android Debug"*) fail "signed with an Android debug certificate ($dn)" ;; esac
+    [ "$sha" != "$V1_CERT_SHA256" ] || fail "signed with v1's public keystore"
+    if [ -n "$expected" ] && [ "$sha" != "$expected" ]; then
+      fail "the certificate is $sha, not the release certificate $expected"
+    fi
+    echo "signed (v2, v3): $dn"
+    echo "certificate SHA-256: $sha${expected:+ (the release certificate)}"
+    [ -n "$expected" ] || echo "NOTE: no release fingerprint is committed or set: the certificate was not compared"
+  elif grep -q 'DOES NOT VERIFY' <<<"$verify" && grep -q -i 'no signature\|Missing META-INF/MANIFEST.MF\|not signed\|No APK Signature' <<<"$verify"; then
+    [ -z "$explicit" ] || fail "unsigned, but PIDROID_RELEASE_CERT_SHA256 expects the release certificate $explicit"
+    echo "unsigned (it cannot be installed; sign it with the release key, then run this again)"
+  else
+    printf '%s\n' "$verify" >&2
+    fail "apksigner could not verify $APK"
+  fi
+}
+
+: "${ANDROID_HOME:?set ANDROID_HOME}"
 build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
 aapt2="$ANDROID_HOME/build-tools/$build_tools/aapt2"
 apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
 [ -n "$build_tools" ] && [ -x "$aapt2" ] && [ -x "$apksigner" ] ||
   fail "no aapt2 or apksigner for buildToolsVersion '$build_tools' under $ANDROID_HOME/build-tools"
+if [ "$CERT_ONLY" = 1 ]; then
+  # scripts/release-check-test.sh: the certificate rules alone, on small signed and unsigned APKs.
+  check_certificate
+  echo "== certificate check passed (--certificate-only: no other release check ran) =="
+  exit 0
+fi
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 llvm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 nm="$llvm/llvm-nm"
 WORK="$(mktemp -d)"
@@ -249,43 +308,7 @@ for lib in "$dbg" "$dbgconv" "$dbgcm" "$dbgrtl"; do
 done
 
 # --- the signature ---
-echo "== the signing certificate =="
-expected="${PIDROID_RELEASE_CERT_SHA256:-$RELEASE_CERT_SHA256}"
-expected="$(tr -d ':' <<<"$expected" | tr 'A-F' 'a-f')"
-if [ -n "$RELEASE_CERT_SHA256" ] && [ -n "${PIDROID_RELEASE_CERT_SHA256:-}" ] && [ "$expected" != "$RELEASE_CERT_SHA256" ]; then
-  fail "PIDROID_RELEASE_CERT_SHA256 differs from the committed RELEASE_CERT_SHA256"
-fi
-# --min-sdk-version 24: with the APK's own minSdk (36) apksigner checks only the v3 block and
-# reports v2 as false even when it is there; from API 24 it checks v2 and v3 (and needs no v1).
-if verify="$("$apksigner" verify -v --print-certs --min-sdk-version 24 "$APK" 2>&1)"; then
-  # One signer, one certificate. apksigner -v prints "Number of signers: N" and the certificate as
-  # "Signer #1 certificate SHA-256 digest: <hex>", or per scheme as "V2 Signer: certificate ..."
-  # (both seen with build-tools 36.0.0).
-  signers="$(sed -n 's/^Number of signers: //p' <<<"$verify")"
-  [ "$signers" = 1 ] || fail "${signers:-0} signers, not one"
-  cert_field() { sed -En "s/^(Signer #1 |V[0-9.]+ Signer: )certificate $1: //p" <<<"$verify" | sort -u; }
-  dn="$(cert_field DN)"
-  sha="$(cert_field 'SHA-256 digest')"
-  [ -n "$sha" ] && [ "$(wc -l <<<"$sha")" = 1 ] || fail "not exactly one signing certificate: ${sha:-none found}"
-  [ "$(wc -l <<<"$dn")" = 1 ] || fail "more than one certificate DN: $dn"
-  grep -qx 'Verified using v1 scheme (JAR signing): false' <<<"$verify" || fail "the APK has a JAR (v1) signature"
-  grep -qx 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$verify" || fail "the APK has no v2 signature"
-  grep -qx 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$verify" || fail "the APK has no v3 signature"
-  case "$dn" in *"CN=Android Debug"*) fail "signed with an Android debug certificate ($dn)" ;; esac
-  [ "$sha" != "$V1_CERT_SHA256" ] || fail "signed with v1's public keystore"
-  if [ -n "$expected" ] && [ "$sha" != "$expected" ]; then
-    fail "the certificate is $sha, not the release certificate $expected"
-  fi
-  echo "signed (v2, v3): $dn"
-  echo "certificate SHA-256: $sha${expected:+ (the release certificate)}"
-  [ -n "$expected" ] || echo "NOTE: no release fingerprint is committed or set: the certificate was not compared"
-elif grep -q 'DOES NOT VERIFY' <<<"$verify" && grep -q -i 'no signature\|Missing META-INF/MANIFEST.MF\|not signed\|No APK Signature' <<<"$verify"; then
-  [ -z "$expected" ] || fail "unsigned, but the release certificate $expected is expected"
-  echo "unsigned (it cannot be installed; sign it with the release key, then run this again)"
-else
-  printf '%s\n' "$verify" >&2
-  fail "apksigner could not verify $APK"
-fi
+check_certificate
 
 echo "== release-check passed =="
 echo "SHA-256 $(sha256sum "$APK" | cut -d' ' -f1)  $(basename "$APK")"
