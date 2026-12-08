@@ -250,3 +250,29 @@ means no phase is committed to it; **Closed** needs nothing.
    --force` once where Maven Central is reachable; a `tests: FAILED` there is an upstream bug to report.
 8. **A real-phone run.** The real-Anytype run used an x86_64 emulator. The arm64 APK the owner asked for is the device
    check of the same flow (Add Anytype, approve, a call, revoke).
+
+## Phase wrap-up: controller ledger (copied before the workspace was deleted, 2026-12-08)
+
+### Every ledger ruling, in order
+
+- Ruling: adopt every proposed ruling in preflight.md. F6 note: the session proxy lists maven.pkg.github.com among injected-credential hosts and an unauthenticated probe returned "package does not exist" (not 401), so Task 1 records the cloud result once; declaring the repo stays gated per F6 — cost if wrong: cloud builds use the local repo.
+- Ruling: owner asked to start Task 1 while Phase 4 wraps up (2026-12-08). Split Task 1: part A now (scripts/anytype-client.sh, the standalone library build to ~/.cache/pidroid-anytype/m2, ui/android Gradle repo wiring, dependency); part B after Task 12 commits (scripts/test.sh and emulator-selftest.sh --if-missing hooks). Waiting findings F5, F8, F9, F13, F14 re-checked before Tasks 4, 5, 9, 10 — cost if wrong: a merge fix in part B.
+- Ruling: the library's own unit tests stay unrun for now (Maven Central 429 ×4 on robolectric nativeruntime) — they are upstream's tests of upstream code; PiDroid's Tasks 7/9/10 test the integration; retry `scripts/anytype-client.sh --force` at phase end — cost if wrong: an upstream bug surfaces in PiDroid's own tests instead.
+- - F9: all = 48 (Phase 4 end record), ui = 37 at Phase 4 end (preflight said 38 — Ruling: Task 10 takes ui from the Phase 4 end record, 37 + this phase's journeys — cost if wrong: a wrong count in the plan text).
+- Owner (2026-12-08): build an APK for the owner to test when the Anytype phase is done → phase-end deliverable (x86_64 + arm64 debug or release? Ruling: arm64-v8a release-config APK signed with the debug key, plus x86_64, sent via SendUserFile — owner tests on a phone; cost if wrong: one rebuild).
+- Ruling: carry Minor 2 (attach joining an unattached connect loses retry state) into Task 4, which wires attach; carry Minor 1 (hop_failed not tied to the key/port it hit) into Task 5, which calls hop_failed with the hop's generation; accept Minor 4 (a new connect waits out a hung older one, up to 55 s) as a decision for the owner — never two binds in flight — cost if wrong: up to 55 s delay after a settings change during a hung bind. Minors 3, 5, 6 → final review.
+- Ruling: round 1 fixes I1 (drop_key on leaving Ready for any non-Ready state; test reconnect_while_ready_drops_endpoint) plus M1 (serialize notice add/dismiss), M2 (send endpoint_changed unconditionally after first boot), M3 (debug_assert Arc::ptr_eq anytype/mcp) — cheap and in the same code; M4, M5 → final review — cost if wrong: a slightly larger round.
+- Ruling: the remote flakes are not parked — they come from Task 4/5 code and would fail phase-end runs; after Task 5's review, the round (or a dedicated debug step by the Task 5 implementer) diagnoses them with systematic-debugging before Task 6 — cost if wrong: one extra round.
+- Ruling: accept implementer Decision 5 (check_port failing code returns the new state's line, within the Copy template) — cost if wrong: a copy tweak. Round 1 fixes I1 + Minors 1 (ticket carries an install counter/key digest), 2, 3 ("Reconnecting…." punctuation), 4 (await stop), 5 (collides_with uses the reaches rule), and diagnoses the remote-parallel flakes with systematic-debugging (root cause + fix, or evidence it is a rig artifact) — all in code this task owns; Minor 6 → final review — cost if wrong: a longer round.
+- Ruling: accept Decision 1 (the Cooldown text only for a fast refusal; a fast approval is success, not a cooldown) — cost if wrong: one copy condition. Accept "Add Anytype" as a top-of-list button, shown as an owner placement item. Minors 2 (stale cooldown line), 3 (empty-package guard), 5 (no retry after a failed auto-save) and the untestable 1 s boundary → final review.
+- Ruling: keep UI_ONLY / PIDROID_ONLY (opt-in single-journey runs; defaults unchanged; useful for later phases) — cost if wrong: two small reverts. Minor 2 (post-rotate call asserts nothing; raw Connection refused text) → final review with the copy question.
+- Ruling: one fix wave for I1 (a)–(c), I2, M1, M2, M4, M5, M6 — all small and in this phase's code; M3 (pre-existing, broad) and the reviewer's "can wait" items → Phase 4b carries recorded in RULINGS — cost if wrong: one more round in 4b.
+- Ruling: park N1–N3 as Phase 4b carries (no second fix wave; all display-only) — cost if wrong: a missing cooldown hint or a less specific reason line until 4b.
+- Ruling: run PIDROID_REQUIRE_AUDIT=1 scripts/test.sh once more after the APK build, because the fix wave changed test.sh (M6) after the phase-end run — cost if wrong: ~30 min.
+
+### After the final review
+
+- Final review (opus): with fixes — I1 raw transport text, I2 deferred table. Fix wave 97f1d7a, f522daf, 3f5ff30, 6660d23, baa169f; scoped re-review: all addressed, no new Critical/Important.
+- Parked to Phase 4b: N1 cooldown line can be cleared by a late `connecting` update; N2 the removal remap can replace a more specific Copy with "Reconnecting…"; N3 two hand-formatted spots in frb_hidden modules.
+- Final `PIDROID_REQUIRE_AUDIT=1 scripts/test.sh` after the fix wave: PASS (remote pass 98/1 skipped, Flutter 463, Anytype manifest checks pass).
+- Owner APK: arm64 release config, debug-signed, `app.pidroid.dev`, from baa169f, SHA-256 1512b6a39dea4d2c5d76d44df0f6a450d9c466d43b25343cbf94eb213caf506f.
