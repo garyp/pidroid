@@ -45,6 +45,7 @@ import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/settings/anytype_view.dart';
 import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/package_review_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
@@ -62,7 +63,7 @@ import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 37;
+const _expected = 38;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -573,9 +574,20 @@ void _report(IntegrationTestWidgetsFlutterBinding binding, {bool end = false}) {
   }
 }
 
+/// `--dart-define=PIDROID_ONLY=<test>,<test>` (from the run's driver:
+/// `UI_ONLY=<test>,<test> scripts/emulator-selftest.sh ui`): only these tests run, in their
+/// usual order, so a new journey can run with just the ones it builds on (say
+/// `set_key_boots,anytype_fake`). Unset: every test.
+const _onlyDefine = String.fromEnvironment('PIDROID_ONLY');
+final Set<String>? _only = _onlyDefine.isEmpty
+    ? null
+    : {for (final n in _onlyDefine.split(',')) n.trim()};
+
 /// [body] as a test that [_report] logs once the framework has judged it. An exception the
-/// framework caught while the body ran (a build or layout error) fails it too.
+/// framework caught while the body ran (a build or layout error) fails it too. Not registered
+/// when [_only] leaves it out.
 void pidroidTest(String name, Future<void> Function(WidgetTester) body) {
+  if (_only != null && !_only!.contains(name)) return;
   _names.add(name);
   testWidgets(name, (tester) async {
     final watch = Stopwatch()..start();
@@ -1306,7 +1318,10 @@ void main() {
   setUp(() => _report(binding));
   tearDownAll(() {
     _report(binding, end: true);
-    _log('SELFTEST DONE passed=$_passed failed=$_failed expected=$_expected');
+    _log(
+      'SELFTEST DONE passed=$_passed failed=$_failed '
+      'expected=${_only?.length ?? _expected}',
+    );
   });
 
   // After `export_restore` ended the first process: only its continuation (C: the counts so
@@ -3125,6 +3140,132 @@ void journeys() {
         'to ${after.provider}/${after.modelId}',
       );
     }
+  });
+
+  pidroidTest('anytype_fake', (tester) async {
+    // J47 (Anytype phase Task 9): Anytype through the debug APK's in-APK fake bridge
+    // (`app.pidroid.debug.anytype`: a service on the bridge's BIND action, an approval screen
+    // with one armed `Allow`, and a loopback MCP server in Rust, debug op `anytypeFake`). The
+    // debug core pins this APK's own certificate, so Add Anytype finds PiDroid itself. It walks
+    // the add, the approval through Anytype's screen (a DRIVE tap), the read-only opt-in, `find`
+    // and `read` from the agent, and a reconnect after the fake moves its port, where the pins
+    // and the opt-in survive (no card).
+    await startApp(tester);
+    await openSettings(tester, 'MCP servers');
+    await tap(tester, find.text('Add Anytype'));
+    final tile = mcpTile('anytype');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: tile,
+        matching: find.text('Anytype has not allowed PiDroid yet.'),
+      ),
+      timeout: const Duration(seconds: 60),
+    );
+    // The sheet has closed, and the button is gone: one Anytype server at most.
+    await waitUntil(
+      tester,
+      () => find.text('Add Anytype').evaluate().isEmpty,
+      'Add Anytype gone once an Anytype server exists',
+    );
+    await tap(tester, tile);
+    await tester.pump(
+      const Duration(milliseconds: 400),
+    ); // the route transition
+    final view = find.byType(AnytypeView);
+    final allow = find.widgetWithText(FilledButton, 'Allow PiDroid in Anytype');
+    await waitFor(tester, allow);
+    await waitUntil(
+      tester,
+      () => tester.widget<FilledButton>(allow.first).onPressed != null,
+      'Allow PiDroid in Anytype armed',
+    );
+    final away = _lifecycle.away;
+    // The fake's screen arms its Allow 600 ms after it shows; the drive's tap waits longer.
+    drive('sleep 1 ; tap Allow');
+    await tapAway(tester, allow);
+    await awayAndBack(tester, away);
+    await waitFor(
+      tester,
+      find.descendant(of: view, matching: find.text('Connected · 2 tools')),
+      timeout: const Duration(seconds: 60),
+    );
+    // Every tool asks until the user allows read-only tools on the server view (Phase 4 F5).
+    final readOnly = find.byKey(const ValueKey('readOnlyAuto'));
+    await scrollTo(tester, readOnly, view);
+    await setSwitch(tester, 'Allow read-only tools without asking', true);
+    for (final tool in ['find', 'read']) {
+      final row = find.byKey(ValueKey('tool:$tool'));
+      await scrollTo(tester, row, view);
+      await waitFor(
+        tester,
+        find.descendant(
+          of: row,
+          matching: find.text(
+            'Runs without asking (the server marks it read-only)',
+          ),
+        ),
+      );
+    }
+    await settledBack(tester); // the server view
+    await settledBack(tester); // MCP servers
+
+    await openNewConversation(tester);
+    final conversation = _conv!.conversationId;
+    var before = await callTool(tester, 'tool_search', {
+      'query': 'anytype find',
+    });
+    await answerWithoutCard(tester, before, 'Tool result');
+    Future<void> findJ47() async {
+      final before = await callTool(tester, 'mcp__anytype__find', {
+        'query': 'J47',
+      });
+      await answerWithoutCard(tester, before, '1. J47 page');
+      if (!_answers().last.contains('Tool result')) {
+        throw StateError('find answered "${_answers().last}"');
+      }
+    }
+
+    await findJ47();
+    before = await callTool(tester, 'mcp__anytype__read', {'object': '1'});
+    await answerWithoutCard(tester, before, '1 body');
+
+    // The fake moves to a new port, as Anytype does when its account restarts. The next call
+    // meets the closed port: it may fail (the key is dropped first and the link reconnects).
+    Future<Map<String, Object?>> fake(String op) async {
+      final out = await _debug.invokeMethod<String>('debugCall', {
+        'op': 'anytypeFake',
+        'args': jsonEncode({'op': op}),
+      });
+      final json = jsonDecode(out ?? '{}') as Map<String, Object?>;
+      if (out == null || json.containsKey('error')) {
+        throw StateError('anytypeFake $op: $out');
+      }
+      return json;
+    }
+
+    final oldPort = (await fake('status'))['port'];
+    final newPort = (await fake('rotate'))['baseUrl'];
+    if (oldPort == null || '$newPort'.endsWith(':$oldPort')) {
+      throw StateError('the fake did not move from port $oldPort ($newPort)');
+    }
+    before = await callTool(tester, 'mcp__anytype__find', {'query': 'J47'});
+    await answerWithoutCard(tester, before, '');
+    _log('INFO anytype_fake: the call after the move: ${_answers().last}');
+    await openSettings(tester, 'MCP servers');
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('Connected · 2 tools')),
+      timeout: const Duration(seconds: 60),
+    );
+    await settledBack(tester); // MCP servers
+    await goTo(tester, 'Chat');
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == conversation,
+      "J47's conversation shown",
+    );
+    await findJ47();
   });
 
   pidroidTest('sign_in_openrouter', (tester) async {

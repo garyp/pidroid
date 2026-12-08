@@ -2532,3 +2532,148 @@ mod lifecycle {
         within("shutdown", app.shutdown()).await.unwrap();
     }
 }
+
+// ---- Task 9: the debug APK's in-APK fake bridge (`anytypeFake`, journey J47) ----
+
+/// One HTTP/1.1 POST to `127.0.0.1:<port><path>` with `body` and the extra `headers`; the
+/// status, the response headers (lowercase names) and the body. Plain std: the fake's ops block
+/// on their own runtime, so this test runs outside any Tokio runtime.
+fn fake_post(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, Vec<(String, String)>, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr(port)).expect("connect to the fake");
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\n\
+         content-type: application/json\r\naccept: application/json, text/event-stream\r\n\
+         content-length: {}\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).unwrap();
+    let (head, body) = raw.split_once("\r\n\r\n").expect("an HTTP response");
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .expect("a status line");
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_owned()))
+        .collect();
+    (status, headers, body.to_owned())
+}
+
+/// The fake's `tools/list` names and read-only hints through `base_url` with `key`: an
+/// `initialize` for the session, then the list.
+fn fake_tools(port: u16, key: &str) -> Vec<(String, bool)> {
+    let bearer = format!("Bearer {key}");
+    let init = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"},
+    }})
+    .to_string();
+    let (status, headers, _) = fake_post(port, "/mcp/small", &[("authorization", &bearer)], &init);
+    assert_eq!(status, 200, "initialize");
+    let sid = headers
+        .iter()
+        .find(|(k, _)| k == "mcp-session-id")
+        .map(|(_, v)| v.clone())
+        .expect("a session id");
+    let list = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        .to_string();
+    let (status, _, body) = fake_post(
+        port,
+        "/mcp/small",
+        &[("authorization", &bearer), ("mcp-session-id", &sid)],
+        &list,
+    );
+    assert_eq!(status, 200, "tools/list: {body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    v["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["name"].as_str().unwrap().to_owned(),
+                t["annotations"]["readOnlyHint"] == serde_json::json!(true),
+            )
+        })
+        .collect()
+}
+
+/// The port of a fake answer's `baseUrl`, which must be exactly `http://127.0.0.1:<port>`
+/// (what the link accepts).
+fn fake_port(answer: &serde_json::Value) -> u16 {
+    let base = answer["baseUrl"].as_str().expect("baseUrl");
+    let got = pidroid_core::anytype::endpoint_addr(base).expect("a loopback base URL");
+    assert_eq!(base, format!("http://{got}"));
+    got.port()
+}
+
+#[test]
+fn anytype_fake_op_serves_small_tier() {
+    use pidroid_core::anytype::fake;
+    let status = fake::op("status").unwrap();
+    assert_eq!(status, serde_json::json!({"approved": false, "port": null}));
+
+    let a = fake::op("start").unwrap();
+    let port = fake_port(&a);
+    let key = a["key"].as_str().expect("key").to_owned();
+    assert_eq!(key.len(), 32);
+    assert!(key
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert_eq!(fake::op("start").unwrap(), a, "start is idempotent");
+    assert_eq!(
+        fake_tools(port, &key),
+        [("find".to_owned(), true), ("read".to_owned(), true)]
+    );
+    // No bearer, or another one: 401.
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    assert_eq!(fake_post(port, "/mcp/small", &[], init).0, 401);
+    assert_eq!(
+        fake_post(
+            port,
+            "/mcp/small",
+            &[("authorization", "Bearer test-key")],
+            init
+        )
+        .0,
+        401
+    );
+
+    // Approval: set, then cleared.
+    assert_eq!(fake::op("approve").unwrap()["approved"], true);
+    assert_eq!(
+        fake::op("status").unwrap(),
+        serde_json::json!({"approved": true, "port": port})
+    );
+    assert_eq!(fake::op("reset").unwrap()["approved"], false);
+
+    // Rotate: a new port, the same key; the old port refuses connects.
+    let b = fake::op("rotate").unwrap();
+    let new_port = fake_port(&b);
+    assert_ne!(new_port, port);
+    assert_eq!(b["key"], a["key"]);
+    assert_eq!(fake::op("start").unwrap(), b);
+    assert_eq!(fake::op("status").unwrap()["port"], new_port);
+    assert!(
+        std::net::TcpStream::connect(addr(port)).is_err(),
+        "the old port still accepts"
+    );
+    assert_eq!(fake_tools(new_port, &key).len(), 2);
+    assert!(fake::op("nope").is_err());
+}

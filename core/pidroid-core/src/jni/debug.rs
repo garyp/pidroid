@@ -133,6 +133,13 @@ struct BootArgs {
     preinstalled: bool,
 }
 
+/// `anytypeFake`: `start`, `rotate`, `approve`, `reset` or `status`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FakeArgs {
+    op: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectArgs {
@@ -449,6 +456,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
             Ok(json!({ "remote": remote }))
         }
         "turnTimes" => turn_times(core()?, parse(op, args)?),
+        // Task 9 (J47): the in-APK fake Anytype bridge's server and approved flag
+        // (`anytype::fake`); needs no core: `FakeBridgeService` may ask before the init.
+        "anytypeFake" => crate::anytype::fake::op(&parse::<FakeArgs>(op, args)?.op),
         "killRuntimeChild" => kill_runtime_child(core()?, parse(op, args)?),
         "debugCountValue" => debug_count_value(core()?),
         "suspended" => Ok(json!({ "suspended": core()?.app.debug_suspended() })),

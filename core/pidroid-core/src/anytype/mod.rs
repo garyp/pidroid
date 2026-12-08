@@ -6,6 +6,8 @@
 //! address the bridge answered ([`secret_binding`]). [`link::AnytypeLink`] runs the state
 //! machine (`DESIGN` "Connection state machine").
 
+#[cfg(feature = "test-hooks")]
+pub mod fake;
 pub mod link;
 
 use std::fmt;

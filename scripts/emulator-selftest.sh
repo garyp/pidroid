@@ -13,6 +13,9 @@
 # ui/integration_test/app_test.dart as its Dart entry point; the app is launched with no deep
 # link, runs the tests at once and logs them under the tag
 # `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
+# `UI_ONLY=<test>,<test>` (suite `ui`) builds the test with only those tests, in their usual
+# order (say `UI_ONLY=set_key_boots,anytype_fake` for J47 and the key it needs); the DONE line
+# then expects that many.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
 # not a test). Exits non-zero on any FAIL, on a missing DONE line, on a DONE line whose
@@ -88,6 +91,10 @@ echo "== build the debug APK (x86_64) ==" >&2
 GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
 if [ "$SUITE" = ui ]; then
   GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
+  if [ -n "${UI_ONLY:-}" ]; then
+    # Flutter's Gradle plugin takes each dart-define base64-encoded (a comma separates them).
+    GRADLE_ARGS+=("-Pdart-defines=$(printf 'PIDROID_ONLY=%s' "$UI_ONLY" | base64 -w0)")
+  fi
 fi
 "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2
 (cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug)

@@ -743,10 +743,39 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (`BuiltinProviderPage`, the model sheet, `ChatStatsLine`) → frb `set_provider_key`,
   `remove_provider_credential` → core egress (the key names the provider) → JS → mock.
 
+### J47. Anytype through the in-APK fake bridge
+
+- **Preconditions:** J46's data dir; no Anytype server yet. The debug APK carries a fake Anytype bridge in its debug
+  source set (`app.pidroid.debug.anytype`): `FakeBridgeService` on the bridge's `io.anytype.apibridge.BIND` action
+  (the library's AIDL, version 3), `FakeApprovalActivity` on `io.anytype.apibridge.APPROVE` (one `Allow`, armed
+  after 600 ms) and, in Rust, a loopback MCP server for Anytype's small tier (`/mcp/small`, read-only `find` and
+  `read`, an MCP session, a bearer key made once per process; `core/pidroid-core/src/anytype/fake.rs`, debug op
+  `anytypeFake` `start`, `rotate`, `approve`, `reset`, `status`). The debug core pins the APK's own signing
+  certificate (`DebugHooks.anytypeTestPin`), so `findInstalled` finds PiDroid itself; the release pin never does.
+- **Steps:** Settings → MCP servers → **Add Anytype** (one trusted package: saved at once as `anytype`). Open its
+  tile; **Allow PiDroid in Anytype**, then `DRIVE` `sleep 1 ; tap Allow` on the fake's screen. On the server view
+  turn on `Allow read-only tools without asking`; Back twice. A new conversation:
+  `pidroid-call:tool_search {"query":"anytype find"}`, `pidroid-call:mcp__anytype__find {"query":"J47"}`,
+  `pidroid-call:mcp__anytype__read {"object":"1"}`. Debug op `anytypeFake rotate` (the fake moves to a new port and
+  the old one refuses connects); one more `find`; Settings → MCP servers until the tile is connected; back to the
+  conversation; `find` again.
+- **Expected:** the tile shows `Anytype has not allowed PiDroid yet.` and **Add Anytype** is gone; after the tap the
+  server view shows `Connected · 2 tools`, and once read-only tools are allowed both `find` and `read` read `Runs
+  without asking (the server marks it read-only)`; `find` answers `Tool result:` holding `1. J47 page` and `read`
+  `1 body`, neither with a card. The call after the move may fail (the Agent-not-connected Copy or a connect
+  error; it is logged as `INFO`); the tile is `Connected · 2 tools` again and the last `find` answers `1. J47 page`
+  with no card (the pins and the opt-in survived the port change).
+- **Crosses:** UI (`AddAnytypeSheet`, `AnytypeView`, the armed Allow) → Pigeon `anytypeApprove` → Android
+  (`MainActivity`'s result launcher, `AnytypeHost`, `LibraryAnytypePort`, the library's bind and pin check, the
+  death watch) → the fake bridge → frb `anytype_approval_done` → core (the link, the key in memory only, egress to
+  exactly the live endpoint, reconnect on a refused hop) → JS (pi-mcp) → the fake's MCP server. It also shows that
+  cleartext loopback from Rust needs no network security config.
+
 ### J42. Sign in with OpenRouter
 
-- **Preconditions:** J46's data dir: **A** (J1) and **B** (J37) keyed, `lan` set up (J38), the two shared rows
-  keyless again (J46), the default an **A** model (J22); OpenRouter has no credential.
+- **Preconditions:** J47's data dir: **A** (J1) and **B** (J37) keyed, `lan` set up (J38), the two shared rows
+  keyless again (J46), the default an **A** model (J22), the `anytype` server connected (J47); OpenRouter has no
+  credential.
 - **Steps:** Settings → Providers → OpenRouter → `Sign in with OpenRouter`. Then `DRIVE` taps `Allow` in the
   browser, preceded by optional taps on Chrome's first-run buttons when present (`Use without an account`,
   `No thanks`, `Accept & continue`). The page shows `PiDroid is signed in to OpenRouter. You can close this tab.`,
@@ -963,6 +992,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J44 A sign-in that expires again | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | desktop and widget only (journey audit 2026-12-07): `signin_refresh.rs` `invalid_grant_expires`, `under_margin_refreshes_first`, `model_picker_test.dart` `sign_in_again_reason`, `providers_page_test.dart` `method_rows_per_status` (was `ui:sign_in_expired_again`) |
 | J45 Sign out of both | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_out_both` |
 | J46 Two built-in providers on one address | not (new in plan 2i; desktop `egress_routes.rs`, `providers_runtime.rs`) | `ui:provider_shared_origin` |
+| J47 Anytype through the in-APK fake bridge | not (new in the Anytype phase; desktop `anytype.rs`, `mcp_egress.rs`, widget tests in `anytype_test.dart`) | `ui:anytype_fake`; the real Anytype app: phase-end agent-driven run |
 
 ### Run notes
 
