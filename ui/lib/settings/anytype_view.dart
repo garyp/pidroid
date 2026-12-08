@@ -14,6 +14,11 @@ import 'settings_page.dart';
 const anytypeCooldownText =
     'Anytype did not show its approval. Wait half a minute and try again.';
 
+/// The line after a successful approval while no agent runs (the server settles `idle`, final
+/// review M4): neutral, not "Not connected".
+const anytypeAllowedText =
+    'Allowed. PiDroid connects when a conversation starts.';
+
 /// Copy: "Scope note".
 const anytypeScopeNote =
     'Anytype decides which spaces PiDroid can see and whether it can change them. '
@@ -54,7 +59,35 @@ class _AnytypeViewState extends State<AnytypeView>
     with McpServersLive<AnytypeView> {
   String? _error;
   bool _busy = false;
-  bool _cooldown = false;
+
+  /// A line the last approval left ([anytypeCooldownText] or [anytypeAllowedText]), shown only
+  /// while the server is in [_noteState]. It goes once the state moves on from it (final review
+  /// M5): at once when the server was in that state when the note was set, else (an allowed
+  /// approval still connecting) once it has shown or the state settles elsewhere.
+  String? _note;
+  String? _noteState;
+  bool _noteSeen = false;
+
+  void _setNote(String? text, String? state) {
+    _note = text;
+    _noteState = state;
+    _noteSeen = text != null && _server.anytypeState == state;
+  }
+
+  @override
+  void serversChanged(List<UiMcpServer> servers) {
+    if (_note == null) return;
+    final state = servers
+        .where((s) => s.name == widget.server.name)
+        .firstOrNull
+        ?.anytypeState;
+    if (state == _noteState) {
+      _noteSeen = true;
+    } else if (_noteSeen ||
+        !const {'connecting', 'approval-needed'}.contains(state)) {
+      _setNote(null, null);
+    }
+  }
 
   @override
   Gateway get gateway => widget.gateway;
@@ -113,7 +146,7 @@ class _AnytypeViewState extends State<AnytypeView>
     setState(() {
       _busy = true;
       _error = null;
-      _cooldown = false;
+      _setNote(null, null);
     });
     final watch = Stopwatch()..start();
     var ok = false;
@@ -133,9 +166,14 @@ class _AnytypeViewState extends State<AnytypeView>
     if (!mounted) return;
     setState(() {
       _busy = false;
-      // A refusal that comes back at once is Anytype's denial cooldown.
-      _cooldown = !ok && hostError == null && watch.elapsedMilliseconds < 1000;
       _error = hostError ?? doneError;
+      if (ok && _error == null) {
+        // With no agent running the server settles `idle`: not a failure.
+        _setNote(anytypeAllowedText, 'idle');
+      } else if (!ok && hostError == null && watch.elapsedMilliseconds < 1000) {
+        // A refusal that comes back at once is Anytype's denial cooldown.
+        _setNote(anytypeCooldownText, 'approval-needed');
+      }
     });
   }
 
@@ -213,8 +251,11 @@ class _AnytypeViewState extends State<AnytypeView>
     final s = _server;
     final state = s.anytypeState;
     final pkg = s.package ?? '';
+    final note = _note != null && state == _noteState ? _note : null;
+    final allowed = note == anytypeAllowedText;
     final reconnect =
         s.on_ &&
+        !allowed &&
         const {
           'idle',
           'failed',
@@ -232,8 +273,11 @@ class _AnytypeViewState extends State<AnytypeView>
           if (_error case final e?) ErrorLine(e),
           if (s.description.isNotEmpty) Text(s.description),
           const SizedBox(height: 8),
-          Text(anytypeLine(s), key: const ValueKey('anytypeLine')),
-          if (_cooldown) const Text(anytypeCooldownText),
+          Text(
+            allowed ? anytypeAllowedText : anytypeLine(s),
+            key: const ValueKey('anytypeLine'),
+          ),
+          if (note != null && !allowed) Text(note),
           const SizedBox(height: 8),
           if (s.on_ && state == 'approval-needed')
             ArmedButtons(

@@ -41,12 +41,16 @@ mixin McpServersLive<T extends StatefulWidget> on State<T> {
   String? loadError;
   StreamSubscription<List<UiMcpServer>>? _sub;
 
+  /// Called (inside `setState`) with each list the stream delivers, before it is shown.
+  void serversChanged(List<UiMcpServer> servers) {}
+
   /// A later list clears an earlier load error; nothing changes once the page is gone.
   void startWatching() {
     _sub = gateway.watchMcpServers().listen(
       (l) {
         if (!mounted) return;
         setState(() {
+          serversChanged(l);
           servers = l;
           loadError = null;
         });

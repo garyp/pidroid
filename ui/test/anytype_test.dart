@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/anytype_sheet.dart';
 import 'package:pidroid/settings/anytype_view.dart';
+import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/arming.dart';
@@ -279,6 +280,66 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(anytypeCooldownText), findsOneWidget);
     expect(g.calls, contains('anytypeApprovalDone(anytype, false)'));
+  });
+
+  testWidgets('cooldown_line_goes_when_the_state_changes', (tester) async {
+    // Final review M5: the cooldown line belongs to the state it was shown in.
+    final g = FakeGateway();
+    final host = FakeHost()..nextApprove = false;
+    await pumpView(
+      tester,
+      g,
+      host,
+      anytype(state: 'approval-needed', line: 'x'),
+    );
+    await arm(tester);
+    await tester.tap(find.text('Allow PiDroid in Anytype'));
+    await tester.pumpAndSettle();
+    expect(find.text(anytypeCooldownText), findsOneWidget);
+    g.mcpServersController.add([anytype(state: 'connecting', line: 'y')]);
+    await tester.pumpAndSettle();
+    expect(find.text(anytypeCooldownText), findsNothing);
+    g.mcpServersController.add([anytype(state: 'approval-needed', line: 'x')]);
+    await tester.pumpAndSettle();
+    expect(find.text(anytypeCooldownText), findsNothing);
+  });
+
+  testWidgets('allowed_with_no_agent_reads_as_allowed', (tester) async {
+    // Final review M4: a successful approval with no agent running settles `idle`; the page
+    // says so plainly, with no failure line and no Reconnect, until the state moves on.
+    final g = FakeGateway();
+    await pumpView(
+      tester,
+      g,
+      FakeHost(),
+      anytype(state: 'approval-needed', line: 'x'),
+    );
+    await arm(tester);
+    await tester.tap(find.text('Allow PiDroid in Anytype'));
+    await tester.pumpAndSettle();
+    expect(g.calls, contains('anytypeApprovalDone(anytype, true)'));
+    g.mcpServersController.add([
+      anytype(state: 'connecting', line: 'Connecting…'),
+    ]);
+    await tester.pumpAndSettle();
+    g.mcpServersController.add([anytype(state: 'idle', line: 'Not connected')]);
+    await tester.pumpAndSettle();
+    expect(find.text(anytypeAllowedText), findsOneWidget);
+    expect(find.text('Not connected'), findsNothing);
+    expect(find.text('Reconnect'), findsNothing);
+    expect(find.byType(ErrorLine), findsNothing);
+    // The agent starts: the note goes, and the usual line follows the state.
+    g.mcpServersController.add([
+      anytype(state: 'connecting', line: 'Connecting…'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text(anytypeAllowedText), findsNothing);
+    expect(find.text('Connecting…'), findsOneWidget);
+    // A later `idle` is "Not connected" again.
+    g.mcpServersController.add([anytype(state: 'idle', line: 'Not connected')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Not connected'), findsOneWidget);
+    expect(find.text('Reconnect'), findsOneWidget);
   });
 
   testWidgets('approve_host_error_shown_and_rust_told', (tester) async {
