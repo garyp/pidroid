@@ -101,6 +101,32 @@ var _drives = 0;
 /// driver runs them within a few seconds, and the caller waits for their effect.
 void drive(String commands) => _log('DRIVE ${++_drives} $commands');
 
+/// The approval and install cards [_cardLine] has logged, per event (`shown`, `answered`).
+final _cardsLogged = <String>{};
+
+/// Logs `CARD <event> <kind> <id>` once per card and event, for the run's driver to count per
+/// journey (W16; scripts/emulator-selftest.sh writes the table to docs/perf/): `<kind>` is the
+/// tool that asked on an approval card, `extension` or `skill` on an install card. The id makes
+/// a line that a re-followed log brings again count once.
+void _cardLine(WidgetTester tester, Finder card, String event) {
+  final w = tester.widget(card.first);
+  final (kind, id) = switch (w) {
+    ApprovalCard(:final approval) => (approval.tool, approval.id),
+    ExtensionCard(:final proposal) => ('extension', proposal.id),
+    SkillCard(:final proposal) => ('skill', proposal.id),
+    _ => (w.runtimeType.toString(), '${identityHashCode(w)}'),
+  };
+  final line = 'CARD $event ${kind.replaceAll(RegExp(r'\s+'), '_')} $id';
+  if (_cardsLogged.add(line)) _log(line);
+}
+
+/// Logs [card] as answered (W16) after the test answered it outside [answerCard] (a tap on its
+/// own buttons, or the notification's action through a drive). Call it while the card shows.
+void cardAnswered(WidgetTester tester, Finder card) {
+  _cardLine(tester, card, 'shown');
+  _cardLine(tester, card, 'answered');
+}
+
 /// Counts the app leaving the foreground (any state but `resumed`).
 class _Lifecycle with WidgetsBindingObserver {
   int away = 0;
@@ -253,7 +279,11 @@ Future<void> answerWithoutCard(
     'an answer holding "$text"',
     timeout: const Duration(seconds: 30),
   );
-  if (asked) throw StateError('an approval card showed before "$text"');
+  if (asked) {
+    final card = find.byType(ApprovalCard);
+    if (card.evaluate().isNotEmpty) _cardLine(tester, card, 'shown');
+    throw StateError('an approval card showed before "$text"');
+  }
 }
 
 /// [finder] inside the open bottom sheet (the model picker).
@@ -361,6 +391,7 @@ Future<Finder> cardWith(WidgetTester tester, String text) async {
     matching: find.byType(ApprovalCard),
   );
   await waitFor(tester, card);
+  _cardLine(tester, card, 'shown');
   return card.first;
 }
 
@@ -378,6 +409,7 @@ Future<void> answerCard(
   if (scope != null) {
     await tap(tester, find.descendant(of: card, matching: find.text(scope)));
   }
+  _cardLine(tester, card, 'answered');
   await tap(
     tester,
     find.descendant(
@@ -394,6 +426,7 @@ Future<void> answerCard(
 /// waits out its arming (W3 C2): [Arming.delay] and one frame. Its buttons take no tap before.
 Future<void> waitArmed(WidgetTester tester, Finder card) async {
   await waitFor(tester, card, timeout: const Duration(seconds: 5));
+  _cardLine(tester, card, 'shown');
   await Scrollable.ensureVisible(tester.element(card.first), alignment: 1);
   await tester.pump();
   await tester.pump(Arming.delay);
@@ -740,6 +773,7 @@ Future<void> allowOnce(WidgetTester tester, Finder card) async {
   );
   if (once.evaluate().isNotEmpty) {
     await waitArmed(tester, card);
+    _cardLine(tester, card, 'answered');
     await tap(tester, once);
   } else {
     await answerCard(tester, card, 'Allow', scope: 'Once');
@@ -1435,6 +1469,7 @@ void main() {
       find.descendant(of: card, matching: anyText('/files/notes.md')),
     );
     await waitArmed(tester, card);
+    cardAnswered(tester, card);
     await tap(
       tester,
       find.descendant(
@@ -1815,6 +1850,7 @@ void journeys() {
       timeout: const Duration(seconds: 5),
     );
     await waitArmed(tester, card);
+    cardAnswered(tester, card);
     await tap(
       tester,
       find.descendant(
@@ -1886,6 +1922,7 @@ void journeys() {
       );
     }
     await waitArmed(tester, install);
+    cardAnswered(tester, install);
     await tap(
       tester,
       find.descendant(
@@ -2072,6 +2109,7 @@ void journeys() {
       timeout: const Duration(seconds: 5),
     );
     await waitArmed(tester, install);
+    cardAnswered(tester, install);
     await tap(
       tester,
       find.descendant(
@@ -2437,7 +2475,7 @@ void journeys() {
       'path': allowed,
       'content': 'from the shade',
     });
-    await cardWith(tester, allowed);
+    cardAnswered(tester, await cardWith(tester, allowed));
     var away = _lifecycle.away;
     drive('home ; sleep 1 ; shade ; press Allow once ; back ; launch');
     await waitOffscreen(

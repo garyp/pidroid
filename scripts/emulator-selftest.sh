@@ -5,6 +5,7 @@
 #     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
+#   scripts/emulator-selftest.sh --cards <log> [<out.md>]   # the card table from a saved `ui` log
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
 # with it installed, grants POST_NOTIFICATIONS, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
@@ -18,7 +19,10 @@
 # then expects that many.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
-# not a test). Exits non-zero on any FAIL, on a missing DONE line, on a DONE line whose
+# not a test). A passing `ui` run writes the approval cards each test showed and answered (W16, the
+# integration test's `CARD shown|answered <kind> <id>` lines) as a table to $CARDS_OUT (default
+# docs/perf/<UTC date>-cards.md); `--cards` writes the same table from a saved log of the run's
+# printed lines (stdout), to <out.md> or stdout, and starts nothing. Exits non-zero on any FAIL, on a missing DONE line, on a DONE line whose
 # passed + failed is not its expected test count (a test lost across a resume), on a crash of the app
 # (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
@@ -51,6 +55,64 @@
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
 # Claude cloud session the proxy injects the real key, so a dummy one is set (CLAUDE.md).
 set -euo pipefail
+
+# The W16 card table (markdown) from the printed test lines in $1, for commit $2. A test's lines come
+# before its `PASS <name>` or `FAIL <name>` line, which the integration test logs as the next test
+# starts; lines that come again (a re-followed log) count once.
+card_table() {
+  node -e '
+    const [file, commit] = process.argv.slice(1);
+    const seen = new Set();
+    const rows = [];
+    let shown = 0, answered = 0, kinds = new Map();
+    const flush = (name) => {
+      if (shown || answered || name) rows.push({ name: name ?? "(after the last test)", shown, answered, kinds });
+      shown = 0; answered = 0; kinds = new Map();
+    };
+    for (const line of require("fs").readFileSync(file, "utf8").split("\n")) {
+      if (seen.has(line)) continue;
+      seen.add(line);
+      let m;
+      if ((m = /^CARD (shown|answered) (\S+) \S+$/.exec(line))) {
+        if (m[1] === "shown") shown++;
+        else { answered++; kinds.set(m[2], (kinds.get(m[2]) ?? 0) + 1); }
+      } else if ((m = /^(?:PASS|FAIL) ([A-Za-z0-9_]+)\b/.exec(line))) {
+        flush(m[1]);
+      }
+    }
+    flush(null);
+    const total = (k) => rows.reduce((n, r) => n + r[k], 0);
+    const out = [
+      "# Approval cards per journey (W16)",
+      "",
+      `The \`ui\` emulator run at ${commit}: the approval and install cards each test of`,
+      "`ui/integration_test/app_test.dart` showed and answered, counted by `scripts/emulator-selftest.sh` from the",
+      "test'"'"'s `CARD shown <kind>` and `CARD answered <kind>` lines (W16, data for the Phase 10 approval-fatigue review).",
+      "It counts the cards the journey answered: a card is logged when the test finds it (`cardWith`, `waitArmed`,",
+      "or one showing in `answerWithoutCard`) and when the test answers it (`answerCard`, `allowOnce`, `cardAnswered`,",
+      "including an answer from the notification shade). Cards a journey checks for and never answers count as shown only.",
+      "The kind is the tool that asked (approval cards) or `extension` / `skill` (install cards).",
+      "",
+      "| Test | Shown | Answered | Answered by kind |",
+      "|---|---:|---:|---|",
+      ...rows.map((r) => `| \`${r.name}\` | ${r.shown} | ${r.answered} | ${[...r.kinds].map(([k, n]) => `\`${k}\` ${n}`).join(", ")} |`),
+      `| **Total** (${rows.length} tests) | ${total("shown")} | ${total("answered")} | |`,
+      "",
+    ];
+    process.stdout.write(out.join("\n"));
+  ' "$1" "$2"
+}
+
+if [ "${1:-}" = "--cards" ]; then
+  if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+    echo "usage: $0 --cards <log> [<out.md>]" >&2
+    exit 2
+  fi
+  ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  table="$(card_table "$2" "$(git -C "$ROOT" rev-parse --short HEAD)")"
+  if [ $# -eq 3 ]; then echo "$table" >"$3"; else echo "$table"; fi
+  exit 0
+fi
 
 AFTER_TERMINATE=
 if [ "${1:-}" = "--after-terminate" ]; then
@@ -723,3 +785,8 @@ if [ $((PASSED + FAILED)) -ne "$EXPECTED" ]; then
   exit 1
 fi
 echo "$DONE" >&2
+if [ "$SUITE" = ui ]; then
+  CARDS_OUT="${CARDS_OUT:-$ROOT/docs/perf/$(date -u +%F)-cards.md}"
+  card_table "$LOG" "$(git -C "$ROOT" rev-parse --short HEAD)" >"$CARDS_OUT"
+  echo "cards per test: $CARDS_OUT" >&2
+fi
