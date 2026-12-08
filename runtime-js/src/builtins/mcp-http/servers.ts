@@ -41,6 +41,15 @@ export type McpServerEntry = {
 export const SESSION_RESTARTED =
   "The Anytype connection restarted, so the numbers from earlier find results no longer work. Run find again, or use full object ids.";
 
+/**
+ * The error of a call on the Anytype server whose connection was removed while it ran or before it started (Copy,
+ * "Agent, not connected", in the `Reconnecting` state: Rust's `AnytypeState::agent_text`). Rust removes the server when
+ * its link leaves `Ready` (a revoke, a port move, a lost listener), which closes the connection; the agent is told this,
+ * never pi-mcp's "MCP connection closed" (final review I1).
+ */
+export const ANYTYPE_NOT_CONNECTED =
+  "Anytype is not connected: Reconnecting… Ask the user to check Settings → MCP servers.";
+
 /** Timeout of each request (upstream `DEFAULT_TIMEOUT_SECONDS`, `runtime.js` L19). */
 export const REQUEST_TIMEOUT_MS = 60_000;
 /** Timeout of `initialize` (or `server/discover`): a server that does not answer it is down. */
@@ -127,6 +136,22 @@ export class McpConnection {
    * have run. A failed reconnect is an `McpNotConnectedError`.
    */
   async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    opts: { signal: AbortSignal; onProgress?: (text: string) => void },
+  ): Promise<CallToolResult> {
+    try {
+      return await this.callToolOn(name, args, opts);
+    } catch (error) {
+      // The Anytype server's connection was removed (its link left `Ready`): the agent gets the Copy.
+      if (this.entry.kind === "anytype" && this.closed) {
+        throw new McpNotConnectedError(ANYTYPE_NOT_CONNECTED, "closed");
+      }
+      throw error;
+    }
+  }
+
+  private async callToolOn(
     name: string,
     args: Record<string, unknown>,
     opts: { signal: AbortSignal; onProgress?: (text: string) => void },

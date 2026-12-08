@@ -516,6 +516,51 @@ test("not_connected_is_an_error_result", async () => {
   });
 });
 
+test("anytype_call_ended_by_removal_gets_the_copy", async () => {
+  // Final review I1 (b): Rust removes the Anytype server when its link leaves `Ready`; a call in flight then, and one
+  // made after, end with the "Anytype is not connected" Copy, never pi-mcp's "MCP connection closed".
+  assert.equal(m.ANYTYPE_NOT_CONNECTED, "Anytype is not connected: Reconnecting… Ask the user to check Settings → MCP servers.");
+  const results = {};
+  for (const kind of ["anytype", "http"]) {
+    const server = mcpServer();
+    let started;
+    const sent = new Promise(resolve => (started = resolve));
+    // `tools/call` hangs until its request is aborted, as a call to a listener that went away would.
+    const fetch = async (input, init = {}) => {
+      const body = typeof init.body === "string" ? init.body : "";
+      if (body.includes('"tools/call"')) {
+        started();
+        return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason)));
+      }
+      return server.fetch(input, init);
+    };
+    const { c } = connection(server, { kind, sessionScoped: kind === "anytype" }, fetch);
+    await c.connect();
+    const reg = m.mcpTool({
+      server: "docs",
+      tool: tool("echo"),
+      name: "mcp__docs__echo",
+      connection: c,
+      namer: m.createCallNamingFetch(fetch),
+      saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+    });
+    const inFlight = run(reg, { text: "x" }).then(
+      v => ({ ok: v.r }),
+      e => ({ thrown: e.message }),
+    );
+    await sent;
+    await c.close();
+    const after = await run(reg, { text: "y" });
+    results[kind] = { inFlight: await inFlight, after: after.r };
+  }
+  const copy = { output: [{ type: "text", text: m.ANYTYPE_NOT_CONNECTED }], details: { server: "docs", tool: "echo" }, isError: true };
+  assert.deepEqual(results.anytype.inFlight, { ok: copy });
+  assert.deepEqual(results.anytype.after, copy);
+  // Another server keeps pi-mcp's own text.
+  assert.ok(!JSON.stringify(results.http).includes("Anytype"), JSON.stringify(results.http));
+  assert.equal(results.http.after.output[0].text, 'MCP server "docs" is not connected: closed');
+});
+
 test("mcp_tool_execute_names_its_call_end_to_end", async () => {
   // As the built-in builds it (index.ts `add`): the connection's fetch is the namer's, so `execute`'s `tools/call` is
   // sent with a signal that follows the calling tool's signal, and nothing else is.

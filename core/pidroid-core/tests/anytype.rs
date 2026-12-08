@@ -411,8 +411,8 @@ async fn loss_drops_key_first() {
         assert!(has_key(&secrets));
         match how {
             "lost" => link.lost(ANYTYPE_DEFAULT_PACKAGE),
-            "unauthorized" => link.hop_failed(NAME, ticket, HopFailure::Unauthorized),
-            _ => link.hop_failed(NAME, ticket, HopFailure::Refused),
+            "unauthorized" => drop(link.hop_failed(NAME, ticket, HopFailure::Unauthorized)),
+            _ => drop(link.hop_failed(NAME, ticket, HopFailure::Refused)),
         }
         // Dropped before anything is scheduled, let alone connected.
         assert!(!has_key(&secrets), "{how}");
@@ -535,6 +535,30 @@ fn agent_text_punctuation() {
         AnytypeState::NotSignedIn.agent_text(),
         "Anytype is not connected: Open Anytype and sign in, then tap Reconnect. Ask the user to \
          check Settings → MCP servers."
+    );
+}
+
+/// The runtime's text for a call ended by the server's removal (`ANYTYPE_NOT_CONNECTED` in
+/// runtime-js `mcp-http/servers.ts`) is the Rust Copy for `Reconnecting`, word for word (final
+/// review I1).
+#[test]
+fn runtime_removal_text_is_the_copy() {
+    let ts = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../runtime-js/src/builtins/mcp-http/servers.ts"),
+    )
+    .unwrap();
+    let want = format!(
+        "\"{}\";",
+        AnytypeState::Reconnecting { attempt: 1 }.agent_text()
+    );
+    let at = ts
+        .find("export const ANYTYPE_NOT_CONNECTED =")
+        .expect("the constant");
+    assert!(
+        ts[at..].trim_start_matches(|c| c != '"').starts_with(&want),
+        "{}",
+        ts[at..].chars().take(200).collect::<String>()
     );
 }
 
@@ -2154,10 +2178,10 @@ mod lifecycle {
             Some(&rpc(2, "ping")),
             None,
         )
-        .await
-        .unwrap();
-        assert_eq!(head["status"], 401);
-        assert!(!has_key(&app).await, "the key outlived the 401's head");
+        .await;
+        // Final review I1: the agent is told the Copy, never the 401 head or body.
+        assert_eq!(head, Err(RECONNECTING.to_string()));
+        assert!(!has_key(&app).await, "the key outlived the 401");
         assert_eq!(link.installed(), None);
         assert_eq!(ready(&link).await, b.port());
         eventually_async("mcpChanged", || async { nudges(&app).await > told }).await;
@@ -2183,10 +2207,8 @@ mod lifecycle {
         a.stop_and_wait().await;
         let url = endpoint(port, "small").to_string();
         let got = post(&app, &url, &rpc(2, "ping")).await;
-        assert!(
-            matches!(&got, Err(e) if e.starts_with("Network:")),
-            "{got:?}"
-        );
+        // Final review I1: the Copy, never the transport text.
+        assert_eq!(got, Err(RECONNECTING.to_string()));
         assert!(!has_key(&app).await);
         assert_eq!(ready(&link).await, b.port());
         let (status, _) = post(&app, endpoint(b.port(), "small").as_str(), &init())

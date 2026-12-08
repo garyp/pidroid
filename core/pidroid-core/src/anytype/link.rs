@@ -585,20 +585,30 @@ impl AnytypeLink {
     /// review): a slow hop to an old endpoint, or to the same port before a reconnect, failing
     /// after the reconnect leaves the fresh key and the backoff alone; so does any failure while
     /// nothing is installed.
-    pub fn hop_failed(&self, server: &str, ticket: (SocketAddr, u64), why: HopFailure) {
-        {
+    ///
+    /// Returns what the failed hop is refused with: [`not_connected`] in the state the link is in
+    /// right after (read under the same lock, so a fast reconnect cannot make it "Connected").
+    pub fn hop_failed(
+        &self,
+        server: &str,
+        ticket: (SocketAddr, u64),
+        why: HopFailure,
+    ) -> EgressError {
+        let denied = {
             let mut g = self.lock();
             if !g.server.as_ref().is_some_and(|s| s.on && s.name == server) {
-                return;
+                return not_connected(&g.state);
             }
             if Self::ticket_of(&g) != Some(ticket) {
                 log::info!("anytype: a stale endpoint hop failed ({why:?}); ignored");
-                return;
+                return not_connected(&g.state);
             }
             log::info!("anytype: endpoint hop failed: {why:?}");
             self.drop_after_loss(&mut g);
-        }
+            not_connected(&g.state)
+        };
         self.publish();
+        denied
     }
 
     /// The installed endpoint's address and the number of the key install, while `Ready`: what

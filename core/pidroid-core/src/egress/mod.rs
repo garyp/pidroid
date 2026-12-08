@@ -1792,13 +1792,17 @@ impl Inner {
     }
 
     /// A hop to the Anytype endpoint failed as `why`: the link is told, for the ticket the hop
-    /// was readied under.
-    fn anytype_failed(&self, origin: &HopOrigin, why: HopFailure) {
-        if let (Some(link), Some(a)) = (&self.anytype, &origin.anytype) {
-            if let Some(ticket) = a.ticket {
-                link.hop_failed(&a.server, ticket, why);
-            }
-        }
+    /// was readied under. Returns what the hop is refused with: the link's "Anytype is not
+    /// connected" Copy in its new state (`DESIGN` Copy, "Agent, not connected"), never the
+    /// transport text or the 401 body. `None` only with no link.
+    fn anytype_failed(&self, origin: &HopOrigin, why: HopFailure) -> Option<EgressError> {
+        let link = self.anytype.as_ref()?;
+        Some(
+            match origin.anytype.as_ref().and_then(|a| Some((a, a.ticket?))) {
+                Some((a, ticket)) => link.hop_failed(&a.server, ticket, why),
+                None => link.not_connected(),
+            },
+        )
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -2287,8 +2291,12 @@ impl Inner {
                 Ok(Ok(r)) => Ok(r),
                 Ok(Err(e)) => {
                     // The Anytype listener is gone (refused) or dropped the connection (reset).
+                    // The agent is told the link's Copy ("Anytype is not connected: …"), never
+                    // the transport text.
                     if origin.anytype.is_some() && refused_or_reset(&e) {
-                        self.anytype_failed(origin, HopFailure::Refused);
+                        if let Some(denied) = self.anytype_failed(origin, HopFailure::Refused) {
+                            return Err(denied);
+                        }
                     }
                     Err(network(e))
                 }
@@ -2296,10 +2304,13 @@ impl Inner {
             },
             _ = cancel => Err(EgressError::Aborted("fetch was aborted".into())),
         };
-        // A 401 means the key is no longer good: dropped before the head reaches JS.
+        // A 401 means the key is no longer good: dropped before the head reaches JS, and the
+        // agent is told the link's Copy instead of the 401 body.
         if let Ok(r) = &res {
             if origin.anytype.is_some() && r.status() == StatusCode::UNAUTHORIZED {
-                self.anytype_failed(origin, HopFailure::Unauthorized);
+                if let Some(denied) = self.anytype_failed(origin, HopFailure::Unauthorized) {
+                    return Err(denied);
+                }
             }
         }
         res

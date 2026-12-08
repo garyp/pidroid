@@ -102,9 +102,11 @@ PiDroid 2.0.
   on, `spaces`, `find`, `read` and `describe` (as Anytype marks them) run with no card and can read any object
   Anytype lets PiDroid see.
 - **Only Anytype's MCP tools are available.** The agent cannot use Anytype's REST API.
-- **Right after Anytype restarts, changes its port or revokes PiDroid, the agent may see a raw connection error**
-  (for example "Connection refused" or "MCP connection closed") instead of PiDroid's "Anytype is not connected"
-  message. PiDroid reconnects or shows the state in Settings → MCP servers; ask the agent to try again.
+- **While PiDroid is reconnecting to Anytype, the agent may be told that an Anytype tool does not exist.** When
+  Anytype restarts, changes its port or revokes PiDroid, a call in progress gets PiDroid's "Anytype is not
+  connected" message. Until PiDroid is connected again, Anytype's tools are taken away, so a new call names a tool
+  the agent no longer has. PiDroid reconnects or shows the state in Settings → MCP servers; ask the agent to try
+  again.
 - **A local-network MCP server whose name points back at your own phone can reach Anytype's port.** A server you
   add with "On my local network" whose host name resolves to the phone itself (for example to `127.0.0.1`) is not
   stopped from sending requests to Anytype's port. It never receives the Anytype key, which PiDroid sends only on

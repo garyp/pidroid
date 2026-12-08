@@ -3231,7 +3231,8 @@ void journeys() {
     await answerWithoutCard(tester, before, '1 body');
 
     // The fake moves to a new port, as Anytype does when its account restarts. The next call
-    // meets the closed port: it may fail (the key is dropped first and the link reconnects).
+    // meets the closed port: the key is dropped, the link reconnects, and the agent is told the
+    // Copy "Anytype is not connected: …", never the transport error (final review I1).
     Future<Map<String, Object?>> fake(String op) async {
       final out = await _debug.invokeMethod<String>('debugCall', {
         'op': 'anytypeFake',
@@ -3251,7 +3252,14 @@ void journeys() {
     }
     before = await callTool(tester, 'mcp__anytype__find', {'query': 'J47'});
     await answerWithoutCard(tester, before, '');
-    _log('INFO anytype_fake: the call after the move: ${_answers().last}');
+    final moved = _answers().last;
+    _log('INFO anytype_fake: the call after the move: $moved');
+    if (!moved.contains(
+          'Anytype is not connected: Reconnecting… Ask the user to check Settings → MCP servers.',
+        ) ||
+        moved.contains('refused')) {
+      throw StateError('the call after the move answered "$moved"');
+    }
     await openSettings(tester, 'MCP servers');
     await waitFor(
       tester,
