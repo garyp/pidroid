@@ -307,7 +307,14 @@ class _ConversationPageState extends State<ConversationPage> {
           'Retrying at ${DateFormat.Hms().format(DateTime.fromMillisecondsSinceEpoch(at))}',
           style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
-      if (_live.failure case final failure?)
+      // A run the user stopped (Stop: Durable's `aborted`) is no failure: a calm line.
+      if (_live.failure case final failure? when isStopped(failure))
+        Text(
+          key: const ValueKey('stopped'),
+          'Stopped.',
+          style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        )
+      else if (_live.failure case final failure?)
         AgentContentFrame(
           key: const ValueKey('failure'),
           capped: false,
@@ -552,6 +559,15 @@ class _UserBubble extends StatelessWidget {
   }
 }
 
+/// Whether a run failure (`UiLive.failure`: `<reason>[: <detail>]`) is a run the user stopped:
+/// Durable's reason `aborted`.
+bool isStopped(String failure) =>
+    failure == 'aborted' || failure.startsWith('aborted: ');
+
+/// An assistant entry's error when the user stopped it (`UiItem.error`, Rust's ui feed:
+/// `stopReason` `aborted`).
+const stoppedError = 'stopped';
+
 class _Assistant extends StatelessWidget {
   const _Assistant({super.key, required this.text, this.error});
 
@@ -568,7 +584,18 @@ class _Assistant extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (text.isNotEmpty) SafeMarkdown(text),
-          if (error case final error?)
+          // A reply the user stopped (Stop: the runtime's `stopped`) is no error: a calm line.
+          if (error == stoppedError)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Stopped.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            )
+          else if (error case final error?)
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: SelectableText(

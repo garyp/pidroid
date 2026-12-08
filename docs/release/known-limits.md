@@ -86,9 +86,10 @@ PiDroid 2.0.
 - **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every
   request it makes goes through PiDroid's checks first. If that process crashes or Android stops it, PiDroid starts
   a new one and picks the work up again (at most once a minute on its own; otherwise at your next action).
-- **A conversation has no Stop button.** A reply runs until it finishes, stops to ask you, or reaches the daily
-  budget. To end one sooner, stop PiDroid from Android (Force stop in its app info, or Stop in the list of running
-  apps): that ends the AI process, and with it the reply.
+- **Stop ends a reply, sometimes by restarting the AI process.** While a reply runs, the send button in a
+  conversation becomes Stop. Stop asks the AI process to end the reply; if the reply has not ended within about
+  10 seconds (for example because code in that process was taken over and ignores the request), PiDroid discards
+  the process and starts a new one, which ends the reply.
 - **An extension that keeps setting timers can slow the AI down.** Each timer's code runs under a short time limit,
   but there is no limit on all of them together, so an extension that sets timers without end can keep the AI
   process busy and make replies slow or stall. PiDroid's own screens keep answering. Turn the extension off in

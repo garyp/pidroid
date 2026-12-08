@@ -92,7 +92,7 @@ void main() {
     expect(find.byType(ToolRow), findsOneWidget);
     expect(find.text('write'), findsOneWidget);
     expect(find.textContaining('path: /files/notes.md'), findsOneWidget);
-    expect(find.text('stopped'), findsOneWidget);
+    expect(find.text('Stopped.'), findsOneWidget);
     // Collapsed by default.
     expect(find.text('Wrote 5 bytes'), findsNothing);
     await tester.tap(find.byTooltip('Show output'));
@@ -387,6 +387,23 @@ void main() {
       find.text('Last run failed: provider: 529 overloaded'),
       findsOneWidget,
     );
+  });
+
+  // Phase 4b carry a: a reply and a run the user stopped show a calm `Stopped.`, not an error.
+  testWidgets('stopped_shows_calmly', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi'),
+        assistantItem('a1', 'Partly', error: 'stopped'),
+      ]),
+      state: live(failure: 'aborted'),
+    );
+    expect(find.text('Stopped.'), findsNWidgets(2));
+    expect(find.text('stopped'), findsNothing);
+    expect(find.textContaining('Last run failed'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Retry'), findsOneWidget);
   });
 
   testWidgets('retry_under_failure', (tester) async {

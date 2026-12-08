@@ -66,6 +66,9 @@ pub enum UiSubmitStatus {
     Failed,
     /// A surface's message became no turn ([`submit_ui_message`]).
     Dropped,
+    /// The user stopped the turn ([`stop_turn`]): the runtime's `Unanswered: aborted`. Not a
+    /// failure; the transcript shows it as `Stopped.`.
+    Stopped,
 }
 
 /// What [`submit`] and [`submit_ui_message`] return. An error thrown instead means nothing was
@@ -78,13 +81,17 @@ pub struct UiSubmitResult {
 }
 
 /// A submission's outcome for the UI: an `Unanswered: …` runtime error (the input was
-/// admitted, then the run failed) is `Failed`; every other error stays an error.
+/// admitted, then the run failed) is `Failed`, or `Stopped` when its reason is `aborted` (Stop);
+/// every other error stays an error.
 fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, AppError> {
     let status = match r {
         Ok(SubmitOutcome::Answered) => UiSubmitStatus::Answered,
         Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
         Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
         Err(e) => match super::app::run_failure(&e) {
+            Some(reason) if reason == "aborted" || reason.starts_with("aborted: ") => {
+                UiSubmitStatus::Stopped
+            }
             Some(error) => {
                 return Ok(UiSubmitResult {
                     status: UiSubmitStatus::Failed,
@@ -698,6 +705,14 @@ pub async fn stop_blocked_tasks(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.stop_blocked_tasks(id).await }).await
 }
 
+/// **Stop** in the composer while a turn runs: aborts conversation `conversation_id`'s work, and
+/// discards the runtime (as after a crash) if its turn has not ended within about 10 s. The
+/// stopped turn's submit then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws).
+/// `not_running` while PiDroid starts; `failed` for a conversation the runtime does not list.
+pub async fn stop_turn(conversation_id: String) -> Result<(), UiError> {
+    run(|app| async move { app.stop_turn(&conversation_id).await.map(|_| ()) }).await
+}
+
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
 /// is answered or parks. Throws `invalid` while it is busy, or with nothing to retry.
 pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> {
@@ -966,6 +981,25 @@ mod tests {
                 status: UiSubmitStatus::Failed,
                 error: Some("model_error: 500".into())
             }
+        );
+        // Stop: a calm `Stopped`, not a failure.
+        for stopped in [
+            "Error: Unanswered: aborted",
+            "Error: Unanswered: aborted: by the user",
+        ] {
+            assert_eq!(
+                submit_result(js(stopped)).unwrap(),
+                UiSubmitResult {
+                    status: UiSubmitStatus::Stopped,
+                    error: None
+                }
+            );
+        }
+        assert_eq!(
+            submit_result(js("Error: Unanswered: aborted_by_budget"))
+                .unwrap()
+                .status,
+            UiSubmitStatus::Failed
         );
         assert!(submit_result(js("Error: Busy: the conversation is busy")).is_err());
         assert!(submit_result(Err(AppError::NotRunning(AppStatus::Paused))).is_err());

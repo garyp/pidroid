@@ -38,7 +38,12 @@ class ComposerState {
   /// The chosen template's argument hint, shown as the field's hint text; null for the default.
   final ValueNotifier<String?> templateHint = ValueNotifier(null);
 
+  /// A send's turn is running (its `onSend` future has not completed): Send is **Stop** then.
+  /// Here, so a tab switch (Settings hides the composer) keeps it.
+  final ValueNotifier<bool> running = ValueNotifier(false);
+
   void dispose() {
+    running.dispose();
     text.dispose();
     attachments.dispose();
     skill.dispose();
@@ -74,6 +79,7 @@ class Composer extends StatefulWidget {
     required this.onAttach,
     required this.skills,
     required this.templates,
+    this.onStop,
   });
 
   final ComposerState state;
@@ -89,6 +95,11 @@ class Composer extends StatefulWidget {
     String? template,
   )
   onSend;
+
+  /// **Stop**, the send button while a turn runs ([ComposerState.running]): asks for the
+  /// running turn to end (its `onSend` future then completes). Null: no Stop (the button
+  /// shows disabled).
+  final Future<void> Function()? onStop;
 
   /// The skills as Settings lists them; the picker offers those whose state is `on`.
   final Future<List<UiSkill>> Function() skills;
@@ -214,6 +225,7 @@ class _ComposerWidgetState extends State<Composer> {
     _state.attachments.value = const [];
     _state.skill.value = null;
     _clearTemplate();
+    _state.running.value = true;
     try {
       await widget.onSend(text, files, skill, template);
     } catch (_) {
@@ -228,6 +240,22 @@ class _ComposerWidgetState extends State<Composer> {
         _state.template.value = template;
         _state.templateHint.value = hint;
       }
+    } finally {
+      _state.running.value = false;
+    }
+  }
+
+  /// A Stop already asked for and not yet answered: the button is disabled meanwhile.
+  bool _stopping = false;
+
+  Future<void> _stop() async {
+    final onStop = widget.onStop;
+    if (onStop == null || _stopping) return;
+    setState(() => _stopping = true);
+    try {
+      await onStop();
+    } finally {
+      if (mounted) setState(() => _stopping = false);
     }
   }
 
@@ -361,10 +389,22 @@ class _ComposerWidgetState extends State<Composer> {
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: 'Send',
-                icon: const Icon(Icons.send),
-                onPressed: _send,
+              // While a turn runs, Send becomes Stop; it returns when the turn ends.
+              ValueListenableBuilder(
+                valueListenable: _state.running,
+                builder: (context, running, _) => running
+                    ? IconButton(
+                        tooltip: 'Stop',
+                        icon: const Icon(Icons.stop),
+                        onPressed: widget.onStop == null || _stopping
+                            ? null
+                            : _stop,
+                      )
+                    : IconButton(
+                        tooltip: 'Send',
+                        icon: const Icon(Icons.send),
+                        onPressed: _send,
+                      ),
               ),
             ],
           ),

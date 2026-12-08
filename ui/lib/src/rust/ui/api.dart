@@ -278,6 +278,13 @@ Future<void> retryNotice({required PlatformInt64 id}) =>
 Future<void> stopBlockedTasks({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiStopBlockedTasks(id: id);
 
+/// **Stop** in the composer while a turn runs: aborts conversation `conversation_id`'s work, and
+/// discards the runtime (as after a crash) if its turn has not ended within about 10 s. The
+/// stopped turn's submit then returns [`UiSubmitStatus::Stopped`] (or, after a discard, throws).
+/// `not_running` while PiDroid starts; `failed` for a conversation the runtime does not list.
+Future<void> stopTurn({required String conversationId}) =>
+    RustLib.instance.api.crateUiApiStopTurn(conversationId: conversationId);
+
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
 /// is answered or parks. Throws `invalid` while it is busy, or with nothing to retry.
 Future<void> retryConversation({required String conversationId}) => RustLib
@@ -569,4 +576,8 @@ enum UiSubmitStatus {
 
   /// A surface's message became no turn ([`submit_ui_message`]).
   dropped,
+
+  /// The user stopped the turn ([`stop_turn`]): the runtime's `Unanswered: aborted`. Not a
+  /// failure; the transcript shows it as `Stopped.`.
+  stopped,
 }

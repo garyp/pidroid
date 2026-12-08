@@ -719,4 +719,70 @@ void main() {
       );
     }
   });
+
+  // Phase 4b carry a: while a turn runs, Send is Stop, which asks Rust to stop that
+  // conversation's turn; a stopped turn is no failure, and Send returns when it ends.
+  testWidgets('stop_while_running', (tester) async {
+    final turn = Completer<UiSubmitResult>();
+    final gateway = _TurnGateway(turn);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.pump();
+    expect(find.byTooltip('Stop'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(gateway.calls, contains('submit(hello)'));
+    expect(find.byTooltip('Send'), findsNothing);
+    expect(find.byTooltip('Stop'), findsOneWidget);
+    expect(find.byIcon(Icons.stop), findsOneWidget);
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pump();
+    expect(gateway.calls, contains('stopTurn(7)'));
+    turn.complete(const UiSubmitResult(status: UiSubmitStatus.stopped));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Stop'), findsNothing);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    expect(find.text('The turn failed; see the conversation.'), findsNothing);
+    expect(composerText(tester).text, isEmpty);
+  });
+
+  // A stop that discards the runtime ends the submit with an error: the user ended it, so it
+  // is neither reported nor put back.
+  testWidgets('stop_discard_not_reported', (tester) async {
+    final turn = Completer<UiSubmitResult>();
+    final gateway = _TurnGateway(turn);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pump();
+    turn.completeError(
+      const UiError(code: 'failed', message: 'The runtime restarted.'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Send'), findsOneWidget);
+    expect(find.text("Couldn't send that; try again."), findsNothing);
+    expect(composerText(tester).text, isEmpty);
+  });
+}
+
+/// A [FakeGateway] whose submit lasts until [turn] completes.
+class _TurnGateway extends FakeGateway {
+  _TurnGateway(this.turn);
+
+  final Completer<UiSubmitResult> turn;
+
+  @override
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+    String? skill,
+    String? template,
+  }) {
+    calls.add('submit($text)');
+    return turn.future;
+  }
 }

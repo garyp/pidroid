@@ -130,6 +130,13 @@ class _PidroidShellState extends State<PidroidShell> {
   /// Rust's last push showed no conversation (an empty id): with no default model stored, boot
   /// creates none (spec C5), so the first send starts one ([_send]).
   bool _noneShown = false;
+
+  /// The conversation the running send's turn went to (null: none running), for **Stop**.
+  String? _turn;
+
+  /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
+  /// throws), it is not reported as a failure.
+  bool _stopAsked = false;
   late final AppLifecycleListener _lifecycle;
 
   Gateway get _gateway => widget.gateway;
@@ -318,6 +325,7 @@ class _PidroidShellState extends State<PidroidShell> {
     String? template,
   ) async {
     setState(() => _tab = ShellTab.chat);
+    _stopAsked = false;
     var shown = _shown;
     Future<UiSubmitResult> submit() => _gateway.submit(
       text,
@@ -336,6 +344,7 @@ class _PidroidShellState extends State<PidroidShell> {
         _showing(shown);
         if (!mounted) return;
       }
+      _turn = shown ?? _current;
       result = shown == null
           ? await submit()
           : await withModelPick(
@@ -346,11 +355,33 @@ class _PidroidShellState extends State<PidroidShell> {
               host: widget.host,
             );
     } catch (e) {
+      // A stopped turn whose runtime was discarded throws; its input was admitted, and the
+      // user ended it: nothing to report or put back.
+      if (_stopAsked) return;
       _tell(sendFailure(e));
       rethrow;
+    } finally {
+      _turn = null;
     }
-    if (result.status == UiSubmitStatus.failed) {
+    // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
+    if (result.status == UiSubmitStatus.failed && !_stopAsked) {
       _tell('The turn failed; see the conversation.');
+    }
+  }
+
+  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]);
+  /// the send then completes. A refusal is reported.
+  Future<void> _stop() async {
+    final conversation = _turn;
+    if (conversation == null) return;
+    _stopAsked = true;
+    try {
+      await _gateway.stopTurn(conversation);
+    } catch (e) {
+      _tell(switch (e) {
+        UiError(code: 'not_running') => e.message,
+        _ => "Couldn't stop the reply; try again.",
+      });
     }
   }
 
@@ -545,6 +576,7 @@ class _PidroidShellState extends State<PidroidShell> {
               Composer(
                 state: _composer,
                 onSend: _send,
+                onStop: _stop,
                 onAttach: _attach,
                 skills: _gateway.skills,
                 templates: _gateway.promptTemplates,
