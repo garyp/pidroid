@@ -912,18 +912,48 @@ impl Drop for Agent {
 /// dismisses. Holds the agent only weakly; each call runs in its own task.
 struct AgentAnytypeHook {
     parts: std::sync::OnceLock<Weak<RwLock<Parts>>>,
-    policy: Weak<PolicyStore>,
     rt: tokio::runtime::Handle,
+    /// The notice changes, applied in order by one task ([`AgentAnytypeHook::new`]), so a
+    /// dismiss never overtakes the add before it and two quick revokes file one notice.
+    notices: tokio::sync::mpsc::UnboundedSender<(String, bool)>,
+    /// Test-only: how many `mcpChanged` the hook sent ([`Agent::debug_anytype_nudges`]).
+    #[cfg(feature = "test-hooks")]
+    nudges: std::sync::atomic::AtomicU32,
 }
 
 impl AgentAnytypeHook {
-    /// Files (`revoked`) or dismisses server `server`'s `AnytypeApprovalNeeded` notice.
+    /// A hook over `policy`; its notice task ends when the hook is dropped.
+    fn new(policy: Weak<PolicyStore>) -> Self {
+        let rt = tokio::runtime::Handle::current();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+        rt.spawn(async move {
+            while let Some((server, revoked)) = rx.recv().await {
+                let Some(policy) = policy.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    Self::apply_notice(&policy, &server, revoked)
+                })
+                .await;
+            }
+        });
+        Self {
+            parts: std::sync::OnceLock::new(),
+            rt,
+            notices: tx,
+            #[cfg(feature = "test-hooks")]
+            nudges: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// Files (`revoked`, unless one is open) or dismisses server `server`'s
+    /// `AnytypeApprovalNeeded` notice.
     fn notice(&self, server: &str, revoked: bool) {
-        let Some(policy) = self.policy.upgrade() else {
-            return;
-        };
-        let server = server.to_owned();
-        self.rt.spawn_blocking(move || {
+        let _ = self.notices.send((server.to_owned(), revoked));
+    }
+
+    fn apply_notice(policy: &PolicyStore, server: &str, revoked: bool) {
+        {
             let res = policy.notices().and_then(|open| {
                 let open: Vec<i64> = open
                     .into_iter()
@@ -949,7 +979,7 @@ impl AgentAnytypeHook {
             if let Err(e) = res {
                 log::warn!(target: "pidroid::agent", "the Anytype approval notice: {e}");
             }
-        });
+        }
     }
 }
 
@@ -967,6 +997,9 @@ impl AnytypeHook for AgentAnytypeHook {
                 log::warn!(target: "pidroid::agent", "telling the runtime Anytype changed: {e}");
             }
         });
+        #[cfg(feature = "test-hooks")]
+        self.nudges
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn ready(&self, server: &str) {
@@ -1070,6 +1103,10 @@ impl Agent {
         // The MCP endpoints egress matches (plan 2e Task 4); an unreadable store fails the
         // start rather than leave a server's URL unchecked.
         let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
+        debug_assert!(
+            Arc::ptr_eq(cfg.anytype.mcp(), &cfg.mcp),
+            "AgentConfig.anytype must install into AgentConfig.mcp"
+        );
         // The Anytype link takes the store's server before the first boot attaches it (F5).
         cfg.anytype
             .configure(AnytypeServer::of_store(&mcp_store.servers()));
@@ -1103,11 +1140,7 @@ impl Agent {
             core.clone(),
             credentials_changed(agent_ref.clone(), core),
         );
-        let anytype_hook = Arc::new(AgentAnytypeHook {
-            parts: std::sync::OnceLock::new(),
-            policy: Arc::downgrade(&policy),
-            rt: tokio::runtime::Handle::current(),
-        });
+        let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
         let settings = Settings {
             tokens,
             mcp: cfg.mcp,
@@ -1264,9 +1297,9 @@ impl Agent {
         // From now on the link's endpoint changes reach the runtime; one that came during the
         // first boot is told now.
         let _ = settings.anytype_hook.parts.set(Arc::downgrade(&parts));
-        if settings.anytype.installed().is_some() {
-            settings.anytype_hook.endpoint_changed();
-        }
+        // Whether or not an endpoint is installed now: a loss meanwhile is a change too
+        // (`mcpChanged` is cheap and idempotent).
+        settings.anytype_hook.endpoint_changed();
         let recovery = tokio::spawn(recover(
             settings.diag.clone(),
             Arc::downgrade(&settings),
@@ -1691,6 +1724,27 @@ impl Agent {
                 Ok::<_, SecretError>(all)
             })
             .expect("the stored secrets read");
+    }
+
+    /// Test-only: the names of the secrets egress applies now (sealed and ephemeral).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_egress_binding_names(&self) -> Vec<String> {
+        self.settings
+            .egress_secrets
+            .bindings()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    }
+
+    /// Test-only: how many times the Anytype link's endpoint changes were sent to the runtime
+    /// (`mcpChanged`).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_anytype_nudges(&self) -> u32 {
+        self.settings
+            .anytype_hook
+            .nudges
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Test-only: the model routes egress applies now.

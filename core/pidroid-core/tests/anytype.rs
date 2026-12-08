@@ -1160,6 +1160,85 @@ mod lifecycle {
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
+    /// A Settings Reconnect while `Ready` that does not end `Ready` drops the key and the
+    /// endpoint (fix round 1, I1): nothing installed, no `McpState` endpoint, no ephemeral key,
+    /// the runtime told. `APPROVAL_REQUIRED` there is a revoke: one notice; `Ready` dismisses it.
+    /// A `Failed` answer (here a malformed endpoint) also unbinds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reconnect_while_ready_drops_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
+        let has_key = || async {
+            app.with_agent(async |a| a.debug_egress_binding_names())
+                .await
+                .unwrap()
+                .iter()
+                .any(|n| n == "mcp-anytype")
+        };
+        let nudges = || async {
+            app.with_agent(async |a| a.debug_anytype_nudges())
+                .await
+                .unwrap()
+        };
+
+        let answers = [
+            (
+                Scripted::reply(code::APPROVAL_REQUIRED, None, None),
+                "approval-needed",
+            ),
+            (
+                Scripted::reply(code::OK, Some("http://10.0.0.1:80"), Some(KEY)),
+                "failed",
+            ),
+        ];
+        for (answer, name) in answers {
+            let port = ready(&link).await;
+            observed(&app).await;
+            assert!(mcp.endpoint_for(&endpoint(port, "small")).is_some());
+            assert!(has_key().await);
+            let told = nudges().await;
+            let closed = closes(&host);
+            host.script_seq(vec![answer]);
+            within("reconnect", app.reconnect_mcp_server(NAME))
+                .await
+                .unwrap();
+            assert_eq!(state(&link).name(), name);
+            assert_eq!(link.installed(), None, "{name}");
+            assert!(
+                mcp.endpoint_for(&endpoint(port, "small")).is_none(),
+                "{name}"
+            );
+            assert!(!has_key().await, "{name}: the key stayed");
+            assert!(nudges().await > told, "{name}: the runtime was not told");
+            assert!(listed(&app).await.is_empty());
+            if name == "approval-needed" {
+                eventually_async("one notice", || async {
+                    notices(&app, NoticeKind::AnytypeApprovalNeeded).await == 1
+                })
+                .await;
+            } else {
+                eventually("unbound", || closes(&host) > closed).await;
+            }
+            // Back to Ready: the notice goes.
+            within("reconnect", app.reconnect_mcp_server(NAME))
+                .await
+                .unwrap();
+            ready(&link).await;
+            eventually_async("no notice", || async {
+                notices(&app, NoticeKind::AnytypeApprovalNeeded).await == 0
+            })
+            .await;
+        }
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
     /// A revoke (the server was `Ready`, a reconnect finds `APPROVAL_REQUIRED`) files one
     /// `AnytypeApprovalNeeded` notice however often it is found; `Ready` dismisses it.
     #[tokio::test(flavor = "multi_thread")]

@@ -268,7 +268,12 @@ impl AnytypeLink {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Sets the state. Leaving `Ready` for any other state drops the key and the endpoint
+    /// first (fix round 1, I1): only `Ready` holds them. Callers [`Self::publish`] afterwards.
     fn set_state(&self, g: &mut Inner, st: AnytypeState) {
+        if !matches!(st, AnytypeState::Ready { .. }) {
+            self.drop_key(g);
+        }
         if g.state != st {
             log::info!("anytype: {} -> {}", g.state.name(), st.name());
             if let Some(name) = g.server.as_ref().map(|s| s.name.clone()) {
@@ -562,6 +567,11 @@ impl AnytypeLink {
         self.lock().last_addr
     }
 
+    /// The state the endpoint is installed into.
+    pub(crate) fn mcp(&self) -> &Arc<McpState> {
+        &self.mcp
+    }
+
     /// The installed endpoint's address and tier, while `Ready`.
     pub fn installed(&self) -> Option<(SocketAddr, AnytypeTier)> {
         self.lock().installed
@@ -616,6 +626,8 @@ impl AnytypeLink {
                     },
                 }
             };
+            // A connect started from `Ready` dropped the endpoint (`set_state`).
+            self.publish();
             match step {
                 Step::Done(s) => return (s, false),
                 Step::WaitOld(mut rx) => {
