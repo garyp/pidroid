@@ -24,7 +24,7 @@
 //! the server takes a token and in which header; a server whose `auth` is set but whose secret is
 //! missing (after a restore, or a URL change) shows `Token needed`.
 //!
-//! Another `version` is refused with "delete the data directory" (CLAUDE.md: no migration).
+//! Another `version` is refused with a "Clear storage" instruction (CLAUDE.md: no migration).
 //! Every change is written atomically (a synced temporary file renamed over the old one, then
 //! the directory synced) before it takes effect in memory: a failed write changes nothing.
 
@@ -88,7 +88,7 @@ pub enum McpError {
     #[error("{0}")]
     Invalid(String),
     /// Another `mcp.json` format (no migration: CLAUDE.md).
-    #[error("mcp.json version {0} is not supported; delete the data directory")]
+    #[error("mcp.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
     Version(u32),
     /// The file could not be read or written, or is not one this build wrote.
     #[error("{0}")]
@@ -479,7 +479,7 @@ pub(crate) fn check_config(bytes: &[u8]) -> Result<(), McpError> {
 fn parse(bytes: &[u8]) -> Result<Vec<McpServer>, McpError> {
     let corrupt = |why: String| {
         McpError::Io(format!(
-            "mcp.json is unreadable ({why}); delete the data directory"
+            "mcp.json is unreadable ({why}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
         ))
     };
     if bytes.len() > MAX_CONFIG_BYTES {

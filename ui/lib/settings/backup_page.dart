@@ -2,7 +2,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../gateway/gateway.dart';
 import '../host.dart';
+import '../src/rust/ui/api.dart' show UiError;
 import 'settings_page.dart';
 
 /// The plain pre-dialog before a restore (M11): the trusted confirmation is the native
@@ -10,15 +12,34 @@ import 'settings_page.dart';
 const restoreWarning =
     "Restore replaces all of PiDroid's data. PiDroid will close and reopen.";
 
+/// The action that puts back the copy of the conversations PiDroid made before an update
+/// changed how they are stored (R3); shown only when such a copy exists.
+const restorePreupdateLabel = 'Restore the copy from before the update';
+
+/// The confirmation before [restorePreupdateLabel] runs.
+const restorePreupdateWarning =
+    'Your conversations go back to how they were before the update; anything '
+    'since then is lost. Settings, permissions and files stay. PiDroid will restart.';
+
 /// Settings → Backup. **Export…** opens the system save picker first, and only then asks
 /// for the passphrase twice (J3): no passphrase exists while the picker is up. **Restore…**
 /// warns, then picks a file and hands over to the native restore screen.
 ///
 /// [resumeTarget] is a save target picked before the process died (the `export:<uri>`
 /// route): the page opens on the passphrase prompt for it.
+///
+/// When PiDroid kept a copy of the conversations from before an update
+/// ([Gateway.hasPreupdateCopy]), a third section offers [restorePreupdateLabel], after a
+/// confirmation; Rust closes the agent, puts the copy back and starts again.
 class BackupPage extends StatefulWidget {
-  const BackupPage({super.key, required this.host, this.resumeTarget});
+  const BackupPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+    this.resumeTarget,
+  });
 
+  final Gateway gateway;
   final Host host;
   final String? resumeTarget;
 
@@ -31,9 +52,13 @@ class _BackupPageState extends State<BackupPage> {
   String? _error;
   bool _busy = false;
 
+  /// A copy from before an update exists (read once when the page opens).
+  bool _preupdateCopy = false;
+
   @override
   void initState() {
     super.initState();
+    _checkPreupdateCopy();
     if (widget.resumeTarget case final target?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _run(() => _exportTo(target));
@@ -50,6 +75,13 @@ class _BackupPageState extends State<BackupPage> {
     });
     try {
       await call();
+    } on UiError catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _result = null;
+        });
+      }
     } on HostError catch (e) {
       if (mounted && !e.cancelled) {
         setState(() {
@@ -59,6 +91,44 @@ class _BackupPageState extends State<BackupPage> {
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _checkPreupdateCopy() async {
+    bool present;
+    try {
+      present = await widget.gateway.hasPreupdateCopy();
+    } on UiError {
+      present = false;
+    }
+    if (mounted) setState(() => _preupdateCopy = present);
+  }
+
+  Future<void> _restorePreupdate() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('$restorePreupdateLabel?'),
+        content: const Text(restorePreupdateWarning),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _result = 'Restoring…');
+    await widget.gateway.restorePreupdateCopy();
+    if (mounted) {
+      setState(
+        () => _result = 'The conversations from before the update are back.',
+      );
     }
   }
 
@@ -151,6 +221,27 @@ class _BackupPageState extends State<BackupPage> {
               child: const Text('Restore…'),
             ),
           ),
+          if (_preupdateCopy) ...[
+            const SizedBox(height: 24),
+            Text(
+              'Copy from before the update',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'PiDroid saved your conversations before its last update changed '
+              'how they are stored. If they look wrong since the update, put '
+              'that copy back.',
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: OutlinedButton(
+                onPressed: _busy ? null : () => _run(_restorePreupdate),
+                child: const Text(restorePreupdateLabel),
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           if (_result case final result?) Text(result),
           if (_error case final error?) ErrorLine(error),

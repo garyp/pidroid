@@ -36,6 +36,7 @@ use pidroid_core::runtime::{
 use pidroid_core::runtime_child::{
     ChildKind, ChildProcess, ProcessSandbox, RemoteFactory, RuntimeSpawner, STOPPED_UNEXPECTEDLY,
 };
+use pidroid_runtime::bundle::{BUNDLE_SHA256, DURABLE_VERSION};
 use pidroid_runtime::wire::{
     read_message, read_runtime, write_message, write_runtime, RuntimeChild, RuntimeCore,
     SandboxChild, SandboxCore, WireRuntimeError, WireSandboxError,
@@ -1097,6 +1098,15 @@ fn runtime_child() -> impl Strategy<Value = RuntimeChild> {
         (id(), text()).prop_map(|(id, name)| RuntimeChild::Load { id, name }),
         proptest::option::of(text()).prop_map(|culprit| RuntimeChild::Limit { culprit }),
         Just(RuntimeChild::Alive),
+        // A second answer to `Start`, the core's own build or not.
+        prop_oneof![
+            Just((DURABLE_VERSION.to_string(), BUNDLE_SHA256.to_string())),
+            (text(), text()),
+        ]
+        .prop_map(|(durable, bundle_sha256)| RuntimeChild::Started {
+            durable,
+            bundle_sha256
+        }),
     ]
 }
 
@@ -1131,9 +1141,9 @@ impl RuntimeSpawner for PlayedRuntime {
                         }
                     }
                 });
-                let started = RuntimeChild::CallReply {
-                    id: 0,
-                    result: Ok(()),
+                let started = RuntimeChild::Started {
+                    durable: DURABLE_VERSION.into(),
+                    bundle_sha256: BUNDLE_SHA256.into(),
                 };
                 if write_runtime(&mut output, started, &Message::json("null")).is_err() {
                     return;
@@ -1224,6 +1234,103 @@ fn hostile_runtime_frames_proptest() {
             Ok(())
         })
         .unwrap();
+}
+
+/// Spawns runtimes whose child is played by a test thread that answers `Start` with `answer`.
+struct PlayedStart {
+    answer: RuntimeChild,
+    kills: Arc<AtomicUsize>,
+}
+
+impl RuntimeSpawner for PlayedStart {
+    fn spawn(&self, kind: ChildKind) -> Result<ChildProcess, String> {
+        assert_eq!(kind, ChildKind::Runtime);
+        let answer = self.answer.clone();
+        Ok(played_child(
+            move |mut input, mut output| {
+                std::thread::spawn(
+                    move || {
+                        while read_runtime::<RuntimeCore>(&mut input).is_ok() {}
+                    },
+                );
+                let _ = write_runtime(&mut output, answer, &Message::default());
+            },
+            self.kills.clone(),
+        ))
+    }
+}
+
+/// The core starts a runtime child only on an answer to `Start` that names its own build: an
+/// answer naming another Pi Durable version or bundle, an overlong or hostile one, or a bare
+/// success refuses the start and kills the child (an APK whose libraries come from two builds).
+#[test]
+fn start_answer_names_this_build() {
+    count_panics();
+    let before = panics();
+    let own = |durable: &str, bundle: &str| RuntimeChild::Started {
+        durable: durable.into(),
+        bundle_sha256: bundle.into(),
+    };
+    let long = "9".repeat(1 << 16);
+    let answers = [
+        own("0.0.0-other", BUNDLE_SHA256),
+        own(DURABLE_VERSION, &"0".repeat(64)),
+        own(DURABLE_VERSION, ""),
+        own(&long, &long),
+        own(&"8".repeat(4096), &"8".repeat(4096)),
+        own(&format!("{DURABLE_VERSION}\u{0}"), BUNDLE_SHA256),
+        own("\u{202e}1.0.0", "\n"),
+        RuntimeChild::CallReply {
+            id: 0,
+            result: Ok(()),
+        },
+        RuntimeChild::Alive,
+    ];
+    let tokio = tokio_rt();
+    let _guard = tokio.enter();
+    for answer in answers {
+        let kills = Arc::new(AtomicUsize::new(0));
+        let label = format!("{answer:?}").chars().take(120).collect::<String>();
+        let factory = RemoteFactory::new(Arc::new(PlayedStart {
+            answer,
+            kills: kills.clone(),
+        }));
+        let res = factory.spawn(
+            RuntimeLimits::default(),
+            HostTable::new(),
+            Arc::new(NoModules),
+        );
+        let err = match res {
+            Ok(_) => panic!("{label}: started"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.len() < 1024,
+            "{label}: an overlong error ({} bytes)",
+            err.len()
+        );
+        assert!(kills.load(Ordering::SeqCst) >= 1, "{label}: never killed");
+        // A header over the wire's cap is unreadable: the reader stops before any check.
+        if label.contains("Started") && !label.contains("999999") {
+            assert!(err.contains("reinstall PiDroid"), "{label}: {err}");
+        }
+        assert!(!err.contains("did not answer within"), "{label}: {err}");
+    }
+    // This build's own answer starts.
+    let kills = Arc::new(AtomicUsize::new(0));
+    let factory = RemoteFactory::new(Arc::new(PlayedStart {
+        answer: own(DURABLE_VERSION, BUNDLE_SHA256),
+        kills,
+    }));
+    let rt = factory
+        .spawn(
+            RuntimeLimits::default(),
+            HostTable::new(),
+            Arc::new(NoModules),
+        )
+        .expect("this build's answer starts");
+    tokio.block_on(rt.shutdown());
+    assert_eq!(panics(), before);
 }
 
 // ---------------------------------------------------------------------------------------------

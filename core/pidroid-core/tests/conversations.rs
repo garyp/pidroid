@@ -750,7 +750,7 @@ async fn last_conversation_replaced() {
 }
 
 /// Task 0, no migration (CLAUDE.md): a conversation list that names root (an older layout) is
-/// refused with "delete the data directory".
+/// refused with a "Clear storage" instruction.
 #[tokio::test]
 async fn listed_root_refused() {
     let server = server(script(HELLO)).await;
@@ -764,7 +764,7 @@ async fn listed_root_refused() {
         RecordingPlatform::new(),
     ));
     match within("start", app.start(false)).await {
-        AppStatus::Failed(err) => assert!(err.contains("delete the data directory"), "{err}"),
+        AppStatus::Failed(err) => assert!(err.contains("Clear storage"), "{err}"),
         s => panic!("started: {s:?}"),
     }
 }

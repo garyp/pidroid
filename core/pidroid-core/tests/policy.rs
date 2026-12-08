@@ -91,7 +91,7 @@ fn schema_reopens() {
 }
 
 /// Any schema version but this build's (O11: no migrations) is refused, older or newer, with
-/// an error that says to delete the data directory. Nothing is changed.
+/// an error that says to clear PiDroid's storage. Nothing is changed.
 #[test]
 fn other_schema_versions_refused() {
     for version in [1, 2, 3, 4, 5, 6, 99, -1] {
@@ -107,7 +107,7 @@ fn other_schema_versions_refused() {
         let msg = err.to_string();
         assert!(msg.starts_with("policy data corrupt"), "{msg}");
         assert!(msg.contains(&format!("version {version}")), "{msg}");
-        assert!(msg.contains("delete the data directory"), "{msg}");
+        assert!(msg.contains("Clear storage"), "{msg}");
         let c = rusqlite::Connection::open(&path).unwrap();
         let v: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -134,7 +134,8 @@ fn version_6_refused() {
     assert_eq!(
         err.to_string(),
         "policy data corrupt: policy.db has schema version 6, but this build reads only version 8; \
-         there is no migration before release, so delete the data directory and start again"
+         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         Apps → PiDroid → Storage → Clear storage) and start again"
     );
     // Its version and rows are as they were (opening it may switch the journal to WAL first).
     let c = rusqlite::Connection::open(&path).unwrap();

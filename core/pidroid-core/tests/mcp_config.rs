@@ -123,7 +123,7 @@ fn config_roundtrip_and_version_refused() {
     assert_eq!(e, McpError::Version(4));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 4 is not supported; delete the data directory"
+        "mcp.json version 4 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
     );
 }
 
@@ -172,7 +172,7 @@ fn v1_file_refused() {
     assert_eq!(e, McpError::Version(1));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 1 is not supported; delete the data directory"
+        "mcp.json version 1 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
     );
     let pin = "ab".repeat(32);
     let stored = |auto: bool, p: &str| {
@@ -762,7 +762,7 @@ fn previous_versions_refused() {
         std::fs::write(config.join("mcp.json"), body).unwrap();
         let e = McpStore::open(&config).unwrap_err();
         assert_eq!(e, McpError::Version(v));
-        assert!(e.to_string().contains("delete the data directory"), "{e}");
+        assert!(e.to_string().contains("Clear storage"), "{e}");
     }
 }
 

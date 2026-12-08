@@ -803,6 +803,23 @@ pub async fn tool_views() -> Result<Vec<UiToolView>, UiError> {
     run(|app| async move { Ok((*app.tool_views().await).clone()) }).await
 }
 
+/// Whether a copy of the conversations from before a PiDroid update exists: Settings →
+/// Backup shows "Restore the copy from before the update" only then.
+pub fn has_preupdate_copy() -> Result<bool, UiError> {
+    Ok(attached()?.app.has_preupdate_copy())
+}
+
+/// Puts the copy from before the update back (the user confirmed in Settings → Backup):
+/// PiDroid closes, restores the conversations as they were before the update, and starts
+/// again; the status after. `invalid` when there is no copy.
+pub async fn restore_preupdate_copy() -> Result<UiStatus, UiError> {
+    run(|app| async move {
+        let status = app.restore_preupdate_copy().await?;
+        Ok(status_of(&app, &status))
+    })
+    .await
+}
+
 /// The user's standing instructions (`""` when none are set).
 pub async fn instructions() -> Result<String, UiError> {
     run(|app| async move { app.instructions().await }).await

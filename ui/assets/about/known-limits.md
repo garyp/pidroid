@@ -81,6 +81,16 @@ PiDroid 2.0.
 - **A power cut or crash at the wrong moment can repeat an action.** If the phone loses power just after the AI did
   something (wrote a file, called a server) and before PiDroid saved that it did, the AI may do it again.
 
+## Your data
+
+- **PiDroid keeps only one copy of your conversations from before an update.** When an update changes how PiDroid
+  stores conversations, PiDroid first saves a copy, and Settings → Backup can put it back. Only the copy from the
+  last such update is kept: the next one replaces it, so if an update damaged your conversations and you did not
+  notice before the following update, the copy from before the damage is gone. Export a backup before you update.
+- **Restoring a backup made by an earlier version makes no copy first.** When you restore a backup from an earlier
+  version of PiDroid, its conversations are updated to this version's storage with no copy made, because the backup
+  file you restored from is the copy. Keep that file until you have checked your conversations.
+
 ## The AI runtime
 
 - **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every

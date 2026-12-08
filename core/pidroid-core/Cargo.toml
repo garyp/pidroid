@@ -469,3 +469,11 @@ required-features = ["test-hooks"]
 [[test]]
 name = "signin_refresh"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "backup"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_persist"
+required-features = ["test-hooks"]

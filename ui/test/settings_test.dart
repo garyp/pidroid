@@ -320,7 +320,7 @@ void main() {
 
   testWidgets('export_picks_then_asks', (tester) async {
     final host = FakeHost();
-    await pumpPage(tester, BackupPage(host: host));
+    await pumpPage(tester, BackupPage(gateway: FakeGateway(), host: host));
     // Cancelled picker: nothing else happens.
     await tester.tap(find.text('Export…'));
     await tester.pumpAndSettle();
@@ -363,7 +363,7 @@ void main() {
     final host = FakeHost()
       ..nextExportTarget = 'content://doc/1'
       ..nextTargetName = null;
-    await pumpPage(tester, BackupPage(host: host));
+    await pumpPage(tester, BackupPage(gateway: FakeGateway(), host: host));
     await tester.tap(find.text('Export…'));
     await tester.pumpAndSettle();
     expect(find.text('Save to the file you chose'), findsOneWidget);
@@ -379,7 +379,7 @@ void main() {
       ..exportError = const HostError(
         'PiDroid is not running. Open it and try again.',
       );
-    await pumpPage(tester, BackupPage(host: host));
+    await pumpPage(tester, BackupPage(gateway: FakeGateway(), host: host));
     await tester.tap(find.text('Export…'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Passphrase'), 'p');
@@ -412,9 +412,54 @@ void main() {
     expect(host.calls.last, 'exportTo(content://x, pw)');
   });
 
+  testWidgets('restore_preupdate_copy_only_when_present', (tester) async {
+    final host = FakeHost();
+    final none = FakeGateway();
+    await pumpPage(tester, BackupPage(gateway: none, host: host));
+    expect(none.calls, ['hasPreupdateCopy']);
+    expect(find.text(restorePreupdateLabel), findsNothing);
+
+    final gateway = FakeGateway()..nextHasPreupdateCopy = true;
+    await pumpPage(
+      tester,
+      BackupPage(key: const ValueKey('copy'), gateway: gateway, host: host),
+    );
+    await tester.ensureVisible(find.text(restorePreupdateLabel));
+    await tester.tap(find.text(restorePreupdateLabel));
+    await tester.pumpAndSettle();
+    expect(find.text(restorePreupdateWarning), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['hasPreupdateCopy']);
+
+    await tester.tap(find.text(restorePreupdateLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['hasPreupdateCopy', 'restorePreupdateCopy']);
+    expect(
+      find.text('The conversations from before the update are back.'),
+      findsOneWidget,
+    );
+    expect(host.calls, isEmpty);
+
+    gateway.failOn['restorePreupdateCopy'] = const UiError(
+      code: 'failed',
+      message: 'PiDroid could not back up your conversations.',
+    );
+    await tester.tap(find.text(restorePreupdateLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('PiDroid could not back up your conversations.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('restore_confirms_first', (tester) async {
     final host = FakeHost();
-    await pumpPage(tester, BackupPage(host: host));
+    await pumpPage(tester, BackupPage(gateway: FakeGateway(), host: host));
     await tester.tap(find.text('Restore…'));
     await tester.pumpAndSettle();
     expect(

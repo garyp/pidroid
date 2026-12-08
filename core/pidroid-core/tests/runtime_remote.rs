@@ -1110,6 +1110,25 @@ async fn shutdown_kills_the_process_group() {
     .await;
 }
 
+/// A child built with another Pi Durable version than the core's (an APK whose libraries come
+/// from two builds) is refused at start: the spawn fails naming both builds, and the child is
+/// killed and reaped.
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_build_refuses_start() {
+    let factory = hostile("wrong-build");
+    let err = factory
+        .spawn(limits(64 * MIB, 2000), echo_host(), Arc::new(NoModules))
+        .err()
+        .expect("the start fails");
+    let RuntimeError::Js(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.contains("0.0.0-other"), "{e}");
+    assert!(e.contains(pidroid_runtime::bundle::DURABLE_VERSION), "{e}");
+    assert!(e.contains("reinstall PiDroid"), "{e}");
+    gone(factory.last_pid().expect("the desktop child's pid")).await;
+}
+
 /// A child that refuses to start leaves nothing behind: the spawn fails, the child is killed, the
 /// writer thread ends, and the runtime (with its host functions) is dropped.
 #[tokio::test(flavor = "multi_thread")]

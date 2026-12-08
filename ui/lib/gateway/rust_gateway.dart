@@ -306,6 +306,12 @@ class RustGateway implements Gateway {
   Future<void> setInstructions(String text) => api.setInstructions(text: text);
 
   @override
+  Future<bool> hasPreupdateCopy() => api.hasPreupdateCopy();
+
+  @override
+  Future<UiStatus> restorePreupdateCopy() => api.restorePreupdateCopy();
+
+  @override
   Future<UiMedia> media(String src, UiMediaKind kind) =>
       api.media(src: src, kind: kind);
 

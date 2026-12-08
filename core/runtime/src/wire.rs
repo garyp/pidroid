@@ -395,7 +395,8 @@ pub enum WireRuntimeError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeCore {
     /// Once, first: the runtime's limits and the names of its host functions (one `__host.<name>`
-    /// each). The child answers with `CallReply { id: 0 }` once its engine is up.
+    /// each). The child answers with [`RuntimeChild::Started`] once its engine is up, or with
+    /// `CallReply { id: 0 }` carrying the error that kept it from starting.
     Start {
         heap_bytes: u64,
         cpu_slice_ms: u64,
@@ -443,6 +444,14 @@ pub enum RuntimeCore {
 /// `Load`) share one sequence, each larger than the last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeChild {
+    /// The answer to `Start` when the engine is up: the Pi Durable version and the bundle digest
+    /// the child was built with ([`crate::bundle::DURABLE_VERSION`],
+    /// [`crate::bundle::BUNDLE_SHA256`]). The core compares both with its own and refuses to start
+    /// on a difference; it never acts on the child's strings otherwise (Phase 4b G8).
+    Started {
+        durable: String,
+        bundle_sha256: String,
+    },
     /// The answer to core request `id`; an `Ok` reply is the frame's message (empty for a load).
     CallReply {
         id: u64,

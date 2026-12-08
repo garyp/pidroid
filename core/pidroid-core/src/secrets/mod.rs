@@ -44,6 +44,7 @@ use crate::policy::{AuditEvent, AuditKind, AuditSink};
 #[cfg(target_os = "android")]
 pub(crate) use cipher::key_file_head;
 pub use cipher::{FileKeyCipher, KeyWrapper, PlainKey, KEY_FILE, KEY_FILE_FORMAT};
+pub use file::FORMAT as SECRETS_FORMAT;
 pub use presets::ApiPreset;
 
 /// The sealed secrets file's name inside the keys directory.
@@ -434,15 +435,15 @@ impl SecretStore {
 
     /// Opens the entry stored under `name`. One sealed for another name, whose binding names
     /// another secret, or that is not a format-3 entry (an unknown credential kind, a field
-    /// this build does not know) is [`SecretError::Cipher`]; the last says to delete the data
-    /// directory, as an older file does (no migration before release).
+    /// this build does not know) is [`SecretError::Cipher`]; the last says to clear PiDroid's
+    /// storage, as an older file does (no migration before release).
     fn open_entry(&self, name: &str, entry: &str) -> Result<Entry, SecretError> {
         let plain = self.open_plain(name, entry)?;
         let e: Entry = serde_json::from_slice(&plain).map_err(|_| {
             bad_entry(
                 name,
                 "sealed entry is not one this build reads (an unknown credential kind or \
-                 layout); there is no migration before release, so delete the data directory \
+                 layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage) \
                  and start again",
             )
         })?;

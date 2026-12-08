@@ -9,7 +9,7 @@
 //! - **Record.** `<data>/config/skills.json`, outside the VFS, written only by trusted UI (and
 //!   test hooks), atomically: `{"version":1,"skills":{"<key>":{"hashes":{"<version>":"<hex>"},
 //!   "on":true}}}`. Keys are [`SkillKey`]s; a user skill has the one version `user`. Any other
-//!   `version` is refused with "delete the data directory" (CLAUDE.md: no migration). It is
+//!   `version` is refused with a "Clear storage" instruction (CLAUDE.md: no migration). It is
 //!   exported and restored with the rest of `config/` ([`crate::export`]).
 //! - **Host functions** for the `skills` built-in only ([`SKILLS_EXT`]): `skills_check` answers
 //!   which discovered directories are approved and on, with each one's current hash and, for
@@ -277,10 +277,10 @@ impl FromStr for SkillKey {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SkillsError {
     /// Another record format (no migration: CLAUDE.md).
-    #[error("skills.json version {0} is not supported; delete the data directory")]
+    #[error("skills.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
     Version(u64),
     /// The record is not one this build wrote.
-    #[error("skills.json is unreadable ({0}); delete the data directory")]
+    #[error("skills.json is unreadable ({0}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
     Corrupt(String),
     /// No such skill in the record, or none to approve.
     #[error("{0}")]

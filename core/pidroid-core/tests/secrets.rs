@@ -159,13 +159,10 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
     out
 }
 
-/// `err` refuses old data and says to delete the data directory.
+/// `err` refuses old data and says to clear PiDroid's storage.
 fn assert_delete_hint(err: &SecretError) {
     assert!(matches!(err, SecretError::Cipher(_)), "{err}");
-    assert!(
-        err.to_string().contains("delete the data directory"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("Clear storage"), "{err}");
 }
 
 #[test]
@@ -226,10 +223,7 @@ fn unknown_format_refused() {
     write_json(root, &v);
     let err = store.list().unwrap_err();
     assert!(matches!(err, SecretError::Cipher(_)), "{err}");
-    assert!(
-        err.to_string().contains("delete the data directory"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("Clear storage"), "{err}");
     // A later change refuses too, rather than overwriting what it cannot read.
     assert!(matches!(
         store.set(binding("b"), "value-b"),

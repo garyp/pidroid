@@ -75,11 +75,12 @@ From this release on, a user's data must survive every later release. Before the
 
 - [ ] Change `CLAUDE.md`'s "Pre-release data policy" to the post-release policy: migrations for every stored format,
   never a refusal of a user's data.
-- [ ] Re-capture the data-dir fixture at the tag (Phase 4b Task 5's capture script, into `datadir-<version>/`, never
-  overwritten) and commit it.
+- [ ] Re-capture the data-dir fixture at the tag (`bash scripts/capture-datadir-fixture.sh <version>`, into
+  `core/pidroid-core/tests/fixtures/datadir-<version>/`, never overwriting an older one) and commit it.
 - [ ] Pin the format versions: the format inventory (Task 5) matches the fixture; every version constant is recorded.
-- [ ] Replace every remaining "delete the data directory" (and "Clear storage") refusal text with a migration or a
-  restore path; `grep -rn "delete the data dir" core ui` finds nothing a user can see.
+- [ ] Replace every remaining "Clear storage" refusal text (Phase 4b Task 5 replaced "delete the data directory"
+  with it) with a migration or a restore path; `grep -rn "Clear storage\|delete the data dir" core/pidroid-core/src
+  ui/lib` finds nothing a user can see.
 
 ## 5. Publish
 

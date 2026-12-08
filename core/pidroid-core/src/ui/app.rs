@@ -1527,6 +1527,37 @@ impl App {
             .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))
     }
 
+    /// Whether a copy of the conversations from before a Pi Durable update exists
+    /// ([`crate::backup::preupdate_copy`]): Settings → Backup shows "Restore the copy from
+    /// before the update" only then.
+    pub fn has_preupdate_copy(&self) -> bool {
+        crate::backup::preupdate_copy(&self.cfg.agent.data_dir).is_some()
+    }
+
+    /// Settings → Backup → "Restore the copy from before the update" (trusted UI only; no host
+    /// function reaches this, R3): closes the agent ([`App::shutdown`]), puts the pre-update
+    /// copy back as `harness.db` ([`crate::backup::restore_preupdate_copy`]) and boots again
+    /// ([`App::app_opened`]), which backs the restored database up again before Durable opens
+    /// it, so the copy stays. Only the conversations change; settings, grants and files stay.
+    /// With no copy it is [`AppError::Invalid`] and changes nothing; a close that fails leaves
+    /// the data as it was.
+    pub async fn restore_preupdate_copy(self: &Arc<Self>) -> Result<AppStatus, AppError> {
+        if !self.has_preupdate_copy() {
+            return Err(AppError::Invalid(
+                "there is no copy from before the update".into(),
+            ));
+        }
+        self.shutdown().await?;
+        let root = self.cfg.agent.data_dir.clone();
+        let restored =
+            tokio::task::spawn_blocking(move || crate::backup::restore_preupdate_copy_in(&root))
+                .await
+                .map_err(|e| AppError::Io(format!("restoring the copy: {e}")))?;
+        let status = self.app_opened().await;
+        restored?;
+        Ok(status)
+    }
+
     /// Answers extension proposal `id` (trusted UI only; no host function reaches this): `install`
     /// installs its staged snapshot (exactly the files on its card, never the newer draft) and
     /// hot-activates it ([`crate::agent::Agent::activate`]); otherwise it is rejected and its

@@ -1,11 +1,20 @@
 //! The agent bundle (spec C24): `runtime-js/dist/agent/`, embedded by `build.rs`, and the Pi
-//! Durable version it is built from. Only the version and the chunks' names
-//! ([`BUNDLE_CHUNK_NAMES`]) build without the `engine` feature; the bundle's bytes (and, for test
+//! Durable version it is built from. Only the version, the bundle's digest ([`BUNDLE_SHA256`])
+//! and the chunks' names ([`BUNDLE_CHUNK_NAMES`]) build without the `engine` feature; the bundle's bytes (and, for test
 //! hooks, its source) come with the engine that runs them.
 
 /// The version of `@earendil-works/pi-durable` installed in `runtime-js` (the pin in
 /// `runtime-js/package.json`), read by `build.rs`.
 pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
+
+/// Lowercase hex SHA-256 over the agent bundle's files (`build.rs` `embed_bundle_digest`), in
+/// every build. A runtime child's `Start` answer carries it and [`DURABLE_VERSION`]; the core
+/// refuses a child whose values differ from its own (a build-consistency check, Phase 4b G8).
+pub const BUNDLE_SHA256: &str = env!("PIDROID_BUNDLE_SHA256");
+
+/// The most bytes of the Durable version a `Start` answer may carry
+/// ([`crate::wire::RuntimeChild::Started`]).
+pub const MAX_DURABLE_VERSION_BYTES: usize = 64;
 
 /// The agent bundle's entry as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no
 /// function source text inside). Every agent boots from it; its chunks ([`BUNDLE_CHUNKS`]) load

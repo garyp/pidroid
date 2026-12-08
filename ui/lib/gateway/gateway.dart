@@ -341,4 +341,13 @@ abstract interface class Gateway {
   /// Replaces the user's standing instructions. Throws [UiError] (`invalid`: over 32 KiB of
   /// UTF-8).
   Future<void> setInstructions(String text);
+
+  /// Whether a copy of the conversations from before a PiDroid update exists (Settings →
+  /// Backup shows its restore action only then).
+  Future<bool> hasPreupdateCopy();
+
+  /// Puts the copy from before the update back: PiDroid closes, restores the conversations as
+  /// they were before the update and starts again; the status after. Throws [UiError]
+  /// (`invalid`: there is no copy; `failed` with the user's text).
+  Future<UiStatus> restorePreupdateCopy();
 }

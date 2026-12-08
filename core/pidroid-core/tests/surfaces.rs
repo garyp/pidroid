@@ -286,7 +286,7 @@ async fn old_version_refused() {
     let status = within("start", app.start(false)).await;
     match status {
         AppStatus::Failed(text) => {
-            assert!(text.contains("delete the data directory"), "{text}");
+            assert!(text.contains("Clear storage"), "{text}");
             assert!(text.contains("version 2"), "{text}");
             assert!(text.contains("version 1"), "{text}");
         }

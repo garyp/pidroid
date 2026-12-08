@@ -329,6 +329,9 @@ pub enum AppError {
     /// An argument from the UI was refused.
     #[error("invalid: {0}")]
     Invalid(String),
+    /// The pre-update copy could not be put back ([`crate::backup`]); the text is the user's.
+    #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
     /// A provider's credential cannot be removed from the Secrets page, only in Settings →
     /// Providers (`remove_provider_credential`).
     #[error("{0}")]

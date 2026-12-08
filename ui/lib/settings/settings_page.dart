@@ -113,7 +113,7 @@ class SettingsPage extends StatelessWidget {
         Icons.backup_outlined,
         'Backup',
         'Export or restore all data',
-        (_) => BackupPage(host: host),
+        (_) => BackupPage(gateway: gateway, host: host),
       ),
       (
         Icons.monitor_heart_outlined,

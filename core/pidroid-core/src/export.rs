@@ -3,7 +3,9 @@
 //! An export is an `age` passphrase (scrypt) file around a `tar` archive:
 //!
 //! ```text
-//! manifest.json        {"format":2,"createdMs":…,"pidroidCore":"<crate version>"}
+//! manifest.json        {"format":2,"createdMs":…,"pidroidCore":"<crate version>",
+//!                       "durable":"<Pi Durable version that last opened harness.db>"}
+//!                      (`durable` optional: absent when the data directory had no stamp)
 //! db/**.db             a backup-API snapshot of every facade database
 //! policy/policy.db     a backup-API snapshot of the policy database
 //! vfs/files/**         regular files and directories; symlinks are skipped
@@ -33,8 +35,10 @@
 //! undelivered approvals and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
 //! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before
-//! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files). `keys/`
-//! is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
+//! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files) and
+//! `backups/` (the pre-update copy of the replaced data, [`crate::backup`]). The restored `db/`
+//! gets the archive's Durable stamp and a restored-export marker. `keys/` and `backups/` are
+//! never exported; `keys/` is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
 //! UI can show the grants a restore would bring back before the user confirms. Both hash the
 //! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
@@ -116,6 +120,9 @@ pub struct RestoreSummary {
     /// back). Each row was checked ([`crate::ext::store::check_row`]): name and version are
     /// valid, so plain text.
     pub extensions: Vec<RestoredExtension>,
+    /// The Pi Durable version that last opened the archive's `harness.db` (its manifest's
+    /// `durable`, when valid): [`restore`] writes it as the restored data's stamp.
+    pub durable: Option<String>,
 }
 
 /// One installed extension version in a backup.
@@ -151,6 +158,9 @@ pub enum ExportError {
     Io(String),
     #[error("the archive changed after it was checked")]
     ArchiveChanged,
+    /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
+    #[error("the archive's data was saved by Pi Durable {0}, newer than this build's")]
+    NewerDurable(String),
 }
 
 impl ExportError {
@@ -169,6 +179,11 @@ impl ExportError {
             Self::Io(e) => format!("The file could not be read or written ({e})."),
             Self::ArchiveChanged => {
                 "The backup file changed after it was checked. Check it again.".into()
+            }
+            Self::NewerDurable(_) => {
+                "This backup was made by a newer version of PiDroid. Update PiDroid, then \
+                 restore it."
+                    .into()
             }
         }
     }
@@ -309,12 +324,17 @@ fn write_archive(
     let tar_err = io_err(out);
 
     let created_ms = SystemClock.now_ms();
-    let manifest = json!({
+    let mut manifest = json!({
         "format": FORMAT,
         "createdMs": created_ms,
         "pidroidCore": env!("CARGO_PKG_VERSION"),
-    })
-    .to_string();
+    });
+    // The Durable version that last opened `harness.db` (its stamp), so a restore knows how old
+    // the archive's database is (crate::backup). An optional field: format 2 still.
+    if let Some(durable) = crate::backup::current_stamp(&root.join("db")) {
+        manifest["durable"] = Value::String(durable);
+    }
+    let manifest = manifest.to_string();
     append(
         &mut tar,
         MANIFEST,
@@ -525,7 +545,7 @@ fn walk_err(dir: &Path, e: walkdir::Error) -> ExportError {
 
 /// Copies the database at `src` to a new file `dst` in one backup step (a consistent snapshot,
 /// even while another connection writes), in rollback-journal mode.
-fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     let from = Connection::open_with_flags(
         src,
@@ -642,6 +662,21 @@ fn restore_inner(
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
     }
+    // The restored `harness.db` keeps the exporting install's stamp, marked as restored: the
+    // next start backs up nothing (the archive is the copy) and refuses nothing older
+    // (crate::backup).
+    let staged_db = staging.join("db");
+    if let Some(durable) = &summary.durable {
+        crate::backup::write_stamp(
+            &staged_db,
+            &crate::backup::OpenedBy {
+                durable: durable.clone(),
+            },
+        )
+        .map_err(io_err(&staged_db))?;
+    }
+    let marker = staged_db.join(crate::backup::RESTORED_MARKER);
+    File::create(&marker).map_err(io_err(&marker))?;
     // Everything staged reaches the disk before the swap points the data directory at it.
     sync_tree(&staging).map_err(io_err(&staging))?;
     // 4. Swap: each live directory to `.replaced`, then the staged one in.
@@ -688,6 +723,8 @@ fn restore_inner(
     let ext_staging = root.join(EXT_STAGING);
     let _ = std::fs::remove_dir_all(&ext_staging);
     let _ = std::fs::create_dir_all(&ext_staging);
+    // The pre-update copy was of the data just replaced: it goes too.
+    let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
     Ok(summary)
 }
 
@@ -749,6 +786,18 @@ fn stage(
         return Err(ExportError::UnsupportedFormat(
             u32::try_from(format).unwrap_or(u32::MAX),
         ));
+    }
+    // The Durable version whose `harness.db` this is (optional, untrusted): a malformed one is
+    // ignored (the restore then has no stamp, and the next start makes no backup of an archive);
+    // a newer one than this build's is refused, since this build's Durable could break it.
+    let durable = manifest["durable"]
+        .as_str()
+        .filter(|v| crate::backup::valid_version(v))
+        .map(str::to_string);
+    if let Some(v) = &durable {
+        if crate::backup::is_newer(v, pidroid_runtime::bundle::DURABLE_VERSION) {
+            return Err(ExportError::NewerDurable(v.clone()));
+        }
     }
     if !databases.iter().any(|d| d == POLICY_DB) {
         return Err(corrupt("no policy/policy.db"));
@@ -834,6 +883,20 @@ fn stage(
         .map_err(corrupt)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
+    // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
+    // later, when the store lists the versions.
+    let bad_stamps: i64 = policy
+        .with_tx(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null')",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .map_err(corrupt)?;
+    if bad_stamps > 0 {
+        return Err(corrupt("an extension's tests_stamp is not text"));
+    }
     let rows: Vec<(String, String, String, String, bool)> = policy
         .with_tx(|tx| {
             let mut stmt = tx.prepare(
@@ -876,6 +939,7 @@ fn stage(
             grants_restored,
             digest,
             extensions,
+            durable,
         },
         policy,
     ))

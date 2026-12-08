@@ -3,6 +3,11 @@
 //! ```text
 //! <root>/LOCK                     held (flock) for as long as a DataDir is open
 //! <root>/db/harness.db            Durable, opened by the SQLite facade
+//! <root>/db/opened-by.json        the Pi Durable version that last opened harness.db
+//!                                 (crate::backup::OpenedBy); Rust only (the facade names only
+//!                                 `*.db`), written atomically, not exported
+//! <root>/db/restored-export       left by a restore beside the archive's stamp: harness.db
+//!                                 came from an export (crate::backup); removed at the next start
 //! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
@@ -24,7 +29,34 @@
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
 //!                                 not exported, emptied by a restore
 //! <root>/cache/ext-js/            the transpile cache (crate::ext::TranspileCache); not exported
+//! <root>/backups/pre-durable-<v>/harness.db
+//!                                 harness.db as it was before Pi Durable <v> first opened it
+//!                                 (crate::backup); one generation, never exported, emptied by a
+//!                                 restore; `backups/.partial-*` is a copy being written
 //! ```
+//!
+//! ## Stored formats
+//!
+//! Every format PiDroid stores, and the constant that versions it. Pre-release, a change that
+//! breaks one bumps its constant and refuses older data (`CLAUDE.md`); the test
+//! `format_versions_pinned` (`tests/backup.rs`) pins each to the 2.0.0 release fixture
+//! (`tests/fixtures/datadir-2.0.0/`), so after the tag a bump fails a test instead of refusing a
+//! user's data. A new file or a new audit kind is not a bump.
+//!
+//! | Format | Where | Version constant |
+//! |---|---|---|
+//! | Policy database | `policy/policy.db` (`PRAGMA user_version`) | [`crate::policy::SCHEMA_VERSION`] |
+//! | Sealed secrets | `keys/secrets.sealed` (`format`) | [`crate::secrets::SECRETS_FORMAT`] |
+//! | Key file | `keys/secret.key` (first byte) | [`crate::secrets::KEY_FILE_FORMAT`] |
+//! | Skills record | `config/skills.json` (`version`) | [`crate::skills::RECORD_VERSION`] |
+//! | Custom providers | `config/providers.json` (`version`) | [`crate::providers::custom::CONFIG_VERSION`] |
+//! | MCP servers | `config/mcp.json` (`version`) | [`crate::mcp::config::CONFIG_VERSION`] |
+//! | Pinned surfaces | `db/surfaces.db` (`PRAGMA user_version`) | [`crate::surfaces::SURFACES_VERSION`] |
+//! | Durable stamp | `db/opened-by.json` (its shape, [`crate::backup::OpenedBy`]) | none: one field |
+//! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
+//!
+//! Durable's own `harness.db` is versioned by Pi Durable, which migrates it; the core backs it up
+//! first ([`crate::backup`]).
 //!
 //! Only one [`DataDir`] per root can be open at a time, across processes and within one: a
 //! second [`DataDir::open`] fails with [`DataDirError::Locked`] (after a short wait, [`LOCK_WAIT`])
@@ -189,6 +221,12 @@ impl DataDir {
     /// any time.
     pub fn ext_js_cache_dir(&self) -> PathBuf {
         self.root.join("cache/ext-js")
+    }
+
+    /// The copies made before a Pi Durable upgrade ([`crate::backup`]); not created by
+    /// [`DataDir::open`].
+    pub fn backups_dir(&self) -> PathBuf {
+        crate::backup::backups_dir(&self.root)
     }
 
     fn policy_dir(&self) -> PathBuf {

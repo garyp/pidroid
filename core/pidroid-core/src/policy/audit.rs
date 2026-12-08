@@ -110,6 +110,14 @@ pub enum AuditKind {
         outcome: String,
     },
     Export,
+    /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the
+    /// version that last opened it (empty when its stamp was missing or unreadable), `to` the
+    /// bundled version about to open it, `bytes` the copy's size.
+    BackupMade {
+        from: String,
+        to: String,
+        bytes: u64,
+    },
     Restore {
         grants_restored: u32,
     },

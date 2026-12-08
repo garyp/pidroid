@@ -289,7 +289,11 @@ class _PidroidShellState extends State<PidroidShell> {
       setState(() => _tab = ShellTab.settings);
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => BackupPage(host: widget.host, resumeTarget: target),
+          builder: (_) => BackupPage(
+            gateway: widget.gateway,
+            host: widget.host,
+            resumeTarget: target,
+          ),
         ),
       );
     }

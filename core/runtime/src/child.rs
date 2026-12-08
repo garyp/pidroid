@@ -683,19 +683,28 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
 }
 
 impl RuntimeShared {
-    /// Answers `Start` (request 0).
+    /// Answers `Start` (request 0): [`RuntimeChild::Started`] with this build's Durable version
+    /// and bundle digest, or the error as `CallReply { id: 0 }`.
     fn reply_start(&self, res: Result<(), RuntimeError>) {
-        let result = res.map_err(wire_error);
+        let msg = match res {
+            Ok(()) => started(),
+            Err(e) => RuntimeChild::CallReply {
+                id: 0,
+                result: Err(wire_error(e)),
+            },
+        };
         let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        if write_runtime(
-            &mut *out,
-            RuntimeChild::CallReply { id: 0, result },
-            &Message::default(),
-        )
-        .is_err()
-        {
+        if write_runtime(&mut *out, msg, &Message::default()).is_err() {
             exit_now();
         }
+    }
+}
+
+/// The answer to `Start` once the engine is up.
+fn started() -> RuntimeChild {
+    RuntimeChild::Started {
+        durable: crate::bundle::DURABLE_VERSION.to_string(),
+        bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
     }
 }
 
@@ -714,20 +723,20 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
             exit_now();
         }
     }
-    // `bad-start` refuses to start (its input stays open, so the core's writer stays up).
-    let started = if case == "bad-start" {
-        Err(WireRuntimeError::Js("no".into()))
-    } else {
-        Ok(())
-    };
-    send_to(
-        &mut output,
-        RuntimeChild::CallReply {
+    // `bad-start` refuses to start (its input stays open, so the core's writer stays up);
+    // `wrong-build` starts with another Durable version than the core's.
+    let answer = match case {
+        "bad-start" => RuntimeChild::CallReply {
             id: 0,
-            result: started,
+            result: Err(WireRuntimeError::Js("no".into())),
         },
-        Message::default(),
-    );
+        "wrong-build" => RuntimeChild::Started {
+            durable: "0.0.0-other".into(),
+            bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
+        },
+        _ => started(),
+    };
+    send_to(&mut output, answer, Message::default());
     match case {
         // Closes its input and stays up, silent: the core's next write fails.
         "close-stdin" => {

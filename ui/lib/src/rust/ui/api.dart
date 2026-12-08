@@ -363,6 +363,17 @@ Future<void> removeSecret({required String name}) =>
 Future<List<UiToolView>> toolViews() =>
     RustLib.instance.api.crateUiApiToolViews();
 
+/// Whether a copy of the conversations from before a PiDroid update exists: Settings →
+/// Backup shows "Restore the copy from before the update" only then.
+Future<bool> hasPreupdateCopy() =>
+    RustLib.instance.api.crateUiApiHasPreupdateCopy();
+
+/// Puts the copy from before the update back (the user confirmed in Settings → Backup):
+/// PiDroid closes, restores the conversations as they were before the update, and starts
+/// again; the status after. `invalid` when there is no copy.
+Future<UiStatus> restorePreupdateCopy() =>
+    RustLib.instance.api.crateUiApiRestorePreupdateCopy();
+
 /// The user's standing instructions (`""` when none are set).
 Future<String> instructions() => RustLib.instance.api.crateUiApiInstructions();
 

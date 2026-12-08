@@ -629,6 +629,11 @@ pub enum AgentError {
     UnknownProvider(String),
     #[error(transparent)]
     Secret(#[from] SecretError),
+    /// The backup before a Pi Durable upgrade failed or was refused ([`crate::backup`]): too
+    /// little space, or data from a newer version. The agent does not start; the text is the
+    /// user's.
+    #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
     /// An origin rewrite was asked for, but this build lacks the `test-hooks` feature, so the
     /// request would silently go to the real origin instead.
     #[error("origin rewrites need a build with the test-hooks feature")]
@@ -678,7 +683,7 @@ pub enum AgentError {
     #[error(transparent)]
     Extension(#[from] ExtError),
     /// The skills' review record (`config/skills.json`) could not be opened (another version,
-    /// say: delete the data directory).
+    /// say: clear PiDroid's storage).
     #[error(transparent)]
     Skills(#[from] crate::skills::SkillsError),
     /// `config/mcp.json` could not be read (another version, say).
@@ -1084,6 +1089,30 @@ impl Agent {
         boot_phases_start();
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
+        // W10: before any runtime opens `harness.db` (the child is spawned further down), back
+        // it up if this build's Durable (the core's own constant, never the child's answer) is
+        // not the one that last opened it.
+        {
+            let dir = data_dir.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                crate::backup::backup_before_upgrade(
+                    &dir,
+                    pidroid_runtime::bundle::DURABLE_VERSION,
+                    crate::backup::free_bytes,
+                )
+            })
+            .await
+            .map_err(|e| crate::backup::BackupError::Io(e.to_string()))??;
+            if let crate::backup::BackupOutcome::BackedUp { from, bytes, .. } = &outcome {
+                log::info!(
+                    target: "pidroid::agent",
+                    "backed up harness.db ({bytes} bytes) before Pi Durable {} replaces {}",
+                    pidroid_runtime::bundle::DURABLE_VERSION,
+                    from.as_deref().unwrap_or("an unknown version"),
+                );
+            }
+        }
+        boot_phase("backup");
         #[cfg(feature = "test-hooks")]
         let skip_sync = cfg.debug_skip_resources_sync;
         #[cfg(not(feature = "test-hooks"))]

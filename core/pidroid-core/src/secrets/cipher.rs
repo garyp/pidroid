@@ -65,10 +65,10 @@ fn io(what: &Path, e: std::io::Error) -> SecretError {
 }
 
 /// Refuses old or foreign data, pointing at the only remedy before release.
-fn delete_data_dir(path: &Path, what: &str) -> SecretError {
+fn refuse_old_data(path: &Path, what: &str) -> SecretError {
     SecretError::Cipher(format!(
-        "{}: {what}; there is no migration before release, so delete the data directory and \
-         start again",
+        "{}: {what}; there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage) \
+         and start again",
         path.display()
     ))
 }
@@ -240,10 +240,10 @@ fn read_key(
     wrapper: &dyn KeyWrapper,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
     let [format, kind, wrapped @ ..] = bytes else {
-        return Err(delete_data_dir(path, "key file too short"));
+        return Err(refuse_old_data(path, "key file too short"));
     };
     if *format != KEY_FILE_FORMAT {
-        return Err(delete_data_dir(
+        return Err(refuse_old_data(
             path,
             &format!(
                 "key file format {format} (or an older raw key), but this build reads only \
@@ -252,7 +252,7 @@ fn read_key(
         ));
     }
     if *kind != wrapper.kind() {
-        return Err(delete_data_dir(
+        return Err(refuse_old_data(
             path,
             &format!(
                 "key wrapped by kind {kind}, but this build uses kind {}",
@@ -264,7 +264,7 @@ fn read_key(
         SecretError::Cipher(format!("{}: cannot unwrap the key: {e}", path.display()))
     })?;
     if key.len() != KEY_LEN {
-        return Err(delete_data_dir(
+        return Err(refuse_old_data(
             path,
             &format!("key is {} bytes, not {KEY_LEN}", key.len()),
         ));

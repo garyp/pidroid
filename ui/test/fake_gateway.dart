@@ -585,6 +585,17 @@ class FakeGateway implements Gateway {
   Future<void> setInstructions(String text) =>
       _call('setInstructions($text)', null);
 
+  /// What [hasPreupdateCopy] answers.
+  bool nextHasPreupdateCopy = false;
+
+  @override
+  Future<bool> hasPreupdateCopy() =>
+      _call('hasPreupdateCopy', nextHasPreupdateCopy);
+
+  @override
+  Future<UiStatus> restorePreupdateCopy() =>
+      _call('restorePreupdateCopy', _status);
+
   /// What [media] answers, by source (`failed` for a source not listed).
   final staged = <String, UiMedia>{};
 

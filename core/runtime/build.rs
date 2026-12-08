@@ -8,6 +8,7 @@ fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(AGENT_DIR);
     let chunks = read_manifest(&dir);
     write_chunk_names(&chunks);
+    embed_bundle_digest(&dir, &chunks);
     #[cfg(feature = "engine")]
     embed_bundle(&dir, chunks);
     embed_durable_version();
@@ -22,6 +23,40 @@ fn write_chunk_names(chunks: &[String]) {
     );
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out_dir.join("agent_chunk_names.rs"), code).expect("write agent_chunk_names.rs");
+}
+
+/// Sets `PIDROID_BUNDLE_SHA256` (`bundle::BUNDLE_SHA256`) in every build: the lowercase hex
+/// SHA-256 over the bundle's files as the manifest lists them (`manifest.json`, `agent.mjs`, then
+/// each chunk in manifest order), each as its name, a NUL, its length as 8 bytes little-endian
+/// and its bytes. The core and a runtime child built from the same bundle hold the same value;
+/// the child's `Start` answer carries it as a build-consistency check (Phase 4b G8), not a
+/// security control: a hostile child can echo it.
+fn embed_bundle_digest(dir: &Path, chunks: &[String]) {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let names = ["manifest.json", "agent.mjs"]
+        .into_iter()
+        .chain(chunks.iter().map(String::as_str));
+    for name in names {
+        let path = dir.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| {
+            panic!(
+                "{}: {e}: run `npm run build` in runtime-js first",
+                path.display()
+            )
+        });
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!("cargo:rustc-env=PIDROID_BUNDLE_SHA256={hex}");
 }
 
 /// Sets `PIDROID_DURABLE_VERSION` (`bundle::DURABLE_VERSION`) to the version of the Pi Durable

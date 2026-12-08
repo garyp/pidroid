@@ -20,6 +20,7 @@ frb_hidden! {
     pub mod agent;
     pub mod anytype;
     pub mod app;
+    pub mod backup;
     pub mod broker;
     pub mod codemode;
     #[cfg(feature = "test-hooks")]

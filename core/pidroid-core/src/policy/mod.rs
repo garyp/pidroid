@@ -24,6 +24,8 @@ use crate::datadir::DataDir;
 pub use audit::RecordingSink;
 pub use audit::{AuditEvent, AuditKind, AuditSink};
 pub(crate) use schema::check_schema;
+/// The one `policy.db` schema version this build reads (`PRAGMA user_version`).
+pub const SCHEMA_VERSION: i64 = schema::VERSION;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

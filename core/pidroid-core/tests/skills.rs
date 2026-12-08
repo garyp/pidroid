@@ -207,7 +207,7 @@ fn record_roundtrip_and_version_refused() {
     let err = SkillRecord::open(&data.config()).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "skills.json version 2 is not supported; delete the data directory"
+        "skills.json version 2 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
     );
     // A malformed record is refused too, never replaced silently.
     std::fs::write(
@@ -1084,7 +1084,7 @@ async fn app_publishes_skills_and_test_hook_approves() {
     match res {
         Err(AgentError::Skills(e)) => assert_eq!(
             e.to_string(),
-            "skills.json version 2 is not supported; delete the data directory"
+            "skills.json version 2 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
         ),
         Err(e) => panic!("{e}"),
         Ok(_) => panic!("started"),

@@ -264,7 +264,7 @@ async fn version_and_garbage_refused() {
     assert_eq!(e, ProvidersError::Unsupported(2));
     assert_eq!(
         e.to_string(),
-        "providers.json version 2 is not supported; delete the data directory"
+        "providers.json version 2 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
     );
     // The Settings call reports it too, and nothing is written.
     let app = stopped(dir.path());
@@ -291,7 +291,7 @@ async fn version_and_garbage_refused() {
         let e = CustomStore::open(&config).unwrap_err();
         assert!(matches!(e, ProvidersError::Corrupt(_)), "{e:?}");
         assert!(
-            e.to_string().ends_with("; delete the data directory"),
+            e.to_string().ends_with("; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"),
             "{e}"
         );
         assert_eq!(std::fs::read(&file).unwrap(), garbage);

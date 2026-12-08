@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
+use pidroid_runtime::bundle::{BUNDLE_SHA256, DURABLE_VERSION, MAX_DURABLE_VERSION_BYTES};
 use pidroid_runtime::runtime::{
     AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
@@ -277,7 +278,10 @@ impl RuntimeFactory for RemoteFactory {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         let started = match started_rx.recv_timeout(left) {
             Ok(res) => res,
-            Err(_) => Err(RuntimeError::Js(format!(
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(RuntimeError::Js(format!(
+                "{NO_CHILD}: it stopped or sent an unreadable answer"
+            ))),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(RuntimeError::Js(format!(
                 "{NO_CHILD}: it did not answer within {wall:?}"
             ))),
         };
@@ -626,6 +630,7 @@ impl Inner {
                 *self.culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(culprit);
             }
             RuntimeChild::Alive => {}
+            RuntimeChild::Started { .. } => return Err("a second answer to Start".into()),
         }
         Ok(())
     }
@@ -820,10 +825,17 @@ fn read_loop(
         inner.touch();
         if let Some(tx) = started.take() {
             let res = match msg {
-                RuntimeChild::CallReply { id: 0, result } => result.map_err(|e| match e {
-                    WireRuntimeError::Js(e) => RuntimeError::Js(e),
-                    e => RuntimeError::Js(format!("{e:?}")),
-                }),
+                RuntimeChild::Started {
+                    durable,
+                    bundle_sha256,
+                } => check_started(&durable, &bundle_sha256),
+                RuntimeChild::CallReply { id: 0, result } => match result {
+                    Err(WireRuntimeError::Js(e)) => Err(RuntimeError::Js(e)),
+                    Err(e) => Err(RuntimeError::Js(format!("{e:?}"))),
+                    Ok(()) => Err(RuntimeError::Js(
+                        "the child answered Start without its build".into(),
+                    )),
+                },
                 _ => Err(RuntimeError::Js("the child broke the protocol".into())),
             };
             let ok = res.is_ok();
@@ -839,6 +851,34 @@ fn read_loop(
         }
     }
     inner.die();
+}
+
+/// Checks a child's [`RuntimeChild::Started`] against this core's own build: the same Pi
+/// Durable version ([`DURABLE_VERSION`]) and bundle digest ([`BUNDLE_SHA256`]). A difference
+/// (an APK whose libraries come from two builds) refuses the start; there is no retry. The
+/// strings are compared only, never used otherwise: the backup before an upgrade keys on the
+/// core's own version ([`crate::backup`]), so a hostile child cannot choose it. The texts quoted
+/// in the error are cut to their caps.
+pub(crate) fn check_started(durable: &str, bundle_sha256: &str) -> Result<(), RuntimeError> {
+    if durable == DURABLE_VERSION && bundle_sha256 == BUNDLE_SHA256 {
+        return Ok(());
+    }
+    let cut = |s: &str, max: usize| -> String {
+        if s.len() <= max {
+            return s.escape_debug().to_string();
+        }
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", s[..end].escape_debug())
+    };
+    Err(RuntimeError::Js(format!(
+        "the runtime was built with Pi Durable {} (bundle {}), but this core with {DURABLE_VERSION} \
+         (bundle {BUNDLE_SHA256}); reinstall PiDroid",
+        cut(durable, MAX_DURABLE_VERSION_BYTES),
+        cut(bundle_sha256, BUNDLE_SHA256.len()),
+    )))
 }
 
 /// An agent runtime in a child process ([`RemoteFactory`]).
