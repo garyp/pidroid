@@ -636,11 +636,15 @@ fn runtime_kind(kind: ChildKind) -> i32 {
 /// `HostBridge.runtimeKill(handle)`: unbinds the service; logged, never fails the caller.
 ///
 /// Safe to call synchronously on any thread, a tokio worker included (`RemoteRuntime`'s drop
-/// kills its child there, Phase 4 Task 11 carry): the upcall attaches the thread for the call
-/// only, and `RuntimeClient.kill` takes no lock the main thread holds. `Context.unbindService`
-/// is one synchronous binder call to the system (which then tells the isolated process
-/// one-way), and the binding's callbacks run on `RuntimeClient`'s own executor, never the main
-/// looper, so nothing waits on this process's main thread or on the core.
+/// kills its child there, Phase 4 Task 11 carry). The upcall attaches the thread, cheaply if it
+/// is already attached; jni 0.22's `attach_current_thread` leaves a new attachment in place
+/// until the thread exits. That is harmless: back in Rust the thread is in ART's native state,
+/// so a GC's thread suspension never waits on it. There is no deadlock because nothing on the
+/// path waits on another thread: `RuntimeClient.kill` takes no lock held while waiting, and
+/// `Context.unbindService` is one synchronous binder call to the system, which tells the
+/// isolated process one-way and calls nothing back synchronously. The binding's callbacks run on
+/// `RuntimeClient`'s own executor, never the main looper, so nothing waits on this process's
+/// main thread or on the core.
 fn runtime_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
     let killed = upcall(vm, |env| {
         env.call_method(

@@ -27,8 +27,8 @@ use test_support::{McpTestConfig, McpTestServer, ScriptedServer, Step};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 
-/// A read-only `search` tool with description `description`. The test server answers any
-/// tool it does not know with an error, so a call that reaches it is logged either way.
+/// A read-only `search` tool with description `description`. The test server answers it with
+/// `docs found <query>` and logs each call that reaches it.
 fn search(description: &str) -> Value {
     json!({
         "name": "search",

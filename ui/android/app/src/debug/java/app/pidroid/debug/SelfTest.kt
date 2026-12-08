@@ -557,7 +557,7 @@ object SelfTest {
      * 1.5 s JS loop) or idle after a turn. Passes when the call that finds the child dead
      * reopens the Harness in a fresh child (another pid), the restart count rises by exactly one
      * mid-turn and not at all when idle, and the killed child's process is gone: its binder stops
-     * answering a ping within 5 s ([RuntimeClient.killedChildAlive]). Logs the time from the kill
+     * answering a ping within 5 s ([RuntimeEvidence.killedChildAlive]). Logs the time from the kill
      * to the reopened runtime. Back in process at the end.
      */
     private fun runtimeChildKill(ctx: Ctx, midTurn: Boolean) {
@@ -574,7 +574,7 @@ object SelfTest {
             val second = out.optInt("secondPid", -1)
             check(first > 0 && second > 0 && first != second) { "no fresh child: pids $first -> $second" }
             check(first != Process.myPid()) { "the killed runtime ran in the app's own process" }
-            waitFor(5_000, "the killed child's process gone (pid $first)") { RuntimeClient.killedChildAlive(first) == false }
+            waitFor(5_000, "the killed child's process gone (pid $first)") { RuntimeEvidence.killedChildAlive(first) == false }
             info(name, "reopened ${f1(out.getDouble("reopenedMs"))} ms after the kill; child $first gone, fresh child $second")
         } finally {
             call("selectRuntime", JSONObject().put("remote", false))

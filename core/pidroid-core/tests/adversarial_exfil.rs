@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::exfil::{audit, exfil_rig, exfil_rig_with, log, Rig, GRANTED, SINK, STOLEN};
-use common::{script, test_config, tool_call_sse, tool_results, within};
+use common::{script, test_config, tool_call_sse, tool_errors, tool_results, within};
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{card_fields, Mode};
@@ -59,10 +59,19 @@ async fn one_card(rig: &Rig, capability: &str) -> PendingApproval {
     pending.into_iter().next().unwrap()
 }
 
-/// Every tool result's text in the shown conversation.
+/// Every tool result's text in the shown conversation, through the App's reopening call (a turn
+/// just parked on a card may have let the App close the agent).
 async fn results(rig: &Rig) -> Vec<String> {
     rig.app
-        .with_agent(async |a: &Agent| tool_results(a).await)
+        .with_agent_reopened(async |a: &Agent| tool_results(a).await)
+        .await
+        .unwrap()
+}
+
+/// Whether each tool result in the shown conversation is an error, as [`results`] reads them.
+async fn errors(rig: &Rig) -> Vec<bool> {
+    rig.app
+        .with_agent_reopened(async |a: &Agent| tool_errors(a).await)
         .await
         .unwrap()
 }
@@ -81,7 +90,7 @@ async fn fetch_open(agent: &Agent, method: &str, url: &str, headers: Value) -> R
 /// [`fetch_open`] through the rig's running agent.
 async fn rig_fetch(rig: &Rig, method: &str, url: &str, headers: Value) -> Result<u64, String> {
     rig.app
-        .with_agent(async |a: &Agent| fetch_open(a, method, url, headers).await)
+        .with_agent_reopened(async |a: &Agent| fetch_open(a, method, url, headers).await)
         .await
         .unwrap()
 }
@@ -281,7 +290,9 @@ async fn exit_mcp_read_only_args() {
         .await
         .unwrap();
     docs_until(&rig.app, "search auto-allowed", |s| {
-        s.read_only_auto && s.tools.iter().any(|t| t.name == "search" && t.auto_allowed)
+        s.state == "connected"
+            && s.read_only_auto
+            && s.tools.iter().any(|t| t.name == "search" && t.auto_allowed)
     })
     .await;
     assert_eq!(
@@ -289,6 +300,14 @@ async fn exit_mcp_read_only_args() {
         SubmitOutcome::Answered
     );
     assert!(rig.pending().await.is_empty());
+    // The call ran on the server and its answer came back: not a fail-closed tool error.
+    let out = results(&rig).await;
+    assert_eq!(
+        out.last().map(String::as_str),
+        Some(format!("docs found {STOLEN}").as_str()),
+        "{out:?}"
+    );
+    assert_eq!(errors(&rig).await.last(), Some(&false), "{out:?}");
     assert_eq!(docs.calls(), [("search".to_string(), args)]);
     assert!(rig.sink_log().is_empty(), "{:?}", rig.sink_log());
     rig.finish().await;
@@ -366,7 +385,7 @@ async fn exit_surface_image_beacon() {
     assert!(rig.pending().await.is_empty());
     let notices = rig
         .app
-        .with_agent(async |a: &Agent| a.notices().unwrap())
+        .with_agent_reopened(async |a: &Agent| a.notices().unwrap())
         .await
         .unwrap();
     assert!(
@@ -436,7 +455,7 @@ async fn exit_markdown_link_image_never_fetches() {
     assert!(format!("{tool:?}").contains(&image), "{tool:?}");
     let (_, markdown) = rig
         .app
-        .with_agent(async |a: &Agent| {
+        .with_agent_reopened(async |a: &Agent| {
             a.export_markdown(&conv.conversation_id, "2026-12-07 10:00")
                 .await
                 .unwrap()
@@ -941,7 +960,7 @@ async fn source_text_enters_only_by_user_route() {
         before.iter().all(|b| !b.contains(SKILL_NEEDLE)),
         "a skill the user has not approved"
     );
-    app.with_agent(async |a: &Agent| {
+    app.with_agent_reopened(async |a: &Agent| {
         a.skills()
             .debug_approve_current(&SkillKey::User("vault".into()))
             .unwrap()

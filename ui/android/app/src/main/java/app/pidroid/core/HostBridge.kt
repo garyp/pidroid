@@ -1,6 +1,7 @@
 package app.pidroid.core
 
 import android.content.Context
+import app.pidroid.DebugHooks
 import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeClient
 import app.pidroid.device.DeviceProvider
@@ -104,15 +105,11 @@ class HostBridge(context: Context) {
     }
 
     /**
-     * The split's perf record (Phase 4 Task 11, M4; the debug build's `turnTimes` op):
-     * `[child, main]` PSS in KiB. The child's is the newest runtime child's own report
-     * ([RuntimeClient.runtimeMemoryKb], hostile, -1 when none); the main process's is
-     * `Debug.getMemoryInfo`'s total.
+     * The split's perf record (Phase 4 Task 11, M4; only the debug build's `turnTimes` op calls
+     * it): `[child, main]` PSS in KiB from [DebugHooks.runtimeMemory]; null in the release build,
+     * which keeps no such evidence.
      */
-    fun runtimeMemory(): LongArray {
-        val main = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
-        return longArrayOf(RuntimeClient.runtimeMemoryKb(), main.totalPss.toLong())
-    }
+    fun runtimeMemory(): LongArray? = DebugHooks.runtimeMemory()
 
     /**
      * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]

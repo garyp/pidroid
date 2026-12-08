@@ -3,6 +3,7 @@ package app.pidroid
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import app.pidroid.runtime.IRuntime
 import io.flutter.plugin.common.BinaryMessenger
 
 /** The device build has no test hooks. */
@@ -33,4 +34,13 @@ object DebugHooks {
 
     /** The isolated converter never fails on purpose. */
     fun convertCrashMidCall(input: ByteArray): Boolean = false
+
+    /** No kill evidence: nothing keeps a spawned runtime child. */
+    fun runtimeSpawned(handle: Int, kind: Int, pid: Int, service: IRuntime) {}
+
+    /** No kill evidence: nothing keeps a killed child's binder. */
+    fun runtimeKilled(handle: Int) {}
+
+    /** No perf record. */
+    fun runtimeMemory(): LongArray? = null
 }

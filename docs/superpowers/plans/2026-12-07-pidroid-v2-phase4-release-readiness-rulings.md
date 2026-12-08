@@ -150,22 +150,26 @@ can reverse the go, and the batching levers are still there. Details and method:
    sends each chunk as one SSE event, 5 ms apart (`pidroid-perf:<first>:<closing>:<gapMs>:<tag>`); each chunk carries
    a per-turn tag so earlier turns' text in the feed is not counted. Cost if wrong: the numbers move by a few ms;
    both modes see the same workload.
-5. **`killRuntimeChild {midTurn}` runs the whole M5 scenario** in one op on a scratch agent (`$TMPDIR/split-kill`):
-   a self-test cannot hold an agent across ops. Mid-turn: a stalled mock reply past Durable's partial interval,
-   then a 1.5 s JS busy loop in the child, then the kill (carry c: a runaway child is ended by the unbind). The
-   self-test checks the killed child's binder stops answering a ping within 5 s (`RuntimeClient.killedChildAlive`):
-   the main process cannot see an isolated process in `/proc`. Cost if wrong: none.
+5. **`killRuntimeChild {midTurn}` runs the whole M5 scenario** in one op on a scratch agent (`$TMPDIR/split-kill`): a
+   self-test cannot hold an agent across ops. Mid-turn: a stalled mock reply past Durable's partial interval, then a
+   1.5 s JS busy loop in the child, then the kill (carry c: a runaway child is ended by the unbind). The self-test
+   checks the killed child's binder stops answering a ping within 5 s (`RuntimeEvidence.killedChildAlive`, debug build
+   only): the main process cannot see an isolated process in `/proc`. Cost if wrong: none.
 6. **The child's PSS is its own `IRuntime.memory()`** (preflight F14), a hostile `long` used for the perf record only.
 7. **Carry (b): the Android kill is safe on a tokio worker.** `RemoteRuntime::drop` kills synchronously; on Android
-   that is a JNI upcall (attached for the call only) to `RuntimeClient.kill`, which takes no lock held while
-   waiting and calls `unbindService`: one binder call to the system, which tells the child one-way; the binding's
-   callbacks run on `RuntimeClient`'s own executor, never the main looper. So nothing waits on the main thread or
-   the core. Evidence: the same upcall ran without a stall about 12 times per `perf` run (each remote agent close:
+   that is a JNI upcall to `RuntimeClient.kill`. The upcall attaches the thread (jni 0.22.4's `attach_current_thread`
+   leaves a new attachment until the thread exits, `java_vm.rs` L450–465; corrected in Task 11 fix round 1, which
+   first said "for the call only"). The attachment is not the reason there is no deadlock, and it is harmless: back in
+   Rust the thread is in ART's native state, which a GC suspension does not wait on. The reason is that nothing on the
+   path waits on another thread: `RuntimeClient.kill` takes no lock held while waiting and calls `unbindService`, one
+   binder call to the system, which tells the child one-way and calls nothing back synchronously; the binding's
+   callbacks run on `RuntimeClient`'s own executor, never the main looper. So nothing waits on the main thread or the
+   core. Evidence: the same upcall ran without a stall about 12 times per `perf` run (each remote agent close:
    `shutdown` kills on a blocking-pool thread) and in both kill tests (from the JNI thread inside `block_on`). The
    drop path itself (a worker thread, reached only when a runtime is dropped without `shutdown`) was not hit on the
    device; its safety rests on the code reading above. Documented at `runtime_kill` (`jni/bridge.rs`) and
-   `RuntimeClient.kill`. Cost if wrong: a stalled worker at a dropped runtime, seen in `RuntimeClient`'s
-   `unbound … in <us>` log line.
+   `RuntimeClient.kill`. Cost if wrong: a stalled worker at a dropped runtime, seen in `RuntimeClient`'s `unbound … in
+   <us>` log line.
 8. **Carry (d), the idle child's death, is left to Task 12.** Telling the agent of an idle death needs a death
    signal on `AgentRuntime` and a watcher in the agent: not cheap here. Today an idle death is found at the next
    runtime call (513 ms to reopen on the emulator); JS timers of the dead runtime wait until then. Task 12 decides.
@@ -205,3 +209,14 @@ Run 2026-12-08 at 93daff9 (Task 11's c3a8d65, plus the test fix below).
    `codemode_waiting_on_card_suspends_before_the_service_stops` (it observes the closed slot through the hook), so
    93daff9 reverts it and has the rig call `App::pending_approvals`, which reopens like every App call. 0 failures in
    20 runs of `adversarial_exfil` with `adversarial_sql` after. Test-only; no product change.
+2. **A second, rarer flake in the same test (1 in 25 runs, seen once while stress-testing c8a90e9):** the pinned
+   `mcp__docs__search` call answered, but `docs.calls()` was empty (`left: []`). Likely cause (Task 11 review Minor 4;
+   the tool result was not captured then): the call ran while the reopened agent's `docs` connection was not yet
+   `connected`, so it ended in a fail-closed tool error, which the test did not check. The test server also had no
+   `search` answer, so even a call that reached it was a tool error. Fixed in Task 11 fix round 1: the "search
+   auto-allowed" wait also requires `state == "connected"`; the test server answers `search` with `docs found
+   <query>`; the test asserts the last tool result is that text and not an error (a mutation that drops the server's
+   answer fails it); and every rig read of the agent (`results`, `errors`, notices, fetches, grants) goes through the
+   new test hook `App::with_agent_reopened`, which reopens as the App's own calls do (`App::with_agent` still shows a
+   suspended agent as none, as the codemode test needs). Not a security defect: the failure mode was fail-closed.
+   After the fix: 20 of 20 runs of `adversarial_exfil` passed (14/14 each), some under a concurrent Gradle build.

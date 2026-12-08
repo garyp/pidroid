@@ -1058,6 +1058,17 @@ impl App {
         Ok(f(self.running(&slot)?).await)
     }
 
+    /// Test-only: runs `f` on the agent as the App's own calls reach it, reopening an agent the
+    /// App closed while waiting on the user ([`App::with_agent`] shows a suspended agent as none).
+    #[cfg(feature = "test-hooks")]
+    pub async fn with_agent_reopened<T>(
+        &self,
+        f: impl AsyncFnOnce(&Agent) -> T,
+    ) -> Result<T, AppError> {
+        let slot = self.slot().await;
+        Ok(f(self.running(&slot)?).await)
+    }
+
     pub(crate) fn running<'a>(&self, slot: &'a Option<Agent>) -> Result<&'a Agent, AppError> {
         slot.as_ref()
             .ok_or_else(|| AppError::NotRunning(self.status()))

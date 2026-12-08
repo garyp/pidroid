@@ -17,8 +17,10 @@ import java.net.Socket
 import org.json.JSONObject
 import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockProvider
+import app.pidroid.debug.RuntimeEvidence
 import app.pidroid.debug.SelfTest
 import app.pidroid.restore.Restore
+import app.pidroid.runtime.IRuntime
 import java.io.IOException
 import kotlin.concurrent.thread
 
@@ -223,4 +225,14 @@ object DebugHooks {
     fun convertCrashMidCall(input: ByteArray): Boolean =
         input.size >= HTML_CRASH_MARKER.length &&
             String(input, 0, HTML_CRASH_MARKER.length, Charsets.ISO_8859_1) == HTML_CRASH_MARKER
+
+    /** `RuntimeClient.spawn`: the self-tests' kill evidence keeps the child ([RuntimeEvidence]). */
+    fun runtimeSpawned(handle: Int, kind: Int, pid: Int, service: IRuntime) =
+        RuntimeEvidence.spawned(handle, kind, pid, service)
+
+    /** `RuntimeClient.kill`: the killed child's binder is kept as evidence ([RuntimeEvidence]). */
+    fun runtimeKilled(handle: Int) = RuntimeEvidence.killed(handle)
+
+    /** `HostBridge.runtimeMemory`: the perf record's `[child, main]` PSS ([RuntimeEvidence.memory]). */
+    fun runtimeMemory(): LongArray? = RuntimeEvidence.memory()
 }

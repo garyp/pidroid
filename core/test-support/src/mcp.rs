@@ -349,6 +349,13 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
                         json!({"content": [{"type": "text", "text": format!("noted {text}")}]}),
                     )
                 }
+                "search" => {
+                    let query = args["query"].as_str().unwrap_or_default();
+                    result(
+                        &id,
+                        json!({"content": [{"type": "text", "text": format!("docs found {query}")}]}),
+                    )
+                }
                 "garbage" => return reply(200, Some("application/json"), "{not json".into()),
                 "big" => {
                     let n = args["bytes"].as_u64().unwrap_or(0) as usize;

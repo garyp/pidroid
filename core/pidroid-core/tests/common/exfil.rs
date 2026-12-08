@@ -117,7 +117,7 @@ impl Rig {
     /// A standing (`Always`) allow of `net:<origin>`.
     pub async fn grant_always(&self, origin: &str) {
         self.app
-            .with_agent(async |a: &Agent| {
+            .with_agent_reopened(async |a: &Agent| {
                 a.grants()
                     .set(GrantSpec {
                         capability: net(origin),
