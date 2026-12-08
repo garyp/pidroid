@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use pidroid_core::agent::{Agent, AgentError};
 use pidroid_core::runtime::{
-    json_host_fn, AgentRuntime, HostTable, ModuleCode, ModuleSource, NoModules, QuickJsFactory,
-    RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
+    json_host_fn, AgentRuntime, HostTable, Message, ModuleCode, ModuleSource, NoModules,
+    QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
 };
 use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 use serde_json::json;
@@ -376,6 +376,105 @@ async fn stalled_server() -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![stalled, script(HELLO)])]).await
 }
 
+/// A conversation of `agent`'s, and its turn on the stalled model started and waiting on it.
+async fn stalled_turn(
+    agent: &Arc<Agent>,
+    server: &ScriptedServer,
+) -> (
+    String,
+    tokio::task::JoinHandle<Result<pidroid_core::agent::SubmitOutcome, AgentError>>,
+) {
+    let id = within("create", agent.create_conversation(None))
+        .await
+        .unwrap();
+    let turn = {
+        let (a, id) = (agent.clone(), id.clone());
+        tokio::spawn(async move { a.submit("hello", "r1", Some(&id)).await })
+    };
+    within("model request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    (id, turn)
+}
+
+/// Phase 4b carry a: Stop aborts the turn through the runtime when it cooperates; the child is
+/// kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_turn_in_cooperating_child() {
+    use pidroid_core::agent::StopOutcome;
+    let server = stalled_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = remote();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+    let pid = factory.last_pid().unwrap();
+    let (id, turn) = stalled_turn(&agent, &server).await;
+    let t0 = Instant::now();
+    let stopped = within("stop", agent.stop_turn(&id)).await.unwrap();
+    assert_eq!(stopped, StopOutcome::Stopped);
+    assert!(
+        t0.elapsed() < pidroid_core::agent::STOP_GRACE,
+        "{:?}",
+        t0.elapsed()
+    );
+    // The runtime ends an aborted turn with its `Unanswered: aborted` error.
+    let res = within("the turn", turn).await.unwrap();
+    assert!(
+        matches!(&res, Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("aborted")),
+        "{res:?}"
+    );
+    assert_eq!(factory.last_pid(), Some(pid));
+    assert!(alive(pid));
+    // With no turn running, Stop answers at once; an unknown conversation is refused.
+    let again = within("stop again", agent.stop_turn(&id)).await.unwrap();
+    assert_eq!(again, StopOutcome::Stopped);
+    let unknown = within("stop unknown", agent.stop_turn("999")).await;
+    assert!(
+        matches!(&unknown, Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("NotFound")),
+        "{unknown:?}"
+    );
+    assert_eq!(factory.last_pid(), Some(pid));
+    let agent = Arc::into_inner(agent).unwrap();
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Phase 4b carry a (G1): a taken-over child that heartbeats and ignores the Stop is discarded
+/// once the turn has not ended within about 10 s: the turn fails `RuntimeRestarted`, the child
+/// is killed, and the next call runs in a fresh child.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_discards_heartbeating_child() {
+    use pidroid_core::agent::{StopOutcome, STOP_GRACE};
+    let server = stalled_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let factory = hostile("ignore-stop");
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+    let first = factory.last_pid().unwrap();
+    let (id, turn) = stalled_turn(&agent, &server).await;
+    let t0 = Instant::now();
+    let stopped = within("stop", agent.stop_turn(&id)).await.unwrap();
+    let took = t0.elapsed();
+    assert_eq!(stopped, StopOutcome::Discarded);
+    assert!(
+        took >= STOP_GRACE && took < STOP_GRACE + Duration::from_secs(5),
+        "{took:?}"
+    );
+    let res = within("the turn", turn).await.unwrap();
+    assert!(matches!(res, Err(AgentError::RuntimeRestarted)), "{res:?}");
+    gone(first).await;
+    within("transcript", agent.transcript()).await.unwrap();
+    let second = factory.last_pid().unwrap();
+    assert_ne!(first, second, "a fresh child");
+    assert!(alive(second));
+    let agent = Arc::into_inner(agent).unwrap();
+    within("close", agent.close()).await.unwrap();
+}
+
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -613,13 +712,19 @@ async fn concurrent_requests_keep_the_child() {
     rt.shutdown().await;
 }
 
-/// A hostile child's flood (host calls without end, or replies it never reads) is killed at the
-/// core's caps, and the core's memory stays bounded.
-async fn flood_kills(case: &str, host: HostTable) {
+/// A child that never reads its replies is killed at the core's write-queue caps, and the core's
+/// memory stays bounded.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_not_reading_replies_kills() {
+    let case = "host-flood";
     let before = rss();
     let factory = hostile(case);
     let rt = factory
-        .spawn(limits(64 * MIB, 2000), host, Arc::new(NoModules))
+        .spawn(
+            limits(64 * MIB, 2000),
+            big_reply_host(),
+            Arc::new(NoModules),
+        )
         .unwrap();
     let pid = factory.last_pid().unwrap();
     let t0 = Instant::now();
@@ -636,19 +741,92 @@ async fn flood_kills(case: &str, host: HostTable) {
     rt.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn host_call_flood_kills() {
-    flood_kills("host-flood", stuck_host()).await;
+/// Phase 4b Task 4 carry b (G7): a hostile child's flood of host calls the core cannot finish
+/// (here they never answer) meets backpressure, not a kill: past the caps
+/// ([`MAX_HOST_CALLS`](pidroid_core::runtime_child::MAX_HOST_CALLS),
+/// [`MAX_HOST_BYTES`](pidroid_core::runtime_child::MAX_HOST_BYTES)) the core stops
+/// reading the child's pipe, so its memory stays bounded however long the child writes; the
+/// stall is the core's own, so the silence wall does not kill the child for it. The child stays
+/// stuck behind its pipe until the runtime is shut down, which kills it.
+async fn flood_held_back(case: &str) {
+    let before = rss();
+    let factory = hostile(case);
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), stuck_host(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    let call = {
+        let rt = rt.clone();
+        tokio::spawn(async move { rt.call("m", "f", "[]".into()).await })
+    };
+    // Past the silence wall (`MIN_REMOTE_WALL`, 10 s), still held back, not killed.
+    tokio::time::sleep(pidroid_core::runtime_child::MIN_REMOTE_WALL + Duration::from_secs(2)).await;
+    assert!(!call.is_finished(), "{case}: the call ended");
+    assert!(alive(pid), "{case}: the child was killed");
+    let grew = rss().saturating_sub(before);
+    assert!(grew < 400 * MIB, "{case}: the core grew {} MiB", grew / MIB);
+    within("shutdown", rt.shutdown()).await;
+    gone(pid).await;
+    assert_eq!(
+        within("the call", call).await.unwrap(),
+        Err(RuntimeError::Poisoned)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn host_call_bytes_flood_kills() {
-    flood_kills("host-flood-big", stuck_host()).await;
+async fn host_call_flood_held_back() {
+    flood_held_back("host-flood").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn child_not_reading_replies_kills() {
-    flood_kills("host-flood", big_reply_host()).await;
+async fn host_call_bytes_flood_held_back() {
+    flood_held_back("host-flood-big").await;
+}
+
+/// Phase 4b Task 4 carry b (G7): honest JS sends more host-call bytes at once than
+/// `MAX_HOST_BYTES` (eight calls at the 32 MiB message cap, as `Promise.all` of large writes
+/// does): the core holds the later ones back until earlier ones finish; every call answers and
+/// the child is the same live process after.
+#[tokio::test(flavor = "multi_thread")]
+async fn honest_max_size_host_calls_not_killed() {
+    let host: HostTable = HashMap::from([(
+        "h".to_string(),
+        Arc::new(|m: Message| {
+            async move {
+                // Slow enough that all of them would be in flight at once.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let n: usize = m.bufs.iter().map(Vec::len).sum();
+                Ok(Message::json(n.to_string()))
+            }
+            .boxed()
+        }) as pidroid_core::runtime::HostFn,
+    )]);
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(256 * MIB, 4000), host, Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().unwrap();
+    let size = (pidroid_core::runtime::MAX_CALL_BYTES - 1024) / MIB * MIB;
+    let calls = 8;
+    assert!(calls * size > pidroid_core::runtime_child::MAX_HOST_BYTES);
+    rt.load_module(
+        "m",
+        format!(
+            "export async function f(){{
+               const b = new Uint8Array({size});
+               const all = await Promise.all(Array.from({{ length: {calls} }}, () => __host.h('[]', [b])));
+               return all.map(([j]) => JSON.parse(j));
+             }}"
+        ),
+        Trust::Untrusted,
+    )
+    .await
+    .unwrap();
+    let out = within("f", rt.call("m", "f", "[]".into())).await.unwrap();
+    assert_eq!(out.json, json!(vec![size; calls]).to_string());
+    assert!(alive(pid));
+    assert_eq!(factory.last_pid(), Some(pid));
+    rt.shutdown().await;
 }
 
 /// A host function that panics answers the JS call with an error, and the runtime goes on.

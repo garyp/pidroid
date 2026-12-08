@@ -1296,6 +1296,15 @@ export async function debugCreateTaskOwned(): Promise<string> {
   return String(record.id);
 }
 
+/**
+ * Stop: aborts listed conversation `id`'s work (its run and the tool calls in it). Rust's `Agent::stop_turn` calls it
+ * and discards this runtime when the turn has not ended within about 10 s (Phase 4b carry a), so the stop does not
+ * rest on this runtime's cooperation. `NotFound: …` for a conversation that is not listed.
+ */
+export async function stopConversation(id: string): Promise<void> {
+  await (await conversationFor(id)).abort(BACKGROUND_CONTEXT);
+}
+
 /** Test-only: aborts the work of the conversation shown, as a user cancelling the turn. */
 export async function debugAbort(): Promise<void> {
   await (await conversationFor()).abort(BACKGROUND_CONTEXT);

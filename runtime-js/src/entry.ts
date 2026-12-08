@@ -52,6 +52,7 @@ export {
   debugCreateTaskOwned,
   debugSetConversationRows,
   retryConversation,
+  stopConversation,
   submitUiMessage,
   debugReport,
   blockedTasks,

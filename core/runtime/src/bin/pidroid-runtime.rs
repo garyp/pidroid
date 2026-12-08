@@ -4,7 +4,7 @@
 //! - `pidroid-runtime sandbox`: one sandbox job ([`pidroid_runtime::child::serve_sandbox`]).
 //! - `pidroid-runtime runtime`: the agent's runtime ([`pidroid_runtime::child::serve_runtime`]).
 //! - `pidroid-runtime hostile <case>` and `hostile-runtime <case>` (test hooks only): send the core
-//!   bad frames.
+//!   bad frames; `hostile-runtime ignore-stop` is the agent's runtime that never answers a Stop.
 
 use std::fs::File;
 use std::os::fd::{AsFd, OwnedFd};
@@ -31,6 +31,10 @@ fn main() {
         ["runtime"] => pidroid_runtime::child::serve_runtime(input, output),
         #[cfg(feature = "test-hooks")]
         ["hostile", case] => pidroid_runtime::child::serve_hostile(case, input, output),
+        #[cfg(feature = "test-hooks")]
+        ["hostile-runtime", "ignore-stop"] => {
+            pidroid_runtime::child::serve_runtime_ignoring_export(input, output, "stopConversation")
+        }
         #[cfg(feature = "test-hooks")]
         ["hostile-runtime", case] => {
             pidroid_runtime::child::serve_hostile_runtime(case, input, output)

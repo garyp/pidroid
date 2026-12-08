@@ -897,12 +897,47 @@ pub struct Agent {
     /// Restarts a runtime that died while nothing called it ([`watch_deaths`]), aborted when
     /// the agent closes or drops.
     deaths: tokio::task::JoinHandle<()>,
+    /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
+    /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
+    turns: watch::Sender<std::collections::HashMap<String, usize>>,
     /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
     #[cfg(feature = "test-hooks")]
     retests_done: watch::Receiver<()>,
     /// Test-only: [`Agent::debug_hold_resume`]'s gate.
     #[cfg(feature = "test-hooks")]
     hold_resume: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+}
+
+/// How long [`Agent::stop_turn`] waits for a stopped turn to end before it discards the
+/// runtime (Phase 4b carry a).
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// How [`Agent::stop_turn`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The turn ended (or none was running) within [`STOP_GRACE`].
+    Stopped,
+    /// It had not: the runtime was discarded, and the turn failed with it.
+    Discarded,
+}
+
+/// One running turn of a conversation ([`Agent::turn`]).
+struct TurnGuard<'a> {
+    agent: &'a Agent,
+    key: String,
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        self.agent.turns.send_modify(|t| {
+            if let Some(n) = t.get_mut(&self.key) {
+                *n -= 1;
+                if *n == 0 {
+                    t.remove(&self.key);
+                }
+            }
+        });
+    }
 }
 
 impl Drop for Agent {
@@ -1340,6 +1375,7 @@ impl Agent {
             retests,
             waiting,
             deaths,
+            turns: watch::Sender::new(Default::default()),
             #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
@@ -2098,6 +2134,7 @@ impl Agent {
                 .map_err(|e| AgentError::BadResult(format!("checking the skill: {e}")))??;
         }
         self.admit_model(conversation).await?;
+        let _turn = self.turn(conversation);
         let v = self
             .call(
                 "submit",
@@ -2138,6 +2175,7 @@ impl Agent {
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         self.admit_model(conversation).await?;
+        let _turn = self.turn(conversation);
         let v = self
             .call(
                 "submitUiMessage",
@@ -2163,6 +2201,7 @@ impl Agent {
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(Some(conversation))?;
         self.admit_model(Some(conversation)).await?;
+        let _turn = self.turn(Some(conversation));
         let v = self
             .call("retryConversation", json!([conversation, request_id]))
             .await?;
@@ -2170,6 +2209,57 @@ impl Agent {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),
             _ => Err(AgentError::BadResult(format!("retryConversation: {v}"))),
+        }
+    }
+
+    /// A turn of `conversation` running until the guard drops ([`Agent::stop_turn`]).
+    fn turn(&self, conversation: Option<&str>) -> TurnGuard<'_> {
+        let key = conversation.unwrap_or_default().to_owned();
+        self.turns
+            .send_modify(|t| *t.entry(key.clone()).or_default() += 1);
+        TurnGuard { agent: self, key }
+    }
+
+    /// Stop (Phase 4b carry a): asks the runtime to abort conversation `conversation`'s work
+    /// (`stopConversation`), and if its turn (a `submit`, `submitUiMessage` or
+    /// `retryConversation` running here) has not ended within [`STOP_GRACE`], discards the
+    /// runtime as after a crash: its child is killed first, the turn fails
+    /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime. So a stop does
+    /// not rest on the runtime's cooperation. `NotFound: …` for a conversation that is not
+    /// listed. [`StopOutcome::Discarded`] when the runtime was discarded.
+    pub async fn stop_turn(&self, conversation: &str) -> Result<StopOutcome, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let generation = self.parts.read().await.generation;
+        let mut turns = self.turns.subscribe();
+        let ended = async {
+            // The runtime refused the stop itself (an unknown conversation): nothing to end.
+            // Otherwise it answered, or died meanwhile (which ends the turn too).
+            if let Err(e @ AgentError::Runtime(RuntimeError::Js(_))) =
+                self.call("stopConversation", json!([conversation])).await
+            {
+                return Err(e);
+            }
+            let _ = turns
+                .wait_for(|t| t.get(conversation).copied().unwrap_or(0) == 0)
+                .await;
+            Ok(())
+        };
+        match tokio::time::timeout(STOP_GRACE, ended).await {
+            Ok(res) => res.map(|()| StopOutcome::Stopped),
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "a stop did not end the turn within {STOP_GRACE:?}; discarding the runtime");
+                // Killed first, as in a crash: the restart's bounded close then asks nothing of
+                // the runtime that ignored the stop.
+                let rt = {
+                    let p = self.parts.read().await;
+                    (p.generation == generation).then(|| p.rt.clone())
+                };
+                if let Some(rt) = rt {
+                    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, rt.shutdown()).await;
+                }
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                Ok(StopOutcome::Discarded)
+            }
         }
     }
 

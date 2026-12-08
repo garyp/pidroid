@@ -13,17 +13,20 @@
 //! so the agent discards the runtime and reopens the Harness in a fresh one. There is no
 //! fallback to an in-process runtime.
 //!
-//! The core's memory stays bounded whatever the child sends: host calls in flight are capped
-//! ([`MAX_HOST_CALLS`], [`MAX_HOST_BYTES`]), and so is what waits to be written to the child
-//! ([`MAX_QUEUED_FRAMES`], [`MAX_QUEUED_BYTES`]); over either cap the child is killed. Host calls
-//! start in the order the child sent them and run together on one task, as they run on the
-//! engine thread in process.
+//! The core's memory stays bounded whatever the child sends. Host calls in flight are capped
+//! ([`MAX_HOST_CALLS`], [`MAX_HOST_BYTES`]) by backpressure: at a cap the core stops reading the
+//! child's pipe until earlier host calls finish (one call always fits, so honest JS that sends
+//! many large calls at once waits instead of failing). That stall is the core's own, so it does
+//! not count as the child's silence. What waits to be written to the child is capped too
+//! ([`MAX_QUEUED_FRAMES`], [`MAX_QUEUED_BYTES`]); over that cap the child, which is not reading,
+//! is killed. Host calls start in the order the child sent them and run together on one task, as
+//! they run on the engine thread in process.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
@@ -57,11 +60,16 @@ const NO_CHILD: &str = "the runtime child could not start";
 const MAX_ERROR_BYTES: usize = 32 << 10;
 /// Most bytes of a module or export name the core sends the child (it must fit a header).
 const MAX_NAME_BYTES: usize = 4 << 10;
-/// Most host calls of one child in flight at once; one more kills the child.
+/// Most host calls of one child in flight at once; the core reads no more of the child's frames
+/// until one finishes (backpressure).
 pub const MAX_HOST_CALLS: usize = 256;
-/// Most bytes of host-call arguments one child may have in flight (two messages at
-/// `boundary.rs`'s caps); more kills the child.
+/// Most bytes of host-call arguments one child may have in flight (four messages at
+/// `boundary.rs`'s caps); the core reads no more of the child's frames until enough finish
+/// (backpressure). A call alone is always taken.
 pub const MAX_HOST_BYTES: usize = 128 << 20;
+/// How often the reader, held back by [`MAX_HOST_CALLS`] or [`MAX_HOST_BYTES`], checks that
+/// the child is still wanted and notes the stall as its own (not the child's silence).
+const HELD_BACK_TICK: Duration = Duration::from_millis(500);
 /// Most cancelled requests whose reply is still awaited; one more kills the child.
 pub const MAX_CANCELLED: usize = 4096;
 /// Most frames waiting to be written to one child; one more kills the child.
@@ -221,6 +229,7 @@ impl RuntimeFactory for RemoteFactory {
             host: Mutex::new(Some(host)),
             jobs: Mutex::new(Some(jobs_tx)),
             host_held: Mutex::new((0, 0)),
+            host_room: Condvar::new(),
             host_tasks: Mutex::new(tokio::task::JoinSet::new()),
             extensions: Mutex::default(),
             modules,
@@ -332,6 +341,9 @@ struct Inner {
     jobs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<HostJob>>>,
     /// Host calls in flight (queued or running) and the bytes of their arguments.
     host_held: Mutex<(usize, usize)>,
+    /// Notified when a host call finishes or the child dies: wakes a reader held back at the
+    /// caps.
+    host_room: Condvar,
     /// The dispatcher, which runs the child's host calls.
     host_tasks: Mutex<tokio::task::JoinSet<()>>,
     /// The installed extensions (`name@version`) whose modules this runtime loaded: the only
@@ -398,6 +410,7 @@ impl Inner {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.died.send_replace(true);
+        self.host_room.notify_all();
     }
 
     /// Ends everything the runtime holds, so nothing keeps `self` alive: closes the queues
@@ -549,14 +562,23 @@ impl Inner {
                 };
                 let bytes = body.json.len() + body.bufs.iter().map(Vec::len).sum::<usize>();
                 {
+                    // Backpressure: over a cap, read nothing more from the child until earlier
+                    // calls finish. The stall is the core's, not the child's silence.
                     let mut held = self.host_held.lock().unwrap_or_else(|e| e.into_inner());
-                    if held.0 + 1 > MAX_HOST_CALLS || held.1 + bytes > MAX_HOST_BYTES {
-                        return Err(format!(
-                            "{} host calls ({} bytes) in flight, over the caps",
-                            held.0 + 1,
-                            held.1 + bytes
-                        ));
+                    while held.0 > 0
+                        && (held.0 + 1 > MAX_HOST_CALLS || held.1 + bytes > MAX_HOST_BYTES)
+                    {
+                        if self.dead.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        self.touch();
+                        held = self
+                            .host_room
+                            .wait_timeout(held, HELD_BACK_TICK)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
                     }
+                    self.touch();
                     held.0 += 1;
                     held.1 += bytes;
                 }
@@ -630,6 +652,7 @@ impl Inner {
         let mut held = self.host_held.lock().unwrap_or_else(|e| e.into_inner());
         held.0 = held.0.saturating_sub(1);
         held.1 = held.1.saturating_sub(bytes);
+        self.host_room.notify_all();
     }
 }
 

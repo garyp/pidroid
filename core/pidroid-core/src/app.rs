@@ -877,6 +877,17 @@ impl App {
             .map_err(|e| model_unavailable(e, false))
     }
 
+    /// Stop for conversation `conversation_id` ([`crate::agent::Agent::stop_turn`]): its work is
+    /// aborted, and the runtime is discarded if its turn has not ended within about 10 s.
+    /// [`AppError::NotRunning`] without a runtime.
+    pub async fn stop_turn(
+        &self,
+        conversation_id: &str,
+    ) -> Result<crate::agent::StopOutcome, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.stop_turn(conversation_id).await?)
+    }
+
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.approvals().pending()?)

@@ -491,6 +491,18 @@ fn trust(bundled: bool) -> Trust {
 /// - While a request is in flight, a thread pings the engine thread about once a second and
 ///   sends [`RuntimeChild::Alive`] when it answers, so the core's wall sees a wedged engine.
 pub fn serve_runtime(input: File, output: File) -> ! {
+    serve_runtime_ignoring(input, output, None)
+}
+
+/// Test hooks only: [`serve_runtime`] that never answers a `Call` of export `ignored` (and so
+/// keeps heartbeating while it is in flight), as a taken-over child that ignores the core's Stop
+/// (`pidroid-runtime hostile-runtime ignore-stop`, Phase 4b carry a).
+#[cfg(feature = "test-hooks")]
+pub fn serve_runtime_ignoring_export(input: File, output: File, ignored: &str) -> ! {
+    serve_runtime_ignoring(input, output, Some(ignored))
+}
+
+fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> ! {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("pidroid-runtime: {info}");
         exit_now();
@@ -626,6 +638,8 @@ pub fn serve_runtime(input: File, output: File) -> ! {
                     .boxed(),
                 );
             }
+            // Never answered: in flight for good (test hooks only; `None` in a release).
+            RuntimeCore::Call { export, .. } if ignored == Some(export.as_str()) => {}
             RuntimeCore::Call { id, module, export } => {
                 let rt = rt.clone();
                 run(
