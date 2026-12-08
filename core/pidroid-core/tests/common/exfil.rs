@@ -108,12 +108,10 @@ impl Rig {
         self.say(&format!("{CALL_MARKER}{tool} {args}")).await
     }
 
-    /// The pending approvals.
+    /// The pending approvals, through the App's own call: it reopens an agent the App closed
+    /// while waiting on the user (a turn just parked on a card may have let it close).
     pub async fn pending(&self) -> Vec<PendingApproval> {
-        self.app
-            .with_agent(async |a: &Agent| a.approvals().pending().unwrap())
-            .await
-            .unwrap()
+        self.app.pending_approvals().await.unwrap()
     }
 
     /// A standing (`Always`) allow of `net:<origin>`.
