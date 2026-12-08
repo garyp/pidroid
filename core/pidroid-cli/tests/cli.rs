@@ -196,7 +196,7 @@ async fn budget_and_usage() {
     assert_eq!(b["day"].as_str().unwrap().len(), 10, "{b}");
     assert_eq!(
         b["limits"],
-        json!({"daily_requests": 1000, "daily_bytes": 1u64 << 30})
+        json!({"daily_requests": 300, "daily_bytes": 100u64 << 20})
     );
 
     let mut args = base;
