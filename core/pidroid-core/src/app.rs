@@ -1051,10 +1051,12 @@ impl App {
         self.hang_next_wake_report.store(true, Ordering::SeqCst);
     }
 
-    /// Test-only: runs `f` on the running agent.
+    /// Test-only: runs `f` on the running agent, reopening one closed for waiting on the user
+    /// first, as every App call does ([`App::slot`]): a turn just parked on a card may have let
+    /// the agent close.
     #[cfg(feature = "test-hooks")]
     pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(f(self.running(&slot)?).await)
     }
 
