@@ -763,25 +763,55 @@ async fn async_runaway_ends() {
 }
 
 /// The UI keeps answering during an async runaway (the part of [`async_runaway_ends`] that holds
-/// today): while the [`storm`] runs and a turn waits on the runtime, a new subscriber to the UI's
-/// `watch_status` and `watch_conversation` streams gets their current value at once, and Settings
-/// reads that Rust answers (permissions, activity) each answer within a second.
+/// today): while the [`storm`] runs and the runtime is stalled by it (the start, then a turn, waits
+/// on it), a new subscriber to the UI's `watch_status` and `watch_conversation` streams gets their
+/// current value at once, and Settings reads that Rust answers (permissions, activity) each answer
+/// within a second (`NotRunning` until the start is done).
+///
+/// The storm also stalls the start itself for anywhere from seconds to over two minutes (finding
+/// P4-H1), so the reads run while the start is still going, and a turn is sent only once it is done.
 #[tokio::test(flavor = "multi_thread")]
 async fn async_runaway_ui_keeps_answering() {
     let mock = MockProvider::start(0).expect("the mock model starts");
     let dir = tempfile::tempdir().unwrap();
-    let app = storm_app(dir.path(), &mock).await;
-    let turn = tokio::spawn({
+    install(dir.path(), &[storm()]);
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &mock.origin()),
+        RecordingPlatform::new(),
+    ));
+    let start = tokio::spawn({
         let app = app.clone();
-        async move { app.submit_text("hello", vec![]).await }
+        async move { app.start(false).await }
     });
-    for _ in 0..5 {
+    let mut turn = None;
+    for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(200)).await;
+        if turn.is_none() && *app.watch_status().borrow() == AppStatus::Running {
+            turn = Some(tokio::spawn({
+                let app = app.clone();
+                async move { app.submit_text("hello", vec![]).await }
+            }));
+        }
         let t = Instant::now();
-        assert_eq!(*app.watch_status().borrow(), AppStatus::Running);
+        let running = *app.watch_status().borrow() == AppStatus::Running;
         let _ = app.watch_conversation().borrow().items.len();
-        within("grants", app.grants()).await.unwrap();
-        within("activity", app.activity(10)).await.unwrap();
+        // Before the start is done, a Settings read answers `NotRunning` at once; after, it
+        // answers its value.
+        let grants = within("grants", app.grants()).await;
+        let activity = within("activity", app.activity(10)).await;
+        if running {
+            grants.unwrap();
+            activity.unwrap();
+        } else {
+            assert!(
+                grants.is_ok() || format!("{:?}", grants.as_ref().err()).contains("NotRunning"),
+                "{grants:?}"
+            );
+            assert!(
+                activity.is_ok() || format!("{:?}", activity.as_ref().err()).contains("NotRunning"),
+                "{activity:?}"
+            );
+        }
         assert!(
             t.elapsed() < Duration::from_secs(1),
             "the UI's reads took {:?}",
@@ -790,7 +820,10 @@ async fn async_runaway_ui_keeps_answering() {
     }
     // A stalled runtime can take over a minute to close (finding P4-H1): the test stops waiting
     // after 20 s, and its process ends the runtime.
-    turn.abort();
+    if let Some(turn) = turn {
+        turn.abort();
+    }
+    start.abort();
     let _ = tokio::time::timeout(Duration::from_secs(20), app.shutdown()).await;
 }
 
