@@ -424,6 +424,7 @@ void main() {
       tester,
       BackupPage(key: const ValueKey('copy'), gateway: gateway, host: host),
     );
+    expect(find.text(restorePreupdateExplanation), findsOneWidget);
     await tester.ensureVisible(find.text(restorePreupdateLabel));
     await tester.tap(find.text(restorePreupdateLabel));
     await tester.pumpAndSettle();
@@ -438,7 +439,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, ['hasPreupdateCopy', 'restorePreupdateCopy']);
     expect(
-      find.text('The conversations from before the update are back.'),
+      find.text('The conversations saved before the update are back.'),
       findsOneWidget,
     );
     expect(host.calls, isEmpty);

@@ -84,9 +84,11 @@ PiDroid 2.0.
 ## Your data
 
 - **PiDroid keeps only one copy of your conversations from before an update.** When an update changes how PiDroid
-  stores conversations, PiDroid first saves a copy, and Settings → Backup can put it back. Only the copy from the
-  last such update is kept: the next one replaces it, so if an update damaged your conversations and you did not
-  notice before the following update, the copy from before the damage is gone. Export a backup before you update.
+  stores conversations, PiDroid first saves a copy, and Settings → Backup can put it back. That helps if your
+  conversations were damaged after the update. It does not undo the update or go back to an older version: PiDroid
+  converts the copy again when it opens it. Only the copy from the last such update is kept: the next one replaces
+  it, so damage you notice only after the following update cannot be undone this way. Export a backup before you
+  update.
 - **Restoring a backup made by an earlier version makes no copy first.** When you restore a backup from an earlier
   version of PiDroid, its conversations are updated to this version's storage with no copy made, because the backup
   file you restored from is the copy. Keep that file until you have checked your conversations.

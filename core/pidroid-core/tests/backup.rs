@@ -229,6 +229,66 @@ fn version_change_backs_up_then_stamps() {
     drop(db);
 }
 
+/// Putting the pre-update copy back removes the stamp last (review I1): a crash before the copy
+/// is renamed into place, or after it but before the stamp goes, leaves the stamp naming the
+/// bundled version, so the next start makes no backup and the only pre-update copy is never
+/// overwritten by the migrated live database. Once the restore finishes, the next start backs
+/// the restored database up again, and the copy still holds the pre-update rows.
+#[test]
+fn restore_preupdate_copy_crash_keeps_the_copy() {
+    use pidroid_core::backup::{debug_restore_preupdate_stop, restore_preupdate_copy, RestoreStop};
+    for stop in [RestoreStop::BeforeRename, RestoreStop::BeforeStamp] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+        let db = make_db(tmp.path(), 3);
+        set_stamp(tmp.path(), "1.7.0");
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        let copy = tmp.path().join("backups/pre-durable-1.8.0/harness.db");
+        let copy_hash = sha256(&copy);
+        // The update's changes to the live database (as a migration would make).
+        db.execute("INSERT INTO t VALUES (100)", []).unwrap();
+        drop(db);
+
+        assert!(
+            debug_restore_preupdate_stop(&dir, stop).unwrap(),
+            "{stop:?}"
+        );
+        assert_eq!(
+            stamp(tmp.path()).as_deref(),
+            Some(&*stamp_of("1.8.0")),
+            "{stop:?}: the stamp went before the copy was in place"
+        );
+        // The next start: no backup, the copy untouched.
+        let outcome = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        assert_eq!(outcome, BackupOutcome::Unchanged, "{stop:?}");
+        assert_eq!(
+            sha256(&copy),
+            copy_hash,
+            "{stop:?}: the copy was overwritten"
+        );
+        assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"], "{stop:?}");
+
+        // Trying again finishes the restore: the live rows are the copy's, the stamp is gone.
+        assert!(restore_preupdate_copy(&dir).unwrap());
+        assert_eq!(
+            rows(&tmp.path().join("db/harness.db")),
+            vec![0, 1, 2],
+            "{stop:?}"
+        );
+        assert!(!tmp.path().join("db/harness.db-wal").exists(), "{stop:?}");
+        assert_eq!(stamp(tmp.path()), None, "{stop:?}");
+        assert_eq!(sha256(&copy), copy_hash, "{stop:?}");
+        // The next start backs the restored database up again; the copy keeps the same rows.
+        let outcome = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        assert!(
+            matches!(outcome, BackupOutcome::BackedUp { from: None, .. }),
+            "{stop:?}: {outcome:?}"
+        );
+        assert_eq!(rows(&copy), vec![0, 1, 2], "{stop:?}");
+        assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+    }
+}
+
 /// One generation: a second upgrade's copy replaces the first.
 #[test]
 fn one_generation_kept() {

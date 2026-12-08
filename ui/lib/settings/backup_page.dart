@@ -18,8 +18,18 @@ const restorePreupdateLabel = 'Restore the copy from before the update';
 
 /// The confirmation before [restorePreupdateLabel] runs.
 const restorePreupdateWarning =
-    'Your conversations go back to how they were before the update; anything '
-    'since then is lost. Settings, permissions and files stay. PiDroid will restart.';
+    'Your conversations go back to how they were saved just before this update; '
+    'anything since then is lost. PiDroid converts them again when it opens them, '
+    'so this does not undo the update. Settings, permissions and files stay. '
+    'PiDroid will restart.';
+
+/// What [restorePreupdateLabel] does, under its section heading (review I2: it helps with
+/// conversations damaged after the update; it cannot undo the update, because the same
+/// version converts the copy again when it opens it).
+const restorePreupdateExplanation =
+    'PiDroid saved your conversations just before its last update. Putting them '
+    'back helps if they were damaged after the update. It does not undo the update '
+    'or go back to an older version: PiDroid converts them again when it opens them.';
 
 /// Settings → Backup. **Export…** opens the system save picker first, and only then asks
 /// for the passphrase twice (J3): no passphrase exists while the picker is up. **Restore…**
@@ -127,7 +137,7 @@ class _BackupPageState extends State<BackupPage> {
     await widget.gateway.restorePreupdateCopy();
     if (mounted) {
       setState(
-        () => _result = 'The conversations from before the update are back.',
+        () => _result = 'The conversations saved before the update are back.',
       );
     }
   }
@@ -228,11 +238,7 @@ class _BackupPageState extends State<BackupPage> {
               style: theme.textTheme.titleMedium,
             ),
             const SizedBox(height: 4),
-            const Text(
-              'PiDroid saved your conversations before its last update changed '
-              'how they are stored. If they look wrong since the update, put '
-              'that copy back.',
-            ),
+            const Text(restorePreupdateExplanation),
             const SizedBox(height: 8),
             Align(
               alignment: AlignmentDirectional.centerStart,

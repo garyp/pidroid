@@ -381,11 +381,49 @@ pub fn preupdate_copy(root: &Path) -> Option<PathBuf> {
 
 /// Puts the pre-update copy back as `harness.db` (the trusted Settings action "Restore the copy
 /// from before the update"; no host function reaches it). Run under `dir`'s lock with no agent
-/// open. The copy is written with SQLite's backup API into a temporary file in `db/`, synced and
-/// renamed over `harness.db`; the old WAL and shared memory are removed, and so is the stamp, so
-/// the next start backs the restored database up again (the copy stays) before Durable opens
-/// it. Returns `false` (changing nothing) when there is no copy.
+/// open. Returns `false` (changing nothing) when there is no copy.
+///
+/// The copy is written with SQLite's backup API into a temporary file in `db/` and synced; the
+/// live WAL, shared memory and journal are removed (they belong to the database being replaced);
+/// the copy is renamed over `harness.db` and the directory synced; only then is the stamp
+/// removed, so the next start backs the restored database up again (the copy stays) before
+/// Durable opens it. Until the stamp goes, the stamp still names the bundled version: a crash
+/// anywhere before that leaves a start that makes no copy, so the pre-update copy is never
+/// overwritten by a backup of the database it was meant to replace.
 pub fn restore_preupdate_copy(dir: &DataDir) -> Result<bool, BackupError> {
+    restore_copy_inner(dir, None)
+}
+
+/// Where [`debug_restore_preupdate_stop`] stops, as a crash would.
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreStop {
+    /// The live WAL, shared memory and journal are removed; the copy is not yet renamed.
+    BeforeRename,
+    /// The copy is renamed into place and the directory synced; the stamp is still there.
+    BeforeStamp,
+}
+
+/// Test-only: [`restore_preupdate_copy`] that stops at `stop`, as a crash would.
+#[cfg(feature = "test-hooks")]
+pub fn debug_restore_preupdate_stop(dir: &DataDir, stop: RestoreStop) -> Result<bool, BackupError> {
+    restore_copy_inner(dir, Some(stop))
+}
+
+#[cfg(feature = "test-hooks")]
+type Stop = Option<RestoreStop>;
+#[cfg(not(feature = "test-hooks"))]
+type Stop = Option<std::convert::Infallible>;
+
+/// Whether the test hook asks to stop at `at`.
+#[cfg(feature = "test-hooks")]
+fn stops(stop: Stop, at: RestoreStop) -> bool {
+    stop == Some(at)
+}
+
+fn restore_copy_inner(dir: &DataDir, stop: Stop) -> Result<bool, BackupError> {
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = stop;
     let Some(copy) = preupdate_copy(dir.root()) else {
         return Ok(false);
     };
@@ -400,21 +438,31 @@ pub fn restore_preupdate_copy(dir: &DataDir) -> Result<bool, BackupError> {
     File::open(&staged)
         .and_then(|f| f.sync_all())
         .map_err(io_err(&staged))?;
-    for name in [
-        STAMP.to_string(),
-        format!("{HARNESS_DB}-wal"),
-        format!("{HARNESS_DB}-shm"),
-        format!("{HARNESS_DB}-journal"),
-    ] {
+    let remove = |name: &str| -> Result<(), BackupError> {
         let p = db_dir.join(name);
         match std::fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&p)(e)),
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err(&p)(e)),
         }
+    };
+    // The replaced database's side files first: an old WAL must never be read against the copy.
+    for side in ["-wal", "-shm", "-journal"] {
+        remove(&format!("{HARNESS_DB}{side}"))?;
+    }
+    #[cfg(feature = "test-hooks")]
+    if stops(stop, RestoreStop::BeforeRename) {
+        return Ok(true);
     }
     let live = db_dir.join(HARNESS_DB);
     std::fs::rename(&staged, &live).map_err(io_err(&live))?;
+    sync_dir(&db_dir).map_err(io_err(&db_dir))?;
+    #[cfg(feature = "test-hooks")]
+    if stops(stop, RestoreStop::BeforeStamp) {
+        return Ok(true);
+    }
+    // Last: with the stamp gone, the next start backs the restored database up again.
+    remove(STAMP)?;
     sync_dir(&db_dir).map_err(io_err(&db_dir))?;
     Ok(true)
 }
