@@ -29,7 +29,13 @@ namespace `app.pidroid`.
 | Build type | applicationId | Rust library | Contents |
 |---|---|---|---|
 | `debug` | `app.pidroid.debug` | `--release --features test-hooks` | adds the debug source set (`src/debug`: `DebugHooks`, `MockProvider`, the handle of the core's Rust mock model server) and the debug assets (`conformance.mjs`) |
-| `release` (the **device build**) | `app.pidroid.dev` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op). Signed with the debug key until release signing (Phase 4); not minified |
+| `release` (the **device build**) | `app.pidroid` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op), label "PiDroid", `versionName` 2.0.0, `arm64-v8a` only unless `-Ppidroid.abis` says otherwise. Signed only with the release key (below), else unsigned; not minified |
+
+Until the owner's release key exists, the owner tests the **debug build** on the Pixel. The device
+build signed with a throwaway key (`scripts/emulator-release.sh`) is for run.cloud emulators only:
+never install a throwaway-signed `app.pidroid` on a phone, since the release APK could not update it
+(a different key) and uninstalling wipes its data. Builds from before Phase 4b installed as
+`app.pidroid.dev`: a different package, so uninstall it by hand.
 
 The debug build starts the in-app mock provider on `127.0.0.1:18080` before the core starts and
 points the core at it, so it never talks to the real API. The device build talks to the real
@@ -106,11 +112,28 @@ export ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370   # optional: Gradle 
 (cd ui && flutter pub get)        # first: the Flutter plugin loader reads its output
 (cd ui && flutter build apk --release --config-only)  # release only: see below
 cd ui/android
-./gradlew :app:assembleDebug :app:assembleRelease             # arm64-v8a and x86_64
+./gradlew :app:assembleDebug :app:assembleRelease             # debug: arm64-v8a and x86_64; release: arm64-v8a
 ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleRelease  # the emulator's ABI
 ```
 
-- APKs: `app/build/outputs/apk/{debug,release}/app-{debug,release}.apk`.
+- APKs: `app/build/outputs/apk/debug/app-debug.apk`, and `app/build/outputs/apk/release/`
+  `app-release.apk` when the release key is configured, else `app-release-unsigned.apk`.
+- **Release signing (W2).** `signingConfigs.release` reads `PIDROID_KEYSTORE`,
+  `PIDROID_KEYSTORE_PASSWORD`, `PIDROID_KEY_ALIAS` and `PIDROID_KEY_PASSWORD` from the
+  environment, else `storeFile`, `storePassword`, `keyAlias` and `keyPassword` from
+  `ui/android/keystore.properties` (ignored by git, like `*.jks` and `*.keystore` under
+  `ui/android`). Neither: the release APK is unsigned, never signed with the debug key. A partial
+  set fails the build. Signature schemes v2 and v3 only (minSdk 36). The release key is the
+  owner's; cloud sessions build unsigned APKs or rehearse with throwaway keys
+  (`scripts/emulator-release.sh`).
+- **Versions.** `versionName` 2.0.0; `versionCode` from `-Ppidroid.versionCode` (default 20000;
+  20000 + n, rising every release).
+- **Release checks.** `scripts/release-check.sh [--abi <abi>] --control <debug.apk> <release.apk>`
+  checks the merged manifest (package, debuggable, debug components, the two exported
+  components, the Anytype `<queries>` entry), the libraries (ABI, test hooks, sign-in identity,
+  stripped) and the certificate, with the debug APK of the same commit as the positive control,
+  and prints the APK's SHA-256. `scripts/test.sh` runs it on its x86_64 build; the owner runs it
+  on the exact arm64 file to publish (`docs/release/checklist.md`).
 - `flutter pub get` writes `GeneratedPluginRegistrant` with the dev-dependency plugin
   `integration_test`, which release builds leave off the classpath, so a release build after it
   fails to compile. `flutter build apk --release --config-only` rewrites it without (and builds
@@ -139,12 +162,15 @@ No adb on run.cloud. Upload with the `runcloud` CLI (see `CLAUDE.md` for its set
 the emulator with `runcloud android ...`:
 
 ```sh
-npx runcloud asset push --name pidroid-dev --json app/build/outputs/apk/release/app-release.apk
+npx runcloud asset push --name pidroid-debug --json app/build/outputs/apk/debug/app-debug.apk
 npx runcloud android create --install-asset <assetId> --json      # prints the emulator id
-npx runcloud android launch-app <id> app.pidroid.dev
+npx runcloud android launch-app <id> app.pidroid.debug
 npx runcloud android logs <id> --tail 200
 npx runcloud android delete <id>                                   # always: billed while it runs
 ```
+
+The signed device build runs on an emulator only through `scripts/emulator-release.sh` (a
+throwaway key; `--update` adds the update test).
 
 Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust), `flutter` (Dart; lines start `PidroidUi `).
 A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped data key) and
@@ -212,8 +238,8 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    `adb logcat -s Pidroid pidroid` shows `core status=running` (the arm64 library and its
    embedded bytecode load; the emulator only ever runs x86_64).
 2. **Doze:** start a long task, `adb shell dumpsys deviceidle force-idle`, then kill the process:
-   `adb shell kill <pid>` as root (`adb root`; the pid from `adb shell pidof app.pidroid.dev`),
-   or `adb shell am crash app.pidroid.dev` (`am kill` does not kill a process with a foreground
+   `adb shell kill <pid>` as root (`adb root`; the pid from `adb shell pidof app.pidroid`),
+   or `adb shell am crash app.pidroid` (`am kill` does not kill a process with a foreground
    service). The heartbeat alarm still fires (allow-while-idle alarms are rate-limited in Doze,
    ~9 min), the alarm receiver holds the wakelock until the boot settles (`adb shell dumpsys
    power | grep pidroid:agent` shows it), and the task finishes. Record the recovery time.
@@ -222,7 +248,7 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    PiDroid from the notification shade's active-apps list. The next process start (another
    alarm, or a reboot) must log `user stop: the agent stays paused` and arm nothing; the agent
    stays paused until the app is opened, which resumes the work. Compare
-   `adb shell dumpsys activity exit-info app.pidroid.dev` with run.cloud's stop, which
+   `adb shell dumpsys activity exit-info app.pidroid` with run.cloud's stop, which
    `scripts/emulator-selftest.sh --after-terminate <suite>` logged as
    `last exit: reason=10 [FORCE STOP] ...` (`REASON_USER_REQUESTED`, see Self-tests).
    Also record what that Stop sets for `ApplicationStartInfo.wasForceStopped()` on API 36: the
@@ -230,16 +256,16 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    self-test run start, so open `pidroid-debug://selftest/<suite>` after the Stop; run.cloud
    has only shown `false` (no Stop there without adb).
 4. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
-   `adb shell dumpsys alarm | grep -A3 app.pidroid.dev`, run `adb reboot`, unlock, and check
+   `adb shell dumpsys alarm | grep -A3 app.pidroid`, run `adb reboot`, unlock, and check
    the same command lists the alarm again at the same time (a real `BOOT_COMPLETED`, which the
    emulator self-test only simulates), and that it fires.
 5. **Notification:** `POST_NOTIFICATIONS` is granted (Settings, or
-   `adb shell pm grant app.pidroid.dev android.permission.POST_NOTIFICATIONS`); without it the
+   `adb shell pm grant app.pidroid android.permission.POST_NOTIFICATIONS`); without it the
    service still runs but its notification is hidden. Check the low-importance "agent is working"
    entry appears only while work runs.
 6. **Picked folder:** in the device build, "Pick folder" a real folder on device storage (say
    Download/pidroid-test with a file in it). It is listed as `/shared/<name>`; check
-   `adb shell dumpsys activity permissions | grep -A3 app.pidroid.dev` shows the persisted
+   `adb shell dumpsys activity permissions | grep -A3 app.pidroid` shows the persisted
    grant, and that it survives a reboot. "Forget" releases it (gone from that list).
 7. **Export and restore:** in the device build, type a backup passphrase, "Export…" to a file in
    Download, change something (say, send a turn), then "Restore…" that file: check the restore
@@ -257,7 +283,7 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
     row).
 11. **Recents swipe while idle:** with a sleep due in more than 2 minutes (alarm armed, no
     service), swipe PiDroid away from Recents. `adb shell dumpsys activity exit-info
-    app.pidroid.dev` shows `REASON_USER_REQUESTED` with `remove task` (or no new record); when
+    app.pidroid` shows `REASON_USER_REQUESTED` with `remove task` (or no new record); when
     the alarm fires, the next process start must not log `user stop`, and the agent resumes.
 12. **Init time:** cold-start the device build a few times; `adb logcat -s Pidroid | grep
     'core init:'` gives `Native.init`'s time (the Keystore unwrap included), once per process.
@@ -287,12 +313,12 @@ adb logcat -s flutter | grep PidroidTest
 ```
 
 14. **Home cold start (spec §4: 1 s):** on the device build, cold-start the app five times
-    (`adb shell am force-stop app.pidroid.dev`, then `adb shell am start -n
-    app.pidroid.dev/app.pidroid.MainActivity`) and read `adb logcat -s flutter | grep
+    (`adb shell am force-stop app.pidroid`, then `adb shell am start -n
+    app.pidroid/app.pidroid.MainActivity`) and read `adb logcat -s flutter | grep
     home_ms=` (the first line after each launch). Do it **empty**, then **with three
     surfaces**: cold-start the `ui` test build (above) three times (`am force-stop
     app.pidroid.debug` between) so Home holds three pins, export from it (Settings → Backup), restore that backup on
-    `app.pidroid.dev` (this also exercises the digest-bound restore: the restore screen's
+    `app.pidroid` (this also exercises the digest-bound restore: the restore screen's
     preview must match the archive it restores), and repeat the five launches. Add both rows
     to `docs/perf/2026-11-26-phase1c-home.md`.
 15. **Home renders without the network:** pin `ui/test/fixtures/surfaces/beacon.json` and a
@@ -308,7 +334,7 @@ adb logcat -s flutter | grep PidroidTest
     approvals; with the keyboard open the composer sits above it (`adjustResize` insets) and
     the NavigationBar does not cover it.
 18. **Init failure text:** remove the app's Keystore key but keep its data:
-    `adb uninstall -k app.pidroid.dev`, then reinstall the same APK (`adb install`). Chat shows
+    `adb uninstall -k app.pidroid`, then reinstall the same APK (`adb install`). Chat shows
     `PiDroid: failed` with the init failure reason from Rust (the real frb `UiError`).
 19. **Folders:** Settings → Folders → **Add folder** a real folder: it lists as
     `/shared/<name>`; the agent can read in it without asking, a write in it asks, listing
@@ -326,7 +352,7 @@ adb logcat -s flutter | grep PidroidTest
     export succeeds (this also checks that the activity-result URI grant still works in the
     new process, which the export relies on; it takes no persistable grant); during the folder
     or the restore picker, the pick is dropped and no restore starts.
-22. **Intent routes:** `adb shell am start -n app.pidroid.dev/app.pidroid.MainActivity --es
+22. **Intent routes:** `adb shell am start -n app.pidroid/app.pidroid.MainActivity --es
     app.pidroid.route export:content://x`, cold (after force-stop) and warm, must **not** open
     the passphrase prompt; `--es app.pidroid.route inbox` opens the Inbox.
 23. **Screenshots allowed (owner, 2026-12-03):** no screen sets `FLAG_SECURE`. Screenshots and
@@ -344,7 +370,7 @@ adb logcat -s flutter | grep PidroidTest
     - the lock screen shows only "PiDroid needs your approval", no tool name or text;
     - the action's real `PendingIntent` reaches `ApprovalReceiver` end to end (the tool runs
       once, the notification goes away), also when the process was dead
-      (`adb shell am kill app.pidroid.dev` after the notification is posted; the receiver
+      (`adb shell am kill app.pidroid` after the notification is posted; the receiver
       waits up to 8 s for the core);
     - re-posts after going to the background again, or of a swiped notification, are silent
       (no second sound or vibration);
@@ -453,6 +479,25 @@ build unless it says otherwise:
     at most 16 ms added (a miss counts only when both miss), and `M7 T first token` at most 50 ms
     added (100 after batching). The emulator's go is provisional until this run; a miss goes to
     the owner with the numbers (Decision 9).
+39. **Class D on the Pixel (Phase 4b Task 1, Decision 20; required before the tag, F30).** On the
+    release APK (item 40's, once the real key exists; until then the debug build, whose extra
+    exported test components are expected):
+    - **Components:** list them with `adb shell dumpsys package app.pidroid | sed -n '/Activity
+      Resolver Table/,/Key Set Manager/p'`, then `adb shell am start -n app.pidroid/<class>` (and
+      `am startservice`, `am broadcast -n`, `content query --uri content://app.pidroid.files/...`)
+      against every activity, service, receiver and provider in the merged manifest. **Pass:**
+      only `.MainActivity` and `.signin.SignInReturnActivity` start; every other one answers
+      `Permission Denial` or `not exported`.
+    - **Squatted port:** `adb shell toybox nc -l -p 1455` (keep it running), then start Sign in
+      with ChatGPT (a build that lists it). **Pass:** the sign-in fails closed with the port
+      Copy, and no browser opens on a page that `nc` would answer.
+    - **Crafted return:** `adb shell am start -a android.intent.action.VIEW -d
+      'pidroid://sign-in-done?code=x&state=y'` with and without a sign-in in progress. **Pass:**
+      nothing is signed in, no credential is stored, and only MainActivity comes forward.
+    - **Task hijack (G20):** `adb shell dumpsys activity activities | grep -E 'taskAffinity|
+      app.pidroid'` while the app and a sign-in browser are open. **Pass:** both exported
+      activities sit in PiDroid's own task (affinity `app.pidroid`); `ClassDStaticTest` pins the
+      manifest values (no `taskAffinity`, MainActivity `singleTop`).
 39a. **Overlay shield (Phase 4, W3 C3):** on the Pixel, install any overlay app that holds
     `SYSTEM_ALERT_WINDOW` (a screen-dimmer or floating-bubble app) and grant it "Display over
     other apps". With an approval card in the Inbox, have the overlay cover the card partly, then
@@ -461,6 +506,14 @@ build unless it says otherwise:
     while the card or page shows, and the overlay is hidden meanwhile
     (`filterTouchesWhenObscured`, `setHideOverlayWindows`); after leaving the card or page, the
     overlay shows again.
+40. **The owner-signed release (Phase 4b Task 1; required before the tag, F30).** Uninstall
+    `app.pidroid.dev` (an older package) and any `app.pidroid`. Build the release APK with the
+    real key on the owner's machine (`docs/release/checklist.md`), run `scripts/release-check.sh`
+    on it, `adb install` it on the Pixel and smoke-test: Home shows, one real-key turn answers,
+    and one approval card is answered. **Pass:** all three. If the emulator update test could not
+    run on either install path (F1 "D"), this item also runs the update test, and it is
+    release-blocking: install a build of the next `versionCode` with `adb install -r` and check
+    the conversation, a saved key and a grant are still there.
 
 ## Attachments
 

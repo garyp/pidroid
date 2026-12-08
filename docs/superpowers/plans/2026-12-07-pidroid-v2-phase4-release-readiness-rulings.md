@@ -446,3 +446,19 @@ review's fix wave f411987, 8b00122, e4f9634), on the shipped default: the agent'
 
 - Final review (opus): With fixes (I1 remote default ungated; I2 four missing known limits). Fix wave f411987, 8b00122, e4f9634, ec1fa5b; scoped re-review: all findings addressed, no new breakage.
 - Re-review out-of-scope notes: the page-vs-pin gap on the 256-char cut and inputSchema stays a disclosed limit; the ~10 s Stop→discard hardening is carried to 4b, not built.
+
+## Phase 4b Task 1: the update path on run.cloud (F1, 2026-12-08)
+
+- **Path that worked:** `runcloud android delete --save-state --wait`, then `android create --restore-state <id>
+  --install-asset <n+1>` (runcloud CLI 0.2.232). The MCP `install_app` fallback and `--verify` were not needed.
+- **Evidence (`scripts/emulator-release.sh --update`, exit 0):** the debug pair: `update_seed` on n (20000), then n+1
+  (20001) restored over it; `update_check` read back the conversation `update-check`, the sealed secret's value and the
+  `Always` grant, with the core `running` (no refusal). The release pair (throwaway key A, emulator only): n shows
+  Home, n+1 restored over n shows Home. The control: the same-id APK signed with key B is refused over n+1 (run.cloud
+  reports it as a generic `http_502` "Could not create the run.cloud Android emulator session"), and the same APK
+  installs on a clean device, so the refusal is the certificate mismatch and n+1 went over n.
+- **Limits:** `--restore-state` falls back to a clean device when it cannot restore; the debug pair's read-back and the
+  control are what show it did not. run.cloud's `launch-app` returns `API 502` for the release build (probably
+  its `enforceIntentFilter` main activity, not confirmed), so the script starts PiDroid from the launcher instead.
+- Item 40 on the Pixel need not run the update test as release-blocking (that was only if both paths failed); it stays a
+  smoke test with the owner-signed APK.

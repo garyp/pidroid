@@ -207,6 +207,11 @@ object SelfTest {
             "runtime_child_kill_mid_turn" to { ctx -> runtimeChildKill(ctx, midTurn = true) },
             "runtime_child_kill_idle" to { ctx -> runtimeChildKill(ctx, midTurn = false) },
         ),
+        // Not part of `all` (Phase 4b Task 1, G17): the update test's two halves, run only by
+        // scripts/emulator-release.sh --update, before and after the APK of the next versionCode
+        // goes over this one.
+        UPDATE_SEED to listOf("update_seed" to ::updateSeed),
+        UPDATE_CHECK to listOf("update_check" to ::updateCheck),
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
@@ -308,11 +313,16 @@ object SelfTest {
     private const val MMR_PROBE = "mmrprobe"
     private const val SPLIT_PROBE = "splitprobe"
     private const val SPLIT_LIFECYCLE = "splitlifecycle"
+    private const val UPDATE_SEED = "update_seed"
+    private const val UPDATE_CHECK = "update_check"
+    /** The update test's conversation title (`mockSeedConversation`). */
+    private const val UPDATE_TITLE = "update-check"
 
     private fun testsOf(suite: String) =
         if (suite == "all") {
             suites.filterKeys {
-                it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE && it != SPLIT_LIFECYCLE
+                it != PERF && it != HTML_PERF && it != MMR_PROBE && it != SPLIT_PROBE && it != SPLIT_LIFECYCLE &&
+                    it != UPDATE_SEED && it != UPDATE_CHECK
             }.values.flatten()
         } else {
             suites[suite]
@@ -654,6 +664,52 @@ object SelfTest {
         check(last.getString(0) == "assistant" && last.getString(1) == MockProvider.KEYED_ANSWER) {
             "last transcript entry: $last"
         }
+    }
+
+    /**
+     * The update test's first half (G17), on version n: the dummy key, then a conversation titled
+     * [UPDATE_TITLE], a sealed secret and an `Always` grant (`mockSeedConversation`).
+     */
+    private fun updateSeed(ctx: Ctx) {
+        storeTestKey()
+        val out = call("mockSeedConversation", JSONObject().put("title", UPDATE_TITLE))
+        info("update_seed", "conversation ${out.getString("conversationId")}, grant ${out.get("grantId")}")
+        // The list is the runtime's next `ui_conversations` push, so the new title shows up a moment later.
+        var back = JSONObject()
+        waitFor(30_000, "the conversation $UPDATE_TITLE in the list", { back.toString() }) {
+            back = call("mockSeedReadBack", JSONObject().put("title", UPDATE_TITLE))
+            back.getBoolean("conversation")
+        }
+        check(back.getBoolean("secret") && back.getBoolean("grant")) {
+            "seeded data does not read back before the update: $back"
+        }
+    }
+
+    /**
+     * The update test's second half (G17), on version n+1 installed over n: the core runs with no
+     * refusal (no `failed` status: the data dir opens, the Keystore-wrapped data key unwraps), the
+     * conversation [UPDATE_TITLE] is listed, the sealed secret opens to its value and the grant is
+     * in force. Stores no key: everything must come from n's data.
+     */
+    private fun updateCheck(ctx: Ctx) {
+        var status = JSONObject()
+        waitFor(60_000, "a running core after the update", { status.toString() }) {
+            status = JSONObject(DebugNative.debugCall("status", "{}"))
+            val error = status.optString("error")
+            // Until the init has run there is no core to ask; any other error is a refusal.
+            check(error.isEmpty() || error == "the core is not initialized") { "the core refused n's data: $error" }
+            status.optString("status") == "running"
+        }
+        var back = JSONObject()
+        waitFor(30_000, "the conversation $UPDATE_TITLE in the list", { back.toString() }) {
+            back = call("mockSeedReadBack", JSONObject().put("title", UPDATE_TITLE))
+            back.getBoolean("conversation")
+        }
+        check(back.getBoolean("secret")) { "the sealed secret does not open to its value after the update: $back" }
+        check(back.getBoolean("grant")) { "the grant is not in force after the update: $back" }
+        val after = back.getJSONObject("status")
+        check(!after.has("error") && after.optString("status") == "running") { "status after the read-back: $after" }
+        info("update_check", "titles ${back.getJSONArray("titles")}")
     }
 
     /**

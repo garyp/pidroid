@@ -6,6 +6,19 @@ mod resources_pack;
 fn main() {
     generate_wire_types();
     embed_resources();
+    siwc_cfg();
+}
+
+/// Sign in with ChatGPT is compiled in only with `test-hooks` or a client id (Decision 17, F17):
+/// `PIDROID_OPENAI_SIWC_CLIENT_ID` set and not empty sets `cfg(pidroid_siwc)`; empty counts as
+/// unset. Without either, the release library has no ChatGPT method and no
+/// `dynamic_agent_client` (scripts/release-check.sh greps the `.so`).
+fn siwc_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(pidroid_siwc)");
+    println!("cargo:rerun-if-env-changed=PIDROID_OPENAI_SIWC_CLIENT_ID");
+    if std::env::var("PIDROID_OPENAI_SIWC_CLIENT_ID").is_ok_and(|v| !v.is_empty()) {
+        println!("cargo:rustc-cfg=pidroid_siwc");
+    }
 }
 
 /// Packs `runtime-js/dist/resources` (the `/resources` mount, assembled by

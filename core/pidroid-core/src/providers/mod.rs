@@ -11,6 +11,9 @@
 //! collide.
 
 pub mod builtin;
+// Generated (runtime-js/scripts/gen-builtins.mjs writes its own layout and checks it is fresh);
+// scripts/test.sh's rustfmt check of the `frb_hidden!` modules leaves it alone.
+#[rustfmt::skip]
 mod builtin_table;
 pub mod custom;
 pub mod fetch;

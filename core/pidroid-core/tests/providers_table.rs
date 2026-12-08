@@ -338,6 +338,23 @@ fn redirect_uris() {
     );
 }
 
+/// Rust lists Sign in with ChatGPT under `test-hooks` (Decision 17, F17): the debug build and the
+/// desktop tests keep it; a release build without `PIDROID_OPENAI_SIWC_CLIENT_ID` compiles it out
+/// (`oauth.rs`'s `chatgpt_absent_without_client_id`).
+#[test]
+fn chatgpt_listed_under_hooks() {
+    let openai = builtin("openai").unwrap();
+    let ids: Vec<&str> = openai
+        .auth_methods
+        .iter()
+        .filter_map(|m| match m {
+            AuthMethod::OAuth(o) => Some(o.id),
+            AuthMethod::ApiKey(_) => None,
+        })
+        .collect();
+    assert_eq!(ids, ["chatgpt"]);
+}
+
 #[test]
 fn siwc_client_id_default() {
     if option_env!("PIDROID_OPENAI_SIWC_CLIENT_ID").is_none() {

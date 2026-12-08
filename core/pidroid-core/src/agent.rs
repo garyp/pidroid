@@ -233,6 +233,18 @@ impl AgentSecrets<'_> {
         put.and(self.refresh())
     }
 
+    /// Test-only: secret `name`'s opened value (an API key's key), `None` when absent. Opening it
+    /// proves the data key still unwraps (the update test, `mockSeedReadBack`).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_value(&self, name: &str) -> Result<Option<String>, SecretError> {
+        Ok(self
+            .store
+            .bindings_with_values()?
+            .into_iter()
+            .find(|(b, _)| b.name == name)
+            .map(|(_, v)| v))
+    }
+
     /// [`SecretStore::remove`], then refreshes egress.
     pub fn remove(&self, name: &str) -> Result<(), SecretError> {
         let removed = self.store.remove(name);

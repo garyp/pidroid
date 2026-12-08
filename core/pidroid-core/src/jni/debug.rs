@@ -392,14 +392,14 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 json!({})
             })
         }
-        // The mock OAuth server's next token-route behavior (plan 2h): `arm` is one of
-        // `invalid_grant`, `not_eligible`, `missing_scope`, `missing_id_token`, `no_refresh_token`,
-        // `server_error`, `expires_in` (with `expiresIn` seconds).
         // Ends a stall in progress now (Phase 4 Task 1: the probe's 12-minute turn, in `finally`).
         "mockReleaseStall" => with_mock(|m| {
             m.release_stall();
             json!({})
         }),
+        // The mock OAuth server's next token-route behavior (plan 2h): `arm` is one of
+        // `invalid_grant`, `not_eligible`, `missing_scope`, `missing_id_token`, `no_refresh_token`,
+        // `server_error`, `expires_in` (with `expiresIn` seconds).
         "mockArmOAuth" => {
             let arm = oauth_arm(parse(op, args)?)?;
             with_mock(|m| {
@@ -421,6 +421,10 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "bootTimes" => boot_times(core()?, parse(op, args)?),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
         "ensureConversation" => ensure_conversation(core()?),
+        // The update test (Phase 4b Task 1, G17; scripts/emulator-release.sh --update): seed
+        // before the update, read back after it.
+        "mockSeedConversation" => seed_conversation(core()?, parse(op, args)?),
+        "mockSeedReadBack" => seed_read_back(core()?, parse(op, args)?),
         "transcript" => transcript(core()?),
         "renderUiProbe" => render_ui_probe(core()?),
         "renderHistoryProbe" => render_history_probe(core()?),
@@ -1009,6 +1013,114 @@ fn ensure_conversation(core: &Core) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         Ok(json!({ "conversationId": id, "created": true }))
     })
+}
+
+/// The update test's sealed secret (G17): its name and value, and the one origin it is bound to.
+const SEED_SECRET: &str = "update-check";
+const SEED_SECRET_VALUE: &str = "update-check-not-a-real-key";
+const SEED_SECRET_ORIGIN: &str = "https://update-check.example";
+/// The update test's grant: `fs:/files:read` on this prefix, scope `Always`.
+const SEED_GRANT_CAPABILITY: &str = "fs:/files:read";
+const SEED_GRANT_PATH: &str = "/files/update-check";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeedArgs {
+    title: String,
+}
+
+/// `mockSeedConversation {title}` (the update test, G17): a new conversation on the keyed row's
+/// model (as [`ensure_conversation`] picks it) titled `title`, the sealed secret
+/// [`SEED_SECRET`] and an `Always` grant of [`SEED_GRANT_CAPABILITY`] on [`SEED_GRANT_PATH`].
+/// Needs the running agent (the self-test stores the test key first). Returns
+/// `{conversationId, grantId}`.
+fn seed_conversation(core: &Core, a: SeedArgs) -> Result<Value, String> {
+    let id = core.rt.block_on(async {
+        let row = crate::ui::providers::interim_provider().ok_or("no built-in provider ships")?;
+        let models = core.app.models().await.map_err(|e| e.to_string())?;
+        let model = models
+            .iter()
+            .find(|m| m.provider == row.id)
+            .ok_or_else(|| format!("no model of {} is listed", row.id))?;
+        let level = model
+            .thinking_levels
+            .first()
+            .ok_or_else(|| format!("{} has no thinking level", model.id))?;
+        let choice = crate::models::AgentChoice {
+            provider: row.id.to_owned(),
+            model_id: model.id.clone(),
+            thinking_level: level.clone(),
+        };
+        let id = core
+            .app
+            .new_conversation(Some(choice))
+            .await
+            .map_err(|e| e.to_string())?;
+        core.app
+            .set_conversation_meta(&id, Some(a.title.clone()), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let binding = crate::egress::SecretBinding {
+            name: SEED_SECRET.into(),
+            origins: vec![SEED_SECRET_ORIGIN.into()],
+            auths: vec![crate::egress::AuthSlot {
+                header: "x-api-key".into(),
+                prefix: String::new(),
+            }],
+            method: "api_key".into(),
+        };
+        core.app
+            .with_agent(async |agent: &Agent| agent.secrets().set(binding, SEED_SECRET_VALUE))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(id)
+    })?;
+    let grant = grant_always(
+        core,
+        GrantArgs {
+            capability: SEED_GRANT_CAPABILITY.into(),
+            path: SEED_GRANT_PATH.into(),
+        },
+    )?;
+    Ok(json!({ "conversationId": id, "grantId": grant["id"] }))
+}
+
+/// `mockSeedReadBack {title}` (the update test, after the update): `{titles, conversation,
+/// secret, grant, status}`: the conversation list's titles, whether one is `title`, whether
+/// [`SEED_SECRET`] opens to its value (the Keystore-wrapped data key crossed the update), and
+/// whether the seeded grant is in force. Needs the running agent.
+fn seed_read_back(core: &Core, a: SeedArgs) -> Result<Value, String> {
+    let titles: Vec<String> = core
+        .app
+        .watch_conversations()
+        .borrow()
+        .iter()
+        .map(|c| c.title.clone())
+        .collect();
+    let secret = core
+        .rt
+        .block_on(
+            core.app
+                .with_agent(async |agent: &Agent| agent.secrets().debug_value(SEED_SECRET)),
+        )
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("opening {SEED_SECRET}: {e}"))?;
+    let grants = core
+        .rt
+        .block_on(core.app.grants())
+        .map_err(|e| e.to_string())?;
+    let grant = grants
+        .iter()
+        .any(|g| g.target.contains(SEED_GRANT_PATH) && g.scope == "always" && g.mode == "allow");
+    Ok(json!({
+        "conversation": titles.iter().any(|t| *t == a.title),
+        "titles": titles,
+        "secret": secret.as_deref() == Some(SEED_SECRET_VALUE),
+        "grant": grant,
+        "status": serde_json::from_str::<Value>(&status_json(&core.app, &core.app.status()))
+            .map_err(|e| e.to_string())?,
+    }))
 }
 
 /// The running agent's transcript: `{"transcript": [[role, text]]}`.

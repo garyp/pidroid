@@ -29,6 +29,12 @@ import kotlin.concurrent.thread
 
 /** Debug-build hooks around the core's init. */
 object DebugHooks {
+    /**
+     * `HostChannel.openSignIn` also opens loopback `http://127.0.0.1:<port>` sign-in pages: the
+     * in-app mock's (W9, FT#15; it replaced a `FLAG_DEBUGGABLE` check).
+     */
+    const val signInTestHosts: Boolean = true
+
     /** The in-app mock provider, once [beforeInit] started it. */
     @Volatile
     var mock: MockProvider? = null

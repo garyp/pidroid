@@ -215,6 +215,7 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         name: "OpenAI",
         key_hint: Some("platform.openai.com"),
         auth_methods: &[
+            #[cfg(any(feature = "test-hooks", pidroid_siwc))]
             AuthMethod::OAuth(oauth::CHATGPT),
             AuthMethod::ApiKey(ApiKeyMethod {
                 apis: &["openai-decisions", "openai-responses"],

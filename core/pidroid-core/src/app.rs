@@ -238,7 +238,9 @@ impl AppConfig {
         SUSPEND_REPORT_TIMEOUT
     }
 
-    /// The ChatGPT `client_id` a sign-in sends (C2; Decision 5 in test-hooks builds).
+    /// The ChatGPT `client_id` a sign-in sends (C2; Decision 5 in test-hooks builds). Compiled
+    /// out with the method itself (Decision 17, F17).
+    #[cfg(any(feature = "test-hooks", pidroid_siwc))]
     pub(crate) fn sign_in_client_id(&self) -> String {
         #[cfg(feature = "test-hooks")]
         if let Some(id) = self
@@ -249,6 +251,13 @@ impl AppConfig {
             return id;
         }
         crate::providers::oauth::SIWC_CLIENT_ID.to_owned()
+    }
+
+    /// No method of this build sends a `client_id`: Sign in with ChatGPT is compiled out
+    /// (Decision 17, F17), and OpenRouter's has none.
+    #[cfg(not(any(feature = "test-hooks", pidroid_siwc)))]
+    pub(crate) fn sign_in_client_id(&self) -> String {
+        String::new()
     }
 
     /// The loopback port a sign-in of a method whose own port is `own` binds (`0`: any).

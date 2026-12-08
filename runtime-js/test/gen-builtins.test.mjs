@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
-import { REASONS, byName, generate, isReason, judge, readOverrides } from "../scripts/gen-builtins.mjs";
+import { REASONS, byName, generate, isReason, judge, oauthCfgs, readOverrides } from "../scripts/gen-builtins.mjs";
 import os from "node:os";
 
 const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
@@ -301,6 +301,21 @@ test("oauth_override_emits_methods_first", async () => {
   const shipped = readOverrides();
   assert.deepEqual(shipped.openrouter.oauth, ["OPENROUTER_OAUTH"]);
   assert.deepEqual(shipped.openai.oauth, ["CHATGPT"]);
+});
+
+// Phase 4b Task 1 (Decision 17, F17): a method const compiled in only under a `cfg` is listed under the same one.
+test("oauth_entry_copies_const_cfg", async () => {
+  const cfgs = oauthCfgs();
+  assert.equal(cfgs.get("CHATGPT"), '#[cfg(any(feature = "test-hooks", pidroid_siwc))]');
+  assert.equal(cfgs.has("OPENROUTER_OAUTH"), false);
+  const rs = (await generate())["../core/pidroid-core/src/providers/builtin_table.rs"];
+  assert.match(
+    rs,
+    /\n {12}#\[cfg\(any\(feature = "test-hooks", pidroid_siwc\)\)\]\n {12}AuthMethod::OAuth\(oauth::CHATGPT\),/,
+  );
+  assert.match(rs, /\n {8}auth_methods: &\[\n {12}AuthMethod::OAuth\(oauth::OPENROUTER_OAUTH\),/);
+  const src = "/// A.\n#[cfg(foo)]\n#[cfg(bar)]\npub const X: OAuthMethod = OAuthMethod {";
+  assert.throws(() => oauthCfgs(src), /X has more than one #\[cfg\]/);
 });
 
 test("unknown_oauth_const_refused", async () => {

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Egress to the model provider (and, in the debug build, the in-app mock on 127.0.0.1). -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -155,5 +156,12 @@
         <receiver
             android:name=".notify.AwakeReceiver"
             android:exported="false" />
+        <!-- Class D (Phase 4b Task 1): the only exported components are MainActivity and
+             SignInReturnActivity (scripts/release-check.sh). androidx.profileinstaller's receiver
+             (exported, behind android.permission.DUMP) serves adb and benchmark tools only; the
+             profile is still installed at start by its InitializationProvider entry. -->
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:node="remove" />
     </application>
 </manifest>

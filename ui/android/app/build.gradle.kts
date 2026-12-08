@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
@@ -6,9 +8,51 @@ plugins {
 // The Gradle root is ui/android.
 val repoRoot = rootProject.projectDir.resolve("../..")
 
-/** The ABIs built and packaged: `-Ppidroid.abis=x86_64` builds one (scripts/test.sh does). */
-val pidroidAbis: List<String> = (findProperty("pidroid.abis") as String? ?: "arm64-v8a,x86_64")
+/**
+ * The ABIs built and packaged: `-Ppidroid.abis=x86_64` builds one (scripts/test.sh and the
+ * emulator scripts do). Without it the release build is `arm64-v8a` only (Decision 32: the Pixel)
+ * and the debug build has both.
+ */
+fun abisOr(default: String): List<String> = (findProperty("pidroid.abis") as String? ?: default)
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+val debugAbis = abisOr("arm64-v8a,x86_64")
+val releaseAbis = abisOr("arm64-v8a")
+
+/**
+ * The release signing key (W2; Phase 4b Task 1): `PIDROID_KEYSTORE`, `PIDROID_KEYSTORE_PASSWORD`,
+ * `PIDROID_KEY_ALIAS` and `PIDROID_KEY_PASSWORD` from the environment, else `storeFile`,
+ * `storePassword`, `keyAlias` and `keyPassword` from an uncommitted `ui/android/keystore.properties`
+ * (developer.android.com "Sign your app", "Remove signing information from your build files").
+ * With neither, the release build is unsigned (`app-release-unsigned.apk`): never the debug key.
+ * Partial settings fail the build rather than fall back.
+ */
+val releaseSigning: Map<String, String>? = run {
+    val env = mapOf(
+        "storeFile" to System.getenv("PIDROID_KEYSTORE"),
+        "storePassword" to System.getenv("PIDROID_KEYSTORE_PASSWORD"),
+        "keyAlias" to System.getenv("PIDROID_KEY_ALIAS"),
+        "keyPassword" to System.getenv("PIDROID_KEY_PASSWORD"),
+    ).filterValues { !it.isNullOrEmpty() }.mapValues { it.value!! }
+    val file = rootProject.file("keystore.properties")
+    val values = if (env.isNotEmpty() || !file.exists()) {
+        env
+    } else {
+        val props = Properties()
+        file.inputStream().use { props.load(it) }
+        props.stringPropertyNames().associateWith { props.getProperty(it) }.filterValues { it.isNotEmpty() }
+    }
+    val needed = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    when {
+        values.isEmpty() -> null
+        needed.all { it in values } -> values
+        else -> throw GradleException(
+            "release signing is half configured: set all of PIDROID_KEYSTORE, PIDROID_KEYSTORE_PASSWORD, " +
+                "PIDROID_KEY_ALIAS and PIDROID_KEY_PASSWORD (or storeFile, storePassword, keyAlias and keyPassword " +
+                "in ui/android/keystore.properties), or none for an unsigned build; missing: " +
+                needed.filterNot { it in values }.joinToString(),
+        )
+    }
+}
 
 /**
  * Builds `libpidroid_core.so`, `libpidroid_convert.so` (the isolated converter), `libpidroid_codemode.so`
@@ -95,10 +139,25 @@ android {
         applicationId = "app.pidroid"
         minSdk = 36 // run.cloud emulators run Android 16 (API 36); owner decision 2026-11-25
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0-dev"
-        ndk {
-            abiFilters += pidroidAbis
+        // Decision 32: 20000 + n, rising every release; the release script sets it with
+        // -Ppidroid.versionCode (scripts/emulator-release.sh builds 20001 for the update test).
+        versionCode = (findProperty("pidroid.versionCode") as String?)?.toInt() ?: 20000
+        versionName = "2.0.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            releaseSigning?.let {
+                storeFile = file(it.getValue("storeFile"))
+                storePassword = it.getValue("storePassword")
+                keyAlias = it.getValue("keyAlias")
+                keyPassword = it.getValue("keyPassword")
+            }
+            // minSdk 36: APK Signature Scheme v2 and v3 only, no JAR signing (DESIGN "Release
+            // signing and package id" step 2; AGP 9 `ApkSigningConfig`).
+            enableV1Signing = false
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
@@ -107,18 +166,24 @@ android {
             // Test hooks, the self-tests and the in-app mock; installs next to the device build.
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "PiDroid debug"
+            ndk {
+                abiFilters += debugAbis
+            }
             // Native symbols are kept in this build only: see `androidComponents` below.
         }
         release {
-            // The device build: production code only. `.dev` installs it next to the current
-            // PiDroid (app.pidroid); signed with the debug key until release signing (Phase 4).
-            applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = "PiDroid dev"
+            // The device build: production code only, as `app.pidroid` (OD-10, W2). Signed only
+            // with the release key (releaseSigning above), else unsigned; scripts/release-check.sh
+            // checks the result.
+            manifestPlaceholders["appLabel"] = "PiDroid"
+            ndk {
+                abiFilters += releaseAbis
+            }
             isMinifyEnabled = false
             // The Flutter Gradle plugin turns resource shrinking on for release builds, which
             // needs minification.
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseSigning != null) signingConfigs.getByName("release") else null
         }
     }
 
@@ -165,15 +230,15 @@ flutter {
     source = "../.."
 }
 
-fun buildRust(name: String, hooks: Boolean) = tasks.register<BuildRustLibs>(name) {
-    abis.set(pidroidAbis)
+fun buildRust(name: String, hooks: Boolean, abiList: List<String>) = tasks.register<BuildRustLibs>(name) {
+    abis.set(abiList)
     testHooks.set(hooks)
     script.set(repoRoot.resolve("scripts/build-android-libs.sh"))
     ndkDir.set(androidComponents.sdkComponents.ndkDirectory)
 }
 
-val buildRustDebug = buildRust("buildRustDebug", hooks = true)
-val buildRustRelease = buildRust("buildRustRelease", hooks = false)
+val buildRustDebug = buildRust("buildRustDebug", hooks = true, abiList = debugAbis)
+val buildRustRelease = buildRust("buildRustRelease", hooks = false, abiList = releaseAbis)
 
 val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
     sources.from(

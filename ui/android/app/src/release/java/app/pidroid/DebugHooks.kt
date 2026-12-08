@@ -9,6 +9,9 @@ import io.flutter.plugin.common.BinaryMessenger
 
 /** The device build has no test hooks. */
 object DebugHooks {
+    /** Sign-in pages are `https://` only (W9; SignInUrlTest reads this literal). */
+    const val signInTestHosts: Boolean = false
+
     /** No mock: the agent talks to the real provider. */
     fun beforeInit(app: Application): String? = null
 

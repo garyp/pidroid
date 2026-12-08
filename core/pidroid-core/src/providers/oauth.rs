@@ -11,10 +11,12 @@ use std::time::Duration;
 use super::builtin::{OAuthFlow, OAuthMethod, OAuthResult, Redirect, RedirectPort, TokenBody};
 
 /// The client id of Sign in with ChatGPT: the build's `PIDROID_OPENAI_SIWC_CLIENT_ID`, else
-/// upstream's dynamic-registration id. `OA/openai-chatgpt.js` L13.
+/// upstream's dynamic-registration id. `OA/openai-chatgpt.js` L13. Compiled in only with
+/// `test-hooks` or a non-empty client id (`build.rs` sets `pidroid_siwc`; Decision 17, F17).
+#[cfg(any(feature = "test-hooks", pidroid_siwc))]
 pub const SIWC_CLIENT_ID: &str = match option_env!("PIDROID_OPENAI_SIWC_CLIENT_ID") {
-    Some(v) => v,
-    None => "dynamic_agent_client",
+    Some(v) if !v.is_empty() => v,
+    _ => "dynamic_agent_client",
 };
 
 /// OpenRouter: the code becomes a permanent key (`Key`).
@@ -46,6 +48,8 @@ pub const OPENROUTER_OAUTH: OAuthMethod = OAuthMethod {
 };
 
 /// Sign in with ChatGPT: access and refresh tokens (`Tokens`) used directly at api.openai.com.
+/// Under the same `cfg` as [`SIWC_CLIENT_ID`]; `gen-builtins.mjs` copies it onto the table entry.
+#[cfg(any(feature = "test-hooks", pidroid_siwc))]
 pub const CHATGPT: OAuthMethod = OAuthMethod {
     id: "chatgpt",
     label: "Sign in with ChatGPT",
@@ -94,3 +98,26 @@ pub const REFRESH_BACKOFF: Duration = Duration::from_secs(30);
 pub const PKCE_BYTES: usize = 32;
 /// The PKCE challenge method. `OA/openrouter.js` L120, `OA/openai-chatgpt.js` L215.
 pub const CODE_CHALLENGE_METHOD: &str = "S256";
+
+#[cfg(test)]
+mod tests {
+    /// Rust compiles Sign in with ChatGPT out of a build with neither `test-hooks` nor
+    /// `PIDROID_OPENAI_SIWC_CLIENT_ID` (Decision 17, F17): the OpenAI row lists no sign-in.
+    #[cfg(not(any(feature = "test-hooks", pidroid_siwc)))]
+    #[test]
+    fn chatgpt_absent_without_client_id() {
+        use crate::providers::{builtin, AuthMethod};
+        let openai = builtin("openai").unwrap();
+        assert!(
+            openai
+                .auth_methods
+                .iter()
+                .all(|m| !matches!(m, AuthMethod::OAuth(o) if o.id == "chatgpt")),
+            "the OpenAI row lists Sign in with ChatGPT"
+        );
+        assert!(openai
+            .auth_methods
+            .iter()
+            .any(|m| matches!(m, AuthMethod::ApiKey(_))));
+    }
+}

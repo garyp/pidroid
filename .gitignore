@@ -8,3 +8,8 @@ ui/android/build/
 ui/android/app/build/
 ui/android/local.properties
 .claude/worktrees/
+# Release signing material is never committed (Phase 4b Task 1): Gradle reads it from the
+# environment or this uncommitted file (ui/android/app/build.gradle.kts `releaseSigning`).
+ui/android/keystore.properties
+ui/android/**/*.jks
+ui/android/**/*.keystore

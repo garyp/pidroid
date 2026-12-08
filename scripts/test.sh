@@ -23,6 +23,30 @@ npm run intl-audit
 echo "== core: format =="
 cd "$ROOT/core"
 cargo fmt --all --check
+# `cargo fmt` finds modules by their `mod` items, and those inside a macro call are not items to
+# it: the `frb_hidden!` modules of pidroid-core (lib.rs, ui/mod.rs) are checked here, each file
+# directly (rustfmt follows their own `mod` items; Anytype phase carry k, Phase 4b G4). The
+# generated builtin_table.rs is `#[rustfmt::skip]`: its generator keeps its layout.
+frb_hidden_files() {
+  local dir="$1" root="$1/lib.rs" mod
+  [ -f "$root" ] || root="$dir/mod.rs"
+  for mod in $(awk '/^frb_hidden! \{/ { inside = 1; next } inside && /^\}/ { inside = 0 } inside' "$root" |
+    grep -oE 'mod [a-z_0-9]+;' | awk '{ print $2 }' | tr -d ';'); do
+    if [ -f "$dir/$mod.rs" ]; then echo "$dir/$mod.rs"; elif [ -f "$dir/$mod/mod.rs" ]; then echo "$dir/$mod/mod.rs"; else
+      echo "FAIL: no file for frb_hidden module $mod in $dir" >&2
+      return 1
+    fi
+  done
+}
+core_src="$ROOT/core/pidroid-core/src"
+hidden="$(frb_hidden_files "$core_src")" && hidden_ui="$(frb_hidden_files "$core_src/ui")" || exit 1
+if [ "$(wc -l <<<"$hidden")" -lt 30 ] || [ "$(wc -l <<<"$hidden_ui")" -lt 5 ]; then
+  echo "FAIL: found only $(wc -l <<<"$hidden") + $(wc -l <<<"$hidden_ui") frb_hidden module files: the rustfmt check reads too little" >&2
+  exit 1
+fi
+edition="$(sed -n 's/^edition = "\([0-9]*\)"/\1/p' "$ROOT/core/Cargo.toml")"
+# shellcheck disable=SC2086
+rustfmt --check --edition "$edition" $hidden $hidden_ui
 
 if ! cargo nextest --version >/dev/null 2>&1; then
   echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
@@ -242,132 +266,51 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-  # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_convert.so >/dev/null
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_codemode.so >/dev/null
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_runtime.so >/dev/null
+  # F18: the one release APK name this run's signing state gives (app/build.gradle.kts
+  # `releaseSigning`): `app-release.apk` when a key is configured (the PIDROID_KEY* variables, or
+  # ui/android/keystore.properties; Gradle refuses a partial set), else `app-release-unsigned.apk`. The other name must not
+  # exist, so a stale APK is never the one checked.
+  if [ -n "${PIDROID_KEYSTORE:-}${PIDROID_KEYSTORE_PASSWORD:-}${PIDROID_KEY_ALIAS:-}${PIDROID_KEY_PASSWORD:-}" ] ||
+     [ -f "$ROOT/ui/android/keystore.properties" ]; then
+    release_apk=app/build/outputs/apk/release/app-release.apk
+    stale_apk=app/build/outputs/apk/release/app-release-unsigned.apk
+  else
+    release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
+    stale_apk=app/build/outputs/apk/release/app-release.apk
+  fi
+  debug_apk=app/build/outputs/apk/debug/app-debug.apk
+  if [ ! -s "$release_apk" ]; then
+    echo "FAIL: the release build gave no $release_apk" >&2
+    exit 1
+  fi
+  if [ -e "$stale_apk" ]; then
+    echo "FAIL: $stale_apk exists beside $release_apk (a build with the other signing state): delete it and run again" >&2
+    exit 1
+  fi
+  # Gradle's own record of the APK it just wrote.
+  listed="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(m.elements.map((e) => e.outputFile).join(" "))' app/build/outputs/apk/release/output-metadata.json)"
+  if [ "$listed" != "$(basename "$release_apk")" ]; then
+    echo "FAIL: the release build's output-metadata.json lists '$listed', not $(basename "$release_apk")" >&2
+    exit 1
+  fi
 
-  echo "== android: the device build's library has no test-hook entry points =="
+  # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1),
+  # with the debug APK as their positive control (G9). The owner runs the same script on the
+  # exact arm64 file to publish (docs/release/checklist.md).
+  "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
+
   so="$(mktemp)"
-  trap 'rm -f "$so"' EXIT
-  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_core.so >"$so"
-  syms="$("$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$so")"
-  # The positive check proves llvm-nm read the exports at all.
-  grep Java_app_pidroid_core_Native_init <<<"$syms" >/dev/null
-  if grep Java_app_pidroid_debug_ <<<"$syms"; then
-    echo "FAIL: the release libpidroid_core.so exports debug (test-hooks) JNI symbols" >&2
-    exit 1
-  fi
-  # Untrusted content (HTML, images, extensions' TypeScript) is converted only in the isolated
-  # service's own library (Tasks 8b, 11b; plan 2a Task 5): libpidroid_core.so has no converter
-  # entry, no html2text, no image decoder and no oxc. The release library is checked for the crates' strings (panic locations), the
-  # debug one (symbols kept) with llvm-nm as well.
-  if grep Java_app_pidroid_convert_ <<<"$syms"; then
-    echo "FAIL: libpidroid_core.so exports the converter's JNI entries" >&2
-    exit 1
-  fi
-  dbg="$(mktemp)"
-  conv="$(mktemp)"
-  trap 'rm -f "$so" "$dbg" "$conv"' EXIT
-  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_core.so >"$dbg"
-  decoders='html2text|html5ever|image::codecs|zune_jpeg|zune_core|png::decoder|image_webp|gif::reader|fdeflate|oxc_'
-  for lib in "$so" "$dbg"; do
-    if "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$lib" 2>/dev/null | grep -E "$decoders" >/dev/null ||
-       grep -a -q -E '(html2text|image|zune-jpeg|zune-core|png|image-webp|gif|fdeflate)-[0-9]+\.[0-9]+\.[0-9]+/src|oxc_[a-z_]+-[0-9.]+/src' "$lib"; then
-      echo "FAIL: libpidroid_core.so contains html2text, an image decoder or oxc ($lib)" >&2
-      exit 1
-    fi
-  done
-  # The positive check: the converter's own library has them (the release one by the crates'
-  # strings, the debug one, symbols kept, with llvm-nm as well).
-  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_convert.so >"$conv"
-  "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$conv" |
-    grep Java_app_pidroid_convert_ConvertNative_run >/dev/null
-  grep -a -q -E 'zune-jpeg-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv"
-  grep -a -q -E 'oxc_parser-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv"
-  dbgconv="$(mktemp)"
-  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv"' EXIT
-  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_convert.so >"$dbgconv"
-  # Not `grep -q` (SIGPIPE, as above).
-  "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$dbgconv" | grep oxc_parser >/dev/null
-  # Codemode's VM runs only in its isolated processes (plan 2c Task 1b): libpidroid_core.so has
-  # the wire format only, no VM, no serve loop, no prelude and no JNI entry of codemode's, and
-  # libpidroid_codemode.so has nothing of pidroid-core. Release libraries are checked for the
-  # crates' strings (panic locations, the embedded prelude), debug ones (symbols kept) with
-  # llvm-nm as well, as for the converter above.
-  nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
-  if grep Java_app_pidroid_codemode_ <<<"$syms"; then
-    echo "FAIL: libpidroid_core.so exports codemode's JNI entry" >&2
-    exit 1
-  fi
-  for lib in "$so" "$dbg"; do
-    if "$nm" -C "$lib" 2>/dev/null | grep -E 'pidroid_codemode::(vm|child|alloc)::' >/dev/null ||
-       grep -a -q -E 'codemode/src/(vm|child|alloc)\.rs|\(function \(bridge,' "$lib"; then
-      echo "FAIL: libpidroid_core.so contains codemode's VM, serve loop or prelude ($lib)" >&2
-      exit 1
-    fi
-  done
-  cm="$(mktemp)"
-  dbgcm="$(mktemp)"
-  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv" "$cm" "$dbgcm"' EXIT
-  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_codemode.so >"$cm"
-  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_codemode.so >"$dbgcm"
-  # The positive checks: the entry, the VM and the prelude are in codemode's own library.
-  "$nm" -D --defined-only "$cm" | grep Java_app_pidroid_codemode_CodemodeNative_serve >/dev/null
-  grep -a -q -F '(function (bridge,' "$cm"
-  "$nm" -C "$dbgcm" | grep 'pidroid_codemode::vm::' >/dev/null
-  for lib in "$cm" "$dbgcm"; do
-    if "$nm" -C "$lib" 2>/dev/null | grep 'pidroid_core::' >/dev/null ||
-       grep -a -q 'pidroid-core/src/' "$lib"; then
-      echo "FAIL: libpidroid_codemode.so contains pidroid-core ($lib)" >&2
-      exit 1
-    fi
-  done
-  # The JS runtime's child runs only in its isolated processes (Phase 4 Task 7): its library has
-  # the JNI entry and nothing of pidroid-core, libpidroid_core.so exports no entry of its, and the
-  # release library has no hostile mode (preflight F9: those are desktop test hooks only).
-  if grep Java_app_pidroid_runtime_ <<<"$syms"; then
-    echo "FAIL: libpidroid_core.so exports the runtime child's JNI entry" >&2
-    exit 1
-  fi
   rtl="$(mktemp)"
-  dbgrtl="$(mktemp)"
-  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv" "$cm" "$dbgcm" "$rtl" "$dbgrtl"' EXIT
-  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_runtime.so >"$rtl"
-  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_runtime.so >"$dbgrtl"
-  # The positive checks: the entry and both serve loops (a sandbox job, the agent's runtime,
-  # Task 11) are in the runtime's own library.
-  "$nm" -D --defined-only "$rtl" | grep Java_app_pidroid_runtime_RuntimeNative_serve >/dev/null
-  "$nm" -C "$dbgrtl" | grep 'pidroid_runtime::child::serve_sandbox' >/dev/null
-  "$nm" -C "$dbgrtl" | grep 'pidroid_runtime::child::serve_runtime' >/dev/null
-  for lib in "$rtl" "$dbgrtl"; do
-    if "$nm" -C "$lib" 2>/dev/null | grep 'pidroid_core::' >/dev/null ||
-       grep -a -q 'pidroid-core/src/' "$lib"; then
-      echo "FAIL: libpidroid_runtime.so contains pidroid-core ($lib)" >&2
-      exit 1
-    fi
-  done
-  # The hostile modes' case names (`pidroid-runtime hostile <case>`, runtime/src/child.rs).
-  hostile='stall-mid-frame|eof-mid-frame|oversize-frame|reused-id|request-with-buffers'
-  for lib in "$rtl" "$dbgrtl"; do
-    if "$nm" -C "$lib" 2>/dev/null | grep 'serve_hostile' >/dev/null ||
-       grep -a -q -E "$hostile" "$lib"; then
-      echo "FAIL: libpidroid_runtime.so has the test hooks' hostile mode ($lib)" >&2
-      exit 1
-    fi
-  done
+  trap 'rm -f "$so" "$rtl"' EXIT
+  unzip -p "$release_apk" lib/x86_64/libpidroid_core.so >"$so"
+  unzip -p "$release_apk" lib/x86_64/libpidroid_runtime.so >"$rtl"
   # Phase 4 Task 12 (preflight F16): the agent's runtime runs in the isolated RuntimeService, so
-  # the release libpidroid_core.so has no JS engine and no agent bundle. Checked by content: the
-  # string `rquickjs` (the crates' panic locations) and byte patterns of the bundle's bytecode
-  # (the entry and its largest chunk), never by a chunk's name, which the core keeps to resolve
-  # the child's imports. Positive control: each pattern is in the release libpidroid_runtime.so.
-  echo "== android: the release core has no JS engine and no agent bundle =="
-  if grep -a -q rquickjs "$so"; then
-    echo "FAIL: the release libpidroid_core.so contains rquickjs" >&2
-    exit 1
-  fi
-  grep -a -c rquickjs "$rtl" >/dev/null
+  # the release libpidroid_core.so has no agent bundle (release-check.sh checks rquickjs). Checked
+  # by byte patterns of the bundle's bytecode (the entry and its largest chunk), never by a
+  # chunk's name, which the core keeps to resolve the child's imports. Positive control: each
+  # pattern is in the release libpidroid_runtime.so. Here, not in release-check.sh: it needs the
+  # build's own bytecode.
+  echo "== android: the release core has no agent bundle =="
   # The bytecode build.rs compiled for the Android builds just made (the same bytes on any target).
   qbc_dir="$(dirname "$(ls -t "$ROOT"/core/target/x86_64-linux-android/release/build/pidroid-runtime-*/out/agent.qbc | head -n 1)")"
   chunk_qbc="$(ls -S "$qbc_dir"/agent/chunks/*.qbc | head -n 1)"
@@ -404,53 +347,6 @@ JS
     exit 1
   fi
   core_tree --features test-hooks | grep -E '^pidroid-runtime .*engine' >/dev/null
-  # The Anytype phase (Decision 15, until P4 Task 13's fuller manifest check takes it over): the
-  # bridge client's `<queries>` entry is the release manifest's only BIND, and it exports no
-  # approval action; the debug manifest names BIND too (positive control; 2 once the in-APK fake
-  # bridge exists). `aapt2 xmltree` puts an attribute's value and its `Raw:` on one line, so
-  # `grep -c` counts one per element.
-  # Every step fails loudly (final review M6): no silent `set -e` exit, no vacuous pass.
-  echo "== android: the Anytype bridge in the merged manifests =="
-  # The build's own build-tools pin (app/build.gradle.kts `buildToolsVersion`).
-  build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")" || {
-    echo "FAIL: could not read buildToolsVersion from app/build.gradle.kts" >&2
-    exit 1
-  }
-  aapt2="$ANDROID_HOME/build-tools/$build_tools/aapt2"
-  if [ -z "$build_tools" ] || [ ! -x "$aapt2" ]; then
-    echo "FAIL: no aapt2 for buildToolsVersion '$build_tools' ($aapt2)" >&2
-    exit 1
-  fi
-  release_apk=app/build/outputs/apk/release/app-release.apk
-  debug_apk=app/build/outputs/apk/debug/app-debug.apk
-  release_manifest="$("$aapt2" dump xmltree --file AndroidManifest.xml "$release_apk")" || {
-    echo "FAIL: aapt2 could not read the release APK's manifest ($release_apk)" >&2
-    exit 1
-  }
-  debug_manifest="$("$aapt2" dump xmltree --file AndroidManifest.xml "$debug_apk")" || {
-    echo "FAIL: aapt2 could not read the debug APK's manifest ($debug_apk)" >&2
-    exit 1
-  }
-  # `grep -c` prints 0 (and exits 1) when nothing matches: always a number.
-  manifest_count() {
-    grep -c -F "$2" <<<"$1" || true
-  }
-  n="$(manifest_count "$release_manifest" io.anytype.apibridge.BIND)"
-  if [ "$n" != 1 ]; then
-    echo "FAIL: the release manifest names io.anytype.apibridge.BIND $n times, not once" >&2
-    exit 1
-  fi
-  n="$(manifest_count "$release_manifest" io.anytype.apibridge.APPROVE)"
-  if [ "$n" != 0 ]; then
-    echo "FAIL: the release manifest names io.anytype.apibridge.APPROVE $n times" >&2
-    exit 1
-  fi
-  n="$(manifest_count "$debug_manifest" io.anytype.apibridge.BIND)"
-  if [ "$n" -lt 1 ]; then
-    echo "FAIL: the debug manifest does not name io.anytype.apibridge.BIND: the check reads nothing" >&2
-    exit 1
-  fi
-  echo "release BIND 1, APPROVE 0; debug BIND $n"
   # Only the seam names the bridge client in the shared sources (preflight F2).
   echo "== android: only LibraryAnytypePort.kt names the Anytype library =="
   # grep exits 1 when nothing matches (then the comparison below fails loudly), 2 on an error.
@@ -463,37 +359,6 @@ JS
     echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
     exit 1
   fi
-  # The debug APK's Anytype test pin is read only by a test-hooks core (preflight F12).
-  echo "== android: the release core has no Anytype test pin =="
-  for lib in "$so" "$dbg"; do
-    if [ ! -s "$lib" ]; then
-      echo "FAIL: $lib is missing or empty: the test-pin check reads nothing" >&2
-      exit 1
-    fi
-  done
-  if grep -a -q anytypeTestPin "$so"; then
-    echo "FAIL: the release libpidroid_core.so contains anytypeTestPin" >&2
-    exit 1
-  fi
-  if ! grep -a -q anytypeTestPin "$dbg"; then
-    echo "FAIL: the debug libpidroid_core.so lacks anytypeTestPin: the release check reads nothing" >&2
-    exit 1
-  fi
-  echo "== android: the release build's libraries are stripped, the debug build's are not =="
-  # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
-  has_symtab() {
-    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -S "$1" | grep -E '[.]symtab' >/dev/null
-  }
-  for lib in "$so" "$conv" "$cm" "$rtl"; do
-    if has_symtab "$lib"; then
-      echo "FAIL: a release library keeps its symbol table ($lib)" >&2
-      exit 1
-    fi
-  done
-  has_symtab "$dbg"
-  has_symtab "$dbgconv"
-  has_symtab "$dbgcm"
-  has_symtab "$dbgrtl"
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

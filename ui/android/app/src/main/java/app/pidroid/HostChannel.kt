@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -246,8 +245,9 @@ class HostChannel(
      * it, the service is stopped again and the error is `no_browser`.
      */
     override fun openSignIn(url: String, title: String) {
-        val debug = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        if (!SignInUrl.allowed(url, debug)) throw failure("Not a sign-in address.")
+        // The build type decides, not the debuggable flag (W9, FT#15): only the debug build's hooks
+        // allow the in-app mock's loopback page.
+        if (!SignInUrl.allowed(url, DebugHooks.signInTestHosts)) throw failure("Not a sign-in address.")
         if (!ResumedActivity.any()) throw failure("Open PiDroid to sign in.")
         val uri = Uri.parse(url)
         try {
