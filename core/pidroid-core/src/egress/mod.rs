@@ -132,8 +132,9 @@
 //! endpoint like any other (its body checked, `tools/call` asked as `mcp:`), with these
 //! differences:
 //! - Every other hop that would reach that socket (another path, tier or query, a trailing `/`,
-//!   `localhost` or another scheme on that port, a pinned or redirect hop, even onto the endpoint
-//!   URL) is refused `CapabilityDenied` "PiDroid reaches Anytype only through its MCP connection",
+//!   `localhost`, another loopback or the unspecified address, or another scheme on that port,
+//!   a pinned or redirect hop, even onto the endpoint URL; [`crate::mcp::reaches_socket`]) is
+//!   refused `CapabilityDenied` "PiDroid reaches Anytype only through its MCP connection",
 //!   with no card and no notice, before any placeholder is substituted, and audited as a refused
 //!   `net:` use. So is a hop to the link's last address while it is not `Ready`, with the "Anytype
 //!   is not connected" text. Other loopback ports are unchanged.
@@ -146,7 +147,7 @@
 //!   for the ticket the hop was readied under) before the head is returned to JS: the key is
 //!   dropped and the link reconnects.
 //!
-//! An `Http` server whose origin is the live Anytype origin is treated as off meanwhile
+//! An `Http` server that would reach the live Anytype socket is treated as off meanwhile
 //! ([`crate::mcp::McpState::in_use_by_anytype`]).
 //!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
@@ -1059,7 +1060,7 @@ fn network(e: reqwest::Error) -> EgressError {
 }
 
 /// The Anytype rule (see "Anytype" in the module docs) for a request to `url`, pinned to `pin`:
-/// - it would reach the live endpoint's socket ([`reaches`]): `Some` when `endpoint_ok` and it
+/// - it would reach the live endpoint's socket ([`crate::mcp::reaches_socket`]): `Some` when `endpoint_ok` and it
 ///   is unpinned to exactly the endpoint's URL, else refused [`ANYTYPE_OFF_ENDPOINT`];
 /// - it would reach the link's last socket while the live endpoint is elsewhere or gone:
 ///   refused with the link's "not connected" text;
@@ -1080,7 +1081,7 @@ pub(crate) fn anytype_reach(
         EndpointKind::Http => None,
     });
     if let (Some(e), Some(addr)) = (&live, live_addr) {
-        if reaches(url, pin, addr) {
+        if crate::mcp::reaches_socket(url, pin, addr) {
             let exact = endpoint_ok
                 && pin.is_none()
                 && e.on
@@ -1096,28 +1097,10 @@ pub(crate) fn anytype_reach(
         }
     }
     match link.last_addr() {
-        Some(last) if Some(last) != live_addr && reaches(url, pin, last) => {
+        Some(last) if Some(last) != live_addr && crate::mcp::reaches_socket(url, pin, last) => {
             Err(link.not_connected())
         }
         _ => Ok(None),
-    }
-}
-
-/// Whether a hop to `url`, pinned to `pin`, would reach the socket `addr` (a loopback
-/// address): its port is `addr`'s, and its host is `addr`'s IP literal or `localhost`, or it is
-/// pinned to `addr`'s IP. Any scheme.
-fn reaches(url: &Url, pin: Option<IpAddr>, addr: SocketAddr) -> bool {
-    if url.port_or_known_default() != Some(addr.port()) {
-        return false;
-    }
-    if pin.is_some_and(|ip| ip == addr.ip()) {
-        return true;
-    }
-    match url.host() {
-        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip) == addr.ip(),
-        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip) == addr.ip(),
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        None => false,
     }
 }
 

@@ -113,15 +113,21 @@ impl McpTestServer {
         }
     }
 
+    /// [`Self::stop`], then waits until the listener is dropped: a connect to its port is refused
+    /// from then on (unless something else binds it).
+    pub async fn stop_and_wait(&mut self) {
+        self.stop();
+        if let Some(t) = self.stopping.take() {
+            let _ = t.await;
+        }
+    }
+
     /// Stops listening on the current port and serves the same state (tools, recordings, session) on a new one, as
     /// Anytype does when its account restarts.
     pub async fn restart_on_new_port(&mut self) {
         let old = self.addr;
-        self.stop();
         // Abort is asynchronous: wait until the old listener is dropped, so its port is free.
-        if let Some(t) = self.stopping.take() {
-            let _ = t.await;
-        }
+        self.stop_and_wait().await;
         loop {
             let (addr, accept) = listen(self.shared.clone()).await;
             if addr != old {

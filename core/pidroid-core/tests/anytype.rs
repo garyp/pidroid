@@ -457,7 +457,7 @@ async fn stale_hop_failure_ignored() {
     until(&link, |s| matches!(s, AnytypeState::Ready { .. })).await;
     let fresh = link.ticket().expect("a ticket while Ready");
     assert_eq!(fresh.0, old.0, "the same port");
-    assert_ne!(fresh.1, old.1, "a new generation");
+    assert_ne!(fresh.1, old.1, "a new install");
     let connects = host.connects();
 
     // The old hop fails late: ignored.
@@ -478,6 +478,64 @@ async fn stale_hop_failure_ignored() {
     assert!(!has_key(&secrets));
     assert_eq!(state(&link), AnytypeState::Reconnecting { attempt: 1 });
     link.detach();
+}
+
+/// Review minor 1: a key replaced at the same address (the port check) is a new ticket, so a
+/// late 401 from a hop sent with the old key leaves the new key alone.
+#[tokio::test(start_paused = true)]
+async fn same_port_rekey_new_ticket() {
+    let host = FakeAnytypeHost::new();
+    host.script(code::OK, Some("http://127.0.0.1:41234"), Some(KEY));
+    let link = new_link(&host);
+    let secrets = EgressSecrets::default();
+    link.attach(secrets.clone());
+    until(&link, |s| matches!(s, AnytypeState::Ready { .. })).await;
+    let old = link.ticket().expect("a ticket while Ready");
+    // A port check that finds the same address and key changes nothing.
+    assert_eq!(link.check_port(NAME).await, Ok(()));
+    assert_eq!(link.ticket(), Some(old), "the same ticket");
+
+    host.script(code::OK, Some("http://127.0.0.1:41234"), Some(KEY2));
+    assert!(
+        link.check_port(NAME).await.is_err(),
+        "a new key refuses the initialize"
+    );
+    let fresh = link.ticket().expect("a ticket while Ready");
+    assert_eq!(fresh.0, old.0, "the same port");
+    assert_ne!(fresh, old, "a new ticket");
+    let connects = host.connects();
+
+    link.hop_failed(NAME, old, HopFailure::Unauthorized);
+    assert!(has_key(&secrets), "the new key is kept");
+    assert_eq!(link.ticket(), Some(fresh));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(host.connects(), connects, "no reconnect was started");
+    link.detach();
+}
+
+/// The agent's "not connected" text (Copy, "Agent, not connected"): one stop after the line, an
+/// ellipsis instead of a period, and never "Connected" while `Ready`.
+#[test]
+fn agent_text_punctuation() {
+    let reconnecting = "Anytype is not connected: Reconnecting… Ask the user to check Settings → \
+                        MCP servers.";
+    assert_eq!(
+        AnytypeState::Reconnecting { attempt: 3 }.agent_text(),
+        reconnecting
+    );
+    assert_eq!(
+        AnytypeState::Ready {
+            port: 41234,
+            generation: 1
+        }
+        .agent_text(),
+        reconnecting
+    );
+    assert_eq!(
+        AnytypeState::NotSignedIn.agent_text(),
+        "Anytype is not connected: Open Anytype and sign in, then tap Reconnect. Ask the user to \
+         check Settings → MCP servers."
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -811,7 +869,7 @@ mod lifecycle {
 
     /// Waits until Settings shows the server connected with its tools observed.
     async fn observed(app: &App) -> UiMcpServer {
-        within("tools observed", async {
+        let wait = async {
             loop {
                 let s = one(app).await;
                 if s.state == "connected" && !s.tools.is_empty() && s.shown.is_some() {
@@ -819,8 +877,17 @@ mod lifecycle {
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-        })
-        .await
+        };
+        match tokio::time::timeout(Duration::from_secs(60), wait).await {
+            Ok(s) => s,
+            Err(_) => {
+                let ext = app.with_agent(async |a| a.debug_extensions().await).await;
+                panic!(
+                    "tools observed did not finish within 60 s: {:?}\nextensions {ext:?}",
+                    one(app).await
+                )
+            }
+        }
     }
 
     fn closes(host: &FakeAnytypeHost) -> usize {
@@ -940,6 +1007,7 @@ mod lifecycle {
             "localNetwork": false,
             "kind": "anytype",
             "sessionScoped": true,
+            "install": link.ticket().expect("a ticket while Ready").1,
         });
         assert_eq!(listed(&app).await, vec![want]);
         let u = one(&app).await;
@@ -1323,6 +1391,9 @@ mod lifecycle {
         start(&app).await;
         add(&app).await;
         ready(&link).await;
+        // The runtime's session is up, so its `initialize` port check (a connect) is done and
+        // cannot land inside the counts below.
+        observed(&app).await;
         assert_eq!(notices(&app, NoticeKind::AnytypeApprovalNeeded).await, 0);
 
         host.script(code::APPROVAL_REQUIRED, None, None);
@@ -1358,6 +1429,43 @@ mod lifecycle {
             notices(&app, NoticeKind::AnytypeApprovalNeeded).await == 0
         })
         .await;
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// Task 5 fix round 1 (the `reconnect_while_ready_drops_endpoint` flake): a loss and a
+    /// reconnect to the same endpoint, faster than the runtime reads `mcp_config`, still makes the
+    /// runtime start a new session and report it, so Settings shows it connected again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reinstall_same_endpoint_restarts_runtime_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        observed(&app).await;
+        for round in 0..5 {
+            // The loss drops the endpoint; Reconnect installs it again at once (no backoff).
+            link.lost(ANYTYPE_DEFAULT_PACKAGE);
+            within("reconnect", app.reconnect_mcp_server(NAME))
+                .await
+                .unwrap();
+            assert_eq!(ready(&link).await, port, "the same endpoint");
+            let back = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let s = one(&app).await;
+                    if s.state == "connected" && !s.tools.is_empty() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            assert!(back.is_ok(), "round {round}: {:?}", one(&app).await);
+        }
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
@@ -1397,8 +1505,11 @@ mod lifecycle {
         within("approval", app.anytype_approval_done(NAME, false))
             .await
             .unwrap();
-        assert_eq!(host.connects(), before + 1);
         assert!(matches!(state(&link), AnytypeState::Ready { .. }));
+        // The approval's one connect, then the port check of the runtime's new session (which
+        // races this test, so it is counted once the session is up).
+        observed(&app).await;
+        assert_eq!(host.connects(), before + 2);
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
@@ -1446,7 +1557,15 @@ mod lifecycle {
         // Every request carried the key (egress put it in).
         for r in server.requests() {
             let auth = r.headers.iter().find(|(k, _)| k == "authorization");
-            assert_eq!(auth.map(|(_, v)| v.as_str()), Some("Bearer test-key"));
+            assert_eq!(
+                auth.map(|(_, v)| v.as_str()),
+                Some("Bearer test-key"),
+                "{} {} {:?} {}",
+                r.method,
+                r.path,
+                r.headers,
+                String::from_utf8_lossy(&r.body)
+            );
         }
 
         let mut seen: Vec<(String, String)> = Vec::new();
@@ -1508,14 +1627,18 @@ mod lifecycle {
         assert!(!audit.is_empty());
         seen.push(("audit".into(), format!("{audit:?}")));
         seen.push(("link".into(), format!("{link:?}")));
-        let results = app
-            .with_agent(async |a| super::common::tool_results(a).await)
-            .await
-            .unwrap();
-        assert!(
-            results.iter().any(|r| r.contains("1. plans page")),
-            "{results:?}"
-        );
+        // The server answering `find` comes before the runtime records its result: wait for
+        // the result, not on time.
+        let results = || async {
+            app.with_agent(async |a| super::common::tool_results(a).await)
+                .await
+                .unwrap()
+        };
+        eventually_async("find's result recorded", || async {
+            results().await.iter().any(|r| r.contains("1. plans page"))
+        })
+        .await;
+        let results = results().await;
         seen.push(("results".into(), format!("{results:?}")));
         seen.push((
             "conversation".into(),
@@ -1561,7 +1684,7 @@ mod lifecycle {
     // ---- Task 5: egress reaches Anytype at exactly its MCP URL ----
 
     const OFF: &str = "CapabilityDenied: PiDroid reaches Anytype only through its MCP connection";
-    const RECONNECTING: &str = "CapabilityDenied: Anytype is not connected: Reconnecting…. Ask \
+    const RECONNECTING: &str = "CapabilityDenied: Anytype is not connected: Reconnecting… Ask \
                                 the user to check Settings → MCP servers.";
     const PLACEHOLDER: &str = "Bearer pidroid-secret:mcp-anytype";
 
@@ -1774,6 +1897,12 @@ mod lifecycle {
             format!("{o}/mcp/small/"),
             format!("http://localhost:{port}/mcp/small"),
             format!("https://127.0.0.1:{port}/mcp/small"),
+            // Review I1: these connect to a listener on 127.0.0.1 too.
+            format!("http://0.0.0.0:{port}/mcp/small"),
+            format!("http://[::ffff:127.0.0.1]:{port}/mcp/small"),
+            format!("http://[::1]:{port}/mcp/small"),
+            format!("http://127.0.0.2:{port}/mcp/small"),
+            format!("http://a.localhost:{port}/mcp/small"),
         ];
         for url in &urls {
             for (method, body) in [("GET", None), ("POST", Some(init()))] {
@@ -2051,7 +2180,7 @@ mod lifecycle {
         let model = model(&[]).await;
         let (app, link, port) = quiet_ready(dir.path(), &model, &host).await;
         host.script(code::OK, Some(&b.origin()), Some(KEY));
-        a.stop();
+        a.stop_and_wait().await;
         let url = endpoint(port, "small").to_string();
         let got = post(&app, &url, &rpc(2, "ping")).await;
         assert!(
@@ -2115,12 +2244,17 @@ mod lifecycle {
         let model = model(&[]).await;
         let (app, link, port) = quiet_ready(dir.path(), &model, &host).await;
         let told = nudges(&app).await;
+        let connects = host.connects();
         host.script(code::OK, Some(&server.origin()), Some(KEY2));
         server.set_bearer(Some(KEY2.into()));
         let url = endpoint(port, "small").to_string();
+        let got = post(&app, &url, &init()).await;
         assert_eq!(
-            post(&app, &url, &init()).await,
-            Err(RECONNECTING.to_string())
+            got,
+            Err(RECONNECTING.to_string()),
+            "connects at Ready {connects}, now {}: {:?}",
+            host.connects(),
+            host.calls()
         );
         assert!(matches!(state(&link), AnytypeState::Ready { port: p, .. } if p == port));
         eventually_async("mcpChanged", || async { nudges(&app).await > told }).await;
@@ -2171,7 +2305,6 @@ mod lifecycle {
     async fn collision_http_server_off() {
         let dir = tempfile::tempdir().unwrap();
         let server = strict_server(KEY).await;
-        let docs_url = format!("{}/mcp", server.origin());
         let host = FakeAnytypeHost::new();
         host.script(code::OK, Some(&server.origin()), Some(KEY));
         let model = model(&[]).await;
@@ -2181,37 +2314,46 @@ mod lifecycle {
         add(&app).await;
         ready(&link).await;
         observed(&app).await;
-        // Saved while Anytype holds its origin (a coincidence of ephemeral ports).
-        within(
-            "save docs",
-            app.save_mcp_server(UiMcpServerInput {
-                original_name: None,
-                name: "docs".into(),
-                url: docs_url.clone(),
-                description: String::new(),
-                on: true,
-                local_network: true,
-                auth_header: None,
-                token: None,
-                clear_token: false,
-            }),
-        )
-        .await
-        .unwrap();
+        // Saved while Anytype holds its socket (a coincidence of ephemeral ports): by its
+        // origin, and as `localhost` on its port (review minor 5).
+        let saved = [
+            ("docs", format!("{}/mcp", server.origin())),
+            ("docs2", format!("http://localhost:{}/mcp", server.port())),
+        ];
+        for (name, docs_url) in &saved {
+            within(
+                "save docs",
+                app.save_mcp_server(UiMcpServerInput {
+                    original_name: None,
+                    name: (*name).into(),
+                    url: docs_url.clone(),
+                    description: String::new(),
+                    on: true,
+                    local_network: true,
+                    auth_header: None,
+                    token: None,
+                    clear_token: false,
+                }),
+            )
+            .await
+            .unwrap();
+        }
         let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
-        let docs = url::Url::parse(&docs_url).unwrap();
-        assert!(mcp.endpoint_for(&docs).is_none(), "treated as off");
-        assert!(mcp.in_use_by_anytype("docs"));
         assert!(!mcp.in_use_by_anytype(NAME));
-        eventually_async("the collision row", || async {
-            app.mcp_servers().await.unwrap().iter().any(|s| {
-                s.name == "docs"
-                    && s.state == "failed"
-                    && s.error.as_deref() == Some("This address is in use by Anytype.")
+        for (name, docs_url) in &saved {
+            let docs = url::Url::parse(docs_url).unwrap();
+            assert!(mcp.endpoint_for(&docs).is_none(), "{name} treated as off");
+            assert!(mcp.in_use_by_anytype(name), "{name}");
+            eventually_async("the collision row", || async {
+                app.mcp_servers().await.unwrap().iter().any(|s| {
+                    s.name == *name
+                        && s.state == "failed"
+                        && s.error.as_deref() == Some("This address is in use by Anytype.")
+                })
             })
-        })
-        .await;
-        assert_eq!(post(&app, &docs_url, &init()).await, Err(OFF.to_string()));
+            .await;
+            assert_eq!(post(&app, docs_url, &init()).await, Err(OFF.to_string()));
+        }
         // The runtime's connection to `docs` never reached it; Anytype's stayed.
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(

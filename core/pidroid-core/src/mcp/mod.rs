@@ -41,7 +41,7 @@ pub(crate) mod host;
 pub mod observe;
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -169,10 +169,37 @@ impl Endpoint {
         })
     }
 
-    /// An `Http` endpoint on the live Anytype endpoint `anytype`'s origin (a coincidence of
-    /// ephemeral ports): treated as off while Anytype is `Ready` (`DESIGN` "Collisions").
-    fn collides_with(&self, anytype: &Url) -> bool {
-        self.kind == EndpointKind::Http && self.url.origin() == anytype.origin()
+    /// An `Http` endpoint that would reach the live Anytype socket `anytype` ([`reaches_socket`];
+    /// a coincidence of ephemeral ports): treated as off while Anytype is `Ready` (`DESIGN`
+    /// "Collisions").
+    fn collides_with(&self, anytype: SocketAddr) -> bool {
+        self.kind == EndpointKind::Http && reaches_socket(&self.url, None, anytype)
+    }
+}
+
+/// Whether a connection for `url`, pinned to `pin`, would reach the loopback socket `addr`
+/// (Anytype's): its port is `addr`'s and its host (or pin) is `addr`'s IP, any loopback or
+/// unspecified address (`0.0.0.0` and `::` connect to the local host), an IPv4-mapped form of
+/// one, or `localhost` (and `*.localhost`). Any scheme.
+pub fn reaches_socket(url: &Url, pin: Option<IpAddr>, addr: SocketAddr) -> bool {
+    if url.port_or_known_default() != Some(addr.port()) {
+        return false;
+    }
+    let local = |ip: IpAddr| {
+        let ip = ip.to_canonical();
+        ip == addr.ip().to_canonical() || ip.is_loopback() || ip.is_unspecified()
+    };
+    if pin.is_some_and(local) {
+        return true;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => local(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => local(IpAddr::V6(ip)),
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        None => false,
     }
 }
 
@@ -401,7 +428,7 @@ struct Inner {
 impl Inner {
     /// `base` without any Anytype server, plus the Anytype endpoint while one is installed
     /// for a configured Anytype server.
-    /// An `Http` endpoint on the live Anytype origin is turned off ([`Endpoint::collides_with`]).
+    /// An `Http` endpoint that would reach the live Anytype socket is turned off ([`Endpoint::collides_with`]).
     fn with_anytype(&self, mut base: Vec<Endpoint>) -> Vec<Endpoint> {
         base.retain(|e| !self.anytype_flags.contains_key(&e.server));
         if let Some((server, addr, tier)) = &self.anytype {
@@ -409,7 +436,7 @@ impl Inner {
             if let Some(f) = self.anytype_flags.get(server) {
                 if let Ok(url) = Url::parse(&anytype_url(*addr, *tier)) {
                     for e in &mut base {
-                        if e.collides_with(&url) {
+                        if e.collides_with(*addr) {
                             e.on = false;
                         }
                     }
@@ -917,7 +944,15 @@ impl McpState {
             if new.is_none_or(|n| n.url != old.url) {
                 moved.push(old.server.clone());
             }
-            if new.is_none_or(|n| n.url != old.url || n.on != old.on) {
+            // Anything in the runtime's `mcp_config` entry: the runtime reconnects the server on
+            // any change to it (`askAlways`, `localNetwork` included), so its last report is stale
+            // until it reports again (Task 5 fix round 1).
+            if new.is_none_or(|n| {
+                n.url != old.url
+                    || n.on != old.on
+                    || n.read_only_auto != old.read_only_auto
+                    || n.local_network != old.local_network
+            }) {
                 restarted.push(old.server.clone());
             }
         }
@@ -944,7 +979,7 @@ impl McpState {
     }
 
     /// The endpoint, of a server that is on, whose URL is exactly `url` (normalized, with its
-    /// query; the fragment is ignored). An `Http` server on the live Anytype origin counts as off.
+    /// query; the fragment is ignored). An `Http` server that would reach the live Anytype socket counts as off.
     pub fn endpoint_for(&self, url: &Url) -> Option<Endpoint> {
         let url = without_fragment(url);
         self.lock()
@@ -969,21 +1004,21 @@ impl McpState {
         self.lock().anytype_endpoint().cloned()
     }
 
-    /// Whether server `server` is an `Http` server whose origin the live Anytype endpoint holds:
+    /// Whether server `server` is an `Http` server that would reach the live Anytype socket:
     /// it is treated as off meanwhile, and Settings shows [`ANYTYPE_COLLISION`].
     pub fn in_use_by_anytype(&self, server: &str) -> bool {
         let inner = self.lock();
-        let Some(anytype) = inner.anytype_endpoint() else {
+        let Some(EndpointKind::Anytype { addr }) = inner.anytype_endpoint().map(|e| e.kind) else {
             return false;
         };
         inner
             .endpoints
             .iter()
-            .any(|e| e.server == server && e.collides_with(&anytype.url))
+            .any(|e| e.server == server && e.collides_with(addr))
     }
 
     /// The endpoints of every configured server, on or off, whose URL has `url`'s origin. An
-    /// `Http` server on the live Anytype origin is listed as off.
+    /// `Http` server that would reach the live Anytype socket is listed as off.
     pub fn on_origin(&self, url: &Url) -> Vec<Endpoint> {
         let origin = url.origin();
         self.lock()

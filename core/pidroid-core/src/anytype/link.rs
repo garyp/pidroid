@@ -96,11 +96,19 @@ impl AnytypeState {
 
     /// What the agent is told while the server is in this state (Copy, "Agent, not
     /// connected"): `Anytype is not connected: <line without its final period>. Ask the user to
-    /// check Settings → MCP servers.`
+    /// check Settings → MCP servers.` A line ending in `…` keeps it and gets no period
+    /// ("Reconnecting… Ask the user …"). `Ready` (a hop to an endpoint that has just moved) is
+    /// told as `Reconnecting`: never "not connected: Connected".
     pub fn agent_text(&self) -> String {
+        if matches!(self, Self::Ready { .. }) {
+            return Self::Reconnecting { attempt: 1 }.agent_text();
+        }
         let line = self.line();
         let line = line.strip_suffix('.').unwrap_or(&line);
-        format!("Anytype is not connected: {line}. Ask the user to check Settings → MCP servers.")
+        let stop = if line.ends_with('…') { "" } else { "." };
+        format!(
+            "Anytype is not connected: {line}{stop} Ask the user to check Settings → MCP servers."
+        )
     }
 }
 
@@ -213,6 +221,11 @@ struct Inner {
     key_name: Option<String>,
     /// The SHA-256 of the installed key: a port check compares keys without a second copy.
     key_digest: Option<[u8; 32]>,
+    /// Counts installs that change the endpoint or key (or follow a drop): with the address, a
+    /// hop's [`AnytypeLink::ticket`] and the runtime entry's `install`. A reinstall at the same
+    /// address after a loss, or with a new key, is a new ticket; a port check that finds both
+    /// unchanged is not.
+    installs: u64,
     /// The key was replaced at the same address: [`AnytypeLink::publish`] drops the endpoint
     /// and installs it again, so the runtime is told and the server starts a new generation.
     republish: bool,
@@ -277,6 +290,7 @@ impl AnytypeLink {
                 installed: None,
                 key_name: None,
                 key_digest: None,
+                installs: 0,
                 republish: false,
                 last_addr: None,
                 flight: None,
@@ -587,15 +601,16 @@ impl AnytypeLink {
         self.publish();
     }
 
-    /// The installed endpoint's address and the generation it was installed under, while
-    /// `Ready`: what a hop to it is readied under ([`Self::hop_failed`]).
+    /// The installed endpoint's address and the number of the key install, while `Ready`: what
+    /// a hop to it is readied under ([`Self::hop_failed`]). Any reinstall, even at the same
+    /// address with a new key, is a new ticket.
     pub fn ticket(&self) -> Option<(SocketAddr, u64)> {
         Self::ticket_of(&self.lock())
     }
 
     fn ticket_of(g: &Inner) -> Option<(SocketAddr, u64)> {
         match (&g.state, g.installed) {
-            (AnytypeState::Ready { generation, .. }, Some((addr, _))) => Some((addr, *generation)),
+            (AnytypeState::Ready { .. }, Some((addr, _))) => Some((addr, g.installs)),
             _ => None,
         }
     }
@@ -837,6 +852,13 @@ impl AnytypeLink {
         let mut close = None;
         let settled = {
             let mut g = self.lock();
+            // The flight ends with its result, under the same lock: a port check that comes
+            // after the result is applied starts a new connect instead of joining this finished
+            // one and reusing its answer (Task 5 fix round 1). [`FlightGuard`] still clears it on
+            // any other way out.
+            if g.flight.as_ref().is_some_and(|(fg, _)| *fg == gen) {
+                g.flight = None;
+            }
             let rt = g.attached.as_ref().map(|a| a.rt.clone());
             let current =
                 self.generation.load(Ordering::SeqCst) == gen && g.server.as_ref() == Some(server);
@@ -915,6 +937,11 @@ impl AnytypeLink {
                         },
                         None,
                     );
+                }
+                // A port check that finds the same address and key installs nothing new: the
+                // ticket and the runtime's entry stay (only a change starts a new session).
+                if g.installed != Some((addr, server.tier)) || g.key_digest != Some(digest) {
+                    g.installs += 1;
                 }
                 g.key_name = Some(secret_name(&server.name));
                 g.key_digest = Some(digest);

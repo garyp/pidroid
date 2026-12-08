@@ -65,7 +65,7 @@ struct ConfigArgs {
 
 /// Host function `mcp_config` `{ext}` →
 /// `{servers: [{name, url, description, headers, askAlways, localNetwork, kind,
-/// sessionScoped}]}`: the servers that are on and whose token, when they take one, is stored
+/// sessionScoped, install?}]}`: the servers that are on and whose token, when they take one, is stored
 /// and bound as the server is (not `token-needed`). `headers` holds
 /// `{<header>: "<prefix>pidroid-secret:mcp-<name>"}` for a server with a token: egress puts the
 /// token in its place, at the server's endpoint only.
@@ -73,7 +73,11 @@ struct ConfigArgs {
 /// The Anytype server is listed only while its link is `Ready`, at
 /// `http://127.0.0.1:<port>/mcp/<tier>` with its key's placeholder in `authorization`
 /// (`DESIGN` "Connection state machine"); `kind` and `sessionScoped` are non-secret hints
-/// (`anytype` / `true`; `http` / `false` for the others). Never waits for a connect.
+/// (`anytype` / `true`; `http` / `false` for the others). Its `install` numbers the link's key
+/// install ([`crate::anytype::AnytypeLink::ticket`]): each install is a new entry, so the runtime
+/// starts a new session even when it reads the configuration only after a drop and a reinstall
+/// of the same URL (Task 5 fix round 1; a session kept across them would never report again).
+/// Never waits for a connect.
 fn config_fn(h: McpHost) -> HostFn {
     json_host_fn(move |json: String| {
         let h = h.clone();
@@ -97,6 +101,9 @@ fn config_fn(h: McpHost) -> HostFn {
                     let Some((addr, tier)) = h.anytype.installed().filter(|_| ready) else {
                         continue;
                     };
+                    let Some((_, install)) = h.anytype.ticket().filter(|(a, _)| *a == addr) else {
+                        continue;
+                    };
                     let placeholder = crate::anytype::secret_binding(&s.name, addr).placeholder();
                     servers.push(json!({
                         "name": s.name,
@@ -107,6 +114,7 @@ fn config_fn(h: McpHost) -> HostFn {
                         "localNetwork": false,
                         "kind": "anytype",
                         "sessionScoped": true,
+                        "install": install,
                     }));
                     continue;
                 }

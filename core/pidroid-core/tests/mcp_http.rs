@@ -596,7 +596,15 @@ async fn unreachable_server_does_not_block_conversation() {
         .collect();
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0].detail["server"], "down");
-    let inbox = app.watch_inbox().borrow().clone();
+    // The Inbox is republished in the background: wait for it, not on time.
+    let mut rx = app.watch_inbox();
+    let inbox = within(
+        "the Inbox shows the notice",
+        rx.wait_for(|i| i.notices.iter().any(|n| n.kind == "McpUnreachable")),
+    )
+    .await
+    .unwrap()
+    .clone();
     let shown: Vec<_> = inbox
         .notices
         .iter()
@@ -626,11 +634,12 @@ async fn unreachable_server_does_not_block_conversation() {
         .filter(|n| n.kind == NoticeKind::McpUnreachable)
         .count();
     assert_eq!(open, 0);
-    let inbox = app.watch_inbox().borrow().clone();
-    assert!(
-        !inbox.notices.iter().any(|n| n.kind == "McpUnreachable"),
-        "{inbox:?}"
-    );
+    within(
+        "the Inbox drops the notice",
+        rx.wait_for(|i| !i.notices.iter().any(|n| n.kind == "McpUnreachable")),
+    )
+    .await
+    .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
