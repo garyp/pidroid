@@ -357,7 +357,9 @@ class _PidroidShellState extends State<PidroidShell> {
     } catch (e) {
       // A stopped turn whose runtime was discarded throws; its input was admitted, and the
       // user ended it: it reads `Stopped.`, and nothing is put back.
-      if (_stopAsked) {
+      final stopped = _stopAsked;
+      _stopAsked = false;
+      if (stopped) {
         _tell('Stopped.');
         return;
       }
@@ -365,19 +367,23 @@ class _PidroidShellState extends State<PidroidShell> {
       rethrow;
     }
     // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
-    if (result.status == UiSubmitStatus.failed && !_stopAsked) {
+    final stopped = _stopAsked;
+    _stopAsked = false;
+    if (result.status == UiSubmitStatus.failed && !stopped) {
       _tell('The turn failed; see the conversation.');
     }
   }
 
   /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
   /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
-  /// completes. A refusal is reported.
+  /// completes. A refusal is reported, and the send is no longer treated as stopped: a real
+  /// failure later shows its error and puts the text back.
   Future<void> _stop() async {
     _stopAsked = true;
     try {
       await _gateway.stopTurn();
     } catch (e) {
+      _stopAsked = false;
       _tell(switch (e) {
         UiError(code: 'not_running') => e.message,
         _ => "Couldn't stop the reply; try again.",

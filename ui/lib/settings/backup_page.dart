@@ -134,12 +134,22 @@ class _BackupPageState extends State<BackupPage> {
     );
     if (ok != true || !mounted) return;
     setState(() => _result = 'Restoring…');
-    await widget.gateway.restorePreupdateCopy();
-    if (mounted) {
-      setState(
-        () => _result = 'The conversations saved before the update are back.',
-      );
+    final status = await widget.gateway.restorePreupdateCopy();
+    if (!mounted) return;
+    if (status.status == 'failed') {
+      // The copy is back, but the restart (which backs it up first) did not finish.
+      final why = status.error;
+      setState(() {
+        _result = null;
+        _error =
+            'The conversations saved before the update are back, but PiDroid '
+            'could not start again${why == null ? '.' : ': $why'}';
+      });
+      return;
     }
+    setState(
+      () => _result = 'The conversations saved before the update are back.',
+    );
   }
 
   Future<void> _export() async {

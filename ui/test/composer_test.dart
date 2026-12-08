@@ -768,6 +768,38 @@ void main() {
     expect(find.text('Stopped.'), findsOneWidget);
     expect(composerText(tester).text, isEmpty);
   });
+
+  // Final review (T4 B-M3): a Stop request that fails does not mark the send as stopped, so a
+  // real failure later shows its error and puts the text back.
+  testWidgets('failed_stop_then_failure_restores_text', (tester) async {
+    final turn = Completer<UiSubmitResult>();
+    final gateway = _TurnGateway(turn)
+      ..failOn['stopTurn'] = const UiError(
+        code: 'failed',
+        message: 'The runtime did not answer.',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    show(gateway, '7');
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Stop'));
+    await tester.pump();
+    expect(gateway.calls, contains('stopTurn'));
+    expect(find.text("Couldn't stop the reply; try again."), findsOneWidget);
+    // Let that message go before the next one shows.
+    tester
+        .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+        .removeCurrentSnackBar();
+    await tester.pump();
+    turn.completeError(
+      const UiError(code: 'failed', message: 'The runtime restarted.'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Stopped.'), findsNothing);
+    expect(find.text("Couldn't send that; try again."), findsOneWidget);
+    expect(composerText(tester).text, 'hello');
+  });
 }
 
 /// A [FakeGateway] whose submit lasts until [turn] completes.

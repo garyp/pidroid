@@ -456,6 +456,30 @@ void main() {
       find.text('PiDroid could not back up your conversations.'),
       findsOneWidget,
     );
+
+    // The copy is back but the restart failed: the failure shows, not success.
+    gateway.failOn.remove('restorePreupdateCopy');
+    gateway.current = const UiStatus(
+      status: 'failed',
+      error: 'PiDroid needs 12 MB free to back up your conversations.',
+      service: false,
+    );
+    await tester.tap(find.text(restorePreupdateLabel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'The conversations saved before the update are back, but PiDroid '
+        'could not start again: PiDroid needs 12 MB free to back up your '
+        'conversations.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('The conversations saved before the update are back.'),
+      findsNothing,
+    );
   });
 
   testWidgets('restore_confirms_first', (tester) async {
