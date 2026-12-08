@@ -89,6 +89,7 @@ GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
 if [ "$SUITE" = ui ]; then
   GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
 fi
+"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2
 (cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug)
 APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 

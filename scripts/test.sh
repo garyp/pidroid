@@ -228,6 +228,8 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     echo "FAIL: flutter build apk --config-only changed tracked files in ui/android: commit what it wants or pin the setting" >&2
     exit 1
   fi
+  # The Anytype bridge client is built locally once (not on Maven); tests run via a plain anytype-client.sh.
+  "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
