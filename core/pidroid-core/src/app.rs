@@ -927,7 +927,8 @@ impl App {
 
     /// **Stop** in the composer: [`App::stop_turn`] for the conversation of each composer
     /// submission running ([`App::submit_with`]'s target, so the conversation Rust submitted
-    /// to, whatever the UI shows meanwhile). Nothing running: `Ok`, nothing stopped.
+    /// to, whatever the UI shows meanwhile). Nothing running: `Ok`, nothing stopped. Every
+    /// turn is tried even when one fails; the first error is returned after the loop.
     pub async fn stop_composer_turn(&self) -> Result<(), AppError> {
         let mut ids = self
             .composer_turns
@@ -936,10 +937,15 @@ impl App {
             .clone();
         ids.sort();
         ids.dedup();
+        let mut first = Ok(());
         for id in ids {
-            self.stop_turn(&id).await?;
+            if let Err(e) = self.stop_turn(&id).await {
+                if first.is_ok() {
+                    first = Err(e);
+                }
+            }
         }
-        Ok(())
+        first
     }
 
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
@@ -1064,6 +1070,16 @@ impl App {
         self.set_status(AppStatus::Paused);
         self.reapply().await;
         Ok(closed?)
+    }
+
+    /// Test-only: lists `id` as a running composer submission (no turn behind it), so
+    /// [`App::stop_composer_turn`] tries to stop it.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_add_composer_turn(&self, id: &str) {
+        self.composer_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(id.to_owned());
     }
 
     /// Test-only: how often [`Agent::resume`] was called, retries included.

@@ -361,6 +361,92 @@ fn backup_enospc_refuses_upgrade() {
     ));
 }
 
+/// Final review Important 1: an interrupted backup's leftover `.partial-*` copy is removed before
+/// the free-space check, so its space counts as free and it cannot lock the user out.
+#[test]
+fn backup_stale_partial_does_not_count_against_space() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let db = make_db(tmp.path(), 4);
+    drop(db);
+    set_stamp(tmp.path(), "1.7.0");
+    let size = std::fs::metadata(tmp.path().join("db/harness.db"))
+        .unwrap()
+        .len()
+        + std::fs::metadata(tmp.path().join("db/harness.db-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+    let needed = size + size.div_ceil(10);
+    // A crash after the copy leaves a partial of about the database's size.
+    assert!(backup::debug_backup_stop_after_copy(&dir, "1.8.0", plenty).is_err());
+    let left = backups(tmp.path());
+    assert!(
+        left.len() == 1 && left[0].starts_with(".partial-"),
+        "{left:?}"
+    );
+    let partial = tmp.path().join("backups").join(&left[0]);
+    // The disk reports exactly enough only once the partial is gone (as it would be).
+    let free =
+        |_: &Path| -> io::Result<u64> { Ok(if partial.exists() { needed - 1 } else { needed }) };
+    assert!(matches!(
+        backup_before_upgrade(&dir, "1.8.0", free).unwrap(),
+        BackupOutcome::BackedUp { .. }
+    ));
+    assert!(!partial.exists());
+    assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"]);
+}
+
+/// Final review Minor 3: a restore staging folder left in `db/` by a crash is removed at the next
+/// start (and by the next restore), and never exported.
+#[test]
+fn stale_restore_staging_removed_and_not_exported() {
+    export::debug_set_work_factor(Some(10));
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let leftover = root.join("db/.harness-restore-crashed");
+    let plant = || {
+        std::fs::create_dir_all(&leftover).unwrap();
+        rusqlite::Connection::open(leftover.join("harness.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x INTEGER);")
+            .unwrap();
+    };
+    {
+        let dir = DataDir::open(root.clone()).unwrap();
+        make_db(&root, 2);
+        set_stamp(&root, "0.0.1");
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        plant();
+        // Exported before any start removes it: the archive leaves it out.
+        drop(dir);
+        let archive = tmp.path().join("out.age");
+        export::export_dir(&root, &archive, "pass").unwrap();
+        let names = archive_names(&archive, "pass");
+        assert!(
+            names.iter().all(|n| !n.contains(".harness-restore-")),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n == "db/harness.db"), "{names:?}");
+        // The next start (stamp unchanged) removes it.
+        let dir = DataDir::open(root.clone()).unwrap();
+        assert_eq!(
+            backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+            BackupOutcome::Unchanged
+        );
+        assert!(!leftover.exists());
+        // So does the next restore of the pre-update copy.
+        plant();
+        assert!(backup::restore_preupdate_copy(&dir).unwrap());
+        assert!(!leftover.exists());
+        let left: Vec<_> = std::fs::read_dir(root.join("db"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".harness-restore-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
 /// R4: a stamp newer than the bundled version (a restored newer export) refuses: no backup,
 /// no new stamp, and the agent does not open the database.
 #[tokio::test]

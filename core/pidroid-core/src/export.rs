@@ -291,8 +291,10 @@ fn write_archive(
     let root = dir.root();
     // Snapshot every database first, then write the archive from the snapshots.
     let mut databases = vec![];
+    let restore_leftover = format!("db/{}", crate::backup::RESTORE_PREFIX);
     walk(&root.join("db"), "db", &mut |_, rel, is_dir| {
-        if !is_dir && rel.ends_with(".db") {
+        // A crashed restore's staging copy is never part of the user's data.
+        if !is_dir && rel.ends_with(".db") && !rel.starts_with(&restore_leftover) {
             databases.push(rel.to_string());
         }
         Ok(())

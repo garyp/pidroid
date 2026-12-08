@@ -267,6 +267,35 @@ async fn stop_goes_to_submitted_conversation() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// Final review Minor 2: Stop tries every running composer turn; one failing does not leave
+/// another running, and the first error is still reported.
+#[tokio::test]
+async fn stop_composer_tries_every_turn() {
+    let gate = Arc::new(Notify::new());
+    let mut first = script(HELLO);
+    first.insert(2, Step::Gate(gate.clone()));
+    let server = server(first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let app2 = app.clone();
+    let turn_a = tokio::spawn(async move { app2.submit_text("in A", vec![]).await });
+    until("A busy", &mut live, |l| l.busy).await;
+    // Sorts before A's decimal id, so it is tried (and fails) first.
+    app.debug_add_composer_turn("!not-a-conversation");
+    let res = within("stop", app.stop_composer_turn()).await;
+    assert!(
+        matches!(&res, Err(e) if format!("{e:?}").contains("not a decimal conversation id")),
+        "{res:?}"
+    );
+    let out = within("A's turn", turn_a).await.unwrap();
+    assert!(
+        matches!(&out, Err(e) if format!("{e:?}").contains("Unanswered: aborted")),
+        "{out:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn rename_and_pin() {
     let server = server(script(HELLO)).await;

@@ -40,6 +40,9 @@ pub const BACKUPS: &str = "backups";
 pub const PRE_DURABLE_PREFIX: &str = "pre-durable-";
 /// The prefix of a backup still being written; never trusted, removed by the next backup.
 const PARTIAL_PREFIX: &str = ".partial-";
+/// Prefix of the staging directory a restore of the pre-update copy writes in `db/`. One left by
+/// a crash is never trusted: it is removed at the next start and never exported.
+pub(crate) const RESTORE_PREFIX: &str = ".harness-restore-";
 /// The most bytes of a stamp file that are read; a longer one is unreadable.
 const MAX_STAMP_BYTES: u64 = 4096;
 /// Durable's database, in `db/`.
@@ -235,6 +238,7 @@ fn backup_inner(
         return Err(BackupError::Io(format!("bad bundled version {bundled:?}")));
     }
     let db_dir = dir.db_dir();
+    remove_prefixed(&db_dir, RESTORE_PREFIX)?;
     let stamp_now = || {
         write_stamp(
             &db_dir,
@@ -281,13 +285,14 @@ fn backup_inner(
     let needed = bytes.saturating_add(bytes.div_ceil(10));
     let backups = backups_dir(dir.root());
     std::fs::create_dir_all(&backups).map_err(io_err(&backups))?;
+    // An interrupted backup's leftover goes first, so its space counts as free.
+    remove_prefixed(&backups, PARTIAL_PREFIX)?;
     let free = free_bytes(&backups).map_err(io_err(&backups))?;
     if free < needed {
         return Err(BackupError::NoSpace {
             needed_mb: needed.div_ceil(MIB),
         });
     }
-    remove_partials(&backups)?;
     let partial = tempfile::Builder::new()
         .prefix(PARTIAL_PREFIX)
         .tempdir_in(&backups)
@@ -356,12 +361,25 @@ fn generations(backups: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Removes what an interrupted backup left (`.partial-*`).
-fn remove_partials(backups: &Path) -> Result<(), BackupError> {
-    for e in std::fs::read_dir(backups).map_err(io_err(backups))? {
-        let e = e.map_err(io_err(backups))?;
-        if e.file_name().to_string_lossy().starts_with(PARTIAL_PREFIX) {
-            std::fs::remove_dir_all(e.path()).map_err(io_err(&e.path()))?;
+/// Removes what an interrupted backup (`backups/.partial-*`) or restore
+/// (`db/.harness-restore-*`) left in `dir`: every entry whose name starts with `prefix`. A
+/// missing `dir` has nothing to remove.
+fn remove_prefixed(dir: &Path, prefix: &str) -> Result<(), BackupError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(it) => it,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(dir)(e)),
+    };
+    for e in entries {
+        let e = e.map_err(io_err(dir))?;
+        if e.file_name().to_string_lossy().starts_with(prefix) {
+            let p = e.path();
+            let gone = if e.file_type().map_err(io_err(&p))?.is_dir() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            gone.map_err(io_err(&p))?;
         }
     }
     Ok(())
@@ -428,8 +446,9 @@ fn restore_copy_inner(dir: &DataDir, stop: Stop) -> Result<bool, BackupError> {
         return Ok(false);
     };
     let db_dir = dir.db_dir();
+    remove_prefixed(&db_dir, RESTORE_PREFIX)?;
     let tmp = tempfile::Builder::new()
-        .prefix(".harness-restore-")
+        .prefix(RESTORE_PREFIX)
         .tempdir_in(&db_dir)
         .map_err(io_err(&db_dir))?;
     let staged = tmp.path().join(HARNESS_DB);
