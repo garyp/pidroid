@@ -140,6 +140,18 @@ pub struct Endpoint {
     /// "Allow read-only tools without asking" is on, pinned to [`Self::pins`].
     pub read_only_auto: bool,
     pub pins: Option<Arc<McpPins>>,
+    /// What the endpoint is: a configured URL, or the Anytype link's live endpoint.
+    pub kind: EndpointKind,
+}
+
+/// What an [`Endpoint`] is (Anytype phase, `DESIGN` "Egress: exactly one loopback URL").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointKind {
+    /// A server the user configured by URL.
+    Http,
+    /// The Anytype link's endpoint while it is `Ready`: egress connects to exactly `addr`, and
+    /// refuses everything else on its origin.
+    Anytype { addr: SocketAddr },
 }
 
 impl Endpoint {
@@ -153,9 +165,19 @@ impl Endpoint {
             local_network: s.local_network,
             read_only_auto: s.read_only_auto,
             pins: s.pins.clone().map(Arc::new),
+            kind: EndpointKind::Http,
         })
     }
+
+    /// An `Http` endpoint on the live Anytype endpoint `anytype`'s origin (a coincidence of
+    /// ephemeral ports): treated as off while Anytype is `Ready` (`DESIGN` "Collisions").
+    fn collides_with(&self, anytype: &Url) -> bool {
+        self.kind == EndpointKind::Http && self.url.origin() == anytype.origin()
+    }
 }
+
+/// The row error of a server whose address the live Anytype endpoint holds (Copy, Collision).
+pub const ANYTYPE_COLLISION: &str = "This address is in use by Anytype.";
 
 /// The endpoints of the servers in `servers`, on or off. An Anytype server has none here: its
 /// endpoint is the link's ([`McpState::set_anytype`]).
@@ -379,12 +401,18 @@ struct Inner {
 impl Inner {
     /// `base` without any Anytype server, plus the Anytype endpoint while one is installed
     /// for a configured Anytype server.
+    /// An `Http` endpoint on the live Anytype origin is turned off ([`Endpoint::collides_with`]).
     fn with_anytype(&self, mut base: Vec<Endpoint>) -> Vec<Endpoint> {
         base.retain(|e| !self.anytype_flags.contains_key(&e.server));
         if let Some((server, addr, tier)) = &self.anytype {
             base.retain(|e| &e.server != server);
             if let Some(f) = self.anytype_flags.get(server) {
                 if let Ok(url) = Url::parse(&anytype_url(*addr, *tier)) {
+                    for e in &mut base {
+                        if e.collides_with(&url) {
+                            e.on = false;
+                        }
+                    }
                     base.push(Endpoint {
                         server: server.clone(),
                         url,
@@ -392,11 +420,19 @@ impl Inner {
                         local_network: false,
                         read_only_auto: f.read_only_auto,
                         pins: f.pins.clone(),
+                        kind: EndpointKind::Anytype { addr: *addr },
                     });
                 }
             }
         }
         base
+    }
+
+    /// The live Anytype endpoint, if one is installed.
+    fn anytype_endpoint(&self) -> Option<&Endpoint> {
+        self.endpoints
+            .iter()
+            .find(|e| matches!(e.kind, EndpointKind::Anytype { .. }))
     }
 
     fn generation(&self, server: &str) -> u64 {
@@ -908,7 +944,7 @@ impl McpState {
     }
 
     /// The endpoint, of a server that is on, whose URL is exactly `url` (normalized, with its
-    /// query; the fragment is ignored).
+    /// query; the fragment is ignored). An `Http` server on the live Anytype origin counts as off.
     pub fn endpoint_for(&self, url: &Url) -> Option<Endpoint> {
         let url = without_fragment(url);
         self.lock()
@@ -928,7 +964,26 @@ impl McpState {
         Some((e.clone(), inner.generation(&e.server)))
     }
 
-    /// The endpoints of every configured server, on or off, whose URL has `url`'s origin.
+    /// The live Anytype endpoint (`kind` [`EndpointKind::Anytype`]), while the link is `Ready`.
+    pub fn anytype_endpoint(&self) -> Option<Endpoint> {
+        self.lock().anytype_endpoint().cloned()
+    }
+
+    /// Whether server `server` is an `Http` server whose origin the live Anytype endpoint holds:
+    /// it is treated as off meanwhile, and Settings shows [`ANYTYPE_COLLISION`].
+    pub fn in_use_by_anytype(&self, server: &str) -> bool {
+        let inner = self.lock();
+        let Some(anytype) = inner.anytype_endpoint() else {
+            return false;
+        };
+        inner
+            .endpoints
+            .iter()
+            .any(|e| e.server == server && e.collides_with(&anytype.url))
+    }
+
+    /// The endpoints of every configured server, on or off, whose URL has `url`'s origin. An
+    /// `Http` server on the live Anytype origin is listed as off.
     pub fn on_origin(&self, url: &Url) -> Vec<Endpoint> {
         let origin = url.origin();
         self.lock()

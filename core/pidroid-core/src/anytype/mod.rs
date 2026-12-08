@@ -18,7 +18,7 @@ use crate::egress::{AuthSlot, SecretBinding};
 use crate::mcp::config::valid_package;
 use crate::mcp::secret_name;
 
-pub use link::{AnytypeHook, AnytypeLink, AnytypeServer, AnytypeState, HopFailure};
+pub use link::{not_connected, AnytypeHook, AnytypeLink, AnytypeServer, AnytypeState, HopFailure};
 
 /// The SHA-256 of the signing certificates of the Anytype builds PiDroid trusts (lowercase
 /// hex, no colons). A build constant: a release build has no way to add one.

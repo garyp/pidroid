@@ -23,9 +23,10 @@ const STATELESS: &str = "2026-07-28";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpTestConfig {
-    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `note`, `search`, `find`, `big`, `fail` and
-    /// `garbage` are callable whether or not they are listed: `note` answers `noted <text>`, `find` `1 found <query>`,
-    /// `garbage` a body that is not JSON.
+    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `note`, `search`, `find`, `read`, `big`,
+    /// `fail` and `garbage` are callable whether or not they are listed: `note` answers `noted <text>`, `find`
+    /// `1. <query> page` (Anytype's small tier: handles, not object ids), `read` `<object> body`, `garbage` a body
+    /// that is not JSON. A test that lists `find` or `read` marks them `annotations.readOnlyHint: true` itself.
     pub tools: Vec<Value>,
     /// `tools/list` answers as one `text/event-stream` event instead of JSON.
     pub list_as_sse: bool,
@@ -45,6 +46,9 @@ pub struct McpTestConfig {
     pub stateless: bool,
     /// The endpoint's path; `None`: `/mcp`. Anytype's is `/mcp/<tier>`.
     pub path: Option<String>,
+    /// Answer 403 (after recording it) to any request that carries an `Origin` header, as Anytype's server does;
+    /// [`McpTestServer::origin_rejections`] counts them.
+    pub reject_origin: bool,
 }
 
 struct Shared {
@@ -61,21 +65,27 @@ struct Shared {
     status: Mutex<Option<u16>>,
     /// While `true`, a `tools/call` is recorded and then waits before it is answered.
     hold: tokio::sync::watch::Sender<bool>,
+    /// The bearer token required: the config's `require_bearer`, until [`McpTestServer::set_bearer`].
+    bearer: Mutex<Option<String>>,
+    /// Requests answered 403 for their `Origin` header ([`McpTestConfig::reject_origin`]).
+    origin_rejections: Mutex<u64>,
 }
 
 pub struct McpTestServer {
     addr: SocketAddr,
     shared: Arc<Shared>,
-    accept: tokio::task::AbortHandle,
+    /// `None` once [`Self::stop`]ped.
+    accept: Option<tokio::task::JoinHandle<()>>,
+    /// An aborted accept task that may not have dropped its listener yet.
+    stopping: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl McpTestServer {
     pub async fn start(cfg: McpTestConfig) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let shared = Arc::new(Shared {
             tools: Mutex::new(cfg.tools.clone()),
             instructions: Mutex::new(cfg.instructions.clone()),
+            bearer: Mutex::new(cfg.require_bearer.clone()),
             cfg,
             recorded: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
@@ -83,33 +93,54 @@ impl McpTestServer {
             sessions_issued: Mutex::new(0),
             status: Mutex::new(None),
             hold: tokio::sync::watch::Sender::new(false),
+            origin_rejections: Mutex::new(0),
         });
-        let sh = shared.clone();
-        let accept = tokio::spawn(async move {
-            // Dropping the JoinSet (when this task is aborted) aborts open connections too.
-            let mut conns = JoinSet::new();
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    continue;
-                };
-                let sh = sh.clone();
-                conns.spawn(async move {
-                    let svc = service_fn(move |req| {
-                        let sh = sh.clone();
-                        async move { Ok::<_, Infallible>(handle(&sh, req).await) }
-                    });
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await;
-                });
-            }
-        })
-        .abort_handle();
+        let (addr, accept) = listen(shared.clone()).await;
         Self {
             addr,
             shared,
-            accept,
+            accept: Some(accept),
+            stopping: None,
         }
+    }
+
+    /// Stops listening (open connections are closed too). The abort is asynchronous: the port is released once the
+    /// runtime drops the accept task, which [`Self::restart_on_new_port`] waits for.
+    pub fn stop(&mut self) {
+        if let Some(a) = self.accept.take() {
+            a.abort();
+            self.stopping = Some(a);
+        }
+    }
+
+    /// Stops listening on the current port and serves the same state (tools, recordings, session) on a new one, as
+    /// Anytype does when its account restarts.
+    pub async fn restart_on_new_port(&mut self) {
+        let old = self.addr;
+        self.stop();
+        // Abort is asynchronous: wait until the old listener is dropped, so its port is free.
+        if let Some(t) = self.stopping.take() {
+            let _ = t.await;
+        }
+        loop {
+            let (addr, accept) = listen(self.shared.clone()).await;
+            if addr != old {
+                self.addr = addr;
+                self.accept = Some(accept);
+                return;
+            }
+            accept.abort();
+        }
+    }
+
+    /// From now on `Authorization: Bearer <token>` is required (`None`: nothing is).
+    pub fn set_bearer(&self, token: Option<String>) {
+        *self.shared.bearer.lock().unwrap() = token;
+    }
+
+    /// How many requests were answered 403 for an `Origin` header.
+    pub fn origin_rejections(&self) -> u64 {
+        *self.shared.origin_rejections.lock().unwrap()
     }
 
     pub fn origin(&self) -> String {
@@ -164,8 +195,34 @@ impl McpTestServer {
 
 impl Drop for McpTestServer {
     fn drop(&mut self) {
-        self.accept.abort();
+        self.stop();
     }
+}
+
+/// Listens on a new loopback port and serves `sh` there until the returned handle is aborted.
+async fn listen(sh: Arc<Shared>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accept = tokio::spawn(async move {
+        // Dropping the JoinSet (when this task is aborted) aborts open connections too.
+        let mut conns = JoinSet::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let sh = sh.clone();
+            conns.spawn(async move {
+                let svc = service_fn(move |req| {
+                    let sh = sh.clone();
+                    async move { Ok::<_, Infallible>(handle(&sh, req).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (addr, accept)
 }
 
 impl Shared {
@@ -234,13 +291,18 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
         body: body.to_vec(),
     });
 
+    if sh.cfg.reject_origin && parts.headers.contains_key("origin") {
+        *sh.origin_rejections.lock().unwrap() += 1;
+        return reply(403, None, String::new());
+    }
     if let Some(status) = *sh.status.lock().unwrap() {
         return reply(status, None, String::new());
     }
     if parts.uri.path() != sh.path() {
         return reply(404, None, String::new());
     }
-    if let Some(token) = &sh.cfg.require_bearer {
+    let bearer = sh.bearer.lock().unwrap().clone();
+    if let Some(token) = &bearer {
         if header("authorization").as_deref() != Some(format!("Bearer {token}").as_str()) {
             return reply(401, None, String::new());
         }
@@ -370,12 +432,19 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
                         json!({"content": [{"type": "text", "text": format!("docs found {query}")}]}),
                     )
                 }
-                // Anytype's small tier's `find` (handles, not object ids).
+                // Anytype's small tier's `find` (handles, not object ids) and `read`.
                 "find" => {
                     let query = args["query"].as_str().unwrap_or_default();
                     result(
                         &id,
-                        json!({"content": [{"type": "text", "text": format!("1 found {query}")}]}),
+                        json!({"content": [{"type": "text", "text": format!("1. {query} page")}]}),
+                    )
+                }
+                "read" => {
+                    let object = args["object"].as_str().unwrap_or_default();
+                    result(
+                        &id,
+                        json!({"content": [{"type": "text", "text": format!("{object} body")}]}),
                     )
                 }
                 "garbage" => return reply(200, Some("application/json"), "{not json".into()),

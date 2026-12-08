@@ -2188,6 +2188,8 @@ struct McpView {
     instructions: Option<(String, u32)>,
     shown: Option<String>,
     on: bool,
+    /// The live Anytype endpoint holds this server's origin ([`McpState::in_use_by_anytype`]).
+    collision: bool,
 }
 
 impl McpView {
@@ -2217,15 +2219,19 @@ impl McpView {
             instructions: handshake.and_then(|h| Some((h.instructions?, h.instructions_more))),
             shown,
             on,
+            collision: state.in_use_by_anytype(name),
         }
     }
 
     /// Sets `u`'s state, error, tools, instructions and skipped count: `off`; `token-needed`
     /// (it takes a token and none is stored); `stopped` (no agent runs); else the runtime's
-    /// last status (`connecting`, `connected` or `failed`), `connecting` before its first.
+    /// last status (`connecting`, `connected` or `failed`), `connecting` before its first. A
+    /// server on the live Anytype origin is `failed` with [`mcp::ANYTYPE_COLLISION`].
     fn apply(self, u: &mut UiMcpServer, takes_token: bool) {
         let (state, error, skipped) = if !self.on {
             ("off", None, 0)
+        } else if self.collision {
+            ("failed", Some(mcp::ANYTYPE_COLLISION.to_owned()), 0)
         } else if takes_token && !u.has_token {
             ("token-needed", None, 0)
         } else if !self.running {

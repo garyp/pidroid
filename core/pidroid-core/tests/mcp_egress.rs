@@ -20,7 +20,8 @@ use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApprova
 use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::mcp::{
-    instructions_digest, tool_digest, Endpoint, McpPins, McpServer, McpStore, MAX_OBSERVED_BYTES,
+    instructions_digest, tool_digest, Endpoint, EndpointKind, McpPins, McpServer, McpStore,
+    MAX_OBSERVED_BYTES,
 };
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::policy::PolicyStore;
@@ -1046,6 +1047,7 @@ fn endpoint_of(url: &str, local_network: bool) -> Endpoint {
         local_network,
         read_only_auto: false,
         pins: None,
+        kind: EndpointKind::Http,
     }
 }
 
@@ -1200,6 +1202,34 @@ async fn token_only_at_exact_endpoint() {
         .collect();
     let bearer = format!("Bearer {TOKEN}");
     assert_eq!(auth, [Some(bearer.as_str()), Some(bearer.as_str()), None]);
+    agent.close().await.unwrap();
+}
+
+/// Anytype phase Task 5: the Anytype endpoint's "no redirects" rule leaves `Http` endpoints as
+/// they were. A server mounted under Starlette answers `/mcp` with a 307 to `/mcp/`, and the
+/// redirect is followed (Phase 4's allowance), its answer read by the fetch.
+#[tokio::test]
+async fn http_endpoint_redirect_still_allowed() {
+    let host = ScriptedServer::start(vec![
+        ("/mcp", vec![vec![Step::Redirect(307, "/mcp/".into())]]),
+        (
+            "/mcp/",
+            vec![vec![Step::Chunk(b"answered at /mcp/".to_vec()), Step::End]],
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let ho = host.origin();
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), ho));
+    })
+    .await;
+    allow_net(&agent, ORIGIN);
+    let init = rpc(1, "initialize", json!({}));
+    let (status, text) = post(&agent, &init, None).await.unwrap();
+    assert_eq!((status, text.as_str()), (200, "answered at /mcp/"));
+    let paths: Vec<String> = host.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, ["/mcp", "/mcp/"]);
     agent.close().await.unwrap();
 }
 

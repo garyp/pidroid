@@ -15,20 +15,27 @@
 //! loss, a detach) bumps [`AnytypeLink`]'s generation first. A connect's result is applied only
 //! if the generation is the one it started under (Review Focus 1); a late result installs
 //! nothing.
+//!
+//! Egress (Task 5): a hop to the endpoint carries the [`AnytypeLink::ticket`] it was readied
+//! under, and its loss signal ([`AnytypeLink::hop_failed`]) is ignored unless that ticket is
+//! still the installed one, so a slow hop to an old endpoint never drops a fresh key. Before an
+//! `initialize`, egress awaits [`AnytypeLink::check_port`]: one connect, single flight with any
+//! other, whose new port or key replaces the endpoint and refuses that hop.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::{
     code, decode_found, endpoint_addr, secret_binding, AnytypeFound, AnytypeHost, AnytypeReply,
-    BACKOFF_MS, CONNECT_TIMEOUT_MS, MAX_TRIES,
+    BACKOFF_MS, CONNECT_TIMEOUT_MS, MAX_TRIES, PORT_CHECK_TIMEOUT_MS,
 };
-use crate::egress::EgressSecrets;
+use crate::egress::{EgressError, EgressSecrets};
 use crate::mcp::{secret_name, AnytypeTier, McpState};
 
 /// Where an Anytype server's connection is. Only the link writes it.
@@ -86,6 +93,21 @@ impl AnytypeState {
             }
         }
     }
+
+    /// What the agent is told while the server is in this state (Copy, "Agent, not
+    /// connected"): `Anytype is not connected: <line without its final period>. Ask the user to
+    /// check Settings → MCP servers.`
+    pub fn agent_text(&self) -> String {
+        let line = self.line();
+        let line = line.strip_suffix('.').unwrap_or(&line);
+        format!("Anytype is not connected: {line}. Ask the user to check Settings → MCP servers.")
+    }
+}
+
+/// The refusal of a hop that reached Anytype while it is not usable: `CapabilityDenied` with
+/// [`AnytypeState::agent_text`].
+pub fn not_connected(st: &AnytypeState) -> EgressError {
+    EgressError::CapabilityDenied(st.agent_text())
 }
 
 /// A connect code as the Failed line names it.
@@ -189,6 +211,11 @@ struct Inner {
     /// The installed endpoint, and the name of the key's ephemeral binding.
     installed: Option<(SocketAddr, AnytypeTier)>,
     key_name: Option<String>,
+    /// The SHA-256 of the installed key: a port check compares keys without a second copy.
+    key_digest: Option<[u8; 32]>,
+    /// The key was replaced at the same address: [`AnytypeLink::publish`] drops the endpoint
+    /// and installs it again, so the runtime is told and the server starts a new generation.
+    republish: bool,
     last_addr: Option<SocketAddr>,
     /// The connect in flight: the generation it started under, and its outcome once known.
     flight: Option<(u64, watch::Receiver<Option<Settled>>)>,
@@ -249,6 +276,8 @@ impl AnytypeLink {
                 attached: None,
                 installed: None,
                 key_name: None,
+                key_digest: None,
+                republish: false,
                 last_addr: None,
                 flight: None,
                 hook: None,
@@ -297,13 +326,21 @@ impl AnytypeLink {
     /// endpoint and the queued events). Called with no lock held, after every change.
     fn publish(&self) {
         let mut p = self.published.lock().unwrap_or_else(|e| e.into_inner());
-        let (name, endpoint, events, hook) = {
+        let (name, endpoint, events, hook, republish) = {
             let mut g = self.lock();
             let name = g.server.as_ref().map(|s| s.name.clone());
             let events = std::mem::take(&mut g.events);
-            (name, g.installed, events, g.hook.clone())
+            let republish = std::mem::take(&mut g.republish);
+            (name, g.installed, events, g.hook.clone(), republish)
         };
         let mut moved = false;
+        // A new key at the same address: the old endpoint goes first, then the new one.
+        if republish && p.server == name && p.endpoint.is_some() && p.endpoint == endpoint {
+            if let Some(server) = &p.server {
+                self.mcp.set_anytype(server, None);
+            }
+            p.endpoint = None;
+        }
         if p.server != name {
             if let Some(old) = p.server.take() {
                 if p.endpoint.take().is_some() {
@@ -336,6 +373,7 @@ impl AnytypeLink {
 
     /// Drops the key and the endpoint.
     fn drop_key(&self, g: &mut Inner) {
+        g.key_digest = None;
         if let Some(name) = g.key_name.take() {
             if let Some(a) = &g.attached {
                 a.secrets.clear_ephemeral(&name);
@@ -528,17 +566,100 @@ impl AnytypeLink {
         self.publish();
     }
 
-    /// A hop to server `server`'s endpoint failed as `why`: as [`Self::lost`].
-    pub fn hop_failed(&self, server: &str, why: HopFailure) {
+    /// A hop to server `server`'s endpoint, readied under `ticket` ([`Self::ticket`]), failed as
+    /// `why`: as [`Self::lost`]. Ignored unless `ticket` is still the installed one (Task 3
+    /// review): a slow hop to an old endpoint, or to the same port before a reconnect, failing
+    /// after the reconnect leaves the fresh key and the backoff alone; so does any failure while
+    /// nothing is installed.
+    pub fn hop_failed(&self, server: &str, ticket: (SocketAddr, u64), why: HopFailure) {
         {
             let mut g = self.lock();
             if !g.server.as_ref().is_some_and(|s| s.on && s.name == server) {
+                return;
+            }
+            if Self::ticket_of(&g) != Some(ticket) {
+                log::info!("anytype: a stale endpoint hop failed ({why:?}); ignored");
                 return;
             }
             log::info!("anytype: endpoint hop failed: {why:?}");
             self.drop_after_loss(&mut g);
         }
         self.publish();
+    }
+
+    /// The installed endpoint's address and the generation it was installed under, while
+    /// `Ready`: what a hop to it is readied under ([`Self::hop_failed`]).
+    pub fn ticket(&self) -> Option<(SocketAddr, u64)> {
+        Self::ticket_of(&self.lock())
+    }
+
+    fn ticket_of(g: &Inner) -> Option<(SocketAddr, u64)> {
+        match (&g.state, g.installed) {
+            (AnytypeState::Ready { generation, .. }, Some((addr, _))) => Some((addr, *generation)),
+            _ => None,
+        }
+    }
+
+    /// What a hop to the endpoint address, or to the last one, is refused with while the link
+    /// is not `Ready` (Decision 11): [`not_connected`] in the current state.
+    pub fn not_connected(&self) -> EgressError {
+        not_connected(&self.lock().state)
+    }
+
+    /// The port check before an `initialize` hop to server `server`'s endpoint (`DESIGN` "Loss
+    /// and reconnect" item 4): one connect, single flight with any connect, given
+    /// [`PORT_CHECK_TIMEOUT_MS`].
+    /// - The same address and key: `Ok`, and the hop goes.
+    /// - A new port or key: the old endpoint and key are replaced by the new ones, the runtime
+    ///   is told (`mcpChanged`), and the hop is refused with the "Reconnecting…" text.
+    /// - A failing code: its state transition (a retried one continues on the backoff), and the
+    ///   hop is refused with the new state's text.
+    /// - A timeout counts as a loss (Decision 9): the key is dropped, a reconnect starts, and the
+    ///   hop is refused with the "Reconnecting…" text.
+    ///
+    /// Refused with the current state's text when the link is not `Ready` for `server`.
+    pub async fn check_port(&self, server: &str) -> Result<(), EgressError> {
+        let before = {
+            let g = self.lock();
+            let ours = g.attached.is_some()
+                && g.server.as_ref().is_some_and(|s| s.on && s.name == server);
+            match (Self::ticket_of(&g), g.key_digest) {
+                (Some((addr, _)), Some(digest)) if ours => (addr, digest),
+                _ => return Err(not_connected(&g.state)),
+            }
+        };
+        let reconnecting = || not_connected(&AnytypeState::Reconnecting { attempt: 1 });
+        let check = self.attempt(false, Some(AnytypeState::Reconnecting { attempt: 2 }));
+        let timeout = Duration::from_millis(PORT_CHECK_TIMEOUT_MS);
+        let settled = match tokio::time::timeout(timeout, check).await {
+            Ok((settled, started)) => {
+                if started && settled.retry.is_some() {
+                    if let Some(a) = &self.lock().attached {
+                        let _ = a.tx.send(Cmd::Backoff { tries: 1 });
+                    }
+                }
+                settled
+            }
+            Err(_) => {
+                log::warn!("anytype: the port check timed out");
+                {
+                    let mut g = self.lock();
+                    let unchanged = g.key_digest == Some(before.1)
+                        && Self::ticket_of(&g).is_some_and(|(addr, _)| addr == before.0);
+                    if unchanged {
+                        self.drop_after_loss(&mut g);
+                    }
+                }
+                self.publish();
+                return Err(reconnecting());
+            }
+        };
+        let g = self.lock();
+        match Self::ticket_of(&g) {
+            Some((addr, _)) if addr == before.0 && g.key_digest == Some(before.1) => Ok(()),
+            Some(_) => Err(reconnecting()),
+            None => Err(not_connected(&settled.state)),
+        }
     }
 
     fn drop_after_loss(&self, g: &mut Inner) {
@@ -782,6 +903,10 @@ impl AnytypeLink {
                     return (AnytypeState::Idle, None);
                 };
                 let binding = secret_binding(&server.name, addr);
+                let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+                // The same address with another key (re-approved): published as a new endpoint.
+                let rekeyed = g.installed == Some((addr, server.tier))
+                    && g.key_digest.is_some_and(|d| d != digest);
                 if let Err(e) = a.secrets.set_ephemeral(binding, key) {
                     log::warn!("anytype: key not installed: {e}");
                     return (
@@ -792,6 +917,8 @@ impl AnytypeLink {
                     );
                 }
                 g.key_name = Some(secret_name(&server.name));
+                g.key_digest = Some(digest);
+                g.republish |= rekeyed;
                 g.installed = Some((addr, server.tier));
                 g.last_addr = Some(addr);
                 self.changes.send_modify(|n| *n += 1);

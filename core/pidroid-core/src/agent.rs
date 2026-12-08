@@ -2904,6 +2904,60 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     }
 }
 
+/// The broker's `broker_check` (the `beforeTool` gate) with the Anytype rule first
+/// ([`crate::egress::anytype_reach`]): a declared `net` request that would reach the Anytype
+/// link's socket gets the `invalid` verdict with the refusal's text, so the JS gate fails the
+/// call `CapabilityDenied: <text>` and no card is filed; it is audited as a refused `net:` use.
+/// Egress refuses any hop there anyway; this keeps the user from being asked for it.
+fn anytype_gate_fn(
+    check: HostFn,
+    mcp: Arc<McpState>,
+    link: Arc<AnytypeLink>,
+    audit: Arc<PolicyStore>,
+) -> HostFn {
+    Arc::new(move |msg: Message| match anytype_refusal(&msg.json, &mcp, &link) {
+        Some((origin, text)) => {
+            crate::policy::AuditSink::record(&*audit, crate::policy::AuditEvent {
+                ext: None,
+                kind: crate::policy::AuditKind::CapabilityDenied {
+                    capability: format!("net:{origin}"),
+                },
+            });
+            let reply = json!({ "verdict": "invalid", "detail": text }).to_string();
+            async move { Ok(Message::json(reply)) }.boxed()
+        }
+        None => check(msg),
+    })
+}
+
+/// The origin and the refusal text of the first declared `net` request in `broker_check`
+/// arguments `json` that the Anytype rule refuses, if any.
+fn anytype_refusal(json: &str, mcp: &McpState, link: &AnytypeLink) -> Option<(String, String)> {
+    let args: Value = serde_json::from_str(json).ok()?;
+    for r in args.get("requests")?.as_array()? {
+        if r.get("kind").and_then(Value::as_str) != Some("net") {
+            continue;
+        }
+        let Some(target) = ["url", "origin"]
+            .iter()
+            .find_map(|k| r.get(*k).and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let Ok(url) = url::Url::parse(target) else {
+            continue;
+        };
+        if let Err(e) = crate::egress::anytype_reach(mcp, link, &url, None, false) {
+            let text = match e {
+                crate::egress::EgressError::CapabilityDenied(t) => t,
+                e => e.to_string(),
+            };
+            return Some((url.origin().ascii_serialization(), text));
+        }
+    }
+    None
+}
+
 /// [`build_parts`] up to the booted (paused) harness.
 async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
     #[cfg(feature = "test-hooks")]
@@ -2927,6 +2981,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         budget: Some(settings.budget.clone()),
         mcp: settings.mcp.clone(),
         tokens: Some(settings.tokens.clone() as Arc<dyn TokenSource>),
+        anytype: Some(settings.anytype.clone()),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     let sqlite = Arc::new(
@@ -2943,6 +2998,18 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
+    // A tool's declared `net` request to Anytype's socket gets no card (Decision 11).
+    if let Some(check) = host.get("broker_check").cloned() {
+        host.insert(
+            "broker_check".into(),
+            anytype_gate_fn(
+                check,
+                settings.mcp.clone(),
+                settings.anytype.clone(),
+                settings.policy.clone(),
+            ),
+        );
+    }
     // Codemode's remote, one per runtime: its runs, and so their children, end with it.
     host.extend(
         CodemodeHost::new(

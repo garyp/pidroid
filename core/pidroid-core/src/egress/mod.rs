@@ -127,6 +127,28 @@
 //! the read-only tools the user allowed run without asking while they match their pins, and
 //! any response delivered elsewhere.
 //!
+//! **Anytype** (Anytype phase, `DESIGN` "Egress: exactly one loopback URL"; [`EgressConfig::anytype`]).
+//! While the Anytype link is `Ready`, its endpoint `http://127.0.0.1:<port>/mcp/<tier>` is an MCP
+//! endpoint like any other (its body checked, `tools/call` asked as `mcp:`), with these
+//! differences:
+//! - Every other hop that would reach that socket (another path, tier or query, a trailing `/`,
+//!   `localhost` or another scheme on that port, a pinned or redirect hop, even onto the endpoint
+//!   URL) is refused `CapabilityDenied` "PiDroid reaches Anytype only through its MCP connection",
+//!   with no card and no notice, before any placeholder is substituted, and audited as a refused
+//!   `net:` use. So is a hop to the link's last address while it is not `Ready`, with the "Anytype
+//!   is not connected" text. Other loopback ports are unchanged.
+//! - An endpoint hop drops any JS-supplied `origin` and `referer` header, and connects through a
+//!   client built for exactly the endpoint's socket address ([`Inner::anytype_client`]: no proxy,
+//!   no SSRF resolver, no redirects), never the LAN client.
+//! - An `initialize` to it first awaits the link's port check ([`AnytypeLink::check_port`]).
+//! - A 3xx from it is refused `McpRefused` and not followed, in either redirect mode.
+//! - A 401 from it, or a refused or reset connection, tells the link ([`AnytypeLink::hop_failed`],
+//!   for the ticket the hop was readied under) before the head is returned to JS: the key is
+//!   dropped and the link reconnects.
+//!
+//! An `Http` server whose origin is the live Anytype origin is treated as off meanwhile
+//! ([`crate::mcp::McpState::in_use_by_anytype`]).
+//!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
 //! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
 //! origins trusted not to reflect them (owner decision 2026-11-26).
@@ -142,7 +164,7 @@ mod ssrf;
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -169,7 +191,8 @@ use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError, HopPin};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
-use crate::mcp::{Endpoint, McpState};
+use crate::anytype::{AnytypeLink, HopFailure};
+use crate::mcp::{Endpoint, EndpointKind, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 use mcp::{BodyWatch, McpHop};
@@ -180,6 +203,12 @@ use routes::{EgressRoutes, ModelRoute};
 pub const PROVIDER_TAG: &str = "x-pidroid-provider";
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
+/// The refusal of a hop to the live Anytype socket off its endpoint URL (Copy, Decision 11).
+pub const ANYTYPE_OFF_ENDPOINT: &str = "PiDroid reaches Anytype only through its MCP connection";
+/// The refusal of a 3xx from the Anytype endpoint (Copy).
+pub const ANYTYPE_REDIRECT: &str = "Anytype redirected an MCP request; PiDroid does not follow it";
+/// Most Anytype endpoint clients kept ([`Inner::anytype_client`]); the cache starts again past it.
+const MAX_ANYTYPE_CLIENTS: usize = 4;
 /// Added to a `CapabilityRequired` refusal of a fetch that names no live tool call (owner
 /// answer 8): such a request gets no card, only an Inbox notice.
 pub const NO_CALL_HINT: &str = " (the request names no tool call, so PiDroid could not ask \
@@ -314,6 +343,9 @@ pub struct EgressConfig {
     /// Gives the access token of each sign-in whose method gives tokens, renewed when it is
     /// about to expire (C5). `None`: the value in [`Self::secrets`] is sent as it is.
     pub tokens: Option<Arc<dyn TokenSource>>,
+    /// The Anytype link whose endpoint [`Self::mcp`] holds while `Ready` (see "Anytype" in the
+    /// module docs). `None`: no Anytype rule applies.
+    pub anytype: Option<Arc<AnytypeLink>>,
 }
 
 impl EgressConfig {
@@ -331,6 +363,7 @@ impl EgressConfig {
             budget: None,
             mcp: Arc::default(),
             tokens: None,
+            anytype: None,
         }
     }
 }
@@ -505,11 +538,46 @@ impl EgressSecrets {
 }
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
-/// `send` is reached for authorized origins only. `.1`: a model route's origin, metered by the
-/// model budget. `.2`: the private address a pinned hop connects to (see the module docs).
-/// `.3`: the hop goes to an MCP endpoint. `.4`: the hop matches a model route marked "On my
-/// local network", so its connect skips the SSRF filter.
-struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>, bool);
+/// `send` is reached for authorized origins only.
+struct HopOrigin {
+    origin: String,
+    /// A model route's origin, metered by the model budget.
+    metered: bool,
+    /// The private address a pinned hop connects to (see the module docs).
+    pinned: Option<IpAddr>,
+    /// The hop goes to an MCP endpoint.
+    mcp: Option<McpUse>,
+    /// The hop matches a model route marked "On my local network", so its connect skips the
+    /// SSRF filter.
+    local_route: bool,
+    /// The hop goes to the live Anytype endpoint: it connects to exactly that address, and its
+    /// loss signals reach the link (see "Anytype" in the module docs).
+    anytype: Option<AnytypeHop>,
+}
+
+impl HopOrigin {
+    /// A hop to `origin` with nothing else set.
+    fn new(origin: String, metered: bool) -> Self {
+        Self {
+            origin,
+            metered,
+            pinned: None,
+            mcp: None,
+            local_route: false,
+            anytype: None,
+        }
+    }
+}
+
+/// A hop to the live Anytype endpoint ([`anytype_reach`]).
+#[derive(Debug, Clone)]
+pub(crate) struct AnytypeHop {
+    server: String,
+    /// The one socket address the hop may connect to.
+    addr: SocketAddr,
+    /// [`AnytypeLink::ticket`] when the hop was readied: its loss signals name it.
+    ticket: Option<(SocketAddr, u64)>,
+}
 
 /// A hop to an MCP endpoint, as [`mcp::classify`] read it.
 struct McpUse {
@@ -543,6 +611,10 @@ struct Inner {
     budget: Option<Arc<ModelBudget>>,
     /// [`EgressConfig::tokens`].
     tokens: Option<Arc<dyn TokenSource>>,
+    /// [`EgressConfig::anytype`].
+    anytype: Option<Arc<AnytypeLink>>,
+    /// The client of each Anytype endpoint address ([`Inner::anytype_client`]).
+    anytype_clients: Mutex<HashMap<SocketAddr, reqwest::Client>>,
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -738,6 +810,8 @@ impl Egress {
                 audit: cfg.audit,
                 budget: cfg.budget,
                 tokens: cfg.tokens,
+                anytype: cfg.anytype,
+                anytype_clients: Mutex::new(HashMap::new()),
                 pending: Mutex::new(HashMap::new()),
                 bodies: Bodies::new(),
             }),
@@ -984,6 +1058,103 @@ fn network(e: reqwest::Error) -> EgressError {
     EgressError::Network(msg)
 }
 
+/// The Anytype rule (see "Anytype" in the module docs) for a request to `url`, pinned to `pin`:
+/// - it would reach the live endpoint's socket ([`reaches`]): `Some` when `endpoint_ok` and it
+///   is unpinned to exactly the endpoint's URL, else refused [`ANYTYPE_OFF_ENDPOINT`];
+/// - it would reach the link's last socket while the live endpoint is elsewhere or gone:
+///   refused with the link's "not connected" text;
+/// - else `None`: the ordinary rules apply.
+///
+/// Also the gate of a tool's declared `net:` requests ([`crate::agent`]'s `broker_check`), with
+/// `endpoint_ok` false, so no card is ever filed for that socket.
+pub(crate) fn anytype_reach(
+    mcp: &McpState,
+    link: &AnytypeLink,
+    url: &Url,
+    pin: Option<IpAddr>,
+    endpoint_ok: bool,
+) -> Result<Option<AnytypeHop>, EgressError> {
+    let live = mcp.anytype_endpoint();
+    let live_addr = live.as_ref().and_then(|e| match e.kind {
+        EndpointKind::Anytype { addr } => Some(addr),
+        EndpointKind::Http => None,
+    });
+    if let (Some(e), Some(addr)) = (&live, live_addr) {
+        if reaches(url, pin, addr) {
+            let exact = endpoint_ok
+                && pin.is_none()
+                && e.on
+                && crate::mcp::without_fragment(url) == e.url;
+            if !exact {
+                return Err(EgressError::CapabilityDenied(ANYTYPE_OFF_ENDPOINT.into()));
+            }
+            return Ok(Some(AnytypeHop {
+                server: e.server.clone(),
+                addr,
+                ticket: link.ticket().filter(|(a, _)| *a == addr),
+            }));
+        }
+    }
+    match link.last_addr() {
+        Some(last) if Some(last) != live_addr && reaches(url, pin, last) => {
+            Err(link.not_connected())
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether a hop to `url`, pinned to `pin`, would reach the socket `addr` (a loopback
+/// address): its port is `addr`'s, and its host is `addr`'s IP literal or `localhost`, or it is
+/// pinned to `addr`'s IP. Any scheme.
+fn reaches(url: &Url, pin: Option<IpAddr>, addr: SocketAddr) -> bool {
+    if url.port_or_known_default() != Some(addr.port()) {
+        return false;
+    }
+    if pin.is_some_and(|ip| ip == addr.ip()) {
+        return true;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip) == addr.ip(),
+        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip) == addr.ip(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// Whether `req` is a `POST` of one JSON-RPC `initialize` request.
+fn is_initialize(req: &PreparedRequest) -> bool {
+    req.method.eq_ignore_ascii_case("POST")
+        && req
+            .body
+            .as_deref()
+            .and_then(mcp::request_id)
+            .is_some_and(|(_, init)| init)
+}
+
+/// Whether `e` failed to connect, or its connection was refused, reset or aborted.
+fn refused_or_reset(e: &reqwest::Error) -> bool {
+    use std::io::ErrorKind;
+    if e.is_connect() {
+        return true;
+    }
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(s) = cur {
+        if let Some(io) = s.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            ) {
+                return true;
+            }
+        }
+        cur = s.source();
+    }
+    false
+}
+
 impl Inner {
     fn audit(&self, ext: Option<&str>, kind: AuditKind) {
         self.audit.record(AuditEvent {
@@ -1024,14 +1195,18 @@ impl Inner {
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
     /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
-    /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs). A
-    /// check that asks waits for the answer until `cancelled` turns `true`.
+    /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs);
+    /// `redirected`: the hop is a redirect's. A check that asks waits for the answer until
+    /// `cancelled` turns `true`.
+    ///
+    /// The Anytype rule ([`Self::anytype_gate`]) comes first, before any secret is read.
     async fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
+        redirected: bool,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
@@ -1040,6 +1215,17 @@ impl Inner {
                 req.url.scheme()
             )));
         };
+        let anytype = self.anytype_gate(req, &origin, pin, redirected, who)?;
+        if let Some(a) = &anytype {
+            // Nothing in PiDroid's path sends these; an extension's would only get a 403.
+            req.headers.retain(|h| {
+                !h.name.eq_ignore_ascii_case("origin") && !h.name.eq_ignore_ascii_case("referer")
+            });
+            if is_initialize(req) {
+                self.anytype_port_check(a, &origin, who, cancelled.as_deref_mut())
+                    .await?;
+            }
+        }
         let here = crate::mcp::without_fragment(&req.url);
         // An MCP server's token (`mcp-<name>`) goes only to that server's exact endpoint URL
         // while it is on, never elsewhere on its origin (fix round 1, I1), and never on a
@@ -1146,7 +1332,7 @@ impl Inner {
                 req.headers[i].mcp_token = Some((here.clone(), name));
             }
         }
-        let hop = self
+        let mut hop = self
             .authorize_hop(
                 req,
                 origin,
@@ -1155,13 +1341,15 @@ impl Inner {
                 auths,
                 who,
                 pin,
+                anytype.as_ref(),
                 cancelled.as_deref_mut(),
             )
             .await?;
+        hop.anytype = anytype;
         // A body to an endpoint goes as exactly `application/json`, so the server decodes the
         // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
         // `charset=utf-8`).
-        if hop.3.is_some() && req.body.as_ref().is_some_and(|b| !b.is_empty()) {
+        if hop.mcp.is_some() && req.body.as_ref().is_some_and(|b| !b.is_empty()) {
             req.headers
                 .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
             req.headers
@@ -1296,6 +1484,7 @@ impl Inner {
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
+        anytype: Option<&AnytypeHop>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         // Every hop to a route's origin is metered, however it is authorized.
@@ -1330,17 +1519,39 @@ impl Inner {
                 list,
             })
         };
+        // The Anytype endpoint is reached as its endpoint or not at all: if it went since the
+        // gate (a loss), the hop never falls through to the ordinary rules (and a `net:` card).
+        if let Some(a) = anytype {
+            let at_endpoint = match &hop {
+                McpHop::Plain(e) | McpHop::Call(e, _) => Some(e),
+                McpHop::Observed { endpoint, .. } => Some(endpoint),
+                McpHop::NotMcp | McpHop::OnOrigin(_) => None,
+            };
+            let same = at_endpoint.is_some_and(|e| {
+                e.server == a.server && e.kind == (EndpointKind::Anytype { addr: a.addr })
+            });
+            if !same {
+                let e = self.anytype_link_refusal();
+                return Err(self.refuse_anytype(who.ext, &origin, e));
+            }
+        }
         let also = match hop {
             McpHop::NotMcp => None,
             McpHop::OnOrigin(call) => call,
             McpHop::Plain(e) => {
                 sent(&e);
-                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
+                return Ok(HopOrigin {
+                    mcp: use_of(&e, None),
+                    ..HopOrigin::new(origin, metered)
+                });
             }
             McpHop::Call(e, call) => {
                 self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
                 sent(&e);
-                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
+                return Ok(HopOrigin {
+                    mcp: use_of(&e, None),
+                    ..HopOrigin::new(origin, metered)
+                });
             }
             McpHop::Observed {
                 endpoint,
@@ -1356,13 +1567,10 @@ impl Inner {
                     what,
                     generation,
                 ));
-                return Ok(HopOrigin(
-                    origin,
-                    metered,
-                    None,
-                    use_of(&endpoint, list),
-                    false,
-                ));
+                return Ok(HopOrigin {
+                    mcp: use_of(&endpoint, list),
+                    ..HopOrigin::new(origin, metered)
+                });
             }
         };
         let cancel = cancelled.as_deref_mut();
@@ -1470,7 +1678,10 @@ impl Inner {
                 .ask(&net, who, Some(p), cancelled.as_deref_mut())
                 .await?;
             auths.push(auth);
-            return Ok(HopOrigin(origin, metered, Some(ip), None, false));
+            return Ok(HopOrigin {
+                pinned: Some(ip),
+                ..HopOrigin::new(origin, metered)
+            });
         }
         // An unpinned hop on its claimed provider's route: `model:<provider>`, never `net:`.
         if let Some(route) = route {
@@ -1483,7 +1694,10 @@ impl Inner {
             .map_err(invalid)?;
             self.ask(&model, who, None, cancelled.as_deref_mut())
                 .await?;
-            return Ok(HopOrigin(origin, metered, None, None, route.local_network));
+            return Ok(HopOrigin {
+                local_route: route.local_network,
+                ..HopOrigin::new(origin, metered)
+            });
         }
         let net = CapabilityRequest::new(
             Capability::Net {
@@ -1501,7 +1715,107 @@ impl Inner {
         {
             auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
-        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip), None, false))
+        Ok(HopOrigin {
+            pinned: pin.map(|p| p.ip),
+            ..HopOrigin::new(origin, metered)
+        })
+    }
+
+    /// The Anytype rule for the hop to `req.url` (see "Anytype" in the module docs): `Some` for
+    /// an unpinned first hop to exactly the live endpoint's URL; a refusal for any other hop
+    /// that would reach the live endpoint's socket, or the link's last one while the live
+    /// endpoint is elsewhere or gone; `None` otherwise.
+    fn anytype_gate(
+        &self,
+        req: &PreparedRequest,
+        origin: &str,
+        pin: Option<HopPin>,
+        redirected: bool,
+        who: Who<'_>,
+    ) -> Result<Option<AnytypeHop>, EgressError> {
+        let Some(link) = &self.anytype else {
+            return Ok(None);
+        };
+        let pin = pin.map(|p| p.ip);
+        anytype_reach(&self.mcp, link, &req.url, pin, !redirected)
+            .map_err(|e| self.refuse_anytype(who.ext, origin, e))
+    }
+
+    /// What a hop that reached Anytype while it is not usable is refused with: the link's
+    /// "not connected" text.
+    fn anytype_link_refusal(&self) -> EgressError {
+        match &self.anytype {
+            Some(link) => link.not_connected(),
+            None => EgressError::CapabilityDenied(ANYTYPE_OFF_ENDPOINT.into()),
+        }
+    }
+
+    /// Audits an Anytype refusal of the hop to `origin` as a refused `net:` use (no card, no
+    /// notice); passes `e` through.
+    fn refuse_anytype(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
+        self.audit(
+            ext,
+            AuditKind::CapabilityDenied {
+                capability: format!("net:{origin}"),
+            },
+        );
+        e
+    }
+
+    /// The port check before an `initialize` to the Anytype endpoint `a`
+    /// ([`AnytypeLink::check_port`]); a refusal is audited, and `cancelled` ends the wait.
+    async fn anytype_port_check(
+        &self,
+        a: &AnytypeHop,
+        origin: &str,
+        who: Who<'_>,
+        cancelled: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<(), EgressError> {
+        let Some(link) = &self.anytype else {
+            return Ok(());
+        };
+        let check = link.check_port(&a.server);
+        let res = match cancelled {
+            Some(rx) => tokio::select! {
+                r = check => r,
+                _ = rx.wait_for(|c| *c) => {
+                    return Err(EgressError::Aborted("fetch was aborted".into()))
+                }
+            },
+            None => check.await,
+        };
+        res.map_err(|e| self.refuse_anytype(who.ext, origin, e))
+    }
+
+    /// The client of the Anytype endpoint at `addr`: built for exactly that socket address (no
+    /// proxy, no SSRF resolver, no redirects), cached per address.
+    fn anytype_client(&self, addr: SocketAddr) -> Result<reqwest::Client, EgressError> {
+        let mut clients = self.anytype_clients.lock().unwrap();
+        if let Some(c) = clients.get(&addr) {
+            return Ok(c.clone());
+        }
+        let c = reqwest::Client::builder()
+            .tls_backend_preconfigured(self.tls.clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(network)?;
+        if clients.len() >= MAX_ANYTYPE_CLIENTS {
+            clients.clear();
+        }
+        clients.insert(addr, c.clone());
+        Ok(c)
+    }
+
+    /// A hop to the Anytype endpoint failed as `why`: the link is told, for the ticket the hop
+    /// was readied under.
+    fn anytype_failed(&self, origin: &HopOrigin, why: HopFailure) {
+        if let (Some(link), Some(a)) = (&self.anytype, &origin.anytype) {
+            if let Some(ticket) = a.ticket {
+                link.hop_failed(&a.server, ticket, why);
+            }
+        }
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -1513,9 +1827,9 @@ impl Inner {
             Some(url::Host::Ipv6(a)) => a.into(),
             _ => return Ok(()),
         };
-        let authorized = || match self.rewrites.get(&origin.0) {
+        let authorized = || match self.rewrites.get(&origin.origin) {
             Some(to) => origin_of(to) == origin_of(connect) && ip.is_loopback(),
-            None => origin_of(connect).as_deref() == Some(origin.0.as_str()),
+            None => origin_of(connect).as_deref() == Some(origin.origin.as_str()),
         };
         if !is_blocked(ip) || authorized() {
             return Ok(());
@@ -1528,7 +1842,7 @@ impl Inner {
 
     /// The URL actually connected to: `url` with a test-only origin rewrite applied.
     fn connect_url(&self, url: &Url, origin: &HopOrigin) -> Url {
-        let Some(to) = self.rewrites.get(&origin.0) else {
+        let Some(to) = self.rewrites.get(&origin.origin) else {
             return url.clone();
         };
         let mut out = to.clone();
@@ -1614,7 +1928,7 @@ impl Inner {
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
         let mut origin = self
-            .prepare_hop(&mut req, &mut auths, who, None, cancelled.as_mut())
+            .prepare_hop(&mut req, &mut auths, who, None, false, cancelled.as_mut())
             .await?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
@@ -1631,7 +1945,7 @@ impl Inner {
         let mut through: Option<String> = None;
         let resp = loop {
             self.admit(&req, &origin)?;
-            if let Some(m) = &origin.3 {
+            if let Some(m) = &origin.mcp {
                 through.get_or_insert_with(|| m.server.clone());
             }
             let resp = self
@@ -1644,6 +1958,10 @@ impl Inner {
             };
             if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 break resp;
+            }
+            // Anytype never redirects: nothing goes to `Location`, nor is it handed to JS.
+            if origin.anytype.is_some() {
+                return Err(EgressError::McpRefused(ANYTYPE_REDIRECT.into()));
             }
             if manual {
                 if !unchecked_3xx {
@@ -1659,7 +1977,7 @@ impl Inner {
             }
             redirects += 1;
             secrets::check_location(location.as_bytes())
-                .map_err(|e| self.audit_refusal(who.ext, &origin.0, e))?;
+                .map_err(|e| self.audit_refusal(who.ext, &origin.origin, e))?;
             let location = location
                 .to_str()
                 .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
@@ -1715,7 +2033,7 @@ impl Inner {
         // Every 2xx answer from an endpoint is watched (C2), and so is the final answer of a
         // fetch redirected from one (fix round 2); an observed request's answer that is not 2xx,
         // or whose hop was redirected, was recorded unreadable when its hop went.
-        let watched = match origin.3.take() {
+        let watched = match origin.mcp.take() {
             Some(m) => Some((m.server, m.list)),
             None => through.map(|server| (server, None)),
         };
@@ -1742,7 +2060,7 @@ impl Inner {
         Ok((
             head,
             resp,
-            self.budget.clone().filter(|_| origin.1),
+            self.budget.clone().filter(|_| origin.metered),
             observer,
         ))
     }
@@ -1759,7 +2077,7 @@ impl Inner {
         who: Who<'_>,
     ) -> Result<Url, EgressError> {
         secrets::check_location(raw.as_bytes())
-            .map_err(|e| self.audit_refusal(who.ext, &origin.0, e))?;
+            .map_err(|e| self.audit_refusal(who.ext, &origin.origin, e))?;
         let location = raw
             .to_str()
             .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
@@ -1821,7 +2139,7 @@ impl Inner {
         }
         req.url = next;
         let pin = self.follow_pin(req, prev, who).await?;
-        self.prepare_hop(req, auths, who, pin, cancelled).await
+        self.prepare_hop(req, auths, who, pin, true, cancelled).await
     }
 
     /// The pin of `follow` mode's redirect hop `req` from the hop to `prev`, for a fetch that
@@ -1858,8 +2176,8 @@ impl Inner {
                 return Ok(Some(stored));
             }
         }
-        if origin == prev.0 {
-            return Ok(prev.2.map(|ip| HopPin { ip, local: false }));
+        if origin == prev.origin {
+            return Ok(prev.pinned.map(|ip| HopPin { ip, local: false }));
         }
         Ok(self
             .local_address(&req.url)
@@ -1870,7 +2188,7 @@ impl Inner {
     /// Admits the hop to a metered origin with the model budget, counting its body.
     fn admit(&self, req: &PreparedRequest, origin: &HopOrigin) -> Result<(), EgressError> {
         match &self.budget {
-            Some(budget) if origin.1 => budget
+            Some(budget) if origin.metered => budget
                 .admit(req.body.as_ref().map_or(0, |b| b.len() as u64))
                 .map_err(|e| EgressError::BudgetExceeded(e.0)),
             _ => Ok(()),
@@ -1898,7 +2216,7 @@ impl Inner {
                 },
                 res => AuditKind::Egress {
                     method: req.method.clone(),
-                    origin: origin.0.clone(),
+                    origin: origin.origin.clone(),
                     status: res.as_ref().ok().map(|r| r.status().as_u16()),
                     bytes_out: req.body.as_ref().map_or(0, |b| b.len() as u64),
                 },
@@ -1915,9 +2233,23 @@ impl Inner {
     ) -> Result<reqwest::Response, EgressError> {
         let method = Method::from_bytes(req.method.as_bytes())
             .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
-        let mut rb = match origin.2 {
+        let mut rb = match (&origin.anytype, origin.pinned) {
+            // The Anytype endpoint: exactly its socket address, never the LAN client.
+            (Some(a), _) => {
+                let exact = req.url.scheme() == "http"
+                    && req.url.host() == Some(url::Host::Ipv4(Ipv4Addr::LOCALHOST))
+                    && req.url.port_or_known_default() == Some(a.addr.port())
+                    && a.addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST);
+                if !exact {
+                    return Err(EgressError::Network(
+                        "hop does not match the Anytype endpoint's address".into(),
+                    ));
+                }
+                self.anytype_client(a.addr)?
+                    .request(method, req.url.clone())
+            }
             // A pinned hop, authorized: exactly the pinned address, no rewrite.
-            Some(ip) => {
+            (None, Some(ip)) => {
                 let pin = match req.url.host() {
                     Some(url::Host::Domain(d)) => Some((d, ip)),
                     Some(url::Host::Ipv4(a)) if IpAddr::from(a) == ip => None,
@@ -1934,11 +2266,11 @@ impl Inner {
                 };
                 client.request(method, req.url.clone())
             }
-            None => {
+            (None, None) => {
                 let connect = self.connect_url(&req.url, origin);
                 // An MCP endpoint or a model route "On my local network" may be on a private
                 // address (2e decision 11, 2g); every other connect goes through the SSRF filter.
-                if origin.4 || origin.3.as_ref().is_some_and(|m| m.local_network) {
+                if origin.local_route || origin.mcp.as_ref().is_some_and(|m| m.local_network) {
                     self.lan_client.request(method, connect)
                 } else {
                     self.check_literal(&connect, origin)?;
@@ -1967,13 +2299,27 @@ impl Inner {
             }
         };
         // Dropping the send future on timeout or cancel closes its connection.
-        tokio::select! {
+        let res = tokio::select! {
             r = tokio::time::timeout(self.header_timeout, rb.send()) => match r {
-                Ok(r) => r.map_err(network),
+                Ok(Ok(r)) => Ok(r),
+                Ok(Err(e)) => {
+                    // The Anytype listener is gone (refused) or dropped the connection (reset).
+                    if origin.anytype.is_some() && refused_or_reset(&e) {
+                        self.anytype_failed(origin, HopFailure::Refused);
+                    }
+                    Err(network(e))
+                }
                 Err(_) => Err(EgressError::Network("response headers timed out".into())),
             },
             _ = cancel => Err(EgressError::Aborted("fetch was aborted".into())),
+        };
+        // A 401 means the key is no longer good: dropped before the head reaches JS.
+        if let Ok(r) = &res {
+            if origin.anytype.is_some() && r.status() == StatusCode::UNAUTHORIZED {
+                self.anytype_failed(origin, HopFailure::Unauthorized);
+            }
         }
+        res
     }
 
     async fn read(
@@ -2206,7 +2552,7 @@ mod tests {
             "http://[::ffff:192.168.0.1]/",
         ] {
             let err = inner
-                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, None)
+                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, false, None)
                 .await
                 .err()
                 .unwrap();
@@ -2223,6 +2569,7 @@ mod tests {
                 &mut auths,
                 Who::default(),
                 None,
+                false,
                 None,
             )
             .await
@@ -2241,7 +2588,7 @@ mod tests {
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
             let origin = inner
-                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, None)
+                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, false, None)
                 .await
                 .unwrap();
             let err = inner

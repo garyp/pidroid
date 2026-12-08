@@ -807,6 +807,7 @@ impl Drop for BodyWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::EndpointKind;
     use serde_json::json;
 
     const JSON: &[(&str, &str)] = &[("content-type", "application/json")];
@@ -999,6 +1000,7 @@ mod tests {
             local_network: false,
             read_only_auto: false,
             pins: None,
+            kind: EndpointKind::Http,
         }]);
         s
     }
@@ -1227,6 +1229,7 @@ mod tests {
                     local_network: false,
                     read_only_auto: false,
                     pins: None,
+                    kind: EndpointKind::Http,
                 }])
             }))
         });
