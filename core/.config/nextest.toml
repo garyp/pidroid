@@ -44,7 +44,8 @@ filter = '''
   | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
   | (binary(=attachments) & test(=hostile_images_bounded))
   | (binary(=app) & test(=tick_reapplies_while_active))
-  | (binary(=adversarial_spend) & test(=async_runaway_ui_keeps_answering))
+  | (binary(=adversarial_spend) & (test(=async_runaway_ui_answers_while_start_stalls)
+      | test(=async_runaway_ui_answers_while_a_turn_waits)))
 '''
 threads-required = "num-cpus"
 

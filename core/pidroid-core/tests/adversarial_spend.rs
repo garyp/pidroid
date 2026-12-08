@@ -37,7 +37,7 @@ use pidroid_core::runtime_child::{DesktopSpawner, ProcessSandbox};
 use pidroid_core::ui::api::types::{UiMcpServer, UiMcpServerInput};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::mock_provider::MockProvider;
+use test_support::mock_provider::{MockProvider, CALL_MARKER};
 use test_support::{McpTestConfig, McpTestServer, ScriptedServer, Step};
 use zeroize::Zeroizing;
 
@@ -762,68 +762,153 @@ async fn async_runaway_ends() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// The UI keeps answering during an async runaway (the part of [`async_runaway_ends`] that holds
-/// today): while the [`storm`] runs and the runtime is stalled by it (the start, then a turn, waits
-/// on it), a new subscriber to the UI's `watch_status` and `watch_conversation` streams gets their
-/// current value at once, and Settings reads that Rust answers (permissions, activity) each answer
-/// within a second (`NotRunning` until the start is done).
+/// The [`storm`]'s `setInterval` loop (500 timers that each spin on every firing).
+const STORM: &str = r#"for (let i = 0; i < 500; i++) {
+    setInterval(() => { let x = 0; for (let j = 0; j < 2000; j++) x += j; globalThis.stormSum = x; }, 0);
+  }"#;
+
+/// One UI round as the Flutter UI makes it: a new subscriber to `watch_status` and
+/// `watch_conversation` reads their current value, then Settings reads permissions and
+/// activity. Asserts the round takes under a second and returns the status read and both reads'
+/// results.
+async fn ui_round(
+    app: &App,
+) -> (
+    AppStatus,
+    Result<Vec<pidroid_core::ui::api::types::UiGrant>, AppError>,
+    Result<Vec<pidroid_core::ui::api::types::UiAudit>, AppError>,
+) {
+    let t = Instant::now();
+    let status = app.watch_status().borrow().clone();
+    let _ = app.watch_conversation().borrow().items.len();
+    let grants = within("grants", app.grants()).await;
+    let activity = within("activity", app.activity(10)).await;
+    assert!(
+        t.elapsed() < Duration::from_secs(1),
+        "the UI's reads took {:?}",
+        t.elapsed()
+    );
+    (status, grants, activity)
+}
+
+/// The UI keeps answering while a stormed runtime stalls the start (the part of
+/// [`async_runaway_ends`] that holds today): with an extension whose load starts the [`storm`]
+/// and then never settles, the start is held for the whole load timeout (30 s, timed by Rust),
+/// and meanwhile each UI round answers within a second, Settings reads with `NotRunning`.
 ///
-/// The storm also stalls the start itself for anywhere from seconds to over two minutes (finding
-/// P4-H1), so the reads run while the start is still going, and a turn is sent only once it is done.
+/// Every round asserts the start is still going (`Starting`, the start not returned), so the
+/// rounds cannot pass against a finished start.
 #[tokio::test(flavor = "multi_thread")]
-async fn async_runaway_ui_keeps_answering() {
+async fn async_runaway_ui_answers_while_start_stalls() {
     let mock = MockProvider::start(0).expect("the mock model starts");
     let dir = tempfile::tempdir().unwrap();
-    install(dir.path(), &[storm()]);
+    let load = format!(
+        r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+import {{ obj }} from "@earendil-works/pi-schema";
+{STORM}
+await new Promise(() => {{}});
+export const E = defineExtension({{
+  name: "storm",
+  tools: [defineTool({{ name: "storm_noop", description: "x", parameters: obj({{}}), execute: async () => ({{ output: [] }}) }})],
+}});
+"#
+    );
+    install(dir.path(), &[inline("storm", &load)]);
     let app = App::new(AppConfig::new(
         test_config(dir.path(), &mock.origin()),
         RecordingPlatform::new(),
     ));
+    let mut status = app.watch_status();
     let start = tokio::spawn({
         let app = app.clone();
         async move { app.start(false).await }
     });
-    let mut turn = None;
-    for _ in 0..10 {
+    within(
+        "the start begins",
+        status.wait_for(|s| *s == AppStatus::Starting),
+    )
+    .await
+    .unwrap();
+    let t0 = Instant::now();
+    for _ in 0..5 {
         tokio::time::sleep(Duration::from_millis(200)).await;
-        if turn.is_none() && *app.watch_status().borrow() == AppStatus::Running {
-            turn = Some(tokio::spawn({
-                let app = app.clone();
-                async move { app.submit_text("hello", vec![]).await }
-            }));
-        }
-        let t = Instant::now();
-        let running = *app.watch_status().borrow() == AppStatus::Running;
-        let _ = app.watch_conversation().borrow().items.len();
-        // Before the start is done, a Settings read answers `NotRunning` at once; after, it
-        // answers its value.
-        let grants = within("grants", app.grants()).await;
-        let activity = within("activity", app.activity(10)).await;
-        if running {
-            grants.unwrap();
-            activity.unwrap();
-        } else {
-            assert!(
-                grants.is_ok() || format!("{:?}", grants.as_ref().err()).contains("NotRunning"),
-                "{grants:?}"
-            );
-            assert!(
-                activity.is_ok() || format!("{:?}", activity.as_ref().err()).contains("NotRunning"),
-                "{activity:?}"
-            );
-        }
+        let (status, grants, activity) = ui_round(&app).await;
+        assert_eq!(status, AppStatus::Starting);
+        assert!(!start.is_finished(), "the start was not stalled");
         assert!(
-            t.elapsed() < Duration::from_secs(1),
-            "the UI's reads took {:?}",
-            t.elapsed()
+            matches!(grants, Err(AppError::NotRunning(AppStatus::Starting))),
+            "{grants:?}"
+        );
+        assert!(
+            matches!(activity, Err(AppError::NotRunning(AppStatus::Starting))),
+            "{activity:?}"
         );
     }
-    // A stalled runtime can take over a minute to close (finding P4-H1): the test stops waiting
+    assert!(
+        t0.elapsed() < Duration::from_secs(30),
+        "the rounds outran the load timeout: {:?}",
+        t0.elapsed()
+    );
+    // A stormed runtime can take over a minute to close (finding P4-H1): the test stops waiting
     // after 20 s, and its process ends the runtime.
-    if let Some(turn) = turn {
-        turn.abort();
-    }
     start.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(20), app.shutdown()).await;
+}
+
+/// The UI keeps answering while a turn waits on a stormed runtime (the part of
+/// [`async_runaway_ends`] that holds today): once the agent is `Running`, the model calls an
+/// extension tool that starts the [`storm`] and never returns, and while that turn waits each UI
+/// round answers within a second with the Settings reads' values.
+///
+/// The rounds assert the turn is in flight: the mock served its one request (the turn was sent)
+/// and no second one (the tool's result never came back), and the turn has not returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn async_runaway_ui_answers_while_a_turn_waits() {
+    let mock = MockProvider::start(0).expect("the mock model starts");
+    let dir = tempfile::tempdir().unwrap();
+    let tool = format!(
+        r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+import {{ obj }} from "@earendil-works/pi-schema";
+export const E = defineExtension({{
+  name: "storm",
+  tools: [defineTool({{ name: "storm_start", description: "x", parameters: obj({{}}), execute: async () => {{
+  {STORM}
+  return await new Promise(() => {{}});
+}} }})],
+}});
+"#
+    );
+    install(dir.path(), &[inline("storm", &tool)]);
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &mock.origin()),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let turn = tokio::spawn({
+        let app = app.clone();
+        async move {
+            app.submit_text(&format!("{CALL_MARKER}storm_start {{}}"), vec![])
+                .await
+        }
+    });
+    within("the turn reaches the model", async {
+        while mock.served() < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (status, grants, activity) = ui_round(&app).await;
+        assert_eq!(status, AppStatus::Running);
+        grants.unwrap();
+        activity.unwrap();
+        assert!(!turn.is_finished(), "the turn did not wait: {turn:?}");
+        assert_eq!(mock.served(), 1, "the storm tool returned to the model");
+    }
+    // A stormed runtime can take over a minute to close (finding P4-H1): the test stops waiting
+    // after 20 s, and its process ends the runtime.
+    turn.abort();
     let _ = tokio::time::timeout(Duration::from_secs(20), app.shutdown()).await;
 }
 

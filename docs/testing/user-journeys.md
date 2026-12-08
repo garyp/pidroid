@@ -835,7 +835,7 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-08, run.cloud API 36, the Phase 4b phase end, Task 6, at 5b4044a; doc-only changes uncommitted):
+Last runs (2026-12-08, run.cloud API 36, the Phase 4b phase end, Task 6, at 5b4044a. They predate the later commits: f400ac8 and c77fefe (docs and the bundled Known limits text) and the review fix that split `adversarial_spend::async_runaway_ui_keeps_answering` into two tests (tests only); none of them was run on the emulator):
 `ui` 38 of 38 (failed=0, expected=38) in 15m56s with the build (22:06:58–22:22:54 UTC), all 20 drives OK, longest gap
 between test lines 35 s; J17 (`budget_limit_and_count`) and every journey before it fit the new 300-request default,
 and no journey needed a change for the composer's Stop button. W16's card table (19 cards shown, 19 answered, in 13

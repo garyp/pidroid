@@ -475,7 +475,7 @@ notification rate and the storage quota hold.
 
 | Id | Finding | Severity | Status |
 | --- | --- | --- | --- |
-| P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, the agent's start-up took from seconds to over 120 s (found at the phase end, Task 6), and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_keeps_answering`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |
+| P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, the agent's start-up took from seconds to over 120 s (found at the phase end, Task 6), and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_answers_while_start_stalls`, `async_runaway_ui_answers_while_a_turn_waits`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |
 
 ## Phase 4b Task 3 (class C, W13, class D's listener)
 
@@ -561,7 +561,9 @@ on PATH; run.cloud through the `runcloud` CLI 0.2.232 only.
   2. `adversarial_spend::async_runaway_ui_keeps_answering` failed "start did not finish within 120 s" (and 1 run in 3
      alone): the storm (P4-H1) stalls the agent's start as well as its turns. The reads now run during the start
      (`NotRunning` answers at once) and the turn is sent once it is done — 5b4044a. 6 of 6 runs alone and both
-     runtime modes pass.
+     runtime modes pass. Review fix round 1 split it into `async_runaway_ui_answers_while_start_stalls` and
+     `async_runaway_ui_answers_while_a_turn_waits`, each asserting its stall (the 5b4044a version could pass without
+     either).
   3. A third run stopped in the Android build with "No space left on device": `core/target/debug` had grown to 25 GB
      across the runs. Cleared (rebuildable); the fourth run above passed from a clean target.
 - **Emulator `ui`: 38/38** (22:06:58–22:22:54 UTC, 15m56s with the build), 20 drives OK, longest gap 35 s. W16 table:
