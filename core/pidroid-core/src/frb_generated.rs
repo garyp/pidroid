@@ -3766,6 +3766,7 @@ impl SseDecode for crate::ui::api::types::UiBudget {
         let mut var_bytes = <i64>::sse_decode(deserializer);
         let mut var_limitRequests = <Option<i64>>::sse_decode(deserializer);
         let mut var_limitBytes = <Option<i64>>::sse_decode(deserializer);
+        let mut var_budgetLine = <String>::sse_decode(deserializer);
         let mut var_usageJson = <String>::sse_decode(deserializer);
         return crate::ui::api::types::UiBudget {
             day: var_day,
@@ -3773,6 +3774,7 @@ impl SseDecode for crate::ui::api::types::UiBudget {
             bytes: var_bytes,
             limit_requests: var_limitRequests,
             limit_bytes: var_limitBytes,
+            budget_line: var_budgetLine,
             usage_json: var_usageJson,
         };
     }
@@ -5145,6 +5147,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiBudget {
             self.bytes.into_into_dart().into_dart(),
             self.limit_requests.into_into_dart().into_dart(),
             self.limit_bytes.into_into_dart().into_dart(),
+            self.budget_line.into_into_dart().into_dart(),
             self.usage_json.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -7231,6 +7234,7 @@ impl SseEncode for crate::ui::api::types::UiBudget {
         <i64>::sse_encode(self.bytes, serializer);
         <Option<i64>>::sse_encode(self.limit_requests, serializer);
         <Option<i64>>::sse_encode(self.limit_bytes, serializer);
+        <String>::sse_encode(self.budget_line, serializer);
         <String>::sse_encode(self.usage_json, serializer);
     }
 }

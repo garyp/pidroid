@@ -38,3 +38,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    # Written by scripts/gen-notices.mjs; `--check` keeps them current.
+    - assets/notices/third_party.txt
+    - assets/about/known-limits.md

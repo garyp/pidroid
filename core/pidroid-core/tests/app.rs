@@ -136,6 +136,29 @@ async fn start_without_key_disarms() {
     assert_eq!(app.debug_resume_calls(), 0);
 }
 
+/// First run (no key, no agent): the budget and its Copy line come from the data dir, so the
+/// Providers page can show the line under the key field before the first save.
+#[tokio::test]
+async fn budget_reads_without_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        config_without_key(dir.path(), NO_SERVER),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    let line = "PiDroid stops calling AI providers after 300 requests or 100 MB a day. \
+                This is not a limit in money. Change it in Settings \u{2192} Budgets.";
+    assert_eq!(app.budget_line().await.unwrap(), line);
+    let b = app.budget().await.unwrap();
+    assert_eq!((b.requests, b.limit_requests), (0, Some(300)));
+    assert_eq!(b.limit_bytes, Some(100 << 20));
+    assert_eq!(b.budget_line, line);
+    assert_eq!(b.usage_json, "{}");
+}
+
 /// A process start (say the alarm recovering a kill) must not cancel the stored alarm or stop
 /// the service before the boot settles: nothing is applied while the boot is held (the
 /// waker's first pass, the `Starting` change and an alarm included); once the first resume

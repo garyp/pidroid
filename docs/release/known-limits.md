@@ -24,6 +24,10 @@ PiDroid 2.0.
 
 ## Spending
 
+- **The daily budget is not a limit in money.** By default PiDroid stops calling AI providers after 300 requests or
+  100 MB a day (Settings → Budgets shows and changes the numbers). What those requests cost depends on your provider
+  and model: a few hundred requests to a large model can cost many dollars. Set a spending limit at your provider
+  too.
 - **The daily budget covers AI providers only.** Calls to MCP servers and to sites you allowed are not counted.
   An MCP server that fronts a paid service, or passes your requests on to an AI model, can spend money that the
   budget does not see.
@@ -51,6 +55,12 @@ PiDroid 2.0.
 
 ## Sign-in
 
+- **A sign-in uses the provider's own sign-in for apps, and the provider decides whether it allows that.** Sign in
+  with OpenRouter uses OpenRouter's public sign-in for apps and makes a key on your account. Sign in with ChatGPT is
+  in a build only if whoever built it chose to include it; it signs in under the app ID that build names (OpenAI's
+  ID for open clients unless the builder registered their own) and tells OpenAI the app is PiDroid. If a provider
+  objects to how an app signs in, it may act on your account, not on PiDroid. Read the provider's terms before you
+  sign in.
 - **Your OpenRouter key stays on your OpenRouter account after you sign out.** Delete it on OpenRouter's site.
 - **A sign-in you cancel at the last moment can still leave a key or grant at the provider.** PiDroid drops the
   result, but OpenRouter may already have made a key on your account that you never see.
@@ -80,6 +90,10 @@ PiDroid 2.0.
   stop; if code in that process were taken over, it could ignore the request and keep the reply going. Stopping
   PiDroid from Android (Force stop in its app info, or Stop in the list of running apps) ends the process, and with
   it the reply.
+- **An extension that keeps setting timers can slow the AI down.** Each timer's code runs under a short time limit,
+  but there is no limit on all of them together, so an extension that sets timers without end can keep the AI
+  process busy and make replies slow or stall. PiDroid's own screens keep answering. Turn the extension off in
+  Settings → Extensions, or stop PiDroid from Android as above.
 
 ## Anytype
 

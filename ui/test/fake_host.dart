@@ -18,6 +18,9 @@ class FakeHost implements Host {
   HostError? exportError;
   HostError? restoreError;
   int? nextUptimeMs;
+
+  /// What [appVersion] answers.
+  AppVersion nextVersion = AppVersion(name: '2.0.0', code: 20000);
   List<StagedFile> nextAttachments = [];
 
   /// What [pickSaveTarget] answers (`null`: the user cancelled).
@@ -110,6 +113,12 @@ class FakeHost implements Host {
   Future<int?> processUptimeMs() async {
     calls.add('processUptimeMs');
     return nextUptimeMs;
+  }
+
+  @override
+  Future<AppVersion> appVersion() async {
+    calls.add('appVersion');
+    return nextVersion;
   }
 
   @override

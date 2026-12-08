@@ -1,0 +1,127 @@
+# PiDroid: known limits
+
+PiDroid runs an AI agent on your phone. It keeps your keys and sign-ins away from the AI, and it asks you before
+the AI reaches anything you have not allowed. Some risks remain. This page lists what you accept when you use
+PiDroid 2.0.
+
+## The AI and what you allow it
+
+- **Prompt injection is not solved.** A web page, a file, an MCP server's answer, a skill, a package or anything
+  else the AI reads can carry instructions that steer it. PiDroid limits what a steered AI can do, but it cannot
+  tell good instructions from bad ones.
+- **A permission you grant applies to the whole AI, not to one conversation or one tool.** Anything the AI runs
+  can use it.
+- **A site you allow "always" can be used to send data away.** If you always allow a site, a steered AI can send
+  what it has read there without asking you again. Allow sites once when you can.
+- **A custom provider with no key can be reached without asking.** If you add a custom AI provider that needs no
+  key, a steered AI can send data to that provider's own address without a card. It reaches only that provider's
+  server, nothing else.
+- **With your provider key, the AI can reach your whole account at that provider,** not only its chat models: for
+  example the provider's file storage. The same holds for a sign-in.
+- **PiDroid spots a stray credential in a request to your provider only under the usual names.** A request that
+  carries your saved key and a second credential under a header or query name PiDroid does not know is not
+  refused.
+
+## Spending
+
+- **The daily budget is not a limit in money.** By default PiDroid stops calling AI providers after 300 requests or
+  100 MB a day (Settings → Budgets shows and changes the numbers). What those requests cost depends on your provider
+  and model: a few hundred requests to a large model can cost many dollars. Set a spending limit at your provider
+  too.
+- **The daily budget covers AI providers only.** Calls to MCP servers and to sites you allowed are not counted.
+  An MCP server that fronts a paid service, or passes your requests on to an AI model, can spend money that the
+  budget does not see.
+
+## MCP servers
+
+- **Some Python MCP servers need a site permission to connect, and their read-only tools always ask.** A server
+  that answers its `/mcp` address by redirecting to `/mcp/` connects only after you allow its site, and
+  "Allow read-only tools without asking" cannot be turned on for it.
+- **"Allow read-only tools without asking" trusts what the server sent, not what you read.** PiDroid fixes the
+  server's tools and instructions exactly as the server page showed them, and asks again if any of them changes.
+  But the page shows only the first 256 characters of a tool's title and description, and not the arguments a tool
+  takes. A server can hide something in the part you cannot see.
+- **Turning "Allow read-only tools without asking" back on does not show what changed.** If PiDroid turned it off
+  because the server changed its tools or instructions, the page shows the server's tools as they are now, not
+  what is different from last time. Read them again before you turn it back on.
+- **A read-only tool that runs without asking can still send data to its server.** PiDroid lets it run without a
+  card, but a steered AI chooses what to put in it, so it can pass what it has read to that server. Allow read-only
+  tools only for servers you trust with what the AI reads.
+
+## Extensions and skills
+
+- **The lines an install card leaves out cannot be read in the app.** When an extension or skill is too long to
+  show in full, the card says "Install without seeing N lines". Install it only if you trust where it came from.
+
+## Sign-in
+
+- **A sign-in uses the provider's own sign-in for apps, and the provider decides whether it allows that.** Sign in
+  with OpenRouter uses OpenRouter's public sign-in for apps and makes a key on your account. Sign in with ChatGPT is
+  in a build only if whoever built it chose to include it; it signs in under the app ID that build names (OpenAI's
+  ID for open clients unless the builder registered their own) and tells OpenAI the app is PiDroid. If a provider
+  objects to how an app signs in, it may act on your account, not on PiDroid. Read the provider's terms before you
+  sign in.
+- **Your OpenRouter key stays on your OpenRouter account after you sign out.** Delete it on OpenRouter's site.
+- **A sign-in you cancel at the last moment can still leave a key or grant at the provider.** PiDroid drops the
+  result, but OpenRouter may already have made a key on your account that you never see.
+- **A sign-in can time out while PiDroid is in the background.** Android stops PiDroid's sign-in helper after about
+  three minutes. If that happens, nothing is saved; start the sign-in again.
+
+## Your phone
+
+- **PiDroid has no app lock.** Anyone who has your phone unlocked can use PiDroid and see your conversations.
+  Answering an approval from a notification needs the phone unlocked.
+- **PiDroid guards its screen from other apps only while you approve something.** While an approval card or a
+  Settings page that grants access or raises a limit (MCP servers, Budgets, Permissions) is on screen, PiDroid hides
+  other apps' floating windows and ignores taps that pass through them. The rest of the time, including in the
+  conversation itself, another app's window can cover PiDroid. Do not give other apps permission to draw over apps
+  unless you trust them.
+- **PiDroid asks for keys and passwords only in Settings.** Never type a key or a password into something the AI
+  shows you in a conversation.
+- **A power cut or crash at the wrong moment can repeat an action.** If the phone loses power just after the AI did
+  something (wrote a file, called a server) and before PiDroid saved that it did, the AI may do it again.
+
+## The AI runtime
+
+- **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every
+  request it makes goes through PiDroid's checks first. If that process crashes or Android stops it, PiDroid starts
+  a new one and picks the work up again (at most once a minute on its own; otherwise at your next action).
+- **A taken-over AI process can keep a reply running.** The stop button in a conversation asks the AI process to
+  stop; if code in that process were taken over, it could ignore the request and keep the reply going. Stopping
+  PiDroid from Android (Force stop in its app info, or Stop in the list of running apps) ends the process, and with
+  it the reply.
+- **An extension that keeps setting timers can slow the AI down.** Each timer's code runs under a short time limit,
+  but there is no limit on all of them together, so an extension that sets timers without end can keep the AI
+  process busy and make replies slow or stall. PiDroid's own screens keep answering. Turn the extension off in
+  Settings → Extensions, or stop PiDroid from Android as above.
+
+## Anytype
+
+- **Only one Anytype build is trusted.** PiDroid connects only to the Anytype build signed by the certificate it
+  ships with (the build that includes the connected-apps bridge). An official Anytype app, or a build signed with
+  another key, shows as not trusted until a PiDroid update adds its certificate.
+- **After you sign out of Anytype, another app could catch PiDroid's next request.** Anytype closes its local
+  connection when its account stops. If another app on your phone takes over that port before PiDroid notices,
+  PiDroid's next request to Anytype, with the access key Anytype gave it, can reach that app instead. PiDroid drops
+  the key as soon as it sees a sign of the loss and checks with Anytype before each new MCP session, so the window
+  is at most one session; Anytype reuses the same key after you sign in again. Closing this fully needs a change in
+  Anytype.
+- **PiDroid cannot show what you allowed in Anytype.** Anytype's approval screen lets you choose read-only access
+  and which spaces PiDroid sees, but Anytype does not tell PiDroid. PiDroid treats every approval as able to read and
+  change, and still asks you before each change.
+- **An approval card for a change to an object found earlier shows only a number.** Anytype's `find` numbers what
+  it found, and later calls name the object by that number. The card shows the number, not the object's title.
+  Check the conversation for what that number was.
+- **Anytype's read-only tools run without asking once you allow them.** With "Allow read-only tools without asking"
+  on, `spaces`, `find`, `read` and `describe` (as Anytype marks them) run with no card and can read any object
+  Anytype lets PiDroid see.
+- **Only Anytype's MCP tools are available.** The agent cannot use Anytype's REST API.
+- **While PiDroid is reconnecting to Anytype, the agent may be told that an Anytype tool does not exist.** When
+  Anytype restarts, changes its port or revokes PiDroid, a call in progress gets PiDroid's "Anytype is not
+  connected" message. Until PiDroid is connected again, Anytype's tools are taken away, so a new call names a tool
+  the agent no longer has. PiDroid reconnects or shows the state in Settings → MCP servers; ask the agent to try
+  again.
+- **A local-network MCP server whose name points back at your own phone can reach Anytype's port.** A server you
+  add with "On my local network" whose host name resolves to the phone itself (for example to `127.0.0.1`) is not
+  stopped from sending requests to Anytype's port. It never receives the Anytype key, which PiDroid sends only on
+  its own Anytype connection; without the key Anytype refuses those requests.

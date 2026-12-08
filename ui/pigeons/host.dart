@@ -29,6 +29,13 @@ class StagedFile {
   String mime;
 }
 
+/// The installed build's version, as `PackageManager` reports it (Settings → About).
+class AppVersion {
+  AppVersion({required this.name, required this.code});
+  String name;
+  int code;
+}
+
 /// What the UI asks of the Android host. Blocking work runs on a background task queue; the
 /// pickers answer once the user has chosen.
 @HostApi()
@@ -71,6 +78,9 @@ abstract class PidroidHostApi {
 
   /// Milliseconds since this process started.
   int processUptimeMs();
+
+  /// This build's `versionName` and `versionCode` (Settings → About).
+  AppVersion appVersion();
 
   /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
   /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);

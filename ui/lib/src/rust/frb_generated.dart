@@ -3270,15 +3270,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiBudget dco_decode_ui_budget(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiBudget(
       day: dco_decode_String(arr[0]),
       requests: dco_decode_i_64(arr[1]),
       bytes: dco_decode_i_64(arr[2]),
       limitRequests: dco_decode_opt_box_autoadd_i_64(arr[3]),
       limitBytes: dco_decode_opt_box_autoadd_i_64(arr[4]),
-      usageJson: dco_decode_String(arr[5]),
+      budgetLine: dco_decode_String(arr[5]),
+      usageJson: dco_decode_String(arr[6]),
     );
   }
 
@@ -5024,6 +5025,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_bytes = sse_decode_i_64(deserializer);
     var var_limitRequests = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_limitBytes = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_budgetLine = sse_decode_String(deserializer);
     var var_usageJson = sse_decode_String(deserializer);
     return UiBudget(
       day: var_day,
@@ -5031,6 +5033,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bytes: var_bytes,
       limitRequests: var_limitRequests,
       limitBytes: var_limitBytes,
+      budgetLine: var_budgetLine,
       usageJson: var_usageJson,
     );
   }
@@ -6918,6 +6921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.bytes, serializer);
     sse_encode_opt_box_autoadd_i_64(self.limitRequests, serializer);
     sse_encode_opt_box_autoadd_i_64(self.limitBytes, serializer);
+    sse_encode_String(self.budgetLine, serializer);
     sse_encode_String(self.usageJson, serializer);
   }
 

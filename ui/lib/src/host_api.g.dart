@@ -166,6 +166,57 @@ class StagedFile {
   }
 }
 
+/// The installed build's version, as `PackageManager` reports it (Settings → About).
+class AppVersion {
+  AppVersion({
+    required this.name,
+    required this.code,
+  });
+
+  String name;
+
+  int code;
+
+  List<Object?> _toList() {
+    return <Object?>[
+      name,
+      code,
+    ];
+  }
+
+  Object encode() {
+    return _toList();  }
+
+  static AppVersion decode(Object result) {
+    result as List<Object?>;
+    return AppVersion(
+      name: result[0]! as String,
+      code: result[1]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! AppVersion || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(name, other.name) && _deepEquals(code, other.code);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'AppVersion(name: $name, code: $code)';
+  }
+}
+
 
 class _PigeonCodec extends StandardMessageCodec {
   const _PigeonCodec();
@@ -177,6 +228,9 @@ class _PigeonCodec extends StandardMessageCodec {
     }    else if (value is StagedFile) {
       buffer.putUint8(129);
       writeValue(buffer, value.encode());
+    }    else if (value is AppVersion) {
+      buffer.putUint8(130);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -187,6 +241,8 @@ class _PigeonCodec extends StandardMessageCodec {
     switch (type) {
       case 129:
         return StagedFile.decode(readValue(buffer)!);
+      case 130:
+        return AppVersion.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -398,6 +454,25 @@ class PidroidHostApi {
     )
     ;
     return pigeonVar_replyValue! as int;
+  }
+
+  /// This build's `versionName` and `versionCode` (Settings → About).
+  Future<AppVersion> appVersion() async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.appVersion$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as AppVersion;
   }
 
   /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document

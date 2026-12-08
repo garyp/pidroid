@@ -246,12 +246,62 @@ data class StagedFile (
     return "StagedFile(name=$name, path=$path, mime=$mime)"
   }
 }
+
+/**
+ * The installed build's version, as `PackageManager` reports it (Settings → About).
+ *
+ * Generated class from Pigeon that represents data sent in messages.
+ */
+data class AppVersion (
+  val name: String,
+  val code: Long
+)
+ {
+  companion object {
+    fun fromList(pigeonVar_list: List<Any?>): AppVersion {
+      val name = pigeonVar_list[0] as String
+      val code = pigeonVar_list[1] as Long
+      return AppVersion(name, code)
+    }
+  }
+  fun toList(): List<Any?> {
+    return listOf(
+      name,
+      code,
+    )
+  }
+  override fun equals(other: Any?): Boolean {
+    if (other == null || other.javaClass != javaClass) {
+      return false
+    }
+    if (this === other) {
+      return true
+    }
+    val other = other as AppVersion
+    return HostApiPigeonUtils.deepEquals(this.name, other.name) && HostApiPigeonUtils.deepEquals(this.code, other.code)
+  }
+
+  override fun hashCode(): Int {
+    var result = javaClass.hashCode()
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.name)
+    result = 31 * result + HostApiPigeonUtils.deepHash(this.code)
+    return result
+  }
+  override fun toString(): String {
+    return "AppVersion(name=$name, code=$code)"
+  }
+}
 private open class HostApiPigeonCodec : StandardMessageCodec() {
   override fun readValueOfType(type: Byte, buffer: ByteBuffer): Any? {
     return when (type) {
       129.toByte() -> {
         (readValue(buffer) as? List<Any?>)?.let {
           StagedFile.fromList(it)
+        }
+      }
+      130.toByte() -> {
+        (readValue(buffer) as? List<Any?>)?.let {
+          AppVersion.fromList(it)
         }
       }
       else -> super.readValueOfType(type, buffer)
@@ -261,6 +311,10 @@ private open class HostApiPigeonCodec : StandardMessageCodec() {
     when (value) {
       is StagedFile -> {
         stream.write(129)
+        writeValue(stream, value.toList())
+      }
+      is AppVersion -> {
+        stream.write(130)
         writeValue(stream, value.toList())
       }
       else -> super.writeValue(stream, value)
@@ -299,6 +353,8 @@ interface PidroidHostApi {
   fun restoreBackup(callback: (Result<Unit>) -> Unit)
   /** Milliseconds since this process started. */
   fun processUptimeMs(): Long
+  /** This build's `versionName` and `versionCode` (Settings → About). */
+  fun appVersion(): AppVersion
   /**
    * Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
    * picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
@@ -524,6 +580,21 @@ interface PidroidHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               listOf(api.processUptimeMs())
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.appVersion$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.appVersion())
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)
             }

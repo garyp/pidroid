@@ -326,6 +326,10 @@ class UiBudget {
   final PlatformInt64? limitRequests;
   final PlatformInt64? limitBytes;
 
+  /// The Copy line for the limits (Providers, Budgets, the first-save snackbar; trusted Rust
+  /// text): `PiDroid stops calling AI providers after 300 requests or 100 MB a day. …`.
+  final String budgetLine;
+
   /// The session's spend as the runtime reports it (`harness.usage()`), as JSON.
   final String usageJson;
 
@@ -335,6 +339,7 @@ class UiBudget {
     required this.bytes,
     this.limitRequests,
     this.limitBytes,
+    required this.budgetLine,
     required this.usageJson,
   });
 
@@ -345,6 +350,7 @@ class UiBudget {
       bytes.hashCode ^
       limitRequests.hashCode ^
       limitBytes.hashCode ^
+      budgetLine.hashCode ^
       usageJson.hashCode;
 
   @override
@@ -357,6 +363,7 @@ class UiBudget {
           bytes == other.bytes &&
           limitRequests == other.limitRequests &&
           limitBytes == other.limitBytes &&
+          budgetLine == other.budgetLine &&
           usageJson == other.usageJson;
 }
 

@@ -462,3 +462,17 @@ review's fix wave f411987, 8b00122, e4f9634), on the shipped default: the agent'
   its `enforceIntentFilter` main activity, not confirmed), so the script starts PiDroid from the launcher instead.
 - Item 40 on the Pixel need not run the update test as release-blocking (that was only if both paths failed); it stays a
   smoke test with the owner-signed APK.
+
+## Phase 4b Task 2 (class H)
+
+`CORE/tests/adversarial_spend.rs`: 12 tests, 11 pass in both runtime modes (in-process and `PIDROID_TEST_RUNTIME=remote`),
+1 ignored with a finding. The cap (W7: 300 requests and 100 MiB a day by default) holds on every provider route
+(`fetch`, `models.*`, `web_fetch`, a redirect hop onto a provider, an off-route custom provider); codemode and the
+extension test harness reach no egress; MCP never shares an origin with a provider and is not metered; the
+notification rate and the storage quota hold.
+
+### §9 rows
+
+| Id | Finding | Severity | Status |
+| --- | --- | --- | --- |
+| P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_keeps_answering`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |

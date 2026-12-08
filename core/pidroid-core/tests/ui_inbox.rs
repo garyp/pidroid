@@ -340,6 +340,11 @@ async fn settings_roundtrip() {
     let b = app.budget().await.unwrap();
     assert_eq!(b.limit_requests, Some(5));
     assert_eq!(b.limit_bytes, None);
+    // The Copy line follows the saved limits (Phase 4b G11).
+    let line = "PiDroid stops calling AI providers after 5 requests a day. This is not a limit in \
+                money. Change it in Settings \u{2192} Budgets.";
+    assert_eq!(b.budget_line, line);
+    assert_eq!(app.budget_line().await.unwrap(), line);
     assert!(
         serde_json::from_str::<Value>(&b.usage_json).is_ok(),
         "{}",

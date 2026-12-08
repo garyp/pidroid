@@ -9,6 +9,7 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'about_page.dart';
 import 'activity_page.dart';
 import 'backup_page.dart';
 import 'budget_page.dart';
@@ -119,6 +120,12 @@ class SettingsPage extends StatelessWidget {
         'Diagnostics',
         'Status, boot time and wake plan',
         (_) => DiagnosticsPage(gateway: gateway),
+      ),
+      (
+        Icons.info_outline,
+        'About',
+        'Version, known limits and notices',
+        (_) => AboutPage(host: host, gateway: gateway),
       ),
     ];
     return ListView(

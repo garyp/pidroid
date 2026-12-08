@@ -11,7 +11,7 @@ use common::{key_header, keyed_row, net, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::{GrantScope, GrantSpec, ManualClock, Target};
-use pidroid_core::gateway::{BudgetLimits, ModelBudget};
+use pidroid_core::gateway::{budget_line, BudgetLimits, ModelBudget};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
@@ -268,15 +268,56 @@ async fn lifted_cap() {
     assert_eq!(b.status().requests, 10);
 }
 
+/// W7 (`DESIGN`, Decision 25): a fresh budget allows 300 requests and 100 MiB a day.
 #[tokio::test]
-async fn byte_cap_and_defaults() {
+async fn default_limits_300_100mib() {
+    assert_eq!(
+        BudgetLimits::default(),
+        limits(Some(300), Some(104_857_600))
+    );
     let clock = Arc::new(ManualClock::new(NOON_UTC));
     let (b, _) = budget(&clock);
+    assert_eq!(b.status().limits, limits(Some(300), Some(100 << 20)));
+    for _ in 0..300 {
+        b.admit(0).unwrap();
+    }
+    let err = b.admit(0).unwrap_err();
+    assert!(err.to_string().starts_with("BudgetExceeded: "), "{err}");
+}
+
+/// The Copy line (Phase 4b G11, G18, F19) follows the saved limits: bytes shown as whole MB
+/// (bytes / 1,048,576, never rounded up to a decimal), either limit alone, or none.
+#[test]
+fn budget_line_follows_limits() {
+    let tail = "This is not a limit in money. Change it in Settings \u{2192} Budgets.";
     assert_eq!(
-        b.status().limits,
-        limits(Some(1_000), Some(1 << 30)),
-        "defaults"
+        budget_line(&BudgetLimits::default()),
+        format!("PiDroid stops calling AI providers after 300 requests or 100 MB a day. {tail}")
     );
+    assert_eq!(
+        budget_line(&limits(Some(1_500), Some(2 << 30))),
+        format!(
+            "PiDroid stops calling AI providers after 1,500 requests or 2,048 MB a day. {tail}"
+        )
+    );
+    assert_eq!(
+        budget_line(&limits(Some(1), None)),
+        format!("PiDroid stops calling AI providers after 1 request a day. {tail}")
+    );
+    assert_eq!(
+        budget_line(&limits(None, Some(100 << 20))),
+        format!("PiDroid stops calling AI providers after 100 MB a day. {tail}")
+    );
+    assert_eq!(
+        budget_line(&limits(None, None)),
+        "PiDroid has no daily limit on calls to AI providers. Change it in Settings \u{2192} Budgets."
+    );
+}
+
+#[tokio::test]
+async fn byte_cap() {
+    let clock = Arc::new(ManualClock::new(NOON_UTC));
+    let (b, _) = budget(&clock);
     b.set_limits(limits(None, Some(100))).unwrap();
     b.admit(50).unwrap();
     b.add_bytes(50);

@@ -13,10 +13,16 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/shield.dart';
 import 'settings_page.dart';
 
-/// Settings → Budgets: today's model requests and bytes against their limits, the session's
-/// spend per model (from the runtime's `usage_json`: plain text, never trusted), and the two
-/// daily limits (empty: unlimited) with **Save**. Holds the overlay shield ([CardShield]) on
-/// [host] while open (Decision 15, amended): saving raises a limit.
+/// Bytes in one MB of the Budgets field and the budget line (a MiB, `1 << 20`).
+const bytesPerMb = 1 << 20;
+
+/// Settings → Budgets: the budget line (Rust's `UiBudget.budgetLine`: what the saved limits stop,
+/// and that they are no limit in money), today's model requests and bytes against their limits,
+/// the session's spend per model (from the runtime's `usage_json`: plain text, never trusted),
+/// and the two daily limits (empty: unlimited) with **Save**: requests, and whole MB
+/// ([bytesPerMb] bytes each, so the line shows the field's number; preflight F19). Holds the
+/// overlay shield ([CardShield]) on [host] while open (Decision 15, amended): saving raises a
+/// limit.
 class BudgetPage extends StatefulWidget {
   const BudgetPage({super.key, required this.gateway, required this.host});
 
@@ -67,7 +73,10 @@ class _BudgetPageState extends State<BudgetPage> {
         _budget = b;
         if (fill) {
           _requests.text = b.limitRequests?.toString() ?? '';
-          _bytes.text = b.limitBytes?.toString() ?? '';
+          _bytes.text = switch (b.limitBytes) {
+            final bytes? => (bytes ~/ bytesPerMb).toString(),
+            null => '',
+          };
         }
       });
     } on UiError catch (e) {
@@ -81,9 +90,16 @@ class _BudgetPageState extends State<BudgetPage> {
   Future<void> _save() async {
     if (_busy) return;
     final requests = _limit(_requests.text);
-    final bytes = _limit(_bytes.text);
+    final mb = _limit(_bytes.text);
+    // Over this, the bytes would not fit Rust's i64.
+    const maxMb = 0x7fffffffffffffff ~/ bytesPerMb;
+    if (mb != null && mb > maxMb) {
+      setState(() => _error = 'Enter at most $maxMb MB, or leave it empty.');
+      return;
+    }
+    final bytes = mb == null ? null : mb * bytesPerMb;
     if ((requests == null && _requests.text.trim().isNotEmpty) ||
-        (bytes == null && _bytes.text.trim().isNotEmpty)) {
+        (mb == null && _bytes.text.trim().isNotEmpty)) {
       setState(() => _error = 'Enter a whole number, or leave it empty.');
       return;
     }
@@ -116,6 +132,8 @@ class _BudgetPageState extends State<BudgetPage> {
         padding: const EdgeInsets.all(16),
         children: [
           if (b != null) ...[
+            Text(b.budgetLine),
+            const SizedBox(height: 16),
             Text('Today (${b.day})', style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
             Text('Requests: ${of(b.requests, b.limitRequests)}'),
@@ -130,7 +148,7 @@ class _BudgetPageState extends State<BudgetPage> {
           const SizedBox(height: 8),
           for (final (controller, label) in [
             (_requests, 'Requests per day'),
-            (_bytes, 'Bytes per day'),
+            (_bytes, 'MB per day'),
           ]) ...[
             TextField(
               controller: controller,

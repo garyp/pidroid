@@ -10,6 +10,12 @@
 //! per metric per local day; a refusal adds one `BudgetCap` notice and one `Budget{level:"cap"}`
 //! audit row per local day (ruling S5), so Durable's retries of a refused request add neither.
 //!
+//! The cap covers AI providers only (preflight F2; `docs/release/known-limits.md`, "Spending"):
+//! an MCP endpoint's traffic (an ordinary `tools/call` included) and a `net:`-granted origin that
+//! no model route uses are not counted. A server and a provider never share an origin
+//! ([`crate::mcp::config`]), so no MCP hop is a provider's. The defaults are
+//! [`BudgetLimits::default`]; [`budget_line`] words them for Settings.
+//!
 //! Spend (tokens, cost) is not parsed here: it comes from Durable's `harness.usage()`
 //! ([`Agent::usage`](crate::agent::Agent::usage)).
 
@@ -34,13 +40,52 @@ pub struct BudgetLimits {
 }
 
 impl Default for BudgetLimits {
-    /// 1,000 requests and 1 GiB a day.
+    /// 300 requests and 100 MiB a day (`DESIGN` W7, Decision 25).
     fn default() -> Self {
         Self {
-            daily_requests: Some(1_000),
-            daily_bytes: Some(1 << 30),
+            daily_requests: Some(300),
+            daily_bytes: Some(100 << 20),
         }
     }
+}
+
+/// The line Settings shows on the Providers and Budgets pages and once after the first
+/// credential is saved (Copy; Phase 4b G11, G18): what the saved `limits` stop, and that they are
+/// no limit in money. Bytes show as whole MB, `bytes / 1,048,576` (the Budgets field stores whole
+/// MiB, F19), so the default shows `100 MB`.
+pub fn budget_line(limits: &BudgetLimits) -> String {
+    const CHANGE: &str = "Change it in Settings \u{2192} Budgets.";
+    let requests = limits.daily_requests.map(|n| match n {
+        1 => "1 request".to_string(),
+        n => format!("{} requests", grouped(n)),
+    });
+    let bytes = limits
+        .daily_bytes
+        .map(|n| format!("{} MB", grouped(n / (1 << 20))));
+    let what = match (requests, bytes) {
+        (Some(r), Some(b)) => format!("{r} or {b}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => {
+            return format!("PiDroid has no daily limit on calls to AI providers. {CHANGE}")
+        }
+    };
+    format!(
+        "PiDroid stops calling AI providers after {what} a day. This is not a limit in money. \
+         {CHANGE}"
+    )
+}
+
+/// `n` with a comma between each group of three digits (`1,500`).
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

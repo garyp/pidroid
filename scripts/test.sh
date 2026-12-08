@@ -146,7 +146,7 @@ echo "== core: agent and adversarial suites on the remote runtime =="
 # above), so the shipped path has the same agent-level and adversarial evidence (final review I1).
 PIDROID_TEST_RUNTIME=remote cargo nextest run -p pidroid-core --features test-hooks \
   --test turn --test agent_lifecycle --test retry --test ext_propose \
-  --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp
+  --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend
 
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
 # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
@@ -263,6 +263,10 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   fi
   # The Anytype bridge client is built locally once (not on Maven); tests run via a plain anytype-client.sh.
   "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests
+  # The About page's bundled files are current: the third-party notices (Rust, npm and the api-bridge-client license
+  # the line above keeps) and the copy of docs/release/known-limits.md (Phase 4b Task 2, G3, G21).
+  echo "== android: the About page's notices and known limits are current =="
+  node "$ROOT/scripts/gen-notices.mjs" --check
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
@@ -364,5 +368,6 @@ JS
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2
+  echo "SKIPPED: gen-notices --check (the About page's notices; it needs the Android section's anytype-client.sh)" >&2
   echo "== all non-Android steps passed; Android SKIPPED =="
 fi

@@ -10,13 +10,13 @@ use tokio::sync::watch;
 use crate::agent::{Agent, AgentError, SubmitOutcome};
 use crate::app::UI_OPEN_PREFIX;
 use crate::app::{model_unavailable, unavailable_model};
-use crate::app::{App, AppError, AppStatus};
+use crate::app::{App, AppError, AppStatus, McpKeys};
 use crate::broker::capability::card_unsafe;
 use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
-use crate::gateway::BudgetLimits;
+use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
 use crate::media::{MediaError, MediaKind};
 use crate::models::{check_choice, AgentChoice};
 use crate::policy::NoticeKind;
@@ -1376,19 +1376,53 @@ impl App {
     /// Today's model use, its limits and the session's spend. `usage_json` comes from the
     /// runtime (`harness.usage()`, model and tool names included): the UI renders it as
     /// untrusted plain text, never as Markdown or a link.
+    /// With no agent running (first run, before a key is saved), it reads the saved limits and
+    /// today's counts from the data dir, with `usage_json` `{}`.
     pub async fn budget(&self) -> Result<UiBudget, AppError> {
-        let slot = self.slot().await;
-        let agent = self.running(&slot)?;
-        let status = agent.budget().status();
-        let usage = agent.usage().await?;
+        let (status, usage) = {
+            let slot = self.slot().await;
+            match slot.as_ref() {
+                Some(agent) => (agent.budget().status(), agent.usage().await?.to_string()),
+                None => {
+                    drop(slot);
+                    (self.stored_budget_status().await?, "{}".to_owned())
+                }
+            }
+        };
         Ok(UiBudget {
             day: status.day,
             requests: to_i64(status.requests),
             bytes: to_i64(status.bytes),
             limit_requests: status.limits.daily_requests.map(to_i64),
             limit_bytes: status.limits.daily_bytes.map(to_i64),
-            usage_json: usage.to_string(),
+            budget_line: budget_line(&status.limits),
+            usage_json: usage,
         })
+    }
+
+    /// The Copy line for the saved daily limits ([`budget_line`]): what they stop, and that they
+    /// are no limit in money. [`Self::budget`] carries it as `UiBudget::budget_line`.
+    /// Works with no agent running, as [`Self::budget`] does.
+    pub async fn budget_line(&self) -> Result<String, AppError> {
+        {
+            let slot = self.slot().await;
+            if let Some(agent) = slot.as_ref() {
+                return Ok(budget_line(&agent.budget().status().limits));
+            }
+        }
+        Ok(budget_line(&self.stored_budget_status().await?.limits))
+    }
+
+    /// The budget status from the data dir: the running agent's if one booted meanwhile, else
+    /// read from the policy store, opened offline under the boot lock as sign-in does.
+    async fn stored_budget_status(&self) -> Result<BudgetStatus, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        if let Some(agent) = slot.as_ref() {
+            return Ok(agent.budget().status());
+        }
+        let keys = McpKeys::of(None, &self.cfg.agent)?;
+        Ok(ModelBudget::new(keys.policy().clone(), self.cfg.agent.clock.clone()).status())
     }
 
     /// Sets the daily model limits (`None`: no limit); they apply from the next request.

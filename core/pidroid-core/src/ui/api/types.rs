@@ -556,6 +556,9 @@ pub struct UiBudget {
     pub bytes: i64,
     pub limit_requests: Option<i64>,
     pub limit_bytes: Option<i64>,
+    /// The Copy line for the limits (Providers, Budgets, the first-save snackbar; trusted Rust
+    /// text): `PiDroid stops calling AI providers after 300 requests or 100 MB a day. …`.
+    pub budget_line: String,
     /// The session's spend as the runtime reports it (`harness.usage()`), as JSON.
     pub usage_json: String,
 }

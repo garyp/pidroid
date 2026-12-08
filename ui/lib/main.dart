@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import 'gateway/rust_gateway.dart';
 import 'home/surface_view.dart';
 import 'host.dart';
+import 'settings/about_page.dart';
 import 'shell.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -13,5 +15,7 @@ Future<void> main() async {
   await RustLib.init();
   // A surface that throws while it builds replaces only its own tile.
   ErrorWidget.builder = surfaceErrorWidgetBuilder(ErrorWidget.builder);
+  // Settings → About → Third-party notices: one entry per package (scripts/gen-notices.mjs).
+  LicenseRegistry.addLicense(bundledNotices);
   runApp(PidroidApp(gateway: RustGateway(), host: ChannelHost()));
 }

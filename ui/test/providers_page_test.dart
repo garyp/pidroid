@@ -149,6 +149,58 @@ void main() {
     expect(find.text('Remove key'), findsOneWidget);
   });
 
+  testWidgets('budget_line_under_key_field', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    expect(gateway.calls, contains('budget'));
+    expect(find.text(defaultBudgetLine), findsOneWidget);
+  });
+
+  testWidgets('first_key_snackbar_carries_budget_line', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    final field = find.widgetWithText(TextField, 'API key');
+    final inSnackBar = find.descendant(
+      of: find.byType(SnackBar),
+      matching: find.text(defaultBudgetLine),
+    );
+    // The first credential: the snackbar carries the budget line.
+    await tester.enterText(field, 'k');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    expect(find.text('Key saved.'), findsOneWidget);
+    expect(inSnackBar, findsOneWidget);
+    // Let it go, then save again: a key is stored now, so no line.
+    await tester.pump(const Duration(seconds: 9));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    await tester.enterText(field, 'k2');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    expect(find.text('Key saved.'), findsOneWidget);
+    expect(inSnackBar, findsNothing);
+  });
+
+  testWidgets('key_snackbar_plain_when_another_has_key', (tester) async {
+    final gateway = FakeGateway();
+    gateway.providerRows = [
+      gateway.providerRows[0],
+      withKey(gateway.providerRows[1], true),
+    ];
+    await _openAlpha(tester, gateway);
+    await tester.enterText(find.widgetWithText(TextField, 'API key'), 'k');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    expect(find.text('Key saved.'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.text(defaultBudgetLine),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets('builtin_page_helper_and_models_line', (tester) async {
     final gateway = FakeGateway();
     await _openAlpha(tester, gateway);

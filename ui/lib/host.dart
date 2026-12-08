@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'src/host_api.g.dart' as pigeon;
 
-export 'src/host_api.g.dart' show StagedFile;
+export 'src/host_api.g.dart' show AppVersion, StagedFile;
 
 /// What the Android host (`HostChannel.kt`) does for the UI over the Pigeon `PidroidHostApi`
 /// (`pigeons/host.dart`): routes, the `/shared` folders, backup, attachments and saving or
@@ -50,6 +50,9 @@ abstract interface class Host {
 
   /// Milliseconds since this process started.
   Future<int?> processUptimeMs();
+
+  /// This build's `versionName` and `versionCode` (Settings → About).
+  Future<pigeon.AppVersion> appVersion();
 
   /// Shows the photo picker ([media]) or the document picker and stages what the user picked
   /// (at most 8 files) in the host's staging directory; empty when the user backed out. Each
@@ -171,6 +174,9 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
 
   @override
   Future<int?> processUptimeMs() => _guard(_api.processUptimeMs);
+
+  @override
+  Future<pigeon.AppVersion> appVersion() => _guard(_api.appVersion);
 
   @override
   Future<List<pigeon.StagedFile>> pickAttachments({required bool media}) =>

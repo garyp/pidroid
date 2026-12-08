@@ -45,6 +45,8 @@ class FakeGateway implements Gateway {
   String nextPinId = 'srf_0000000000000000';
   List<UiGrant> nextGrants = [];
   List<UiAudit> nextActivity = [];
+
+  /// What [budget] answers; the defaults (300 requests, 100 MiB) when null.
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
   String nextInstructions = '';
@@ -495,6 +497,9 @@ class FakeGateway implements Gateway {
           day: '2026-11-27',
           requests: 0,
           bytes: 0,
+          limitRequests: 300,
+          limitBytes: 100 << 20,
+          budgetLine: defaultBudgetLine,
           usageJson: '{}',
         ),
   );
@@ -737,3 +742,8 @@ const openrouterMethods = [
   ),
   UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
 ];
+
+/// The Copy line for the default limits, as the core writes it (`gateway::budget_line`).
+const defaultBudgetLine =
+    'PiDroid stops calling AI providers after 300 requests or 100 MB a day. '
+    'This is not a limit in money. Change it in Settings \u2192 Budgets.';

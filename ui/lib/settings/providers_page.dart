@@ -125,7 +125,10 @@ class _ProvidersPageState extends State<ProvidersPage> {
 /// password field whose text goes straight to the core on **Save key** and is cleared at once
 /// (never stored or shown here), the helper `Sent only to <origin host>. <key help>`, and
 /// **Remove key** (only while the key is the stored method) after a confirm dialog; saving a key
-/// over a sign-in asks first. Then the line
+/// over a sign-in asks first. Under the key field, the budget line (Rust's `UiBudget.budgetLine`;
+/// Decision 26, preflight G11): what the saved daily limits stop, and that they are no limit in
+/// money. When a key or a sign-in is saved while no provider had a credential (the first
+/// credential), its snackbar carries that line too. Then the line
 /// `<n> models in PiDroid's built-in list`. After each action the page reads its row again.
 class BuiltinProviderPage extends StatefulWidget {
   const BuiltinProviderPage({
@@ -151,14 +154,56 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
   String? _error;
   bool _busy = false;
 
+  /// The budget line; `null` until read, or when it cannot be (PiDroid not running).
+  String? _budgetLine;
+
+  @override
+  void initState() {
+    super.initState();
+    _readBudgetLine();
+  }
+
+  Future<void> _readBudgetLine() async {
+    try {
+      final line = (await widget.gateway.budget()).budgetLine;
+      if (mounted) setState(() => _budgetLine = line);
+    } catch (_) {
+      // No line while the budget cannot be read; the page works without it.
+    }
+  }
+
+  /// Whether no provider has a credential yet: a save now is the first (the snackbar then
+  /// carries the budget line). `false` when the list cannot be read.
+  Future<bool> _noCredentialYet() async {
+    try {
+      return !(await widget.gateway.providers()).any((p) => p.hasKey);
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void dispose() {
     _field.dispose();
     super.dispose();
   }
 
-  void _tell(String text) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  /// A snackbar of [text]; with [budgetLine], the budget line under it, shown longer.
+  void _tell(String text, {bool budgetLine = false}) {
+    final line = budgetLine ? _budgetLine : null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: Duration(seconds: line == null ? 4 : 8),
+        content: line == null
+            ? Text(text)
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [Text(text), const SizedBox(height: 4), Text(line)],
+              ),
+      ),
+    );
+  }
 
   /// Reads this provider's row again.
   Future<void> _reload() async {
@@ -171,8 +216,13 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
     }
   }
 
-  /// Runs [action] (busy, errors shown on the page), then [done]'s snackbar and a reload.
-  Future<void> _run(Future<void> Function() action, String done) async {
+  /// Runs [action] (busy, errors shown on the page), then [done]'s snackbar (with the budget
+  /// line when [first]) and a reload.
+  Future<void> _run(
+    Future<void> Function() action,
+    String done, {
+    bool first = false,
+  }) async {
     setState(() {
       _busy = true;
       _error = null;
@@ -187,7 +237,11 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
       if (mounted) setState(() => _busy = false);
     }
     if (!mounted) return;
-    if (ok) _tell(done);
+    if (ok) {
+      if (first) await _readBudgetLine();
+      if (!mounted) return;
+      _tell(done, budgetLine: first);
+    }
     await _reload();
   }
 
@@ -201,7 +255,13 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
       return;
     }
     if (!mounted) return;
-    await _run(() => widget.gateway.setProviderKey(_p.id, key), 'Key saved.');
+    final first = await _noCredentialYet();
+    if (!mounted) return;
+    await _run(
+      () => widget.gateway.setProviderKey(_p.id, key),
+      'Key saved.',
+      first: first,
+    );
   }
 
   Future<void> _remove() async {
@@ -265,6 +325,8 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
     if (active != null && active != m.id) {
       if (!await _replace(active == 'api_key' ? 'key' : 'sign-in')) return;
     }
+    final first = await _noCredentialYet();
+    if (!mounted) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -308,7 +370,9 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
       if (mounted) setState(() => _busy = false);
     }
     if (!mounted) return;
-    _showResult(result);
+    if (first && result?.phase == UiSignInPhase.done) await _readBudgetLine();
+    if (!mounted) return;
+    _showResult(result, first: first);
     await _reload();
   }
 
@@ -328,12 +392,15 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
     }
   }
 
-  /// A finished sign-in's message: a snackbar (`Done`, `Cancelled`) or the section's error.
-  void _showResult(UiSignInState? state) {
+  /// A finished sign-in's message: a snackbar (`Done`, with the budget line when [first];
+  /// `Cancelled`) or the section's error.
+  void _showResult(UiSignInState? state, {bool first = false}) {
     final message = state?.message;
     if (state == null || message == null) return;
     switch (state.phase) {
-      case UiSignInPhase.done || UiSignInPhase.cancelled:
+      case UiSignInPhase.done:
+        _tell(message, budgetLine: first);
+      case UiSignInPhase.cancelled:
         _tell(message);
       case UiSignInPhase.failed || UiSignInPhase.timedOut:
         setState(() => _error = message);
@@ -439,6 +506,10 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
             ),
             onSubmitted: (_) => _save(),
           ),
+          if (_budgetLine case final line?) ...[
+            const SizedBox(height: 8),
+            Text(line, style: Theme.of(context).textTheme.bodySmall),
+          ],
           const SizedBox(height: 12),
           Wrap(
             alignment: WrapAlignment.end,

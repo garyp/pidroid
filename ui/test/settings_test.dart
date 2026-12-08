@@ -133,6 +133,7 @@ void main() {
         day: '2026-11-27',
         requests: 3,
         bytes: 2048,
+        budgetLine: defaultBudgetLine,
         usageJson:
             '{"models":{"anthropic/claude-x":{"input":120,"output":45,'
             '"cost":{"total":0.0123}}},"tools":{}}',
@@ -475,6 +476,7 @@ void main() {
       'Folders',
       'Backup',
       'Diagnostics',
+      'About',
     ]) {
       expect(find.text(title), findsOneWidget);
     }
