@@ -172,7 +172,10 @@ impl DenyReason {
     pub fn refused_capability(what: &str) -> &str {
         let rest = [Self::Default, Self::Grant, Self::Answer]
             .iter()
-            .find_map(|r| what.strip_prefix(r.text()).and_then(|x| x.strip_prefix(": ")))
+            .find_map(|r| {
+                what.strip_prefix(r.text())
+                    .and_then(|x| x.strip_prefix(": "))
+            })
             .unwrap_or(what);
         rest.split(' ').next().unwrap_or_default()
     }
@@ -219,13 +222,9 @@ pub enum GateVerdict {
         reason: DenyReason,
     },
     /// Park on this approval.
-    Ask {
-        approval_id: ApprovalId,
-    },
+    Ask { approval_id: ApprovalId },
     /// Fail with `CapabilityRequired`: [`MAX_PENDING`] approvals are pending already.
-    Required {
-        capability: String,
-    },
+    Required { capability: String },
 }
 
 /// Opens the `once` leases of tool call `task_id` that are not opened yet: their
@@ -317,7 +316,10 @@ pub(crate) enum Filed {
     Denied(DenyReason),
     /// It waits for the user on this approval; `created` when this call filed it (the
     /// approval list changed and the request is audited as `ApprovalRequested`).
-    Pending { id: ApprovalId, created: bool },
+    Pending {
+        id: ApprovalId,
+        created: bool,
+    },
     /// It asks, but [`MAX_PENDING`] approvals are pending already: no approval was filed.
     Full,
 }
@@ -637,7 +639,16 @@ impl Broker {
                     "SELECT task_id, tool, request_json, answer, local_network, \
                      pinned_ip IS NOT NULL FROM approvals WHERE id = ?1",
                     [&id.0],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
                 )
                 .optional()?;
             let Some((task_id, tool, rj, previous, local, pinned)) = row else {
@@ -711,7 +722,11 @@ impl Broker {
                                     op: DeviceOp::IntentsOpen,
                                 }) =>
                     {
-                        match args.get("url").and_then(Value::as_str).and_then(crate::device::http_origin) {
+                        match args
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .and_then(crate::device::http_origin)
+                        {
                             Some(origin) => Target::Origin(origin),
                             None => Target::Exact(Params::Device { args }),
                         }
@@ -1182,8 +1197,7 @@ mod tests {
             let v = check(&b, "t", tool, files_write());
             assert_eq!(v["verdict"], "invalid", "{tool:?}: {v}");
             assert_eq!(
-                v["detail"],
-                "tool name must be 1-64 characters of [A-Za-z0-9_.-]",
+                v["detail"], "tool name must be 1-64 characters of [A-Za-z0-9_.-]",
                 "{tool:?}"
             );
         }
@@ -1203,7 +1217,13 @@ mod tests {
             .gate("t", "write files. Also", std::slice::from_ref(&req), None)
             .unwrap();
         assert!(
-            matches!(&v, GateVerdict::Deny { reason: DenyReason::Default, .. }),
+            matches!(
+                &v,
+                GateVerdict::Deny {
+                    reason: DenyReason::Default,
+                    ..
+                }
+            ),
             "{v:?}"
         );
         assert!(matches!(
@@ -1223,7 +1243,12 @@ mod tests {
             "pi.codemode.models.classify",
             "pi.codemode.models.generateImages",
         ] {
-            let v = check(&b, tool, tool, json!({"kind": "model", "provider": "prov-a"}));
+            let v = check(
+                &b,
+                tool,
+                tool,
+                json!({"kind": "model", "provider": "prov-a"}),
+            );
             assert_eq!(v["verdict"], "allow", "{tool}: {v}");
         }
         let v = check(&b, "t", "pi.codemode.models.classify", files_write());

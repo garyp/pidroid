@@ -31,19 +31,17 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
-pub(crate) use approvals::{Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, DOMAIN_FOR_HOUR, REQUEST_GRANT, SITE_FOR_HOUR,
 };
-use capability::{
-    default_mode, CapabilityRequest, Defaults, Mode, Params,
-};
+pub(crate) use approvals::{Deliver, Filed};
+use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
-use grants::{request_from_json, request_json, Leases};
 pub(crate) use grants::{mode_str, validate_spec};
+use grants::{request_from_json, request_json, Leases};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
 use crate::egress::EgressError;
@@ -451,7 +449,8 @@ impl Broker {
             }
             let pass = {
                 let b = self.clone();
-                let (req, ext, call) = (req.clone(), ext.map(str::to_owned), call.map(str::to_owned));
+                let (req, ext, call) =
+                    (req.clone(), ext.map(str::to_owned), call.map(str::to_owned));
                 blocking(move || b.ask_pass(&req, ext.as_deref(), call.as_deref(), pin, may_file))
                     .await
                     .map_err(CapabilityError::Denied)?
@@ -555,7 +554,10 @@ impl Broker {
     /// answered (allow or deny; authorizing again decides), `CapabilityRequired:
     /// `[`ENDED_BEFORE_ANSWER`] when its call ended, it was cancelled, or the runtime closed.
     /// Counted in [`Broker::waiting_tasks`] while it waits; dropping the future stops waiting.
-    pub(crate) async fn wait_answer(self: &Arc<Self>, id: &ApprovalId) -> Result<(), CapabilityError> {
+    pub(crate) async fn wait_answer(
+        self: &Arc<Self>,
+        id: &ApprovalId,
+    ) -> Result<(), CapabilityError> {
         let ended = || CapabilityError::Required(ENDED_BEFORE_ANSWER.into());
         let read = || {
             let (b, id) = (self.clone(), id.clone());
@@ -609,15 +611,16 @@ impl Broker {
         let now = self.clock.now_ms();
         let (b, id) = (self.clone(), id.clone());
         blocking(move || {
-            b.policy.with_tx(|tx| {
-                tx.execute(
-                    "UPDATE grants SET expires_ms = ?2 WHERE approval = ?1 AND scope = 'once' \
+            b.policy
+                .with_tx(|tx| {
+                    tx.execute(
+                        "UPDATE grants SET expires_ms = ?2 WHERE approval = ?1 AND scope = 'once' \
                      AND expires_ms IS NULL AND consumed = 0",
-                    rusqlite::params![id.0, (now + LEASE_MS) as i64],
-                )?;
-                Ok(())
-            })
-            .map_err(|e| CapabilityError::Denied(format!("{}: {e}", id.0)))
+                        rusqlite::params![id.0, (now + LEASE_MS) as i64],
+                    )?;
+                    Ok(())
+                })
+                .map_err(|e| CapabilityError::Denied(format!("{}: {e}", id.0)))
         })
         .await
         .map_err(CapabilityError::Denied)?
@@ -692,7 +695,11 @@ impl Broker {
     /// call waits on must not let an answer run anything.
     fn abandon(&self, id: &ApprovalId) {
         if self.closing.load(Ordering::SeqCst)
-            || self.lock_waiters().by_key.values().any(|w| w.approval == *id)
+            || self
+                .lock_waiters()
+                .by_key
+                .values()
+                .any(|w| w.approval == *id)
         {
             return;
         }
@@ -812,7 +819,10 @@ impl Broker {
         let Some(task) = self.lease_task(call) else {
             return Ok(None);
         };
-        match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(req))) {
+        match self
+            .policy
+            .with_tx(|tx| stored_pin(tx, &task, &request_json(req)))
+        {
             Ok(StoredPin::Public) => Ok(None),
             Ok(StoredPin::Pinned(pin)) => Ok(Some(pin)),
             Ok(StoredPin::Unpinned) => Err(EgressError::CapabilityDenied(format!(
@@ -906,7 +916,11 @@ impl Broker {
         let mut grant = decided(pinned)?;
         // Fail closed: before a `Subdomains` grant allows a request of a task, a pin stored on
         // the task's approval for it counts though the caller gave none.
-        if !pinned && grant.as_ref().is_some_and(|g| g.target == Target::Subdomains) {
+        if !pinned
+            && grant
+                .as_ref()
+                .is_some_and(|g| g.target == Target::Subdomains)
+        {
             if let Some(task) = leases.task() {
                 if self.hop_pin(c, task, req)? != StoredPin::Public {
                     grant = decided(true)?;
@@ -1184,7 +1198,10 @@ mod tests {
             res.err().map(|e| matches!(e, AskPass::Wait(_)))
         );
         assert!(b.pending().unwrap().is_empty());
-        assert!(b.policy.notices().unwrap().is_empty(), "a live call adds no notice");
+        assert!(
+            b.policy.notices().unwrap().is_empty(),
+            "a live call adds no notice"
+        );
     }
 
     async fn ask_aborted(b: &Arc<Broker>, task: &str, abort: &str, path: &str) {
@@ -1192,7 +1209,10 @@ mod tests {
         let mut waiting = b.subscribe_waiting();
         let asker = {
             let (b, abort, req) = (b.clone(), abort.to_owned(), files_write(path));
-            tokio::spawn(async move { b.ask_until(&req, None, Some(&lease), None, Some(&abort)).await })
+            tokio::spawn(async move {
+                b.ask_until(&req, None, Some(&lease), None, Some(&abort))
+                    .await
+            })
         };
         let task = task.to_owned();
         tokio::time::timeout(
@@ -1229,7 +1249,13 @@ mod tests {
         b.abort_host_call("early");
         let lease = live(&b, "t1");
         let err = b
-            .ask_until(&files_write("/files/a"), None, Some(&lease), None, Some("early"))
+            .ask_until(
+                &files_write("/files/a"),
+                None,
+                Some(&lease),
+                None,
+                Some("early"),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, CapabilityError::Required(m) if m == ABORTED_BEFORE_ANSWER));

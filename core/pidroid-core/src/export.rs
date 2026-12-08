@@ -58,14 +58,14 @@ use walkdir::WalkDir;
 use crate::broker::capability::Defaults;
 use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
-    roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
-    EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING,
-    MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED,
+    roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX, EXT_STAGING,
+    INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
+    RESTORE_STAGING, SKILLS_RECORD, SWAPPED,
 };
 use crate::mcp::config::MAX_CONFIG_BYTES;
+use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
 use crate::skills::MAX_RECORD_BYTES;
-use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
 /// The archive format this build writes and restores.
 pub const FORMAT: u64 = 2;

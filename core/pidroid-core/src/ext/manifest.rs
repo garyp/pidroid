@@ -27,8 +27,8 @@ use serde_json::{Map, Value};
 
 use super::snapshot::{check_path, snapshot_key};
 use crate::broker::capability::{
-    is_identifier, normalize_origin, parse_http_url, Capability, CapabilityRequest, DeviceOp,
-    FsOp, Mount, Params,
+    is_identifier, normalize_origin, parse_http_url, Capability, CapabilityRequest, DeviceOp, FsOp,
+    Mount, Params,
 };
 
 /// Most entries in `pidroid.extensions`.
@@ -87,7 +87,10 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
         ));
     }
     let description = string(&top, "description", "description")?.map(str::to_owned);
-    if top.get("pi").is_some_and(|pi| pi.get("extensions").is_some()) {
+    if top
+        .get("pi")
+        .is_some_and(|pi| pi.get("extensions").is_some())
+    {
         return Err(
             "pi.extensions: PiDroid does not read it; list the entries in pidroid.extensions"
                 .into(),
@@ -197,8 +200,7 @@ fn resource_entries(field: &str, v: Option<&Value>, max: usize) -> Result<Vec<St
 /// `^[a-z0-9-]{1,64}$`.
 pub(crate) fn is_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
@@ -208,16 +210,14 @@ pub(crate) fn is_version(s: &str) -> bool {
     (1..=32).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && !s.ends_with(".tmp")
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
 }
 
 /// A tool name, as model APIs accept them: `^[A-Za-z0-9_-]{1,64}$`.
 fn is_tool_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
@@ -235,7 +235,11 @@ fn mcp_reserved(field: &str, tool: &str) -> Result<(), String> {
 }
 
 /// `obj[key]` as a string; `None` when absent.
-fn string<'a>(obj: &'a Map<String, Value>, key: &str, field: &str) -> Result<Option<&'a str>, String> {
+fn string<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    field: &str,
+) -> Result<Option<&'a str>, String> {
     match obj.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
@@ -348,8 +352,7 @@ fn is_placeholder(s: &str) -> bool {
     s.strip_prefix("{args.")
         .and_then(|k| k.strip_suffix('}'))
         .is_some_and(|k| {
-            (1..=64).contains(&k.len())
-                && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
 }
 
@@ -426,14 +429,18 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
             let mount = match field("mount", false)? {
                 Some(f) => {
                     let m = f.literal().unwrap_or_default();
-                    Some(Mount::parse(m).ok_or_else(|| {
-                        bad("mount", format!("unknown mount {m:?}"))
-                    })?)
+                    Some(
+                        Mount::parse(m)
+                            .ok_or_else(|| bad("mount", format!("unknown mount {m:?}")))?,
+                    )
                 }
                 None => None,
             };
-            let o = field("op", false)?.and_then(|f| f.literal()).unwrap_or_default();
-            let op = FsOp::parse(o).ok_or_else(|| bad("op", format!("{o:?} is not read or write")))?;
+            let o = field("op", false)?
+                .and_then(|f| f.literal())
+                .unwrap_or_default();
+            let op =
+                FsOp::parse(o).ok_or_else(|| bad("op", format!("{o:?} is not read or write")))?;
             if let Some(path) = field("path", true)?.and_then(|f| f.literal()) {
                 fs_path(mount, op, path).map_err(|e| bad("path", e))?;
             }
@@ -443,7 +450,10 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
             let method = field("method", true)?;
             let url = field("url", true)?;
             if origin.is_none() && url.is_none() {
-                return Err(bad("origin", "missing (give an origin, a url or both)".into()));
+                return Err(bad(
+                    "origin",
+                    "missing (give an origin, a url or both)".into(),
+                ));
             }
             if method.is_some() && url.is_none() {
                 return Err(bad("method", "a method needs a url".into()));
@@ -473,9 +483,14 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
             }
         }
         "device" => {
-            let o = field("op", false)?.and_then(|f| f.literal()).unwrap_or_default();
+            let o = field("op", false)?
+                .and_then(|f| f.literal())
+                .unwrap_or_default();
             let op = DeviceOp::parse(o).ok_or_else(|| {
-                bad("op", format!("{o:?} is not share, intents.open or notify.post"))
+                bad(
+                    "op",
+                    format!("{o:?} is not share, intents.open or notify.post"),
+                )
             })?;
             let args = match obj.get("args") {
                 None => Value::Object(Map::new()),
@@ -517,7 +532,10 @@ fn identifier<'a>(
 ) -> Result<(), String> {
     if let Some(s) = field(key, true)?.and_then(|f| f.literal()) {
         if !is_identifier(s) {
-            return Err(bad(key, format!("{s:?} is not 1-128 characters of [A-Za-z0-9._-]")));
+            return Err(bad(
+                key,
+                format!("{s:?} is not 1-128 characters of [A-Za-z0-9._-]"),
+            ));
         }
     }
     Ok(())
@@ -538,7 +556,14 @@ fn nested_literal(field: &str, v: &Value) -> Result<(), String> {
 /// A literal `fs` path: absolute, and inside `mount`, or inside some mount when `mount` is
 /// omitted (the runtime derives it the same way).
 fn fs_path(mount: Option<Mount>, op: FsOp, path: &str) -> Result<(), String> {
-    let request = |mount| CapabilityRequest::new(Capability::Fs { mount, op }, Params::Fs { path: path.to_owned() });
+    let request = |mount| {
+        CapabilityRequest::new(
+            Capability::Fs { mount, op },
+            Params::Fs {
+                path: path.to_owned(),
+            },
+        )
+    };
     if let Some(m) = mount {
         return request(m).map(drop).map_err(|e| e.0);
     }

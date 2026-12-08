@@ -8,33 +8,34 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
 
 use crate::agent::{Agent, AgentError, SubmitOutcome};
+use crate::app::UI_OPEN_PREFIX;
+use crate::app::{model_unavailable, unavailable_model};
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::capability::card_unsafe;
-use crate::runtime::RuntimeError;
-use crate::app::UI_OPEN_PREFIX;
 use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
-use crate::media::{MediaError, MediaKind};
-use crate::app::{model_unavailable, unavailable_model};
-use crate::models::{check_choice, AgentChoice};
-use crate::providers::is_provider_secret;
-use crate::policy::NoticeKind;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
-use crate::gateway::BudgetLimits;
-use crate::surfaces::read_home;
 use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
-use crate::ui::api::types::{
-    UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
-    UiMedia, UiOpenLink,
-    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
-    UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
-    UiExportFile, UiImport, UiImportResult,
-};
-use crate::ui::conversation::{
-    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
-};
+use crate::gateway::BudgetLimits;
+use crate::media::{MediaError, MediaKind};
+use crate::models::{check_choice, AgentChoice};
+use crate::policy::NoticeKind;
+use crate::providers::is_provider_secret;
+use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
+use crate::surfaces::read_home;
+use crate::ui::api::types::{
+    UiAudit, UiBudget, UiCapabilityChange, UiConversation, UiConversationMeta, UiExportFile,
+    UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
+    UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink,
+    UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate,
+    UiToolView,
+};
 use crate::ui::attachments;
+use crate::ui::conversation::{
+    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush,
+    EARLIER_PAGE, MAX_TITLE_BYTES,
+};
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
 
@@ -56,13 +57,19 @@ impl App {
     pub async fn tool_views(&self) -> Arc<Vec<UiToolView>> {
         let builtins = crate::a2ui::tool_views();
         let slot = self.agent.read().await;
-        let Some(agent) = slot.as_ref().filter(|_| self.status() == AppStatus::Running) else {
+        let Some(agent) = slot
+            .as_ref()
+            .filter(|_| self.status() == AppStatus::Running)
+        else {
             return builtins;
         };
         let store = agent.extensions().clone();
         let key = (Arc::as_ptr(&store) as usize, store.generation());
-        if let Some((ptr, generation, views)) =
-            self.tool_views.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        if let Some((ptr, generation, views)) = self
+            .tool_views
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
         {
             if (*ptr, *generation) == key {
                 return views.clone();
@@ -284,7 +291,9 @@ impl ConvFeed {
         if let Some(entries) = &push.entries {
             if !st.merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
                 st.merged = Some(entries.clone());
-                changed |= st.holder.merge_window(push.before.clone(), entries.to_vec());
+                changed |= st
+                    .holder
+                    .merge_window(push.before.clone(), entries.to_vec());
             }
         }
         if changed {
@@ -617,7 +626,10 @@ impl App {
     /// The conversation a submission goes to, read once (preflight P1): the one asked for or
     /// shown, else the one `agent` shows; never root's (`Invalid`).
     pub(crate) fn resolve_target(&self, agent: &crate::agent::Agent) -> Result<String, AppError> {
-        match self.submit_target().or_else(|| agent.selected_conversation()) {
+        match self
+            .submit_target()
+            .or_else(|| agent.selected_conversation())
+        {
             Some(id) if visible_conversation_id(&id) => Ok(id),
             _ => Err(AppError::Invalid("no conversation is shown".into())),
         }
@@ -657,8 +669,14 @@ impl App {
         template: Option<String>,
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
-        self.submit_with(text, &id, &attachments, skill.as_deref(), template.as_deref())
-            .await
+        self.submit_with(
+            text,
+            &id,
+            &attachments,
+            skill.as_deref(),
+            template.as_deref(),
+        )
+        .await
     }
 
     /// The prompt templates for the composer's Prompts section
@@ -776,7 +794,13 @@ impl App {
         let id = prefixed_id("act_")?;
         let slot = self.slot().await;
         self.running(&slot)?
-            .submit_ui_message(conversation.as_deref(), &m.surface_key, &message, &id, render)
+            .submit_ui_message(
+                conversation.as_deref(),
+                &m.surface_key,
+                &message,
+                &id,
+                render,
+            )
             .await
             .map_err(not_found)
     }
@@ -796,7 +820,9 @@ impl App {
             .await
         {
             Ok(_) => Ok(()),
-            Err(AgentError::Runtime(RuntimeError::Js(m))) if js_message(&m).starts_with("Busy:") => {
+            Err(AgentError::Runtime(RuntimeError::Js(m)))
+                if js_message(&m).starts_with("Busy:") =>
+            {
                 Err(AppError::Invalid(RETRY_BUSY.into()))
             }
             Err(AgentError::Runtime(RuntimeError::Js(m)))
@@ -822,7 +848,9 @@ impl App {
                 .iter()
                 .find(|n| n.id == id)
                 .and_then(|n| notice_conversation(n).map(str::to_owned))
-                .ok_or_else(|| AppError::Invalid("only a failed-run notice can be retried".into()))?
+                .ok_or_else(|| {
+                    AppError::Invalid("only a failed-run notice can be retried".into())
+                })?
         };
         let res = match self.retry_conversation(&conversation).await {
             Err(AppError::Invalid(m)) if m == RETRY_BUSY => return Err(AppError::Invalid(m)),
@@ -885,9 +913,18 @@ impl App {
         };
         let vfs_root = self.vfs_root();
         let clock = self.cfg.agent.clock.clone();
-        let (conversation, name, src) = (conversation_id.to_owned(), name.to_owned(), src.to_owned());
+        let (conversation, name, src) =
+            (conversation_id.to_owned(), name.to_owned(), src.to_owned());
         tokio::task::spawn_blocking(move || {
-            attachments::import(&vfs_root, &staging, clock.as_ref(), kind, &conversation, &name, &src)
+            attachments::import(
+                &vfs_root,
+                &staging,
+                clock.as_ref(),
+                kind,
+                &conversation,
+                &name,
+                &src,
+            )
         })
         .await
         .map_err(|e| AppError::Io(format!("import: {e}")))?
@@ -898,7 +935,10 @@ impl App {
 const LINK_TOOL: &str = "openUrl";
 
 /// Opens the link of `req` (a validated `device:intents.open` request) on the platform.
-async fn open_on_device(agent: &crate::agent::Agent, req: &CapabilityRequest) -> Result<(), AppError> {
+async fn open_on_device(
+    agent: &crate::agent::Agent,
+    req: &CapabilityRequest,
+) -> Result<(), AppError> {
     let device = agent
         .device()
         .ok_or_else(|| AppError::Failed("This device cannot open links.".into()))?;
@@ -962,7 +1002,6 @@ pub const MAX_CALL_ID: usize = 256;
 /// A tool view's surface key: this and the call id.
 const TOOL_KEY_PREFIX: &str = "tool:";
 
-
 /// The longest tool view surface key after `tool:`: the item's entry id (at most 16 digits),
 /// `:` and its call id (a tool item's key, `ui::conversation`).
 const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
@@ -1004,7 +1043,9 @@ fn check_ui_message(json: &str, surface_key: &str) -> Result<serde_json::Value, 
                 .and_then(|n| n.as_str())
                 .is_some_and(|n| n.len() <= MAX_ACTION_NAME);
             if !name_ok {
-                return invalid(&format!("action has a name of at most {MAX_ACTION_NAME} bytes"));
+                return invalid(&format!(
+                    "action has a name of at most {MAX_ACTION_NAME} bytes"
+                ));
             }
             if !a.get("context").is_some_and(|c| c.is_object()) {
                 return invalid("action has an object context");
@@ -1199,12 +1240,14 @@ impl App {
     pub async fn media(&self, src: &str, kind: MediaKind) -> Result<UiMedia, AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
-        let staged = crate::media::stage(agent, src, kind).await.map_err(|e| match e {
-            MediaError::Refused(capability) => AppError::Refused(capability),
-            MediaError::TooLarge => AppError::LimitExceeded("too large to show".into()),
-            MediaError::WrongType(why) => AppError::Invalid(why),
-            MediaError::Failed(why) => AppError::Failed(why),
-        })?;
+        let staged = crate::media::stage(agent, src, kind)
+            .await
+            .map_err(|e| match e {
+                MediaError::Refused(capability) => AppError::Refused(capability),
+                MediaError::TooLarge => AppError::LimitExceeded("too large to show".into()),
+                MediaError::WrongType(why) => AppError::Invalid(why),
+                MediaError::Failed(why) => AppError::Failed(why),
+            })?;
         Ok(UiMedia {
             path: staged.path.to_string_lossy().into_owned(),
             mime: staged.mime,
@@ -1457,7 +1500,11 @@ impl App {
     /// installed but off, with its error in Settings and an `ExtensionFailed` notice, the
     /// previous version stays active, and this is [`AppError::Failed`] with the reason. An
     /// unknown or answered proposal is [`AppError::Invalid`].
-    pub async fn answer_extension_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
+    pub async fn answer_extension_proposal(
+        &self,
+        id: String,
+        install: bool,
+    ) -> Result<(), AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let store = agent.extensions().clone();
@@ -1631,7 +1678,8 @@ impl App {
     /// ([`crate::skills::Skills::answer_proposal`]); otherwise it is dropped. A proposal no
     /// longer waiting is refused.
     pub async fn answer_skill_proposal(&self, id: String, add: bool) -> Result<(), AppError> {
-        self.on_skills(add, move |s| s.answer_proposal(&id, add)).await
+        self.on_skills(add, move |s| s.answer_proposal(&id, add))
+            .await
     }
 
     /// Turns skill `key` on or off (it must have been reviewed). Trusted UI only.
@@ -1752,10 +1800,7 @@ impl App {
         let bindings = agent.secret_bindings();
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
-            notices: notices
-                .iter()
-                .map(|n| notice_view(n, &bindings))
-                .collect(),
+            notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
         };
@@ -1781,7 +1826,10 @@ impl App {
             }
         }
         let cards: Vec<UiExtensionProposal> = match store.proposals() {
-            Ok(p) => p.iter().filter_map(|(id, card)| proposal_view(id, card)).collect(),
+            Ok(p) => p
+                .iter()
+                .filter_map(|(id, card)| proposal_view(id, card))
+                .collect(),
             Err(e) => {
                 log::error!(target: LOG, "reading the extension proposals: {e}");
                 return Vec::new();
@@ -1940,10 +1988,16 @@ mod tests {
             run_failure(&js("Error: Unanswered: model_error: Server Busy")).as_deref(),
             Some("model_error: Server Busy")
         );
-        assert_eq!(run_failure(&js("Unanswered: faulted")).as_deref(), Some("faulted"));
+        assert_eq!(
+            run_failure(&js("Unanswered: faulted")).as_deref(),
+            Some("faulted")
+        );
         assert_eq!(run_failure(&js("Error: Busy: Unanswered: x")), None);
         assert_eq!(run_failure(&js("Error: NotFound: no conversation 7")), None);
-        assert_eq!(run_failure(&AppError::Invalid("Unanswered: x".into())), None);
+        assert_eq!(
+            run_failure(&AppError::Invalid("Unanswered: x".into())),
+            None
+        );
     }
 
     /// Only the JS error's leading text names a refusal: provider text inside another error

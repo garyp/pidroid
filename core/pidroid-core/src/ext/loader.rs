@@ -357,7 +357,8 @@ impl ModuleSource for ExtModules {
         }
         let generated = map.specs.contains_key(base)
             || self.is_test_spec(base)
-            || split_pidroid(base).is_some_and(|(m, n)| map.pidroid.contains_key(m) && self.has_name(n));
+            || split_pidroid(base)
+                .is_some_and(|(m, n)| map.pidroid.contains_key(m) && self.has_name(n));
         if generated && name == "agent" {
             return Ok(name.to_string());
         }
@@ -392,7 +393,11 @@ impl ExtModules {
         } else if let Some((m, ext)) = split_pidroid(name) {
             if let Some(keys) = map.pidroid.get(m).filter(|_| self.has_name(ext)) {
                 // The sandbox gets the mock, which makes no host call.
-                let bind = if self.sandbox { "pidroidMock" } else { "pidroidBind" };
+                let bind = if self.sandbox {
+                    "pidroidMock"
+                } else {
+                    "pidroidBind"
+                };
                 return Ok(format!(
                     "import {{ {bind} }} from \"agent\";\nexport const {{ {} }} = {bind}({}, {});\n",
                     keys.join(", "),
@@ -440,12 +445,18 @@ impl KnownExtensions {
 
     /// Whether the current runtime loaded installed extension `name`.
     pub fn contains(&self, name: &str) -> bool {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).contains(name)
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(name)
     }
 
     /// Removes extension `name` (turned off by the user).
     pub fn remove(&self, name: &str) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(name);
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
     }
 
     /// `ext` if it names a built-in or a loaded extension, else
@@ -453,14 +464,24 @@ impl KnownExtensions {
     pub fn check<'a>(&self, ext: Option<&'a str>) -> Result<&'a str, String> {
         let known = ext.filter(|e| {
             builtin_extensions().contains_key(*e)
-                || self.0.read().unwrap_or_else(|e| e.into_inner()).contains(*e)
+                || self
+                    .0
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(*e)
         });
         known.ok_or_else(|| {
             let shown: String = ext
                 .unwrap_or("(none)")
                 .chars()
                 .take(64)
-                .map(|c| if crate::broker::capability::card_unsafe(c) { '\u{FFFD}' } else { c })
+                .map(|c| {
+                    if crate::broker::capability::card_unsafe(c) {
+                        '\u{FFFD}'
+                    } else {
+                        c
+                    }
+                })
                 .collect();
             format!("BadHandle: unknown extension {shown}")
         })
@@ -477,9 +498,14 @@ mod tests {
         m.add(Prepared(Version {
             name: "greeter".into(),
             version: "1.0.0".into(),
-            js: [js("index.ts"), js("lib/a.ts"), js("lib/b/index.js"), js("c.js")]
-                .into_iter()
-                .collect(),
+            js: [
+                js("index.ts"),
+                js("lib/a.ts"),
+                js("lib/b/index.js"),
+                js("c.js"),
+            ]
+            .into_iter()
+            .collect(),
             entries: vec!["index.ts".into()],
             test: None,
         }));
@@ -491,20 +517,36 @@ mod tests {
     #[test]
     fn relative_imports_stay_inside() {
         let m = modules();
-        assert_eq!(m.resolve(BASE, "./lib/a.ts").unwrap(), "ext:greeter@1.0.0/lib/a.ts");
-        assert_eq!(m.resolve(BASE, "./lib/a").unwrap(), "ext:greeter@1.0.0/lib/a.ts");
-        assert_eq!(m.resolve(BASE, "./lib/b").unwrap(), "ext:greeter@1.0.0/lib/b/index.js");
+        assert_eq!(
+            m.resolve(BASE, "./lib/a.ts").unwrap(),
+            "ext:greeter@1.0.0/lib/a.ts"
+        );
+        assert_eq!(
+            m.resolve(BASE, "./lib/a").unwrap(),
+            "ext:greeter@1.0.0/lib/a.ts"
+        );
+        assert_eq!(
+            m.resolve(BASE, "./lib/b").unwrap(),
+            "ext:greeter@1.0.0/lib/b/index.js"
+        );
         assert_eq!(
             m.resolve("ext:greeter@1.0.0/lib/a.ts", "../c").unwrap(),
             "ext:greeter@1.0.0/c.js"
         );
-        for escape in ["../x.ts", "./../../greeter/1.0.0/index.ts", "../pidroid-debug-eval-0"] {
+        for escape in [
+            "../x.ts",
+            "./../../greeter/1.0.0/index.ts",
+            "../pidroid-debug-eval-0",
+        ] {
             assert_eq!(
                 m.resolve(BASE, escape).unwrap_err(),
                 format!("import {escape} escapes the extension")
             );
         }
-        assert!(m.resolve(BASE, "./missing").unwrap_err().contains("no such file"));
+        assert!(m
+            .resolve(BASE, "./missing")
+            .unwrap_err()
+            .contains("no such file"));
     }
 
     #[test]
@@ -514,7 +556,10 @@ mod tests {
             m.resolve(BASE, "@earendil-works/pi-durable").unwrap(),
             "@earendil-works/pi-durable"
         );
-        assert_eq!(m.resolve(BASE, "pidroid:device").unwrap(), "pidroid:device@greeter");
+        assert_eq!(
+            m.resolve(BASE, "pidroid:device").unwrap(),
+            "pidroid:device@greeter"
+        );
         for refused in [
             "agent",
             "pidroid:device@other",
@@ -528,16 +573,28 @@ mod tests {
             "",
         ] {
             let e = m.resolve(BASE, refused).unwrap_err();
-            assert!(e.starts_with(&format!("unknown import {refused} (available: ")), "{e}");
+            assert!(
+                e.starts_with(&format!("unknown import {refused} (available: ")),
+                "{e}"
+            );
         }
         // Generated modules import the bundle; nothing else does.
-        assert_eq!(m.resolve("install:greeter@1.0.0", "agent").unwrap(), "agent");
         assert_eq!(
-            m.resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/index.ts").unwrap(),
+            m.resolve("install:greeter@1.0.0", "agent").unwrap(),
+            "agent"
+        );
+        assert_eq!(
+            m.resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
+                .unwrap(),
             "ext:greeter@1.0.0/index.ts"
         );
-        assert!(m.resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/c.js").is_err());
-        assert_eq!(m.resolve("pidroid:device@greeter", "agent").unwrap(), "agent");
+        assert!(m
+            .resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/c.js")
+            .is_err());
+        assert_eq!(
+            m.resolve("pidroid:device@greeter", "agent").unwrap(),
+            "agent"
+        );
         assert_eq!(m.resolve("@a2ui/agent", "agent").unwrap(), "agent");
         assert!(m.resolve("pidroid:device@other", "agent").is_err());
         for base in ["<input>", "null", "", "agent", "ext:other@1.0.0/index.ts"] {
@@ -550,15 +607,33 @@ mod tests {
     fn generated_modules() {
         let m = modules();
         let install = m.source("install:greeter@1.0.0").unwrap();
-        assert!(install.contains("import * as e0 from \"ext:greeter@1.0.0/index.ts\";"), "{install}");
+        assert!(
+            install.contains("import * as e0 from \"ext:greeter@1.0.0/index.ts\";"),
+            "{install}"
+        );
         assert!(install.contains("installExtension(\"greeter\", \"1.0.0\", [e0], capabilities)"));
         let device = m.source("pidroid:device@greeter").unwrap();
-        assert!(device.contains("pidroidBind(\"device\", \"greeter\")"), "{device}");
-        assert!(device.contains("export const { ext, share, notify, open }"), "{device}");
+        assert!(
+            device.contains("pidroidBind(\"device\", \"greeter\")"),
+            "{device}"
+        );
+        assert!(
+            device.contains("export const { ext, share, notify, open }"),
+            "{device}"
+        );
         assert!(m.source("pidroid:device@other").is_err());
         let durable = m.source("@earendil-works/pi-durable").unwrap();
-        assert!(durable.contains("ToolTask") && durable.contains("defineExtension"), "{durable}");
-        for refused in ["agent", "pidroid-host-check", "ext:greeter@1.0.0/missing.ts", "fs", "install:x@1"] {
+        assert!(
+            durable.contains("ToolTask") && durable.contains("defineExtension"),
+            "{durable}"
+        );
+        for refused in [
+            "agent",
+            "pidroid-host-check",
+            "ext:greeter@1.0.0/missing.ts",
+            "fs",
+            "install:x@1",
+        ] {
             assert!(m.source(refused).is_err(), "{refused}");
         }
     }
@@ -577,7 +652,10 @@ mod tests {
         };
         // The agent runtime refuses test specs and test modules.
         let agent = ExtModules::new();
-        assert_eq!(agent.add_test(version(), "./test.ts").unwrap_err(), "tests run only in the sandbox");
+        assert_eq!(
+            agent.add_test(version(), "./test.ts").unwrap_err(),
+            "tests run only in the sandbox"
+        );
         agent.add(version());
         let e = agent.resolve(BASE, "vitest").unwrap_err();
         assert!(e.starts_with("unknown import vitest (available: "), "{e}");
@@ -590,7 +668,10 @@ mod tests {
             m.add_test(version(), "./README.md").unwrap_err(),
             "test README.md is not a .ts, .js or .mjs file of the extension"
         );
-        assert_eq!(m.add_test(version(), "./test.ts").unwrap(), "test:greeter@1.0.0");
+        assert_eq!(
+            m.add_test(version(), "./test.ts").unwrap(),
+            "test:greeter@1.0.0"
+        );
         let run = m.source("test:greeter@1.0.0").unwrap();
         assert_eq!(
             run,
@@ -598,12 +679,19 @@ mod tests {
         );
         assert_eq!(m.resolve("test:greeter@1.0.0", "agent").unwrap(), "agent");
         assert_eq!(
-            m.resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/test.ts").unwrap(),
+            m.resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/test.ts")
+                .unwrap(),
             "ext:greeter@1.0.0/test.ts"
         );
-        assert!(m.resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/index.ts").is_err());
+        assert!(m
+            .resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
+            .is_err());
         assert!(m.resolve("test:other@1.0.0", "agent").is_err());
-        for spec in ["vitest", "@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux"] {
+        for spec in [
+            "vitest",
+            "@earendil-works/pi-ai/models",
+            "@earendil-works/pi-ai/providers/faux",
+        ] {
             assert_eq!(m.resolve("ext:greeter@1.0.0/test.ts", spec).unwrap(), spec);
             assert_eq!(m.resolve(spec, "agent").unwrap(), "agent");
             assert!(m.resolve(spec, "./x").is_err());
@@ -611,11 +699,20 @@ mod tests {
         }
         let vitest = m.source("vitest").unwrap();
         assert!(vitest.contains("testModules[\"vitest\"]"), "{vitest}");
-        assert!(vitest.contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"), "{vitest}");
+        assert!(
+            vitest
+                .contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"),
+            "{vitest}"
+        );
         let device = m.source("pidroid:device@greeter").unwrap();
-        assert!(device.contains("pidroidMock(\"device\", \"greeter\")"), "{device}");
+        assert!(
+            device.contains("pidroidMock(\"device\", \"greeter\")"),
+            "{device}"
+        );
         assert!(!device.contains("pidroidBind"), "{device}");
-        let e = m.resolve("ext:greeter@1.0.0/test.ts", "left-pad").unwrap_err();
+        let e = m
+            .resolve("ext:greeter@1.0.0/test.ts", "left-pad")
+            .unwrap_err();
         assert!(e.contains("vitest"), "{e}");
     }
 

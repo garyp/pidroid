@@ -239,10 +239,7 @@ impl App {
             let agent = self.running(&slot)?;
             let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
             let store = CustomStore::open(&self.config_dir())?;
-            let provider = store
-                .get(name)
-                .cloned()
-                .ok_or_else(|| no_provider(name))?;
+            let provider = store.get(name).cloned().ok_or_else(|| no_provider(name))?;
             let reg = self.registry(&store, &keys)?;
             let placeholder = (provider.key && reg.has_usable_credential(&provider.id()))
                 .then(|| provider.binding().placeholder());
@@ -267,12 +264,14 @@ impl App {
             .cloned()
             .ok_or_else(|| no_provider(name))?;
         let added = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-        provider.models.extend(ids.into_iter().map(|id| CustomModel {
-            id,
-            name: None,
-            context_window: None,
-            input: None,
-        }));
+        provider
+            .models
+            .extend(ids.into_iter().map(|id| CustomModel {
+                id,
+                name: None,
+                context_window: None,
+                input: None,
+            }));
         self.save_custom_locked(boot_lock, provider, Some(name.to_owned()), None)
             .await?;
         Ok(added)

@@ -111,7 +111,11 @@ impl ChildRunner {
         if let Some(d) = dir.filter(|d| d.file_name().is_some_and(|n| n == "deps")) {
             candidates.extend(d.parent().map(|p| p.join(CHILD_EXE)));
         }
-        let found = candidates.iter().find(|c| c.is_file()).or(candidates.first()).cloned();
+        let found = candidates
+            .iter()
+            .find(|c| c.is_file())
+            .or(candidates.first())
+            .cloned();
         // No executable path at all: an empty path, which never starts.
         Self::new(found.unwrap_or_default())
     }

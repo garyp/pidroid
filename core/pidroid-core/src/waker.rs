@@ -168,7 +168,10 @@ mod tests {
     #[test]
     fn release_heartbeat_is_60_s() {
         assert_eq!(HEARTBEAT_MS, 60_000);
-        assert_eq!(plan(ACTIVE, 1_000, false), plan_with(ACTIVE, 1_000, false, HEARTBEAT_MS));
+        assert_eq!(
+            plan(ACTIVE, 1_000, false),
+            plan_with(ACTIVE, 1_000, false, HEARTBEAT_MS)
+        );
     }
 
     /// [`plan_with`] arms the active plan's alarm the given heartbeat ahead, and leaves every
@@ -176,14 +179,23 @@ mod tests {
     #[test]
     fn plan_with_uses_the_given_heartbeat() {
         let now = 1_000_000;
-        assert_eq!(plan_with(ACTIVE, now, false, 10_000).alarm_at_ms, Some(now + 10_000));
-        assert_eq!(plan_with(ACTIVE, now, false, 10_000).wakelock_ms, Some(WAKELOCK_CAP_MS));
+        assert_eq!(
+            plan_with(ACTIVE, now, false, 10_000).alarm_at_ms,
+            Some(now + 10_000)
+        );
+        assert_eq!(
+            plan_with(ACTIVE, now, false, 10_000).wakelock_ms,
+            Some(WAKELOCK_CAP_MS)
+        );
         assert_eq!(plan_with(ACTIVE, now, true, 10_000), WakePlan::OFF);
         let later = WakeState {
             active: false,
             at_ms: Some(now + GRACE_MS + 1),
             ..WakeState::IDLE
         };
-        assert_eq!(plan_with(later, now, false, 10_000), plan(later, now, false));
+        assert_eq!(
+            plan_with(later, now, false, 10_000),
+            plan(later, now, false)
+        );
     }
 }

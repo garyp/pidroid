@@ -230,8 +230,12 @@ impl SurfaceStore {
             )));
         }
         // The pointer is checked even when no surface matches.
-        apply_pointer(&mut Value::Object(Default::default()), pointer, value.clone())
-            .map_err(SurfaceError::Invalid)?;
+        apply_pointer(
+            &mut Value::Object(Default::default()),
+            pointer,
+            value.clone(),
+        )
+        .map_err(SurfaceError::Invalid)?;
         let mut c = self.lock();
         let tx = c.transaction()?;
         let rows: Vec<(String, String, String)> = {
@@ -301,7 +305,9 @@ impl SurfaceStore {
         let ops = messages
             .iter()
             .enumerate()
-            .map(|(i, m)| surface_op(m).map_err(|why| SurfaceError::Invalid(format!("message {i}: {why}"))))
+            .map(|(i, m)| {
+                surface_op(m).map_err(|why| SurfaceError::Invalid(format!("message {i}: {why}")))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut c = self.lock();
         let tx = c.transaction()?;
@@ -320,7 +326,9 @@ impl SurfaceStore {
                     .collect::<rusqlite::Result<Vec<(String, String, String, String)>>>()?;
                 let read = rows
                     .into_iter()
-                    .map(|(id, catalog_id, components, data)| Pin::read(id, catalog_id, &components, &data))
+                    .map(|(id, catalog_id, components, data)| {
+                        Pin::read(id, catalog_id, &components, &data)
+                    })
                     .collect::<Result<_, _>>()?;
                 pins.insert(key.clone(), read);
             }
@@ -584,8 +592,14 @@ struct Pin {
 }
 
 impl Pin {
-    fn read(id: String, catalog_id: String, components: &str, data: &str) -> Result<Self, SurfaceError> {
-        let bad = |what: &str, e: String| SurfaceError::Invalid(format!("surface {id} {what}: {e}"));
+    fn read(
+        id: String,
+        catalog_id: String,
+        components: &str,
+        data: &str,
+    ) -> Result<Self, SurfaceError> {
+        let bad =
+            |what: &str, e: String| SurfaceError::Invalid(format!("surface {id} {what}: {e}"));
         let components = match serde_json::from_str(components) {
             Ok(Value::Array(a)) => a,
             Ok(_) => return Err(bad("components", "not a list".into())),
@@ -609,7 +623,9 @@ impl Pin {
                 data,
             } => {
                 if catalog_id != BASIC_CATALOG_V1 {
-                    return Err(format!("catalog {catalog_id:?} is not the basic catalog v1.0"));
+                    return Err(format!(
+                        "catalog {catalog_id:?} is not the basic catalog v1.0"
+                    ));
                 }
                 self.catalog_id = catalog_id.clone();
                 self.components = vec![];
@@ -617,7 +633,9 @@ impl Pin {
                 self.data = data.clone();
             }
             SurfaceOp::Components(components) => self.upsert(components)?,
-            SurfaceOp::SetData { path, value } => apply_pointer(&mut self.data, path, value.clone())?,
+            SurfaceOp::SetData { path, value } => {
+                apply_pointer(&mut self.data, path, value.clone())?
+            }
             SurfaceOp::RemoveData { path } => remove_pointer(&mut self.data, path)?,
             SurfaceOp::Delete => return Ok(()),
         }
@@ -631,7 +649,11 @@ impl Pin {
             let Some(id) = c.get("id").and_then(Value::as_str) else {
                 return Err(format!("component {i} has no string id"));
             };
-            match self.components.iter_mut().find(|k| k.get("id").and_then(Value::as_str) == Some(id)) {
+            match self
+                .components
+                .iter_mut()
+                .find(|k| k.get("id").and_then(Value::as_str) == Some(id))
+            {
                 Some(known) => *known = c.clone(),
                 None => self.components.push(c.clone()),
             }

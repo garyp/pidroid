@@ -20,9 +20,9 @@ use std::os::fd::FromRawFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::jni::objects::{JByteArray, JIntArray, JObject, JString, JValue};
 #[cfg(feature = "test-hooks")]
 use ::jni::objects::JLongArray;
+use ::jni::objects::{JByteArray, JIntArray, JObject, JString, JValue};
 use ::jni::refs::Global;
 use ::jni::{jni_sig, jni_str, Env, JavaVM};
 use zeroize::Zeroizing;
@@ -32,9 +32,9 @@ use serde_json::{json, Value};
 use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::broker::PendingApproval;
 use crate::codemode::{ChildProcess, CodemodeSpawner};
+use crate::convert::{ConvertError, Converter, Op};
 use crate::device::{Device, DeviceOp};
 use crate::runtime_child::{ChildKind, RuntimeSpawner};
-use crate::convert::{ConvertError, Converter, Op};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Platform, WakePlan};
@@ -431,7 +431,9 @@ impl Converter for AndroidBridge {
         let limit = i32::try_from(read_limit).unwrap_or(i32::MAX);
         let ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
         let (status, bytes, message) = upcall(&self.vm, |env| {
-            let arg = env.byte_array_from_slice(input).map_err(|e| caught(env, e))?;
+            let arg = env
+                .byte_array_from_slice(input)
+                .map_err(|e| caught(env, e))?;
             let p = env
                 .new_long_array(params.len())
                 .map_err(|e| caught(env, e))?;
@@ -475,7 +477,9 @@ impl Converter for AndroidBridge {
             let message = if message.is_null() {
                 String::new()
             } else {
-                let s = env.cast_local::<JString>(message).map_err(|e| caught(env, e))?;
+                let s = env
+                    .cast_local::<JString>(message)
+                    .map_err(|e| caught(env, e))?;
                 s.try_to_string(env).map_err(|e| caught(env, e))?
             };
             Ok((status, bytes, message))
@@ -516,7 +520,8 @@ impl Device for AndroidBridge {
             let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
             out.try_to_string(env).map_err(|e| caught(env, e))
         })?;
-        let v: Value = serde_json::from_str(&reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
+        let v: Value =
+            serde_json::from_str(&reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
         match (v.get("shown").and_then(Value::as_str), v.get("error")) {
             (Some(shown), None) => Ok(json!({ "shown": shown })),
             (_, Some(e)) => Err(e.as_str().unwrap_or("device call failed").to_string()),

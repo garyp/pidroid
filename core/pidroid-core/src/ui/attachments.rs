@@ -171,10 +171,7 @@ pub(crate) fn import(
     check_conversation(conversation)?;
     let (mut file, meta) = open_staged(staging, src)?;
     let name = safe_name(name);
-    let kind_dir = vfs_root
-        .join("inbox")
-        .join(kind.dir())
-        .join(conversation);
+    let kind_dir = vfs_root.join("inbox").join(kind.dir()).join(conversation);
     fs::create_dir_all(&kind_dir).map_err(|e| io_err("inbox", e))?;
     // A fresh directory per import, so equal names never meet.
     let (stamp, dir) = loop {
@@ -198,14 +195,19 @@ pub(crate) fn import(
                 ))
             }
         },
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_delete(&mut file, src, &target),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            copy_then_delete(&mut file, src, &target)
+        }
         Err(e) => Err(io_err("import", e)),
     };
     if let Err(e) = placed {
         let _ = fs::remove_dir(&dir);
         return Err(e);
     }
-    Ok(format!("/inbox/{}/{conversation}/{stamp}/{name}", kind.dir()))
+    Ok(format!(
+        "/inbox/{}/{conversation}/{stamp}/{name}",
+        kind.dir()
+    ))
 }
 
 fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(), AppError> {
@@ -216,7 +218,10 @@ fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(),
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(target)?;
         // At most the cap and one byte more: a file that grew is refused.
-        let n = io::copy(&mut io::Read::take(&mut *file, MAX_IMPORT_BYTES + 1), &mut out)?;
+        let n = io::copy(
+            &mut io::Read::take(&mut *file, MAX_IMPORT_BYTES + 1),
+            &mut out,
+        )?;
         if n > MAX_IMPORT_BYTES {
             return Err(io::Error::other("the file grew past the limit"));
         }
@@ -334,11 +339,17 @@ mod tests {
             "/inbox/attachments/s1/a.txt",
         ] {
             assert!(
-                matches!(check_attachments(root, "7", &[bad.into()]), Err(AppError::Invalid(_))),
+                matches!(
+                    check_attachments(root, "7", &[bad.into()]),
+                    Err(AppError::Invalid(_))
+                ),
                 "{bad}"
             );
         }
         let nine = vec![good.to_string(); 9];
-        assert!(matches!(check_attachments(root, "7", &nine), Err(AppError::LimitExceeded(_))));
+        assert!(matches!(
+            check_attachments(root, "7", &nine),
+            Err(AppError::LimitExceeded(_))
+        ));
     }
 }

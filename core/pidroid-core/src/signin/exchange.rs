@@ -210,7 +210,9 @@ fn parse<T: for<'de> Deserialize<'de>>(answer: AuthAnswer) -> Result<T, Exchange
     if status == 400 || status == 401 {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
             if let Some(code) = v.get("error").and_then(|e| e.as_str()) {
-                if (1..=64).contains(&code.len()) && code.bytes().all(|b| b == b'_' || b.is_ascii_lowercase()) {
+                if (1..=64).contains(&code.len())
+                    && code.bytes().all(|b| b == b'_' || b.is_ascii_lowercase())
+                {
                     return Err(ExchangeError::Provider(code.to_string()));
                 }
             }

@@ -134,7 +134,11 @@ impl App {
     /// Ends the running sign-in, if any, as cancelled (a new start, shutdown): its listener is
     /// closed when this returns.
     pub(crate) async fn end_sign_in(&self) {
-        let session = self.sign_in.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let session = self
+            .sign_in
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(session) = session {
             session.end(Stop::Cancelled).await;
         }

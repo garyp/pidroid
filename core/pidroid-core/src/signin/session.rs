@@ -60,9 +60,13 @@ pub enum SignInState {
     /// A callback was claimed; its code is being exchanged and stored.
     Exchanging,
     /// Stored; `provider` is the row's display name.
-    Done { provider: String },
+    Done {
+        provider: String,
+    },
     /// `reason` is the full Copy text, `Sign-in failed: <reason>`.
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
     Cancelled,
     TimedOut,
 }
@@ -202,13 +206,8 @@ impl SignInSession {
                 .boxed()
             })
         };
-        let listener = Listener::bind(
-            p.port,
-            for_listener,
-            p.provider.name.to_owned(),
-            complete,
-        )
-        .await?;
+        let listener =
+            Listener::bind(p.port, for_listener, p.provider.name.to_owned(), complete).await?;
         let port = listener.port();
         let redirect_uri = m.redirect_uri(port, suffix.as_deref());
         let url = authorize_url(&p, &pair.challenge, &redirect_uri, &state, &nonce);
@@ -357,7 +356,10 @@ impl SignInSession {
             return Ok(());
         }
         let me = self.clone();
-        let _ = self.rt.spawn(async move { me.run(outcome, false).await }).await;
+        let _ = self
+            .rt
+            .spawn(async move { me.run(outcome, false).await })
+            .await;
         Ok(())
     }
 
@@ -399,7 +401,8 @@ impl SignInSession {
                         ),
                         // A cancel came before the write: nothing was stored.
                         Ok(false) => {
-                            let (s, a) = stopped(self.cancelled.get().copied().unwrap_or(Stop::Cancelled));
+                            let (s, a) =
+                                stopped(self.cancelled.get().copied().unwrap_or(Stop::Cancelled));
                             (s, a, false)
                         }
                         Err(reason) => {
@@ -486,10 +489,10 @@ impl SignInSession {
             self.cancelled.get().is_some()
         })
         .await
-            .map_err(|e| {
-                log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
-                NOT_STORED.to_owned()
-            })
+        .map_err(|e| {
+            log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
+            NOT_STORED.to_owned()
+        })
     }
 
     /// Audits the end, publishes `state` and leaves the app's slot.
@@ -574,13 +577,19 @@ fn authorize_url(
             q.append_pair("scope", &m.scopes.join(" "));
             q.append_pair("state", state);
             q.append_pair("code_challenge", challenge);
-            q.append_pair("code_challenge_method", crate::providers::oauth::CODE_CHALLENGE_METHOD);
+            q.append_pair(
+                "code_challenge_method",
+                crate::providers::oauth::CODE_CHALLENGE_METHOD,
+            );
             q.append_pair("nonce", nonce);
         }
         _ => {
             q.append_pair("callback_url", redirect_uri);
             q.append_pair("code_challenge", challenge);
-            q.append_pair("code_challenge_method", crate::providers::oauth::CODE_CHALLENGE_METHOD);
+            q.append_pair(
+                "code_challenge_method",
+                crate::providers::oauth::CODE_CHALLENGE_METHOD,
+            );
         }
     }
     let mut url = rewritten(m.authorize_url, &p.rewrites);

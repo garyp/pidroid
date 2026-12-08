@@ -437,7 +437,9 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     }
     let name = spec.capability.to_string();
     if spec.mode == Mode::Allow && spec.target == Target::Any && super::card_only(&name) {
-        return invalid(format!("{name} is allowed one use at a time, never capability-wide"));
+        return invalid(format!(
+            "{name} is allowed one use at a time, never capability-wide"
+        ));
     }
     if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
     {
@@ -573,7 +575,12 @@ mod tests {
         assert!(!covers(&t, open("http://a.example/x")));
         assert!(!covers(&t, open("https://a.example.evil/x")));
         assert!(!covers(&t, open("mailto:a@a.example")));
-        assert!(!covers(&t, Params::Fs { path: "/files".into() }));
+        assert!(!covers(
+            &t,
+            Params::Fs {
+                path: "/files".into()
+            }
+        ));
         assert_eq!(Target::from_json(&t.to_json()).unwrap(), t);
         let spec = |capability, origin: &str| GrantSpec {
             capability,
@@ -587,7 +594,9 @@ mod tests {
         assert!(validate_spec(&spec(device.clone(), "https://a.example")).is_ok());
         assert!(validate_spec(&spec(device.clone(), "https://A.example")).is_err());
         assert!(validate_spec(&spec(device, "mailto:x")).is_err());
-        let share = Capability::Device { op: DeviceOp::Share };
+        let share = Capability::Device {
+            op: DeviceOp::Share,
+        };
         assert!(validate_spec(&spec(share, "https://a.example")).is_err());
     }
 }

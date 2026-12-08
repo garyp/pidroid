@@ -192,7 +192,8 @@ fn roundtrips(spawner: &Arc<dyn CodemodeSpawner>, n: u32) -> Result<(f64, f64), 
     if n < 2 {
         return Err("roundtrips must be at least 2".into());
     }
-    let code = format!("let n = 0; for (let i = 0; i < {n}; i++) n += await tools.echo(1); return n;");
+    let code =
+        format!("let n = 0; for (let i = 0; i < {n}; i++) n += await tools.echo(1); return n;");
     let p = start(spawner, &code)?;
     let mut calls: Vec<Instant> = Vec::new();
     let mut started = None;

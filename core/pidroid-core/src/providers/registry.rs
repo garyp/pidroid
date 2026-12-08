@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
 use super::builtin::{AuthMethod, OAuthResult};
+use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
 use super::{
     builtin, builtin_binding, builtin_owners, builtin_route, method_binding, BUILTINS,
     PROVIDER_SECRET_PREFIX,
@@ -189,9 +189,8 @@ impl Registry {
         let keyed = self.has_usable_credential(id);
         if let Some(b) = builtin(id) {
             let cred = self.credentials.get(id);
-            let oauth = cred.is_some_and(|c| {
-                matches!(b.method(&c.method), Some(AuthMethod::OAuth(_)))
-            });
+            let oauth =
+                cred.is_some_and(|c| matches!(b.method(&c.method), Some(AuthMethod::OAuth(_))));
             return Some(match cred {
                 Some(c) if oauth && c.state.expired => ProviderStatus::Expired,
                 Some(_) if oauth => ProviderStatus::SignedIn,

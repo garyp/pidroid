@@ -117,7 +117,11 @@ impl OAuthMethod {
     /// The redirect URI on loopback `port`, with `suffix` after the path when the method uses a
     /// random one.
     pub fn redirect_uri(&self, port: u16, suffix: Option<&str>) -> String {
-        let suffix = if self.redirect.random_suffix { suffix.unwrap_or("") } else { "" };
+        let suffix = if self.redirect.random_suffix {
+            suffix.unwrap_or("")
+        } else {
+            ""
+        };
         format!("http://127.0.0.1:{port}{}{suffix}", self.redirect.path)
     }
 }
@@ -128,7 +132,12 @@ impl ApiKeyMethod {
     /// every shipped API has one). A row has one to `MAX_AUTH_SLOTS` slots (P19).
     pub fn auth_slots(&self) -> Vec<AuthSlot> {
         let mut slots: Vec<AuthSlot> = Vec::new();
-        for slot in self.apis.iter().filter_map(|a| ApiPreset::from_api(a)).map(|p| p.slot()) {
+        for slot in self
+            .apis
+            .iter()
+            .filter_map(|a| ApiPreset::from_api(a))
+            .map(|p| p.slot())
+        {
             if !slots.iter().any(|s| s.header == slot.header) {
                 slots.push(slot);
             }

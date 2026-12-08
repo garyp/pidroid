@@ -26,12 +26,12 @@ use pidroid_runtime::wire::{
     read_message, write_message, SandboxChild, SandboxCore, WireModule, WireSandboxError,
 };
 
+pub(crate) use desktop::{beside_current_exe, spawn_capped};
 pub use desktop::{DesktopSpawner, RUNTIME_CHILD_EXE, RUNTIME_CHILD_MEMORY_BYTES};
 pub use remote::{
     remote_wall, RemoteFactory, RemoteRuntime, MAX_CANCELLED, MAX_HOST_BYTES, MAX_HOST_CALLS,
     MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES, MIN_REMOTE_WALL,
 };
-pub(crate) use desktop::{beside_current_exe, spawn_capped};
 
 /// Why a sandbox job failed when its child broke the protocol or died.
 pub const STOPPED_UNEXPECTEDLY: &str = "the sandbox stopped unexpectedly";

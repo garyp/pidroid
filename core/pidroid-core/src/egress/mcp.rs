@@ -50,9 +50,13 @@ use base64::Engine as _;
 
 use super::EgressError;
 use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
-use crate::mcp::observe::{id_match, is_json_rpc_response, json_items, media, IdMatch, Item, SseScanner};
+use crate::mcp::observe::{
+    id_match, is_json_rpc_response, json_items, media, IdMatch, Item, SseScanner,
+};
 pub use crate::mcp::Observe;
-use crate::mcp::{without_fragment, Endpoint, HeaderBinding, McpState, Pending, MAX_OBSERVED_BYTES};
+use crate::mcp::{
+    without_fragment, Endpoint, HeaderBinding, McpState, Pending, MAX_OBSERVED_BYTES,
+};
 
 /// The JSON-RPC methods sent as they are (decision 3); `tools/list` is observed, `tools/call`
 /// checked.
@@ -922,11 +926,7 @@ mod tests {
             mismatch(at(url, call, &[("Mcp-Method", "tools/list")]));
             mismatch(at(url, call, &[("Mcp-Method", " tools/call")]));
             mismatch(at(url, ping, &[("Mcp-Name", "echo")]));
-            mismatch(at(
-                url,
-                call,
-                &[("Mcp-Name", "echo"), ("mcp-name", "echo")],
-            ));
+            mismatch(at(url, call, &[("Mcp-Name", "echo"), ("mcp-name", "echo")]));
             mismatch(at(
                 url,
                 call,
@@ -980,12 +980,22 @@ mod tests {
             path: path.iter().map(|p| p.to_string()).collect(),
             header: "H".into(),
         };
-        let args = json!({"s": "a b", "t": true, "i": -4, "f": 3.0, "x": 2.5, "o": {"n": 1}, "z": null});
-        assert_eq!(param_header_value(&b(&["s"]), &args).as_deref(), Some("a b"));
-        assert_eq!(param_header_value(&b(&["t"]), &args).as_deref(), Some("true"));
+        let args =
+            json!({"s": "a b", "t": true, "i": -4, "f": 3.0, "x": 2.5, "o": {"n": 1}, "z": null});
+        assert_eq!(
+            param_header_value(&b(&["s"]), &args).as_deref(),
+            Some("a b")
+        );
+        assert_eq!(
+            param_header_value(&b(&["t"]), &args).as_deref(),
+            Some("true")
+        );
         assert_eq!(param_header_value(&b(&["i"]), &args).as_deref(), Some("-4"));
         assert_eq!(param_header_value(&b(&["f"]), &args).as_deref(), Some("3"));
-        assert_eq!(param_header_value(&b(&["o", "n"]), &args).as_deref(), Some("1"));
+        assert_eq!(
+            param_header_value(&b(&["o", "n"]), &args).as_deref(),
+            Some("1")
+        );
         for none in [&["x"][..], &["o"], &["z"], &["missing"], &["s", "deeper"]] {
             assert_eq!(param_header_value(&b(none), &args), None, "{none:?}");
         }
@@ -1271,7 +1281,11 @@ mod tests {
         o.push(answer.to_string().as_bytes());
         o.finish();
         assert_eq!(s.observed("docs").0.len(), 1);
-        assert_ne!(*changes.borrow(), seen, "the page was recorded without a change");
+        assert_ne!(
+            *changes.borrow(),
+            seen,
+            "the page was recorded without a change"
+        );
     }
 
     #[test]

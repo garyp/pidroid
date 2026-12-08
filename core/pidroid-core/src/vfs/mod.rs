@@ -289,7 +289,10 @@ impl Vfs {
                             let out = std::mem::replace(bufs, Bufs::new(Vec::new()));
                             Ok((value, out.into_outbound()))
                         };
-                        let abort = args.get("abortId").and_then(Value::as_str).map(str::to_owned);
+                        let abort = args
+                            .get("abortId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         let state = (Bufs::new(msg.bufs), args);
                         run_asking(&vfs.broker, abort.as_deref(), state, attempt).await
                     }
@@ -383,7 +386,12 @@ impl Vfs {
     pub(crate) fn read_bounded(&self, vfs_path: &str, max: u64) -> Result<Vec<u8>, FsError> {
         use std::io::Read;
         let r = self.resolve_unchecked(vfs_path)?;
-        let over = || FsError::invalid(format!("LimitExceeded: {} is larger than {max} bytes", r.vfs));
+        let over = || {
+            FsError::invalid(format!(
+                "LimitExceeded: {} is larger than {max} bytes",
+                r.vfs
+            ))
+        };
         if r.shared().is_some() {
             // Not counted against the reader budget (surface media has its own stage slots).
             let (bytes, _, _) = shared::read(self, &r, max, false)?;

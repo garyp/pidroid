@@ -129,7 +129,10 @@ fn parts<'a>(vfs: &'a Vfs, r: &'a Resolved) -> Result<(&'a dyn SharedFs, &'a Sha
 pub(super) fn file_stamp(vfs: &Vfs, r: &Resolved) -> Result<(u64, u64), FsError> {
     let (p, at) = parts(vfs, r)?;
     let SharedAt::In { tree, rel } = at else {
-        return Err(FsError::new("is_directory", format!("{}: is a directory", r.vfs)));
+        return Err(FsError::new(
+            "is_directory",
+            format!("{}: is a directory", r.vfs),
+        ));
     };
     let s = p.stat(tree, &segs(rel))?;
     Ok((s.mtime_ms, s.size))

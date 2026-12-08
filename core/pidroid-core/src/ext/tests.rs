@@ -156,7 +156,11 @@ impl ExtTests {
     /// converter's own timeout ends its call), and the sandbox gets what is left; a sandbox
     /// that runs past it is [`TestError::Failed`].
     pub async fn run(&self, snap: &Snapshot) -> Result<TestReport, TestError> {
-        let _permit = self.one.acquire().await.expect("the semaphore is never closed");
+        let _permit = self
+            .one
+            .acquire()
+            .await
+            .expect("the semaphore is never closed");
         #[cfg(feature = "test-hooks")]
         {
             let gate = self.hold.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -167,7 +171,12 @@ impl ExtTests {
         }
         let start = Instant::now();
         let wall = self.limits.wall;
-        let too_long = || TestError::Failed(format!("its tests did not finish within {} s", wall.as_secs()));
+        let too_long = || {
+            TestError::Failed(format!(
+                "its tests did not finish within {} s",
+                wall.as_secs()
+            ))
+        };
         let (snap, cache) = (snap.clone(), self.cache.clone());
         let preparing = tokio::task::spawn_blocking(move || {
             let m = snap.manifest().map_err(|e| failed_to_load(&e))?;
@@ -182,7 +191,9 @@ impl ExtTests {
         let (prepared, test) = tokio::time::timeout(wall, preparing)
             .await
             .map_err(|_| {
-                TestError::ConverterFailed(load_error_text("preparing its files took longer than 30 s"))
+                TestError::ConverterFailed(load_error_text(
+                    "preparing its files took longer than 30 s",
+                ))
             })?
             .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
         let modules = ExtModules::sandbox();
@@ -219,7 +230,9 @@ impl ExtTests {
         let raw: RawReport = serde_json::from_str(&out.json)
             .map_err(|e| failed_to_load(&format!("the test run returned no report ({e})")))?;
         if raw.passed.is_empty() && raw.failed.is_empty() {
-            return Err(TestError::Failed("its test file registered no tests".into()));
+            return Err(TestError::Failed(
+                "its test file registered no tests".into(),
+            ));
         }
         let clean = crate::agent::ext_error_text;
         let report = TestReport {

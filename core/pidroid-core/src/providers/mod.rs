@@ -48,7 +48,10 @@ pub fn is_provider_secret(name: &str) -> bool {
 pub fn row_origins(b: &BuiltinProvider) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     let key = b.api_key().map(|m| m.origin);
-    for o in key.into_iter().chain(b.oauth_methods().flat_map(|m| m.origins.iter().copied())) {
+    for o in key
+        .into_iter()
+        .chain(b.oauth_methods().flat_map(|m| m.origins.iter().copied()))
+    {
         if !out.contains(&o) {
             out.push(o);
         }

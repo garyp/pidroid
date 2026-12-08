@@ -125,6 +125,10 @@ mod tests {
         let glob = format!("{}b", "*a".repeat(12));
         let t = std::time::Instant::now();
         assert!(!m(&glob, &"a".repeat(50)));
-        assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

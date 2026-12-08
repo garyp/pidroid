@@ -80,8 +80,14 @@ mod tests {
         assert_eq!(origin("https://example.com./"), None);
         assert_eq!(origin("https://localhost/"), None);
         assert_eq!(origin("http://1.2.3.4.in-addr.arpa/"), None);
-        assert_eq!(origin("https://EXAMPLE.com:443/").as_deref(), Some("https://example.com"));
-        assert_eq!(domain_of("https://example.com:8443").as_deref(), Some("example.com"));
+        assert_eq!(
+            origin("https://EXAMPLE.com:443/").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            domain_of("https://example.com:8443").as_deref(),
+            Some("example.com")
+        );
         assert_eq!(domain_of("https://github.io"), None);
         assert_eq!(domain_of("not an origin"), None);
     }

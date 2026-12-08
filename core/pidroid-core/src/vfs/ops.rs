@@ -28,14 +28,21 @@ pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Resu
 /// [`open_nofollow`] plus `extra` open(2) flags (`custom_flags` replaces, so they are combined here).
 /// With `O_DIRECTORY` in `extra`, Linux fails a symlink on the final component with `ENOTDIR`, not
 /// `ELOOP`, so it comes back `not_directory` rather than `permission_denied`.
-fn open_nofollow_with(opts: &mut OpenOptions, extra: i32, p: &Path, vfs: &str) -> Result<File, FsError> {
-    opts.custom_flags(libc::O_NOFOLLOW | extra).open(p).map_err(|e| {
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            FsError::permission_denied(format!("{vfs}: symbolic links are refused"))
-        } else {
-            FsError::io(vfs, &e)
-        }
-    })
+fn open_nofollow_with(
+    opts: &mut OpenOptions,
+    extra: i32,
+    p: &Path,
+    vfs: &str,
+) -> Result<File, FsError> {
+    opts.custom_flags(libc::O_NOFOLLOW | extra)
+        .open(p)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                FsError::permission_denied(format!("{vfs}: symbolic links are refused"))
+            } else {
+                FsError::io(vfs, &e)
+            }
+        })
 }
 
 fn lstat(r: &Resolved) -> Result<std::fs::Metadata, FsError> {

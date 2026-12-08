@@ -67,12 +67,16 @@ impl HostStats {
                 let stats = self.of(&name);
                 let counted: HostFn = Arc::new(move |msg: Message| {
                     stats.calls.fetch_add(1, Ordering::Relaxed);
-                    stats.bytes_in.fetch_add(message_bytes(&msg), Ordering::Relaxed);
+                    stats
+                        .bytes_in
+                        .fetch_add(message_bytes(&msg), Ordering::Relaxed);
                     let stats = stats.clone();
                     f(msg)
                         .map(move |r| {
                             if let Ok(m) = &r {
-                                stats.bytes_out.fetch_add(message_bytes(m), Ordering::Relaxed);
+                                stats
+                                    .bytes_out
+                                    .fetch_add(message_bytes(m), Ordering::Relaxed);
                             }
                             r
                         })
@@ -85,7 +89,12 @@ impl HostStats {
 
     /// Zeroes every count.
     pub fn reset(&self) {
-        for s in self.names.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        for s in self
+            .names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+        {
             s.calls.store(0, Ordering::Relaxed);
             s.bytes_in.store(0, Ordering::Relaxed);
             s.bytes_out.store(0, Ordering::Relaxed);
@@ -335,7 +344,10 @@ pub fn block_json(turns: &[TurnTimes], remote: bool) -> Value {
     let serve: Vec<f64> = turns.iter().map(|t| t.serve_ms).collect();
     let overhead: Vec<f64> = turns.iter().map(|t| t.wall_ms - t.serve_ms).collect();
     let first: Vec<f64> = turns.iter().filter_map(|t| t.first_token_ms).collect();
-    let delays: Vec<f64> = turns.iter().flat_map(|t| t.delays_ms.iter().copied()).collect();
+    let delays: Vec<f64> = turns
+        .iter()
+        .flat_map(|t| t.delays_ms.iter().copied())
+        .collect();
     let mut calls: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for t in turns {
         for (n, (c, i, o)) in &t.calls {
@@ -372,7 +384,17 @@ pub async fn run_turns(
 ) -> Result<Vec<TurnTimes>, String> {
     let mut out = Vec::with_capacity(turns);
     for i in 0..turns {
-        out.push(measure_turn(agent, mock, stats, conversation, &format!("{prefix}-{i}"), spec).await?);
+        out.push(
+            measure_turn(
+                agent,
+                mock,
+                stats,
+                conversation,
+                &format!("{prefix}-{i}"),
+                spec,
+            )
+            .await?,
+        );
     }
     Ok(out)
 }
@@ -426,7 +448,11 @@ pub async fn measure_turn(
                 let now = Instant::now();
                 let push = rx.borrow_and_update().clone();
                 let Some(push) = push else { continue };
-                let mut top = push.live.streaming.as_deref().and_then(|t| last_marker(t, &tag));
+                let mut top = push
+                    .live
+                    .streaming
+                    .as_deref()
+                    .and_then(|t| last_marker(t, &tag));
                 if let Some(entries) = &push.entries {
                     for e in entries.iter().rev().take(4) {
                         if let crate::ui::conversation::FeedEntry::Assistant { text, .. } = e {

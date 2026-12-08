@@ -14,14 +14,14 @@ use test_support::mock_provider::{MockProvider, OAuthArm, MOCK_PORT};
 
 use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
-use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
 use crate::app::AppError;
 use crate::broker::capability::Defaults;
+use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
 use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock, Target};
-use crate::policy::PolicyStore;
 use crate::conformance;
 use crate::convert::{ConvertError, ImageLimits};
 use crate::html_text::CONVERT_TIMEOUT;
+use crate::policy::PolicyStore;
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
 
@@ -692,7 +692,9 @@ fn kill_runtime_child(core: &Core, a: KillArgs) -> Result<Value, String> {
     use crate::perf::{perf_conversation, probe_config};
     use std::time::{Duration, Instant};
     if !core.runtimes.remote_selected() {
-        return Err("killRuntimeChild: needs the isolated runtime (selectRuntime chose in process)".into());
+        return Err(
+            "killRuntimeChild: needs the isolated runtime (selectRuntime chose in process)".into(),
+        );
     }
     let factory = core.runtimes.remote().clone();
     let mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -731,9 +733,11 @@ fn kill_runtime_child(core: &Core, a: KillArgs) -> Result<Value, String> {
                     let agent = agent.clone();
                     tokio::spawn(async move {
                         agent
-                            .debug_eval("const t = Date.now();
+                            .debug_eval(
+                                "const t = Date.now();
 while (Date.now() - t < 1500) {}
-return 0;")
+return 0;",
+                            )
                             .await
                     })
                 };
@@ -779,7 +783,9 @@ return 0;")
                 let reopened = kill_at.elapsed();
                 // The next call reaches the fresh runtime: nothing to report.
                 if let Err(e) = agent.restart_count().await {
-                    return Err(format!("the first call after the idle death returned {e:?}"));
+                    return Err(format!(
+                        "the first call after the idle death returned {e:?}"
+                    ));
                 }
                 (before, first, reopened)
             };
@@ -866,8 +872,7 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
         for i in 0.. {
             let line = format!("t{i} = Text(\"item {i}\")\n");
             // Room for the root line: about 6 bytes per child id.
-            if head.len() + items.len() + line.len() + (ids.len() + 1) * 7 + 32 + tail.len() > max
-            {
+            if head.len() + items.len() + line.len() + (ids.len() + 1) * 7 + 32 + tail.len() > max {
                 break;
             }
             items.push_str(&line);
@@ -918,7 +923,11 @@ fn render_history_probe(core: &Core) -> Result<Value, String> {
         for renders in [0, 1, 2, 4, 8] {
             let t0 = std::time::Instant::now();
             let out = agent
-                .debug_call(MODULE_NAME, "debugRenderHistoryProbe", &json!([renders]).to_string())
+                .debug_call(
+                    MODULE_NAME,
+                    "debugRenderHistoryProbe",
+                    &json!([renders]).to_string(),
+                )
                 .await;
             let call_ms = t0.elapsed().as_secs_f64() * 1000.0;
             let mut case: Value = match out {
@@ -1169,10 +1178,11 @@ struct ModelArgs {
 fn configure_model_unchecked(core: &Core, a: ModelArgs) -> Result<Value, String> {
     let args = json!([a.conversation_id, a.model_id]).to_string();
     core.rt
-        .block_on(
-            core.app
-                .with_agent(async |agent| agent.debug_call("agent", "debugConfigureModel", &args).await),
-        )
+        .block_on(core.app.with_agent(async |agent| {
+            agent
+                .debug_call("agent", "debugConfigureModel", &args)
+                .await
+        }))
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     Ok(json!({}))
@@ -1195,7 +1205,13 @@ fn seed_skill(core: &Core, a: SkillArgs) -> Result<Value, String> {
     if !crate::ext::snapshot::is_segment(&a.dir) {
         return Err(format!("seedSkill: bad directory {:?}", a.dir));
     }
-    let dir = core.app.cfg.agent.data_dir.join("vfs/files/skills").join(&a.dir);
+    let dir = core
+        .app
+        .cfg
+        .agent
+        .data_dir
+        .join("vfs/files/skills")
+        .join(&a.dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(dir.join("SKILL.md"), a.skill_md.as_bytes())
         .map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1207,7 +1223,10 @@ fn seed_skill(core: &Core, a: SkillArgs) -> Result<Value, String> {
     let on = core.rt.block_on(async {
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            rx.wait_for(|l| l.iter().any(|s| s.name == a.name && s.source == "user" && s.state == "on")),
+            rx.wait_for(|l| {
+                l.iter()
+                    .any(|s| s.name == a.name && s.source == "user" && s.state == "on")
+            }),
         )
         .await
         .is_ok_and(|r| r.is_ok())

@@ -136,7 +136,8 @@ impl ExtensionStore {
     /// Test-only: how many times [`ExtensionStore::proposals`] read the proposals.
     #[cfg(feature = "test-hooks")]
     pub fn debug_proposal_reads(&self) -> u32 {
-        self.proposal_reads.load(std::sync::atomic::Ordering::SeqCst)
+        self.proposal_reads
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn changed(&self) {
@@ -211,14 +212,23 @@ impl ExtensionStore {
         })?;
         let id = random_id()?;
         let staged = self.staging(&id);
-        snap.write_to(&staged, &EXTENSION_RULES).map_err(io(&staged))?;
+        snap.write_to(&staged, &EXTENSION_RULES)
+            .map_err(io(&staged))?;
         let digest = hex(&snap.digest());
         let stored = self.policy.with_tx(|tx| {
             tx.execute("DELETE FROM ext_proposals WHERE name = ?1", [&m.name])?;
             tx.execute(
                 "INSERT INTO ext_proposals(id, name, version, digest, card_json, created_ms, \
                  tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![id, m.name, m.version, digest, card_json, now_ms(), tests_stamp],
+                params![
+                    id,
+                    m.name,
+                    m.version,
+                    digest,
+                    card_json,
+                    now_ms(),
+                    tests_stamp
+                ],
             )?;
             Ok(())
         });
@@ -378,11 +388,7 @@ impl ExtensionStore {
             .unwrap_or_default();
         let previous = card.get("previous").and_then(|v| v.as_str());
         let hashes = match super::skills::extension_skills(snap, m) {
-            Ok(found) => found
-                .skills
-                .into_iter()
-                .map(|s| (s.root, s.hash))
-                .collect(),
+            Ok(found) => found.skills.into_iter().map(|s| (s.root, s.hash)).collect(),
             Err(e) => {
                 log::warn!(target: "pidroid::ext", "skills of {} {}: {e}", m.name, m.version);
                 return;
@@ -512,7 +518,13 @@ impl ExtensionStore {
         })?;
         remove_dir(&self.staging(proposal));
         self.changed();
-        self.audit(&name, AuditKind::ExtensionRejected { name: name.clone(), version });
+        self.audit(
+            &name,
+            AuditKind::ExtensionRejected {
+                name: name.clone(),
+                version,
+            },
+        );
         Ok(())
     }
 
@@ -534,12 +546,13 @@ impl ExtensionStore {
 
     fn version(&self, name: &str, version: &str) -> Result<ExtensionVersion, ExtError> {
         let sql = format!("SELECT {COLUMNS} FROM extensions WHERE name = ?1 AND version = ?2");
-        self.policy.with_tx(|tx| {
-            let mut stmt = tx.prepare(&sql)?;
-            let row = stmt.query_row(params![name, version], read_row)?;
-            to_version(row)
-        })
-        .map_err(Into::into)
+        self.policy
+            .with_tx(|tx| {
+                let mut stmt = tx.prepare(&sql)?;
+                let row = stmt.query_row(params![name, version], read_row)?;
+                to_version(row)
+            })
+            .map_err(Into::into)
     }
 
     fn query(&self, sql: &str) -> Result<Vec<ExtensionVersion>, ExtError> {
@@ -667,7 +680,11 @@ pub(crate) fn check_row(
             m.name, m.version
         ));
     }
-    if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return Err("digest: not 64 lowercase hex digits".into());
     }
     Ok(m)

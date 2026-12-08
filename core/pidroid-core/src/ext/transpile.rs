@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pidroid_convert_wire::{Op, WireError};
 pub use pidroid_convert_wire::{
     max_nesting, MAX_NESTING, MAX_TRANSPILE_PATH, MAX_TRANSPILE_SOURCE, OXC_VERSION,
     TRANSPILE_SCHEME,
 };
+use pidroid_convert_wire::{Op, WireError};
 use sha2::{Digest, Sha256};
 
 use crate::convert::{ConvertError, Converter};
@@ -218,8 +218,5 @@ fn key(path: &str, source: &str) -> String {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }
-    h.finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }

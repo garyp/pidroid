@@ -1447,9 +1447,17 @@ mod tests {
             let c = h.snapshot();
             assert_eq!(
                 keys(&c),
-                ["1".to_string(), format!("tool:2:{id}"), "4".into(), format!("tool:5:{id}")]
+                [
+                    "1".to_string(),
+                    format!("tool:2:{id}"),
+                    "4".into(),
+                    format!("tool:5:{id}")
+                ]
             );
-            assert_eq!((c.items[1].text.as_str(), c.items[3].text.as_str()), ("first", "second"));
+            assert_eq!(
+                (c.items[1].text.as_str(), c.items[3].text.as_str()),
+                ("first", "second")
+            );
             // The newer call still running: its row waits, the older keeps its result.
             let mut h = ConvHolder::default();
             h.merge_window(
@@ -1476,7 +1484,12 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(
             None,
-            vec![call(1, "", "c"), render(2, "c", "a"), call(3, "", "c"), render(4, "c", "b")],
+            vec![
+                call(1, "", "c"),
+                render(2, "c", "a"),
+                call(3, "", "c"),
+                render(4, "c", "b"),
+            ],
         );
         let c = h.snapshot();
         let details: Vec<_> = c
@@ -1484,13 +1497,21 @@ mod tests {
             .iter()
             .map(|i| i.tool.as_ref().unwrap().details_json.clone().unwrap())
             .collect();
-        assert_eq!(details, [r#"{"surfaceIds":["a"]}"#, r#"{"surfaceIds":["b"]}"#]);
+        assert_eq!(
+            details,
+            [r#"{"surfaceIds":["a"]}"#, r#"{"surfaceIds":["b"]}"#]
+        );
         // The walk counts what the snapshot shows, two calls and two results under one id
         // included (the newer call joins the first result; the second is a row of its own).
         let mut h = ConvHolder::default();
         h.merge_window(
             None,
-            vec![call(1, "", "c"), call(2, "", "c"), result(3, "c", "x"), result(4, "c", "y")],
+            vec![
+                call(1, "", "c"),
+                call(2, "", "c"),
+                result(3, "c", "x"),
+                result(4, "c", "y"),
+            ],
         );
         let mut counted = 0;
         h.walk_back(|_, items, _| {
@@ -1500,7 +1521,10 @@ mod tests {
         assert_eq!((counted, h.snapshot().items.len()), (3, 3));
         // A result whose call is not shown keys by its own entry.
         let mut h = ConvHolder::default();
-        h.merge_window(Some("1".into()), vec![result(2, "c", "x"), call(3, "", "c")]);
+        h.merge_window(
+            Some("1".into()),
+            vec![result(2, "c", "x"), call(3, "", "c")],
+        );
         assert_eq!(keys(&h.snapshot()), ["tool:2:c", "tool:3:c"]);
     }
 
@@ -1606,7 +1630,8 @@ mod tests {
 
     #[test]
     fn parse_is_strict() {
-        let ok = json!({"conversationId": "1", "before": "3", "live": {"busy": false, "slots": []}});
+        let ok =
+            json!({"conversationId": "1", "before": "3", "live": {"busy": false, "slots": []}});
         let p = UiPush::parse(&ok.to_string()).unwrap();
         assert_eq!(p.before.as_deref(), Some("3"));
         assert!(p.entries.is_none());
@@ -1657,7 +1682,10 @@ mod tests {
             (live.slots[0].ext.as_deref(), live.slots[0].ver.as_deref()),
             (Some("fs-tools"), Some("1.0.0"))
         );
-        assert_eq!((live.slots[1].ext.as_deref(), live.slots[1].ver.as_deref()), (None, None));
+        assert_eq!(
+            (live.slots[1].ext.as_deref(), live.slots[1].ver.as_deref()),
+            (None, None)
+        );
         let mut h = ConvHolder::default();
         h.merge_window(None, push.entries.unwrap().to_vec());
         let t = h.snapshot().items[0].tool.clone().unwrap();
@@ -1673,7 +1701,8 @@ mod tests {
             .map(|i| json!({"callId": format!("c{i}"), "name": "read", "status": "running"}))
             .collect();
         let e = UiPush::parse(
-            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": slots}}).to_string(),
+            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": slots}})
+                .to_string(),
         )
         .unwrap_err();
         assert!(e.starts_with("LimitExceeded:"), "{e}");
@@ -1725,7 +1754,8 @@ mod tests {
     fn nested_task_ids_carried_and_bounded() {
         let long = "1".repeat(1000);
         let slot = json!({"callId": "c", "taskId": "10", "nestedTaskIds": ["11", long], "name": "codemode", "status": "running"});
-        let push = json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}});
+        let push =
+            json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}});
         let p = UiPush::parse(&push.to_string()).unwrap();
         let s = &p.live.slots[0];
         assert_eq!(s.nested_task_ids[0], "11");
@@ -1739,7 +1769,8 @@ mod tests {
             .nested_task_ids
             .is_empty());
         let many: Vec<String> = (0..=MAX_NESTED_TASKS).map(|i| i.to_string()).collect();
-        let slot = json!({"callId": "c", "nestedTaskIds": many, "name": "codemode", "status": "running"});
+        let slot =
+            json!({"callId": "c", "nestedTaskIds": many, "name": "codemode", "status": "running"});
         let e = UiPush::parse(
             &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}})
                 .to_string(),
@@ -1848,7 +1879,8 @@ mod tests {
         }
         assert!(valid_conversation_id("1") && valid_conversation_id("9007199254740991"));
         // `before` names an entry too.
-        let push = json!({"conversationId": "1", "before": "x".repeat(10_000), "live": live_json()});
+        let push =
+            json!({"conversationId": "1", "before": "x".repeat(10_000), "live": live_json()});
         let e = UiPush::parse(&push.to_string()).unwrap_err();
         assert!(e.starts_with("BadHandle:"), "{e}");
         let e = FeedPage::parse(

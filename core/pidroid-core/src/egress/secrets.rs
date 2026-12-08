@@ -290,7 +290,9 @@ pub(super) fn stray_credential(
         .filter(|b| b.provider() == Some(p))
         .collect();
     let credential_name = |name: &str| {
-        CREDENTIAL_HEADERS.iter().any(|c| name.eq_ignore_ascii_case(c))
+        CREDENTIAL_HEADERS
+            .iter()
+            .any(|c| name.eq_ignore_ascii_case(c))
             || own
                 .iter()
                 .any(|b| b.auths.iter().any(|s| name.eq_ignore_ascii_case(&s.header)))
@@ -363,9 +365,9 @@ pub(super) fn hop_claim(
         let provider = match (&h.secret_origins, &h.provider_key) {
             (Some(_), Some(p)) => Some(p.as_str()),
             (Some(_), None) => None,
-            (None, _) => bindings.iter().find_map(|(b, _)| {
-                b.slot_for(&h.name, &h.value).and_then(|_| b.provider())
-            }),
+            (None, _) => bindings
+                .iter()
+                .find_map(|(b, _)| b.slot_for(&h.name, &h.value).and_then(|_| b.provider())),
         };
         match (key, provider) {
             (_, None) => {}
@@ -373,10 +375,7 @@ pub(super) fn hop_claim(
             (Some(k), Some(p)) if k == p => {}
             (Some(_), Some(p)) => {
                 return Err(misuse(
-                    format!(
-                        "{PLACEHOLDER_MARKER}{}",
-                        crate::providers::secret_name(p)
-                    ),
+                    format!("{PLACEHOLDER_MARKER}{}", crate::providers::secret_name(p)),
                     format!("header:{}", h.name),
                     "carries the keys of two providers",
                 ));
@@ -395,9 +394,10 @@ pub(super) fn hop_claim(
         }
     }
     let tag_only_bound = key.is_none()
-        && req.provider_tag.as_deref().is_some_and(|t| {
-            bindings.iter().any(|(b, _)| b.provider() == Some(t))
-        });
+        && req
+            .provider_tag
+            .as_deref()
+            .is_some_and(|t| bindings.iter().any(|(b, _)| b.provider() == Some(t)));
     let stray_credential = key.and_then(|p| stray_credential(req, bindings, p));
     let claim = Claim {
         key: key.map(str::to_owned),
@@ -446,15 +446,12 @@ pub fn check_and_substitute(
     // A placeholder goes in one header of a request, never two (C1: not in both slots).
     let unsent = |h: &&PreparedHeader| h.secret_origins.is_none();
     for (i, h) in req.headers.iter().enumerate().filter(|(_, h)| unsent(h)) {
-        let twice = req.headers[i + 1..]
-            .iter()
-            .filter(unsent)
-            .find(|later| {
-                bindings.iter().any(|(b, _)| {
-                    b.slot_for(&h.name, &h.value).is_some()
-                        && b.slot_for(&later.name, &later.value).is_some()
-                })
-            });
+        let twice = req.headers[i + 1..].iter().filter(unsent).find(|later| {
+            bindings.iter().any(|(b, _)| {
+                b.slot_for(&h.name, &h.value).is_some()
+                    && b.slot_for(&later.name, &later.value).is_some()
+            })
+        });
         if let Some(later) = twice {
             return Err(misuse(
                 placeholder_in(h.value.as_bytes()).unwrap_or_default(),
@@ -696,10 +693,7 @@ mod tests {
                 "sk-secret".into(),
             )
         };
-        vec![
-            b("p", "authorization", "Bearer "),
-            b("q", "x-api-key", ""),
-        ]
+        vec![b("p", "authorization", "Bearer "), b("q", "x-api-key", "")]
     }
 
     /// A header substituted on an earlier hop: provider `provider`'s key, its value kept.
@@ -765,7 +759,11 @@ mod tests {
     fn hop_claim_tag() {
         let b = two_bindings();
         let url = "https://m.test/v1/x";
-        let mut r = req(url, &[("X-PiDroid-Provider", "custom-a"), ("x-other", "v")], None);
+        let mut r = req(
+            url,
+            &[("X-PiDroid-Provider", "custom-a"), ("x-other", "v")],
+            None,
+        );
         let c = hop_claim(&mut r, &b).unwrap();
         assert_eq!(c.tag.as_deref(), Some("custom-a"));
         assert_eq!(c.key, None);
@@ -792,7 +790,11 @@ mod tests {
             );
         }
         // A placeholder in the tag is misplaced, not a provider id: refused, the tag not read.
-        let mut r = req(url, &[("X-PiDroid-Provider", "pidroid-secret:provider-p")], None);
+        let mut r = req(
+            url,
+            &[("X-PiDroid-Provider", "pidroid-secret:provider-p")],
+            None,
+        );
         match claim_err(hop_claim(&mut r, &b)) {
             EgressError::PlaceholderMisuse { place, detail } => {
                 assert_eq!(place, "header:x-pidroid-provider");
@@ -828,7 +830,10 @@ mod tests {
         let url = "https://m.test/v1/files";
         for headers in [
             vec![("x-pidroid-provider", "p")],
-            vec![("x-pidroid-provider", "p"), ("authorization", "Bearer attacker-key")],
+            vec![
+                ("x-pidroid-provider", "p"),
+                ("authorization", "Bearer attacker-key"),
+            ],
             vec![("X-PiDroid-Provider", "q"), ("x-api-key", "attacker-key")],
         ] {
             let mut r = req(url, &headers, None);
@@ -848,9 +853,19 @@ mod tests {
         let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "p")], None);
         assert!(!hop_claim(&mut r, &b).unwrap().tag_only_bound);
         // A provider with no binding: the tag alone names it.
-        let mut r = req(url, &[("x-pidroid-provider", "custom-a"), ("authorization", "Bearer x")], None);
+        let mut r = req(
+            url,
+            &[
+                ("x-pidroid-provider", "custom-a"),
+                ("authorization", "Bearer x"),
+            ],
+            None,
+        );
         let c = hop_claim(&mut r, &b).unwrap();
-        assert_eq!((c.key, c.tag.as_deref(), c.tag_only_bound), (None, Some("custom-a"), false));
+        assert_eq!(
+            (c.key, c.tag.as_deref(), c.tag_only_bound),
+            (None, Some("custom-a"), false)
+        );
     }
 
     /// Phase 4 Task 9 review Minor 1: a sign-in (a `provider-<id>` binding whose method is a
@@ -868,7 +883,10 @@ mod tests {
         )];
         let mut r = req(
             "https://m.test/v1/files",
-            &[("x-pidroid-provider", "s"), ("authorization", "Bearer attacker-key")],
+            &[
+                ("x-pidroid-provider", "s"),
+                ("authorization", "Bearer attacker-key"),
+            ],
             None,
         );
         let c = hop_claim(&mut r, &b).unwrap();
@@ -886,13 +904,41 @@ mod tests {
         let cases: [(&str, Vec<(&str, &str)>, Option<&str>); 9] = [
             ("https://m.test/v1/x", vec![p_fresh, ("x-other", "v")], None),
             ("https://m.test/v1/x?alt=sse", vec![p_fresh], None),
-            ("https://m.test/v1/x", vec![p_fresh, ("X-Api-Key", "attacker")], Some("header:x-api-key")),
-            ("https://m.test/v1/x", vec![p_fresh, ("Authorization", "Bearer attacker")], Some("header:authorization")),
-            ("https://m.test/v1/x", vec![("Authorization", "Bearer attacker"), p_fresh], Some("header:authorization")),
-            ("https://m.test/v1/x", vec![p_fresh, ("cookie", "session=attacker")], Some("header:cookie")),
-            ("https://m.test/v1/x", vec![p_fresh, ("x-goog-api-key", "attacker")], Some("header:x-goog-api-key")),
-            ("https://m.test/v1/x?KEY=attacker", vec![p_fresh], Some("query:KEY")),
-            ("https://m.test/v1/x?a=1&access_token=attacker", vec![p_fresh], Some("query:access_token")),
+            (
+                "https://m.test/v1/x",
+                vec![p_fresh, ("X-Api-Key", "attacker")],
+                Some("header:x-api-key"),
+            ),
+            (
+                "https://m.test/v1/x",
+                vec![p_fresh, ("Authorization", "Bearer attacker")],
+                Some("header:authorization"),
+            ),
+            (
+                "https://m.test/v1/x",
+                vec![("Authorization", "Bearer attacker"), p_fresh],
+                Some("header:authorization"),
+            ),
+            (
+                "https://m.test/v1/x",
+                vec![p_fresh, ("cookie", "session=attacker")],
+                Some("header:cookie"),
+            ),
+            (
+                "https://m.test/v1/x",
+                vec![p_fresh, ("x-goog-api-key", "attacker")],
+                Some("header:x-goog-api-key"),
+            ),
+            (
+                "https://m.test/v1/x?KEY=attacker",
+                vec![p_fresh],
+                Some("query:KEY"),
+            ),
+            (
+                "https://m.test/v1/x?a=1&access_token=attacker",
+                vec![p_fresh],
+                Some("query:access_token"),
+            ),
         ];
         for (url, headers, want) in cases {
             let mut r = req(url, &headers, None);
@@ -911,8 +957,11 @@ mod tests {
             Some("header:api-key")
         );
         // No key: nothing to compare (the tag-only rule applies instead).
-        let mut r = req("https://m.test/v1/x", &[("authorization", "Bearer attacker")], None);
+        let mut r = req(
+            "https://m.test/v1/x",
+            &[("authorization", "Bearer attacker")],
+            None,
+        );
         assert_eq!(hop_claim(&mut r, &b).unwrap().stray_credential, None);
     }
-
 }

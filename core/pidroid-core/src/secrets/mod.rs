@@ -82,10 +82,7 @@ pub enum Credential {
 impl std::fmt::Debug for Credential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ApiKey { .. } => f
-                .debug_struct("ApiKey")
-                .field("key", &REDACTED)
-                .finish(),
+            Self::ApiKey { .. } => f.debug_struct("ApiKey").field("key", &REDACTED).finish(),
             Self::Oauth(c) => f.debug_tuple("Oauth").field(c).finish(),
         }
     }
@@ -483,7 +480,10 @@ fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
 
 /// Validates `credential` under `binding` and returns the binding with bare origins. The expired
 /// shape (an `oauth` with no tokens) is valid; an empty API key is not.
-fn prepare(mut binding: SecretBinding, credential: &Credential) -> Result<SecretBinding, SecretError> {
+fn prepare(
+    mut binding: SecretBinding,
+    credential: &Credential,
+) -> Result<SecretBinding, SecretError> {
     if let Credential::Oauth(c) = credential {
         // The credential's method is the binding's: the registry counts it by the binding.
         if c.method != binding.method {
@@ -495,7 +495,9 @@ fn prepare(mut binding: SecretBinding, credential: &Credential) -> Result<Secret
     }
     match credential {
         Credential::ApiKey { key } => validate(&binding, key, false)?,
-        Credential::Oauth(c) if c.access.is_empty() && c.refresh.is_empty() && c.expires_ms == 0 => {
+        Credential::Oauth(c)
+            if c.access.is_empty() && c.refresh.is_empty() && c.expires_ms == 0 =>
+        {
             // Validate the shape of the binding with a stand-in value; no token is stored.
             validate(&binding, "-", false)?
         }
@@ -559,7 +561,9 @@ fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), S
         {
             return invalid(format!("prefix {:?} is not allowed", slot.prefix));
         }
-        if value.trim().is_empty() || HeaderValue::from_str(&format!("{}{value}", slot.prefix)).is_err() {
+        if value.trim().is_empty()
+            || HeaderValue::from_str(&format!("{}{value}", slot.prefix)).is_err()
+        {
             return invalid(format!(
                 "the value of {:?} is blank or not a valid header value",
                 b.name

@@ -2927,19 +2927,24 @@ fn anytype_gate_fn(
     link: Arc<AnytypeLink>,
     audit: Arc<PolicyStore>,
 ) -> HostFn {
-    Arc::new(move |msg: Message| match anytype_refusal(&msg.json, &mcp, &link) {
-        Some((origin, text)) => {
-            crate::policy::AuditSink::record(&*audit, crate::policy::AuditEvent {
-                ext: None,
-                kind: crate::policy::AuditKind::CapabilityDenied {
-                    capability: format!("net:{origin}"),
-                },
-            });
-            let reply = json!({ "verdict": "invalid", "detail": text }).to_string();
-            async move { Ok(Message::json(reply)) }.boxed()
-        }
-        None => check(msg),
-    })
+    Arc::new(
+        move |msg: Message| match anytype_refusal(&msg.json, &mcp, &link) {
+            Some((origin, text)) => {
+                crate::policy::AuditSink::record(
+                    &*audit,
+                    crate::policy::AuditEvent {
+                        ext: None,
+                        kind: crate::policy::AuditKind::CapabilityDenied {
+                            capability: format!("net:{origin}"),
+                        },
+                    },
+                );
+                let reply = json!({ "verdict": "invalid", "detail": text }).to_string();
+                async move { Ok(Message::json(reply)) }.boxed()
+            }
+            None => check(msg),
+        },
+    )
 }
 
 /// The origin and the refusal text of the first declared `net` request in `broker_check`

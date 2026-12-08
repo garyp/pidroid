@@ -157,7 +157,9 @@ fn sniff(b: &[u8]) -> Result<usize, MediaError> {
         "wav"
     } else if at(4, b"ftyp") {
         if pidroid_convert_wire::heif_type(b).is_some() {
-            return Err(MediaError::WrongType("HEIF/AVIF images are not shown".into()));
+            return Err(MediaError::WrongType(
+                "HEIF/AVIF images are not shown".into(),
+            ));
         }
         if at(8, b"M4A ") || at(8, b"M4B ") {
             "m4a"
@@ -174,14 +176,18 @@ fn sniff(b: &[u8]) -> Result<usize, MediaError> {
         let text = String::from_utf8_lossy(&b[..b.len().min(64)]);
         let text = text.trim_start_matches('\u{FEFF}').trim_start();
         return Err(MediaError::WrongType(
-            if text.starts_with("#EXTM3U") || text.starts_with("<?xml") || text.starts_with("<MPD") {
+            if text.starts_with("#EXTM3U") || text.starts_with("<?xml") || text.starts_with("<MPD")
+            {
                 "a streaming playlist or manifest (only progressive files play)".into()
             } else {
                 "not an allowed media type".into()
             },
         ));
     };
-    Ok(TYPES.iter().position(|t| t.0 == ext).expect("a listed type"))
+    Ok(TYPES
+        .iter()
+        .position(|t| t.0 == ext)
+        .expect("a listed type"))
 }
 
 /// The media cache: its directory, cap and stage slots. Shared by every runtime of an agent.
@@ -221,21 +227,24 @@ impl MediaCache {
 
     /// The staged file of `key` for `class`, if any; a hit counts as a use (its mtime).
     fn lookup(&self, key: &str, class: Class) -> Option<StagedMedia> {
-        TYPES.iter().filter(|t| t.2 == class).find_map(|(ext, mime, _)| {
-            let path = self.dir.join(format!("{key}.{ext}"));
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-                let _ = f.set_modified(SystemTime::now());
-            }
-            Some(StagedMedia {
-                path,
-                mime: (*mime).into(),
-                bytes: meta.len(),
+        TYPES
+            .iter()
+            .filter(|t| t.2 == class)
+            .find_map(|(ext, mime, _)| {
+                let path = self.dir.join(format!("{key}.{ext}"));
+                let meta = std::fs::symlink_metadata(&path).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                if let Ok(f) = std::fs::File::options().write(true).open(&path) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+                Some(StagedMedia {
+                    path,
+                    mime: (*mime).into(),
+                    bytes: meta.len(),
+                })
             })
-        })
     }
 
     /// Writes `bytes` as `<key>.<ext>` (through a temporary file), then evicts.
@@ -263,8 +272,13 @@ impl MediaCache {
             .flatten()
             .filter_map(|e| {
                 let meta = e.metadata().ok()?;
-                meta.is_file()
-                    .then(|| (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), e.path()))
+                meta.is_file().then(|| {
+                    (
+                        meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                        meta.len(),
+                        e.path(),
+                    )
+                })
             })
             .collect();
         let mut total: u64 = files.iter().map(|f| f.1).sum();
@@ -313,15 +327,21 @@ fn source(src: &str) -> Result<Source, MediaError> {
         return Ok(Source::Data);
     }
     if src.starts_with('/') {
-        let (mount, path) = crate::vfs::normalize(src).map_err(|e| MediaError::Failed(e.message))?;
+        let (mount, path) =
+            crate::vfs::normalize(src).map_err(|e| MediaError::Failed(e.message))?;
         if !MEDIA_MOUNTS.contains(&mount) {
-            return Err(MediaError::Failed(format!("{} is not a media folder", mount.as_str())));
+            return Err(MediaError::Failed(format!(
+                "{} is not a media folder",
+                mount.as_str()
+            )));
         }
         return Ok(Source::Vfs { mount, path });
     }
     match url::Url::parse(src) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(Source::Http(u)),
-        _ => Err(MediaError::Failed("not a file path or an http(s) URL".into())),
+        _ => Err(MediaError::Failed(
+            "not a file path or an http(s) URL".into(),
+        )),
     }
 }
 
@@ -412,18 +432,32 @@ fn reencode(converter: &dyn Converter, bytes: &[u8]) -> Result<(Vec<u8>, usize),
             let ext = match p.mime {
                 ImageType::Png => "png",
                 ImageType::Jpeg => "jpg",
-                t => return Err(MediaError::Failed(format!("the converter wrote {}", t.mime()))),
+                t => {
+                    return Err(MediaError::Failed(format!(
+                        "the converter wrote {}",
+                        t.mime()
+                    )))
+                }
             };
-            Ok((p.bytes, TYPES.iter().position(|t| t.0 == ext).expect("listed")))
+            Ok((
+                p.bytes,
+                TYPES.iter().position(|t| t.0 == ext).expect("listed"),
+            ))
         }
         ImageOutcome::Refused(Refusal::TooLarge) => Err(MediaError::TooLarge),
-        ImageOutcome::Refused(r) => Err(MediaError::Failed(format!("the image was refused: {r:?}"))),
+        ImageOutcome::Refused(r) => {
+            Err(MediaError::Failed(format!("the image was refused: {r:?}")))
+        }
     }
 }
 
 impl MediaHost {
     /// Stages `src` (see the module docs).
-    pub(crate) async fn stage(&self, src: &str, kind: MediaKind) -> Result<StagedMedia, MediaError> {
+    pub(crate) async fn stage(
+        &self,
+        src: &str,
+        kind: MediaKind,
+    ) -> Result<StagedMedia, MediaError> {
         let source = source(src)?;
         // F8: every call, before the cache.
         match &source {
@@ -459,9 +493,11 @@ impl MediaHost {
         if let Source::Vfs { path, .. } = &source {
             let vfs = self.vfs.clone();
             let p = path.clone();
-            let (mtime, size) =
-                blocking(move || vfs.file_stamp(&p).map_err(|e| MediaError::Failed(e.message)))
-                    .await?;
+            let (mtime, size) = blocking(move || {
+                vfs.file_stamp(&p)
+                    .map_err(|e| MediaError::Failed(e.message))
+            })
+            .await?;
             keyed.push_str(&format!("\0{mtime}\0{size}"));
         }
         let key: String = Sha256::digest(keyed.as_bytes())
@@ -485,7 +521,10 @@ impl MediaHost {
                 let cap = kind.cap();
                 blocking(move || vfs.read_bounded(&path, cap).map_err(vfs_error)).await?
             }
-            Source::Http(url) => self.fetch(url.as_str(), kind.cap(), self.cache.deadline(kind)).await?,
+            Source::Http(url) => {
+                self.fetch(url.as_str(), kind.cap(), self.cache.deadline(kind))
+                    .await?
+            }
             Source::Data => decode_data_url(src)?,
         };
         let sniffed = sniff(&bytes)?;
@@ -493,7 +532,11 @@ impl MediaHost {
             return Err(MediaError::WrongType(format!(
                 "{} is not a {}",
                 TYPES[sniffed].1,
-                if class == Class::Image { "picture" } else { "video or audio" }
+                if class == Class::Image {
+                    "picture"
+                } else {
+                    "video or audio"
+                }
             )));
         }
         let (bytes, t) = if class == Class::Image {
@@ -600,15 +643,26 @@ mod tests {
         assert_eq!(ext(b"OggS\0"), Ok("ogg"));
         assert_eq!(ext(b"ID3\x04"), Ok("mp3"));
         assert_eq!(ext(&[0xFF, 0xFB, 0x90]), Ok("mp3"));
-        assert!(matches!(sniff(b"#EXTM3U\n#EXT-X-VERSION:3"), Err(MediaError::WrongType(m)) if m.contains("playlist")));
-        assert!(matches!(sniff(b"<?xml version=\"1.0\"?><MPD"), Err(MediaError::WrongType(_))));
+        assert!(
+            matches!(sniff(b"#EXTM3U\n#EXT-X-VERSION:3"), Err(MediaError::WrongType(m)) if m.contains("playlist"))
+        );
+        assert!(matches!(
+            sniff(b"<?xml version=\"1.0\"?><MPD"),
+            Err(MediaError::WrongType(_))
+        ));
         assert!(matches!(sniff(b"<html>"), Err(MediaError::WrongType(_))));
-        assert!(matches!(sniff(b"\0\0\0\x18ftypheic...."), Err(MediaError::WrongType(_))));
+        assert!(matches!(
+            sniff(b"\0\0\0\x18ftypheic...."),
+            Err(MediaError::WrongType(_))
+        ));
     }
 
     #[test]
     fn data_urls_decode() {
-        assert_eq!(decode_data_url("data:image/png;base64,aGk=").unwrap(), b"hi");
+        assert_eq!(
+            decode_data_url("data:image/png;base64,aGk=").unwrap(),
+            b"hi"
+        );
         assert_eq!(decode_data_url("data:,a%20b").unwrap(), b"a b");
         assert!(decode_data_url("data:;base64,!!").is_err());
         assert!(decode_data_url("data:text/plain").is_err());
@@ -621,7 +675,12 @@ mod tests {
         let cache = MediaCache::new(dir.path().to_path_buf(), 10);
         let old = cache.store("a", "wav", &[0; 8]).unwrap();
         let t = SystemTime::now() - Duration::from_secs(60);
-        std::fs::File::options().write(true).open(&old).unwrap().set_modified(t).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
         let new = cache.store("b", "wav", &[0; 8]).unwrap();
         assert!(!old.exists());
         assert!(new.exists());

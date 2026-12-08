@@ -206,11 +206,7 @@ fn read_file(vfs: &Vfs, a: &GrepArgs) -> Result<(String, Option<Vec<u8>>), FsErr
             Err(e) => Err(e),
         };
     }
-    let file = open_nofollow(
-        std::fs::OpenOptions::new().read(true),
-        r.disk()?,
-        &r.vfs,
-    )?;
+    let file = open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
     let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
     if meta.is_dir() {
         return Err(FsError::new(
@@ -290,14 +286,40 @@ mod tests {
         let r = grep_text(&text, &re, 1, 100, u64::MAX);
         // "needle" at the end of the long line was cut off before matching.
         assert_eq!(lines(&r), vec![(1, false), (2, true), (3, false)]);
-        let r = grep_text(&long, &compile("x", false, false).unwrap(), 0, 100, u64::MAX);
+        let r = grep_text(
+            &long,
+            &compile("x", false, false).unwrap(),
+            0,
+            100,
+            u64::MAX,
+        );
         assert_eq!(r.lines[0].text.len(), 500);
         assert!(r.lines[0].cut);
         // CRLF: only the terminator goes.
-        let r = grep_text("a\r\nb\r\n", &compile("a", false, false).unwrap(), 0, 9, u64::MAX);
-        assert_eq!(r.lines, vec![GrepLine { line: 1, text: "a".into(), is_match: true, cut: false }]);
+        let r = grep_text(
+            "a\r\nb\r\n",
+            &compile("a", false, false).unwrap(),
+            0,
+            9,
+            u64::MAX,
+        );
+        assert_eq!(
+            r.lines,
+            vec![GrepLine {
+                line: 1,
+                text: "a".into(),
+                is_match: true,
+                cut: false
+            }]
+        );
         // Overlapping windows: each line once, matches marked.
-        let r = grep_text("a\nb\na\n", &compile("a", false, false).unwrap(), 1, 9, u64::MAX);
+        let r = grep_text(
+            "a\nb\na\n",
+            &compile("a", false, false).unwrap(),
+            1,
+            9,
+            u64::MAX,
+        );
         assert_eq!(lines(&r), vec![(1, true), (2, false), (3, true)]);
     }
 

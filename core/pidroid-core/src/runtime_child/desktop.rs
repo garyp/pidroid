@@ -68,18 +68,27 @@ pub(crate) fn spawn_capped(exe: &Path, args: &[&str], memory: u64) -> Result<Chi
     let to_child = File::from(OwnedFd::from(child.stdin.take().expect("piped stdin")));
     let from_child = File::from(OwnedFd::from(child.stdout.take().expect("piped stdout")));
     let pid = child.id();
-    Ok(ChildProcess::new(to_child, from_child, Some(pid), move || {
-        // The group's id is the child's pid, which stays taken until the wait below reaps it.
-        if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }))
+    Ok(ChildProcess::new(
+        to_child,
+        from_child,
+        Some(pid),
+        move || {
+            // The group's id is the child's pid, which stays taken until the wait below reaps it.
+            if let Some(group) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        },
+    ))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn spawn_capped(_exe: &Path, _args: &[&str], _memory: u64) -> Result<ChildProcess, String> {
+pub(crate) fn spawn_capped(
+    _exe: &Path,
+    _args: &[&str],
+    _memory: u64,
+) -> Result<ChildProcess, String> {
     Err("a child process needs Unix".into())
 }
 

@@ -29,8 +29,8 @@ use std::time::Duration;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use pidroid_runtime::runtime::{
-    AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory, RuntimeLimits,
-    Trust,
+    AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
+    RuntimeLimits, Trust,
 };
 use pidroid_runtime::wire::{
     check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireModule,
@@ -108,10 +108,18 @@ impl RemoteFactory {
     /// `false` if that runtime is gone.
     #[cfg(feature = "test-hooks")]
     pub fn kill_runtime_child(&self) -> bool {
-        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
         match last {
             Some(inner) => {
-                let killer = inner.killer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let killer = inner
+                    .killer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
                 match killer {
                     Some(mut k) => {
                         k.kill();
@@ -136,13 +144,21 @@ impl RemoteFactory {
     /// gone.
     #[cfg(feature = "test-hooks")]
     pub fn last_released(&self) -> bool {
-        self.last.lock().unwrap_or_else(|e| e.into_inner()).strong_count() == 0
+        self.last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .strong_count()
+            == 0
     }
 
     /// Test-only: the pid of the last runtime's child, when the spawner knows it.
     #[cfg(feature = "test-hooks")]
     pub fn last_pid(&self) -> Option<u32> {
-        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
         last.and_then(|inner| inner.pid)
     }
 }
@@ -343,7 +359,12 @@ impl Inner {
         }
     }
 
-    fn enqueue(&self, out: &std::sync::mpsc::Sender<Frame>, msg: RuntimeCore, body: Message) -> bool {
+    fn enqueue(
+        &self,
+        out: &std::sync::mpsc::Sender<Frame>,
+        msg: RuntimeCore,
+        body: Message,
+    ) -> bool {
         let bytes = frame_bytes(&msg, &body);
         let frames = self.queued_frames.fetch_add(1, Ordering::SeqCst) + 1;
         let queued = self.queued_bytes.fetch_add(bytes, Ordering::SeqCst) + bytes;
@@ -368,8 +389,14 @@ impl Inner {
             k.kill();
         }
         // Dropping the reply senders fails their requests with `Poisoned`.
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.cancelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.died.send_replace(true);
     }
 
@@ -429,7 +456,10 @@ impl Inner {
             (id, self.enqueue(out, make(id), body))
         };
         // A request dropped before its reply leaves nothing in flight.
-        let _guard = PendingGuard { inner: self.clone(), id };
+        let _guard = PendingGuard {
+            inner: self.clone(),
+            id,
+        };
         if !queued {
             self.die_async().await;
             return Err(RuntimeError::Poisoned);
@@ -464,7 +494,12 @@ impl Inner {
     }
 
     /// Handles one frame from the child; `Err` is a breach.
-    fn handle(self: &Arc<Self>, msg: RuntimeChild, body: Message, last_id: &mut u64) -> Result<(), String> {
+    fn handle(
+        self: &Arc<Self>,
+        msg: RuntimeChild,
+        body: Message,
+        last_id: &mut u64,
+    ) -> Result<(), String> {
         match msg {
             RuntimeChild::CallReply { id, result } => {
                 // `pending` is held while `cancelled` is checked (lock order: `pending`, then
@@ -474,7 +509,12 @@ impl Inner {
                     match pending.remove(&id) {
                         Some(p) => p,
                         None => {
-                            if self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                            if self
+                                .cancelled
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&id)
+                            {
                                 return Ok(());
                             }
                             return Err(format!("a reply to request {id}, which is not in flight"));
@@ -500,7 +540,11 @@ impl Inner {
                 let f = match f {
                     // Shutting down: nothing more runs.
                     None => return Ok(()),
-                    Some(Err(name)) => return Err(format!("a call to host function {name:?}, which is not listed")),
+                    Some(Err(name)) => {
+                        return Err(format!(
+                            "a call to host function {name:?}, which is not listed"
+                        ))
+                    }
                     Some(Ok(f)) => f,
                 };
                 let bytes = body.json.len() + body.bufs.iter().map(Vec::len).sum::<usize>();
@@ -608,7 +652,11 @@ impl Drop for PendingGuard {
         // Still under `pending`'s lock (then `cancelled`'s, the reader's order): a reply sees
         // the request in one of the two.
         let full = !note_cancelled(
-            &mut self.inner.cancelled.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut self
+                .inner
+                .cancelled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
             self.id,
         );
         drop(pending);
@@ -848,10 +896,8 @@ impl AgentRuntime for RemoteRuntime {
         let module = short(module)?;
         let export = short(export)?;
         self.inner
-            .request(self.wall(Trust::Untrusted), args, move |id| RuntimeCore::Call {
-                id,
-                module,
-                export,
+            .request(self.wall(Trust::Untrusted), args, move |id| {
+                RuntimeCore::Call { id, module, export }
             })
             .await
     }
@@ -874,7 +920,8 @@ impl AgentRuntime for RemoteRuntime {
         let host = inner.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(host);
         inner.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let mut tasks = std::mem::take(&mut *inner.host_tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut tasks =
+            std::mem::take(&mut *inner.host_tasks.lock().unwrap_or_else(|e| e.into_inner()));
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
@@ -884,7 +931,11 @@ impl AgentRuntime for RemoteRuntime {
     }
 
     fn limit_culprit(&self) -> Option<Option<String>> {
-        self.inner.culprit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.inner
+            .culprit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Turns `true` once the child is dead: it exited or crashed, broke the protocol, stayed

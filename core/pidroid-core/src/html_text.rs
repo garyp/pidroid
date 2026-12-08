@@ -107,11 +107,10 @@ pub fn host_fns(runner: Arc<dyn Converter>, timeout: Duration) -> HostTable {
             }
             let started = Instant::now();
             let len = html.len();
-            let res = tokio::task::spawn_blocking(move || {
-                convert(runner.as_ref(), &html, max, timeout)
-            })
-            .await
-            .map_err(|e| format!("BadHandle: html_text panicked: {e}"))?;
+            let res =
+                tokio::task::spawn_blocking(move || convert(runner.as_ref(), &html, max, timeout))
+                    .await
+                    .map_err(|e| format!("BadHandle: html_text panicked: {e}"))?;
             let reply = match res {
                 Ok(t) => json!({ "text": t.text, "cut": t.cut }),
                 Err(e) => {

@@ -169,7 +169,9 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         vfs.handles().handle_room()?;
         let (bytes, mtime_ms, memory) = shared::read(vfs, &r, shared::MAX_SHARED_READ, true)?;
         let memory = memory.expect("reserved");
-        let id = vfs.handles().insert_memory(memory, bytes, mtime_ms, r.vfs)?;
+        let id = vfs
+            .handles()
+            .insert_memory(memory, bytes, mtime_ms, r.vfs)?;
         return Ok(json!({ "id": id }));
     }
     let file = open_nofollow(OpenOptions::new().read(true), r.disk()?, &r.vfs)?;

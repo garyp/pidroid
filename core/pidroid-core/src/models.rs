@@ -345,7 +345,10 @@ mod tests {
         let p = BUILTINS[0].id;
         assert_eq!(check_choice(p, "claude-haiku-5-5", "off"), Ok(()));
         // A custom provider's id by its name rule: whether it is saved is checked later.
-        assert_eq!(check_choice("custom-ollama", "library/llava@q4", "off"), Ok(()));
+        assert_eq!(
+            check_choice("custom-ollama", "library/llava@q4", "off"),
+            Ok(())
+        );
         assert_eq!(
             check_choice(p, "a b", "off"),
             Err("unknown model a b".to_owned())
@@ -396,7 +399,10 @@ mod tests {
             .collect();
         let out = parse_models(&Value::Array(one), &reg).unwrap();
         assert_eq!(out.len(), MAX_MODELS_PER_PROVIDER);
-        assert_eq!(out.last().unwrap().id, format!("m-{}", MAX_MODELS_PER_PROVIDER - 1));
+        assert_eq!(
+            out.last().unwrap().id,
+            format!("m-{}", MAX_MODELS_PER_PROVIDER - 1)
+        );
         // Four providers of 1000: 3000 in all, the first three in catalog order.
         let four: Vec<Value> = ids
             .iter()
@@ -404,7 +410,10 @@ mod tests {
             .collect();
         let out = parse_models(&Value::Array(four), &reg).unwrap();
         assert_eq!(out.len(), MAX_MODELS_TOTAL);
-        assert!(out.iter().all(|m| m.provider != ids[3]), "the fourth is past the total cap");
+        assert!(
+            out.iter().all(|m| m.provider != ids[3]),
+            "the fourth is past the total cap"
+        );
         assert_eq!(out[0].provider, ids[0]);
         assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[2]);
     }
@@ -433,16 +442,27 @@ mod tests {
             .collect();
         let out = parse_models(&Value::Array(four), &reg).unwrap();
         assert_eq!(out.len(), MAX_MODELS_TOTAL);
-        assert!(out.iter().all(|m| m.provider != ids[0]), "the unkeyed provider is not usable");
+        assert!(
+            out.iter().all(|m| m.provider != ids[0]),
+            "the unkeyed provider is not usable"
+        );
         assert_eq!(out[0].provider, ids[1]);
         assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[3]);
         // A keyless custom provider with no models is not usable either.
         let base = registry_keyed(&[]);
         let x = base.custom("custom-x").unwrap().clone();
-        let empty = Registry::new(vec![CustomProvider { models: vec![], ..x }], vec![]);
-        assert!(parse_models(&Value::Array(vec![model("custom-x", "c")]), &empty)
-            .unwrap()
-            .is_empty());
+        let empty = Registry::new(
+            vec![CustomProvider {
+                models: vec![],
+                ..x
+            }],
+            vec![],
+        );
+        assert!(
+            parse_models(&Value::Array(vec![model("custom-x", "c")]), &empty)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -458,7 +478,10 @@ mod tests {
             model(p, "f"),
         ];
         let out = parse_models(&Value::Array(list), &reg).unwrap();
-        let kept: Vec<(&str, &str)> = out.iter().map(|m| (m.provider.as_str(), m.id.as_str())).collect();
+        let kept: Vec<(&str, &str)> = out
+            .iter()
+            .map(|m| (m.provider.as_str(), m.id.as_str()))
+            .collect();
         assert_eq!(kept, [("custom-x", "c"), (p, "f")]);
     }
 
@@ -478,7 +501,10 @@ mod tests {
         // So is one that fails the checks, and one that is not a choice at all.
         put_default(
             &policy,
-            &format!(r#"{{"provider":"{}","modelId":"a b","thinkingLevel":"off"}}"#, BUILTINS[0].id),
+            &format!(
+                r#"{{"provider":"{}","modelId":"a b","thinkingLevel":"off"}}"#,
+                BUILTINS[0].id
+            ),
         );
         assert_eq!(read_default(&policy), None);
         put_default(&policy, "not json");

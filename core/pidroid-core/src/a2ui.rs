@@ -69,7 +69,9 @@ pub fn check_tool_view(view: &Value) -> Result<(), String> {
             return Err(format!("summary: unclosed placeholder in {:?}", v.summary));
         };
         let p = &rest[i + 1..i + j];
-        let key = p.strip_prefix("args.").or_else(|| p.strip_prefix("details."));
+        let key = p
+            .strip_prefix("args.")
+            .or_else(|| p.strip_prefix("details."));
         if !key.is_some_and(|k| !k.is_empty()) {
             return Err(format!(
                 "summary: placeholder {{{p}}} is not {{args.<key>}} or {{details.<key>}}"
@@ -222,7 +224,9 @@ pub fn apply_pointer(data: &mut Value, pointer: &str, value: Value) -> Result<()
         ));
     }
     // Checked on a dry run first, so a refused update leaves `data` as it was.
-    let (last, parents) = segments.split_last().expect("split yields one segment at least");
+    let (last, parents) = segments
+        .split_last()
+        .expect("split yields one segment at least");
     walk(&mut data.clone(), parents, last, Value::Null, pointer)?;
     walk(data, parents, last, value, pointer)
 }
@@ -239,7 +243,9 @@ pub fn remove_pointer(data: &mut Value, pointer: &str) -> Result<(), String> {
         return Ok(());
     }
     let segments = pointer_segments(pointer)?;
-    let (last, parents) = segments.split_last().expect("split yields one segment at least");
+    let (last, parents) = segments
+        .split_last()
+        .expect("split yields one segment at least");
     let mut cur = data;
     for seg in parents {
         let next = match cur {
@@ -298,9 +304,14 @@ fn pointer_segments(pointer: &str) -> Result<Vec<String>, String> {
     }
     let segments = rest
         .split('/')
-        .map(|s| unescape(s).ok_or_else(|| format!("path {:?} has a bad segment {s:?}", cut(pointer))))
+        .map(|s| {
+            unescape(s).ok_or_else(|| format!("path {:?} has a bad segment {s:?}", cut(pointer)))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(s) = segments.iter().find(|s| FORBIDDEN_SEGMENTS.contains(&s.as_str())) {
+    if let Some(s) = segments
+        .iter()
+        .find(|s| FORBIDDEN_SEGMENTS.contains(&s.as_str()))
+    {
         return Err(format!("path segment {s:?} is not allowed"));
     }
     Ok(segments)
@@ -318,7 +329,9 @@ fn walk(
     for seg in parents {
         cur = match cur {
             Value::Object(m) => {
-                let next = m.entry(seg.clone()).or_insert_with(|| Value::Object(Map::new()));
+                let next = m
+                    .entry(seg.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
                 if next.is_null() {
                     *next = Value::Object(Map::new());
                 }
@@ -456,7 +469,17 @@ mod tests {
         apply_pointer(&mut d, "/l/2", json!(6)).unwrap();
         apply_pointer(&mut d, "/l/3/k", json!(7)).unwrap();
         assert_eq!(d, json!({"l": [1, 5, 6, {"k": 7}]}));
-        for bad in ["/a/b", "/l/9", "/l/x", "/l/01", "/__proto__/x", "a", "", "/a//b", "/a~2"] {
+        for bad in [
+            "/a/b",
+            "/l/9",
+            "/l/x",
+            "/l/01",
+            "/__proto__/x",
+            "a",
+            "",
+            "/a//b",
+            "/a~2",
+        ] {
             let mut d2 = json!({"a": 1, "l": []});
             let before = d2.clone();
             assert!(apply_pointer(&mut d2, bad, json!(1)).is_err(), "{bad}");
@@ -535,7 +558,10 @@ mod tests {
             (json!([1]), "not an object"),
             (json!([{"component": "Text"}]), "no string id"),
             (json!([{"id": "root"}]), "no string component"),
-            (json!([{"id": "root", "component": "Text"}, {"id": "root", "component": "Text"}]), "duplicate"),
+            (
+                json!([{"id": "root", "component": "Text"}, {"id": "root", "component": "Text"}]),
+                "duplicate",
+            ),
             (json!([{"id": "a", "component": "Text"}]), "\"root\""),
         ] {
             let e = validate_components(&bad).unwrap_err();

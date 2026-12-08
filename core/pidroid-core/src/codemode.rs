@@ -36,9 +36,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::runtime::{json_host_fn, HostFn, HostTable};
-use crate::runtime_child::Killer;
 /// A script's child process: the runtime child's, re-used ([`crate::runtime_child`]).
 pub use crate::runtime_child::ChildProcess;
+use crate::runtime_child::Killer;
 
 pub use child::{ChildSpawner, CHILD_EXE};
 /// The frames and the VM's message types (the `pidroid-codemode` crate's, without its VM).
@@ -184,10 +184,8 @@ impl State {
     /// Starts or stops the clock to match the run's state.
     fn retime(&mut self) {
         // Paused while a fresh child is started (no killer) and while it catches up.
-        let computing = !self.ended
-            && self.killer.is_some()
-            && !self.catching_up()
-            && self.outstanding > 0;
+        let computing =
+            !self.ended && self.killer.is_some() && !self.catching_up() && self.outstanding > 0;
         match (computing, self.since) {
             (true, None) => self.since = Some(Instant::now()),
             (false, Some(since)) => {
@@ -240,7 +238,11 @@ impl State {
                         name.len()
                     )));
                 }
-                within("call's arguments", args.as_ref(), MAX_CODEMODE_MESSAGE_BYTES)?;
+                within(
+                    "call's arguments",
+                    args.as_ref(),
+                    MAX_CODEMODE_MESSAGE_BYTES,
+                )?;
                 self.call_bytes += args.as_ref().map_or(0, String::len);
                 if self.call_bytes > MAX_CODEMODE_CALL_BYTES_PER_RUN {
                     return Err(Refused::Breach(format!(
@@ -288,7 +290,11 @@ impl State {
                 within("crash message", Some(message), MAX_CODEMODE_MESSAGE_BYTES)?;
             }
             VmMessage::Started { fingerprint } => {
-                within("fingerprint", Some(fingerprint), MAX_CODEMODE_FINGERPRINT_BYTES)?;
+                within(
+                    "fingerprint",
+                    Some(fingerprint),
+                    MAX_CODEMODE_FINGERPRINT_BYTES,
+                )?;
             }
             VmMessage::Idle { .. } => {}
         }
@@ -635,7 +641,10 @@ impl CodemodeProcess {
             }
             e
         };
-        thread("codemode-write", move || write_loop(writer_rx, Some(to_child))).map_err(fail)?;
+        thread("codemode-write", move || {
+            write_loop(writer_rx, Some(to_child))
+        })
+        .map_err(fail)?;
         let reading = inner.clone();
         thread("codemode-read", move || reading.read_loop(from_child)).map_err(fail)?;
         let clocking = inner.clone();
@@ -1227,13 +1236,18 @@ impl CodemodeHost {
             .map_or(max_budget, |b| (b.max(0.0) as u64).min(max_budget));
         let mut start = request.data;
         let max_heap = self.limits.heap_bytes;
-        start.memory_limit_bytes = Some(start.memory_limit_bytes.map_or(max_heap, |m| m.min(max_heap)));
+        start.memory_limit_bytes = Some(
+            start
+                .memory_limit_bytes
+                .map_or(max_heap, |m| m.min(max_heap)),
+        );
         let limits = VmLimits {
             interrupt_budget: budget,
             ..self.limits
         };
         let deterministic = start.deterministic.is_some();
-        let admitted = tokio::time::timeout(self.admission_wait, self.slots.clone().acquire_owned());
+        let admitted =
+            tokio::time::timeout(self.admission_wait, self.slots.clone().acquire_owned());
         let admitted = match cancel {
             None => admitted.await,
             Some((ticket, cancelled)) => {
@@ -1445,11 +1459,22 @@ mod host_tests {
     }
 
     fn last_message(batch: &Value) -> Value {
-        batch["messages"].as_array().unwrap().last().unwrap().clone()
+        batch["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
     }
 
     fn pid(host: &CodemodeHost, run: u64) -> u32 {
-        host.run(run).unwrap().process.as_ref().unwrap().pid().unwrap()
+        host.run(run)
+            .unwrap()
+            .process
+            .as_ref()
+            .unwrap()
+            .pid()
+            .unwrap()
     }
 
     fn alive(pid: u32) -> bool {
@@ -1499,7 +1524,11 @@ mod host_tests {
         // 600 Ki characters each: two pass 1 Mi.
         let run = execute(
             &t,
-            request("for (let i = 0; i < 3; i++) text('x'.repeat(600 * 1024))", false, None),
+            request(
+                "for (let i = 0; i < 3; i++) text('x'.repeat(600 * 1024))",
+                false,
+                None,
+            ),
         )
         .await;
         assert_eq!(types(&next(&t, run).await), ["output", "output"]);
@@ -1514,9 +1543,8 @@ mod host_tests {
         let (a, a_call) = waiting_run(&t).await;
         let (b, _) = waiting_run(&t).await;
         let t2 = t.clone();
-        let third = tokio::spawn(async move {
-            execute(&t2, request("return 3", false, None)).await
-        });
+        let third =
+            tokio::spawn(async move { execute(&t2, request("return 3", false, None)).await });
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(!third.is_finished(), "a third run started with two running");
         reply(&t, a, &a_call, json!({ "type": "stop" })).await;
@@ -1537,7 +1565,11 @@ mod host_tests {
         let _held = host.slots.clone().try_acquire_owned().unwrap();
         let began = tokio::time::Instant::now();
         let run = execute(&t, request("return 1", false, None)).await;
-        assert!(began.elapsed() >= Duration::from_secs(60), "{:?}", began.elapsed());
+        assert!(
+            began.elapsed() >= Duration::from_secs(60),
+            "{:?}",
+            began.elapsed()
+        );
         let batch = next(&t, run).await;
         assert_eq!(
             batch["messages"],
@@ -1561,7 +1593,10 @@ mod host_tests {
     #[test]
     fn admission_text_says_wait_or_ask() {
         let text = admission_timeout_message(Duration::from_secs(60));
-        assert!(text.contains("waiting for the user to answer an approval card"), "{text}");
+        assert!(
+            text.contains("waiting for the user to answer an approval card"),
+            "{text}"
+        );
         assert!(text.contains("Do not retry"), "{text}");
         assert!(!text.contains("Retry after"), "{text}");
         assert!(text.contains("within 60 s"), "{text}");
@@ -1574,10 +1609,30 @@ mod host_tests {
         let (host, t) = host(2, VmLimits::default(), 30_000);
         let big = "x".repeat(MAX_CODEMODE_REPLY_BYTES);
         let cases = [
-            ("parse", json!({ "type": "result", "id": "one", "ok": true }), None, "does not parse"),
-            ("type", json!({ "type": "nope", "id": 1, "ok": true }), None, "does not parse"),
-            ("id", json!({ "type": "result", "id": 7, "ok": true }), None, "answers no call"),
-            ("batch", json!({ "type": "result", "id": 1, "ok": true }), Some(99), "answers no call"),
+            (
+                "parse",
+                json!({ "type": "result", "id": "one", "ok": true }),
+                None,
+                "does not parse",
+            ),
+            (
+                "type",
+                json!({ "type": "nope", "id": 1, "ok": true }),
+                None,
+                "does not parse",
+            ),
+            (
+                "id",
+                json!({ "type": "result", "id": 7, "ok": true }),
+                None,
+                "answers no call",
+            ),
+            (
+                "batch",
+                json!({ "type": "result", "id": 1, "ok": true }),
+                Some(99),
+                "answers no call",
+            ),
             (
                 "size",
                 json!({ "type": "result", "id": 1, "ok": true, "payload": big }),
@@ -1719,13 +1774,19 @@ mod host_tests {
         let pid = pid(&host, run);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(alive(pid), "the child computes");
-        let out = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap();
+        let out = call(&t, "codemode_stop", json!({ "run": run }))
+            .await
+            .unwrap();
         assert_eq!(out, json!({ "stopped": true }));
         assert!(!alive(pid));
-        let again = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap();
+        let again = call(&t, "codemode_stop", json!({ "run": run }))
+            .await
+            .unwrap();
         assert_eq!(again, json!({ "stopped": false }));
         assert_eq!(next(&t, run).await, json!({ "end": true }));
-        let err = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap_err();
+        let err = call(&t, "codemode_stop", json!({ "run": run }))
+            .await
+            .unwrap_err();
         assert!(err.starts_with("BadHandle: no codemode run"), "{err}");
         let b = tokio::time::timeout(
             Duration::from_secs(5),
@@ -1744,7 +1805,9 @@ mod host_tests {
         let a_pid = pid(&host, a);
         let b = execute(&t, request("new Array(2 ** 32 - 1).join('')", false, None)).await;
         let b_pid = pid(&host, b);
-        let out = call(&t, "codemode_stop", json!({ "run": b })).await.unwrap();
+        let out = call(&t, "codemode_stop", json!({ "run": b }))
+            .await
+            .unwrap();
         assert_eq!(out, json!({ "stopped": true }));
         assert!(!alive(b_pid));
         assert!(alive(a_pid), "the other run's child was killed");
@@ -1773,10 +1836,13 @@ mod host_tests {
         let t2 = t.clone();
         let cancelled = tokio::spawn(async move { call(&t2, "codemode_execute", queued).await });
         let t3 = t.clone();
-        let behind = tokio::spawn(async move { execute(&t3, request("return 3", false, None)).await });
+        let behind =
+            tokio::spawn(async move { execute(&t3, request("return 3", false, None)).await });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!cancelled.is_finished() && !behind.is_finished());
-        let out = call(&t, "codemode_stop", json!({ "ticket": 7 })).await.unwrap();
+        let out = call(&t, "codemode_stop", json!({ "ticket": 7 }))
+            .await
+            .unwrap();
         assert_eq!(out, json!({ "stopped": true }));
         let got = tokio::time::timeout(Duration::from_secs(5), cancelled)
             .await
@@ -1785,7 +1851,9 @@ mod host_tests {
             .unwrap();
         assert_eq!(got, json!({ "cancelled": true }));
         // The ticket is gone; a second stop stops nothing.
-        let again = call(&t, "codemode_stop", json!({ "ticket": 7 })).await.unwrap();
+        let again = call(&t, "codemode_stop", json!({ "ticket": 7 }))
+            .await
+            .unwrap();
         assert_eq!(again, json!({ "stopped": false }));
         // The slot goes to the run queued behind, not to the cancelled one.
         reply(&t, a, &a_call, json!({ "type": "stop" })).await;

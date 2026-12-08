@@ -143,10 +143,7 @@ pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
             origins.push(o);
         }
     }
-    origins
-        .into_iter()
-        .map(|o| (o, to.to_string()))
-        .collect()
+    origins.into_iter().map(|o| (o, to.to_string())).collect()
 }
 
 /// `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?}`. `anytypeTestPin` exists in
@@ -290,14 +287,8 @@ fn init(
     }
     let paused = cfg.paused;
     let mut app_cfg = AppConfig::new(agent, bridge.clone());
-    app_cfg.attachments_staging = Some(
-        cfg.cache_dir
-            .join(crate::ui::attachments::STAGING_DIR),
-    );
-    app_cfg.export_staging = Some(
-        cfg.cache_dir
-            .join(crate::ui::export_md::EXPORT_STAGING_DIR),
-    );
+    app_cfg.attachments_staging = Some(cfg.cache_dir.join(crate::ui::attachments::STAGING_DIR));
+    app_cfg.export_staging = Some(cfg.cache_dir.join(crate::ui::export_md::EXPORT_STAGING_DIR));
     // The debug APK signs in to the mock with the client id it requires; SIWC keeps its own
     // port 1455 there (`port: None`), as a release build does (Decision 5, F4).
     #[cfg(feature = "test-hooks")]
@@ -552,10 +543,10 @@ pub extern "system" fn Java_app_pidroid_core_Native_importAttachment<'caller>(
         let name = name.try_to_string(env)?;
         let src = PathBuf::from(src.try_to_string(env)?);
         Ok(with_core(|core| {
-            match core
-                .rt
-                .block_on(core.app.import_attachment(&kind, &conversation, &name, &src))
-            {
+            match core.rt.block_on(
+                core.app
+                    .import_attachment(&kind, &conversation, &name, &src),
+            ) {
                 Ok(path) => json!({ "path": path }).to_string(),
                 Err(e) => app_error_json(&e),
             }

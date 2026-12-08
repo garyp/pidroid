@@ -245,14 +245,24 @@ fn capability_changes(
     let none = Vec::new();
     let mut out = vec![];
     for tool in tools {
-        let (o, n) = (old.get(tool).unwrap_or(&none), new.get(tool).unwrap_or(&none));
+        let (o, n) = (
+            old.get(tool).unwrap_or(&none),
+            new.get(tool).unwrap_or(&none),
+        );
         let entry = |t: &Value, change| CapabilityChange {
             tool: clean(tool),
             request: describe(t),
             change,
         };
         for t in n {
-            out.push(entry(t, if o.contains(t) { Change::Same } else { Change::Added }));
+            out.push(entry(
+                t,
+                if o.contains(t) {
+                    Change::Same
+                } else {
+                    Change::Added
+                },
+            ));
         }
         for t in o.iter().filter(|t| !n.contains(t)) {
             out.push(entry(t, Change::Removed));
@@ -284,7 +294,10 @@ fn describe(t: &Value) -> String {
             fields.push(("origin".into(), url.into()));
         }
     }
-    let borrowed: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let borrowed: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     clean(&fill_card_template(kind, &borrowed).unwrap_or_else(|| t.to_string()))
 }
 
@@ -313,7 +326,10 @@ pub(crate) struct Diff {
 }
 
 /// [`source_diff`], with the paths the caps cut.
-pub(crate) fn diff_detail(old: &BTreeMap<String, Vec<u8>>, new: &BTreeMap<String, Vec<u8>>) -> Diff {
+pub(crate) fn diff_detail(
+    old: &BTreeMap<String, Vec<u8>>,
+    new: &BTreeMap<String, Vec<u8>>,
+) -> Diff {
     let mut paths: Vec<&String> = old.keys().chain(new.keys()).collect();
     paths.sort();
     paths.dedup();
@@ -357,7 +373,10 @@ pub(crate) fn diff_detail(old: &BTreeMap<String, Vec<u8>>, new: &BTreeMap<String
             if l.chars().count() > MAX_DIFF_LINE_CHARS {
                 cut.insert(p.clone());
             }
-            lines.push((p, clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>())));
+            lines.push((
+                p,
+                clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>()),
+            ));
         }
     }
     // The lines that fit both caps; each takes its length and a newline.
@@ -427,8 +446,10 @@ pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtT
                 return Err(failures(&report));
             }
             let (id, card) = blocking(move || propose(&store, &snap, &report)).await?;
-            Ok(json!({"proposalId": id, "version": card.version, "digest": card.digest12})
-                .to_string())
+            Ok(
+                json!({"proposalId": id, "version": card.version, "digest": card.digest12})
+                    .to_string(),
+            )
         }
     })
 }
@@ -468,8 +489,8 @@ pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>) -> HostFn 
 
 /// [`edit_host_fn`]'s work.
 fn edit(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Value, String> {
-    let v: Value =
-        serde_json::from_str(json).map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
+    let v: Value = serde_json::from_str(json)
+        .map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
     let args: EditArgs = crate::host_args::parse(&v)
         .map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
     if args.ext.as_deref() != Some(PROPOSER) {
@@ -510,8 +531,7 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Value, String> 
     let io = |e: std::io::Error| format!("{path}: {e}");
     match std::fs::symlink_metadata(&disk) {
         Ok(m) => {
-            let has_files = !m.is_dir()
-                || std::fs::read_dir(&disk).map_err(io)?.next().is_some();
+            let has_files = !m.is_dir() || std::fs::read_dir(&disk).map_err(io)?.next().is_some();
             if has_files && !args.replace {
                 return Err(format!(
                     "{path} already has files; pass replace: true to overwrite it, or edit that draft"
@@ -704,11 +724,17 @@ mod tests {
         let (diff, more) = source_diff(&old, &new);
         // 3 header lines and 3,100 added lines: 103 past the cap.
         assert_eq!(more, 103);
-        assert!(diff.ends_with("… 103 more lines\n"), "{}", &diff[diff.len() - 40..]);
+        assert!(
+            diff.ends_with("… 103 more lines\n"),
+            "{}",
+            &diff[diff.len() - 40..]
+        );
         assert!(!diff.contains('\u{202E}'));
         assert_eq!(diff.lines().count(), MAX_DIFF_LINES + 1);
         // 2,000 lines of 300 characters: past 256 KiB long before the line cap.
-        let wide: String = (0..2_000).map(|_| format!("{}\n", "y".repeat(299))).collect();
+        let wide: String = (0..2_000)
+            .map(|_| format!("{}\n", "y".repeat(299)))
+            .collect();
         let wide = BTreeMap::from([("w.ts".to_string(), wide.into_bytes())]);
         let (diff, more) = source_diff(&old, &wide);
         let kept = diff.lines().count() - 1;
@@ -717,6 +743,8 @@ mod tests {
         assert!(diff.ends_with(&format!("… {more} more lines\n")));
         let long = BTreeMap::from([("b.ts".to_string(), "x".repeat(1_000).into_bytes())]);
         let (diff, _) = source_diff(&old, &long);
-        assert!(diff.lines().all(|l| l.chars().count() <= MAX_DIFF_LINE_CHARS));
+        assert!(diff
+            .lines()
+            .all(|l| l.chars().count() <= MAX_DIFF_LINE_CHARS));
     }
 }

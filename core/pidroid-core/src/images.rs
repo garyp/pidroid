@@ -88,7 +88,9 @@ fn parse(m: Message) -> Result<(Vec<u8>, ImageLimits), String> {
     let args: Value = serde_json::from_str(&m.json)
         .map_err(|e| format!("BadHandle: bad image_prepare arguments: {e}"))?;
     if args["bytes"]["$buf"].as_u64() != Some(0) || m.bufs.len() != 1 {
-        return Err("BadHandle: image_prepare takes {bytes, mimeType, limits} with one buffer".into());
+        return Err(
+            "BadHandle: image_prepare takes {bytes, mimeType, limits} with one buffer".into(),
+        );
     }
     let l = &args["limits"];
     let limits = ImageLimits {

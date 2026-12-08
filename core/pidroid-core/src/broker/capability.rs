@@ -432,9 +432,8 @@ impl CapabilityRequest {
             }
             // The card shows these arguments: each op's rules ([`crate::device::validate`]).
             (Capability::Device { op }, Params::Device { args }) => {
-                crate::device::validate(*op, &args).map_err(|why| {
-                    err(format!("device:{} arguments: {why}", op.as_str()))
-                })?;
+                crate::device::validate(*op, &args)
+                    .map_err(|why| err(format!("device:{} arguments: {why}", op.as_str())))?;
                 Params::Device { args }
             }
             (Capability::Mcp { .. }, Params::Mcp { args, args_text }) => {
@@ -836,8 +835,7 @@ fn kind_of(c: &Capability) -> &'static str {
 pub fn card_description(req: &CapabilityRequest) -> String {
     let owned = card_fields(req);
     let fields: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    fill_card_template(kind_of(&req.capability), &fields)
-        .expect("every kind has a template")
+    fill_card_template(kind_of(&req.capability), &fields).expect("every kind has a template")
 }
 
 /// The card text of a request of schema `kind` with `fields` (name, value), as
@@ -1043,18 +1041,30 @@ mod tests {
                 Some("www.google.com"),
             ),
             (
-                what("web_fetch", &net("https://api.example.com/v1", "post"), None),
+                what(
+                    "web_fetch",
+                    &net("https://api.example.com/v1", "post"),
+                    None,
+                ),
                 "web_fetch wants to send a POST request to api.example.com",
                 Some("api.example.com"),
             ),
             (
-                what("web_fetch", &get("http://nas.example/admin"), Some("192.168.1.5")),
+                what(
+                    "web_fetch",
+                    &get("http://nas.example/admin"),
+                    Some("192.168.1.5"),
+                ),
                 "web_fetch wants to open a page on a device on your local network: \
                  nas.example (192.168.1.5)",
                 Some("nas.example (192.168.1.5)"),
             ),
             (
-                what("web_fetch", &net("http://192.168.1.5/x", "PUT"), Some("192.168.1.5")),
+                what(
+                    "web_fetch",
+                    &net("http://192.168.1.5/x", "PUT"),
+                    Some("192.168.1.5"),
+                ),
                 "web_fetch wants to send a PUT request to a device on your local network: \
                  192.168.1.5 (192.168.1.5)",
                 Some("192.168.1.5 (192.168.1.5)"),
@@ -1131,7 +1141,11 @@ mod tests {
     /// named like the host keeps its name plain (preflight P19).
     #[test]
     fn card_what_bolds_the_host_not_the_tool() {
-        let w = card_what("nas", &get("http://nas/"), Some("10.0.0.9".parse().unwrap()));
+        let w = card_what(
+            "nas",
+            &get("http://nas/"),
+            Some("10.0.0.9".parse().unwrap()),
+        );
         let line = w.text;
         assert_eq!(
             line,
@@ -1158,7 +1172,10 @@ mod tests {
         .unwrap();
         assert_eq!(card_details(&origin_only, None), []);
         assert_eq!(
-            card_details(&get("http://nas.example/a"), Some("fd00::7".parse().unwrap())),
+            card_details(
+                &get("http://nas.example/a"),
+                Some("fd00::7".parse().unwrap())
+            ),
             [("url", "http://nas.example/a (fd00::7)".to_owned())]
         );
         let link = CapabilityRequest::new(

@@ -161,7 +161,10 @@ fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>
 
 fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(format!("unknown argument {:?}", k.chars().take(64).collect::<String>())),
+        Some(k) => Err(format!(
+            "unknown argument {:?}",
+            k.chars().take(64).collect::<String>()
+        )),
         None => Ok(()),
     }
 }
@@ -359,7 +362,13 @@ impl DeviceHost {
         // An abort while it waits cancels the card: the action never runs.
         let abort = p.abort.clone();
         self.broker
-            .ask_until(&p.req, Some(&p.ext), p.call.as_deref(), None, abort.as_deref())
+            .ask_until(
+                &p.req,
+                Some(&p.ext),
+                p.call.as_deref(),
+                None,
+                abort.as_deref(),
+            )
             .await
             .map_err(|e| e.to_string())?;
         let host = self.clone();
@@ -505,7 +514,10 @@ mod tests {
         );
         assert_eq!(
             fields("mailto:a@b"),
-            vec![("scheme", "mailto".to_string()), ("url", "mailto:a@b".to_string())]
+            vec![
+                ("scheme", "mailto".to_string()),
+                ("url", "mailto:a@b".to_string())
+            ]
         );
         assert_eq!(http_origin("https://u:p@a.example/"), None);
         assert_eq!(http_origin("geo:0,0"), None);
@@ -541,7 +553,13 @@ mod tests {
         assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_err());
         assert!(notify(json!({"title": "t", "text": 1})).is_err());
         let open = |a: Value| validate(DeviceOp::IntentsOpen, &a);
-        for url in ["https://a.example/x", "mailto:a@b", "tel:1", "geo:0,0", "intent://x#Intent;end"] {
+        for url in [
+            "https://a.example/x",
+            "mailto:a@b",
+            "tel:1",
+            "geo:0,0",
+            "intent://x#Intent;end",
+        ] {
             assert!(open(json!({ "url": url })).is_ok(), "{url}");
         }
         for url in [
@@ -553,7 +571,9 @@ mod tests {
         ] {
             assert!(open(json!({ "url": url })).is_err(), "{url}");
         }
-        assert!(open(json!({ "url": format!("https://a.example/{}", "x".repeat(8 * 1024)) })).is_err());
+        assert!(
+            open(json!({ "url": format!("https://a.example/{}", "x".repeat(8 * 1024)) })).is_err()
+        );
         assert!(open(json!({})).is_err());
         assert!(open(json!({"url": "tel:1", "x": 1})).is_err());
     }

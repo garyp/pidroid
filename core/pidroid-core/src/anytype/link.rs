@@ -646,8 +646,8 @@ impl AnytypeLink {
     pub async fn check_port(&self, server: &str) -> Result<(), EgressError> {
         let before = {
             let g = self.lock();
-            let ours = g.attached.is_some()
-                && g.server.as_ref().is_some_and(|s| s.on && s.name == server);
+            let ours =
+                g.attached.is_some() && g.server.as_ref().is_some_and(|s| s.on && s.name == server);
             match (Self::ticket_of(&g), g.key_digest) {
                 (Some((addr, _)), Some(digest)) if ours => (addr, digest),
                 _ => return Err(not_connected(&g.state)),

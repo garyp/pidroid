@@ -187,12 +187,12 @@ pub use secrets::{
 };
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
+use crate::anytype::{AnytypeLink, HopFailure};
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError, HopPin};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
-use crate::anytype::{AnytypeLink, HopFailure};
 use crate::mcp::{Endpoint, EndpointKind, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
@@ -1082,10 +1082,8 @@ pub(crate) fn anytype_reach(
     });
     if let (Some(e), Some(addr)) = (&live, live_addr) {
         if crate::mcp::reaches_socket(url, pin, addr) {
-            let exact = endpoint_ok
-                && pin.is_none()
-                && e.on
-                && crate::mcp::without_fragment(url) == e.url;
+            let exact =
+                endpoint_ok && pin.is_none() && e.on && crate::mcp::without_fragment(url) == e.url;
             if !exact {
                 return Err(EgressError::CapabilityDenied(ANYTYPE_OFF_ENDPOINT.into()));
             }
@@ -2126,7 +2124,8 @@ impl Inner {
         }
         req.url = next;
         let pin = self.follow_pin(req, prev, who).await?;
-        self.prepare_hop(req, auths, who, pin, true, cancelled).await
+        self.prepare_hop(req, auths, who, pin, true, cancelled)
+            .await
     }
 
     /// The pin of `follow` mode's redirect hop `req` from the hop to `prev`, for a fetch that
