@@ -213,8 +213,7 @@ class RustGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => api.stopBlockedTasks(id: id);
 
   @override
-  Future<void> stopTurn(String conversationId) =>
-      api.stopTurn(conversationId: conversationId);
+  Future<void> stopTurn() => api.stopTurn();
 
   @override
   Future<void> retryConversation(String conversationId) =>

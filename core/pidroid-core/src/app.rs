@@ -497,6 +497,35 @@ impl AppError {
 /// [`App::tool_views`]'s cache: the store's address, its generation and the views.
 pub(crate) type ToolViewCache = (usize, u64, Arc<Vec<UiToolView>>);
 
+/// A composer submission running for a conversation, listed in [`App::composer_turns`] until
+/// dropped.
+struct ComposerTurn<'a> {
+    turns: &'a Mutex<Vec<String>>,
+    id: String,
+}
+
+impl<'a> ComposerTurn<'a> {
+    fn new(turns: &'a Mutex<Vec<String>>, id: &str) -> Self {
+        turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(id.to_owned());
+        Self {
+            turns,
+            id: id.to_owned(),
+        }
+    }
+}
+
+impl Drop for ComposerTurn<'_> {
+    fn drop(&mut self) {
+        let mut t = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = t.iter().position(|id| *id == self.id) {
+            t.remove(i);
+        }
+    }
+}
+
 pub struct App {
     pub(crate) cfg: AppConfig,
     pub(crate) agent: RwLock<Option<Agent>>,
@@ -562,6 +591,9 @@ pub struct App {
     /// when the alarm tries again.
     failed_resumes: Mutex<(u32, Option<u64>)>,
     last_plan: Mutex<Option<WakePlan>>,
+    /// The conversation of each composer submission running ([`App::submit_with`]), for
+    /// [`App::stop_composer_turn`]: the target Rust resolved, not one the UI guessed.
+    composer_turns: Mutex<Vec<String>>,
     boot_ms: Mutex<Option<f64>>,
     /// Serializes boots, key stores, provider and MCP changes, and shutdowns.
     pub(crate) boot_lock: tokio::sync::Mutex<()>,
@@ -662,6 +694,7 @@ impl App {
             ui_visible: AtomicBool::new(false),
             failed_resumes: Mutex::new((0, None)),
             last_plan: Mutex::new(None),
+            composer_turns: Mutex::new(Vec::new()),
             boot_ms: Mutex::new(None),
             boot_lock: tokio::sync::Mutex::new(()),
             apply_lock: tokio::sync::Mutex::new(()),
@@ -864,6 +897,7 @@ impl App {
         let agent = self.running(&slot)?;
         let target = self.resolve_target(agent)?;
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
+        let _turn = ComposerTurn::new(&self.composer_turns, &target);
         agent
             .submit_input(
                 text,
@@ -886,6 +920,23 @@ impl App {
     ) -> Result<crate::agent::StopOutcome, AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.stop_turn(conversation_id).await?)
+    }
+
+    /// **Stop** in the composer: [`App::stop_turn`] for the conversation of each composer
+    /// submission running ([`App::submit_with`]'s target, so the conversation Rust submitted
+    /// to, whatever the UI shows meanwhile). Nothing running: `Ok`, nothing stopped.
+    pub async fn stop_composer_turn(&self) -> Result<(), AppError> {
+        let mut ids = self
+            .composer_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            self.stop_turn(&id).await?;
+        }
+        Ok(())
     }
 
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {

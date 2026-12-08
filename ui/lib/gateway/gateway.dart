@@ -238,10 +238,11 @@ abstract interface class Gateway {
   /// turned-off extension, then dismisses the notice. Throws [UiError] (`invalid`: another kind).
   Future<void> stopBlockedTasks(int id);
 
-  /// **Stop** in the composer while a turn runs: Rust aborts conversation [conversationId]'s
-  /// work, and discards the runtime if its turn has not ended within about 10 s. The turn's
-  /// [submit] then returns [UiSubmitStatus.stopped] (or, after a discard, throws).
-  Future<void> stopTurn(String conversationId);
+  /// **Stop** in the composer while a turn runs: Rust aborts the work of the conversation the
+  /// running [submit] went to (the one Rust resolved, whatever is shown meanwhile), and
+  /// discards the runtime if its turn has not ended within about 10 s. The turn's [submit] then
+  /// returns [UiSubmitStatus.stopped] (or, after a discard, throws). Nothing running: no-op.
+  Future<void> stopTurn();
 
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
   /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry;

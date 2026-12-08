@@ -413,6 +413,8 @@ async fn stop_ends_turn_in_cooperating_child() {
     let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
     let pid = factory.last_pid().unwrap();
     let (id, turn) = stalled_turn(&agent, &server).await;
+    // Longer than Durable's 1000 ms `persistWithinMs`, so the partial reply is kept.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let t0 = Instant::now();
     let stopped = within("stop", agent.stop_turn(&id)).await.unwrap();
     assert_eq!(stopped, StopOutcome::Stopped);
@@ -429,6 +431,40 @@ async fn stop_ends_turn_in_cooperating_child() {
     );
     assert_eq!(factory.last_pid(), Some(pid));
     assert!(alive(pid));
+    // The real feed shows the stop (what the app's `Stopped.` lines read): the run's failure is
+    // `aborted`, and the partial reply it cut off is an assistant entry with error `stopped`.
+    within("select", agent.select_conversation(&id))
+        .await
+        .unwrap();
+    let mut window = agent.ui_window();
+    let w = within("the stopped feed", async {
+        loop {
+            {
+                let w = window.borrow_and_update();
+                if let Some(w) = w.as_ref().filter(|w| {
+                    w.conversation_id == id
+                        && !w.live.busy
+                        && w.live.failure.as_deref() == Some("aborted")
+                }) {
+                    return w.clone();
+                }
+            }
+            window.changed().await.unwrap();
+        }
+    })
+    .await;
+    let errors: Vec<_> = w
+        .entries
+        .iter()
+        .flat_map(|e| e.iter())
+        .filter_map(|e| match e {
+            pidroid_core::ui::conversation::FeedEntry::Assistant { error, .. } => {
+                Some(error.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, vec![Some("stopped".to_string())], "{errors:?}");
     // With no turn running, Stop answers at once; an unknown conversation is refused.
     let again = within("stop again", agent.stop_turn(&id)).await.unwrap();
     assert_eq!(again, StopOutcome::Stopped);
@@ -480,6 +516,21 @@ async fn stop_discards_heartbeating_child() {
 /// conversation is idle with no answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_discard_does_not_replay() {
+    stop_discard_case(None).await;
+}
+
+/// Fix round 2 (review I-1): the failed turn's own restart replaces the discarded runtime
+/// before the Stop's restart does (forced by a delay after the kill). That restart aborts the
+/// stopped conversation's work too, so nothing is replayed, and the Stop's own restart (a
+/// generation already replaced) finds nothing left to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_discard_turn_restarts_first() {
+    stop_discard_case(Some(Duration::from_secs(5))).await;
+}
+
+/// [`stop_discard_does_not_replay`], with the Stop's own restart delayed by `delay` after the
+/// kill ([`Agent::debug_delay_stop_restart`]): the turn's restart then comes first.
+async fn stop_discard_case(delay: Option<Duration>) {
     use pidroid_core::agent::StopOutcome;
     let server = stalled_server().await;
     let dir = tempfile::tempdir().unwrap();
@@ -487,12 +538,27 @@ async fn stop_discard_does_not_replay() {
     let mut cfg = test_config(dir.path(), &server.origin());
     cfg.runtime_factory = factory.clone();
     let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
+    agent.debug_delay_stop_restart(delay);
     let first = factory.last_pid().unwrap();
     let (id, turn) = stalled_turn(&agent, &server).await;
-    let stopped = within("stop", agent.stop_turn(&id)).await.unwrap();
-    assert_eq!(stopped, StopOutcome::Discarded);
+    let stop = {
+        let (a, id) = (agent.clone(), id.clone());
+        tokio::spawn(async move { a.stop_turn(&id).await })
+    };
     let res = within("the turn", turn).await.unwrap();
     assert!(matches!(res, Err(AgentError::RuntimeRestarted)), "{res:?}");
+    if delay.is_some() {
+        // The turn's restart brought up a fresh child while the Stop still waits.
+        within("the turn's restart", async {
+            while factory.last_pid().is_none_or(|p| p == first) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(!stop.is_finished(), "the Stop restarted first");
+    }
+    let stopped = within("stop", stop).await.unwrap().unwrap();
+    assert_eq!(stopped, StopOutcome::Discarded);
     gone(first).await;
     // The fresh runtime runs whatever Durable left to run.
     within("resume", agent.resume()).await.unwrap();

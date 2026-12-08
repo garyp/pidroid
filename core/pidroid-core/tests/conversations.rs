@@ -236,6 +236,37 @@ async fn stale_push_after_switch_ignored() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// Phase 4b Task 4 fix round 2: Stop in the composer stops the conversation the running
+/// submission went to (Rust's resolved target), even after another conversation is shown.
+#[tokio::test]
+async fn stop_goes_to_submitted_conversation() {
+    let gate = Arc::new(Notify::new());
+    // A's answer stalls after its first two events, never released.
+    let mut first = script(HELLO);
+    first.insert(2, Step::Gate(gate.clone()));
+    let server = server(first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    // Nothing running: nothing to stop.
+    within("idle stop", app.stop_composer_turn()).await.unwrap();
+    let mut live = app.watch_live();
+    let app2 = app.clone();
+    let turn_a = tokio::spawn(async move { app2.submit_text("in A", vec![]).await });
+    until("A busy", &mut live, |l| l.busy).await;
+    let b = within("new", app.new_conversation(None)).await.unwrap();
+    assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
+    within("stop", app.stop_composer_turn()).await.unwrap();
+    let out = within("A's turn", turn_a).await.unwrap();
+    assert!(
+        matches!(&out, Err(e) if format!("{e:?}").contains("Unanswered: aborted")),
+        "{out:?}"
+    );
+    // B is still shown and was never submitted to.
+    assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
+    assert!(transcript_of(&app, &b).await.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn rename_and_pin() {
     let server = server(script(HELLO)).await;

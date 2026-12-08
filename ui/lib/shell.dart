@@ -131,9 +131,6 @@ class _PidroidShellState extends State<PidroidShell> {
   /// creates none (spec C5), so the first send starts one ([_send]).
   bool _noneShown = false;
 
-  /// The conversation the running send's turn went to (null: none running), for **Stop**.
-  String? _turn;
-
   /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
   /// throws, reported as `Stopped.`), it is not reported as a failure.
   bool _stopAsked = false;
@@ -344,7 +341,6 @@ class _PidroidShellState extends State<PidroidShell> {
         _showing(shown);
         if (!mounted) return;
       }
-      _turn = shown ?? _current;
       result = shown == null
           ? await submit()
           : await withModelPick(
@@ -363,8 +359,6 @@ class _PidroidShellState extends State<PidroidShell> {
       }
       _tell(sendFailure(e));
       rethrow;
-    } finally {
-      _turn = null;
     }
     // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
     if (result.status == UiSubmitStatus.failed && !_stopAsked) {
@@ -372,14 +366,13 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]);
-  /// the send then completes. A refusal is reported.
+  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
+  /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
+  /// completes. A refusal is reported.
   Future<void> _stop() async {
-    final conversation = _turn;
-    if (conversation == null) return;
     _stopAsked = true;
     try {
-      await _gateway.stopTurn(conversation);
+      await _gateway.stopTurn();
     } catch (e) {
       _tell(switch (e) {
         UiError(code: 'not_running') => e.message,

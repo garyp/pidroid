@@ -783,10 +783,12 @@ struct Settings {
     /// The conversation the runtime shows: the one each boot reported, then each
     /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
     selected: std::sync::Mutex<Option<String>>,
-    /// Conversations whose Stop discarded the runtime ([`Agent::stop_turn`]): the next runtime
-    /// built aborts their work before anything else calls it ([`rebuild`]), so the run the
-    /// discarded child never aborted is not resumed.
-    stopped: std::sync::Mutex<Vec<String>>,
+    /// Conversations whose Stop discards the runtime ([`Agent::stop_turn`]), each with the
+    /// generation discarded: the runtime that replaces that generation, whoever restarts it,
+    /// aborts their work before anything else calls it ([`rebuild`]), so the run the discarded
+    /// child never aborted is not resumed. [`rebuild`] drops entries of any other generation,
+    /// so none outlives its restart.
+    stopped: std::sync::Mutex<Vec<(u64, String)>>,
     /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -910,6 +912,9 @@ pub struct Agent {
     /// Test-only: [`Agent::debug_hold_resume`]'s gate.
     #[cfg(feature = "test-hooks")]
     hold_resume: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Test-only: [`Agent::debug_delay_stop_restart`]'s delay.
+    #[cfg(feature = "test-hooks")]
+    stop_restart_delay: std::sync::Mutex<Option<Duration>>,
 }
 
 /// How long [`Agent::stop_turn`] waits for a stopped turn to end before it discards the
@@ -1331,7 +1336,7 @@ impl Agent {
             boots: std::sync::atomic::AtomicU32::new(0),
         };
         boot_phase("stores");
-        let parts = match build_parts(&settings, 0).await {
+        let parts = match build_parts(&settings, 0, &[]).await {
             Ok(p) => p,
             Err(e) => {
                 // No agent will close it: unbind Anytype now.
@@ -1385,6 +1390,8 @@ impl Agent {
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
             hold_resume: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            stop_restart_delay: std::sync::Mutex::new(None),
         })
     }
 
@@ -1456,6 +1463,14 @@ impl Agent {
         };
         report.insert("kind".into(), json!(kind));
         self.settings.diag.report(&Value::Object(report))
+    }
+
+    /// Test-only: a discarding [`Agent::stop_turn`] waits `delay` after killing the child before
+    /// it restarts the runtime itself, so another caller's restart (the failed turn's) comes
+    /// first.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_delay_stop_restart(&self, delay: Option<Duration>) {
+        *self.stop_restart_delay.lock().unwrap() = delay;
     }
 
     /// Test-only: while `gate` is set, each [`Agent::resume`] waits for a `notify` of it
@@ -2264,18 +2279,31 @@ impl Agent {
                 log::warn!(target: "pidroid::agent", "a stop did not end the turn within {STOP_GRACE:?}; discarding the runtime");
                 // Killed first, as in a crash: the restart's bounded close then asks nothing of
                 // the runtime that ignored the stop.
+                // Recorded before the kill, under the read lock (so for the generation still
+                // running): the kill fails the turn at once, and its own restart may replace this
+                // generation before ours; whichever does aborts the conversation's work. A
+                // generation already replaced records nothing.
                 let rt = {
                     let p = self.parts.read().await;
-                    (p.generation == generation).then(|| p.rt.clone())
+                    (p.generation == generation).then(|| {
+                        self.settings
+                            .stopped
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((generation, conversation.to_owned()));
+                        p.rt.clone()
+                    })
                 };
                 if let Some(rt) = rt {
                     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, rt.shutdown()).await;
                 }
-                self.settings
-                    .stopped
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(conversation.to_owned());
+                #[cfg(feature = "test-hooks")]
+                {
+                    let delay = *self.stop_restart_delay.lock().unwrap();
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
                 restart(self.parts.clone(), self.settings.clone(), generation).await?;
                 Ok(StopOutcome::Discarded)
             }
@@ -2849,31 +2877,27 @@ async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<
         }
     }
     close_parts(p).await?;
-    let mut fresh = build_parts(settings, generation + 1)
+    // The conversations a Stop discarded this generation for (whoever restarts it). Entries of
+    // another generation are dropped: theirs was replaced already. Kept until the restart
+    // succeeds, so a retry of this generation's restart still finishes them.
+    let stopped: Vec<String> = {
+        let mut s = settings.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        s.retain(|(g, _)| *g == generation);
+        s.iter().map(|(_, id)| id.clone()).collect()
+    };
+    let mut fresh = build_parts(settings, generation + 1, &stopped)
         .await
         .map_err(|e| match e {
             e @ AgentError::RestartFailed(_) => e,
             e => AgentError::RestartFailed(e.to_string()),
         })?;
-    // Stop, finished: the conversations a Stop discarded the runtime for have their work aborted
-    // here, before anything can resume it (Durable recovered their runs as pending).
-    let stopped = std::mem::take(&mut *settings.stopped.lock().unwrap_or_else(|e| e.into_inner()));
-    for id in stopped {
-        let call = fresh.rt.call(
-            MODULE,
-            "abortAfterDiscard",
-            Message::json(json!([id]).to_string()),
-        );
-        match tokio::time::timeout(STOP_GRACE, call).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                log::warn!(target: "pidroid::agent", "aborting a stopped conversation: {e}")
-            }
-            Err(_) => {
-                log::warn!(target: "pidroid::agent", "aborting a stopped conversation took over {STOP_GRACE:?}")
-            }
-        }
-    }
+    // Every Stop recorded for this generation is finished in the fresh runtime ([`build_parts`]):
+    // none is left to abort later, unrelated work.
+    settings
+        .stopped
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     fresh.restart_took = Some(t0.elapsed());
     log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
     *p = fresh;
@@ -3039,10 +3063,15 @@ async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
 /// code was on the stack is turned off ([`note_trip`]; a load that never ends turns off the
 /// version loading), or, when no extension is named, the unattributed count grows until
 /// extensions are skipped. Each pass therefore loads fewer versions or counts up, so this ends.
-async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+async fn build_parts(
+    settings: &Settings,
+    generation: u64,
+    stopped: &[String],
+) -> Result<Parts, AgentError> {
     loop {
         let mut parts = boot_parts(settings, generation).await?;
         if load_extensions(settings, &parts).await {
+            abort_stopped(&parts, stopped).await;
             finish_parts(settings, &parts).await;
             // A new runtime: a host call aborted from now on cancels its card.
             settings.broker.set_closing(false);
@@ -3407,6 +3436,32 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         }
     }
     Ok(parts)
+}
+
+/// Stop, finished ([`Agent::stop_turn`]): aborts the work of each conversation in `stopped`
+/// (those a Stop discarded the previous runtime for) in this fresh runtime, which booted with
+/// Durable's scheduling off. Called before anything can turn it on: before [`finish_parts`],
+/// whose answer delivery signals Durable (`Harness.signal` enables scheduling), and while the
+/// restart holds the parts' write lock, so no `resume`, `submit` or other call reaches the
+/// runtime first. Durable's `Conversation.abort()` commits the abort mark before it enables
+/// scheduling, so the run `Harness.open` recovered as pending ends `aborted` without running.
+async fn abort_stopped(parts: &Parts, stopped: &[String]) {
+    for id in stopped {
+        let call = parts.rt.call(
+            MODULE,
+            "abortAfterDiscard",
+            Message::json(json!([id]).to_string()),
+        );
+        match tokio::time::timeout(STOP_GRACE, call).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation: {e}")
+            }
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation took over {STOP_GRACE:?}")
+            }
+        }
+    }
 }
 
 /// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,

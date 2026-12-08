@@ -472,8 +472,7 @@ class FakeGateway implements Gateway {
   Future<void> stopBlockedTasks(int id) => _call('stopBlockedTasks($id)', null);
 
   @override
-  Future<void> stopTurn(String conversationId) =>
-      _call('stopTurn($conversationId)', null);
+  Future<void> stopTurn() => _call('stopTurn', null);
 
   @override
   Future<void> retryConversation(String conversationId) =>
