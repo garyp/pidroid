@@ -6,7 +6,8 @@
 # Usage: scripts/anytype-client.sh [--src <git checkout>] [--skip-tests] [--if-missing] [--force]
 #   --src PATH     a git checkout holding the pinned commit (else $PIDROID_ANYTYPE_SRC, else the cache)
 #   --skip-tests   publish without running the library's own unit tests
-#   --if-missing   exit 0 at once when the AAR is already published
+#   --if-missing   exit 0 at once when the version is completely published (AAR, POM and Gradle module);
+#                  a partial version directory is removed and rebuilt
 #   --force        rebuild even if the AAR exists (the default without --if-missing anyway)
 set -euo pipefail
 
@@ -17,7 +18,8 @@ UPSTREAM=https://github.com/garyp/anytype-kotlin
 CACHE="$HOME/.cache/pidroid-anytype"
 REPO="${PIDROID_ANYTYPE_M2:-$CACHE/m2}"
 SRC="${PIDROID_ANYTYPE_SRC:-$CACHE/src}"
-AAR="$REPO/io/anytype/apibridge/api-bridge-client/$VERSION/api-bridge-client-$VERSION.aar"
+VDIR="$REPO/io/anytype/apibridge/api-bridge-client/$VERSION"
+AAR="$VDIR/api-bridge-client-$VERSION.aar"
 SKIP_TESTS=0
 IF_MISSING=0
 
@@ -31,7 +33,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ "$IF_MISSING" = 1 ] && [ -f "$AAR" ]; then
+published_complete() {
+  [ -f "$AAR" ] && [ -f "${AAR%.aar}.pom" ] && [ -f "${AAR%.aar}.module" ]
+}
+if [ "$IF_MISSING" = 1 ] && published_complete; then
   exit 0
 fi
 
@@ -147,7 +152,7 @@ afterEvaluate {
             }
         }
         repositories {
-            maven { url = uri("$REPO") }
+            maven { url = uri("$SCRATCH/m2") }
         }
     }
 }
@@ -156,18 +161,36 @@ KTS
 TESTS=skipped
 GRADLE=("$ROOT/ui/android/gradlew" -p "$SCRATCH" -q)
 if [ "$SKIP_TESTS" = 0 ]; then
-  if "${GRADLE[@]}" :api-bridge-client:testDebugUnitTest; then
+  # (AGP 9 creates no release unit-test variant, so the debug one runs; same sources.)
+  if "${GRADLE[@]}" :api-bridge-client:testDebugUnitTest >"$SCRATCH/test.log" 2>&1; then
     TESTS=ran
   else
-    # (AGP 9 creates no release unit-test variant, so the debug one runs; same sources.)
-    # A Robolectric download failure must not block the build; the AAR is still published.
-    TESTS="did not run: :api-bridge-client:testDebugUnitTest failed (see the output above)"
-    echo "anytype client: the library's unit tests failed or could not run; publishing anyway" >&2
+    # A Robolectric download failure (e.g. Maven Central 429) must not block the build, but a real
+    # test failure is reported as such; either way the AAR is still published (Decision 4).
+    cat "$SCRATCH/test.log" >&2
+    if grep -qE 'Could not (resolve|get|download)|Received status code|UnknownHostException|timed out' "$SCRATCH/test.log"; then
+      TESTS="did not run: dependencies could not be downloaded (see the output above)"
+    else
+      TESTS="FAILED: the library's unit tests failed (see the output above)"
+      echo "anytype client: the library's unit tests FAILED; publishing anyway" >&2
+    fi
   fi
 fi
-mkdir -p "$REPO" "$CACHE"
+# Publish into the scratch repo first, then rename the complete version directory into place, so an
+# interrupted or disk-full publish never leaves a half-published version in $REPO.
 "${GRADLE[@]}" :api-bridge-client:publishReleasePublicationToMavenRepository
-[ -f "$AAR" ] || { echo "anytype client: $AAR was not published" >&2; exit 1; }
+STAGED="$SCRATCH/m2/io/anytype/apibridge/api-bridge-client/$VERSION"
+for ext in aar pom module; do
+  [ -s "$STAGED/api-bridge-client-$VERSION.$ext" ] \
+    || { echo "anytype client: api-bridge-client-$VERSION.$ext was not published" >&2; exit 1; }
+done
+mkdir -p "$(dirname "$VDIR")" "$CACHE"
+# Copy next to the target (same filesystem), then rename: rename is atomic.
+NEW="$(mktemp -d "$(dirname "$VDIR")/.new-$VERSION.XXXXXX")"
+cp -R "$STAGED/." "$NEW/"
+rm -rf "$VDIR"
+mv "$NEW" "$VDIR"
+published_complete || { echo "anytype client: $VDIR is incomplete after publishing" >&2; exit 1; }
 
 cp "$SCRATCH/LICENSE.md" "$CACHE/api-bridge-client-LICENSE.md"
 echo "anytype client: $REPO (commit ${SHA:0:8}, tests: $TESTS)"
