@@ -23,8 +23,9 @@ const STATELESS: &str = "2026-07-28";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpTestConfig {
-    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `note`, `big`, `fail` and `garbage` are
-    /// callable whether or not they are listed: `note` answers `noted <text>`, `garbage` a body that is not JSON.
+    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `note`, `search`, `find`, `big`, `fail` and
+    /// `garbage` are callable whether or not they are listed: `note` answers `noted <text>`, `find` `1 found <query>`,
+    /// `garbage` a body that is not JSON.
     pub tools: Vec<Value>,
     /// `tools/list` answers as one `text/event-stream` event instead of JSON.
     pub list_as_sse: bool,
@@ -42,6 +43,8 @@ pub struct McpTestConfig {
     /// `server/discover` and then sends `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` headers; a request whose
     /// `Mcp-Method` is not its method gets a 400 header-mismatch error (-32020).
     pub stateless: bool,
+    /// The endpoint's path; `None`: `/mcp`. Anytype's is `/mcp/<tier>`.
+    pub path: Option<String>,
 }
 
 struct Shared {
@@ -113,9 +116,14 @@ impl McpTestServer {
         format!("http://{}", self.addr)
     }
 
-    /// The endpoint: `<origin>/mcp`.
+    /// The endpoint: `<origin>/mcp` (or the configured [`McpTestConfig::path`]).
     pub fn url(&self) -> String {
-        format!("{}/mcp", self.origin())
+        format!("{}{}", self.origin(), self.shared.path())
+    }
+
+    /// The listening port.
+    pub fn port(&self) -> u16 {
+        self.addr.port()
     }
 
     /// Every request received, in order (a request answered by `set_status` included).
@@ -157,6 +165,12 @@ impl McpTestServer {
 impl Drop for McpTestServer {
     fn drop(&mut self) {
         self.accept.abort();
+    }
+}
+
+impl Shared {
+    fn path(&self) -> &str {
+        self.cfg.path.as_deref().unwrap_or("/mcp")
     }
 }
 
@@ -223,7 +237,7 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
     if let Some(status) = *sh.status.lock().unwrap() {
         return reply(status, None, String::new());
     }
-    if parts.uri.path() != "/mcp" {
+    if parts.uri.path() != sh.path() {
         return reply(404, None, String::new());
     }
     if let Some(token) = &sh.cfg.require_bearer {
@@ -354,6 +368,14 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
                     result(
                         &id,
                         json!({"content": [{"type": "text", "text": format!("docs found {query}")}]}),
+                    )
+                }
+                // Anytype's small tier's `find` (handles, not object ids).
+                "find" => {
+                    let query = args["query"].as_str().unwrap_or_default();
+                    result(
+                        &id,
+                        json!({"content": [{"type": "text", "text": format!("1 found {query}")}]}),
                     )
                 }
                 "garbage" => return reply(200, Some("application/json"), "{not json".into()),

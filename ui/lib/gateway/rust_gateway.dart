@@ -265,6 +265,13 @@ class RustGateway implements Gateway {
       api.reconnectMcpServer(name: name);
 
   @override
+  Future<UiAnytypeFind> anytypeFind() => api.anytypeFind();
+
+  @override
+  Future<void> anytypeApprovalDone(String server, bool ok) =>
+      api.anytypeApprovalDone(server: server, ok: ok);
+
+  @override
   Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown) =>
       api.setMcpReadOnlyAuto(name: name, on_: on, shown: shown);
 

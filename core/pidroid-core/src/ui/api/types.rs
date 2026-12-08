@@ -963,10 +963,20 @@ pub struct UiMcpServer {
     pub package: Option<String>,
     /// The Anytype tier (`small`, `large` or `full`); `None` for `http`.
     pub tier: Option<String>,
-    /// The Anytype link's state; `None` until the link exists (a later task).
+    /// The Anytype link's state (`idle`, `connecting`, `ready`, `reconnecting`,
+    /// `approval-needed`, `not-signed-in`, `not-installed`, `untrusted` or `failed`); `None` for
+    /// `http`.
     pub anytype_state: Option<String>,
-    /// The line Settings shows for that state; `None` until the link exists.
+    /// The line Settings shows for that state; `None` for `http`.
     pub anytype_line: Option<String>,
+}
+
+/// The Anytype bridge apps installed ([`crate::app::App::anytype_find`]), by package: those
+/// signed by a build PiDroid trusts, and those that offer the bridge but are not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAnytypeFind {
+    pub trusted: Vec<String>,
+    pub untrusted: Vec<String>,
 }
 
 /// One tool of an MCP server. Name, title and description are the server's (untrusted plain

@@ -41,6 +41,7 @@ pub(crate) mod host;
 pub mod observe;
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -156,9 +157,23 @@ impl Endpoint {
     }
 }
 
-/// The endpoints of the servers in `servers`, on or off.
+/// The endpoints of the servers in `servers`, on or off. An Anytype server has none here: its
+/// endpoint is the link's ([`McpState::set_anytype`]).
 pub fn endpoints(servers: &[McpServer]) -> Vec<Endpoint> {
     servers.iter().filter_map(Endpoint::of).collect()
+}
+
+/// The URL of the Anytype endpoint at `addr` for `tier`: `http://127.0.0.1:<port>/mcp/<tier>`.
+pub fn anytype_url(addr: SocketAddr, tier: AnytypeTier) -> String {
+    format!("http://127.0.0.1:{}{}", addr.port(), tier.path())
+}
+
+/// What the store says of an Anytype server, for the endpoint its link installs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnytypeFlags {
+    on: bool,
+    read_only_auto: bool,
+    pins: Option<Arc<McpPins>>,
 }
 
 /// One tool of a server's `tools/list` answer, as Rust read it. `title` and `description` are
@@ -355,9 +370,35 @@ struct Inner {
     watch: HashMap<String, Watch>,
     /// The last body token given out ([`McpState::body_token`]).
     tokens: u64,
+    /// The Anytype server's endpoint while its link is `Ready`: server, address and tier.
+    anytype: Option<(String, SocketAddr, AnytypeTier)>,
+    /// The store's flags of each Anytype server ([`McpState::replace_servers`]).
+    anytype_flags: HashMap<String, AnytypeFlags>,
 }
 
 impl Inner {
+    /// `base` without any Anytype server, plus the Anytype endpoint while one is installed
+    /// for a configured Anytype server.
+    fn with_anytype(&self, mut base: Vec<Endpoint>) -> Vec<Endpoint> {
+        base.retain(|e| !self.anytype_flags.contains_key(&e.server));
+        if let Some((server, addr, tier)) = &self.anytype {
+            base.retain(|e| &e.server != server);
+            if let Some(f) = self.anytype_flags.get(server) {
+                if let Ok(url) = Url::parse(&anytype_url(*addr, *tier)) {
+                    base.push(Endpoint {
+                        server: server.clone(),
+                        url,
+                        on: f.on,
+                        local_network: false,
+                        read_only_auto: f.read_only_auto,
+                        pins: f.pins.clone(),
+                    });
+                }
+            }
+        }
+        base
+    }
+
     fn generation(&self, server: &str) -> u64 {
         self.generations.get(server).copied().unwrap_or(0)
     }
@@ -451,6 +492,10 @@ impl Inner {
         };
         e.read_only_auto = false;
         let Some(pins) = e.pins.take() else { return };
+        if let Some(f) = self.anytype_flags.get_mut(server) {
+            f.read_only_auto = false;
+            f.pins = None;
+        }
         let mut seen = HashSet::new();
         changed.retain(|c| seen.insert(c.clone()));
         self.dropped.push(Dropped {
@@ -769,8 +814,62 @@ impl McpState {
     /// URL or of on/off, or a server that went, ends its status and failure episode: the
     /// runtime reports it again (final review I1). Toggling read-only auto-allow or "On my
     /// local network" keeps them.
+    ///
+    /// The Anytype link's endpoint ([`Self::set_anytype`]) is kept in the list; any endpoint
+    /// `endpoints` names for a configured Anytype server is left out.
     pub fn replace_endpoints(&self, endpoints: Vec<Endpoint>) {
+        let inner = self.lock();
+        let endpoints = inner.with_anytype(endpoints);
+        self.replace_locked(inner, endpoints);
+    }
+
+    /// [`Self::replace_endpoints`] with the endpoints of `servers` (the store's), whose
+    /// Anytype server's flags (on, read-only auto-allow, pins) also apply to its link's endpoint.
+    pub fn replace_servers(&self, servers: &[McpServer]) {
         let mut inner = self.lock();
+        inner.anytype_flags = servers
+            .iter()
+            .filter(|s| matches!(s.auth, Some(McpAuth::Anytype { .. })))
+            .map(|s| {
+                let flags = AnytypeFlags {
+                    on: s.on,
+                    read_only_auto: s.read_only_auto,
+                    pins: s.pins.clone().map(Arc::new),
+                };
+                (s.name.clone(), flags)
+            })
+            .collect();
+        let endpoints = inner.with_anytype(endpoints(servers));
+        self.replace_locked(inner, endpoints);
+    }
+
+    /// The Anytype link's endpoint of server `server` (`None`: not `Ready`), merged into the
+    /// endpoints ([`Self::replace_endpoints`]) while the store names `server` as an Anytype
+    /// server. A new port or tier is a URL change (`DESIGN` A13): the server's generation is
+    /// bumped and what was observed of it cleared, while its grants, read-only auto-allow and
+    /// pins (the store's, keyed by name) stay; the next `tools/list` is checked against the pins.
+    /// Every call tells the watchers.
+    pub fn set_anytype(&self, server: &str, endpoint: Option<(SocketAddr, AnytypeTier)>) {
+        let mut inner = self.lock();
+        let base: Vec<Endpoint> = inner
+            .endpoints
+            .iter()
+            .filter(|e| e.server != server)
+            .cloned()
+            .collect();
+        match endpoint {
+            Some((addr, tier)) => inner.anytype = Some((server.to_owned(), addr, tier)),
+            None => {
+                if inner.anytype.as_ref().is_some_and(|a| a.0 == server) {
+                    inner.anytype = None;
+                }
+            }
+        }
+        let endpoints = inner.with_anytype(base);
+        self.replace_locked(inner, endpoints);
+    }
+
+    fn replace_locked(&self, mut inner: MutexGuard<'_, Inner>, endpoints: Vec<Endpoint>) {
         let mut changed: Vec<String> = Vec::new();
         let mut restarted: Vec<String> = Vec::new();
         let mut moved: Vec<String> = Vec::new();
@@ -902,7 +1001,7 @@ impl McpState {
         store.set_read_only_auto(server, pins)?;
         let servers = store.servers();
         drop(store_lock);
-        self.replace_endpoints(endpoints(&servers));
+        self.replace_servers(&servers);
         Ok(())
     }
 

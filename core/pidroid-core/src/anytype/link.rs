@@ -6,6 +6,11 @@
 //! on, so `lost` and [`AnytypeLink::hop_failed`] only bump the generation, drop the key and
 //! endpoint under the lock, and send to the link's task.
 //!
+//! Publishing (Task 4): every change of the installed endpoint is handed to [`McpState`]
+//! ([`McpState::set_anytype`]), and then, while attached, to the [`AnytypeHook`] (the running
+//! agent tells its runtime). Both happen after the link's lock is released, in order, under a
+//! separate lock that is never held across a host call either.
+//!
 //! Generations: every change that makes a connect in flight meaningless (a store change, a
 //! loss, a detach) bumps [`AnytypeLink`]'s generation first. A connect's result is applied only
 //! if the generation is the one it started under (Review Focus 1); a late result installs
@@ -103,6 +108,21 @@ pub struct AnytypeServer {
     pub on: bool,
 }
 
+impl AnytypeServer {
+    /// The Anytype server among `servers` (the store's), if any.
+    pub fn of_store(servers: &[crate::mcp::McpServer]) -> Option<Self> {
+        servers.iter().find_map(|s| match &s.auth {
+            Some(crate::mcp::McpAuth::Anytype { package, tier }) => Some(Self {
+                name: s.name.clone(),
+                package: package.clone(),
+                tier: *tier,
+                on: s.on,
+            }),
+            _ => None,
+        })
+    }
+}
+
 /// How a hop to the Anytype endpoint showed that the key or the listener is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HopFailure {
@@ -110,6 +130,30 @@ pub enum HopFailure {
     Unauthorized,
     /// The connection was refused or reset.
     Refused,
+}
+
+/// What the link tells the running agent (set by [`AnytypeLink::attach_with`]).
+pub trait AnytypeHook: Send + Sync {
+    /// The endpoint was installed, moved or dropped; [`McpState`] already holds it.
+    fn endpoint_changed(&self);
+    /// Server `server` reached `Ready`.
+    fn ready(&self, server: &str);
+    /// Server `server` was `Ready` since the runtime started, and a reconnect then found
+    /// `APPROVAL_REQUIRED` (the user revoked PiDroid in Anytype).
+    fn approval_revoked(&self, server: &str);
+}
+
+/// What [`AnytypeLink::publish`] hands to the hook.
+enum Event {
+    Ready(String),
+    Revoked(String),
+}
+
+/// What [`McpState`] was last given.
+#[derive(Default)]
+struct Published {
+    server: Option<String>,
+    endpoint: Option<(SocketAddr, AnytypeTier)>,
 }
 
 /// What the link's task is asked to do.
@@ -148,19 +192,41 @@ struct Inner {
     last_addr: Option<SocketAddr>,
     /// The connect in flight: the generation it started under, and its outcome once known.
     flight: Option<(u64, watch::Receiver<Option<Settled>>)>,
+    /// The running agent's hook, while attached.
+    hook: Option<Weak<dyn AnytypeHook>>,
+    /// The server was `Ready` since the runtime started (or since it last changed).
+    was_ready: bool,
+    /// What the hook is told next ([`AnytypeLink::publish`]).
+    events: Vec<Event>,
 }
 
 /// One Anytype server's link to the bridge.
 pub struct AnytypeLink {
     me: Weak<Self>,
     host: Option<Arc<dyn AnytypeHost>>,
-    /// Where Task 4 installs the endpoint.
-    #[allow(dead_code)]
+    /// Where the endpoint is installed ([`McpState::set_anytype`]).
     mcp: Arc<McpState>,
     pins: Vec<String>,
     generation: AtomicU64,
     inner: Mutex<Inner>,
+    /// Held by [`Self::publish`] from its read of the link to the hook calls; taken before
+    /// `inner`, never while `inner` is held.
+    published: Mutex<Published>,
     changes: watch::Sender<u64>,
+}
+
+/// No key: the server, the state and the endpoint only.
+impl std::fmt::Debug for AnytypeLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let g = self.lock();
+        f.debug_struct("AnytypeLink")
+            .field("server", &g.server)
+            .field("state", &g.state)
+            .field("installed", &g.installed)
+            .field("attached", &g.attached.is_some())
+            .field("generation", &self.generation.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
 }
 
 impl AnytypeLink {
@@ -185,7 +251,11 @@ impl AnytypeLink {
                 key_name: None,
                 last_addr: None,
                 flight: None,
+                hook: None,
+                was_ready: false,
+                events: Vec::new(),
             }),
+            published: Mutex::default(),
             changes: watch::Sender::new(0),
         })
     }
@@ -201,8 +271,61 @@ impl AnytypeLink {
     fn set_state(&self, g: &mut Inner, st: AnytypeState) {
         if g.state != st {
             log::info!("anytype: {} -> {}", g.state.name(), st.name());
+            if let Some(name) = g.server.as_ref().map(|s| s.name.clone()) {
+                match st {
+                    AnytypeState::Ready { .. } => {
+                        g.was_ready = true;
+                        g.events.push(Event::Ready(name));
+                    }
+                    AnytypeState::ApprovalNeeded if g.attached.is_some() && g.was_ready => {
+                        g.events.push(Event::Revoked(name));
+                    }
+                    _ => {}
+                }
+            }
             g.state = st;
             self.changes.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Hands the installed endpoint to [`McpState`] when it changed, then tells the hook (the
+    /// endpoint and the queued events). Called with no lock held, after every change.
+    fn publish(&self) {
+        let mut p = self.published.lock().unwrap_or_else(|e| e.into_inner());
+        let (name, endpoint, events, hook) = {
+            let mut g = self.lock();
+            let name = g.server.as_ref().map(|s| s.name.clone());
+            let events = std::mem::take(&mut g.events);
+            (name, g.installed, events, g.hook.clone())
+        };
+        let mut moved = false;
+        if p.server != name {
+            if let Some(old) = p.server.take() {
+                if p.endpoint.take().is_some() {
+                    self.mcp.set_anytype(&old, None);
+                    moved = true;
+                }
+            }
+            p.server = name;
+        }
+        if let Some(server) = p.server.clone() {
+            if p.endpoint != endpoint {
+                self.mcp.set_anytype(&server, endpoint);
+                p.endpoint = endpoint;
+                moved = true;
+            }
+        }
+        let Some(hook) = hook.and_then(|h| h.upgrade()) else {
+            return;
+        };
+        if moved {
+            hook.endpoint_changed();
+        }
+        for e in events {
+            match e {
+                Event::Ready(s) => hook.ready(&s),
+                Event::Revoked(s) => hook.approval_revoked(&s),
+            }
         }
     }
 
@@ -254,6 +377,7 @@ impl AnytypeLink {
                 .filter(|_| g.attached.is_some() || g.flight.is_some())
                 .map(|p| (p, g.attached.as_ref().map(|a| a.rt.clone())));
             g.server = server;
+            g.was_ready = false;
             match (&g.attached, new_on) {
                 (Some(a), Some(_)) => {
                     let _ = a.tx.send(Cmd::Connect);
@@ -263,14 +387,24 @@ impl AnytypeLink {
             }
             close
         };
+        self.publish();
         if let Some((pkg, rt)) = close {
             self.close_later(pkg, rt);
         }
     }
 
-    /// The runtime started: the key may go to `secrets`. Starts a connect in the background
-    /// when the server is on. A no-op while attached.
+    /// [`Self::attach_with`] with no hook.
     pub fn attach(&self, secrets: EgressSecrets) {
+        self.attach_with(secrets, None);
+    }
+
+    /// The runtime started: the key may go to `secrets`, and `hook` is told of each change.
+    /// Starts a connect in the background when the server is on. A no-op while attached
+    /// (preflight F5: a runtime restart keeps the link as it is).
+    ///
+    /// A connect in flight (a Settings action, started unattached) is made stale: its result
+    /// would settle without the backoff, so the reconnect task waits it out and starts its own.
+    pub fn attach_with(&self, secrets: EgressSecrets, hook: Option<Weak<dyn AnytypeHook>>) {
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             log::error!("anytype: attach outside a runtime");
             return;
@@ -279,6 +413,9 @@ impl AnytypeLink {
         if g.attached.is_some() {
             return;
         }
+        self.bump();
+        g.hook = hook;
+        g.was_ready = false;
         let (tx, rx) = mpsc::unbounded_channel();
         let task = rt.spawn(run_loop(self.me.clone(), rx));
         if g.server.as_ref().is_some_and(|s| s.on) {
@@ -293,6 +430,11 @@ impl AnytypeLink {
         });
     }
 
+    /// Whether the runtime is attached.
+    pub fn attached(&self) -> bool {
+        self.lock().attached.is_some()
+    }
+
     /// The runtime stopped: stops the reconnects, drops the key and the endpoint, unbinds and
     /// sets `Idle`.
     pub fn detach(&self) {
@@ -304,7 +446,10 @@ impl AnytypeLink {
             self.bump();
             self.drop_key(&mut g);
             let att = g.attached.take().expect("attached");
+            g.hook = None;
+            g.was_ready = false;
             self.set_state(&mut g, AnytypeState::Idle);
+            g.events.clear();
             let pkg = g
                 .server
                 .as_ref()
@@ -313,6 +458,7 @@ impl AnytypeLink {
             (att, pkg)
         };
         att.task.abort();
+        self.publish();
         if let Some(pkg) = pkg {
             self.close_later(pkg, Some(att.rt.clone()));
         }
@@ -363,25 +509,31 @@ impl AnytypeLink {
     /// The bridge app `package` lost its binding: drops the key and the endpoint, then
     /// reconnects on the backoff. Never waits on a connect (F7).
     pub fn lost(&self, package: &str) {
-        let mut g = self.lock();
-        if !g
-            .server
-            .as_ref()
-            .is_some_and(|s| s.on && s.package == package)
         {
-            return;
+            let mut g = self.lock();
+            if !g
+                .server
+                .as_ref()
+                .is_some_and(|s| s.on && s.package == package)
+            {
+                return;
+            }
+            self.drop_after_loss(&mut g);
         }
-        self.drop_after_loss(&mut g);
+        self.publish();
     }
 
     /// A hop to server `server`'s endpoint failed as `why`: as [`Self::lost`].
     pub fn hop_failed(&self, server: &str, why: HopFailure) {
-        let mut g = self.lock();
-        if !g.server.as_ref().is_some_and(|s| s.on && s.name == server) {
-            return;
+        {
+            let mut g = self.lock();
+            if !g.server.as_ref().is_some_and(|s| s.on && s.name == server) {
+                return;
+            }
+            log::info!("anytype: endpoint hop failed: {why:?}");
+            self.drop_after_loss(&mut g);
         }
-        log::info!("anytype: endpoint hop failed: {why:?}");
-        self.drop_after_loss(&mut g);
+        self.publish();
     }
 
     fn drop_after_loss(&self, g: &mut Inner) {
@@ -577,6 +729,7 @@ impl AnytypeLink {
                 Settled { state: st, retry }
             }
         };
+        self.publish();
         if let Some((pkg, rt)) = close {
             self.close_later(pkg, rt);
         }

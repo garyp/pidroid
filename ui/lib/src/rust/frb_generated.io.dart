@@ -276,6 +276,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAgentChoice dco_decode_ui_agent_choice(dynamic raw);
 
   @protected
+  UiAnytypeFind dco_decode_ui_anytype_find(dynamic raw);
+
+  @protected
   UiAnytypeServerInput dco_decode_ui_anytype_server_input(dynamic raw);
 
   @protected
@@ -775,6 +778,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiAgentChoice sse_decode_ui_agent_choice(SseDeserializer deserializer);
+
+  @protected
+  UiAnytypeFind sse_decode_ui_anytype_find(SseDeserializer deserializer);
 
   @protected
   UiAnytypeServerInput sse_decode_ui_anytype_server_input(
@@ -1371,6 +1377,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_agent_choice(UiAgentChoice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_anytype_find(UiAnytypeFind self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_anytype_server_input(

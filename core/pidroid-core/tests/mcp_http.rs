@@ -526,7 +526,7 @@ async fn token_reaches_server_never_js() {
         json!({"servers": [{
             "name": "docs", "url": "https://docs.test/mcp", "description": "",
             "headers": {"authorization": "Bearer pidroid-secret:mcp-docs"},
-            "askAlways": false, "localNetwork": false,
+            "askAlways": false, "localNetwork": false, "kind": "http", "sessionScoped": false,
         }]})
     );
     let results = tool_results(&app).await;

@@ -270,8 +270,18 @@ abstract interface class Gateway {
   /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
   Future<void> removeMcpServer(String name);
 
-  /// Connects to an MCP server again. Throws [UiError] (`invalid`).
+  /// Connects to an MCP server again (the Anytype server: through Rust's link, returning once
+  /// the bridge answered). Throws [UiError] (`invalid`).
   Future<void> reconnectMcpServer(String name);
+
+  /// The installed Anytype bridge apps, by package: those signed by a build PiDroid trusts, and
+  /// those that offer the bridge but are not.
+  Future<UiAnytypeFind> anytypeFind();
+
+  /// Anytype's approval screen returned with [ok]. Rust does not trust it: it connects either
+  /// way, and the bridge's answer decides the server's state. Throws [UiError] (`invalid`: not
+  /// the Anytype server).
+  Future<void> anytypeApprovalDone(String server, bool ok);
 
   /// The server page's "Allow read-only tools without asking": [on] pins what the server
   /// reported, as the page showed it: [shown] is the server's [UiMcpServer.shown] the page drew.

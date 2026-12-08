@@ -53,6 +53,10 @@ class FakeGateway implements Gateway {
   String nextConversationId = '2';
   List<UiSkill> nextSkills = const [];
   List<UiMcpServer> nextMcpServers = const [];
+  UiAnytypeFind nextAnytypeFind = const UiAnytypeFind(
+    trusted: [],
+    untrusted: [],
+  );
   final mcpServersController = StreamController<List<UiMcpServer>>.broadcast(
     sync: true,
   );
@@ -533,6 +537,13 @@ class FakeGateway implements Gateway {
   @override
   Future<void> reconnectMcpServer(String name) =>
       _call('reconnectMcpServer($name)', null);
+
+  @override
+  Future<UiAnytypeFind> anytypeFind() => _call('anytypeFind', nextAnytypeFind);
+
+  @override
+  Future<void> anytypeApprovalDone(String server, bool ok) =>
+      _call('anytypeApprovalDone($server, $ok)', null);
 
   @override
   Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown) =>

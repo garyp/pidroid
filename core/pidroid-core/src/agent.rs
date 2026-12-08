@@ -56,6 +56,7 @@ use tokio::sync::{watch, RwLock};
 
 use futures::FutureExt;
 
+use crate::anytype::{trusted_certs, AnytypeHook, AnytypeLink, AnytypeServer};
 use crate::app::{provider_check, UnavailableReason};
 use crate::broker::capability::Defaults;
 use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
@@ -333,6 +334,13 @@ pub struct AgentConfig {
     /// `config/mcp.json` and points its read-only defaults at the agent's broker; egress
     /// checks every request to an endpoint against it.
     pub mcp: Arc<McpState>,
+    /// The Anytype server's link (Anytype phase): an [`crate::app::App`] shares its own with
+    /// every agent it starts. It must install into [`Self::mcp`] (built over the same
+    /// `Arc<McpState>`). Each start configures it from `config/mcp.json`; each runtime boot
+    /// attaches it (a no-op while attached, preflight F5); only [`Agent::close`] and dropping the
+    /// agent detach it (unbind, drop the key). Default: a link with no bridge (desktop), which
+    /// finds nothing installed.
+    pub anytype: Arc<AnytypeLink>,
     /// Opens the sealed secrets in `keys/secrets.sealed`.
     pub cipher: Arc<dyn SecretCipher>,
     /// Test-only: `(real origin, loopback origin)` pairs; requests for the real origin really
@@ -474,9 +482,11 @@ impl AgentConfig {
     /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
     /// and runtimes in child processes.
     pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
+        let mcp: Arc<McpState> = Arc::default();
         Self {
             data_dir,
-            mcp: Arc::default(),
+            anytype: AnytypeLink::new(None, mcp.clone(), trusted_certs(None)),
+            mcp,
             cipher,
             origin_rewrites: Vec::new(),
             limits: RuntimeLimits::default(),
@@ -692,6 +702,10 @@ struct Settings {
     broker: Arc<Broker>,
     /// The MCP endpoints and observed tools, shared with every egress this agent builds.
     mcp: Arc<McpState>,
+    /// The Anytype server's link, attached at the first boot and detached at close or drop.
+    anytype: Arc<AnytypeLink>,
+    /// What the link tells this agent ([`AgentAnytypeHook`]).
+    anytype_hook: Arc<AgentAnytypeHook>,
     /// The model budget over `policy`; shared by every runtime's egress.
     budget: Arc<ModelBudget>,
     /// The sealed secrets in `policy`, shared with the sign-in refresher (its one write lock).
@@ -887,6 +901,80 @@ impl Drop for Agent {
         self.deaths.abort();
         // Settings no longer shows this agent's MCP connections.
         self.settings.mcp.detach_broker(&self.settings.broker);
+        // The runtime stops with the agent: unbind Anytype and drop its key (a no-op after
+        // `close` detached it).
+        self.settings.anytype.detach();
+    }
+}
+
+/// What the Anytype link tells a running agent ([`AnytypeHook`]): an endpoint change reaches
+/// the runtime as `mcpChanged`; a revoke files one `AnytypeApprovalNeeded` notice, which `Ready`
+/// dismisses. Holds the agent only weakly; each call runs in its own task.
+struct AgentAnytypeHook {
+    parts: std::sync::OnceLock<Weak<RwLock<Parts>>>,
+    policy: Weak<PolicyStore>,
+    rt: tokio::runtime::Handle,
+}
+
+impl AgentAnytypeHook {
+    /// Files (`revoked`) or dismisses server `server`'s `AnytypeApprovalNeeded` notice.
+    fn notice(&self, server: &str, revoked: bool) {
+        let Some(policy) = self.policy.upgrade() else {
+            return;
+        };
+        let server = server.to_owned();
+        self.rt.spawn_blocking(move || {
+            let res = policy.notices().and_then(|open| {
+                let open: Vec<i64> = open
+                    .into_iter()
+                    .filter(|n| {
+                        n.kind == NoticeKind::AnytypeApprovalNeeded && n.detail["server"] == *server
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                if revoked {
+                    if open.is_empty() {
+                        policy.add_notice(
+                            NoticeKind::AnytypeApprovalNeeded,
+                            json!({ "server": server }),
+                        )?;
+                    }
+                } else {
+                    for id in open {
+                        policy.dismiss_notice(id)?;
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = res {
+                log::warn!(target: "pidroid::agent", "the Anytype approval notice: {e}");
+            }
+        });
+    }
+}
+
+impl AnytypeHook for AgentAnytypeHook {
+    fn endpoint_changed(&self) {
+        let Some(parts) = self.parts.get().cloned() else {
+            // Still booting: the agent tells the runtime once it is up (`Agent::start`).
+            return;
+        };
+        self.rt.spawn(async move {
+            let Some(parts) = parts.upgrade() else { return };
+            let rt = parts.read().await.rt.clone();
+            drop(parts);
+            if let Err(e) = rt.call(MODULE, "mcpChanged", Message::json("[]")).await {
+                log::warn!(target: "pidroid::agent", "telling the runtime Anytype changed: {e}");
+            }
+        });
+    }
+
+    fn ready(&self, server: &str) {
+        self.notice(server, false);
+    }
+
+    fn approval_revoked(&self, server: &str) {
+        self.notice(server, true);
     }
 }
 
@@ -982,8 +1070,10 @@ impl Agent {
         // The MCP endpoints egress matches (plan 2e Task 4); an unreadable store fails the
         // start rather than leave a server's URL unchecked.
         let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
-        cfg.mcp
-            .replace_endpoints(crate::mcp::endpoints(&mcp_store.servers()));
+        // The Anytype link takes the store's server before the first boot attaches it (F5).
+        cfg.anytype
+            .configure(AnytypeServer::of_store(&mcp_store.servers()));
+        cfg.mcp.replace_servers(&mcp_store.servers());
         cfg.mcp
             .attach_broker(&broker, &data_dir.config_dir(), &policy);
         let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
@@ -1013,9 +1103,16 @@ impl Agent {
             core.clone(),
             credentials_changed(agent_ref.clone(), core),
         );
+        let anytype_hook = Arc::new(AgentAnytypeHook {
+            parts: std::sync::OnceLock::new(),
+            policy: Arc::downgrade(&policy),
+            rt: tokio::runtime::Handle::current(),
+        });
         let settings = Settings {
             tokens,
             mcp: cfg.mcp,
+            anytype: cfg.anytype,
+            anytype_hook,
             diag: Diag::new(policy.clone(), HARNESS_DB),
             policy,
             broker,
@@ -1149,7 +1246,14 @@ impl Agent {
             boots: std::sync::atomic::AtomicU32::new(0),
         };
         boot_phase("stores");
-        let parts = build_parts(&settings, 0).await?;
+        let parts = match build_parts(&settings, 0).await {
+            Ok(p) => p,
+            Err(e) => {
+                // No agent will close it: unbind Anytype now.
+                settings.anytype.detach();
+                return Err(e);
+            }
+        };
         // O4: the oldest staged media go at start too.
         let media = settings.media.clone();
         let _ = tokio::task::spawn_blocking(move || media.evict()).await;
@@ -1157,6 +1261,12 @@ impl Agent {
         let settings = Arc::new(settings);
         let parts = Arc::new(RwLock::new(parts));
         let _ = agent_ref.set(Arc::downgrade(&settings));
+        // From now on the link's endpoint changes reach the runtime; one that came during the
+        // first boot is told now.
+        let _ = settings.anytype_hook.parts.set(Arc::downgrade(&parts));
+        if settings.anytype.installed().is_some() {
+            settings.anytype_hook.endpoint_changed();
+        }
         let recovery = tokio::spawn(recover(
             settings.diag.clone(),
             Arc::downgrade(&settings),
@@ -2283,6 +2393,8 @@ impl Agent {
         };
         let parts_closed = close_parts(&mut p).await;
         drop(p);
+        // The runtime stopped: unbind Anytype and drop its key (Decision 13).
+        self.settings.anytype.detach();
         // A sign-in refresh in flight holds the store, and through its policy store the data
         // directory: it completes and stores (F3), and is waited for, so the directory is free
         // on return. Egress is shut, so none starts after this; bounded by the exchange timeout.
@@ -2746,6 +2858,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // The new runtime reports each MCP server's connection afresh.
     settings.mcp.runtime_started();
+    // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
+    // it attached and Ready (preflight F5).
+    let hook: Weak<dyn AnytypeHook> = Arc::downgrade(&settings.anytype_hook) as _;
+    settings
+        .anytype
+        .attach_with(settings.egress_secrets.clone(), Some(hook));
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: settings.egress_secrets.clone(),
         model_routes: settings.model_routes.clone(),
@@ -2867,6 +2985,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         secrets: settings.egress_secrets.clone(),
         config_dir: settings.data_dir.config_dir(),
         known: settings.known.clone(),
+        anytype: settings.anytype.clone(),
     }));
     host.insert(
         "surface_apply".into(),

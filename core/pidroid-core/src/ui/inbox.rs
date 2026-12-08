@@ -154,6 +154,11 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 ),
             )
         }
+        // Only the Copy text: the server is the one Anytype server, named in Settings.
+        NoticeKind::AnytypeApprovalNeeded => (
+            "Anytype needs approval".into(),
+            "Anytype needs your approval again. Open Settings → MCP servers.".into(),
+        ),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -916,6 +921,23 @@ mod tests {
             )
         );
         assert_eq!(notice_view(&n, &[]).kind, "McpChanged");
+    }
+
+    #[test]
+    fn anytype_approval_notice_text() {
+        let n = notice(
+            NoticeKind::AnytypeApprovalNeeded,
+            json!({"server": "anytype"}),
+        );
+        assert_eq!(
+            notice_text(&n),
+            (
+                "Anytype needs approval".to_string(),
+                "Anytype needs your approval again. Open Settings → MCP servers.".to_string()
+            )
+        );
+        assert_eq!(notice_view(&n, &[]).kind, "AnytypeApprovalNeeded");
+        assert_eq!(notice_view(&n, &[]).capability, None);
     }
 
     #[test]

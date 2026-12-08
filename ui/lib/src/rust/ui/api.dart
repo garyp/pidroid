@@ -452,9 +452,19 @@ Future<void> setMcpReadOnlyAuto({
   shown: shown,
 );
 
-/// Connects to an MCP server again. `invalid`: no such server.
+/// Connects to an MCP server again (the Anytype server: through its link, waiting for the
+/// bridge's answer). `invalid`: no such server.
 Future<void> reconnectMcpServer({required String name}) =>
     RustLib.instance.api.crateUiApiReconnectMcpServer(name: name);
+
+/// The installed Anytype bridge apps, by package (the add sheet's picker).
+Future<UiAnytypeFind> anytypeFind() =>
+    RustLib.instance.api.crateUiApiAnytypeFind();
+
+/// Anytype's approval screen returned with `ok`; Rust connects to check either way.
+/// `invalid`: `server` is not the Anytype server.
+Future<void> anytypeApprovalDone({required String server, required bool ok}) =>
+    RustLib.instance.api.crateUiApiAnytypeApprovalDone(server: server, ok: ok);
 
 /// A refused or failed call.
 class UiError implements FrbException {

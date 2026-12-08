@@ -31,11 +31,11 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation, UiConversationMeta,
-    UiCustomProviderInput, UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport,
-    UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel,
-    UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
-    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation,
+    UiConversationMeta, UiCustomProviderInput, UiExportFile, UiExtension, UiFetchedModels, UiGrant,
+    UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
+    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -914,9 +914,21 @@ pub async fn set_mcp_read_only_auto(
     .await
 }
 
-/// Connects to an MCP server again. `invalid`: no such server.
+/// Connects to an MCP server again (the Anytype server: through its link, waiting for the
+/// bridge's answer). `invalid`: no such server.
 pub async fn reconnect_mcp_server(name: String) -> Result<(), UiError> {
     run(|app| async move { app.reconnect_mcp_server(&name).await }).await
+}
+
+/// The installed Anytype bridge apps, by package (the add sheet's picker).
+pub async fn anytype_find() -> Result<UiAnytypeFind, UiError> {
+    run(|app| async move { Ok(app.anytype_find().await) }).await
+}
+
+/// Anytype's approval screen returned with `ok`; Rust connects to check either way.
+/// `invalid`: `server` is not the Anytype server.
+pub async fn anytype_approval_done(server: String, ok: bool) -> Result<(), UiError> {
+    run(|app| async move { app.anytype_approval_done(&server, ok).await }).await
 }
 
 #[cfg(test)]

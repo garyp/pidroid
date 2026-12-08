@@ -114,6 +114,7 @@ use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
 use crate::agent::{Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
+use crate::anytype::{AnytypeServer, AnytypeState};
 use crate::broker::capability::Defaults;
 use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{Broker, GrantAdmin, SystemClock};
@@ -128,7 +129,7 @@ use crate::policy::PolicyStore;
 use crate::runtime::RuntimeError;
 use crate::secrets::{Credential, CredentialKind, CredentialState, SecretStore};
 use crate::surfaces::SurfaceError;
-use crate::ui::api::types::{UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
+use crate::ui::api::types::{UiAnytypeFind, UiAnytypeServerInput, UiMcpServerInput, UiMcpTool};
 use crate::ui::api::types::{
     UiExtension, UiExtensionProposal, UiInbox, UiMcpServer, UiSurface, UiToolView,
 };
@@ -688,6 +689,8 @@ impl App {
         if self.rt.set(tokio::runtime::Handle::current()).is_ok() {
             self.spawn_waker();
             self.spawn_mcp_states();
+            // Settings' Anytype actions work before any agent starts.
+            self.configure_anytype();
         }
         self.paused.store(paused, Ordering::SeqCst);
         if paused {
@@ -1893,8 +1896,7 @@ impl App {
         if let (Some(t), Some(b)) = (&token, mcp::binding(&saved)) {
             keys.set_token(b, t, saved.local_network)?;
         }
-        self.mcp_state
-            .replace_endpoints(mcp::endpoints(&store.servers()));
+        self.apply_servers(&store.servers());
         self.mcp_changed(slot.as_ref()).await;
         if let Some(agent) = slot.as_ref().filter(|_| token.is_some() && saved.on) {
             // The entry the runtime reads is unchanged by a new token (the header holds its
@@ -1966,8 +1968,9 @@ impl App {
         }
         store.commit_prepared(prepared)?;
         drop(store_lock);
-        self.mcp_state
-            .replace_endpoints(mcp::endpoints(&store.servers()));
+        // Turned off: unbound and cleared. Another tier or package: the old endpoint goes and,
+        // while an agent runs, the new one connects (preflight F5).
+        self.apply_servers(&store.servers());
         self.mcp_changed(slot.as_ref()).await;
         if !saved.on {
             keys.dismiss_unreachable(&saved.name)?;
@@ -1988,8 +1991,8 @@ impl App {
         let gone = store.remove(name)?;
         drop(store_lock);
         keys.remove_token(&mcp::secret_name(&gone.name))?;
-        self.mcp_state
-            .replace_endpoints(mcp::endpoints(&store.servers()));
+        // The Anytype server removed: unbound, its key and endpoint dropped.
+        self.apply_servers(&store.servers());
         keys.revoke_grants(&gone.name)?;
         self.mcp_state.forget(&gone.name);
         self.mcp_changed(slot.as_ref()).await;
@@ -2016,8 +2019,10 @@ impl App {
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         self.mcp_state
             .set_read_only_auto(&self.config_dir(), name, on, shown)?;
+        let store = McpStore::open(&self.config_dir())?;
+        self.configure_anytype_from(&store.servers());
         self.mcp_changed(slot.as_ref()).await;
-        self.publish_mcp(&McpStore::open(&self.config_dir())?, &keys)?;
+        self.publish_mcp(&store, &keys)?;
         Ok(())
     }
 
@@ -2025,14 +2030,73 @@ impl App {
     /// server that is not configured is [`McpError::Invalid`].
     pub async fn reconnect_mcp_server(&self, name: &str) -> Result<(), AppError> {
         let store = McpStore::open(&self.config_dir())?;
-        if store.get(name).is_none() {
+        let Some(s) = store.get(name) else {
             let shown = mcp::config::shown(name);
             return Err(McpError::Invalid(format!("No server is named {shown}")).into());
+        };
+        if matches!(s.auth, Some(McpAuth::Anytype { .. })) {
+            // The link connects (binding even with no agent running, Decision 13); its state
+            // reaches Settings through `watch_mcp_servers`.
+            self.configure_anytype_from(&store.servers());
+            self.cfg.agent.anytype.connect_now().await;
+            return Ok(());
         }
         if let Some(agent) = self.agent.read().await.as_ref() {
             agent.mcp_reconnect(name).await;
         }
         Ok(())
+    }
+
+    /// The Anytype bridge apps installed, by package (trusted UI: the add sheet's picker).
+    pub async fn anytype_find(&self) -> UiAnytypeFind {
+        let found = self.cfg.agent.anytype.find().await;
+        UiAnytypeFind {
+            trusted: found.trusted.into_iter().map(|(p, _)| p).collect(),
+            untrusted: found.untrusted,
+        }
+    }
+
+    /// Anytype's approval screen returned (trusted UI) with `ok` (`RESULT_OK`). Rust never
+    /// trusts it: it connects either way and the bridge's answer decides the state. With no
+    /// agent running the binding is closed once the answer is in (Decision 13). A server that
+    /// is not the Anytype server is [`McpError::Invalid`].
+    pub async fn anytype_approval_done(&self, server: &str, ok: bool) -> Result<(), AppError> {
+        let store = McpStore::open(&self.config_dir())?;
+        if !store
+            .get(server)
+            .is_some_and(|s| matches!(s.auth, Some(McpAuth::Anytype { .. })))
+        {
+            let shown = mcp::config::shown(server);
+            return Err(McpError::Invalid(format!("No Anytype server is named {shown}")).into());
+        }
+        log::info!(target: LOG, "Anytype approval returned (ok={ok}); connecting to check");
+        self.configure_anytype_from(&store.servers());
+        self.cfg.agent.anytype.connect_now().await;
+        Ok(())
+    }
+
+    /// The Anytype link takes the store's Anytype server (a no-op when unchanged).
+    fn configure_anytype_from(&self, servers: &[McpServer]) {
+        self.cfg
+            .agent
+            .anytype
+            .configure(AnytypeServer::of_store(servers));
+    }
+
+    /// [`Self::configure_anytype_from`] with the store as it is; an unreadable store is logged
+    /// (Settings shows that error itself).
+    fn configure_anytype(&self) {
+        match McpStore::open(&self.config_dir()) {
+            Ok(store) => self.configure_anytype_from(&store.servers()),
+            Err(e) => log::warn!(target: LOG, "mcp.json for the Anytype link: {e}"),
+        }
+    }
+
+    /// A save changed `servers`: the Anytype link takes its server (which drops, moves or
+    /// connects its endpoint), then the endpoints follow the store.
+    fn apply_servers(&self, servers: &[McpServer]) {
+        self.configure_anytype_from(servers);
+        self.mcp_state.replace_servers(servers);
     }
 
     /// Tells a running agent that the configured servers changed, so its runtime connects,
@@ -2050,8 +2114,16 @@ impl App {
     fn spawn_mcp_states(&self) {
         let app: Weak<Self> = self.me.clone();
         let mut changes = self.mcp_state.changes();
+        let mut link = self.cfg.agent.anytype.changes();
         tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
+            loop {
+                let more = tokio::select! {
+                    c = changes.changed() => c.is_ok(),
+                    c = link.changed() => c.is_ok(),
+                };
+                if !more {
+                    return;
+                }
                 let Some(a) = app.upgrade() else { return };
                 let list: Vec<UiMcpServer> = a
                     .mcp_servers
@@ -2062,6 +2134,7 @@ impl App {
                         let takes_token = u.auth_header.is_some();
                         let view = McpView::of(&a.mcp_state, &u.name, u.on);
                         view.apply(&mut u, takes_token);
+                        anytype_view(&a.cfg.agent.anytype, &mut u);
                         u
                     })
                     .collect();
@@ -2094,7 +2167,9 @@ impl App {
             .map(|s| {
                 // Stored and bound to this server's origin and header, as `binding` gives it.
                 let bound = tokens.get(&mcp::secret_name(&s.name)) == mcp::binding(s).as_ref();
-                ui_mcp_server(s, bound && takes_token(s), &self.mcp_state)
+                let mut u = ui_mcp_server(s, bound && takes_token(s), &self.mcp_state);
+                anytype_view(&self.cfg.agent.anytype, &mut u);
+                u
             })
             .collect();
         self.mcp_servers.send_replace(Arc::new(list.clone()));
@@ -2172,6 +2247,21 @@ impl McpView {
     }
 }
 
+/// Sets an Anytype server's state, line and (while `Ready`) endpoint URL from its link. A
+/// server the link does not hold yet is `idle`.
+fn anytype_view(link: &crate::anytype::AnytypeLink, u: &mut UiMcpServer) {
+    if u.kind != "anytype" {
+        return;
+    }
+    let st = link.state(&u.name).unwrap_or(AnytypeState::Idle);
+    u.url = match (&st, link.installed()) {
+        (AnytypeState::Ready { .. }, Some((addr, tier))) => mcp::anytype_url(addr, tier),
+        _ => String::new(),
+    };
+    u.anytype_state = Some(st.name().to_owned());
+    u.anytype_line = Some(st.line());
+}
+
 /// Server `s` takes a token (its `auth` is a `Token`).
 fn takes_token(s: &McpServer) -> bool {
     matches!(s.auth, Some(McpAuth::Token { .. }))
@@ -2185,7 +2275,7 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
     };
     let mut u = UiMcpServer {
         name: s.name.clone(),
-        // An Anytype server has no address until its link is ready (a later task).
+        // An Anytype server's address is its link's ([`anytype_view`]).
         url: s.url.clone().unwrap_or_default(),
         description: s.description.clone(),
         on: s.on,

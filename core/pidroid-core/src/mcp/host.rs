@@ -13,8 +13,10 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    binding, secret_name, shown_reason, McpAuth, McpState, McpStore, Reported, ServerStatus,
+    anytype_url, binding, secret_name, shown_reason, McpAuth, McpState, McpStore, Reported,
+    ServerStatus,
 };
+use crate::anytype::{AnytypeLink, AnytypeState};
 use crate::egress::EgressSecrets;
 use crate::ext::KnownExtensions;
 use crate::policy::{NoticeKind, PolicyStore};
@@ -33,6 +35,8 @@ pub(crate) struct McpHost {
     /// The data directory's config directory, which holds `mcp.json`.
     pub config_dir: PathBuf,
     pub known: KnownExtensions,
+    /// The Anytype server's link: its entry is listed only while `Ready`.
+    pub anytype: Arc<AnytypeLink>,
 }
 
 /// `mcp_config` and `mcp_status`.
@@ -60,11 +64,16 @@ struct ConfigArgs {
 }
 
 /// Host function `mcp_config` `{ext}` →
-/// `{servers: [{name, url, description, headers, askAlways, localNetwork}]}`: the
-/// servers that are on and whose token, when they take one, is stored and bound as the server
-/// is (not `token-needed`). `headers` holds `{<header>: "<prefix>pidroid-secret:mcp-<name>"}`
-/// for a server with a token: egress puts the token in its place, at the server's endpoint
-/// only.
+/// `{servers: [{name, url, description, headers, askAlways, localNetwork, kind,
+/// sessionScoped}]}`: the servers that are on and whose token, when they take one, is stored
+/// and bound as the server is (not `token-needed`). `headers` holds
+/// `{<header>: "<prefix>pidroid-secret:mcp-<name>"}` for a server with a token: egress puts the
+/// token in its place, at the server's endpoint only.
+///
+/// The Anytype server is listed only while its link is `Ready`, at
+/// `http://127.0.0.1:<port>/mcp/<tier>` with its key's placeholder in `authorization`
+/// (`DESIGN` "Connection state machine"); `kind` and `sessionScoped` are non-secret hints
+/// (`anytype` / `true`; `http` / `false` for the others). Never waits for a connect.
 fn config_fn(h: McpHost) -> HostFn {
     json_host_fn(move |json: String| {
         let h = h.clone();
@@ -82,7 +91,25 @@ fn config_fn(h: McpHost) -> HostFn {
             let bound = h.secrets.bindings();
             let mut servers = Vec::new();
             for s in store.servers().iter().filter(|s| s.on) {
-                // An Anytype server has no address until its link makes one (a later task).
+                if let Some(McpAuth::Anytype { .. }) = &s.auth {
+                    let ready =
+                        matches!(h.anytype.state(&s.name), Some(AnytypeState::Ready { .. }));
+                    let Some((addr, tier)) = h.anytype.installed().filter(|_| ready) else {
+                        continue;
+                    };
+                    let placeholder = crate::anytype::secret_binding(&s.name, addr).placeholder();
+                    servers.push(json!({
+                        "name": s.name,
+                        "url": anytype_url(addr, tier),
+                        "description": s.description,
+                        "headers": {"authorization": format!("Bearer {placeholder}")},
+                        "askAlways": !s.read_only_auto,
+                        "localNetwork": false,
+                        "kind": "anytype",
+                        "sessionScoped": true,
+                    }));
+                    continue;
+                }
                 let Some(url) = &s.url else { continue };
                 let mut headers = Map::new();
                 if let Some(McpAuth::Token { header, prefix }) = &s.auth {
@@ -110,6 +137,8 @@ fn config_fn(h: McpHost) -> HostFn {
                     // tool asks unless read-only auto-allow is on (Phase 4 W3 C1).
                     "askAlways": !s.read_only_auto,
                     "localNetwork": s.local_network,
+                    "kind": "http",
+                    "sessionScoped": false,
                 }));
             }
             Ok(json!({ "servers": servers }).to_string())

@@ -91,10 +91,14 @@ pub enum NoticeKind {
     /// off. `{server, changed}`: a configured server's name, and Rust's text naming the changed
     /// tools (identifiers, capped) or `its instructions` ([`crate::mcp`]).
     McpChanged,
+    /// The Anytype server was connected while an agent ran, and a reconnect found that Anytype
+    /// no longer allows PiDroid (the user revoked it); one while open, dismissed when it is
+    /// `Ready` again. `{server}`: the configured Anytype server's name ([`crate::anytype`]).
+    AnytypeApprovalNeeded,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 12] = [
+    const ALL: [NoticeKind; 13] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -107,6 +111,7 @@ impl NoticeKind {
         Self::TasksBlocked,
         Self::McpUnreachable,
         Self::McpChanged,
+        Self::AnytypeApprovalNeeded,
     ];
 
     /// The stored name.
@@ -124,6 +129,7 @@ impl NoticeKind {
             Self::TasksBlocked => "TasksBlocked",
             Self::McpUnreachable => "McpUnreachable",
             Self::McpChanged => "McpChanged",
+            Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
         }
     }
 
@@ -559,4 +565,22 @@ fn now_ms() -> i64 {
 
 fn parse_json(s: &str) -> Result<Value, PolicyError> {
     serde_json::from_str(s).map_err(|e| PolicyError::Corrupt(format!("bad detail JSON: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NoticeKind;
+
+    #[test]
+    fn notice_kinds_round_trip() {
+        assert_eq!(NoticeKind::ALL.len(), 13);
+        for k in NoticeKind::ALL {
+            assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
+        }
+        assert_eq!(
+            NoticeKind::parse("AnytypeApprovalNeeded").unwrap(),
+            NoticeKind::AnytypeApprovalNeeded
+        );
+        assert!(NoticeKind::parse("Nope").is_err());
+    }
 }

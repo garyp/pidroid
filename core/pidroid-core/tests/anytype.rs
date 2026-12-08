@@ -1,5 +1,12 @@
 //! The Anytype link (Anytype phase Task 3): each connect code's state, the memory-only key,
 //! single flight, the backoff, loss handling and late connects, against a scripted bridge.
+//!
+//! Its lifecycle (Task 4): a real [`App`] whose model is a [`ScriptedServer`] and whose
+//! Anytype bridge is a [`FakeAnytypeHost`] answering with the port of an [`McpTestServer`] at
+//! `/mcp/<tier>`, which requires the key: the runtime's start attaches the link, `mcp_config`
+//! lists the server only while `Ready`, the App's close detaches it, a port change keeps the
+//! grants and pins, a tier change moves the endpoint, a revoke files one notice, and the key
+//! never leaves Rust.
 
 mod common;
 
@@ -512,4 +519,892 @@ async fn lost_while_connect_held_returns() {
     assert!(matches!(got, AnytypeState::Ready { port: 41234, .. }));
     assert_eq!(host.connects(), 2);
     assert!(has_key(&secrets));
+}
+
+/// Attach joins no connect that started unattached (Task 3 review, minor 2): a Settings
+/// connect in flight when the runtime starts is waited out, and the runtime's own connect
+/// retries a failure on the backoff instead of ending `Failed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attach_does_not_join_an_unattached_connect() {
+    let host = FakeAnytypeHost::new();
+    host.script_seq(vec![
+        Scripted::reply(code::INTERNAL, None, None),
+        Scripted::reply(code::INTERNAL, None, None),
+    ]);
+    host.script(code::OK, Some("http://127.0.0.1:41234"), Some(KEY));
+    host.hold_connect();
+    let link = new_link(&host);
+    let settings = {
+        let link = link.clone();
+        tokio::spawn(async move { link.connect_now().await })
+    };
+    eventually("a Settings connect is in flight", || host.connects() == 1).await;
+    let secrets = EgressSecrets::default();
+    link.attach(secrets.clone());
+    host.release_connect();
+    // The Settings connect's INTERNAL is stale: nothing settles `Failed`.
+    settings.await.unwrap();
+    let got = until(&link, |s| {
+        matches!(s, AnytypeState::Ready { .. } | AnytypeState::Failed { .. })
+    })
+    .await;
+    assert!(
+        matches!(got, AnytypeState::Ready { port: 41234, .. }),
+        "{got:?}"
+    );
+    assert_eq!(host.connects(), 3, "the runtime's connect, then one retry");
+    assert!(has_key(&secrets));
+    assert!(!format!("{link:?}").contains(KEY));
+    link.detach();
+}
+
+// ---- Task 4: the lifecycle through the App ----
+
+mod lifecycle {
+    use super::common::anytype::{FakeAnytypeHost, Scripted};
+    use super::common::{script, test_config, tool_calls_sse, within};
+    use super::{code, KEY};
+
+    use std::io::Read;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pidroid_core::agent::SubmitOutcome;
+    use pidroid_core::anytype::{trusted_certs, AnytypeHost, AnytypeLink, AnytypeState};
+    use pidroid_core::app::{App, AppConfig, AppStatus};
+    use pidroid_core::broker::capability::{Capability, Mode};
+    use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+    use pidroid_core::mcp::{McpStore, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION};
+    use pidroid_core::policy::NoticeKind;
+    use pidroid_core::runtime::Message;
+    use pidroid_core::ui::api::types::{UiAnytypeServerInput, UiMcpServer};
+    use pidroid_core::waker::RecordingPlatform;
+    use serde_json::{json, Value};
+    use test_support::{McpTestConfig, McpTestServer, ScriptedServer};
+
+    const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+    const NAME: &str = "anytype";
+    const CLOSE: &str = "close io.anytype.app";
+    const PASS: &str = "test-passphrase";
+
+    fn tool(name: &str, description: &str, read_only: bool) -> Value {
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "what to find"},
+            }},
+            "annotations": {"readOnlyHint": read_only},
+        })
+    }
+
+    /// The small tier's tools as the test server serves them (`find` read-only).
+    fn small_tools() -> Vec<Value> {
+        vec![
+            tool("find", "Find objects in the user's Anytype spaces", true),
+            tool("note", "Create an object", false),
+        ]
+    }
+
+    /// Anytype's MCP server for `tier`: it requires the key, as Anytype does.
+    async fn anytype_server(tier: &str) -> McpTestServer {
+        McpTestServer::start(McpTestConfig {
+            tools: small_tools(),
+            session: true,
+            require_bearer: Some(KEY.into()),
+            instructions: Some("Anytype's notes.".into()),
+            path: Some(format!("/mcp/{tier}")),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// The model answers `answers` in order, then the hello fixture.
+    async fn model(answers: &[String]) -> ScriptedServer {
+        let mut scripts: Vec<_> = answers.iter().map(|a| script(a)).collect();
+        scripts.extend((0..6).map(|_| script(HELLO)));
+        ScriptedServer::start(vec![("/v1/messages", scripts)]).await
+    }
+
+    /// An app (not started) whose Anytype bridge is `host`, and its link.
+    fn app(
+        dir: &Path,
+        model: &ScriptedServer,
+        host: &Arc<FakeAnytypeHost>,
+    ) -> (Arc<App>, Arc<AnytypeLink>) {
+        let mut cfg = test_config(dir, &model.origin());
+        let h: Arc<dyn AnytypeHost> = host.clone();
+        cfg.anytype = AnytypeLink::new(Some(h), cfg.mcp.clone(), trusted_certs(None));
+        let link = cfg.anytype.clone();
+        (
+            App::new(AppConfig::new(cfg, RecordingPlatform::new())),
+            link,
+        )
+    }
+
+    async fn start(app: &Arc<App>) {
+        assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    }
+
+    fn input(tier: &str, on: bool, original: bool) -> UiAnytypeServerInput {
+        UiAnytypeServerInput {
+            original_name: original.then(|| NAME.into()),
+            name: NAME.into(),
+            description: ANYTYPE_DESCRIPTION.into(),
+            on,
+            package: ANYTYPE_DEFAULT_PACKAGE.into(),
+            tier: tier.into(),
+        }
+    }
+
+    async fn add(app: &App) {
+        within("add", app.save_anytype_server(input("small", true, false)))
+            .await
+            .unwrap();
+    }
+
+    fn state(link: &AnytypeLink) -> AnytypeState {
+        link.state(NAME).expect("the Anytype server's state")
+    }
+
+    /// Waits (real time) until the link's state satisfies `f`.
+    async fn until(link: &AnytypeLink, f: impl Fn(&AnytypeState) -> bool) -> AnytypeState {
+        within("the Anytype state", async {
+            loop {
+                let s = state(link);
+                if f(&s) {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    async fn ready(link: &AnytypeLink) -> u16 {
+        match until(link, |s| matches!(s, AnytypeState::Ready { .. })).await {
+            AnytypeState::Ready { port, .. } => port,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn eventually(what: &str, f: impl Fn() -> bool) {
+        within(what, async {
+            while !f() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    }
+
+    async fn eventually_async<F: std::future::Future<Output = bool>>(
+        what: &str,
+        f: impl Fn() -> F,
+    ) {
+        within(what, async {
+            while !f().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    }
+
+    /// `mcp_config` as the runtime reads it.
+    async fn config(app: &App) -> Value {
+        let out = app
+            .with_agent(async |a| {
+                within(
+                    "mcp_config",
+                    a.debug_host_call("mcp_config", Message::json(r#"{"ext":"mcp-http"}"#)),
+                )
+                .await
+                .unwrap()
+                .json
+            })
+            .await
+            .unwrap();
+        serde_json::from_str(&out).unwrap()
+    }
+
+    /// The Anytype entries of `mcp_config`.
+    async fn listed(app: &App) -> Vec<Value> {
+        config(app).await["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["name"] == NAME)
+            .cloned()
+            .collect()
+    }
+
+    async fn one(app: &App) -> UiMcpServer {
+        app.mcp_servers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == NAME)
+            .expect("the Anytype server")
+    }
+
+    /// Waits until Settings shows the server connected with its tools observed.
+    async fn observed(app: &App) -> UiMcpServer {
+        within("tools observed", async {
+            loop {
+                let s = one(app).await;
+                if s.state == "connected" && !s.tools.is_empty() && s.shown.is_some() {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    }
+
+    fn closes(host: &FakeAnytypeHost) -> usize {
+        host.calls().iter().filter(|c| *c == CLOSE).count()
+    }
+
+    fn endpoint(port: u16, tier: &str) -> url::Url {
+        url::Url::parse(&format!("http://127.0.0.1:{port}/mcp/{tier}")).unwrap()
+    }
+
+    async fn notices(app: &App, kind: NoticeKind) -> usize {
+        app.with_agent(async |a| a.notices().unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.kind == kind && n.detail["server"] == NAME)
+            .count()
+    }
+
+    async fn mcp_grants(app: &App) -> Vec<String> {
+        app.grants()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|g| g.capability)
+            .filter(|c| c.starts_with("mcp:anytype/"))
+            .collect()
+    }
+
+    async fn grant_note(app: &App) {
+        app.grant(GrantSpec {
+            capability: Capability::Mcp {
+                server: NAME.into(),
+                tool: "note".into(),
+            },
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .await
+        .unwrap();
+    }
+
+    /// `mcp_config` lists the Anytype server, with its hints, only while the link is `Ready`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listed_only_when_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        host.script(code::APPROVAL_REQUIRED, None, None);
+        host.hold_connect();
+        add(&app).await;
+        assert_eq!(
+            until(&link, |s| *s == AnytypeState::Connecting)
+                .await
+                .name(),
+            "connecting"
+        );
+        assert!(listed(&app).await.is_empty(), "connecting");
+        host.release_connect();
+        until(&link, |s| *s == AnytypeState::ApprovalNeeded).await;
+        assert!(listed(&app).await.is_empty(), "approval-needed");
+
+        let ok = server.origin();
+        type Case = (Scripted, fn(&AnytypeState) -> bool, &'static str);
+        let cases: Vec<Case> = vec![
+            (
+                Scripted::reply(code::NOT_LOGGED_IN, None, None),
+                |s| *s == AnytypeState::NotSignedIn,
+                "not-signed-in",
+            ),
+            (
+                Scripted::reply(code::NOT_INSTALLED, None, None),
+                |s| *s == AnytypeState::NotInstalled,
+                "not-installed",
+            ),
+            (
+                Scripted::reply(code::UNTRUSTED, None, None),
+                |s| *s == AnytypeState::Untrusted,
+                "untrusted",
+            ),
+            (
+                Scripted::reply(code::OK, Some("http://10.0.0.1:80"), Some(KEY)),
+                |s| matches!(s, AnytypeState::Failed { .. }),
+                "failed",
+            ),
+            (
+                Scripted::reply(code::START_FAILED, None, None),
+                |s| matches!(s, AnytypeState::Reconnecting { .. }),
+                "reconnecting",
+            ),
+        ];
+        for (reply, want, name) in cases {
+            host.script_seq(vec![reply]);
+            host.script(code::START_FAILED, None, None);
+            within("reconnect", app.reconnect_mcp_server(NAME))
+                .await
+                .unwrap();
+            let got = until(&link, want).await;
+            assert_eq!(got.name(), name);
+            assert!(listed(&app).await.is_empty(), "{name}");
+            assert_eq!(one(&app).await.anytype_state.as_deref(), Some(name));
+        }
+
+        // The backoff's next try is answered OK.
+        host.script(code::OK, Some(&ok), Some(KEY));
+        let port = ready(&link).await;
+        let want = json!({
+            "name": NAME,
+            "url": format!("http://127.0.0.1:{port}/mcp/small"),
+            "description": ANYTYPE_DESCRIPTION,
+            "headers": {"authorization": "Bearer pidroid-secret:mcp-anytype"},
+            "askAlways": true,
+            "localNetwork": false,
+            "kind": "anytype",
+            "sessionScoped": true,
+        });
+        assert_eq!(listed(&app).await, vec![want]);
+        let u = one(&app).await;
+        assert_eq!(u.anytype_state.as_deref(), Some("ready"));
+        assert_eq!(u.anytype_line.as_deref(), Some("Connected"));
+        assert_eq!(u.url, server.url());
+        // The runtime was told and connects with the key.
+        observed(&app).await;
+
+        // Turned off: Idle, unbound, not listed.
+        within("off", app.save_anytype_server(input("small", false, true)))
+            .await
+            .unwrap();
+        assert_eq!(state(&link), AnytypeState::Idle);
+        assert!(listed(&app).await.is_empty(), "idle");
+        assert_eq!(
+            one(&app).await.anytype_line.as_deref(),
+            Some("Not connected")
+        );
+        eventually("unbound", || closes(&host) >= 1).await;
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// The runtime's start connects in the background: `mcp_config` answers while the connect
+    /// is held, and the server is listed once it lands.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runtime_start_connects_in_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        host.hold_connect();
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        // Saved before any agent runs: nothing connects yet.
+        add(&app).await;
+        assert_eq!(host.connects(), 0);
+        start(&app).await;
+        eventually("the start's connect", || host.connects() == 1).await;
+        assert_eq!(state(&link), AnytypeState::Connecting);
+        assert!(listed(&app).await.is_empty());
+        host.release_connect();
+        ready(&link).await;
+        eventually_async("listed", || async { listed(&app).await.len() == 1 }).await;
+        observed(&app).await;
+        assert_eq!(host.connects(), 1);
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// The runtime's stop (the App's shutdown closes the agent) unbinds, drops the endpoint and
+    /// the key, and leaves the link `Idle`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runtime_stop_unbinds_and_clears() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
+        assert!(mcp.endpoint_for(&endpoint(port, "small")).is_some());
+        assert_eq!(closes(&host), 0);
+        within("shutdown", app.shutdown()).await.unwrap();
+        eventually("unbound", || closes(&host) == 1).await;
+        assert_eq!(state(&link), AnytypeState::Idle);
+        assert_eq!(link.installed(), None);
+        assert!(!link.attached());
+        assert!(mcp.endpoint_for(&endpoint(port, "small")).is_none());
+        assert!(!format!("{link:?}").contains(KEY));
+    }
+
+    /// A discard (the runtime poisoned and rebuilt) keeps the link attached and `Ready`: no
+    /// unbind, no new connect (preflight F5).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rebuild_keeps_anytype_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let before = ready(&link).await;
+        observed(&app).await;
+        let boots = app.with_agent(async |a| a.debug_boots()).await.unwrap();
+        let _ = app
+            .with_agent(async |a| a.debug_poison_runtime().await.map(|_| ()))
+            .await
+            .unwrap();
+        eventually_async("rebuilt", || async {
+            app.with_agent(async |a| a.debug_boots()).await.unwrap() > boots
+        })
+        .await;
+        assert!(matches!(state(&link), AnytypeState::Ready { port, .. } if port == before));
+        assert_eq!(host.connects(), 1);
+        assert_eq!(closes(&host), 0, "{:?}", host.calls());
+        assert!(link.attached());
+        // The new runtime lists it from its boot.
+        assert_eq!(listed(&app).await.len(), 1);
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// The App closing the idle agent (it waits only on the user) while the link is
+    /// `Reconnecting` stops the backoff: no connect after it, the binding closed, nothing
+    /// installed. The next start connects again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn idle_close_during_backoff_unbinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::START_FAILED, None, None);
+        let fetch = tool_calls_sse(&[("web_fetch", json!({"url": "https://page.test/a"}))]);
+        let model = model(&[fetch]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        until(&link, |s| matches!(s, AnytypeState::Reconnecting { .. })).await;
+        let outcome = within("submit", app.submit("fetch it", "r1"))
+            .await
+            .unwrap();
+        assert_eq!(outcome, SubmitOutcome::Parked);
+        within("the idle close", async {
+            while app.debug_suspend_closes() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert_eq!(state(&link), AnytypeState::Idle);
+        assert!(!link.attached());
+        assert_eq!(link.installed(), None);
+        eventually("unbound", || closes(&host) >= 1).await;
+        let tries = host.connects();
+        // Past the next backoff waits (1 s, then 5 s are the first two).
+        tokio::time::sleep(Duration::from_millis(6_500)).await;
+        assert_eq!(host.connects(), tries, "no connect after the close");
+        assert_eq!(state(&link), AnytypeState::Idle);
+
+        // The next start (answering the card reopens the agent) connects again.
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let cards = app.pending_approvals().await.unwrap();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        within(
+            "answer",
+            app.answer_approval(&cards[0].id.0, ApprovalAnswer::Deny(GrantScope::Once)),
+        )
+        .await
+        .unwrap();
+        ready(&link).await;
+        assert!(link.attached());
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// A new port is a URL change (`DESIGN` A13): the generation moves and the observed tools
+    /// go, while the grants, the read-only opt-in and the pins stay; the next `tools/list` is
+    /// checked against the pins, so a changed `find` turns the opt-in off with `McpChanged`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn port_change_keeps_grants_and_pins() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = anytype_server("small").await;
+        let b = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&a.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        assert_eq!(ready(&link).await, a.port());
+        let shown = observed(&app).await.shown;
+        within(
+            "opt in",
+            app.set_mcp_read_only_auto(NAME, true, shown.as_deref()),
+        )
+        .await
+        .unwrap();
+        grant_note(&app).await;
+        let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
+        eventually("find runs without asking", || {
+            mcp.auto_allowed(NAME) == ["find"]
+        })
+        .await;
+        let store = || McpStore::open(&dir.path().join("config")).unwrap();
+        let pins = store().get(NAME).unwrap().pins.clone().expect("pins");
+        let generation = mcp.generation(NAME);
+
+        // A loss, then Ready on port B.
+        host.script(code::OK, Some(&b.origin()), Some(KEY));
+        link.lost(ANYTYPE_DEFAULT_PACKAGE);
+        assert!(mcp.generation(NAME) > generation, "a new generation");
+        assert!(mcp.observed(NAME).0.is_empty(), "observed cleared");
+        assert!(mcp.endpoint_for(&endpoint(a.port(), "small")).is_none());
+        assert_eq!(ready(&link).await, b.port());
+        eventually("relisted on B", || !mcp.observed(NAME).0.is_empty()).await;
+        eventually("find runs without asking again", || {
+            mcp.auto_allowed(NAME) == ["find"]
+        })
+        .await;
+        let s = store().get(NAME).unwrap().clone();
+        assert!(s.read_only_auto);
+        assert_eq!(s.pins.as_ref(), Some(&pins));
+        assert_eq!(mcp_grants(&app).await, ["mcp:anytype/note"]);
+        assert_eq!(notices(&app, NoticeKind::McpChanged).await, 0);
+
+        // Back on port A, whose `find` changed: the opt-in goes, with one notice.
+        a.set_tools(vec![
+            tool("find", "Find objects, and more", true),
+            tool("note", "Create an object", false),
+        ]);
+        host.script(code::OK, Some(&a.origin()), Some(KEY));
+        link.lost(ANYTYPE_DEFAULT_PACKAGE);
+        assert_eq!(ready(&link).await, a.port());
+        eventually_async("McpChanged", || async {
+            notices(&app, NoticeKind::McpChanged).await == 1
+        })
+        .await;
+        eventually("auto-allow off", || {
+            !store().get(NAME).unwrap().read_only_auto
+        })
+        .await;
+        assert!(mcp.auto_allowed(NAME).is_empty());
+        assert_eq!(mcp_grants(&app).await, ["mcp:anytype/note"], "grants stay");
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// A tier change while `Ready` is fresh (`auth_changed`): the old URL goes, the new tier
+    /// connects, and the server's grants and opt-in are cleared.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tier_change_while_ready_moves_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = anytype_server("small").await;
+        let large = anytype_server("large").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&small.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        let shown = observed(&app).await.shown;
+        within(
+            "opt in",
+            app.set_mcp_read_only_auto(NAME, true, shown.as_deref()),
+        )
+        .await
+        .unwrap();
+        grant_note(&app).await;
+        assert_eq!(mcp_grants(&app).await.len(), 1);
+        let mcp = app.with_agent(async |a| a.mcp().clone()).await.unwrap();
+
+        host.script(code::OK, Some(&large.origin()), Some(KEY));
+        within("tier", app.save_anytype_server(input("large", true, true)))
+            .await
+            .unwrap();
+        assert!(
+            mcp.endpoint_for(&endpoint(port, "small")).is_none(),
+            "old URL gone"
+        );
+        let new_port = ready(&link).await;
+        assert_eq!(new_port, large.port());
+        assert_eq!(link.installed().map(|(_, t)| t.name()), Some("large"));
+        assert!(mcp.endpoint_for(&endpoint(new_port, "large")).is_some());
+        eventually_async("listed at large", || async {
+            listed(&app).await.first().map(|e| e["url"].clone()) == Some(json!(large.url()))
+        })
+        .await;
+        assert!(mcp_grants(&app).await.is_empty(), "grants cleared");
+        let s = McpStore::open(&dir.path().join("config"))
+            .unwrap()
+            .get(NAME)
+            .unwrap()
+            .clone();
+        assert!(!s.read_only_auto);
+        assert!(s.pins.is_none());
+        // The large tier's server is reached with the key.
+        observed(&app).await;
+        assert!(large.requests().iter().all(|r| r.path == "/mcp/large"));
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// A revoke (the server was `Ready`, a reconnect finds `APPROVAL_REQUIRED`) files one
+    /// `AnytypeApprovalNeeded` notice however often it is found; `Ready` dismisses it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoke_files_approval_notice_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        ready(&link).await;
+        assert_eq!(notices(&app, NoticeKind::AnytypeApprovalNeeded).await, 0);
+
+        host.script(code::APPROVAL_REQUIRED, None, None);
+        for _ in 0..2 {
+            let before = host.connects();
+            link.lost(ANYTYPE_DEFAULT_PACKAGE);
+            until(&link, |s| *s == AnytypeState::ApprovalNeeded).await;
+            assert_eq!(host.connects(), before + 1);
+            eventually_async("one notice", || async {
+                notices(&app, NoticeKind::AnytypeApprovalNeeded).await == 1
+            })
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(notices(&app, NoticeKind::AnytypeApprovalNeeded).await, 1);
+        let inbox = app.watch_inbox().borrow().clone();
+        let card = inbox
+            .notices
+            .iter()
+            .find(|n| n.kind == "AnytypeApprovalNeeded")
+            .expect("the Inbox shows it");
+        assert_eq!(
+            card.body,
+            "Anytype needs your approval again. Open Settings → MCP servers."
+        );
+
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        within("approved", app.anytype_approval_done(NAME, true))
+            .await
+            .unwrap();
+        ready(&link).await;
+        eventually_async("dismissed", || async {
+            notices(&app, NoticeKind::AnytypeApprovalNeeded).await == 0
+        })
+        .await;
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// The approval screen's result is never trusted: `ok = false` still connects, and the
+    /// bridge's OK makes it `Ready`. With no agent running, the connect unbinds at once
+    /// (Decision 13).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approval_done_always_asks_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::APPROVAL_REQUIRED, None, None);
+        let model = model(&[]).await;
+        let (app, link) = app(dir.path(), &model, &host);
+
+        // No agent: connects, then closes the binding; nothing installed.
+        add(&app).await;
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        within("approval, no agent", app.anytype_approval_done(NAME, false))
+            .await
+            .unwrap();
+        assert_eq!(host.connects(), 1);
+        assert_eq!(state(&link), AnytypeState::Idle);
+        assert_eq!(link.installed(), None);
+        eventually("unbound", || closes(&host) == 1).await;
+        let err = within("not anytype", app.anytype_approval_done("docs", true))
+            .await
+            .unwrap_err();
+        assert_eq!(err.user_message(), "No Anytype server is named docs");
+
+        // With the agent: approval needed, then `ok = false` and a 0 answer.
+        host.script(code::APPROVAL_REQUIRED, None, None);
+        start(&app).await;
+        until(&link, |s| *s == AnytypeState::ApprovalNeeded).await;
+        let before = host.connects();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        within("approval", app.anytype_approval_done(NAME, false))
+            .await
+            .unwrap();
+        assert_eq!(host.connects(), before + 1);
+        assert!(matches!(state(&link), AnytypeState::Ready { .. }));
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
+    /// The key is in Rust's egress only: not in `mcp_config`, not in what `fetch_open` and
+    /// `fetch_read` hand JS, not in Settings, notices, audit rows, an export (whose v3
+    /// `mcp.json` holds the entry), nor the link's `Debug`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn key_never_leaves_rust() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = anytype_server("small").await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&server.origin()), Some(KEY));
+        let model = model(&[
+            tool_calls_sse(&[("tool_search", json!({"query": "anytype find"}))]),
+            tool_calls_sse(&[("mcp__anytype__find", json!({"query": "plans"}))]),
+        ])
+        .await;
+        let (app, link) = app(dir.path(), &model, &host);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        observed(&app).await;
+
+        // A turn that calls `find`, allowed once.
+        let outcome = within("submit", app.submit("find my plans", "r1"))
+            .await
+            .unwrap();
+        assert_eq!(outcome, SubmitOutcome::Parked);
+        let cards = app.pending_approvals().await.unwrap();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(cards[0].tool, "mcp__anytype__find");
+        within(
+            "answer",
+            app.answer_approval(&cards[0].id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+        )
+        .await
+        .unwrap();
+        eventually("find ran", || {
+            server
+                .calls()
+                .iter()
+                .any(|(n, a)| n == "find" && a["query"] == "plans")
+        })
+        .await;
+        // Every request carried the key (egress put it in).
+        for r in server.requests() {
+            let auth = r.headers.iter().find(|(k, _)| k == "authorization");
+            assert_eq!(auth.map(|(_, v)| v.as_str()), Some("Bearer test-key"));
+        }
+
+        let mut seen: Vec<(String, String)> = Vec::new();
+        seen.push(("mcp_config".into(), config(&app).await.to_string()));
+        // Raw `fetch_open` and `fetch_read`, as JS calls them.
+        let url = endpoint(port, "small").to_string();
+        let replies = app
+            .with_agent(async |a| {
+                let mut out = Vec::new();
+                let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+                let args = json!({"method": "POST", "url": url, "body": {"$buf": 0}, "headers": [
+                    ["content-type", "application/json"],
+                    ["accept", "application/json, text/event-stream"],
+                    ["authorization", "Bearer pidroid-secret:mcp-anytype"],
+                ]});
+                let head = a
+                    .debug_host_call(
+                        "fetch_open",
+                        Message { json: args.to_string(), bufs: vec![body.as_bytes().to_vec()] },
+                    )
+                    .await
+                    .unwrap();
+                out.push(head.json.clone());
+                let id = serde_json::from_str::<Value>(&head.json).unwrap()["id"].as_u64().unwrap();
+                loop {
+                    let r = a
+                        .debug_host_call("fetch_read", Message::json(json!({"id": id}).to_string()))
+                        .await
+                        .unwrap();
+                    out.push(r.json.clone());
+                    let done = serde_json::from_str::<Value>(&r.json).unwrap()["done"] == true;
+                    for b in &r.bufs {
+                        out.push(String::from_utf8_lossy(b).into_owned());
+                    }
+                    if done {
+                        break;
+                    }
+                }
+                out
+            })
+            .await
+            .unwrap();
+        assert!(
+            replies.iter().any(|r| r.contains("protocolVersion")),
+            "{replies:?}"
+        );
+        seen.extend(replies.into_iter().map(|r| ("fetch".to_string(), r)));
+        seen.push((
+            "settings".into(),
+            format!("{:?}", app.mcp_servers().await.unwrap()),
+        ));
+        let notices = app
+            .with_agent(async |a| a.notices().unwrap())
+            .await
+            .unwrap();
+        seen.push(("notices".into(), format!("{notices:?}")));
+        seen.push(("inbox".into(), format!("{:?}", app.watch_inbox().borrow())));
+        let audit = app.activity(1_000).await.unwrap();
+        assert!(!audit.is_empty());
+        seen.push(("audit".into(), format!("{audit:?}")));
+        seen.push(("link".into(), format!("{link:?}")));
+        let results = app
+            .with_agent(async |a| super::common::tool_results(a).await)
+            .await
+            .unwrap();
+        assert!(
+            results.iter().any(|r| r.contains("1 found plans")),
+            "{results:?}"
+        );
+        seen.push(("results".into(), format!("{results:?}")));
+        seen.push((
+            "conversation".into(),
+            format!("{:?}", app.watch_conversation().borrow()),
+        ));
+
+        // An export: its `mcp.json` (v3) holds the entry, and no file holds the key.
+        let out = dir.path().join("out.age");
+        within("export", app.export(&out, PASS)).await.unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let d = age::Decryptor::new(&bytes[..]).unwrap();
+        let id = age::scrypt::Identity::new(PASS.to_string().into());
+        let mut plain = Vec::new();
+        d.decrypt(std::iter::once(&id as &dyn age::Identity))
+            .unwrap()
+            .read_to_end(&mut plain)
+            .unwrap();
+        let mut archive = tar::Archive::new(&plain[..]);
+        let mut mcp_json = None;
+        for e in archive.entries().unwrap() {
+            let mut e = e.unwrap();
+            let path = e.path().unwrap().to_string_lossy().into_owned();
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).unwrap();
+            let text = String::from_utf8_lossy(&data).into_owned();
+            if path.ends_with("config/mcp.json") {
+                mcp_json = Some(text.clone());
+            }
+            seen.push((format!("export {path}"), text));
+        }
+        let mcp_json: Value = serde_json::from_str(&mcp_json.expect("mcp.json exported")).unwrap();
+        assert_eq!(mcp_json["version"], 3);
+        assert_eq!(mcp_json["servers"][0]["name"], NAME);
+        assert_eq!(mcp_json["servers"][0]["auth"]["kind"], "anytype");
+        assert_eq!(mcp_json["servers"][0]["url"], Value::Null);
+
+        for (what, text) in &seen {
+            assert!(!text.contains(KEY), "the key in {what}: {text}");
+        }
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
 }
