@@ -344,3 +344,40 @@ app's main process" to Known limits and reopen L732 with the deadline "before Ph
   mid-run; the new F16 step printed "the release core holds none of 14 bundle patterns").
 - Emulator (run.cloud, Android 16, split runtime by default): `lifecycle` 11/11 (after the UserStop fix; 10/11
   before it), `core` 11/11, `splitlifecycle` 2/2. Every emulator was deleted; `runcloud android list` is empty.
+
+## Phase 4 end (remote default)
+
+Run 2026-12-08 at e4f9634 (Task 12 dd121f8, the Anytype client commits 2f0b48e, 2fa4832, 5b052d7, and the final
+review's fix wave f411987, 8b00122, e4f9634), on the shipped default: the agent's runtime in a child
+(`RemoteFactory`) on Android and in the CLI. The owner's split moved Tasks 13–18 to Phase 4b, not these runs
+(`CLAUDE.md` testing cadence; final review I1).
+
+- **`PIDROID_REQUIRE_AUDIT=1 scripts/test.sh`: PASS** in 27 min 45 s (05:29:51–05:57:36 UTC). runtime-js `npm test`
+  303/303; cargo deny advisories, bans, sources ok; npm audit clean but the one listed zod advisory
+  (GHSA-mrhx-c7xc-m3w5); the no-test-hooks sandbox check 1/1; `--lib` 211/211; workspace with test hooks
+  1735 passed, 4 skipped (`#[ignore]`d), 622 s; **the new remote pass** (turn, agent_lifecycle, retry, ext_propose,
+  adversarial_exfil, adversarial_approvals, adversarial_mcp with `PIDROID_TEST_RUNTIME=remote`) 98 passed,
+  1 skipped (`#[ignore]`d), 54 s; doctests pass; Flutter format, analyze and 441 tests pass; frb and Pigeon
+  output fresh; Gradle unit tests and both x86_64 APKs (9 min 30 s); every library check passed, including F16 (the
+  release core holds none of 14 bundle patterns; no rquickjs; no `engine` feature).
+- **Emulator `all`: 48/48** (05:57:54–06:02:09 UTC, longest gap 11 s). The isolation line shows the runtime child
+  isolated (`uid 99020`, `isolated: true`, data `ENOENT`).
+- **Emulator `ui`: 37/37** (06:02:18–06:17:10 UTC, longest gap 38 s).
+- **Emulator `splitprobe`: 1/1** (06:17:14–06:30:45 UTC). Main `200 ×11`, child `201 ×11`, important `201 ×11`,
+  control `250 ×11`, all alive 11 minutes; strict line `not met at 11 of 11` (the ruled +1, Task 1), as at Task 12.
+- Every emulator was deleted by the script; `runcloud android list --json` is `[]`.
+
+### Fix wave (final review)
+
+- **I1:** `scripts/test.sh` runs the seven agent and adversarial suites again on the remote runtime (8b00122).
+- **I2 and triage row 8:** Known limits gains the MCP pin (what the server sent, not what you read: 256 characters,
+  no `inputSchema`), turning auto-allow back on shows no difference, read-only tools can carry data to their
+  server, and the overlay shield only on cards and granting Settings pages; the hostile-child line now says the
+  conversation's Stop is a request and Force stop is the bound (e4f9634).
+- **m1:** the server page sends the digest of the tools and instructions it drew (`UiMcpServer.shown`,
+  `McpPins::digest`); Rust refuses "The server's tools changed; look again." when the pins it would take differ.
+  Tests: `mcp_egress::opt_in_refused_when_page_is_stale` (Rust) and
+  `read_only_toggle_sends_what_the_page_showed` (widget) (f411987).
+- **m2, m3:** the Task 10 section above, with the Stop correction; the spec's Part B transport section has the
+  runtime protocol, the silence wall and the caps (e4f9634).
+- **m4:** the manifest comment says what `RuntimeService` serves (e4f9634).
