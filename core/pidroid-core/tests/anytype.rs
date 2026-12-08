@@ -691,6 +691,141 @@ async fn attach_does_not_join_an_unattached_connect() {
     link.detach();
 }
 
+/// Final review M1: a flight's guard clears only its own flight. The first connect settles
+/// `Ready`, and while its task is still in `publish` (the hook's `ready`), a port check starts a
+/// second flight of the same generation. The first flight's guard then drops; a third caller
+/// still joins the second flight instead of starting a concurrent connect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flight_guard_clears_only_its_own_flight() {
+    use pidroid_core::anytype::AnytypeHook;
+    use std::sync::OnceLock;
+
+    struct Hook {
+        link: OnceLock<Arc<AnytypeLink>>,
+        host: Arc<FakeAnytypeHost>,
+        second: Mutex<Option<std::thread::JoinHandle<Result<(), String>>>>,
+    }
+    impl AnytypeHook for Hook {
+        fn endpoint_changed(&self) {}
+        fn ready(&self, _: &str) {
+            let mut second = self.second.lock().unwrap();
+            if second.is_some() {
+                return;
+            }
+            // In the first flight's task, after its settle cleared the flight, before its guard
+            // drops: a port check starts the second flight, held at the bridge. It runs on its
+            // own runtime, as egress's does (its own `publish` waits for this one to end).
+            self.host.hold_connect();
+            let link = self.link.get().unwrap().clone();
+            *second = Some(std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(link.check_port(NAME))
+                    .map_err(|e| e.to_string())
+            }));
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while self.host.connects() < 2 {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the second flight never started"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn approval_revoked(&self, _: &str) {}
+    }
+
+    let host = FakeAnytypeHost::new();
+    host.script(code::OK, Some("http://127.0.0.1:41234"), Some(KEY));
+    let link = new_link(&host);
+    let hook = Arc::new(Hook {
+        link: OnceLock::new(),
+        host: host.clone(),
+        second: Mutex::new(None),
+    });
+    hook.link.set(link.clone()).ok();
+    let weak: std::sync::Weak<dyn AnytypeHook> = {
+        let h: Arc<dyn AnytypeHook> = hook.clone();
+        Arc::downgrade(&h)
+    };
+    let secrets = EgressSecrets::default();
+    link.attach_with(secrets.clone(), Some(weak));
+    eventually("the second flight is at the bridge", || {
+        host.connects() == 2
+    })
+    .await;
+    // The first flight's task has ended (its guard dropped) once the hook returned.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let third = {
+        let link = link.clone();
+        tokio::spawn(async move { link.check_port(NAME).await.map_err(|e| e.to_string()) })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let during = host.connects();
+    host.release_connect();
+    assert_eq!(during, 2, "a third caller started a concurrent connect");
+    let second = hook
+        .second
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the second flight");
+    let second = tokio::task::spawn_blocking(move || second.join().unwrap());
+    assert_eq!(second.await.unwrap(), Ok(()));
+    assert_eq!(third.await.unwrap(), Ok(()));
+    assert_eq!(host.connects(), 2);
+    assert!(has_key(&secrets));
+    link.detach();
+}
+
+/// Final review M2: a port check's connect runs on the attached runtime, not the caller's. A
+/// port check from another runtime (egress's) that is dropped mid-connect still has its connect
+/// settle: the bridge's new port is installed, not left as a binding no state tracks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn port_check_connect_outlives_the_callers_runtime() {
+    let host = FakeAnytypeHost::new();
+    host.script(code::OK, Some("http://127.0.0.1:41234"), Some(KEY));
+    let link = new_link(&host);
+    let secrets = EgressSecrets::default();
+    link.attach(secrets.clone());
+    until(&link, |s| {
+        matches!(s, AnytypeState::Ready { port: 41234, .. })
+    })
+    .await;
+    host.script(code::OK, Some("http://127.0.0.1:41235"), Some(KEY));
+    host.hold_connect();
+    let caller = {
+        let (link, host) = (link.clone(), host.clone());
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let check = rt.spawn(async move { link.check_port(NAME).await });
+            rt.block_on(async {
+                while host.connects() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            // The caller's runtime goes away while the connect is held at the bridge.
+            drop(check);
+            rt.shutdown_background();
+        })
+    };
+    caller.join().unwrap();
+    host.release_connect();
+    until(&link, |s| {
+        matches!(s, AnytypeState::Ready { port: 41235, .. })
+    })
+    .await;
+    assert_eq!(link.installed().map(|(a, _)| a), Some(addr(41235)));
+    assert_eq!(host.connects(), 2);
+    assert!(has_key(&secrets));
+    link.detach();
+}
+
 // ---- Task 4: the lifecycle through the App ----
 
 mod lifecycle {

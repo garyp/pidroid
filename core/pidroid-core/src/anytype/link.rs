@@ -738,6 +738,7 @@ impl AnytypeLink {
             WaitOld(watch::Receiver<Option<Settled>>),
         }
         loop {
+            let mut start = None;
             let step = {
                 let mut g = self.lock();
                 let gen = self.generation.load(Ordering::SeqCst);
@@ -751,14 +752,18 @@ impl AnytypeLink {
                             if connecting {
                                 self.set_state(&mut g, AnytypeState::Connecting);
                             }
+                            // On the attached runtime when there is one (final review M2): a
+                            // port check from egress must not run its connect on the egress's
+                            // runtime, which a runtime rebuild drops mid-connect.
+                            let rt = g.attached.as_ref().map(|a| a.rt.clone());
+                            let guard = FlightGuard(me.clone(), rx.clone());
                             let on_retry = on_retry.clone();
-                            tokio::spawn(async move {
-                                let guard = FlightGuard(me.clone(), gen);
+                            start = Some((rt, async move {
                                 let settled = me.run_connect(gen, server, on_retry).await;
                                 // Cleared before the waiters wake, so none sees a finished flight.
                                 drop(guard);
                                 let _ = tx.send(Some(settled));
-                            });
+                            }));
                             Step::Join(rx, true)
                         }
                         (None, _) => Step::Done(Settled {
@@ -772,6 +777,15 @@ impl AnytypeLink {
                     },
                 }
             };
+            // Spawned with the lock released: a runtime that is shutting down drops the task at
+            // once, and its guard (moved in, so a task that never runs still clears its flight)
+            // takes the lock.
+            if let Some((rt, task)) = start {
+                match rt {
+                    Some(rt) => drop(rt.spawn(task)),
+                    None => drop(tokio::spawn(task)),
+                }
+            }
             // A connect started from `Ready` dropped the endpoint (`set_state`).
             self.publish();
             match step {
@@ -865,7 +879,8 @@ impl AnytypeLink {
             // The flight ends with its result, under the same lock: a port check that comes
             // after the result is applied starts a new connect instead of joining this finished
             // one and reusing its answer (Task 5 fix round 1). [`FlightGuard`] still clears it on
-            // any other way out.
+            // any other way out. The generation names this flight here: no other flight of it
+            // can start until this clear, and its guard drops only after.
             if g.flight.as_ref().is_some_and(|(fg, _)| *fg == gen) {
                 g.flight = None;
             }
@@ -1040,13 +1055,18 @@ impl Reply {
     }
 }
 
-/// Clears the link's flight of generation `.1` when its connect task ends (or panics).
-struct FlightGuard(Arc<AnytypeLink>, u64);
+/// Clears the link's flight `.1` when its connect task ends (or panics). Only that flight: once
+/// its settle has cleared it, a port check may start a newer flight of the same generation
+/// before this drops (final review M1), and that one is left alone.
+struct FlightGuard(Arc<AnytypeLink>, watch::Receiver<Option<Settled>>);
 
 impl Drop for FlightGuard {
     fn drop(&mut self) {
         let mut g = self.0.lock();
-        if g.flight.as_ref().is_some_and(|(fg, _)| *fg == self.1) {
+        if g.flight
+            .as_ref()
+            .is_some_and(|(_, rx)| rx.same_channel(&self.1))
+        {
             g.flight = None;
         }
     }
