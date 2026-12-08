@@ -81,6 +81,15 @@ abstract interface class Host {
   /// dropped and other apps' overlays hidden while [on]. Call it only through `CardShield`,
   /// which reference-counts it.
   Future<void> setCardShield(bool on);
+
+  /// Opens Anytype [pkg]'s approval screen: whether it answered OK. Never trusted: Rust connects
+  /// either way (`App::anytype_approval_done`). Throws [HostError] (`Anytype could not be
+  /// opened.`).
+  Future<bool> anytypeApprove(String pkg);
+
+  /// Opens Anytype [pkg]: [kind] `launch` (`Open Anytype`) or `manage` (its Connected apps,
+  /// `Manage in Anytype`). Throws [HostError] (`Anytype could not be opened.`).
+  Future<void> anytypeOpen(String pkg, String kind);
 }
 
 /// A failed host call; [message] is for the user.
@@ -188,4 +197,12 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
 
   @override
   Future<void> setCardShield(bool on) => _guard(() => _api.setCardShield(on));
+
+  @override
+  Future<bool> anytypeApprove(String pkg) =>
+      _guard(() => _api.anytypeApprove(pkg));
+
+  @override
+  Future<void> anytypeOpen(String pkg, String kind) =>
+      _guard(() => _api.anytypeOpen(pkg, kind));
 }

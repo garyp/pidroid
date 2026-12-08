@@ -110,6 +110,18 @@ abstract class PidroidHostApi {
   /// `CardShield` reference-counts it: on while a trusted card or a granting Settings page
   /// shows. Runs on the main thread.
   void setCardShield(bool on);
+
+  /// Opens Anytype package [pkg]'s approval screen for a result (`StartActivityForResult`,
+  /// sharing PiDroid's identity): whether it answered `RESULT_OK`. Rust never trusts the answer
+  /// and connects either way. Fails `host` with `Anytype could not be opened.` when no activity
+  /// answers, or `Anytype's approval screen is already open.`.
+  @asyncCallback
+  bool anytypeApprove(String pkg);
+
+  /// Opens Anytype package [pkg]: [kind] `launch` starts its launch activity, `manage` its
+  /// Connected apps (`ACTION_APPLICATION_PREFERENCES`). Another kind, or no activity to start,
+  /// fails `host` with `Anytype could not be opened.`
+  void anytypeOpen(String pkg, String kind);
 }
 
 /// What the Android host pushes to the UI.

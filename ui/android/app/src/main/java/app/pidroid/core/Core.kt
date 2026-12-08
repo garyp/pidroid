@@ -40,6 +40,9 @@ object Core {
             .put("cacheDir", app.cacheDir.path)
             .put("paused", UserStop.checkAtStart(app))
         if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
+        // The debug build's own certificate, so Rust trusts its in-APK fake Anytype bridge;
+        // never sent by the release build, whose core refuses the key (preflight F12).
+        DebugHooks.anytypeTestPin(app)?.let { config.put("anytypeTestPin", it) }
         val t0 = SystemClock.elapsedRealtimeNanos()
         val status = JSONObject(Native.init(config.toString(), HostBridge(app)))
         val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000

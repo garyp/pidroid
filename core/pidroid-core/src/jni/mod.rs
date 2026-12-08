@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::agent::{AgentConfig, SubmitOutcome};
+use crate::anytype::{trusted_certs, AnytypeHost, AnytypeLink};
 use crate::app::{App, AppConfig, AppError, AppStatus};
 use crate::broker::{SystemClock, Target};
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
@@ -55,6 +56,8 @@ struct Core {
     /// runtimes started after it.
     #[cfg(feature = "test-hooks")]
     runtimes: Arc<crate::perf::SwitchFactory>,
+    /// The Anytype link (`AgentConfig::anytype`): `Native.anytypeLost` reports to it.
+    anytype: Arc<AnytypeLink>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -146,7 +149,9 @@ pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `{"dataDir","cacheDir","paused","mockOrigin"?}`.
+/// `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?}`. `anytypeTestPin` exists in
+/// a test-hooks build only, so any other build refuses a config that carries it (preflight F12),
+/// and its library holds no such name (`scripts/test.sh` checks).
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InitConfig {
@@ -156,6 +161,10 @@ struct InitConfig {
     cache_dir: PathBuf,
     paused: bool,
     mock_origin: Option<String>,
+    /// The debug APK's own signing certificate (SHA-256, hex; Decision 7): added to the Anytype
+    /// pins, so the in-APK fake bridge is trusted.
+    #[cfg(feature = "test-hooks")]
+    anytype_test_pin: Option<String>,
 }
 
 /// Installs the core unless one runs (then returns its status). Opens the key file on the
@@ -239,6 +248,18 @@ fn init(
     }
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
+    // Anytype's MCP server through its bridge (Kotlin's `AnytypeHost`). Rust passes the pins on
+    // every find; the debug APK adds its own certificate's (Decision 7).
+    #[cfg(feature = "test-hooks")]
+    let test_pin = cfg.anytype_test_pin.as_deref();
+    #[cfg(not(feature = "test-hooks"))]
+    let test_pin: Option<&str> = None;
+    agent.anytype = AnytypeLink::new(
+        Some(bridge.clone() as Arc<dyn AnytypeHost>),
+        agent.mcp.clone(),
+        trusted_certs(test_pin),
+    );
+    let anytype = agent.anytype.clone();
     // Surface media are staged in `<cacheDir>/media/` (media.rs).
     agent.cache_dir = cfg.cache_dir.clone();
     if let Some(to) = cfg.mock_origin.clone() {
@@ -312,6 +333,7 @@ fn init(
         sandbox,
         #[cfg(feature = "test-hooks")]
         runtimes,
+        anytype,
     };
     if CORE.set(core).is_err() {
         unreachable!("CORE is set only under INIT");
@@ -376,6 +398,32 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
             status_json(&core.app, &core.app.status())
         }))
     })
+}
+
+/// `void anytypeLost(String pkg)`: the Anytype bridge app `pkg` lost its binding (Kotlin's
+/// death watch, on the main thread): [`AnytypeLink::lost`], spawned on the core's runtime so the
+/// caller never waits (preflight F7). Returns at once; any thread but an upcall's.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_anytypeLost<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    pkg: JString<'caller>,
+) {
+    crate::init_android_logging();
+    unowned_env
+        .with_env(|env| -> Result<(), ::jni::errors::Error> {
+            let pkg = pkg.try_to_string(env)?;
+            match CORE.get() {
+                Some(core) => {
+                    log::info!("anytype: {pkg} lost its binding");
+                    let link = core.anytype.clone();
+                    core.rt.spawn(async move { link.lost(&pkg) });
+                }
+                None => log::warn!("anytypeLost: the core is not initialized"),
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `String keepGoing()`: the awake cap's **Keep going** action (its receiver checked the

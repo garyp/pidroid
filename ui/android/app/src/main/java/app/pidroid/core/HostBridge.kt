@@ -1,7 +1,11 @@
 package app.pidroid.core
 
 import android.content.Context
+import android.os.Looper
 import app.pidroid.DebugHooks
+import app.pidroid.anytype.AnytypeHost
+import app.pidroid.anytype.AnytypeReply
+import app.pidroid.anytype.LibraryAnytypePort
 import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeClient
 import app.pidroid.device.DeviceProvider
@@ -23,6 +27,9 @@ import org.json.JSONObject
  */
 class HostBridge(context: Context) {
     val context: Context = context.applicationContext
+
+    /** The Anytype bridge's host side (one per process: Rust holds the one `HostBridge`). */
+    private val anytype = AnytypeHost(LibraryAnytypePort.Factory(this.context))
 
     /** Wraps [plain] (the data key) under Keystore key [alias], creating that key if missing. */
     fun wrapKey(alias: String, plain: ByteArray): ByteArray = KeystoreWrapper.wrap(alias, plain)
@@ -118,6 +125,37 @@ class HostBridge(context: Context) {
      */
     fun deviceCall(op: String, argsJson: String): String =
         DeviceProvider.call(context, op, JSONObject(argsJson), ResumedActivity.any()).toString()
+
+    /**
+     * The installed Anytype bridge apps for [pinsJson], a JSON array of the certificate pins Rust
+     * trusts ([AnytypeHost.find]): `{"trusted":[{"package","pin"}],"untrusted":["<package>"]}`.
+     */
+    fun anytypeFind(pinsJson: String): String {
+        val arr = JSONArray(pinsJson)
+        val found = anytype.find((0 until arr.length()).map { arr.getString(it) })
+        val trusted = JSONArray()
+        for (t in found.trusted) trusted.put(JSONObject().put("package", t.pkg).put("pin", t.pin))
+        return JSONObject()
+            .put("trusted", trusted)
+            .put("untrusted", JSONArray(found.untrusted))
+            .toString()
+    }
+
+    /**
+     * Binds Anytype package [pkg] (signed with [pin]) and asks it for its endpoint, within
+     * [timeoutMs] ([AnytypeHost.connect]). Blocks: Rust calls it from a blocking thread, as
+     * [convert]. Refused on the main thread, where the bridge client's own work runs
+     * (preflight F7). The reply's key goes to Rust only; nothing here logs it.
+     */
+    fun anytypeConnect(pkg: String, pin: String, timeoutMs: Long): AnytypeReply {
+        check(Looper.myLooper() !== Looper.getMainLooper()) { "anytypeConnect on the main thread" }
+        return anytype.connect(pkg, pin, timeoutMs)
+    }
+
+    /** Unbinds Anytype package [pkg] and stops its death watch ([AnytypeHost.close]). */
+    fun anytypeClose(pkg: String) {
+        anytype.close(pkg)
+    }
 }
 
 /**

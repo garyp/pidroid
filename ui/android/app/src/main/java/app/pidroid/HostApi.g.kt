@@ -340,6 +340,19 @@ interface PidroidHostApi {
    * shows. Runs on the main thread.
    */
   fun setCardShield(on: Boolean)
+  /**
+   * Opens Anytype package [pkg]'s approval screen for a result (`StartActivityForResult`,
+   * sharing PiDroid's identity): whether it answered `RESULT_OK`. Rust never trusts the answer
+   * and connects either way. Fails `host` with `Anytype could not be opened.` when no activity
+   * answers, or `Anytype's approval screen is already open.`.
+   */
+  fun anytypeApprove(pkg: String, callback: (Result<Boolean>) -> Unit)
+  /**
+   * Opens Anytype package [pkg]: [kind] `launch` starts its launch activity, `manage` its
+   * Connected apps (`ACTION_APPLICATION_PREFERENCES`). Another kind, or no activity to start,
+   * fails `host` with `Anytype could not be opened.`
+   */
+  fun anytypeOpen(pkg: String, kind: String)
 
   companion object {
     /** The codec used by PidroidHostApi. */
@@ -642,6 +655,45 @@ interface PidroidHostApi {
             val onArg = args[0] as Boolean
             val wrapped: List<Any?> = try {
               api.setCardShield(onArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeApprove$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pkgArg = args[0] as String
+            api.anytypeApprove(pkgArg) { result: Result<Boolean> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(HostApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(HostApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeOpen$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pkgArg = args[0] as String
+            val kindArg = args[1] as String
+            val wrapped: List<Any?> = try {
+              api.anytypeOpen(pkgArg, kindArg)
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

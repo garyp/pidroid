@@ -23,6 +23,13 @@ class _Api extends pigeon.PidroidHostApi {
   @override
   Future<List<pigeon.StagedFile>> pickAttachments(bool media) =>
       _answer(media ? 'pickAttachments(media)' : 'pickAttachments(files)');
+
+  @override
+  Future<bool> anytypeApprove(String pkg) => _answer('anytypeApprove($pkg)');
+
+  @override
+  Future<void> anytypeOpen(String pkg, String kind) =>
+      _answer('anytypeOpen($pkg, $kind)');
 }
 
 void main() {
@@ -58,6 +65,33 @@ void main() {
     );
     final staged = await host.pickAttachments(media: true);
     expect(staged.single.name, 'a.jpg');
+  });
+
+  test('anytype_calls_reach_the_api', () async {
+    final host = ChannelHost(
+      api: _Api({
+        'anytypeApprove(io.anytype.app)': true,
+        'anytypeApprove(com.example.denied)': false,
+        'anytypeOpen(io.anytype.app, manage)': null,
+        'anytypeOpen(io.anytype.app, other)': PlatformException(
+          code: 'host',
+          message: 'Anytype could not be opened.',
+        ),
+      }),
+    );
+    expect(await host.anytypeApprove('io.anytype.app'), isTrue);
+    expect(await host.anytypeApprove('com.example.denied'), isFalse);
+    await host.anytypeOpen('io.anytype.app', 'manage');
+    await expectLater(
+      host.anytypeOpen('io.anytype.app', 'other'),
+      throwsA(
+        isA<HostError>().having(
+          (e) => e.message,
+          'message',
+          'Anytype could not be opened.',
+        ),
+      ),
+    );
   });
 
   test('routes_pushed_by_host_events', () async {

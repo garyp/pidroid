@@ -14,11 +14,13 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.util.Log
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
+import app.pidroid.anytype.LibraryAnytypePort
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
 import app.pidroid.restore.Restore
@@ -40,8 +42,9 @@ import java.util.concurrent.Executors
  *
  * The pickers are Activity Result contracts (J2) that [MainActivity] registers in `onCreate`
  * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments],
- * [createMarkdown]); their callbacks are [onTreePicked], [onExportTarget], [onBackupPicked],
- * [onAttachmentsPicked] and [onSaveTarget].
+ * [createMarkdown], and [approveAnytype] for Anytype's approval screen); their callbacks are
+ * [onTreePicked], [onExportTarget], [onBackupPicked], [onAttachmentsPicked], [onSaveTarget]
+ * and [onAnytypeApproval].
  * The API is set up on the engine's messenger once Flutter configures it ([attach]).
  *
  * Export picks the save target first and only then asks for the passphrase (J3). If the save
@@ -81,6 +84,7 @@ class HostChannel(
     private var pendingRestore: ((Result<Unit>) -> Unit)? = null
     private var pendingAttachments: ((Result<List<StagedFile>>) -> Unit)? = null
     private var pendingSave: ((Result<String?>) -> Unit)? = null
+    private var pendingApprove: ((Result<Boolean>) -> Unit)? = null
 
     /** Guards [exportTarget], read on the task queue and written on the main thread. */
     private val lock = Any()
@@ -104,6 +108,7 @@ class HostChannel(
     lateinit var pickMedia: ActivityResultLauncher<PickVisualMediaRequest>
     lateinit var pickDocuments: ActivityResultLauncher<Array<String>>
     lateinit var createMarkdown: ActivityResultLauncher<String>
+    lateinit var approveAnytype: ActivityResultLauncher<Intent>
 
     /** Serves the API on [messenger] (the engine's). */
     fun attach(messenger: BinaryMessenger) {
@@ -276,6 +281,54 @@ class HostChannel(
 
     /** The overlay shield, on or off (W3 C3); `CardShield` in Dart reference-counts it. */
     override fun setCardShield(on: Boolean) = cardShield(on)
+
+    /**
+     * Anytype's approval screen for [pkg] (`DESIGN` "Approval from trusted UI"): started for a
+     * result with the bridge's options, which share PiDroid's identity (Anytype refuses a caller
+     * that does not match it). Answers whether it returned `RESULT_OK`; Rust connects either way.
+     */
+    override fun anytypeApprove(pkg: String, callback: (Result<Boolean>) -> Unit) {
+        if (pendingApprove != null) return callback(Result.failure(failure(ANYTYPE_APPROVAL_OPEN)))
+        try {
+            val port = LibraryAnytypePort(app, pkg, null)
+            approveAnytype.launch(port.approvalIntent(), port.approvalOptions())
+        } catch (e: RuntimeException) {
+            // E.g. ActivityNotFoundException: no Anytype activity answers the approval action.
+            Log.w(TAG, "host: Anytype approval for $pkg not opened: ${e.javaClass.simpleName}")
+            return callback(Result.failure(failure(ANYTYPE_NOT_OPENED)))
+        }
+        pendingApprove = callback
+    }
+
+    /** `StartActivityForResult`'s answer to [anytypeApprove]. */
+    fun onAnytypeApproval(result: ActivityResult) {
+        val callback = pendingApprove
+        pendingApprove = null
+        if (callback == null) {
+            // The process died while the screen was up; the server page connects again when opened.
+            Log.i(TAG, "host: an Anytype approval with no caller, dropped")
+            return
+        }
+        callback(Result.success(result.resultCode == Activity.RESULT_OK))
+    }
+
+    /**
+     * Opens Anytype [pkg]: [kind] `launch` (its launch activity, `Open Anytype`) or `manage` (its
+     * Connected apps, `Manage in Anytype`). Main thread, from the visible activity.
+     */
+    override fun anytypeOpen(pkg: String, kind: String) {
+        val intent = when (kind) {
+            "launch" -> app.packageManager.getLaunchIntentForPackage(pkg)
+            "manage" -> Intent(Intent.ACTION_APPLICATION_PREFERENCES).setPackage(pkg)
+            else -> null
+        } ?: throw failure(ANYTYPE_NOT_OPENED)
+        try {
+            activity.startActivity(intent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "host: Anytype $kind for $pkg not opened: ${e.javaClass.simpleName}")
+            throw failure(ANYTYPE_NOT_OPENED)
+        }
+    }
 
     /**
      * Opens a picker with [launch], unless the one [pending] answers is already up; on false,
@@ -463,6 +516,12 @@ class HostChannel(
 
         /** The one type [pickSaveTarget] saves (a conversation's Markdown export). */
         const val MARKDOWN = "text/markdown"
+
+        /** [anytypeApprove] or [anytypeOpen] found no Anytype activity to start. */
+        const val ANYTYPE_NOT_OPENED = "Anytype could not be opened."
+
+        /** [anytypeApprove] while its screen is up. */
+        const val ANYTYPE_APPROVAL_OPEN = "Anytype's approval screen is already open."
 
         private const val TAG = "Pidroid"
         private const val STATE_EXPORT_TARGET = "app.pidroid.host.exportTarget"

@@ -58,6 +58,11 @@ class MainActivity : FlutterFragmentActivity() {
             ActivityResultContracts.OpenMultipleDocuments(),
             host::onAttachmentsPicked,
         )
+        // Anytype's approval screen (Anytype phase): for a result, so Anytype sees the caller.
+        host.approveAnytype = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+            host::onAnytypeApproval,
+        )
         askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             Log.i("Pidroid", "POST_NOTIFICATIONS ${if (granted) "granted" else "refused"}")
         }

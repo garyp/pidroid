@@ -31,6 +31,15 @@ class FakeHost implements Host {
   /// Run by [openSignIn] before it returns (e.g. to end the sign-in early).
   void Function()? onOpenSignIn;
 
+  /// What [anytypeApprove] answers (Anytype's `RESULT_OK`).
+  bool nextApprove = true;
+
+  /// Thrown by [anytypeApprove] instead.
+  HostError? approveError;
+
+  /// Thrown by [anytypeOpen].
+  HostError? anytypeOpenError;
+
   @override
   Future<String?> takeRoute() async {
     final r = pendingRoute;
@@ -139,6 +148,19 @@ class FakeHost implements Host {
   @override
   Future<void> setCardShield(bool on) async {
     calls.add('setCardShield($on)');
+  }
+
+  @override
+  Future<bool> anytypeApprove(String pkg) async {
+    calls.add('anytypeApprove($pkg)');
+    if (approveError case final e?) throw e;
+    return nextApprove;
+  }
+
+  @override
+  Future<void> anytypeOpen(String pkg, String kind) async {
+    calls.add('anytypeOpen($pkg, $kind)');
+    if (anytypeOpenError case final e?) throw e;
   }
 
   /// The shield calls in [calls], in order.

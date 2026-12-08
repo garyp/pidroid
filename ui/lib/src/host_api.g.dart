@@ -542,6 +542,48 @@ class PidroidHostApi {
     )
     ;
   }
+
+  /// Opens Anytype package [pkg]'s approval screen for a result (`StartActivityForResult`,
+  /// sharing PiDroid's identity): whether it answered `RESULT_OK`. Rust never trusts the answer
+  /// and connects either way. Fails `host` with `Anytype could not be opened.` when no activity
+  /// answers, or `Anytype's approval screen is already open.`.
+  Future<bool> anytypeApprove(String pkg) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeApprove$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pkg]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Opens Anytype package [pkg]: [kind] `launch` starts its launch activity, `manage` its
+  /// Connected apps (`ACTION_APPLICATION_PREFERENCES`). Another kind, or no activity to start,
+  /// fails `host` with `Anytype could not be opened.`
+  Future<void> anytypeOpen(String pkg, String kind) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.anytypeOpen$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[pkg, kind]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
 }
 
 /// What the Android host pushes to the UI.

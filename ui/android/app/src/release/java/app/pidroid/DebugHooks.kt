@@ -2,6 +2,7 @@ package app.pidroid
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import app.pidroid.runtime.IRuntime
 import io.flutter.plugin.common.BinaryMessenger
@@ -43,4 +44,7 @@ object DebugHooks {
 
     /** No perf record. */
     fun runtimeMemory(): LongArray? = null
+
+    /** No test pin: the device build trusts only Rust's built-in Anytype certificate. */
+    fun anytypeTestPin(context: Context): String? = null
 }

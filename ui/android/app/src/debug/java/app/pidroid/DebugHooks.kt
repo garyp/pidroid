@@ -2,7 +2,9 @@ package app.pidroid
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
@@ -14,6 +16,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 import org.json.JSONObject
 import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockProvider
@@ -235,4 +238,23 @@ object DebugHooks {
 
     /** `HostBridge.runtimeMemory`: the perf record's `[child, main]` PSS ([RuntimeEvidence.memory]). */
     fun runtimeMemory(): LongArray? = RuntimeEvidence.memory()
+
+    /**
+     * `Core.init`: the SHA-256 of this APK's own signing certificate, as lowercase hex (Decision
+     * 7). Rust's test-hooks build adds it to the Anytype pins, so the in-APK fake bridge, signed
+     * alike, is trusted. Null when it cannot be read or the APK has more than one signer.
+     */
+    fun anytypeTestPin(context: Context): String? = try {
+        val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signers = info.signingInfo?.apkContentsSigners
+        if (signers == null || signers.size != 1) {
+            null
+        } else {
+            MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }
+    } catch (e: Exception) {
+        Log.w("Pidroid", "debug: no Anytype test pin: $e")
+        null
+    }
 }

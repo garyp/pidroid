@@ -10,7 +10,7 @@ object Native {
     }
 
     /**
-     * Installs the per-process core once: `{"dataDir","cacheDir","paused","mockOrigin"?}` -> status JSON.
+     * Installs the per-process core once: `{"dataDir","cacheDir","paused","mockOrigin"?,"anytypeTestPin"?}` -> status JSON.
      * Opens the key file through [bridge] (one Keystore call) and returns while the agent boots.
      * A second call returns the current status.
      */
@@ -122,4 +122,12 @@ object Native {
      */
     @JvmStatic
     external fun restore(dataDir: String, archive: String, passphrase: String, digest: String): String
+
+    /**
+     * The Anytype bridge app [pkg] lost its binding (the death watch, `AnytypeHost`): Rust drops
+     * the key and the endpoint, then reconnects. Returns at once; any thread but an upcall's (the
+     * watch reports on the main thread).
+     */
+    @JvmStatic
+    external fun anytypeLost(pkg: String)
 }

@@ -404,6 +404,49 @@ JS
     exit 1
   fi
   core_tree --features test-hooks | grep -E '^pidroid-runtime .*engine' >/dev/null
+  # The Anytype phase (Decision 15, until P4 Task 13's fuller manifest check takes it over): the
+  # bridge client's `<queries>` entry is the release manifest's only BIND, and it exports no
+  # approval action; the debug manifest names BIND too (positive control; 2 once the in-APK fake
+  # bridge exists). `aapt2 xmltree` puts an attribute's value and its `Raw:` on one line, so
+  # `grep -c` counts one per element.
+  echo "== android: the Anytype bridge in the merged manifests =="
+  aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+  manifest_count() {
+    "$aapt2" dump xmltree --file AndroidManifest.xml "$1" | grep -c -F "$2" || true
+  }
+  release_apk=app/build/outputs/apk/release/app-release.apk
+  debug_apk=app/build/outputs/apk/debug/app-debug.apk
+  n="$(manifest_count "$release_apk" io.anytype.apibridge.BIND)"
+  if [ "$n" != 1 ]; then
+    echo "FAIL: the release manifest names io.anytype.apibridge.BIND $n times, not once" >&2
+    exit 1
+  fi
+  n="$(manifest_count "$release_apk" io.anytype.apibridge.APPROVE)"
+  if [ "$n" != 0 ]; then
+    echo "FAIL: the release manifest names io.anytype.apibridge.APPROVE $n times" >&2
+    exit 1
+  fi
+  n="$(manifest_count "$debug_apk" io.anytype.apibridge.BIND)"
+  if [ "$n" -lt 1 ]; then
+    echo "FAIL: the debug manifest does not name io.anytype.apibridge.BIND: the check reads nothing" >&2
+    exit 1
+  fi
+  echo "release BIND 1, APPROVE 0; debug BIND $n"
+  # Only the seam names the bridge client in the shared sources (preflight F2).
+  echo "== android: only LibraryAnytypePort.kt names the Anytype library =="
+  named="$(cd "$ROOT/ui/android/app" && grep -rl 'io\.anytype' src/main | sort)"
+  if [ "$named" != src/main/java/app/pidroid/anytype/LibraryAnytypePort.kt ]; then
+    printf '%s\n' "$named" >&2
+    echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
+    exit 1
+  fi
+  # The debug APK's Anytype test pin is read only by a test-hooks core (preflight F12).
+  echo "== android: the release core has no Anytype test pin =="
+  if grep -a -q anytypeTestPin "$so"; then
+    echo "FAIL: the release libpidroid_core.so contains anytypeTestPin" >&2
+    exit 1
+  fi
+  grep -a -c anytypeTestPin "$dbg" >/dev/null
   echo "== android: the release build's libraries are stripped, the debug build's are not =="
   # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
   has_symtab() {

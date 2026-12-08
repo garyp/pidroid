@@ -7,7 +7,8 @@
 //! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`), and codemode's child
 //! processes ([`AndroidCodemodeSpawner`]: `codemodeSpawn`, `codemodeKill`, Kotlin's
 //! `CodemodeClient`), and the JS runtime's ([`AndroidRuntimeSpawner`]: `runtimeSpawn`,
-//! `runtimeKill`, Kotlin's `RuntimeClient`).
+//! `runtimeKill`, Kotlin's `RuntimeClient`), and the Anytype bridge ([`AnytypeHost`]:
+//! `anytypeFind`, `anytypeConnect`, `anytypeClose`, Kotlin's `AnytypeHost`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
@@ -28,6 +29,7 @@ use zeroize::Zeroizing;
 
 use serde_json::{json, Value};
 
+use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::broker::PendingApproval;
 use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::device::{Device, DeviceOp};
@@ -521,6 +523,106 @@ impl Device for AndroidBridge {
             _ => Err("bad deviceCall reply".to_string()),
         }
     }
+}
+
+/// The Anytype bridge (`DESIGN` "Kotlin host"): Kotlin's `AnytypeHost` binds and reports; Rust
+/// decides. Each call blocks and runs on a blocking thread, never the main one (Kotlin refuses a
+/// connect there: the bridge client works on the main looper, preflight F7). The key crosses
+/// once per connect, as the reply's `apiKey` string, into a [`Zeroizing`] here, and is never
+/// logged: an upcall's error text is an exception's class and message, which holds no key.
+impl AnytypeHost for AndroidBridge {
+    /// `HostBridge.anytypeFind(pinsJson)`: the answer JSON ([`crate::anytype::decode_found`]).
+    fn find(&self, pins_json: &str) -> Result<String, String> {
+        upcall(&self.vm, |env| {
+            let pins = env.new_string(pins_json).map_err(|e| caught(env, e))?;
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("anytypeFind"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&pins)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("anytypeFind returned null".to_string());
+            }
+            let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
+            out.try_to_string(env).map_err(|e| caught(env, e))
+        })
+        .map_err(|e| format!("anytypeFind: {e}"))
+    }
+
+    /// `HostBridge.anytypeConnect(pkg, pin, timeoutMs)`: the reply's `code`, `baseUrl` and
+    /// `apiKey`.
+    fn connect(&self, package: &str, pin: &str, timeout_ms: u64) -> Result<AnytypeReply, String> {
+        let ms = i64::try_from(timeout_ms).unwrap_or(i64::MAX);
+        upcall(&self.vm, |env| {
+            let pkg = env.new_string(package).map_err(|e| caught(env, e))?;
+            let pin = env.new_string(pin).map_err(|e| caught(env, e))?;
+            let res = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("anytypeConnect"),
+                    jni_sig!(
+                        "(Ljava/lang/String;Ljava/lang/String;J)Lapp/pidroid/anytype/AnytypeReply;"
+                    ),
+                    &[JValue::Object(&pkg), JValue::Object(&pin), JValue::Long(ms)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if res.is_null() {
+                return Err("anytypeConnect returned null".to_string());
+            }
+            let code = env
+                .get_field(&res, jni_str!("code"), jni_sig!("I"))
+                .and_then(|v| v.i())
+                .map_err(|e| caught(env, e))?;
+            let base_url = string_field(env, &res, jni_str!("baseUrl"))?;
+            let api_key = string_field(env, &res, jni_str!("apiKey"))?.map(Zeroizing::new);
+            Ok(AnytypeReply {
+                code,
+                base_url,
+                api_key,
+            })
+        })
+        .map_err(|e| format!("anytypeConnect: {e}"))
+    }
+
+    /// `HostBridge.anytypeClose(pkg)`: logged, never fails the caller.
+    fn close(&self, package: &str) {
+        let res = upcall(&self.vm, |env| {
+            let pkg = env.new_string(package).map_err(|e| caught(env, e))?;
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("anytypeClose"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&pkg)],
+            )
+            .and_then(|v| v.v())
+            .map_err(|e| caught(env, e))
+        });
+        if let Err(e) = res {
+            log::warn!("anytypeClose({package}): {e}");
+        }
+    }
+}
+
+/// The `String` field `name` of `obj`, `None` when null.
+fn string_field(
+    env: &mut Env,
+    obj: &JObject,
+    name: impl AsRef<::jni::strings::JNIStr>,
+) -> Result<Option<String>, String> {
+    let v = env
+        .get_field(obj, name, jni_sig!("Ljava/lang/String;"))
+        .and_then(|v| v.l())
+        .map_err(|e| caught(env, e))?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    let s = env.cast_local::<JString>(v).map_err(|e| caught(env, e))?;
+    s.try_to_string(env).map(Some).map_err(|e| caught(env, e))
 }
 
 /// Codemode's child processes on Android (plan 2c Task 1b): each spawn is a fresh isolated
