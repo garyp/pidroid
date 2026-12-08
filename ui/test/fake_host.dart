@@ -34,6 +34,9 @@ class FakeHost implements Host {
   /// What [anytypeApprove] answers (Anytype's `RESULT_OK`).
   bool nextApprove = true;
 
+  /// When set, [anytypeApprove] waits for it and answers its value (Anytype's screen is open).
+  Completer<bool>? approveHold;
+
   /// Thrown by [anytypeApprove] instead.
   HostError? approveError;
 
@@ -153,6 +156,7 @@ class FakeHost implements Host {
   @override
   Future<bool> anytypeApprove(String pkg) async {
     calls.add('anytypeApprove($pkg)');
+    if (approveHold case final h?) return h.future;
     if (approveError case final e?) throw e;
     return nextApprove;
   }

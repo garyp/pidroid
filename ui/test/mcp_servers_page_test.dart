@@ -77,6 +77,47 @@ Future<void> pumpPage(
 }
 
 void main() {
+  testWidgets('add_anytype_button_shown', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, gateway);
+    expect(find.text('Add Anytype'), findsOneWidget);
+    expect(find.text('Add server'), findsOneWidget);
+    await tester.tap(find.text('Add Anytype'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('anytypeFind'));
+  });
+
+  testWidgets('add_anytype_hidden_when_one_exists', (tester) async {
+    final gateway = FakeGateway()
+      ..nextMcpServers = [
+        const UiMcpServer(
+          name: 'anytype',
+          url: '',
+          description: '',
+          on_: true,
+          localNetwork: false,
+          readOnlyAuto: false,
+          hasToken: false,
+          state: 'connected',
+          tools: [],
+          readOnlyTools: [],
+          instructionsMore: 0,
+          skipped: 0,
+          kind: 'anytype',
+          package: 'io.anytype.app',
+          tier: 'small',
+          anytypeState: 'approval-needed',
+          anytypeLine: 'Anytype has not allowed PiDroid yet.',
+        ),
+      ];
+    await pumpPage(tester, gateway);
+    expect(find.text('Add Anytype'), findsNothing);
+    expect(find.text('Anytype has not allowed PiDroid yet.'), findsOneWidget);
+    await tester.tap(find.text('anytype'));
+    await tester.pumpAndSettle();
+    expect(find.text('Manage in Anytype'), findsOneWidget);
+  });
+
   testWidgets('empty_list_text', (tester) async {
     await pumpPage(tester, FakeGateway());
     expect(

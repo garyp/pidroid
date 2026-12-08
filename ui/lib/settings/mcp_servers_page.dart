@@ -9,6 +9,8 @@ import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/shield.dart';
+import 'anytype_sheet.dart';
+import 'anytype_view.dart';
 import 'mcp_server_sheet.dart';
 import 'settings_page.dart';
 
@@ -32,7 +34,8 @@ class McpServersPage extends StatefulWidget {
 }
 
 /// Keeps a live list of the servers: the initial read, then each watch event.
-mixin _McpServersLive<T extends StatefulWidget> on State<T> {
+/// Also used by the Anytype page.
+mixin McpServersLive<T extends StatefulWidget> on State<T> {
   Gateway get gateway;
   List<UiMcpServer>? servers;
   String? loadError;
@@ -71,7 +74,7 @@ mixin _McpServersLive<T extends StatefulWidget> on State<T> {
 }
 
 class _McpServersPageState extends State<McpServersPage>
-    with _McpServersLive<McpServersPage> {
+    with McpServersLive<McpServersPage> {
   @override
   Gateway get gateway => widget.gateway;
 
@@ -102,6 +105,15 @@ class _McpServersPageState extends State<McpServersPage>
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
           children: [
             if (loadError case final e?) ErrorLine(e),
+            if (list != null && !list.any((s) => s.kind == 'anytype'))
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => showAddAnytypeSheet(context, widget.gateway),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add Anytype'),
+                ),
+              ),
             if (list != null && list.isEmpty)
               const Text(
                 'No MCP servers yet. Add one to give the agent its tools.',
@@ -112,11 +124,17 @@ class _McpServersPageState extends State<McpServersPage>
                 child: InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => McpServerView(
-                        gateway: widget.gateway,
-                        host: widget.host,
-                        name: s.name,
-                      ),
+                      builder: (_) => s.kind == 'anytype'
+                          ? AnytypeView(
+                              server: s,
+                              gateway: widget.gateway,
+                              host: widget.host,
+                            )
+                          : McpServerView(
+                              gateway: widget.gateway,
+                              host: widget.host,
+                              name: s.name,
+                            ),
                     ),
                   ),
                   child: Padding(
@@ -128,9 +146,12 @@ class _McpServersPageState extends State<McpServersPage>
                           s.name,
                           style: Theme.of(context).textTheme.titleSmall,
                         ),
-                        Text(s.url),
+                        if (s.kind != 'anytype') Text(s.url),
                         const SizedBox(height: 4),
-                        _StateLine(s),
+                        if (s.kind == 'anytype')
+                          Text(anytypeLine(s))
+                        else
+                          _StateLine(s),
                       ],
                     ),
                   ),
@@ -201,7 +222,7 @@ class McpServerView extends StatefulWidget {
 }
 
 class _McpServerViewState extends State<McpServerView>
-    with _McpServersLive<McpServerView> {
+    with McpServersLive<McpServerView> {
   String? _error;
   bool _busy = false;
 
@@ -317,78 +338,101 @@ class _McpServerViewState extends State<McpServerView>
                 ),
               ],
             ),
-            SwitchListTile(
-              key: const ValueKey('readOnlyAuto'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Allow read-only tools without asking'),
-              subtitle: const Text(
-                'Applies to the tools listed now. If the server changes them, '
-                'PiDroid asks again.',
+            McpServerDetails(
+              server: s,
+              busy: _busy,
+              onReadOnlyAuto: (v) => _run(
+                () => widget.gateway.setMcpReadOnlyAuto(s.name, v, s.shown),
               ),
-              value: s.readOnlyAuto,
-              onChanged: _busy
-                  ? null
-                  // The digest of the tools and instructions drawn here: Rust pins only
-                  // what this page showed (final review m1).
-                  : (v) => _run(
-                      () =>
-                          widget.gateway.setMcpReadOnlyAuto(s.name, v, s.shown),
-                    ),
             ),
-            if (s.instructions case final text?) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Instructions',
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
-              AgentContentFrame(capped: false, child: Text(text)),
-              if (s.instructionsMore > 0) _MoreNote(s.instructionsMore),
-            ],
-            const SizedBox(height: 16),
-            if (s.skipped > 0)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  '${s.skipped} tools skipped: their names are not supported',
-                ),
-              ),
-            for (final t in s.tools)
-              Padding(
-                key: ValueKey('tool:${t.name}'),
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AgentContentFrame(
-                      capped: false,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            t.name,
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                          if (t.title.isNotEmpty) Text(t.title),
-                          if (t.description.isNotEmpty) Text(t.description),
-                        ],
-                      ),
-                    ),
-                    if (t.titleMore > 0) _MoreNote(t.titleMore, what: 'title'),
-                    if (t.descriptionMore > 0) _MoreNote(t.descriptionMore),
-                    Text(
-                      t.autoAllowed
-                          ? 'Runs without asking (the server marks it read-only)'
-                          : s.readOnlyTools.contains(t.name)
-                          ? 'Asks first (the server marks it read-only)'
-                          : 'Asks first',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
           ],
         ],
       ),
+    );
+  }
+}
+
+/// The read-only toggle, the instructions and the tools of [server]: shared by the HTTP server
+/// page and the Anytype page. [onReadOnlyAuto] must send [UiMcpServer.shown], the digest of
+/// what is drawn here (final review m1).
+class McpServerDetails extends StatelessWidget {
+  const McpServerDetails({
+    super.key,
+    required this.server,
+    required this.busy,
+    required this.onReadOnlyAuto,
+  });
+
+  final UiMcpServer server;
+  final bool busy;
+  final void Function(bool on) onReadOnlyAuto;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = server;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('readOnlyAuto'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Allow read-only tools without asking'),
+          subtitle: const Text(
+            'Applies to the tools listed now. If the server changes them, '
+            'PiDroid asks again.',
+          ),
+          value: s.readOnlyAuto,
+          onChanged: busy ? null : onReadOnlyAuto,
+        ),
+        if (s.instructions case final text?) ...[
+          const SizedBox(height: 8),
+          Text('Instructions', style: Theme.of(context).textTheme.titleSmall),
+          AgentContentFrame(capped: false, child: Text(text)),
+          if (s.instructionsMore > 0) _MoreNote(s.instructionsMore),
+        ],
+        const SizedBox(height: 16),
+        if (s.skipped > 0)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              '${s.skipped} tools skipped: their names are not supported',
+            ),
+          ),
+        for (final t in s.tools)
+          Padding(
+            key: ValueKey('tool:${t.name}'),
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AgentContentFrame(
+                  capped: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        t.name,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      if (t.title.isNotEmpty) Text(t.title),
+                      if (t.description.isNotEmpty) Text(t.description),
+                    ],
+                  ),
+                ),
+                if (t.titleMore > 0) _MoreNote(t.titleMore, what: 'title'),
+                if (t.descriptionMore > 0) _MoreNote(t.descriptionMore),
+                Text(
+                  t.autoAllowed
+                      ? 'Runs without asking (the server marks it read-only)'
+                      : s.readOnlyTools.contains(t.name)
+                      ? 'Asks first (the server marks it read-only)'
+                      : 'Asks first',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }
