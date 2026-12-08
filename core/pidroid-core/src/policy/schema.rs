@@ -149,7 +149,7 @@ pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
         }
         other => Err(PolicyError::Corrupt(format!(
             "policy.db has schema version {other}, but this build reads only version {VERSION}; \
-             there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage) and start again"
+             there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again"
         ))),
     }
 }

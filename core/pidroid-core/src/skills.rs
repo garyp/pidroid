@@ -277,10 +277,10 @@ impl FromStr for SkillKey {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SkillsError {
     /// Another record format (no migration: CLAUDE.md).
-    #[error("skills.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
+    #[error("skills.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Version(u64),
     /// The record is not one this build wrote.
-    #[error("skills.json is unreadable ({0}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
+    #[error("skills.json is unreadable ({0}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Corrupt(String),
     /// No such skill in the record, or none to approve.
     #[error("{0}")]

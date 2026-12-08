@@ -123,7 +123,7 @@ fn config_roundtrip_and_version_refused() {
     assert_eq!(e, McpError::Version(4));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 4 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
+        "mcp.json version 4 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)"
     );
 }
 
@@ -172,7 +172,7 @@ fn v1_file_refused() {
     assert_eq!(e, McpError::Version(1));
     assert_eq!(
         e.to_string(),
-        "mcp.json version 1 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
+        "mcp.json version 1 is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)"
     );
     let pin = "ab".repeat(32);
     let stored = |auto: bool, p: &str| {

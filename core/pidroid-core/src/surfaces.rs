@@ -81,7 +81,7 @@ pub enum SurfaceError {
     #[error("no surface {0}")]
     NotFound(String),
     #[error(
-        "surfaces.db has version {0}, but this build reads only version {SURFACES_VERSION}: clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
+        "surfaces.db has version {0}, but this build reads only version {SURFACES_VERSION}: clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)"
     )]
     Version(i64),
     #[error("sqlite: {0}")]

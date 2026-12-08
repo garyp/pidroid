@@ -443,7 +443,7 @@ impl SecretStore {
             bad_entry(
                 name,
                 "sealed entry is not one this build reads (an unknown credential kind or \
-                 layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage) \
+                 layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) \
                  and start again",
             )
         })?;

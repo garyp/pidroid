@@ -135,7 +135,7 @@ fn version_6_refused() {
         err.to_string(),
         "policy data corrupt: policy.db has schema version 6, but this build reads only version 8; \
          there is no migration before release, so clear PiDroid's storage (Android Settings → \
-         Apps → PiDroid → Storage → Clear storage) and start again"
+         Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
     // Its version and rows are as they were (opening it may switch the journal to WAL first).
     let c = rusqlite::Connection::open(&path).unwrap();

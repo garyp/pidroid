@@ -88,7 +88,7 @@ pub enum McpError {
     #[error("{0}")]
     Invalid(String),
     /// Another `mcp.json` format (no migration: CLAUDE.md).
-    #[error("mcp.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
+    #[error("mcp.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Version(u32),
     /// The file could not be read or written, or is not one this build wrote.
     #[error("{0}")]
@@ -479,7 +479,7 @@ pub(crate) fn check_config(bytes: &[u8]) -> Result<(), McpError> {
 fn parse(bytes: &[u8]) -> Result<Vec<McpServer>, McpError> {
     let corrupt = |why: String| {
         McpError::Io(format!(
-            "mcp.json is unreadable ({why}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)"
+            "mcp.json is unreadable ({why}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)"
         ))
     };
     if bytes.len() > MAX_CONFIG_BYTES {

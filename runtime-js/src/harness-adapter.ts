@@ -472,7 +472,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
       before?.items.some(it => it.id === ROOT_ID)
     ) {
       throw new Error(
-        "the agent's storage uses the root conversation (an older layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage) and start again",
+        "the agent's storage uses the root conversation (an older layout); there is no migration before release, so clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage) and start again",
       );
     }
     // The stored default, when pi-ai lists its model. Without one (none stored, or one Rust or pi-ai refuses), no

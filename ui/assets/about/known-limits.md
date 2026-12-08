@@ -104,8 +104,9 @@ PiDroid 2.0.
   the process and starts a new one, which ends the reply.
 - **An extension that keeps setting timers can slow the AI down.** Each timer's code runs under a short time limit,
   but there is no limit on all of them together, so an extension that sets timers without end can keep the AI
-  process busy and make replies slow or stall. PiDroid's own screens keep answering. Turn the extension off in
-  Settings → Extensions, or stop PiDroid from Android as above.
+  process busy and make replies slow or stall. PiDroid's own screens keep answering. Press Stop to end the reply,
+  then turn the extension off in Settings → Extensions; if PiDroid still stays slow, use Force stop in Android's
+  App info for PiDroid and open it again.
 
 ## Anytype
 

@@ -81,10 +81,10 @@ const INPUT_RULE: &str = "Model input must be [\"text\"] or [\"text\",\"image\"]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProvidersError {
     /// Another `providers.json` format (no migration: CLAUDE.md).
-    #[error("providers.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
+    #[error("providers.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Unsupported(u32),
     /// The file is not one this build wrote.
-    #[error("providers.json is unreadable ({0}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage → Clear storage)")]
+    #[error("providers.json is unreadable ({0}); clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Corrupt(String),
     /// A save the rules refuse; the text is the user's (Copy, "Save errors").
     #[error("{0}")]
