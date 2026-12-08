@@ -26,7 +26,20 @@ export type McpServerEntry = {
   headers: Record<string, string>;
   askAlways: boolean;
   localNetwork: boolean;
+  /** Which kind of server this is; a missing value means `"http"`. */
+  kind?: "http" | "anytype";
+  /**
+   * The server's state lives in one MCP session (Anytype's `find` handles), so an expired session is never retried
+   * on a new one. A missing value means `false`.
+   */
+  sessionScoped?: boolean;
+  /** Bumped by Rust on every reinstall: a same-URL reinstall changes the entry, so it replaces the connection. */
+  install?: number;
 };
+
+/** The error of a call on a session-scoped server whose session expired (Copy: "Agent, session restarted"). */
+export const SESSION_RESTARTED =
+  "The Anytype connection restarted, so the numbers from earlier find results no longer work. Run find again, or use full object ids.";
 
 /** Timeout of each request (upstream `DEFAULT_TIMEOUT_SECONDS`, `runtime.js` L19). */
 export const REQUEST_TIMEOUT_MS = 60_000;
@@ -131,6 +144,11 @@ export class McpConnection {
           },
         });
       } catch (error) {
+        if (error instanceof McpSessionExpiredError && this.entry.sessionScoped === true) {
+          // Handles from the old session mean nothing on a new one: detach it so the next call opens a new session.
+          if (this.client === client) this.client = undefined;
+          throw new Error(SESSION_RESTARTED);
+        }
         if (error instanceof McpSessionExpiredError && attempt === 1) {
           // The old client is detached but not closed: closing would fail its other in-flight calls, which instead
           // get the same 404 and retry the same way (upstream L223–228).

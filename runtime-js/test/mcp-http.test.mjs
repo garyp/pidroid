@@ -359,6 +359,32 @@ test("session_expired_retried_once", async () => {
   await c.close();
 });
 
+test("session_scoped_server_does_not_retry_an_expired_session", async () => {
+  const server = mcpServer();
+  const { c } = connection(server, { kind: "anytype", sessionScoped: true });
+  await c.connect();
+  server.live = undefined; // the server forgets the session: the next call gets one 404
+  await assert.rejects(
+    c.callTool("echo", { text: "x" }, { signal: never() }),
+    err => err.message === m.SESSION_RESTARTED && err.status !== 404,
+  );
+  assert.equal(m.SESSION_RESTARTED, "The Anytype connection restarted, so the numbers from earlier find results no longer work. Run find again, or use full object ids.");
+  assert.equal(server.methods().filter(x => x === "tools/call").length, 1, "one tools/call, no retry");
+  assert.deepEqual(server.calls, []);
+  await c.close();
+});
+
+test("other_servers_still_retry_once", async () => {
+  const server = mcpServer();
+  const { c } = connection(server, { kind: "http", sessionScoped: false });
+  await c.connect();
+  server.live = undefined;
+  const r = await c.callTool("echo", { text: "again" }, { signal: never() });
+  assert.deepEqual(r.content, [{ type: "text", text: "again" }]);
+  assert.equal(server.methods().filter(x => x === "tools/call").length, 2, "one retry");
+  await c.close();
+});
+
 test("transient_connect_retried_on_upstream_delays", async () => {
   assert.deepEqual(m.CONNECT_RETRY_DELAYS_MS, [250, 1000]);
   // A 503 and a network failure are transient: retried after 250 ms, then 1000 ms.
