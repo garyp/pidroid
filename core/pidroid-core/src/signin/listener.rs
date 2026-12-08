@@ -11,7 +11,9 @@
 //! - the listener closes, with every connection it accepted (UPCL L29; `OA/callback-server.js`
 //!   L136–144), at every exit: a claimed callback's answer, a provider error, the request cap,
 //!   [`Listener::close`] and drop;
-//! - at most [`MAX_CONNECTIONS`] connections are open at once.
+//! - at most [`MAX_CONNECTIONS`] connections are open at once;
+//! - every request counts toward [`MAX_REQUESTS`], those hyper answers itself (431, 400)
+//!   included.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -316,14 +318,38 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, _permit: OwnedSemaph
         shared: shared.clone(),
         terminal: terminal.clone(),
     };
-    let svc = service_fn(move |req| handle(shared.clone(), terminal.clone(), req));
-    let _ = http1::Builder::new()
+    let svc = {
+        let (shared, terminal) = (shared.clone(), terminal.clone());
+        service_fn(move |req| handle(shared.clone(), terminal.clone(), req))
+    };
+    let served = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(READ_TIMEOUT)
         .max_buf_size(MAX_HEAD)
         .keep_alive(false)
         .serve_connection(TokioIo::new(stream), svc)
         .await;
+    // A request hyper answered itself (431 for a head over MAX_HEAD, 400 for one it cannot
+    // parse) never reached `handle`; it counts toward the cap all the same (Phase 4b Task 3), so
+    // no flood of them is unbounded. The 33rd such request ends the sign-in as `handle` would.
+    if served.is_err_and(|e| e.is_parse() || e.is_parse_too_large())
+        && count_request(&shared) > MAX_REQUESTS
+        && shared.expect.try_claim()
+    {
+        terminal.store(true, Ordering::SeqCst);
+        run_complete(&shared, Outcome::TooManyRequests).await;
+    }
+}
+
+/// Counts one request toward [`MAX_REQUESTS`]; its number, from 1.
+fn count_request(shared: &Shared) -> u32 {
+    shared
+        .requests
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            Some(n.saturating_add(1))
+        })
+        .unwrap_or(u32::MAX)
+        .saturating_add(1)
 }
 
 async fn handle(
@@ -331,13 +357,7 @@ async fn handle(
     terminal: Arc<AtomicBool>,
     req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    let n = shared
-        .requests
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            Some(n.saturating_add(1))
-        })
-        .unwrap_or(u32::MAX)
-        .saturating_add(1);
+    let n = count_request(&shared);
     if n > MAX_REQUESTS {
         // Request 33 ends the sign-in, unless a callback was claimed already: a code that has
         // been sent always finishes.

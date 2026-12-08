@@ -259,6 +259,10 @@ name = "adversarial_spend"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "adversarial_oauth"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "export"
 required-features = ["test-hooks"]
 

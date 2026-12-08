@@ -476,3 +476,24 @@ notification rate and the storage quota hold.
 | Id | Finding | Severity | Status |
 | --- | --- | --- | --- |
 | P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_keeps_answering`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |
+
+## Phase 4b Task 3 (class C, W13, class D's listener)
+
+- **W13 done in 2h (I1, ruling 11).** A cancel during the exchange wins (`cancel_during_exchange_stores_nothing`,
+  `cancel_before_store_stores_nothing`); `cancel_after_store_is_done` (new) pins the other side: a cancel once the
+  credential is written leaves `Done` and `Signed in to <provider>.`. `session.rs` is unchanged.
+- **Finding fixed: a refused request could renew a sign-in's tokens.** Egress renewed the token before the budget
+  check (and before the origin rule and the asks), so a request the daily cap refused still refreshed
+  (`refused_request_never_refreshes`). `prepare_hop` now runs every check first (claim, placeholder dry run, expiry,
+  provider keys, origin rule, asks, then a non-counting `ModelBudget::check`) and only then renews and substitutes.
+- **Finding fixed: hyper's own 431 and 400 answers did not count toward the listener's 32-request cap** (the 2h
+  ledger minor). They now count, and the 33rd ends the sign-in as any other (`hyper_431_and_400_count_toward_cap`).
+- **Carries i and j (zeroize, the Anytype M3 item):** a hop's filtered copy of the bindings and the renewed-token copy
+  are zeroized when dropped (`SecretSet`), as is a substituted header value (`PreparedHeader`'s `Drop`, its dry-run
+  copies included) and the sealed layer of `EgressSecrets` when replaced (`Layers.sealed` is `Zeroizing`). Residual,
+  accepted: the copies reqwest and hyper make when they write the request (outside PiDroid's code).
+- **Heap scan (F24):** the one scan in `adversarial_secrets.rs` now also signs in to OpenRouter and runs a turn on its
+  key; access tokens, refresh tokens and the OpenRouter key are its needles. The Anytype key's needle stays in
+  `anytype.rs`'s scan of the same helper (it needs the bridge set-up). No copy was found, so the deferred "zeroize
+  serde feature" minor (2g T3) stays closed: nothing to fix.
+- **Remote pass (G12):** `adversarial_oauth` joins the `PIDROID_TEST_RUNTIME=remote` list in `scripts/test.sh`.

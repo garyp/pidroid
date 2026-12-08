@@ -88,6 +88,11 @@ fn debug_sign_in() -> DebugSignIn {
 /// An app over a fresh data directory with no key, every built-in and auth origin rewritten to
 /// a fresh mock, started (`missing_key`).
 async fn env_with(debug: DebugSignIn) -> Env {
+    env_with_cfg(debug, |_| {}).await
+}
+
+/// [`env_with`] with `edit` applied to the app's config.
+async fn env_with_cfg(debug: DebugSignIn, edit: impl FnOnce(&mut AppConfig)) -> Env {
     let mock = MockProvider::start(0).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut agent = config_without_key(dir.path(), &mock.origin());
@@ -100,6 +105,7 @@ async fn env_with(debug: DebugSignIn) -> Env {
     agent.debug_tools = true;
     let mut cfg = AppConfig::new(agent, RecordingPlatform::new());
     cfg.debug_sign_in = Some(debug);
+    edit(&mut cfg);
     let app = App::new(cfg);
     assert_eq!(
         within("start", app.start(false)).await,
@@ -110,6 +116,13 @@ async fn env_with(debug: DebugSignIn) -> Env {
 
 async fn env() -> Env {
     env_with(debug_sign_in()).await
+}
+
+/// [`env`] whose every boot waits for `gate` (`AppConfig::debug_boot_gate`). The start's own
+/// boot (which finds no key) is let through.
+async fn env_gated(gate: Arc<tokio::sync::Notify>) -> Env {
+    gate.notify_one();
+    env_with_cfg(debug_sign_in(), |cfg| cfg.debug_boot_gate = Some(gate)).await
 }
 
 fn plain() -> reqwest::Client {
@@ -638,6 +651,37 @@ async fn busy_fixed_port() {
     e.app.shutdown().await.unwrap();
 }
 
+/// Class D (Decision 20; Phase 4b G2, `busy_fixed_port` on the real port): a local app squatting
+/// on Sign in with ChatGPT's own port, 1455, before the start makes the sign-in fail closed with
+/// the port Copy: no listener, no authorize URL, nothing stored, and the core stays
+/// `missing_key`.
+#[tokio::test(flavor = "multi_thread")]
+async fn port_squatted_fails_closed() {
+    // Held for the whole test; if another process holds 1455 already, the start must fail
+    // the same way.
+    let _held = std::net::TcpListener::bind(("127.0.0.1", 1455));
+    let e = env_with(DebugSignIn {
+        port: None,
+        ..debug_sign_in()
+    })
+    .await;
+    let r = e.app.start_sign_in("openai", "chatgpt").await;
+    assert_eq!(
+        text(r),
+        "Sign-in failed: port 1455 is in use by another app; close it and try again"
+    );
+    assert_eq!(e.mock.oauth_exchanges(), 0);
+    let p = provider(&e.app, "openai").await;
+    assert_eq!(p.active_method, None);
+    assert_eq!(e.app.status(), AppStatus::MissingKey);
+    e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(e.dir.path());
+    assert!(
+        rows.iter().all(|(_, _, outcome)| outcome != "ok"),
+        "{rows:?}"
+    );
+}
+
 /// The timeout ends the sign-in and frees its port.
 #[tokio::test(flavor = "multi_thread")]
 async fn timeout_ends() {
@@ -757,6 +801,78 @@ async fn cancel_before_store_stores_nothing() {
     e.app.shutdown().await.unwrap();
     let (rows, _) = audit(e.dir.path());
     assert_eq!(rows.last().unwrap().2, "cancelled");
+}
+
+/// Ruling 11 (Phase 4b G2): a cancel once the credential is written is too late. Here the
+/// store has written the key and the stopped core's boot waits on a gate when the cancel comes:
+/// the sign-in still ends `Done`, its message stays `Signed in to OpenRouter.`, and the key is
+/// stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_after_store_is_done() {
+    use pidroid_core::ui::api::types::UiSignInState;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let e = env_gated(gate.clone()).await;
+    let s = start(&e.app, "openrouter", "openrouter_oauth").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    let browser = tokio::spawn(async move { get(&href).await.map(|(status, _)| status) });
+    // The store wrote the key, then began booting the stopped core (status `Starting`), which
+    // waits on the gate.
+    within("store written, boot begun", async {
+        while e.app.status() != AppStatus::Starting {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(*rx.borrow(), SignInState::Exchanging);
+    e.app.cancel_sign_in(&s.id, false);
+    // The cancel closes the listener; give it time to land before the boot goes on.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate.notify_one();
+    let end = end_of(&mut rx).await;
+    assert_eq!(end, done("OpenRouter"));
+    assert_eq!(
+        UiSignInState::from(end).message.as_deref(),
+        Some("Signed in to OpenRouter.")
+    );
+    let _ = browser.await.unwrap();
+    assert_eq!(
+        provider(&e.app, "openrouter").await.status_text,
+        "Signed in"
+    );
+    e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(e.dir.path());
+    assert_eq!(rows.last().unwrap().2, "ok");
+}
+
+/// Class D (Decision 20; Phase 4b G2): guessing `state` is bounded. 32 callbacks with a wrong
+/// `state` each get 400 and the sign-in keeps waiting; the 33rd request ends it with the Copy
+/// `Sign-in failed: too many requests reached the sign-in`, nothing is exchanged or stored, and
+/// the port is free.
+#[tokio::test(flavor = "multi_thread")]
+async fn state_guessing_bounded() {
+    let e = env().await;
+    let s = start(&e.app, "openai", "chatgpt").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    let state = param(&href, "state");
+    for i in 0..32 {
+        let guess = href.replace(&format!("state={state}"), &format!("state=guess-{i}"));
+        let (status, _) = get(&guess).await.unwrap();
+        assert_eq!(status, 400, "guess {i}");
+        assert_eq!(*rx.borrow(), SignInState::Waiting, "guess {i}");
+    }
+    // The 33rd, even with the right `state`, is over the cap.
+    let (status, _) = get(&href).await.unwrap();
+    assert_eq!(status, 429);
+    assert_eq!(
+        end_of(&mut rx).await,
+        failed("Sign-in failed: too many requests reached the sign-in")
+    );
+    assert_eq!(e.mock.oauth_exchanges(), 0);
+    assert!(port_free(redirect_port(&s)));
+    assert_eq!(provider(&e.app, "openai").await.active_method, None);
+    e.app.shutdown().await.unwrap();
 }
 
 /// C14: one sign-in at a time; a new start cancels the running one.

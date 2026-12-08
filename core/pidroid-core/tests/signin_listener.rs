@@ -426,8 +426,10 @@ async fn listener_preconnect_then_callback() {
     }
 }
 
-#[tokio::test]
-async fn listener_flood_bounded_and_closed() {
+/// Floods a fresh ChatGPT listener with `target` on new connections until it stops answering:
+/// the first 32 get `status`, the 33rd gets 429 and ends the sign-in (`TooManyRequests`), and
+/// the port is free again.
+async fn flood_bounded(target: &str, status: u16) {
     let seen = Seen::default();
     let l = chatgpt(&seen).await;
     let port = l.port();
@@ -436,10 +438,8 @@ async fn listener_flood_bounded_and_closed() {
         let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)).await else {
             break;
         };
-        if s.write_all(b"GET /flood HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .is_err()
-        {
+        let request = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+        if s.write_all(request.as_bytes()).await.is_err() {
             break;
         }
         let mut buf = Vec::new();
@@ -452,14 +452,32 @@ async fn listener_flood_bounded_and_closed() {
             wait_ended(&l).await;
         }
     }
-    assert_eq!(answered.len(), 33, "{answered:?}");
-    assert!(answered[..32].iter().all(|s| *s == 404), "{answered:?}");
-    assert_eq!(answered[32], 429);
+    assert_eq!(answered.len(), 33, "{target}: {answered:?}");
+    assert!(
+        answered[..32].iter().all(|s| *s == status),
+        "{target}: {answered:?}"
+    );
+    assert_eq!(answered[32], 429, "{target}");
     wait_ended(&l).await;
     let got = seen.take();
-    assert!(matches!(&got[..], [Outcome::TooManyRequests]), "{got:?}");
+    assert!(
+        matches!(&got[..], [Outcome::TooManyRequests]),
+        "{target}: {got:?}"
+    );
     // The port is free again.
     std::net::TcpListener::bind(("127.0.0.1", port)).expect("port free after the end");
+}
+
+/// Rust bounds a flood: 32 requests on a wrong path get 404, the 33rd ends the sign-in.
+/// Class D (Decision 20; Phase 4b G2): guessing `state` on the right path is bounded the same
+/// way, 32 wrong `state`s (400) and the 33rd ends it, so `state` cannot be brute-forced.
+#[tokio::test]
+async fn listener_flood_bounded_and_closed() {
+    flood_bounded("/flood", 404).await;
+    for guess in ["", "wrong", "right-state_valuX", "right-state_value2"] {
+        let target = format!("{PATH}?code=c&state={guess}&client_id=issued-client");
+        flood_bounded(&target, 400).await;
+    }
 }
 
 #[tokio::test]
@@ -512,6 +530,32 @@ async fn head_over_8k_431() {
     assert_eq!(a.status, 431);
     assert_eq!(seen.len(), 0);
     assert!(!ended(&l));
+}
+
+/// Class D (Decision 20; Phase 4b G2, the 2h ledger minor): requests hyper refuses before the
+/// listener's handler runs, a head over 8 KiB (431) and an unparsable request (400), count
+/// toward the 32-request cap like any other, so they cannot flood the listener unbounded: after
+/// 32 of them the next request, even the right callback, gets 429 and ends the sign-in.
+#[tokio::test]
+async fn hyper_431_and_400_count_toward_cap() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let pad = "a".repeat(9000);
+    let over = format!("GET /x HTTP/1.1\r\nHost: x\r\nX-Pad: {pad}\r\n\r\n");
+    for i in 0..16 {
+        assert_eq!(raw(l.port(), &over).await.status, 431, "request {i}");
+        assert_eq!(
+            raw(l.port(), "NOT A REQUEST\r\n\r\n").await.status,
+            400,
+            "request {i}"
+        );
+    }
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+    assert_eq!(get(l.port(), &good_target()).await.status, 429);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(matches!(&got[..], [Outcome::TooManyRequests]), "{got:?}");
 }
 
 #[tokio::test]

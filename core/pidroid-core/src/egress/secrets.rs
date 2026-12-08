@@ -173,6 +173,16 @@ impl PreparedHeader {
     }
 }
 
+impl Drop for PreparedHeader {
+    /// A substituted secret is zeroized with its header, a hop's dry-run copy included (Phase
+    /// 4b carry i).
+    fn drop(&mut self) {
+        if self.secret_origins.is_some() {
+            zeroize::Zeroize::zeroize(&mut self.value);
+        }
+    }
+}
+
 impl fmt::Debug for PreparedHeader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = if self.secret_origins.is_some() {
@@ -698,11 +708,10 @@ mod tests {
 
     /// A header substituted on an earlier hop: provider `provider`'s key, its value kept.
     fn kept(name: &str, provider: &str) -> PreparedHeader {
-        PreparedHeader {
-            secret_origins: Some(vec!["https://m.test".into()]),
-            provider_key: Some(provider.into()),
-            ..PreparedHeader::new(name, "sk-secret")
-        }
+        let mut h = PreparedHeader::new(name, "sk-secret");
+        h.secret_origins = Some(vec!["https://m.test".into()]);
+        h.provider_key = Some(provider.into());
+        h
     }
 
     fn claim_err(r: Result<Claim, EgressError>) -> EgressError {

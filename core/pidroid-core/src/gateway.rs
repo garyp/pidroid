@@ -101,6 +101,14 @@ pub struct BudgetStatus {
 #[error("BudgetExceeded: {0}")]
 pub struct BudgetError(pub String);
 
+/// The refusal of a request over metric `m`'s cap.
+fn cap_error(m: Metric) -> BudgetError {
+    BudgetError(format!(
+        "the daily model {} cap is reached; it resets at local midnight",
+        m.name()
+    ))
+}
+
 pub struct ModelBudget {
     policy: Arc<PolicyStore>,
     clock: Arc<dyn Clock>,
@@ -169,12 +177,32 @@ impl ModelBudget {
             }
             Ok(Err(m)) => {
                 self.cap_reached(&day, m);
-                Err(BudgetError(format!(
-                    "the daily model {} cap is reached; it resets at local midnight",
-                    m.name()
-                )))
+                Err(cap_error(m))
             }
             // Fail closed: a request that cannot be counted is not sent.
+            Err(e) => Err(BudgetError(format!("budget storage: {e}"))),
+        }
+    }
+
+    /// Whether one request would be admitted now, without counting it: refused as
+    /// [`Self::admit`] refuses (with its cap notice) when today's count is at or over either
+    /// cap. Egress checks it before it renews a sign-in's token for a request (Phase 4b Task 3).
+    pub fn check(&self) -> Result<(), BudgetError> {
+        let limits = self.limits();
+        let day = local_day(&*self.clock);
+        let res = self.policy.with_tx(|tx| {
+            let (requests, bytes) = read_row(tx, &day)?;
+            Ok([(Metric::Requests, requests), (Metric::Bytes, bytes)]
+                .into_iter()
+                .find(|(m, n)| m.cap(&limits).is_some_and(|cap| *n >= cap))
+                .map(|(m, _)| m))
+        });
+        match res {
+            Ok(None) => Ok(()),
+            Ok(Some(m)) => {
+                self.cap_reached(&day, m);
+                Err(cap_error(m))
+            }
             Err(e) => Err(BudgetError(format!("budget storage: {e}"))),
         }
     }

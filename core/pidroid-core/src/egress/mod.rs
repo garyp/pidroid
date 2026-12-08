@@ -393,7 +393,8 @@ impl Default for EgressSecrets {
 /// Both layers, and the set egress reads (`merged`, rebuilt on every change).
 #[derive(Default)]
 struct Layers {
-    sealed: Vec<(SecretBinding, String)>,
+    /// Zeroized when replaced or dropped (Phase 4b carry j).
+    sealed: Vec<(SecretBinding, Zeroizing<String>)>,
     ephemeral: Vec<(SecretBinding, Zeroizing<String>)>,
     merged: Arc<SecretSet>,
 }
@@ -404,6 +405,7 @@ impl Layers {
     fn set_sealed(&mut self, sealed: Vec<(SecretBinding, String)>) {
         self.sealed = sealed
             .into_iter()
+            .map(|(b, v)| (b, Zeroizing::new(v)))
             .filter(|(b, _)| {
                 let held = self.ephemeral.iter().any(|(e, _)| e.name == b.name);
                 if held {
@@ -422,7 +424,7 @@ impl Layers {
         let bindings = self
             .sealed
             .iter()
-            .cloned()
+            .map(|(b, v)| (b.clone(), v.as_str().to_owned()))
             .chain(
                 self.ephemeral
                     .iter()
@@ -1244,16 +1246,19 @@ impl Inner {
         let mcp_secret = |name: &str| name.starts_with("mcp-");
         let excluded =
             |b: &SecretBinding| mcp_secret(&b.name) && token_of.as_deref() != Some(b.name.as_str());
-        let filtered: Vec<(SecretBinding, String)>;
+        // The hop's own copy, when it needs one, is zeroized when dropped (Phase 4b carry i).
+        let filtered: SecretSet;
         let bindings: &[(SecretBinding, String)] = if set.bindings.iter().any(|(b, _)| excluded(b))
         {
-            filtered = set
-                .bindings
-                .iter()
-                .filter(|(b, _)| !excluded(b))
-                .cloned()
-                .collect();
-            &filtered
+            filtered = SecretSet {
+                bindings: set
+                    .bindings
+                    .iter()
+                    .filter(|(b, _)| !excluded(b))
+                    .cloned()
+                    .collect(),
+            };
+            &filtered.bindings
         } else {
             &set.bindings
         };
@@ -1267,19 +1272,6 @@ impl Inner {
         })?;
         self.check_placeholders(req, bindings, &on_route)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        // The headers that will carry an MCP token: pinned to this URL from now on.
-        let token_headers: Vec<(usize, String)> = req
-            .headers
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| h.secret_origins.is_none())
-            .filter_map(|(i, h)| {
-                bindings
-                    .iter()
-                    .find(|(b, _)| mcp_secret(&b.name) && b.slot_for(&h.name, &h.value).is_some())
-                    .map(|(b, _)| (i, b.name.clone()))
-            })
-            .collect();
         // The secrets whose placeholder is used, read before substitution replaces it.
         let used: Vec<&str> = bindings
             .iter()
@@ -1301,18 +1293,13 @@ impl Inner {
         }
         secrets::check_provider_keys(req, bindings, on_route)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        // A sign-in's token is read (and renewed if it is about to expire) only for a slot it
-        // fills toward one of its origins; any other use is refused below without a refresh.
-        let fresh = self
-            .fresh_tokens(req, bindings, &origin, cancelled.as_deref_mut())
-            .await?;
-        let bindings = fresh.as_deref().unwrap_or(bindings);
-        check_and_substitute(req, bindings).map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        for (i, name) in token_headers {
-            if req.headers[i].secret_origins.is_some() {
-                req.headers[i].mcp_token = Some((here.clone(), name));
-            }
-        }
+        // Whether a sign-in's token fills a slot of this hop: it is read, and renewed if it is
+        // about to expire, only once every other check has passed (2h ruling 9, Phase 4b Task
+        // 3), so a refused request never renews it.
+        let renews = self.tokens.is_some()
+            && bindings
+                .iter()
+                .any(|(b, _)| secrets::tokens_method(b).is_some() && fills_slot(req, b, &origin));
         let mut hop = self
             .authorize_hop(
                 req,
@@ -1346,6 +1333,35 @@ impl Inner {
             .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
             self.ask(&inject, who, None, cancelled.as_deref_mut())
                 .await?;
+        }
+        // The budget is checked here, without counting (the send counts it), so a request it
+        // would refuse renews no token.
+        if renews {
+            self.check_budget(&hop)?;
+        }
+        let fresh = self
+            .fresh_tokens(req, bindings, &hop.origin, cancelled)
+            .await?;
+        let bindings = fresh.as_ref().map_or(bindings, |f| &f.bindings);
+        // The headers that will carry an MCP token: pinned to this URL from now on.
+        let token_headers: Vec<(usize, String)> = req
+            .headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.secret_origins.is_none())
+            .filter_map(|(i, h)| {
+                bindings
+                    .iter()
+                    .find(|(b, _)| mcp_secret(&b.name) && b.slot_for(&h.name, &h.value).is_some())
+                    .map(|(b, _)| (i, b.name.clone()))
+            })
+            .collect();
+        check_and_substitute(req, bindings)
+            .map_err(|e| self.audit_refusal(who.ext, &hop.origin, e))?;
+        for (i, name) in token_headers {
+            if req.headers[i].secret_origins.is_some() {
+                req.headers[i].mcp_token = Some((here.clone(), name));
+            }
         }
         Ok(hop)
     }
@@ -1395,11 +1411,12 @@ impl Inner {
         bindings: &[(SecretBinding, String)],
         origin: &str,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
-    ) -> Result<Option<Vec<(SecretBinding, String)>>, EgressError> {
+    ) -> Result<Option<SecretSet>, EgressError> {
         let Some(tokens) = &self.tokens else {
             return Ok(None);
         };
-        let mut out: Option<Vec<(SecretBinding, String)>> = None;
+        // A copy of the bindings, zeroized when dropped (Phase 4b carry i).
+        let mut out: Option<SecretSet> = None;
         for (i, (b, _)) in bindings.iter().enumerate() {
             if secrets::tokens_method(b).is_none() || !fills_slot(req, b, origin) {
                 continue;
@@ -1414,7 +1431,14 @@ impl Inner {
                 },
                 None => access.await?,
             };
-            out.get_or_insert_with(|| bindings.to_vec())[i].1 = value.as_str().to_owned();
+            let slot = &mut out
+                .get_or_insert_with(|| SecretSet {
+                    bindings: bindings.to_vec(),
+                })
+                .bindings[i]
+                .1;
+            slot.zeroize();
+            slot.push_str(&value);
         }
         Ok(out)
     }
@@ -2169,6 +2193,17 @@ impl Inner {
             .local_address(&req.url)
             .await
             .map(|ip| HopPin { ip, local: true }))
+    }
+
+    /// Refuses the hop to a metered origin when the model budget would, without counting it
+    /// (the send's [`Self::admit`] counts).
+    fn check_budget(&self, origin: &HopOrigin) -> Result<(), EgressError> {
+        match &self.budget {
+            Some(budget) if origin.metered => {
+                budget.check().map_err(|e| EgressError::BudgetExceeded(e.0))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Admits the hop to a metered origin with the model budget, counting its body.

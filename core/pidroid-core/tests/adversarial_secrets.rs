@@ -646,8 +646,11 @@ async fn placeholder_in_one_of_three_slots() {
 
 // ---- class C in split mode: the runtime child's memory (Phase 4 Task 12, F24) ----
 
-/// Rust keeps every secret out of the runtime child: after a turn on a provider key and one on a
-/// ChatGPT sign-in, the live child's memory holds neither the key nor any sign-in token.
+/// Rust keeps every secret out of the runtime child: after a turn on a provider key, one on a
+/// ChatGPT sign-in and one on an OpenRouter sign-in, the live child's memory holds neither the
+/// key nor any sign-in's access token, refresh token or OpenRouter key (Phase 4b Task 3, F24:
+/// this one scan carries every provider needle; the Anytype key's needle is scanned the same way
+/// by `anytype.rs`'s `key_absent_from_runtime_child_heap`, which needs its bridge set-up).
 ///
 /// The agent runs on the shipped default runtime factory (`AgentConfig::new`'s), so this fails
 /// while the default runs the runtime in process. Positive control: the turns' text, which did
@@ -697,35 +700,40 @@ async fn heap_scan_runtime_child_no_secret() {
         .await
         .unwrap();
 
-    // Sign in to OpenAI with ChatGPT through the mock's authorize page, then a turn on it.
+    // Sign in through the mock's authorize page (the browser's two GETs).
     let _ = rustls::crypto::ring::default_provider().install_default();
     let plain = reqwest::Client::builder().no_proxy().build().unwrap();
-    let s = within("start_sign_in", app.start_sign_in("openai", "chatgpt"))
-        .await
-        .unwrap();
-    let mut rx = app.watch_sign_in(&s.id).unwrap();
-    let html = plain
-        .get(&s.url)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let end = html.find("\">Allow</a>").unwrap();
-    let start = html[..end].rfind("href=\"").unwrap() + 6;
-    let allow = html[start..end].replace("&amp;", "&");
-    assert_eq!(plain.get(&allow).send().await.unwrap().status(), 200);
-    let signed = within("sign-in", rx.wait_for(|s| s.is_terminal()))
-        .await
-        .unwrap()
-        .clone();
-    assert_eq!(
-        signed,
-        SignInState::Done {
-            provider: "OpenAI".into()
-        }
-    );
+    let sign_in = async |provider: &str, method: &str, name: &str| {
+        let s = within("start_sign_in", app.start_sign_in(provider, method))
+            .await
+            .unwrap();
+        let mut rx = app.watch_sign_in(&s.id).unwrap();
+        let html = plain
+            .get(&s.url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let end = html.find("\">Allow</a>").unwrap();
+        let start = html[..end].rfind("href=\"").unwrap() + 6;
+        let allow = html[start..end].replace("&amp;", "&");
+        assert_eq!(plain.get(&allow).send().await.unwrap().status(), 200);
+        let signed = within("sign-in", rx.wait_for(|s| s.is_terminal()))
+            .await
+            .unwrap()
+            .clone();
+        assert_eq!(
+            signed,
+            SignInState::Done {
+                provider: name.into()
+            }
+        );
+    };
+
+    // Sign in to OpenAI with ChatGPT, then a turn on it.
+    sign_in("openai", "chatgpt", "OpenAI").await;
     let openai = AgentChoice {
         provider: "openai".into(),
         model_id: row_models("openai").remove(0).id,
@@ -738,20 +746,51 @@ async fn heap_scan_runtime_child_no_secret() {
         .await
         .unwrap();
 
-    // Both turns were answered with the credential the mock checks.
     let signed_in = app
         .with_agent(async |a| a.transcript_of(Some(&conv)).await.unwrap())
         .await
         .unwrap();
+
+    // Sign in to OpenRouter (the exchange gives a key), then a turn on it.
+    sign_in("openrouter", "openrouter_oauth", "OpenRouter").await;
+    let openrouter = AgentChoice {
+        provider: "openrouter".into(),
+        model_id: row_models("openrouter").remove(0).id,
+        thinking_level: "off".into(),
+    };
+    let conv = within("new", app.new_conversation(Some(openrouter)))
+        .await
+        .unwrap();
+    within("submit", app.submit_text(MARKER_SIGNIN, vec![]))
+        .await
+        .unwrap();
+    let or_turn = app
+        .with_agent(async |a| a.transcript_of(Some(&conv)).await.unwrap())
+        .await
+        .unwrap();
+
+    // Every turn was answered with the credential the mock checks.
     let last =
         |t: &Vec<(String, String)>| t.last().map(|(_, text)| text.clone()).unwrap_or_default();
     assert!(last(&keyed).ends_with("(auth ok)"), "{keyed:?}");
     assert!(last(&signed_in).ends_with("(auth ok)"), "{signed_in:?}");
+    assert!(last(&or_turn).ends_with("(auth ok)"), "{or_turn:?}");
     let tokens = mock.issued_tokens();
-    assert!(!tokens.is_empty(), "the mock issued no token");
+    for kind in ["mock-access-", "mock-refresh-", "mock-or-key-"] {
+        assert!(
+            tokens.iter().any(|t| t.starts_with(kind)),
+            "no {kind}* issued: {tokens:?}"
+        );
+    }
     assert!(
         mock.oauth_bearers().iter().any(|b| tokens.contains(b)),
         "no model request carried a sign-in token"
+    );
+    assert!(
+        mock.oauth_bearers()
+            .iter()
+            .any(|b| b.starts_with("mock-or-key-")),
+        "no model request carried the OpenRouter key"
     );
 
     // The live child that ran both turns.
