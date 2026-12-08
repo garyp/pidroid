@@ -78,6 +78,9 @@ const MAX_SENT: usize = 4096;
 
 /// The refusal of [`McpState::set_read_only_auto`] before the server's tools were observed.
 pub const CONNECT_FIRST: &str = "Connect the server first.";
+/// The refusal of [`McpState::set_read_only_auto`] when what Rust observed of the server differs
+/// from what the server page showed (final review m1).
+pub const TOOLS_CHANGED: &str = "The server's tools changed; look again.";
 /// Most tool names an `McpChanged` notice names; the rest are counted.
 const MAX_CHANGED_NAMED: usize = 3;
 
@@ -849,11 +852,16 @@ impl McpState {
     /// [`CONNECT_FIRST`] before a tool list and a handshake were read), `false` clears them.
     /// Written to `config_dir`'s `mcp.json`, then the endpoints are replaced, which checks the
     /// pins against what was observed meanwhile.
+    ///
+    /// `shown` is [`McpPins::digest`] of what the server page showed ([`Self::shown`]): turning
+    /// auto-allow on is refused with [`TOOLS_CHANGED`] when the pins taken now differ (a re-list
+    /// landed after the page last drew), so nothing is pinned that the user did not see.
     pub fn set_read_only_auto(
         &self,
         config_dir: &Path,
         server: &str,
         on: bool,
+        shown: Option<&str>,
     ) -> Result<(), McpError> {
         let store_lock = self.lock_store();
         let mut store = McpStore::open(config_dir)?;
@@ -872,10 +880,14 @@ impl McpState {
                 .handshake
                 .as_ref()
                 .ok_or_else(|| McpError::Invalid(CONNECT_FIRST.into()))?;
-            Some(McpPins {
+            let pins = McpPins {
                 tools: o.tools.iter().map(|t| (t.name.clone(), t.digest)).collect(),
                 instructions: h.digest,
-            })
+            };
+            if shown != Some(pins.digest().as_str()) {
+                return Err(McpError::Invalid(TOOLS_CHANGED.into()));
+            }
+            Some(pins)
         } else {
             None
         };
@@ -884,6 +896,24 @@ impl McpState {
         drop(store_lock);
         self.replace_endpoints(endpoints(&servers));
         Ok(())
+    }
+
+    /// What the server page shows of `server`, read under one lock: the tools observed, the last
+    /// handshake, and the digest of the pins "Allow read-only tools without asking" would take
+    /// from them ([`McpPins::digest`]; `None` before a tool list and a handshake were read).
+    pub fn shown(&self, server: &str) -> (Vec<ObservedTool>, Option<Handshake>, Option<String>) {
+        let inner = self.lock();
+        let Some(o) = inner.observed.get(server) else {
+            return (Vec::new(), None, None);
+        };
+        let digest = o.handshake.as_ref().filter(|_| o.listed).map(|h| {
+            McpPins {
+                tools: o.tools.iter().map(|t| (t.name.clone(), t.digest)).collect(),
+                instructions: h.digest,
+            }
+            .digest()
+        });
+        (o.tools.clone(), o.handshake.clone(), digest)
     }
 
     /// The tools observed for `server` and how many were skipped for their names.

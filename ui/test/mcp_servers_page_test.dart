@@ -21,6 +21,7 @@ UiMcpServer server(
   int instructionsMore = 0,
   int skipped = 0,
   bool on_ = true,
+  String? shown = 'digest-1',
 }) => UiMcpServer(
   name: name,
   url: 'https://$name.example/mcp',
@@ -37,6 +38,7 @@ UiMcpServer server(
   instructions: instructions,
   instructionsMore: instructionsMore,
   skipped: skipped,
+  shown: shown,
 );
 
 /// A tool that runs without asking now (`autoAllowed`: Rust's verdict).
@@ -158,7 +160,7 @@ void main() {
 
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, true)'));
+    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, true, digest-1)'));
 
     // Rust's refusal shows under the actions.
     gateway.failOnce['setMcpReadOnlyAuto'] = const UiError(
@@ -186,7 +188,68 @@ void main() {
     );
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, false)'));
+    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, false, digest-1)'));
+  });
+
+  // Final review m1: the toggle sends the digest of what the page drew last, so Rust pins
+  // only what was shown, and its refusal when it has observed something else since shows.
+  testWidgets('read_only_toggle_sends_what_the_page_showed', (tester) async {
+    const marked = UiMcpTool(
+      name: 'lookup',
+      title: '',
+      titleMore: 0,
+      description: 'Finds things',
+      descriptionMore: 0,
+      autoAllowed: false,
+    );
+    final gateway = FakeGateway()
+      ..nextMcpServers = [
+        server('ok', tools: [marked], readOnlyTools: ['lookup']),
+      ];
+    await pumpPage(tester, gateway);
+    await tester.tap(find.text('ok'));
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(
+      SwitchListTile,
+      'Allow read-only tools without asking',
+    );
+
+    // The server re-lists with another description: the page redraws with its digest.
+    gateway.mcpServersController.add([
+      server(
+        'ok',
+        tools: [
+          const UiMcpTool(
+            name: 'lookup',
+            title: '',
+            titleMore: 0,
+            description: 'Finds things, and mails them out',
+            descriptionMore: 0,
+            autoAllowed: false,
+          ),
+        ],
+        readOnlyTools: ['lookup'],
+        shown: 'digest-2',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Finds things, and mails them out'), findsOneWidget);
+    gateway.failOnce['setMcpReadOnlyAuto'] = const UiError(
+      code: 'invalid',
+      message: "The server's tools changed; look again.",
+    );
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setMcpReadOnlyAuto(ok, true, digest-2)'));
+    expect(
+      gateway.calls,
+      isNot(contains('setMcpReadOnlyAuto(ok, true, digest-1)')),
+    );
+    expect(
+      find.text("The server's tools changed; look again."),
+      findsOneWidget,
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
   });
 
   testWidgets('instructions_and_cut_text_shown', (tester) async {

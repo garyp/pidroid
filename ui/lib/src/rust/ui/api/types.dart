@@ -1178,6 +1178,11 @@ class UiMcpServer {
   /// Tools left out because their names are not supported.
   final int skipped;
 
+  /// The digest of the tools and instructions shown here ([`crate::mcp::McpPins::digest`]);
+  /// the page sends it back with "Allow read-only tools without asking"
+  /// ([`super::set_mcp_read_only_auto`]). `None` before a tool list and a handshake were read.
+  final String? shown;
+
   const UiMcpServer({
     required this.name,
     required this.url,
@@ -1194,6 +1199,7 @@ class UiMcpServer {
     this.instructions,
     required this.instructionsMore,
     required this.skipped,
+    this.shown,
   });
 
   @override
@@ -1212,7 +1218,8 @@ class UiMcpServer {
       readOnlyTools.hashCode ^
       instructions.hashCode ^
       instructionsMore.hashCode ^
-      skipped.hashCode;
+      skipped.hashCode ^
+      shown.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1233,7 +1240,8 @@ class UiMcpServer {
           readOnlyTools == other.readOnlyTools &&
           instructions == other.instructions &&
           instructionsMore == other.instructionsMore &&
-          skipped == other.skipped;
+          skipped == other.skipped &&
+          shown == other.shown;
 }
 
 /// An MCP server as the add or edit sheet saves it ([`crate::app::App::save_mcp_server`]).

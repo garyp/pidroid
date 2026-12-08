@@ -269,8 +269,10 @@ abstract interface class Gateway {
   Future<void> reconnectMcpServer(String name);
 
   /// The server page's "Allow read-only tools without asking": [on] pins what the server
-  /// reported now. Throws [UiError] (`invalid`: no such server, or `Connect the server first.`).
-  Future<void> setMcpReadOnlyAuto(String name, bool on);
+  /// reported, as the page showed it: [shown] is the server's [UiMcpServer.shown] the page drew.
+  /// Throws [UiError] (`invalid`: no such server, `Connect the server first.`, or `The server's
+  /// tools changed; look again.` when Rust has observed something else since).
+  Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown);
 
   /// The tool views (`pidroid.toolViews`): the built-ins' (embedded in the core at build
   /// time, `builtin`), then every installed extension version's. A tool row picks its view by

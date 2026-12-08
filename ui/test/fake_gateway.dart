@@ -528,8 +528,8 @@ class FakeGateway implements Gateway {
       _call('reconnectMcpServer($name)', null);
 
   @override
-  Future<void> setMcpReadOnlyAuto(String name, bool on) =>
-      _call('setMcpReadOnlyAuto($name, $on)', null);
+  Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown) =>
+      _call('setMcpReadOnlyAuto($name, $on, $shown)', null);
 
   @override
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);

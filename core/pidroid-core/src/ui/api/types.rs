@@ -953,6 +953,10 @@ pub struct UiMcpServer {
     pub instructions_more: u32,
     /// Tools left out because their names are not supported.
     pub skipped: u32,
+    /// The digest of the tools and instructions shown here ([`crate::mcp::McpPins::digest`]);
+    /// the page sends it back with "Allow read-only tools without asking"
+    /// ([`super::set_mcp_read_only_auto`]). `None` before a tool list and a handshake were read.
+    pub shown: Option<String>,
 }
 
 /// One tool of an MCP server. Name, title and description are the server's (untrusted plain

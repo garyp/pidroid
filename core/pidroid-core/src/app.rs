@@ -1903,13 +1903,20 @@ impl App {
     /// only; no host function reaches this): `true` pins the digests of the tools and
     /// instructions observed now, refused with `Connect the server first.` before they were;
     /// `false` clears them ([`McpState::set_read_only_auto`]). A running agent is told, so the
-    /// runtime's replay hint follows.
-    pub async fn set_mcp_read_only_auto(&self, name: &str, on: bool) -> Result<(), AppError> {
+    /// runtime's replay hint follows. `shown` is [`UiMcpServer::shown`] as the page displayed
+    /// it: turning on is refused with `The server's tools changed; look again.` when what Rust
+    /// has observed since differs (final review m1).
+    pub async fn set_mcp_read_only_auto(
+        &self,
+        name: &str,
+        on: bool,
+        shown: Option<&str>,
+    ) -> Result<(), AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         self.mcp_state
-            .set_read_only_auto(&self.config_dir(), name, on)?;
+            .set_read_only_auto(&self.config_dir(), name, on, shown)?;
         self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&McpStore::open(&self.config_dir())?, &keys)?;
         Ok(())
@@ -2005,12 +2012,14 @@ struct McpView {
     tools: Vec<UiMcpTool>,
     read_only_tools: Vec<String>,
     instructions: Option<(String, u32)>,
+    shown: Option<String>,
     on: bool,
 }
 
 impl McpView {
     fn of(state: &McpState, name: &str, on: bool) -> Self {
-        let (observed, _) = state.observed(name);
+        // Tools, instructions and their digest from one read, so the digest is of what shows.
+        let (observed, handshake, shown) = state.shown(name);
         let auto = state.auto_allowed(name);
         Self {
             status: state.status(name),
@@ -2031,9 +2040,8 @@ impl McpView {
                     description_more: t.description_more,
                 })
                 .collect(),
-            instructions: state
-                .handshake(name)
-                .and_then(|h| Some((h.instructions?, h.instructions_more))),
+            instructions: handshake.and_then(|h| Some((h.instructions?, h.instructions_more))),
+            shown,
             on,
         }
     }
@@ -2061,6 +2069,7 @@ impl McpView {
         u.read_only_tools = self.read_only_tools;
         u.instructions_more = self.instructions.as_ref().map_or(0, |i| i.1);
         u.instructions = self.instructions.map(|i| i.0);
+        u.shown = self.shown;
     }
 }
 
@@ -2082,6 +2091,7 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
         instructions: None,
         instructions_more: 0,
         skipped: 0,
+        shown: None,
     };
     McpView::of(state, &s.name, s.on).apply(&mut u, s.auth.is_some());
     u

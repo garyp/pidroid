@@ -124,15 +124,19 @@ async fn rug_pull_asks_again() {
     )
     .await
     .unwrap();
-    until(&app, "connected with its tool", |s| {
+    let shown = until(&app, "connected with its tool", |s| {
         s.state == "connected" && s.tools.len() == 1
     })
-    .await;
+    .await
+    .shown;
 
     // The user allows read-only tools: `search` runs without asking.
-    within("opt in", app.set_mcp_read_only_auto("docs", true))
-        .await
-        .unwrap();
+    within(
+        "opt in",
+        app.set_mcp_read_only_auto("docs", true, shown.as_deref()),
+    )
+    .await
+    .unwrap();
     until(&app, "search auto-allowed", |s| {
         s.read_only_auto && s.tools.iter().any(|t| t.name == "search" && t.auto_allowed)
     })

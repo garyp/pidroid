@@ -894,9 +894,19 @@ pub async fn remove_mcp_server(name: String) -> Result<(), UiError> {
 }
 
 /// The server page's "Allow read-only tools without asking" (trusted UI only). `invalid`: no
-/// such server, or `Connect the server first.` when turning it on before its tools were read.
-pub async fn set_mcp_read_only_auto(name: String, on: bool) -> Result<(), UiError> {
-    run(|app| async move { app.set_mcp_read_only_auto(&name, on).await }).await
+/// such server, `Connect the server first.` when turning it on before its tools were read, or
+/// `The server's tools changed; look again.` when `shown` (the page's [`UiMcpServer::shown`])
+/// is not what Rust has observed since.
+pub async fn set_mcp_read_only_auto(
+    name: String,
+    on: bool,
+    shown: Option<String>,
+) -> Result<(), UiError> {
+    run(|app| async move {
+        app.set_mcp_read_only_auto(&name, on, shown.as_deref())
+            .await
+    })
+    .await
 }
 
 /// Connects to an MCP server again. `invalid`: no such server.

@@ -151,6 +151,17 @@ struct StoredPins {
     instructions: Option<String>,
 }
 
+impl McpPins {
+    /// A digest of these pins (lowercase hex): what the server page shows with the observed tools
+    /// ([`crate::ui::api::UiMcpServer::shown`]) and sends back with "Allow read-only tools
+    /// without asking", so the pins taken are the ones the page showed (final review m1).
+    pub fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let json = serde_json::to_vec(self).expect("pins serialize");
+        crate::skills::hex(&Sha256::digest(&json))
+    }
+}
+
 impl Serialize for McpPins {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let hex = crate::skills::hex;

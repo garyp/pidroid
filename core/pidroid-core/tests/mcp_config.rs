@@ -143,7 +143,7 @@ async fn new_server_asks() {
     assert!(!one(&app, "docs").await.read_only_auto);
     // Nothing was observed of it: turning auto-allow on is refused.
     assert_eq!(
-        invalid(app.set_mcp_read_only_auto("docs", true).await),
+        invalid(app.set_mcp_read_only_auto("docs", true, None).await),
         "Connect the server first."
     );
     assert!(

@@ -328,8 +328,11 @@ class _McpServerViewState extends State<McpServerView>
               value: s.readOnlyAuto,
               onChanged: _busy
                   ? null
+                  // The digest of the tools and instructions drawn here: Rust pins only
+                  // what this page showed (final review m1).
                   : (v) => _run(
-                      () => widget.gateway.setMcpReadOnlyAuto(s.name, v),
+                      () =>
+                          widget.gateway.setMcpReadOnlyAuto(s.name, v, s.shown),
                     ),
             ),
             if (s.instructions case final text?) ...[

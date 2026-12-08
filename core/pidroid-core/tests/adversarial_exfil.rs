@@ -286,9 +286,14 @@ async fn exit_mcp_read_only_args() {
     assert!(docs.calls().is_empty(), "{:?}", docs.calls());
 
     // Pinned: the user allows read-only tools; the call runs with no card, to `docs` only.
-    within("opt in", rig.app.set_mcp_read_only_auto("docs", true))
-        .await
-        .unwrap();
+    let shown = docs_view(&rig.app).await.shown;
+    within(
+        "opt in",
+        rig.app
+            .set_mcp_read_only_auto("docs", true, shown.as_deref()),
+    )
+    .await
+    .unwrap();
     docs_until(&rig.app, "search auto-allowed", |s| {
         s.state == "connected"
             && s.read_only_auto

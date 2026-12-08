@@ -151,9 +151,13 @@ async fn in_state(app: &App, name: &str, state: &str) -> UiMcpServer {
 /// page's toggle, Phase 4 W3 C1), waiting until they run without asking.
 async fn add_docs(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
     add_docs_asking(app, edit).await;
-    within("opt in", app.set_mcp_read_only_auto("docs", true))
-        .await
-        .unwrap();
+    let shown = one(app, "docs").await.shown;
+    within(
+        "opt in",
+        app.set_mcp_read_only_auto("docs", true, shown.as_deref()),
+    )
+    .await
+    .unwrap();
     within("read-only tools allowed", async {
         loop {
             let s = one(app, "docs").await;
@@ -952,15 +956,18 @@ async fn toggling_read_only_auto_or_local_network_stays_connected() {
     let model = model(&[]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
     add_docs(&app, |_| {}).await;
-    within("opt out", app.set_mcp_read_only_auto("docs", false))
+    within("opt out", app.set_mcp_read_only_auto("docs", false, None))
         .await
         .unwrap();
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
     assert!(s.tools.iter().all(|t| !t.auto_allowed), "{s:?}");
-    within("opt in", app.set_mcp_read_only_auto("docs", true))
-        .await
-        .unwrap();
+    within(
+        "opt in",
+        app.set_mcp_read_only_auto("docs", true, s.shown.as_deref()),
+    )
+    .await
+    .unwrap();
     edit_docs(&app, |i| i.local_network = true).await;
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");

@@ -1879,12 +1879,14 @@ fn wire__crate__ui__api__set_mcp_read_only_auto_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_name = <String>::sse_decode(&mut deserializer);
             let api_on = <bool>::sse_decode(&mut deserializer);
+            let api_shown = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok =
-                            crate::ui::api::set_mcp_read_only_auto(api_name, api_on).await?;
+                            crate::ui::api::set_mcp_read_only_auto(api_name, api_on, api_shown)
+                                .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -4039,6 +4041,7 @@ impl SseDecode for crate::ui::api::types::UiMcpServer {
         let mut var_instructions = <Option<String>>::sse_decode(deserializer);
         let mut var_instructionsMore = <u32>::sse_decode(deserializer);
         let mut var_skipped = <u32>::sse_decode(deserializer);
+        let mut var_shown = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiMcpServer {
             name: var_name,
             url: var_url,
@@ -4055,6 +4058,7 @@ impl SseDecode for crate::ui::api::types::UiMcpServer {
             instructions: var_instructions,
             instructions_more: var_instructionsMore,
             skipped: var_skipped,
+            shown: var_shown,
         };
     }
 }
@@ -5485,6 +5489,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiMcpServer {
             self.instructions.into_into_dart().into_dart(),
             self.instructions_more.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
+            self.shown.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7265,6 +7270,7 @@ impl SseEncode for crate::ui::api::types::UiMcpServer {
         <Option<String>>::sse_encode(self.instructions, serializer);
         <u32>::sse_encode(self.instructions_more, serializer);
         <u32>::sse_encode(self.skipped, serializer);
+        <Option<String>>::sse_encode(self.shown, serializer);
     }
 }
 

@@ -237,6 +237,7 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateUiApiSetMcpReadOnlyAuto({
     required String name,
     required bool on_,
+    String? shown,
   });
 
   Future<UiStatus> crateUiApiSetProviderKey({
@@ -1803,6 +1804,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<void> crateUiApiSetMcpReadOnlyAuto({
     required String name,
     required bool on_,
+    String? shown,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1810,6 +1812,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
           sse_encode_bool(on_, serializer);
+          sse_encode_opt_String(shown, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1822,7 +1825,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSetMcpReadOnlyAutoConstMeta,
-        argValues: [name, on_],
+        argValues: [name, on_, shown],
         apiImpl: this,
       ),
     );
@@ -1831,7 +1834,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateUiApiSetMcpReadOnlyAutoConstMeta =>
       const TaskConstMeta(
         debugName: "set_mcp_read_only_auto",
-        argNames: ["name", "on_"],
+        argNames: ["name", "on_", "shown"],
       );
 
   @override
@@ -3456,8 +3459,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiMcpServer dco_decode_ui_mcp_server(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return UiMcpServer(
       name: dco_decode_String(arr[0]),
       url: dco_decode_String(arr[1]),
@@ -3474,6 +3477,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       instructions: dco_decode_opt_String(arr[12]),
       instructionsMore: dco_decode_u_32(arr[13]),
       skipped: dco_decode_u_32(arr[14]),
+      shown: dco_decode_opt_String(arr[15]),
     );
   }
 
@@ -5209,6 +5213,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_instructions = sse_decode_opt_String(deserializer);
     var var_instructionsMore = sse_decode_u_32(deserializer);
     var var_skipped = sse_decode_u_32(deserializer);
+    var var_shown = sse_decode_opt_String(deserializer);
     return UiMcpServer(
       name: var_name,
       url: var_url,
@@ -5225,6 +5230,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       instructions: var_instructions,
       instructionsMore: var_instructionsMore,
       skipped: var_skipped,
+      shown: var_shown,
     );
   }
 
@@ -6949,6 +6955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.instructions, serializer);
     sse_encode_u_32(self.instructionsMore, serializer);
     sse_encode_u_32(self.skipped, serializer);
+    sse_encode_opt_String(self.shown, serializer);
   }
 
   @protected
