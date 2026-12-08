@@ -835,7 +835,16 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-07, run.cloud API 36, plan 2i Task 11, the phase end): `ui` 37 of 37 (failed=0, expected=37) at
+Last runs (2026-12-08, run.cloud API 36, the Anytype MCP phase end, Task 10): `ui` 38 of 38 (failed=0, expected=38) at
+a5ad50a in 15m59s with the build, all 20 drives OK; J47 (`anytype_fake`, the in-APK fake bridge) passes in 24.4 s (its
+call after the port move logs the raw `Connection refused` harness text, a known limit). `all` 48 of 48 (failed=0) at
+a5ad50a in 4m55s with the build. `scripts/test.sh` passed at a5ad50a (about 30 minutes) with the Flutter and Android
+steps and `PIDROID_REQUIRE_AUDIT=1`: workspace 1799 passed, remote-runtime pass 98 passed, Flutter 461 passed. The
+agent-driven run against the real Anytype fork (`0.50.4-garyp.3`, x86_64, local-only account) passed: Add Anytype,
+Anytype's consent, `Connected · 8 tools`, `spaces`, `create` (`PiDroid check 2026-12-08`, one card), `find` and `read`
+(no card: the server marks `spaces`, `find`, `read` and `describe` read-only), then a revoke in Anytype's Connected
+apps gave `approval-needed` and the Inbox notice (records: the Anytype phase's rulings file).
+Before (2026-12-07, run.cloud API 36, plan 2i Task 11, the phase end): `ui` 37 of 37 (failed=0, expected=37) at
 f2b5c90 in 14m26s with the build (12m07s from the first drive to the last), all 19 drives OK, longest gap between test
 lines 37 s; J1 (`set_key_boots`), J37 (`provider_second_builtin`), J38 (`provider_custom_keyless`), J46
 (`provider_shared_origin`, 35.4 s), J42 (`sign_in_openrouter`), J43 (`sign_in_chatgpt`) and J45 (`sign_out_both`)

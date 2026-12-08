@@ -44,7 +44,7 @@ Each entry gives the question, the ruling and its cost if wrong. **[D]** is `DES
 12. **How is the cooldown measured?** In Flutter: a `Stopwatch` around `host.anytypeApprove(pkg)`. A result in under 1 s shows the Cooldown Copy. Rust still connects (`anytype_approval_done`) whatever the result (`DESIGN` A12). **[P]** *Cost:* none.
 13. **Settings actions while no agent runs?** The connect runs, and its result sets the state (`ApprovalNeeded`, `NotSignedIn`, `Failed`, `NotInstalled` or `Untrusted`). An OK result unbinds at once and sets `Idle`, since binding is tied to the runtime (`DESIGN` A8). **[P]** *Cost:* the next agent start connects again, which takes milliseconds when warm.
 14. **A J47-only emulator run?** No. J47 runs in the phase-end `ui` run (38 of 38), per the testing cadence. Task 9 proves the fake on desktop (`anytype_fake_op_serves_small_tier`) and with `flutter analyze`. **[P]** *Cost:* a J47 failure is found at the phase end.
-15. **The release-manifest check?** P4 Task 13 has not run yet when this phase runs. So Task 7 adds two checks to `scripts/test.sh` now: the merged release manifest names `io.anytype.apibridge.BIND` exactly once (the library's `<queries>` entry) and `io.anytype.apibridge.APPROVE` never, while the debug manifest names `BIND` at least twice (positive control). Task 10 amends P4 Task 13 to keep both checks in its fuller manifest check, and P4 Task 14 to list the library's license in the notices. **[P]** *Cost:* a grep over `aapt2 dump xmltree` output, not a structural check, until P4 Task 13.
+15. **The release-manifest check?** Phase 4b Task 1 (old P4 Task 13) has not run yet when this phase runs. So Task 7 adds two checks to `scripts/test.sh` now: the merged release manifest names `io.anytype.apibridge.BIND` exactly once (the library's `<queries>` entry) and `io.anytype.apibridge.APPROVE` never, while the debug manifest names `BIND` at least twice (positive control). Task 10 amends Phase 4b Task 1 (old P4 Task 13) to keep both checks in its fuller manifest check, and Phase 4b Task 2 (old P4 Task 14) to list the library's license in the notices. **[P]** *Cost:* a grep over `aapt2 dump xmltree` output, not a structural check, until P4 Task 13.
 16. **Bridge changes the owner may make later?** None is assumed (owner, 2026-12-08). The squatter residual (`DESIGN` Risk 1), the unknown access level, the bare handle on cards and the missing `readOnlyHint` stay in Known limits. **[D]** *Cost:* as `DESIGN` Risks 1 and 2.
 
 ---
@@ -179,7 +179,7 @@ These are the five failure modes `DESIGN` implies but its test list does not pin
 - **Produces (Gradle):**
   - In `settings.gradle.kts` `dependencyResolutionManagement.repositories`, an `exclusiveContent { forRepositories(<gh, when declared>, <local>); filter { includeGroup("io.anytype.apibridge") } }`. The GitHub Packages repo, `https://maven.pkg.github.com/garyp/anytype-kotlin`, is declared as Decision 2 says, with `credentials { username = gpr.user ?: "pidroid"; password = gpr.key ?: GITHUB_TOKEN ?: "proxy-injected" }`. The local repo is `maven(uri(providers.gradleProperty("pidroid.anytypeMavenRepo").orElse("${System.getProperty("user.home")}/.cache/pidroid-anytype/m2")))`.
   - In `APP/build.gradle.kts`: `implementation("io.anytype.apibridge:api-bridge-client:0.50.4")`, `implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")` and `implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")`, each with a one-line comment (owner approvals 2026-12-08).
-- **Produces (scripts):** `scripts/test.sh`, in its Android section before `./gradlew`, and `scripts/emulator-selftest.sh`, before its `./gradlew`, run `"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests`. P4 Task 13's `scripts/emulator-release.sh` must do the same; Task 10 notes it in P4.
+- **Produces (scripts):** `scripts/test.sh`, in its Android section before `./gradlew`, and `scripts/emulator-selftest.sh`, before its `./gradlew`, run `"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests`. Phase 4b Task 1's (old P4 Task 13) `scripts/emulator-release.sh` must do the same; Task 10 notes it in P4.
 
 - [ ] **Step 1: Show the failure.** Add only the `APP/build.gradle.kts` dependency lines. Run `cd ui/android && ./gradlew -q -Ppidroid.abis=x86_64 :app:dependencies --configuration debugRuntimeClasspath | grep api-bridge-client`. Expected: FAIL (`FAILED` / could not resolve).
 - [ ] **Step 2: Write `scripts/anytype-client.sh` and the repositories.** `bash -n scripts/anytype-client.sh` passes.
@@ -526,7 +526,7 @@ These are the five failure modes `DESIGN` implies but its test list does not pin
 
 - [ ] **Step 1: Full runs** (PATH exported, `PIDROID_REQUIRE_AUDIT=1`):
   - `scripts/test.sh` PASS, with the Flutter and Android steps run;
-  - `scripts/emulator-selftest.sh all` PASS (46);
+  - `scripts/emulator-selftest.sh all` PASS (48, per preflight F9: the Phase 4 end record);
   - `scripts/emulator-selftest.sh ui` PASS, 38 of 38 with J47.
 
   Fix every failure with its own commit before going on.
@@ -544,7 +544,7 @@ These are the five failure modes `DESIGN` implies but its test list does not pin
 - [ ] **Step 3: Records.**
   - `RULINGS`: Decisions 1–16 with any change; Task 1's library-test outcome; whether GitHub Packages served the artifact, and whether the fallback repo can go (it stays until the owner publishes); the real-run results and the `readOnlyHint` list. If no tool is marked, the toggle shows Phase 4's "no read-only tools" state; this is a Known limit, not a blocker (owner, 2026-12-08). Also: the owner's 2026-12-08 answers; the remaining owner items (publishing, and the optional bridge changes as suggestions only).
   - `known-limits.md`: the port-squatting residual after an Anytype logout (`DESIGN` Risk 1); PiDroid cannot show the access level or space grant; an approval card for a handle-based edit shows only the number; no `readOnlyHint` (if so); REST is not available; only the fork's certificate is trusted.
-  - P4: Task 13 keeps Task 7's two manifest checks and runs `scripts/anytype-client.sh --if-missing --skip-tests` in `emulator-release.sh`. Task 14's notices include `api-bridge-client` under the Any Source Available License 1.0, from `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md`.
+  - P4 (now the Phase 4b plan, preflight F8): Phase 4b Task 1 (old P4 Task 13) keeps Task 7's two manifest checks and runs `scripts/anytype-client.sh --if-missing --skip-tests` in `emulator-release.sh`. Phase 4b Task 2 (old P4 Task 14)'s notices include `api-bridge-client` under the Any Source Available License 1.0, from `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md`.
   - P5, per `DESIGN` "Phase 5 relationship":
     - D10 becomes v4 (v3 and older refused, probe `Version(5)`, `v4_round_trip` with an Anytype entry). Task 2 adds only `OAuth { client_id }` to the existing `McpAuth`, and P11 extends the existing `auth_changed`.
     - Task 9 excludes `kind: anytype` from its 401 recording. Task 10's `fresh_tokens` and `Refresher` skip method `anytype_bridge`. Task 11 gives an Anytype server no `AuthProvider`.
@@ -558,14 +558,22 @@ These are the five failure modes `DESIGN` implies but its test list does not pin
 
 ## Entry record
 
-- Phase end (Task 10): *to fill.*
+- Phase end (Task 10, 2026-12-08, at `a5ad50a`; no code changed, no fix commits): `scripts/test.sh` PASS (about 30
+  minutes, Flutter and Android steps, `PIDROID_REQUIRE_AUDIT=1`; workspace 1799 passed, remote-runtime pass 98, Flutter
+  461); emulator `all` 48 of 48; `ui` 38 of 38 with J47 (24.4 s). The real Anytype fork (`0.50.4-garyp.3`, certificate
+  verified, local-only account, x86_64 emulator) passed the agent-driven run: approve, `Connected · 8 tools`,
+  `spaces`/`create`/`find`/`read`, revoke → `approval-needed` and the Inbox notice. `readOnlyHint` is on `spaces`,
+  `find`, `read` and `describe`, so the read-only gap below did not occur. The library's own unit tests are still
+  blocked (Maven Central 429). Records: [`RULINGS`](2026-12-08-pidroid-v2-anytype-mcp-rulings.md),
+  `docs/release/known-limits.md` ("Anytype"), the Phase 4b plan (Tasks 1 and 2), the Phase 5 plan (amendment block),
+  `SPEC` §7.3 and §9, `docs/testing/user-journeys.md`.
 
 ## Known gaps after this phase
 
 - **Port squatting after an Anytype logout** (`DESIGN` Risk 1): the window is one MCP session. Closing it needs a bridge change, which the owner may make later. No task depends on it.
 - **The key's scope is invisible** to PiDroid, which treats every key as read-and-change.
 - **Handle-based edits** show only a number on the card.
-- **Read-only opt-in** may have no tools to cover if heart marks none `readOnlyHint` (recorded in Task 10).
+- **Read-only opt-in** may have no tools to cover if heart marks none `readOnlyHint`. *(Did not occur: Task 10's real run found `readOnlyHint` on `spaces`, `find`, `read` and `describe`.)*
 - **Only the fork's certificate is trusted.** An official build needs its certificate added to `ANYTYPE_TRUSTED_CERTS`.
 - **J47 runs only at the phase end** (Decision 14).
 
@@ -580,7 +588,7 @@ These are the five failure modes `DESIGN` implies but its test list does not pin
   | Goal 3 (stay connected, reconnect) | 3, 4, 5 |
   | Goal 4 (every state explained) | 3 (lines), 8 |
   | Pin as a build constant; test-hooks pin | 3, 7 (Decision 7) |
-  | Library behind `AnytypePort`; resolution; script; license | 1, 7, 10 (notices via P4 Task 14) |
+  | Library behind `AnytypePort`; resolution; script; license | 1, 7, 10 (notices via Phase 4b Task 2, old P4 Task 14) |
   | `mcp.json` v3, rules, `auth_changed`, export | 2, 4 (`key_never_leaves_rust` export) |
   | Key in memory only; ephemeral layer | 3, 4, 5 |
   | State machine, `mcp_config` hints, `replace_endpoints`, port change | 3, 4 |

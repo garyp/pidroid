@@ -244,6 +244,7 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 | b | Host-call caps (256 calls / 128 MiB of arguments) become backpressure or a higher call cap, before the release tag. | Task 2 or 4 (both carry it; the first to land does it) |
 | c | The child's `Start` answer carries its Durable version and bundle digest, before Task 5 (the W10 backup). | Task 5 |
 | d | Keep the Anytype release-manifest checks (`io.anytype.apibridge.BIND`, the queries entry) and call `scripts/anytype-client.sh --if-missing --skip-tests` before the release build. | Task 1 |
+| d2 | From the Anytype phase (its Task 10): the third-party notices list the Anytype client library `api-bridge-client` under the Any Source Available License 1.0. | Task 2 |
 | e | Append to `docs/release/known-limits.md` rather than creating it; it already exists. | Task 2 |
 | f | Re-check `@a2ui/*` for a zod 4 release (the zod GHSA-mrhx-c7xc-m3w5 ignore). Record the Phase 4 Task 2 advisory findings in the rulings file: serde_json RUSTSEC-2026-0649/0650 bumped to 1.0.157; crypto-bigint RUSTSEC-2026-0387 and curve25519-dalek RUSTSEC-2026-0620 via age 0.13; the yanked pin-project-lite 0.2.19. | Task 6 |
 | g | The phase-end runs include the remote-runtime pass now in `scripts/test.sh`, emulator `all`, `ui`, `splitprobe` and `splitlifecycle`, and the Anytype journeys once that phase lands. | Task 6 |
@@ -270,6 +271,11 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 **Preflight:** F1, F17, F18, F30 (see Preflight rulings)
 
 **Carry from Phase 4 (d):** keep the Anytype release-manifest checks (`io.anytype.apibridge.BIND`, the queries entry) in the release assertions, and call `scripts/anytype-client.sh --if-missing --skip-tests` before the release build.
+
+**From the Anytype phase (Phase 4b Task 1, old P4 Task 13; Anytype plan Decision 15 and Task 10):** this is carry d made exact.
+
+- Keep both of the Anytype phase's Task 7 manifest checks (today in `scripts/test.sh`, a grep over `aapt2 dump xmltree`) inside this task's fuller release-manifest check: the merged **release** manifest names `io.anytype.apibridge.BIND` exactly once (the library's `<queries>` entry) and `io.anytype.apibridge.APPROVE` never; the **debug** manifest names `BIND` at least twice (the positive control: the in-APK fake bridge's service).
+- `scripts/emulator-release.sh` runs `scripts/anytype-client.sh --if-missing --skip-tests` before its release build, since `io.anytype.apibridge:api-bridge-client` is built locally (`~/.cache/pidroid-anytype/m2`) until the owner publishes it.
 
 **Files:** Modify `APP/build.gradle.kts`, `APP/src/{debug,release}/java/app/pidroid/DebugHooks.kt`,
 `APP/src/main/java/app/pidroid/HostChannel.kt` L240, `CORE/build.rs`, `CORE/src/providers/{oauth.rs,builtin_table.rs}`,
@@ -354,6 +360,8 @@ Each carry is also an added step or bullet in the task that owns it (marked "Car
 ### Task 2: The spend cap (W7), class H, and the About page
 
 **Preflight:** F2, F19, F20, F23 (see Preflight rulings)
+
+**From the Anytype phase (Phase 4b Task 2, old P4 Task 14; carry d2):** the third-party notices include `api-bridge-client` (`io.anytype.apibridge:api-bridge-client`, the Android client of the owner's Anytype fork) under the **Any Source Available License 1.0**, its text read from `~/.cache/pidroid-anytype/api-bridge-client-LICENSE.md` (copied there by `scripts/anytype-client.sh`). It is an Android (Gradle) dependency, so `scripts/gen-notices.mjs` adds it beside the Rust and npm sets, and `--check` fails if that file is missing (run `scripts/anytype-client.sh --if-missing --skip-tests` first). The owner accepted the license (Anytype design A1a, 2026-12-08).
 
 **Carries from Phase 4 (b, e):** (b) before the release tag, the host-call caps (256 calls / 128 MiB of arguments) become backpressure or a higher call cap, since three max-size honest host calls exceed 128 MiB (here or in Task 4, whichever lands first; the other notes it). (e) Append to `docs/release/known-limits.md`; it already exists, do not create it.
 

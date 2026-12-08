@@ -80,3 +80,32 @@ PiDroid 2.0.
   stop; if code in that process were taken over, it could ignore the request and keep the reply going. Stopping
   PiDroid from Android (Force stop in its app info, or Stop in the list of running apps) ends the process, and with
   it the reply.
+
+## Anytype
+
+- **Only one Anytype build is trusted.** PiDroid connects only to the Anytype build signed by the certificate it
+  ships with (the build that includes the connected-apps bridge). An official Anytype app, or a build signed with
+  another key, shows as not trusted until a PiDroid update adds its certificate.
+- **After you sign out of Anytype, another app could catch PiDroid's next request.** Anytype closes its local
+  connection when its account stops. If another app on your phone takes over that port before PiDroid notices,
+  PiDroid's next request to Anytype, with the access key Anytype gave it, can reach that app instead. PiDroid drops
+  the key as soon as it sees a sign of the loss and checks with Anytype before each new MCP session, so the window
+  is at most one session; Anytype reuses the same key after you sign in again. Closing this fully needs a change in
+  Anytype.
+- **PiDroid cannot show what you allowed in Anytype.** Anytype's approval screen lets you choose read-only access
+  and which spaces PiDroid sees, but Anytype does not tell PiDroid. PiDroid treats every approval as able to read and
+  change, and still asks you before each change.
+- **An approval card for a change to an object found earlier shows only a number.** Anytype's `find` numbers what
+  it found, and later calls name the object by that number. The card shows the number, not the object's title.
+  Check the conversation for what that number was.
+- **Anytype's read-only tools run without asking once you allow them.** With "Allow read-only tools without asking"
+  on, `spaces`, `find`, `read` and `describe` (as Anytype marks them) run with no card and can read any object
+  Anytype lets PiDroid see.
+- **Only Anytype's MCP tools are available.** The agent cannot use Anytype's REST API.
+- **Right after Anytype restarts, changes its port or revokes PiDroid, the agent may see a raw connection error**
+  (for example "Connection refused" or "MCP connection closed") instead of PiDroid's "Anytype is not connected"
+  message. PiDroid reconnects or shows the state in Settings → MCP servers; ask the agent to try again.
+- **A local-network MCP server whose name points back at your own phone can reach Anytype's port.** A server you
+  add with "On my local network" whose host name resolves to the phone itself (for example to `127.0.0.1`) is not
+  stopped from sending requests to Anytype's port. It never receives the Anytype key, which PiDroid sends only on
+  its own Anytype connection; without the key Anytype refuses those requests.

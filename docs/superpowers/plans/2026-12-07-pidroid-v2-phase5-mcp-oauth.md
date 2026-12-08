@@ -2,16 +2,28 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Amended after the Anytype phase (2026-12-08).** The Anytype MCP phase ([plan](2026-12-08-pidroid-v2-anytype-mcp.md), [design](../specs/2026-12-08-pidroid-v2-anytype-mcp-design.md) "Phase 5 relationship") ran before this plan and took `mcp.json` v3, `SaveEffect.auth_changed`, journey J47 and `ui` 38. This block overrides the refresh note below where they differ; the values in the body are already changed to match.
+>
+> 1. **D10 becomes v4.** `CONFIG_VERSION = 4`; v3 and older are refused with the unchanged "delete the data directory" error. Task 2's tests: `previous_versions_refused` covers v3 (the Anytype phase's shape, with a `kind: anytype` entry), v2 and v1; the "a version this build does not read" probe is `Version(5)`; `v3_round_trip` becomes `v4_round_trip` and includes an Anytype entry (`{"kind":"anytype","package":…,"tier":…}`, `url: null`).
+> 2. **`McpAuth` already exists** as `#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")] enum McpAuth { Token { header, prefix }, Anytype { package, tier } }` (`core/pidroid-core/src/mcp/config.rs`). Task 2 adds only `OAuth { client_id: Option<String> }`, which serializes as `"kind":"oauth"` with `clientId`, and keeps `anytype`.
+> 3. **`SaveEffect.auth_changed` already exists** (an Anytype tier or package change, saved `fresh`). P11 extends it to a kind or client-id change and drops its own definition.
+> 4. **Task 9** excludes `kind: anytype` from its 401 recording: an Anytype 401 means "reconnect the bridge" (it goes to `AnytypeLink`), never `NeedsSignIn`. The "`auth: null` server answering a Bearer 401" rule never matches it, since its auth is not null.
+> 5. **Task 10's `fresh_tokens` and `Refresher` skip bindings with method `anytype_bridge`.** The Anytype key lives in `EgressSecrets`' memory-only layer; there is no refresh, and the bridge is the renewal.
+> 6. **Task 11** gives an Anytype server no `AuthProvider` and no `mcp_unauthorized`.
+> 7. **`UiMcpServer.auth_kind` gains `anytype`** (P6, Task 8). The sheet's `Authentication` choice never offers it: Anytype is added through `Add Anytype` only.
+> 8. **Journeys become J48 and J49, and the `ui` count 40** (37 at Phase 4 end + the Anytype phase's J47 + J48 + J49). `all` is 48 at Phase 4 end, not 46.
+> 9. **`policy.db` stays at 8** (P14); the Anytype phase added no column (its notice kind is stored by name).
+
 > **Refreshed after Phase 4 (2026-12-07).** Phase 4 Tasks 1–7 are committed (HEAD `d2883a6`); Task 8 is in progress. This plan was checked against that code and the Phase 4 plan's Global Constraints and Preflight rulings (F5, F30), and `.superpowers/sdd/2026-12-07-pidroid-v2-phase6-calendar/preflight.md` (F1). What changed here:
 >
 > 1. **`mcp.json` goes to version 3, not 2.** Phase 4 Task 4 already made it version 2 (`readOnlyAuto`, `pins`; `config.rs` `CONFIG_VERSION = 2`). The `auth` tag changes the format again, so D10, Values, Task 2 and the commit message say 3. Version 2 and older are refused with the "delete the data directory" error. No migration code (`CLAUDE.md`, pre-release data policy).
 > 2. **`policy.db` is at 8** (Phase 4 Task 6: `args_text`; `policy/schema.rs` `VERSION = 8`), not 7. Phase 5 adds no column: its new notice and audit kinds are stored as names, so it stays at 8 (P14). **If an implementer finds Phase 5 needs a change, it takes 9 and Phase 6 (calendar, planned as 9) must take 10:** update the Phase 6 plan then.
-> 3. **MCP tools ask by default** (Phase 4 Task 4, F5): "Allow read-only tools without asking" is an opt-in on the server page, pinned to tool and instructions digests. D17 is reworded. J47 already turns the toggle on (step 3a); the Expected "no card" line now says so. A save that changes the auth kind or client id now also drops the server's read-only opt-in, pins and grants (P11 amended): a different account is a different server.
+> 3. **MCP tools ask by default** (Phase 4 Task 4, F5): "Allow read-only tools without asking" is an opt-in on the server page, pinned to tool and instructions digests. D17 is reworded. J48 (was J47) already turns the toggle on (step 3a); the Expected "no card" line now says so. A save that changes the auth kind or client id now also drops the server's read-only opt-in, pins and grants (P11 amended): a different account is a different server.
 > 4. **Phase 4's MCP egress rules are accounted for** (`egress/mcp.rs`, `egress/mod.rs`, Task 4 fix rounds 1–3): Rust reads the JSON-RPC message the way pi-mcp does (`SseScanner` port), watches every endpoint body including redirected ones, refuses a redirect from one configured server's endpoint onto another's (and taints the first), and sends the token only on an unpinned hop to the exact endpoint URL. Consequences, noted in Tasks 3, 9 and 11: the sign-in's auth requests never follow redirects and never touch these rules; the 401 record is taken only on the endpoint hop itself (never on a redirect-followed or pinned hop); a 401 on an observed request (`tools/list`, `initialize`) must not leave the server tainted or its answer unread after the retry (new test `retry_after_401_observed_normally`).
 > 5. **Phase 4 Task 6 card changes** (`args_text`, pinned IP, `site_label`/`domain_label`, "Once" on a site grants 1 hour): Phase 5 files no approval card of its own and adds no `Params` or card text, so nothing here changes. The one MCP card it meets is the `tools/call` card, which already shows the sent args.
 > 6. **Phase 4 Task 8 (arming and the overlay shield)** is referenced by its planned names (`ui/lib/trusted/arming.dart`: `Arming.delay` 600 ms, `ArmedButtons`; `ui/lib/trusted/shield.dart`: `CardShield.acquire/release`; they may not exist yet). Task 13's sign-in confirm sheet (the one place Phase 5 asks the user to approve something) holds the shield and arms `Continue`; the MCP server page already holds the shield from Phase 4 and keeps it. Task 14's journeys wait `Arming.delay` plus one frame before tapping `Continue`.
 > 7. **Upstream re-checked 2026-12-07:** `@earendil-works/pi-mcp` and `@earendil-works/pi-ai` are still **1.8.0** on npm (pi-mcp modified 2026-12-03); nothing changed for the cited `dist/oauth` files. The MCP specification clone is still at `1df64b2` (2026-12-06, revision 2026-07-28); GitHub was not reachable from this session, so the upstream `main` head was not re-read. Re-run `npm view` and re-read the authorization page when Task 1 starts.
-> 8. Journey ids and counts are unchanged: Phase 4 ends at `ui` 37 and `all` 46, so Phase 5's 39 and J47–J48 stand.
+> 8. Journey ids and counts are unchanged: Phase 4 ends at `ui` 37 and `all` 46, so Phase 5's 39 and J47–J48 stand. *(Superseded by the Anytype amendment above: `all` 48, journeys J48–J49, `ui` 40.)*
 
 **Goal:** The user signs in to a hosted MCP server from Settings → MCP servers. Rust discovers the server's authorization server, identifies PiDroid to it, runs PKCE with the RFC 9207 `iss` check, keeps the tokens and renews them inside egress. It finds out from a 401 that a server needs a sign-in and asks the user, never the agent.
 
@@ -81,7 +93,7 @@
 | D7 | 401: Rust observes, JS asks, Rust decides; at most one forced renewal per access token. | A flapping server shows `Sign in again` early; one tap fixes it. |
 | D8 | Confirm the AS host in trusted UI before the browser opens. | One extra tap per sign-in. |
 | D9 | AS endpoints are always https. The local-network flag lifts the address filter only for the server's own origin. | Home-lab ASes must share the server's origin. |
-| D10 | `mcp.json` goes to version **3** (Phase 4 made it 2) and refuses version 2 and older; the secrets format stays 3. | A test device deletes its data dir. |
+| D10 | `mcp.json` goes to version **4** (Phase 4 made it 2, the Anytype phase 3) and refuses version 3 and older; the secrets format stays 3. | A test device deletes its data dir. |
 | D11 | `offline_access` is added when the AS lists it, with `prompt=consent`. No retry without it (P9). | An AS that refuses the scope fails the sign-in. |
 | D12 | MCP renews 30 s before expiry (pi-mcp `REFRESH_SKEW_MS`). | A slow network sends a token that expires in flight; the 401 path renews it. |
 | D13 | An `iss` mismatch ends the sign-in. | None known. |
@@ -99,14 +111,14 @@
 | P3 | Does a PRM that fails validation fall back to the origin, as pi-mcp does (`PMO/discovery.js` L111–L114 catches every non-`TypeError`)? | No. Only a miss (4xx or 502 at every candidate) falls back. A PRM that is not a JSON object, has a bad `resource` or `authorization_servers`, or fails `selectResource` fails the sign-in (`the sign-in service's details are not valid`). This is marked as a difference in the vectors. | A server with a broken PRM and a working origin AS cannot sign in. |
 | P4 | Which challenge makes a server need a sign-in? | Only a `Bearer` challenge. `parse_www_authenticate` reads `Bearer` and `DPoP` as pi-mcp does (parity), but a `DPoP`-only challenge sets no state: PiDroid does not support DPoP (design non-goal). | A DPoP-only server shows `Not reachable` instead of `Sign in needed`. |
 | P5 | `invalid_client` or `unauthorized_client` on refresh. | Store the expired shape **without** `meta.clientId`, `registration` and `redirectUri` for a `dcr` client. The design keeps `meta`, so its "reuse a stored DCR client" rule would reuse the client the AS just rejected. Preset and CIMD clients keep theirs. | A preset id the AS revoked is retried at the next sign-in; the user edits it. |
-| P6 | `UiMcpServer.state` values. The design adds `sign-in-needed` and `signed-in`. | `state` gains only `sign-in-needed`. A `signed-in` state would hide `connecting`, `connected` and `failed`, which a signed-in server still has. New fields: `auth_kind` (`none`, `token`, `oauth`), `auth_host: Option<String>`, `sign_in_need: Option<String>` (`sign-in`, `sign-in-again`, `more-access`). Flutter shows `Signed in at <host>` beside the connection line. | One more field than the design. |
+| P6 | `UiMcpServer.state` values. The design adds `sign-in-needed` and `signed-in`. | `state` gains only `sign-in-needed`. A `signed-in` state would hide `connecting`, `connected` and `failed`, which a signed-in server still has. New fields: `auth_kind` (`none`, `token`, `oauth`, and `anytype` from the Anytype phase, never offered in the sheet), `auth_host: Option<String>`, `sign_in_need: Option<String>` (`sign-in`, `sign-in-again`, `more-access`). Flutter shows `Signed in at <host>` beside the connection line. | One more field than the design. |
 | P7 | Where does `McpPlan` live (left to the planner)? | In `mcp/oauth/`, which holds the MCP knowledge: rules, discovery, client identity, the token answer and `McpMeta`. `signin/session.rs` gains `Target::Mcp(McpPlan)` and stays generic. | A move is a rename. |
 | P8 | Cancel while discovery runs, before a session exists. | `App::start_mcp_sign_in` runs under 2h's `sign_in_start` lock and holds a `CancellationToken`. `cancel_mcp_sign_in_start()` (frb) cancels it, and the start returns `AppError::Failed("Sign-in cancelled.")`. | None known. |
 | P9 | Retry without `offline_access` when the AS refuses it (D11 leaves it open)? | No (YAGNI). | One AS family fails; a later fix adds the retry. |
 | P10 | Order inside `start`: discovery, then the listener, then client identity. | The listener binds before DCR, because DCR registers this sign-in's exact `http://127.0.0.1:<port>/callback`. | None known. |
-| P11 | Does changing the server's `auth` kind or client id delete its credential? | Yes, as a URL change does (`SaveEffect.auth_changed`). A token and a sign-in never coexist under `mcp-<server>`. **Amended after Phase 4:** `auth_changed` also makes the save `fresh` in `App::save_mcp_server` (`app.rs`, the `fresh` flag): the server's `mcp:<name>/*` grants, read-only opt-in and pins go, as for a URL change, because a different account or client sees different tools. | A user who edits the client id signs in again and turns the read-only toggle on again. |
+| P11 | Does changing the server's `auth` kind or client id delete its credential? | Yes, as a URL change does (`SaveEffect.auth_changed`, which the Anytype phase already added for a tier or package change; this plan extends it and does not redefine it). A token and a sign-in never coexist under `mcp-<server>`. **Amended after Phase 4:** `auth_changed` also makes the save `fresh` in `App::save_mcp_server` (`app.rs`, the `fresh` flag): the server's `mcp:<name>/*` grants, read-only opt-in and pins go, as for a URL change, because a different account or client sees different tools. | A user who edits the client id signs in again and turns the read-only toggle on again. |
 | P12 | The Inbox notice's action. | `UiNotice` gains `mcp_server: Option<String>`. The card for `McpSignInNeeded` has a `Sign in` button that starts the same finding, confirm and browser steps as the row action. The Inbox is trusted UI (D14 holds). | None known. |
-| P13 | Journeys (design J46–J48). | **Two journeys, J47 and J48**, numbered after 2i's J46, the highest id in `app_test.dart` and `user-journeys.md` once 2i lands. The design's J48 (renewal) becomes J47's last step: the mock arms `expires_in` 31, so the next request is inside the 30 s margin and renews without any wait. The design's J46–J48 numbering collides with 2i's J46 (a design defect). | About 1.5 minutes per `ui` run; renewal on the device is proven by the mock's refresh count, not by a separate journey. |
+| P13 | Journeys (design J46–J48). | **Two journeys, J48 and J49**, numbered after the Anytype phase's J47 (originally J47 and J48, after 2i's J46, the highest id in `app_test.dart` and `user-journeys.md` once 2i lands). The design's J48 (renewal) becomes J48's last step: the mock arms `expires_in` 31, so the next request is inside the 30 s margin and renews without any wait. The design's J46–J48 numbering collides with 2i's J46 (a design defect). | About 1.5 minutes per `ui` run; renewal on the device is proven by the mock's refresh count, not by a separate journey. |
 | P14 | `policy.db` and new kinds. | It stays at version **8** (Phase 4 Task 6 took it from 7; a Phase 5 change would take 9 and move Phase 6 to 10). `NoticeKind::McpSignInNeeded` and `AuditKind::{McpSignIn, McpSignInRefresh}` are stored as names (`(kind, detail)`), as 2h's `SignIn` was. | None for users. |
 | P15 | A mid-phase run (design Constraints). | Task 12: `scripts/test.sh` and the `ui` suite after the Rust flow, refresh and runtime hook, before Flutter. | About 40 minutes. |
 | P16 | Rust error kinds for MCP refusals. | New `EgressError::McpSignInNeeded(String)` and `McpSignInRefreshFailed(String)` with the design's `mcp_sign_in_needed` and `mcp_sign_in_refresh_failed` texts. 2h's `SignInExpired` stays for providers. | None known. |
@@ -120,7 +132,7 @@ The plan assumes 2i has landed (its Task 11 committed). It uses these 2i interfa
 - `Registry::provider_origins()`, which the MCP save uses to refuse a provider's origin (2i A6, A7). An MCP sign-in does not change it, and discovered AS origins are not saved origins.
 - 2i Task 0's `store_sign_in` checks the cancel before `put_credential`. Task 8 reuses that path for MCP.
 - `audit_refusal` records claim refusals (2i P15). This plan adds no claim cases.
-- **J46 `provider_shared_origin`** and the `ui` count of **37**. Phase 5 makes it **39**.
+- **J46 `provider_shared_origin`** and the `ui` count of **37**; the Anytype phase's J47 makes it 38. Phase 5 makes it **40**.
 
 If 2i has not landed when Task 1 starts, the implementer stops and reports.
 
@@ -148,7 +160,7 @@ If 2i has not landed when Task 1 starts, the implementer stops and reports.
   - Flutter, Gradle, `scripts/test.sh` or the emulator: `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
   - No second Android build tree and no `--release` Android build.
 - **Test-hook tests:** `cd core && cargo nextest run -p pidroid-core --features test-hooks --test <name>`.
-- **Journeys:** happy paths only, numbered after J46.
+- **Journeys:** happy paths only, numbered after J47 (the Anytype phase).
 - **Phase 4's constraints that reach this phase** (its Global Constraints and Preflight rulings F5, F30): Rust stays the only boundary and every adversarial test asserts Rust-side evidence only; MCP tools ask by default and the read-only toggle is the user's opt-in, outside any card; trusted UI that grants or raises something holds `CardShield`, and approval cards arm their buttons (`Arming.delay`, 600 ms); build the `pidroid-runtime` child binaries before any `cargo nextest` run that starts an agent (Phase 4 F10; `scripts/test.sh` does it). Journeys wait `Arming.delay` plus one frame before a tap on `Allow`, `Deny`, `Install`, `Always` or this phase's `Continue`.
 - **Review order** (2f ruling 2): the whole-branch review and its fix wave run after Task 14, before Task 15.
 
@@ -159,7 +171,7 @@ If 2i has not landed when Task 1 starts, the implementer stops and reports.
 - **No request whose destination JS chose.** Discovery, registration, the token exchange and refresh go only where Rust's discovery found, from the server URL the user typed in trusted UI. Rust builds the authorize URL.
 - **One sign-in at a time, app-wide** (2h C14 extends to MCP).
 - **Dependencies:** none new (crate, npm, Dart, Android). Reuse `reqwest`, `url`, `sha2`, `base64`, `getrandom`, `hyper`, androidx.browser 1.10.0.
-- **No migration code.** `mcp.json` goes to version 3; `keys/secrets.sealed` stays at format 3, `config/providers.json` at 1 and `policy.db` at 8 (P14).
+- **No migration code.** `mcp.json` goes to version 4; `keys/secrets.sealed` stays at format 3, `config/providers.json` at 1 and `policy.db` at 8 (P14).
 
 ### Values
 
@@ -181,7 +193,7 @@ If 2i has not landed when Task 1 starts, the implementer stops and reports.
 | DCR body | `{client_name:"PiDroid", redirect_uris:[<exact loopback URI>], grant_types:["authorization_code","refresh_token"], response_types:["code"], token_endpoint_auth_method:"none", application_type:"native", scope?}` |
 | CIMD conditions | `PIDROID_MCP_CIMD_URL` set; `client_id_metadata_document_supported: true`; `token_endpoint_auth_methods_supported` contains `none`; `authorization_response_iss_parameter_supported: true` |
 | Test origins (test-hooks only) | `https://mcp.test`, `https://as.test` → the mock |
-| Journey count | 37 (2i) + J47 + J48 = 39 |
+| Journey count | 37 (2i) + J47 (Anytype) + J48 + J49 = 40 |
 
 ### Copy
 
@@ -210,7 +222,7 @@ These are inputs and conditions the design implies but its test list does not pi
 | Path | Change | Task |
 |---|---|---|
 | `core/test-support/src/mock_provider/mcp_oauth.rs` (new), `core/test-support/src/{mock_provider.rs,mcp.rs,lib.rs}`, `core/pidroid-core/src/jni/{mod.rs,debug.rs}` | mock AS, `/mcp-oauth`, challenge mode, debug ops, test origins | 1 |
-| `core/pidroid-core/src/mcp/config.rs`, `src/secrets/mod.rs`, `src/mcp/oauth/{mod.rs,meta.rs}` (new), `src/mcp/mod.rs`, `src/app.rs` (MCP save effects), `tests/{mcp_config.rs,secrets.rs,export.rs,signin_refresh.rs}` | `mcp.json` v3, the credential, D16 | 2 |
+| `core/pidroid-core/src/mcp/config.rs`, `src/secrets/mod.rs`, `src/mcp/oauth/{mod.rs,meta.rs}` (new), `src/mcp/mod.rs`, `src/app.rs` (MCP save effects), `tests/{mcp_config.rs,secrets.rs,export.rs,signin_refresh.rs}` | `mcp.json` v4, the credential, D16 | 2 |
 | `core/pidroid-core/src/egress/{auth_http.rs,ssrf.rs}`, `tests/signin_mcp_http.rs` (new) | `AuthHttp::discovered` | 3 |
 | `core/pidroid-core/src/mcp/oauth/rules.rs` (new), `tests/mcp_oauth_rules.rs` (new), `tests/fixtures/mcp-oauth-vectors.json` (new), `runtime-js/test/mcp-oauth-parity.test.mjs` (new) | pure rules, parity | 4 |
 | `core/pidroid-core/src/mcp/oauth/discovery.rs` (new), `tests/signin_mcp_discovery.rs` (new) | discovery | 5 |
@@ -222,7 +234,7 @@ These are inputs and conditions the design implies but its test list does not pi
 | `core/pidroid-core/src/mcp/host.rs`, `runtime-js/src/builtins/mcp-http/{index.ts,servers.ts}`, `runtime-js/test/mcp-http.test.mjs`, `core/pidroid-core/tests/{signin_mcp_refresh.rs,mcp_http.rs}` | `mcp_unauthorized`, the `AuthProvider` | 11 |
 | `docs/testing/user-journeys.md` ("Last runs") | mid-phase run | 12 |
 | `ui/lib/settings/{mcp_servers_page.dart,mcp_server_sheet.dart,sign_in_sheet.dart}`, `ui/lib/inbox/*` (the notice card), `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/test/{fake_gateway.dart,mcp_servers_page_test.dart,sign_in_sheet_test.dart,inbox_test.dart}`, `ui/integration_test/app_test.dart` (J32's sheet step) | Flutter | 13 |
-| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md` | J47, J48 | 14 |
+| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md` | J48, J49 | 14 |
 | `docs/testing/user-journeys.md`, this plan, `docs/superpowers/plans/2026-12-07-pidroid-v2-phase5-mcp-oauth-rulings.md` (new), `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` | phase end | 15 |
 
 ---
@@ -262,7 +274,7 @@ These are inputs and conditions the design implies but its test list does not pi
 
 ---
 
-### Task 2: `mcp.json` version 3, the `mcp_oauth` credential and "expired means no access" (D10, D16, P11)
+### Task 2: `mcp.json` version 4, the `mcp_oauth` credential and "expired means no access" (D10, D16, P11)
 
 **Files:**
 - Create: `core/pidroid-core/src/mcp/oauth/mod.rs`, `core/pidroid-core/src/mcp/oauth/meta.rs`.
@@ -271,9 +283,9 @@ These are inputs and conditions the design implies but its test list does not pi
 **Interfaces:**
 - **Consumes:** `OAuthCredential`, `Credential::Oauth`, `SecretBinding`, `SaveEffect`, `secret_name`.
 - **Produces:**
-  - `config.rs`: `CONFIG_VERSION = 3`. Keep Phase 4's `McpServer.read_only_auto` and `pins` (and `McpPins`) as they are. `pub enum McpAuth { Token { header: String, prefix: String }, OAuth { client_id: Option<String> } }` with `#[serde(tag = "kind", rename_all = "lowercase")]` and camelCase fields; `McpAuth::for_header` returns `Token`. `check` refuses a client id that is empty, longer than 256 bytes or not visible ASCII, with `Client ID must be at most 256 visible characters`.
+  - `config.rs`: `CONFIG_VERSION = 4`. Keep Phase 4's `McpServer.read_only_auto` and `pins` (and `McpPins`) and the Anytype phase's `McpAuth::Anytype` and nullable `url` as they are. Add `OAuth { client_id: Option<String> }` to the existing `McpAuth` (`#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]`, so `"kind":"oauth"` with `clientId`); `McpAuth::for_header` returns `Token`. `check` refuses a client id that is empty, longer than 256 bytes or not visible ASCII, with `Client ID must be at most 256 visible characters`.
   - `binding(s)`: for `OAuth`, the slot `authorization` / `Bearer ` and `method: "mcp_oauth"`; for `Token`, as today (`api_key`).
-  - `SaveEffect.auth_changed: bool`: the kind or the client id changed. The caller deletes `mcp-<server>` and bumps the generation, and treats the save as `fresh` like a URL change (grants revoked, `forget`, read-only opt-in and pins cleared; P11 amended). Today `app.rs` computes `fresh = old.is_none() || effect.url_changed || stale` and `header_changed` compares whole `McpAuth` values; both must follow the new enum, and a `Token` header edit stays `header_changed` only.
+  - `SaveEffect.auth_changed: bool` (exists since the Anytype phase; extend it): the kind or the client id changed. The caller deletes `mcp-<server>` and bumps the generation, and treats the save as `fresh` like a URL change (grants revoked, `forget`, read-only opt-in and pins cleared; P11 amended). Today `app.rs` computes `fresh = old.is_none() || effect.url_changed || stale` and `header_changed` compares whole `McpAuth` values; both must follow the new enum, and a `Token` header edit stays `header_changed` only.
   - `pub const MCP_OAUTH_METHOD: &str = "mcp_oauth"` in `mcp/oauth/mod.rs`.
   - `meta.rs`: `pub struct McpMeta { pub issuer: String, pub token_endpoint: String, pub client_id: String, pub registration: Registration, pub redirect_uri: String, pub resource: String, pub server_url: String }`, `pub enum Registration { Preset, Cimd, Dcr }`, `McpMeta::to_map(&self) -> BTreeMap<String, String>` and `McpMeta::from_map(&BTreeMap<String, String>) -> Option<McpMeta>`. The keys are those in Values.
   - `OAuthCredential::is_expired` becomes `self.access.is_empty()` (D16). `SecretStore::prepare` accepts a `mcp_oauth` credential on an `mcp-*` binding whose method is `mcp_oauth`.
@@ -281,9 +293,9 @@ These are inputs and conditions the design implies but its test list does not pi
 
 - [ ] **Step 1: Write the failing tests.**
   - `mcp_config.rs`:
-    - `v3_round_trip`: three servers with `token`, `oauth` (`clientId: null` and `"abc"`) and `null` serialize to the Values shapes and read back equal;
-    - `previous_versions_refused`: a version-2 file (Phase 4's shape, with `readOnlyAuto` and `pins`) and a version-1 file give `McpError::Version(2)` / `Version(1)` and the "delete the data directory" text; the existing `config_roundtrip_and_version_refused` asserts `Version(3)` as "a version this build does not read", which is now the current one, so it asserts `Version(4)` instead, and its `Version(1)` case stays;
-    - `v3_keeps_read_only_pins`: a server with `readOnlyAuto: true` and `pins` round-trips with `auth.kind = oauth`;
+    - `v4_round_trip`: four servers with `token`, `oauth` (`clientId: null` and `"abc"`), `anytype` (`url: null`) and `null` serialize to the Values shapes and read back equal;
+    - `previous_versions_refused`: a version-3 file (the Anytype phase's shape, with a `kind: anytype` entry), a version-2 file (Phase 4's shape, with `readOnlyAuto` and `pins`) and a version-1 file give `McpError::Version(3)` / `Version(2)` / `Version(1)` and the "delete the data directory" text; the existing `config_roundtrip_and_version_refused` asserts `Version(4)` as "a version this build does not read", which is now the current one, so it asserts `Version(5)` instead, and its `Version(1)` case stays;
+    - `v4_keeps_read_only_pins`: a server with `readOnlyAuto: true` and `pins` round-trips with `auth.kind = oauth`;
     - `client_id_rules`: an empty id, 257 bytes, or one with a space is refused with the text;
     - `edits_keep_or_drop_sign_in` (Review Focus 2): description and `localNetwork` edits give `SaveEffect::default()`; a URL, kind or client-id change sets `url_changed` or `auth_changed`; an `auth_changed` save clears `readOnlyAuto` and `pins` (P11);
     - `oauth_binding`: slot `authorization`/`Bearer `, method `mcp_oauth`, origin the URL's.
@@ -296,7 +308,7 @@ These are inputs and conditions the design implies but its test list does not pi
 - [ ] **Step 2: Run them and confirm they fail.** `cd core && cargo nextest run -p pidroid-core --features test-hooks --test mcp_config --test secrets --test export`. Expected: FAIL.
 - [ ] **Step 3: Implement** the enum, the version, `check`, `binding`, `auth_changed` and its handling in `app.rs`, `McpMeta`, `is_expired` and `prepare`. Fix every `McpAuth { header, prefix }` use (`grep -rn "McpAuth" core/pidroid-core/src core/pidroid-core/tests`); `ui/api` keeps `auth_header` until Task 8.
 - [ ] **Step 4: Run the tests.** The same command plus `--test signin_refresh --test mcp_http --test mcp_egress`. Expected: PASS.
-- [ ] **Step 5: Commit** `git add` the Files list (and each file the grep touched) `&& git commit -m "feat(mcp): mcp.json version 3 with a sign-in kind; an MCP sign-in is a sealed mcp_oauth credential"` (footer).
+- [ ] **Step 5: Commit** `git add` the Files list (and each file the grep touched) `&& git commit -m "feat(mcp): mcp.json version 4 with a sign-in kind; an MCP sign-in is a sealed mcp_oauth credential"` (footer).
 
 ---
 
@@ -529,7 +541,7 @@ These are inputs and conditions the design implies but its test list does not pi
   - `App::cancel_mcp_sign_in_start(&self)` (P8) and `App::sign_out_mcp_server(&self, server: &str) -> Result<(), AppError>`. The sign-out deletes `mcp-<server>`, keeps `auth.kind = oauth`, bumps the generation and runs `mcpChanged`.
   - frb (`ui/api/mod.rs`): `start_mcp_sign_in(server: String) -> Result<UiSignIn, UiError>`, `cancel_mcp_sign_in_start() -> Result<(), UiError>`, `sign_out_mcp_server(server: String) -> Result<(), UiError>`. The sign-in's own watch, finish and cancel are 2h's.
   - `UiSignIn.auth_host: Option<String>`: the authorize URL's host after IDNA (punycode for mixed scripts, as the card renderer shows hosts); `None` for providers. `provider_name` is the server name; `method_label` is `Sign in`.
-  - `UiMcpServer` gains `auth_kind: String`, `client_id: Option<String>`, `auth_host: Option<String>` (the stored `meta.issuer`'s host), `sign_in_need: Option<String>`, and `state` value `sign-in-needed` (P6). `auth_header` and `has_token` stay; for `oauth`, `has_token` means a non-empty access token.
+  - `UiMcpServer` gains `auth_kind: String` (`none`, `token`, `oauth`, `anytype`; the sheet never offers `anytype`), `client_id: Option<String>`, `auth_host: Option<String>` (the stored `meta.issuer`'s host), `sign_in_need: Option<String>`, and `state` value `sign-in-needed` (P6). `auth_header` and `has_token` stay; for `oauth`, `has_token` means a non-empty access token.
   - `UiMcpServerInput` gains `auth_kind: String` (`none`, `token`, `oauth`) and `client_id: Option<String>`.
 
 - [ ] **Step 1: Write the failing tests** in `signin_mcp_app.rs` (an `App` with the mock rewrites, the 2h helpers `allow`, `collect` and `within` copied as 2h's file has them):
@@ -551,6 +563,8 @@ These are inputs and conditions the design implies but its test list does not pi
 ---
 
 ### Task 9: The 401 observation, the sign-in state, `mcp_config` and the notice (design "Finding out that a server needs sign-in", P4, P12)
+
+**Anytype amendment:** generalise the Anytype phase's 401 observer but exclude `kind: anytype` from the challenge recording; an Anytype 401 stays a bridge reconnect (`AnytypeLink`), never `NeedsSignIn`.
 
 **Files:**
 - Modify:
@@ -608,6 +622,8 @@ These are inputs and conditions the design implies but its test list does not pi
 
 ### Task 10: Refresh inside egress (design "Refresh inside egress", D12, P5, P16)
 
+**Anytype amendment:** `fresh_tokens`, the expired check and the `Refresher` skip bindings with method `anytype_bridge` (memory-only key, no refresh).
+
 **Files:**
 - Modify:
   - `core/pidroid-core/src/egress/secrets.rs` (`token_kind`);
@@ -657,6 +673,8 @@ These are inputs and conditions the design implies but its test list does not pi
 
 ### Task 11: `mcp_unauthorized` and the runtime's `AuthProvider` (D7; design Approaches 4)
 
+**Anytype amendment:** an Anytype server gets no `AuthProvider` and no `mcp_unauthorized`.
+
 **Files:**
 - Modify: `core/pidroid-core/src/mcp/host.rs`, `runtime-js/src/builtins/mcp-http/{index.ts,servers.ts}`, `runtime-js/test/mcp-http.test.mjs`, `core/pidroid-core/tests/{signin_mcp_refresh.rs,mcp_http.rs}`.
 
@@ -705,7 +723,7 @@ These are inputs and conditions the design implies but its test list does not pi
 
 - [ ] **Step 1: Run** with the export: `scripts/test.sh`, then `scripts/emulator-selftest.sh ui`. Expected:
   - `test.sh` passes with its Flutter and Android steps run;
-  - `ui` passes **37** of 37, with J32 (`mcp_server_add_and_call`) among them: J32's server still saves through the unchanged sheet, now as `auth.kind = token` in `mcp.json` v3, with Phase 4's read-only toggle turned on by the journey itself.
+  - `ui` passes **38** of 38 (J47 is the Anytype phase's), with J32 (`mcp_server_add_and_call`) among them: J32's server still saves through the unchanged sheet, now as `auth.kind = token` in `mcp.json` v4, with Phase 4's read-only toggle turned on by the journey itself.
 
   A failure is fixed in the task that owns the code, as its own `fix(...)` commit, and the run is repeated.
 - [ ] **Step 2: Record and commit.** `git add docs/testing/user-journeys.md && git commit -m "test: phase 5 mid-phase run"` (footer).
@@ -757,7 +775,7 @@ These are inputs and conditions the design implies but its test list does not pi
 
 ---
 
-### Task 14: Journeys J47 and J48 (P13)
+### Task 14: Journeys J48 and J49 (P13)
 
 **Files:**
 - Modify: `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md`.
@@ -769,43 +787,43 @@ These are inputs and conditions the design implies but its test list does not pi
   - J42's `DRIVE` steps for `Allow` and `Return to PiDroid` (keyboard `press`: Tab, then Enter);
   - the debug ops `mockArmMcpOAuth` and `mockMcpOAuthCounts`.
 - **Produces:**
-  - **J47 `mcp_sign_in_and_renew`**, registered after `sign_out_both` (J45), so Chrome's first-run screens are already handled.
+  - **J48 `mcp_sign_in_and_renew`**, registered after `sign_out_both` (J45), so Chrome's first-run screens are already handled.
     - **Preconditions:** no MCP server named `signin`. The journey reads no other journey's state.
     - **Steps:**
       1. Read `mockMcpOAuthCounts`, then `mockArmMcpOAuth {arm:"expires_in", expiresIn:31}`. Every token the mock issues now expires in 31 s, which is inside the 30 s margin a second after it is issued.
       2. Settings → MCP servers → **Add server**: `Name` `signin`, `Server URL` `https://mcp.test/mcp-oauth`, `Authentication` `Sign in`; **Save**.
       3. The row's `Sign in` → the confirm sheet → `Continue` → `DRIVE` `Allow`, then `Return to PiDroid`.
       3a. **(Phase 4 Task 4, F5.)** Every MCP tool now asks by default. After `Connected · 2 tools`, open `signin`'s server view and turn on `Allow read-only tools without asking`, as J32 does; otherwise step 4's `echo` files a card.
-      4. A new conversation: `pidroid-call:tool_search {"query":"signin echo"}`, then `pidroid-call:mcp__signin__echo {"text":"J47-ECHO"}`.
+      4. A new conversation: `pidroid-call:tool_search {"query":"signin echo"}`, then `pidroid-call:mcp__signin__echo {"text":"J48-ECHO"}`.
       5. `mockArmMcpOAuth {arm:"expires_in", expiresIn:3600}`. Settings → MCP servers → `signin` → `Sign out` → `Sign out`, then **Delete** (confirm).
     - **Expected:**
       - the confirm sheet shows `Sign in to signin at as.test?`;
       - `Signed in to signin.`; the row shows `Signed in at as.test` and `Connected · 2 tools`;
-      - `Tool result: J47-ECHO` with no card (`echo` is read-only and step 3a turned the opt-in on; without it the call files a card), and no sign-in sheet or Inbox notice appears;
+      - `Tool result: J48-ECHO` with no card (`echo` is read-only and step 3a turned the opt-in on; without it the call files a card), and no sign-in sheet or Inbox notice appears;
       - `mockMcpOAuthCounts.refreshes` grew by at least 1 since step 1 (Rust renewed inside egress);
       - `Signed out of signin.`; after Delete the row is gone.
-  - **J48 `mcp_needs_sign_in_from_inbox`**, registered right after J47.
+  - **J49 `mcp_needs_sign_in_from_inbox`**, registered right after J48.
     - **Preconditions:** no MCP server named `later`.
     - **Steps:**
       1. Add `later` at `https://mcp.test/mcp-oauth`, `Authentication` `None`; **Save**; wait for the tile's state line.
       2. Open the Inbox.
       3. On the `MCP server needs you to sign in` card, tap `Sign in` → `Continue` → `DRIVE` `Allow`, then `Return to PiDroid`.
-      3a. **(Phase 4 F5.)** Open `later`'s server view and turn on `Allow read-only tools without asking`, as in J47 step 3a.
-      4. A new conversation: `pidroid-call:tool_search {"query":"later echo"}`, then `pidroid-call:mcp__later__echo {"text":"J48-ECHO"}`.
+      3a. **(Phase 4 F5.)** Open `later`'s server view and turn on `Allow read-only tools without asking`, as in J48 step 3a.
+      4. A new conversation: `pidroid-call:tool_search {"query":"later echo"}`, then `pidroid-call:mcp__later__echo {"text":"J49-ECHO"}`.
       5. Delete `later`.
     - **Expected:**
       - the card's body is `later needs you to sign in.`;
       - the tile showed `Sign in needed` before the sign-in;
-      - after it, `Signed in to later.`, the card is gone, and `Tool result: J48-ECHO`;
+      - after it, `Signed in to later.`, the card is gone, and `Tool result: J49-ECHO`;
       - after Delete, the Inbox is empty.
   - `user-journeys.md`:
-    - J47 and J48 entries, each with Preconditions, Steps, Expected and Crosses: UI → frb `start_mcp_sign_in` → core (discovery, `AuthHttp::discovered`, the session, listener, `iss`, exchange) → Android (`SignInService`, Custom Tab, `SignInReturnActivity`) → Chrome → mock; then JS (pi-mcp with the `AuthProvider`) → egress (token substituted, refresh) → mock `/mcp-oauth`;
-    - Coverage rows for J47 and J48;
-    - the count line: 39.
+    - J48 and J49 entries, each with Preconditions, Steps, Expected and Crosses: UI → frb `start_mcp_sign_in` → core (discovery, `AuthHttp::discovered`, the session, listener, `iss`, exchange) → Android (`SignInService`, Custom Tab, `SignInReturnActivity`) → Chrome → mock; then JS (pi-mcp with the `AuthProvider`) → egress (token substituted, refresh) → mock `/mcp-oauth`;
+    - Coverage rows for J48 and J49;
+    - the count line: 40.
 
-- [ ] **Step 1: Write** J47, J48 and their `user-journeys.md` entries.
+- [ ] **Step 1: Write** J48, J49 and their `user-journeys.md` entries.
 - [ ] **Step 2: Check they build.** With the export: `cd ui/android && ./gradlew :app:buildRustDebug`; `cd ui && flutter analyze && flutter build apk --debug -t integration_test/app_test.dart --target-platform android-x64`. Then `grep -c "pidroidTest('mcp_sign_in_and_renew'\|pidroidTest('mcp_needs_sign_in_from_inbox'" ui/integration_test/app_test.dart` gives 2. They first run on the emulator in Task 15.
-- [ ] **Step 3: Commit** `git add ui/integration_test/app_test.dart docs/testing/user-journeys.md && git commit -m "test(android): journeys J47 and J48, MCP sign-in, renewal and sign-in from the Inbox"` (footer).
+- [ ] **Step 3: Commit** `git add ui/integration_test/app_test.dart docs/testing/user-journeys.md && git commit -m "test(android): journeys J48 and J49, MCP sign-in, renewal and sign-in from the Inbox"` (footer).
 
 *The final whole-branch review and its fix wave run here, before Task 15.*
 
@@ -819,7 +837,7 @@ These are inputs and conditions the design implies but its test list does not pi
 
 - [ ] **Step 1: Run the suites.** With the export and the Rust variables: `scripts/test.sh`, then `scripts/emulator-selftest.sh ui` and `scripts/emulator-selftest.sh all` (run.cloud API 36, the runcloud CLI per `CLAUDE.md`). Expected:
   - `test.sh` passes with the Flutter and Android steps run;
-  - `ui` `failed=0` of 39, with J32, J42, J43, J45, J46, J47 (`mcp_sign_in_and_renew`) and J48 (`mcp_needs_sign_in_from_inbox`) among the passes;
+  - `ui` `failed=0` of 40, with J32, J42, J43, J45, J46, J47 (`anytype_fake`, the Anytype phase), J48 (`mcp_sign_in_and_renew`) and J49 (`mcp_needs_sign_in_from_inbox`) among the passes;
   - every `all` suite OK.
 
   A failure is fixed and the run repeated. A flake that passes unchanged on re-run is recorded as one.
@@ -851,7 +869,7 @@ The design's Known gaps, plus:
 - **CIMD is built but off** until the owner hosts a document (D1); every sign-in uses DCR or a preset id.
 - **A server with a broken PRM cannot sign in**, though pi-mcp would fall back (P3).
 - **DPoP-only servers show `Not reachable`** (P4).
-- **Renewal on the device is proven by the mock's refresh count** inside J47, not by waiting out a real expiry (P13).
+- **Renewal on the device is proven by the mock's refresh count** inside J48, not by waiting out a real expiry (P13).
 
 ## Self-review
 
@@ -860,7 +878,7 @@ The design's Known gaps, plus:
   | Design item | Task |
   |---|---|
   | Owner question (JS flow vs port) | O1 |
-  | `mcp.json` v3, `auth` kinds, versions 2 and 1 refused | 2 |
+  | `mcp.json` v4, `auth` kinds, versions 3, 2 and 1 refused | 2 |
   | The credential, `meta`, expired means no access, `prepare` | 2 |
   | Finding out: the 401 observation, sign-in state, `mcp_config`, the notice | 9 |
   | Discovery 1–6 | 4, 5 |
@@ -874,7 +892,7 @@ The design's Known gaps, plus:
   | Security: mix-up (iss, CIMD only with iss, per-install DCR, one sign-in, the AS host shown) | 6, 7, 8, 13 |
   | Token scope per server; a URL change or removal deletes | 2, 10 |
   | Testing: mocks, Rust, parity, Node, Flutter | 1, 3–11, 13 |
-  | Journeys (renumbered J47–J48) | 14 |
+  | Journeys (renumbered J48–J49) | 14 |
   | Architecture spec updates, full run | 15 |
 
 - **Type consistency:**
@@ -890,7 +908,7 @@ The design's Known gaps, plus:
 - **Review Focus:** 1 → Task 5; 2 → Task 2; 3 → Task 10; 4 → Task 8; 5 → Task 7. The design's own Review focus: 1 → 3; 2 → 7; 3 → 6; 4 → 11; 5 → 8, 10; 6 → 2; 7 → 7, 8; 8 → 8, 9.
 - **Proportion:** the plan holds decisions, signatures, values and test names; no bodies.
 - **Design defects found:**
-  1. **Journey ids J46–J48 collide** with 2i's J46 (P13). Renumbered J47–J48, with the design's J48 folded into J47.
+  1. **Journey ids J46–J48 collide** with 2i's J46 (P13). Renumbered J47–J48, with the design's J48 folded into J47; the Anytype phase then took J47, so they are J48–J49.
   2. **`MCP-Protocol-Version: 2026-07-28` is not what the cited code sends.** pi-mcp 1.8.0 sends `LATEST_PROTOCOL_VERSION`, `2025-11-25` (P1).
   3. **The exact issuer match breaks the no-PRM fallback** (D5 with D15). The fallback has no listed issuer string, and pi-mcp's `new URL("/", server)` adds a slash (P2).
   4. **"Use the origin when there is no PRM" left a broken PRM open.** pi-mcp falls back on any parse failure; the design's `selectResource` refusal then contradicts it (P3).

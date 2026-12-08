@@ -399,6 +399,7 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
 - **Providers:** several providers, each with an **API key** or, where the table lists a method, **sign-in** (OD-30; plan 2h: OpenRouter and ChatGPT); none is special, Anthropic included (plan 2g, C21). `API key` is always offered, listed last.
 - The same binding mechanism serves MCP servers (an MCP server's token is the secret `mcp-<server>`, sent only to the server's exact endpoint URL; sent only over https or to a local-network server) and, later, extensions' third-party credentials.
+- **Anytype (Anytype phase, 2026-12-08):** Anytype's local MCP server is an MCP server with `auth.kind = anytype` and `url: null` in `mcp.json` v3. Kotlin binds the owner's fork's `io.anytype.apibridge.BIND` service (the package's signing certificate must match a pinned SHA-256, a Rust build constant) through the client library `api-bridge-client`; the user approves PiDroid on Anytype's own consent screen. The bearer key it returns lives only in Rust memory (an ephemeral layer of `EgressSecrets`, never sealed, never exported), is dropped on any loss signal (lost binding, 401, refused connect, port change) before the next hop, and is sent only to the live endpoint below.
 
 #### Network egress
 
@@ -418,6 +419,8 @@ The body checks hold on the whole origin of every configured server, on or off, 
 - The headers that MCP 2026-07-28 mirrors from the body (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) must mirror it exactly as pi-mcp encodes them (`dist/protocol/http-headers.js`), each at most once; an `Mcp-Param-*` header only for an `x-mcp-header` argument of the called tool's observed input schema. A request without a single JSON-RPC body carries none.
 
 The server's token is sent only to its exact endpoint URL while it is on.
+
+**The Anytype endpoint rule (Anytype phase).** While the Anytype link is `Ready`, `McpState` holds one dynamic endpoint, `http://127.0.0.1:<port>/mcp/<tier>`. A hop to exactly that URL is an MCP endpoint hop as above, connected to exactly that one socket address by a client built for it (not the LAN client, not an unfiltered resolver); any `Origin` or `Referer` header is dropped; a 3xx is not followed (`McpRefused`). Anything else on that origin, by any loopback form of the port (`127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0`, IPv4-mapped), and the last port after a loss, is refused `CapabilityDenied` with no `net:` card. A configured `Http` server whose origin collides with the live Anytype origin is treated as off while Anytype is `Ready`. Before each MCP `initialize`, Rust checks with the bridge that the port is still Anytype's (5 s); a mismatch is a loss. Anytype calls never retry on a new MCP session, since `find` handles are per session.
 
 #### Audit
 
@@ -743,6 +746,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 | Approval from the lock screen | Security | Notification actions require device unlock |
 | Cloud spend runs away (background loops, injection, buggy extension) | Cost | Rust-enforced daily request and byte cap on every request to a model-provider origin, whatever JS path sends it; 80% alert; spend shown from Durable usage |
 | An MCP server's tools all share one origin | Security | One capability per MCP tool (`mcp:<server>/<tool>`), `ask` unless annotated read-only |
+| Port squatting after an Anytype logout: the listener closes when the account stops, and a local app that binds that loopback port before PiDroid notices receives the Anytype key on PiDroid's next request (the key is reused after the next sign-in) | Security | The key is dropped on any loss signal before the next hop; the bridge port check before each MCP `initialize` (the window is one MCP session); unbind while idle. Closing it needs a bridge change (a listener-close signal or key rotation), an owner item; recorded in `docs/release/known-limits.md` (Anytype phase, Risk 1) |
 | `storage_failed` | Reliability | Reopen with backoff (3 attempts), then a terminal state with an Inbox notice and export |
 | A task keeps crashing or restarting | Reliability | Durable's `restartLimit` faults it; Inbox shows it with Retry; the user can disable its extension |
 | A disabled extension leaves tasks blocked | Reliability | Inbox action aborts its blocked tasks |
