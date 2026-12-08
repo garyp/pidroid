@@ -400,6 +400,25 @@ See [Deferred review minors triage](#deferred-review-minors-triage).
     `IRuntime.serve(in ParcelFileDescriptor input, in ParcelFileDescriptor output, int kind)` (kind 0 is a sandbox
     job). The child gets one end of each pipe, and Kotlin detaches the core's ends for Rust
     (`AndroidRuntimeSpawner`).
+  - **Runtime protocol** (as built, `pidroid_runtime::wire` `RuntimeCore`/`RuntimeChild`, Phase 4 Task 10; rulings
+    file "Task 10"). Core to child: `Start{heap_bytes, cpu_slice_ms, trusted_load_ms, host}` once, first, as request
+    0 (the child answers `CallReply{id: 0}` when its engine is up; `host` lists the host function names, and a host
+    call to any other name kills the child); `LoadModule{id, name, source, bundled}`, `LoadBytecode{id, name,
+    bundled}` (`bundled` is `Trust::Bundled` and picks the load slice), `Call{id, module, export}`,
+    `HostReply{id, result}`, `ModuleReply{id, result}` (answers `Load`), `Resolved{id, result}` (answers
+    `Resolve`), `Shutdown`. Child to core: `CallReply{id, result}`, `HostCall{id, name}`, `Resolve{id, base,
+    name}`, `Load{id, name}`, `Limit{culprit}` (before the reply it explains; the culprit must be an extension the
+    runtime loaded), `Alive`. Each side's request ids strictly increase. A message may span several frames (a head,
+    then continuations) up to `boundary.rs`'s `MAX_CALL_BYTES` (32 MiB); each frame stays within 16 MiB.
+  - **Silence wall** (replaces a per-call wall, which would kill every turn longer than 10 s). While a request is in
+    flight the child sends `Alive` about once a second, only when its engine thread answers a ping, so a wedged
+    engine goes silent. The core kills the child after four slices of silence, at least 10 s
+    (`remote_wall`). The conversation's Stop is cooperative: a compromised child that keeps sending `Alive` holds its
+    turn until the runtime is discarded or PiDroid is force-stopped (Known limits; hardening carried to Phase 4b).
+  - **The core's memory stays bounded** whatever the child sends; over any cap the child is killed: 256 host calls
+    in flight and 128 MiB of their arguments; 1024 frames and 128 MiB queued to the child; 4096 cancelled request
+    ids remembered (late replies to them are dropped). Host calls start in arrival order and run concurrently on
+    one dispatcher task, as they interleave in process.
 - **Android.** A `RuntimeService` (`isolatedProcess="true"`, `process=":runtime"`) is bound by a `RuntimeClient` like
   `CodemodeClient`, once per runtime generation. It is bound from the core's process, so while `AgentService` (FGS)
   runs the child shares its importance (to verify, M5). A child's death is a runtime discard: the core reopens the

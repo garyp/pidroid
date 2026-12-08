@@ -124,7 +124,9 @@
             android:process=":codemode" />
         <!-- The JS runtime (Phase 4): Pi Durable and pi-ai on QuickJS in an isolated process
              (no permissions, no app data, only the Service API), bound only by RuntimeClient,
-             without BIND_NOT_PERCEPTIBLE (Decision 2). Task 1 serves only the M5 lifecycle probe. -->
+             without BIND_NOT_PERCEPTIBLE (Decision 2). One instance per child (runtime_<n>,
+             sandbox_<n>): it serves the agent's runtime (the default since Task 12), sandbox jobs
+             (extension tests and proposals) and the debug lifecycle probe. -->
         <service
             android:name=".runtime.RuntimeService"
             android:exported="false"

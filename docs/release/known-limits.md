@@ -33,6 +33,16 @@ PiDroid 2.0.
 - **Some Python MCP servers need a site permission to connect, and their read-only tools always ask.** A server
   that answers its `/mcp` address by redirecting to `/mcp/` connects only after you allow its site, and
   "Allow read-only tools without asking" cannot be turned on for it.
+- **"Allow read-only tools without asking" trusts what the server sent, not what you read.** PiDroid fixes the
+  server's tools and instructions exactly as the server page showed them, and asks again if any of them changes.
+  But the page shows only the first 256 characters of a tool's title and description, and not the arguments a tool
+  takes. A server can hide something in the part you cannot see.
+- **Turning "Allow read-only tools without asking" back on does not show what changed.** If PiDroid turned it off
+  because the server changed its tools or instructions, the page shows the server's tools as they are now, not
+  what is different from last time. Read them again before you turn it back on.
+- **A read-only tool that runs without asking can still send data to its server.** PiDroid lets it run without a
+  card, but a steered AI chooses what to put in it, so it can pass what it has read to that server. Allow read-only
+  tools only for servers you trust with what the AI reads.
 
 ## Extensions and skills
 
@@ -51,6 +61,11 @@ PiDroid 2.0.
 
 - **PiDroid has no app lock.** Anyone who has your phone unlocked can use PiDroid and see your conversations.
   Answering an approval from a notification needs the phone unlocked.
+- **PiDroid guards its screen from other apps only while you approve something.** While an approval card or a
+  Settings page that grants access or raises a limit (MCP servers, Budgets, Permissions) is on screen, PiDroid hides
+  other apps' floating windows and ignores taps that pass through them. The rest of the time, including in the
+  conversation itself, another app's window can cover PiDroid. Do not give other apps permission to draw over apps
+  unless you trust them.
 - **PiDroid asks for keys and passwords only in Settings.** Never type a key or a password into something the AI
   shows you in a conversation.
 - **A power cut or crash at the wrong moment can repeat an action.** If the phone loses power just after the AI did
@@ -61,6 +76,7 @@ PiDroid 2.0.
 - **The AI runs in a separate, isolated process.** It cannot see your keys, sign-ins or PiDroid's files; every
   request it makes goes through PiDroid's checks first. If that process crashes or Android stops it, PiDroid starts
   a new one and picks the work up again (at most once a minute on its own; otherwise at your next action).
-- **A taken-over AI process can keep a reply running.** If code in the AI process were taken over, the stop button
-  in a conversation would not end the reply it is working on. Stopping PiDroid from Android (Force stop in its app
-  info, or Stop in the list of running apps) ends it.
+- **A taken-over AI process can keep a reply running.** The stop button in a conversation asks the AI process to
+  stop; if code in that process were taken over, it could ignore the request and keep the reply going. Stopping
+  PiDroid from Android (Force stop in its app info, or Stop in the list of running apps) ends the process, and with
+  it the reply.

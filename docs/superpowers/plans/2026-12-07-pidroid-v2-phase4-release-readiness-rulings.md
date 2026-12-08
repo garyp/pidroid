@@ -107,6 +107,57 @@ Run 2026-12-07 at ca6ad32 (Task 7's feature commit a16cfe0, plus the CLI fix bel
   its model route with no card: an injected agent can send data there, and it reaches only that provider's own
   server (`exit_tagged_keyless_claim_refused`).
 
+## Task 10 (Part B: the runtime in a child)
+
+Commits b38bf46..91a1ee3 (three review rounds). Copied here from the ledger at the final review (m3); the spec's
+Part B transport section now describes the protocol as built.
+
+### Decisions
+
+1. **A silence wall, not a per-call wall.** The plan said a wall per call; a wall on submit would kill every turn
+   longer than 10 s. The core instead counts silence: while a request is in flight the child sends
+   `RuntimeChild::Alive` about once a second (`HEARTBEAT`, 1 s, `runtime/src/child.rs`), sent only when the engine
+   thread answers a ping, so a wedged engine still goes silent. The core kills the child after
+   `remote_wall(slice)` = four slices, at least `MIN_REMOTE_WALL` (10 s) (`runtime_child/remote.rs`); bundled loads
+   use `trusted_load_slice`, everything else `cpu_slice`. The child's own CPU slice still bounds JS.
+   - **Correction (final review m2).** The ledger said "Stop ends a chatty child"; it does not. The conversation's
+     Stop is cooperative: a compromised child that keeps heartbeating keeps its turn until the runtime is discarded
+     (restart, close) or the user force-stops PiDroid. `docs/release/known-limits.md` says so. Carried to Phase 4b:
+     a Stop that does not end the turn within about 10 s discards the runtime.
+2. **Protocol additions** (accepted; `runtime/src/wire.rs` `RuntimeCore`/`RuntimeChild`):
+   - `Start { heap_bytes, cpu_slice_ms, trusted_load_ms, host }` is sent once, first, and is request 0: the child
+     answers `CallReply { id: 0 }` when its engine is up. `host` lists the host function names (one
+     `__host.<name>` each); a host call to a name not listed kills the child.
+   - `LoadModule` and `LoadBytecode` carry `bundled` (`Trust::Bundled`), which picks the load slice.
+   - `Resolved { id, result }` answers the child's `Resolve` (import resolution stays in the core); `ModuleReply`
+     answers its `Load`.
+   - A message may span several frames (head frame, then continuation frames) up to `boundary.rs`'s
+     `MAX_CALL_BYTES` (32 MiB); each frame stays within `MAX_FRAME_BYTES` (16 MiB). A continuation without a head, an
+     empty continuation, or a new message before the last ended is a protocol violation.
+   - `actor.rs` answers a ping, which the heartbeat uses.
+3. **Host calls start in arrival order and run concurrently on one dispatcher task.** Strict one-at-a-time
+   deadlocked `codemode_execute`/`next`/`stop`; concurrent dispatch matches in-process interleaving.
+4. **Caps on the core's memory** (`runtime_child/remote.rs`; over any cap the child is killed): host calls in
+   flight `MAX_HOST_CALLS` 256 and `MAX_HOST_BYTES` 128 MiB of arguments; frames queued to the child
+   `MAX_QUEUED_FRAMES` 1024 and `MAX_QUEUED_BYTES` 128 MiB; cancelled request ids remembered (so late replies are
+   dropped, needed by `Agent::close`) `MAX_CANCELLED` 4096. Carried to Phase 4b before the release tag: replace the
+   host-call kill by backpressure or raise the call cap (an honest extension with a few hundred concurrent VFS
+   reads, or three ~45 MB writes, restarts the runtime).
+5. **Round fixes.** Request ids are taken and frames queued under one lock (no out-of-order ids); a failed write
+   kills the child; a panicking host function answers an error; a cancelled request removes its pending entry,
+   with lock order `out` → `pending` → `cancelled`; the desktop child runs in its own process group so a kill
+   takes its children; a failed start releases everything (`StartGuard`); a `Limit` culprit must be an extension
+   the runtime loaded.
+6. **A child's death is a discard.** Every request in flight and every later one fails `Poisoned`; the agent
+   discards the runtime and reopens the Harness in a fresh child. Task 12 added the idle-death restart
+   (`watch_deaths`, at most once per `IDLE_RESTART_GAP`, 60 s). There is no in-process fallback.
+
+### Deferred (final review triage)
+
+`setsid` escapes the desktop group kill (desktop only); a child can import an `ext:` module and name it culprit
+(fails safe); the child's bundle is not checked against the core's (`Start`'s answer to carry the Durable version and
+a bundle digest before Phase 4b Task 17); tests were written after the code (process note).
+
 ## Task 11 (the split measured and decided)
 
 ### Decision: go, provisional until the Pixel run (README item 38)
