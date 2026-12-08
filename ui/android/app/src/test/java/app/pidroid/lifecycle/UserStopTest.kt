@@ -1,5 +1,6 @@
 package app.pidroid.lifecycle
 
+import android.app.ApplicationExitInfo.REASON_OTHER
 import android.app.ApplicationExitInfo.REASON_SIGNALED
 import android.app.ApplicationExitInfo.REASON_USER_REQUESTED
 import org.junit.Assert.assertEquals
@@ -56,5 +57,21 @@ class UserStopTest {
         assertEquals(true to 300L, UserStop.decide(newer, lastSeenMs = 200, pausedNow = false, forceStopped = true))
         // Without it, the exit-reason rule alone decides.
         assertEquals(false to 300L, UserStop.decide(newer, lastSeenMs = 200, pausedNow = false, forceStopped = false))
+    }
+    @Test
+    fun childProcessExitsDoNotHideTheAppsStop() {
+        // A Stop kills the isolated runtime child (and other child processes) too; their exit
+        // records can be newer than the app process's REASON_USER_REQUESTED one (seen on the
+        // emulator: reason 13, "isolated not needed"). Only the app's main process counts.
+        val app = "app.pidroid"
+        val records = listOf(
+            ExitRecord(REASON_USER_REQUESTED, 200, "stop", processName = app),
+            ExitRecord(REASON_OTHER, 210, "isolated not needed", processName = "$app:runtime"),
+            ExitRecord(REASON_SIGNALED, 205, null, processName = "$app:codemode"),
+        )
+        assertEquals(true to 200L, UserStop.decide(records, lastSeenMs = 100, pausedNow = false, mainProcess = app))
+        // A child's exit alone is never a new app exit.
+        val childOnly = listOf(ExitRecord(REASON_OTHER, 300, null, processName = "$app:runtime"))
+        assertEquals(false to 100L, UserStop.decide(childOnly, lastSeenMs = 100, pausedNow = false, mainProcess = app))
     }
 }

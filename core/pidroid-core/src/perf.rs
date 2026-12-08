@@ -3,9 +3,9 @@
 //! (`jni/debug.rs`) and the desktop cross-check (`tests/runtime_remote.rs`,
 //! `turn_times_cross_check`, `#[ignore]`d).
 //!
-//! - [`SwitchFactory`] runs each new runtime in process ([`QuickJsFactory`]) or in a child
-//!   ([`RemoteFactory`]), as last [`SwitchFactory::select`]ed, and counts the host calls of
-//!   every runtime it starts ([`HostStats`]).
+//! - [`SwitchFactory`] runs each new runtime in a child ([`RemoteFactory`], the default) or in
+//!   process ([`QuickJsFactory`]), as last [`SwitchFactory::select`]ed, and counts the host calls
+//!   of every runtime it starts ([`HostStats`]).
 //! - [`measure_turn`] submits one `pidroid-perf:` turn to the mock model
 //!   (`test_support::mock_provider::PERF_MARKER`) and times it: wall, the mock's serve time,
 //!   the first token, and each chunk from the mock's write to the first UI feed push
@@ -113,9 +113,9 @@ impl HostStats {
     }
 }
 
-/// The debug build's runtime factory: in process or in a child, as last selected (debug op
-/// `selectRuntime`); the choice applies to each runtime started after it (the next agent start
-/// or runtime restart). Counts every runtime's host calls.
+/// The debug build's runtime factory: in a child (the default, as the release build's) or in
+/// process, as last selected (debug op `selectRuntime`); the choice applies to each runtime
+/// started after it (the next agent start or runtime restart). Counts every runtime's host calls.
 pub struct SwitchFactory {
     remote_on: AtomicBool,
     remote: Arc<RemoteFactory>,
@@ -123,10 +123,10 @@ pub struct SwitchFactory {
 }
 
 impl SwitchFactory {
-    /// In process until [`SwitchFactory::select`]ed otherwise.
+    /// In a child until [`SwitchFactory::select`]ed otherwise.
     pub fn new(remote: Arc<RemoteFactory>) -> Self {
         Self {
-            remote_on: AtomicBool::new(false),
+            remote_on: AtomicBool::new(true),
             remote,
             stats: Arc::default(),
         }

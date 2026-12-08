@@ -196,6 +196,13 @@ pub trait AgentRuntime: Send + Sync {
     fn limit_culprit(&self) -> Option<Option<String>> {
         None
     }
+    /// For a runtime that can die on its own (one in a child process, which a crash, the
+    /// system or a breach can end while nothing calls it): a receiver that turns `true` once
+    /// it is dead, whatever ended it (its own [`AgentRuntime::shutdown`] too). `None` for a
+    /// runtime that only fails when called (in process).
+    fn death(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
 }
 
 /// Where a runtime's imports come from: QuickJS asks it to resolve every `import` (static or
@@ -240,13 +247,14 @@ pub const NOT_A_CHUNK: &str = "not an agent chunk";
 ///   refused too, so an extension module can neither be nor pass for a chunk.
 ///
 /// A chunk loads as its embedded bytecode (or, in a test-hooks source boot, its source); the
-/// runtime's bytecode guard then admits it only under its own name.
+/// runtime's bytecode guard then admits it only under its own name. Without the `engine` feature
+/// this library holds no bytecode: a chunk loads as empty bytecode, which a runtime child
+/// ([`crate::wire::WireModule::Bytecode`] names the chunk) replaces with its own embedded copy.
 ///
 /// The bundle has non-literal `import(` sites (pi-ai's OAuth and Node module loaders); each is
 /// called with a literal, but a shared-realm extension could steer one by patching built-ins.
 /// That gains nothing: the result is either a manifest chunk (the bundle's own bytecode) or a
 /// name the wrapped source serves, which the extension could import itself (final review, T16).
-#[cfg(feature = "engine")]
 pub struct AgentChunks<M: ModuleSource> {
     inner: M,
     /// Serve [`crate::bundle::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
@@ -257,7 +265,6 @@ pub struct AgentChunks<M: ModuleSource> {
     loaded: std::sync::Mutex<Vec<String>>,
 }
 
-#[cfg(feature = "engine")]
 impl<M: ModuleSource> AgentChunks<M> {
     /// Chunks as bytecode, every other name from `inner`.
     pub fn new(inner: M) -> Self {
@@ -296,15 +303,13 @@ impl<M: ModuleSource> AgentChunks<M> {
 }
 
 /// Whether `name` is a chunk of the build's manifest.
-#[cfg(feature = "engine")]
 fn is_chunk(name: &str) -> bool {
-    crate::bundle::BUNDLE_CHUNKS.iter().any(|(n, _)| *n == name)
+    crate::bundle::BUNDLE_CHUNK_NAMES.contains(&name)
 }
 
 /// Whether `name` is a manifest chunk name or ends with one after a `/`.
-#[cfg(feature = "engine")]
 fn named_like_chunk(name: &str) -> bool {
-    crate::bundle::BUNDLE_CHUNKS.iter().any(|(c, _)| {
+    crate::bundle::BUNDLE_CHUNK_NAMES.iter().any(|c| {
         name.strip_suffix(c)
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
     })
@@ -313,7 +318,6 @@ fn named_like_chunk(name: &str) -> bool {
 /// The path import `name` names from module `base`, if it is in the chunk directory: a relative
 /// `name` (`./`, `../`) joined onto `base`'s directory, any other `name` itself. `None` for a
 /// path outside `chunks/` or one that climbs above the root.
-#[cfg(feature = "engine")]
 fn chunk_path(base: &str, name: &str) -> Option<String> {
     let path = if name.starts_with("./") || name.starts_with("../") {
         let mut parts: Vec<&str> = base.split('/').collect();
@@ -334,7 +338,6 @@ fn chunk_path(base: &str, name: &str) -> Option<String> {
     path.starts_with("chunks/").then_some(path)
 }
 
-#[cfg(feature = "engine")]
 impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
     fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
         if let Some(path) = chunk_path(base, name) {
@@ -353,10 +356,7 @@ impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
     }
 
     fn load(&self, name: &str) -> Result<ModuleCode, String> {
-        if let Some((_, bytecode)) = crate::bundle::BUNDLE_CHUNKS
-            .iter()
-            .find(|(n, _)| *n == name)
-        {
+        if let Some(bytecode) = crate::bundle::chunk_bytecode(name) {
             #[cfg(feature = "test-hooks")]
             {
                 self.loaded

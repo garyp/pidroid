@@ -1,6 +1,7 @@
 //! The agent bundle (spec C24): `runtime-js/dist/agent/`, embedded by `build.rs`, and the Pi
-//! Durable version it is built from. Only the version builds without the `engine` feature; the
-//! bundle's bytes (and, for test hooks, its source) come with the engine that runs them.
+//! Durable version it is built from. Only the version and the chunks' names
+//! ([`BUNDLE_CHUNK_NAMES`]) build without the `engine` feature; the bundle's bytes (and, for test
+//! hooks, its source) come with the engine that runs them.
 
 /// The version of `@earendil-works/pi-durable` installed in `runtime-js` (the pin in
 /// `runtime-js/package.json`), read by `build.rs`.
@@ -15,6 +16,34 @@ pub const BUNDLE_BYTECODE: &[u8] = include_bytes!(env!("PIDROID_AGENT_BYTECODE")
 // `BUNDLE_CHUNKS` and (test hooks) `BUNDLE_CHUNK_SOURCES`, written by `build.rs`.
 #[cfg(feature = "engine")]
 include!(concat!(env!("OUT_DIR"), "/agent_chunks.rs"));
+
+// `BUNDLE_CHUNK_NAMES`, written by `build.rs` in every build.
+include!(concat!(env!("OUT_DIR"), "/agent_chunk_names.rs"));
+
+/// The bytes the core hands [`AgentRuntime::load_bytecode`](crate::runtime::AgentRuntime) for the
+/// bundle's entry: [`BUNDLE_BYTECODE`] with the engine. Without it this library holds none of
+/// the bundle's bytes, and this is empty: only a runtime child, which loads its own embedded copy
+/// by name (`wire::RuntimeCore::LoadBytecode` carries the name, never bytes), can boot the agent.
+#[cfg(feature = "engine")]
+pub const ENTRY_BYTECODE: &[u8] = BUNDLE_BYTECODE;
+#[cfg(not(feature = "engine"))]
+pub const ENTRY_BYTECODE: &[u8] = &[];
+
+/// Chunk `name`'s bytecode as [`ENTRY_BYTECODE`] gives the entry's: its embedded bytes with the
+/// engine, empty without; `None` if `name` is no chunk of the manifest.
+pub fn chunk_bytecode(name: &str) -> Option<&'static [u8]> {
+    #[cfg(feature = "engine")]
+    {
+        BUNDLE_CHUNKS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, b)| *b)
+    }
+    #[cfg(not(feature = "engine"))]
+    {
+        BUNDLE_CHUNK_NAMES.contains(&name).then_some(&[][..])
+    }
+}
 
 /// The agent bundle entry's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded
 /// only in test-hooks builds (pidroid-core's `AgentConfig::debug_boot_from_source`), with its

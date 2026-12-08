@@ -1,12 +1,27 @@
 use std::path::Path;
 
 fn main() {
-    // Only the engine embeds the agent bundle; without it (pidroid-core's build when the runtime
-    // runs in a process of its own) nothing is read from `runtime-js/dist`.
-    if std::env::var_os("CARGO_FEATURE_ENGINE").is_some() {
-        embed_bundle();
-    }
+    // Every build lists the chunks' names (`bundle::BUNDLE_CHUNK_NAMES`): pidroid-core resolves a
+    // runtime child's imports against them. Only the engine embeds the bundle's bytes; without it
+    // (pidroid-core's build when the runtime runs in a process of its own) no bytecode is
+    // compiled, and rquickjs, the compiler, is not built.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(AGENT_DIR);
+    let chunks = read_manifest(&dir);
+    write_chunk_names(&chunks);
+    #[cfg(feature = "engine")]
+    embed_bundle(&dir, chunks);
     embed_durable_version();
+}
+
+/// Writes `OUT_DIR/agent_chunk_names.rs`: `BUNDLE_CHUNK_NAMES`, the manifest's chunk names.
+fn write_chunk_names(chunks: &[String]) {
+    let list: String = chunks.iter().map(|n| format!("    {n:?},\n")).collect();
+    let code = format!(
+        "/// The agent bundle's chunks (`runtime-js/dist/agent/manifest.json`), by manifest name.\n\
+         pub const BUNDLE_CHUNK_NAMES: &[&str] = &[\n{list}];\n"
+    );
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out_dir.join("agent_chunk_names.rs"), code).expect("write agent_chunk_names.rs");
 }
 
 /// Sets `PIDROID_DURABLE_VERSION` (`bundle::DURABLE_VERSION`) to the version of the Pi Durable
@@ -71,6 +86,7 @@ fn read_manifest(dir: &Path) -> Vec<String> {
 /// Reads one file of the agent bundle after checking it is complete (non-empty, ends with a
 /// newline), and copies it to `OUT_DIR/<out>`. Embedding a snapshot taken by this run keeps a
 /// half-written or stale path from reaching the binary. Returns the checked source and the copy.
+#[cfg(feature = "engine")]
 fn read_bundle_file(path: &Path, out: &str) -> (String, std::path::PathBuf) {
     println!("cargo:rerun-if-changed={}", path.display());
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -98,9 +114,8 @@ fn read_bundle_file(path: &Path, out: &str) -> (String, std::path::PathBuf) {
 /// `OUT_DIR/agent/<name>.qbc` as the module named by its manifest name (`chunks/<file>.mjs`), and
 /// `OUT_DIR/agent_chunks.rs` lists them: `BUNDLE_CHUNKS` (name → bytecode) and, for test-hooks
 /// builds, `BUNDLE_CHUNK_SOURCES` (name → source, for the source boot). `bundle.rs` includes it.
-fn embed_bundle() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(AGENT_DIR);
-    let chunks = read_manifest(&dir);
+#[cfg(feature = "engine")]
+fn embed_bundle(dir: &Path, chunks: Vec<String>) {
     let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let (entry, copy) = read_bundle_file(&dir.join("agent.mjs"), "agent.mjs");
     println!("cargo:rustc-env=PIDROID_AGENT_BUNDLE={}", copy.display());
@@ -170,6 +185,7 @@ fn embed_bundle() {
 /// kept for readable stack traces and for `import()`'s base name. `strip_source` only makes a
 /// difference because `strip_debug` is false: stripping debug info would drop the source text
 /// as well.
+#[cfg(feature = "engine")]
 fn compile_module(name: &str, source: &str, chunks: &[(&str, &str)]) -> Vec<u8> {
     use rquickjs::loader::{BuiltinLoader, BuiltinResolver};
     use rquickjs::{Context, Module, Runtime, WriteOptions, WriteOptionsEndianness};

@@ -181,6 +181,9 @@ object SelfTest {
             "clock_matches_platform" to ::clockMatchesPlatform,
             "boot_rearms_alarm" to ::bootRearmsAlarm,
             "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
+            // The isolated agent runtime's recovery from a killed child (Phase 4 Tasks 11, 12).
+            "runtime_child_kill_mid_turn" to { ctx -> runtimeChildKill(ctx, midTurn = true) },
+            "runtime_child_kill_idle" to { ctx -> runtimeChildKill(ctx, midTurn = false) },
             // It ends the process; the run's driver starts the next (plan 2c Task 11).
             "codemode_kill_replay" to ::codemodeKillReplay,
             // It ends the process; the next start finishes it (resumePending).
@@ -198,9 +201,8 @@ object SelfTest {
         // A probe, not part of `all` (Phase 4 Task 1, M5): whether the isolated runtime child,
         // bound without BIND_NOT_PERCEPTIBLE, keeps the foreground AgentService's importance.
         SPLIT_PROBE to listOf("runtime_child_importance" to ::runtimeChildImportance),
-        // Not part of `all` (Phase 4 Task 11, M5): the isolated agent runtime's recovery from a
-        // killed child. It selects the isolated runtime itself and returns to the in-process
-        // default after each test. On go (Task 12) both move into `lifecycle`.
+        // Not part of `all` (Phase 4 Task 11, M5): `lifecycle`'s two kill tests on their own (Task
+        // 12 moved them into `lifecycle`), for a quick run.
         SPLIT_LIFECYCLE to listOf(
             "runtime_child_kill_mid_turn" to { ctx -> runtimeChildKill(ctx, midTurn = true) },
             "runtime_child_kill_idle" to { ctx -> runtimeChildKill(ctx, midTurn = false) },
@@ -467,7 +469,8 @@ object SelfTest {
      * as many long-reply turns ([LONG_REPLY_CHUNKS] chunks), 5 ms apart (`turnTimes`), and logs
      * each block (`block` lines). The last lines give each metric per mode, the mean of its two
      * blocks, and B minus A (`M1`..`M7` lines; M5 is suite `splitlifecycle`'s). A record, not a
-     * gate: the decision is made from these lines (Decisions 8–10). Back in process at the end.
+     * gate: the decision is made from these lines (Decisions 8–10). Back to the isolated runtime,
+     * the default (Task 12), at the end.
      */
     private fun turnTimes(ctx: Ctx) {
         val name = "turn_times"
@@ -509,7 +512,7 @@ object SelfTest {
                 blocks += remote to out
             }
         } finally {
-            call("selectRuntime", JSONObject().put("remote", false))
+            call("selectRuntime", JSONObject().put("remote", true))
         }
         // Each metric per mode: the mean of its two blocks.
         fun mean(remote: Boolean, f: (JSONObject) -> Double) =
@@ -551,34 +554,32 @@ object SelfTest {
     private fun f1(x: Double) = "%.1f".format(x)
 
     /**
-     * Suite `splitlifecycle` (Phase 4 Task 11, M5): with the isolated runtime selected, a scratch
-     * agent's runtime child is killed (`killRuntimeChild`: the core closes its pipe and unbinds
-     * the service) [midTurn] (a stalled mock reply, committed, while the child's engine runs a
-     * 1.5 s JS loop) or idle after a turn. Passes when the call that finds the child dead
-     * reopens the Harness in a fresh child (another pid), the restart count rises by exactly one
-     * mid-turn and not at all when idle, and the killed child's process is gone: its binder stops
-     * answering a ping within 5 s ([RuntimeEvidence.killedChildAlive]). Logs the time from the kill
-     * to the reopened runtime. Back in process at the end.
+     * Suites `lifecycle` and `splitlifecycle` (Phase 4 Tasks 11, 12; M5): on the isolated runtime
+     * (the default), a scratch agent's runtime child is killed (`killRuntimeChild`: the core
+     * closes its pipe and unbinds the service) [midTurn] (a stalled mock reply, committed, while
+     * the child's engine runs a 1.5 s JS loop) or idle after a turn. Passes when the Harness
+     * reopens in a fresh child (another pid): mid-turn, the in-flight turn finds the child dead;
+     * idle, the agent notices the death itself, before any call, and the next call just works
+     * (Task 12). The restart count rises by exactly one mid-turn and not at all when idle, and the
+     * killed child's process is gone: its binder stops answering a ping within 5 s
+     * ([RuntimeEvidence.killedChildAlive]). Logs the time from the kill to the reopened runtime.
      */
     private fun runtimeChildKill(ctx: Ctx, midTurn: Boolean) {
         val name = if (midTurn) "runtime_child_kill_mid_turn" else "runtime_child_kill_idle"
+        // The default; set again in case an earlier op chose in process.
         call("selectRuntime", JSONObject().put("remote", true))
-        try {
-            val out = call("killRuntimeChild", JSONObject().put("midTurn", midTurn))
-            info(name, out.toString())
-            val before = out.getInt("before")
-            val after = out.getInt("after")
-            val expected = before + if (midTurn) 1 else 0
-            check(after == expected) { "restarts $before -> $after, not $expected" }
-            val first = out.optInt("firstPid", -1)
-            val second = out.optInt("secondPid", -1)
-            check(first > 0 && second > 0 && first != second) { "no fresh child: pids $first -> $second" }
-            check(first != Process.myPid()) { "the killed runtime ran in the app's own process" }
-            waitFor(5_000, "the killed child's process gone (pid $first)") { RuntimeEvidence.killedChildAlive(first) == false }
-            info(name, "reopened ${f1(out.getDouble("reopenedMs"))} ms after the kill; child $first gone, fresh child $second")
-        } finally {
-            call("selectRuntime", JSONObject().put("remote", false))
-        }
+        val out = call("killRuntimeChild", JSONObject().put("midTurn", midTurn))
+        info(name, out.toString())
+        val before = out.getInt("before")
+        val after = out.getInt("after")
+        val expected = before + if (midTurn) 1 else 0
+        check(after == expected) { "restarts $before -> $after, not $expected" }
+        val first = out.optInt("firstPid", -1)
+        val second = out.optInt("secondPid", -1)
+        check(first > 0 && second > 0 && first != second) { "no fresh child: pids $first -> $second" }
+        check(first != Process.myPid()) { "the killed runtime ran in the app's own process" }
+        waitFor(5_000, "the killed child's process gone (pid $first)") { RuntimeEvidence.killedChildAlive(first) == false }
+        info(name, "reopened ${f1(out.getDouble("reopenedMs"))} ms after the kill; child $first gone, fresh child $second")
     }
 
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */

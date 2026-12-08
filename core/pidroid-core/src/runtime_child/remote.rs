@@ -197,6 +197,7 @@ impl RuntimeFactory for RemoteFactory {
             cancelled: Mutex::default(),
             next_id: AtomicU64::new(1),
             dead: AtomicBool::new(false),
+            died: tokio::sync::watch::Sender::new(false),
             culprit: Mutex::new(None),
             pid: killer.pid,
             killer: Mutex::new(Some(killer)),
@@ -298,8 +299,13 @@ struct Inner {
     next_id: AtomicU64,
     /// Set once the child is dead or killed: every request fails `Poisoned`.
     dead: AtomicBool,
+    /// Turns `true` with `dead` ([`AgentRuntime::death`]): the agent restarts a runtime that
+    /// died while nothing called it.
+    died: tokio::sync::watch::Sender<bool>,
     /// [`RuntimeChild::Limit`]'s culprit, once the child sent one.
     culprit: Mutex<Option<Option<String>>>,
+    /// The child's pid, when the spawner knows it (test evidence only).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
     pid: Option<u32>,
     killer: Mutex<Option<Killer>>,
     /// When the last frame came from the child.
@@ -364,6 +370,7 @@ impl Inner {
         // Dropping the reply senders fails their requests with `Poisoned`.
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.cancelled.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.died.send_replace(true);
     }
 
     /// Ends everything the runtime holds, so nothing keeps `self` alive: closes the queues
@@ -878,6 +885,12 @@ impl AgentRuntime for RemoteRuntime {
 
     fn limit_culprit(&self) -> Option<Option<String>> {
         self.inner.culprit.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Turns `true` once the child is dead: it exited or crashed, broke the protocol, stayed
+    /// silent past the wall, or was killed (by [`AgentRuntime::shutdown`] too).
+    fn death(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(self.inner.died.subscribe())
     }
 }
 

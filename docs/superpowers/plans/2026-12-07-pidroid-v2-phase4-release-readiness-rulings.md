@@ -220,3 +220,76 @@ Run 2026-12-08 at 93daff9 (Task 11's c3a8d65, plus the test fix below).
    new test hook `App::with_agent_reopened`, which reopens as the App's own calls do (`App::with_agent` still shows a
    suspended agent as none, as the codemode test needs). Not a security defect: the failure mode was fail-closed.
    After the fix: 20 of 20 runs of `adversarial_exfil` passed (14/14 each), some under a concurrent Gradle build.
+
+## Task 12 (Part B by default: go)
+
+The agent's runtime runs in the isolated `RuntimeService` (Android) or a `pidroid-runtime` child (desktop CLI) by
+default. Row L732 (the engine memory bug before the split) is **closed by Part B**, provisionally: the go stands until
+the owner's Pixel run (README item 38), which can reverse it. A reversal would add "The AI runtime runs inside the
+app's main process" to Known limits and reopen L732 with the deadline "before Phase 11 ships".
+
+### What changed
+
+1. **Defaults.** `AgentConfig::new` makes runtimes with `RemoteFactory` over `DesktopSpawner::beside_current_exe()`
+   (the CLI's default; the CLI never runs the runtime in process). The Android core sets `RemoteFactory` over its
+   `RuntimeService` spawner; the debug core's `SwitchFactory` now starts on the isolated runtime, and `selectRuntime
+   {remote: false}` is the opt-in to in process. The tests' `common::factory()` still picks `QuickJsFactory` unless
+   `PIDROID_TEST_RUNTIME=remote`.
+2. **Features (carry a).** pidroid-core's `default` is empty; `in-process-runtime` (pidroid-runtime's `engine`) is
+   turned on only by `test-hooks`. The release core has no QuickJS, no shims and no bundle bytes; it keeps the chunks'
+   names (`bundle::BUNDLE_CHUNK_NAMES`, written by pidroid-runtime's `build.rs` in every build) to resolve the child's
+   imports, and hands the child names only (`bundle::ENTRY_BYTECODE` and `chunk_bytecode` are empty without the
+   engine; the child loads its own embedded copy). `AgentChunks` builds without the engine.
+   - rquickjs, the bytecode compiler, is now an optional build dependency that `engine` turns on, so a build without
+     the engine does not build it (`cargo tree -p pidroid-runtime --no-default-features -e build` has no rquickjs).
+   - `runtime_basic` and `runtime_limits` (the in-process QuickJS runtime itself) need `in-process-runtime`.
+   - The stray `libpidroid_runtime.so` that the core's `cargo ndk` build writes (pidroid-runtime is a cdylib) is
+     deleted right after that build, so the APK's copy is only ever the dedicated `--features jni` build's.
+3. **`scripts/test.sh` (F16).** The release `libpidroid_core.so` holds no `rquickjs` and none of 14 64-byte windows
+   of the bundle's bytecode (the entry and its largest chunk); each pattern is present in the release
+   `libpidroid_runtime.so` (positive control). `cargo tree -p pidroid-core --target x86_64-linux-android` shows no
+   `engine` on pidroid-runtime and no rquickjs; with `--features test-hooks` it shows `engine`.
+4. **The idle child's death (carry b): fixed, no §9 row.** `AgentRuntime::death()` (a `watch` receiver, `None` for
+   an in-process runtime) turns `true` when a `RemoteRuntime`'s child dies. The agent's `watch_deaths` task restarts
+   a runtime that died while nothing called it, so its timers and the work Durable resumes do not wait for the next
+   call. A death that a restart caused moves to the next generation and is ignored; `Agent::close` aborts the task
+   before it stops the runtime. At most one such restart per `IDLE_RESTART_GAP` (60 s): a child that keeps dying is
+   left to the next call, as before, rather than respawned in a loop.
+5. **Emulator suites.** `runtime_child_kill_mid_turn` and `runtime_child_kill_idle` moved into `lifecycle` (Task 11's
+   brief); `splitlifecycle` keeps the same two for a quick run. The idle test now expects the fresh child before any
+   call, and the next call to succeed.
+6. **A user Stop with the isolated runtime (found by the `lifecycle` run).** With the runtime in its own process, a
+   Stop also ends the `:runtime` child, whose exit record ("isolated not needed", reason 13) was newer than the app's
+   own `REASON_USER_REQUESTED` record, so `UserStop` took it for the last exit and did not pause
+   (`user_stop_pauses` failed on the emulator). `UserStop.decide` now reads only the main process's records
+   (`ApplicationExitInfo.getProcessName()`), and `checkAtStart` reads 16 records rather than 5, so the children a
+   Stop also ends cannot crowd the app's own out. Unit test: `childProcessExitsDoNotHideTheAppsStop`.
+
+### Decisions
+
+1. **`cargo tree`, not `cargo metadata`, for the release feature set.** Question: the brief names `cargo metadata`,
+   but its resolve covers the whole workspace, where pidroid-runtime's own default (`engine`) is always unified in.
+   `cargo tree -p pidroid-core --target x86_64-linux-android` resolves features for that package alone, as
+   `scripts/build-android-libs.sh` builds it. Cost if wrong: none; the byte checks on the built library are the
+   primary evidence.
+2. **The heap scan's needles.** `heap_scan_runtime_child_no_secret` scans every readable mapping of the live child
+   (`/proc/<pid>/maps`, `/proc/<pid>/mem`) for `test-key` and every token the mock issued (the ChatGPT sign-in's
+   access and refresh tokens), each as bytes and as UTF-16LE, after a turn on each. Its positive control is the two
+   turns' own text, which must be found. The agent runs on `AgentConfig::new`'s factory, so the test failed while the
+   default was in process (no child). The helper is `tests/common/heap.rs` (F24); Task 15 adds its needles there.
+3. **The restart gap is 60 s.** Question: how often may the agent restart a child on its own? Ruling: once a minute;
+   a second death inside the minute waits for the next call (the old behaviour). Cost if wrong: a child the system
+   kills twice within a minute while idle has its timers wait until the next call.
+4. **Known limits.** Phase 4 ends with this task, so `docs/release/known-limits.md` holds every line recorded so far
+   (Task 9's two, F2's MCP spend, Task 4's Starlette redirect, the plan's and spec's Known-limits items that are true
+   of the build today) plus Part B's two: the runtime is isolated and restarted on its own, and a taken-over runtime
+   can keep a reply running past the conversation's stop button (Task 10 review Minor 3). Left to Phase 4b (Task 14
+   and the tasks it follows): the spend cap's own line ("not a limit in money", after the new defaults) and the
+   sign-in identities (W5).
+
+### Tests
+
+- `scripts/test.sh`: every step passed (the Android section was rerun on its own after a build cache was deleted
+  mid-run; the new F16 step printed "the release core holds none of 14 bundle patterns").
+- Emulator (run.cloud, Android 16, split runtime by default): `lifecycle` 11/11 (after the UserStop fix; 10/11
+  before it), `core` 11/11, `splitlifecycle` 2/2. Every emulator was deleted; `runcloud android list` is empty.

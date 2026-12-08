@@ -33,6 +33,11 @@
 //! another origin (a loopback mock); it needs a build with the `test-hooks` feature and is
 //! refused otherwise.
 //!
+//! The agent's JS runtime runs in a child process, the `pidroid-runtime` binary, which must sit
+//! next to this one (`AgentConfig::new`'s default, as on Android: Phase 4 Task 12); without it
+//! the agent does not start. Build it with `cargo build -p pidroid-runtime --bins`; the CLI never
+//! runs the runtime in process.
+//!
 //! `web_fetch`'s HTML and images for the model are converted in a child process, the
 //! `pidroid-convert` binary, which must sit next to this one: build both (`cargo build -p
 //! pidroid-cli -p pidroid-core --bins`). Without it, HTML pages give the model "This page could
@@ -832,6 +837,7 @@ async fn run(args: Args) -> Result<bool, String> {
     }
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"), &PlainKey)
         .map_err(|e| format!("key file: {e}"))?;
+    // Its default runtime factory: a `pidroid-runtime` child beside this binary.
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
     // An env name shared by more than one row (both Moonshot rows read MOONSHOT_API_KEY) does
     // not say which provider the key is for, so it is imported for none of them.

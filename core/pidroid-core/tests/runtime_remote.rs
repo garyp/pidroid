@@ -430,10 +430,12 @@ async fn child_death_mid_turn_counts_once() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Decision 4: the child dies with no task in flight; the next call finds it dead and the agent
-/// reopens the Harness, and the restart count does not move.
+/// Decision 4 and Task 12 carry (b): the child dies with no task in flight. The agent notices
+/// the death itself and reopens the Harness in a fresh child before any call finds it dead, so
+/// the next call just works, and the restart count does not move. A second death within
+/// `IDLE_RESTART_GAP` is left to the next call, which finds it and restarts.
 #[tokio::test(flavor = "multi_thread")]
-async fn child_death_idle_counts_nothing() {
+async fn child_death_idle_restarts_promptly() {
     let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
     let dir = tempfile::tempdir().unwrap();
     let factory = remote();
@@ -449,26 +451,66 @@ async fn child_death_idle_counts_nothing() {
     let first = factory.last_pid().unwrap();
     assert!(factory.kill_runtime_child());
     gone(first).await;
-    // The call that finds the child dead restarts the runtime and reports that.
-    let res = within("restart_count", agent.restart_count()).await;
-    assert!(
-        matches!(res, Err(AgentError::RuntimeRestarted)),
-        "first call after the death: {res:?}"
-    );
-    assert_ne!(factory.last_pid().unwrap(), first, "a fresh child");
+    // No call: the death alone brings up a fresh child.
+    within("a fresh child without a call", async {
+        while factory.last_pid().is_none_or(|p| p == first) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let second = factory.last_pid().unwrap();
+    // The next call reaches the fresh runtime: nothing to report.
     let after = within("restart_count", agent.restart_count())
         .await
         .unwrap();
     assert_eq!(after, before, "an idle death is no restart");
+    assert_eq!(factory.last_pid(), Some(second), "one fresh child, not two");
     let transcript = within("transcript", agent.transcript()).await.unwrap();
     assert_eq!(
         transcript,
         pairs(&[("user", "hello"), ("assistant", "Hello there.")])
     );
+    // A second death inside the gap is left to the next call, which finds it and restarts.
+    assert!(factory.kill_runtime_child());
+    gone(second).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        factory.last_pid().is_none_or(|p| p == second),
+        "no second restart without a call"
+    );
+    let res = within("restart_count", agent.restart_count()).await;
+    assert!(
+        matches!(res, Err(AgentError::RuntimeRestarted)),
+        "first call after the second death: {res:?}"
+    );
+    let third = factory.last_pid().unwrap();
+    assert_ne!(third, second, "a fresh child");
     within("close", agent.close()).await.unwrap();
 }
 
-/// Counts spawns, then fails each.
+/// The runtime's death at the agent's own close (or a restart's) is no crash: the agent starts
+/// no other runtime for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_restarts_nothing() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.runtime_factory = Arc::new(Counted(spawns.clone(), remote()));
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        spawns.load(Ordering::SeqCst),
+        1,
+        "a runtime started after the close"
+    );
+}
+
+/// Counts spawns (the wrapped factory may fail them).
 struct Counted(Arc<AtomicUsize>, Arc<RemoteFactory>);
 
 impl RuntimeFactory for Counted {

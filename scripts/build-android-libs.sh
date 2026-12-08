@@ -27,8 +27,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-# pidroid-core embeds the agent bundle (runtime-js/dist/agent/: the entry and the chunks its manifest.json lists) at
-# compile time.
+# The agent bundle (runtime-js/dist/agent/: the entry and the chunks its manifest.json lists) is embedded at compile
+# time in libpidroid_runtime.so, and, with test hooks only, in libpidroid_core.so too (`in-process-runtime`, Phase 4
+# Task 12: the device build's core runs the agent's runtime in the isolated RuntimeService and holds only the chunks'
+# names).
 cd "$ROOT/runtime-js"
 # scripts/test.sh exports PIDROID_JS_BUILT=1 after its own build, so each Gradle Rust task does not repeat it.
 # (A repeat is harmless anyway: build.mjs rewrites a file only when its content changed.)
@@ -65,6 +67,12 @@ cd "$ROOT/core"
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core --lib "${FEATURES[@]}"
+# pidroid-runtime is a cdylib too, so the core's build also writes a libpidroid_runtime.so, built with the core's
+# features (no JNI entry; with test hooks, the hostile modes). Removed at once: the APK's copy is only ever the one
+# its own build below writes.
+for abi in "${ABI_LIST[@]}"; do
+  rm -f "$OUT/$abi/libpidroid_runtime.so"
+done
 # The converter's library in its own build: its `jni` feature (the exported JNI entries) must not
 # be unified into pidroid-core's build, so libpidroid_core.so never contains them.
 cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-convert --lib --features jni

@@ -346,6 +346,53 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
       exit 1
     fi
   done
+  # Phase 4 Task 12 (preflight F16): the agent's runtime runs in the isolated RuntimeService, so
+  # the release libpidroid_core.so has no JS engine and no agent bundle. Checked by content: the
+  # string `rquickjs` (the crates' panic locations) and byte patterns of the bundle's bytecode
+  # (the entry and its largest chunk), never by a chunk's name, which the core keeps to resolve
+  # the child's imports. Positive control: each pattern is in the release libpidroid_runtime.so.
+  echo "== android: the release core has no JS engine and no agent bundle =="
+  if grep -a -q rquickjs "$so"; then
+    echo "FAIL: the release libpidroid_core.so contains rquickjs" >&2
+    exit 1
+  fi
+  grep -a -c rquickjs "$rtl" >/dev/null
+  # The bytecode build.rs compiled for the Android builds just made (the same bytes on any target).
+  qbc_dir="$(dirname "$(ls -t "$ROOT"/core/target/x86_64-linux-android/release/build/pidroid-runtime-*/out/agent.qbc | head -n 1)")"
+  chunk_qbc="$(ls -S "$qbc_dir"/agent/chunks/*.qbc | head -n 1)"
+  node - "$so" "$rtl" "$qbc_dir/agent.qbc" "$chunk_qbc" <<'JS'
+const fs = require("fs");
+const [core, runtime, ...bytecode] = process.argv.slice(2).map((f) => fs.readFileSync(f));
+let checked = 0;
+for (const [i, bc] of bytecode.entries()) {
+  // Seven 64-byte windows spread over the bytecode.
+  for (let k = 1; k < 8; k++) {
+    const at = Math.floor((bc.length * k) / 8);
+    const pattern = bc.subarray(at, at + 64);
+    if (runtime.indexOf(pattern) < 0) {
+      console.error(`FAIL: bytecode ${i} at ${at} is not in libpidroid_runtime.so: the check finds nothing`);
+      process.exit(1);
+    }
+    if (core.indexOf(pattern) >= 0) {
+      console.error(`FAIL: the release libpidroid_core.so contains the agent bundle (bytecode ${i} at ${at})`);
+      process.exit(1);
+    }
+    checked++;
+  }
+}
+console.log(`the release core holds none of ${checked} bundle patterns`);
+JS
+  # The release core's own feature set (cargo resolves it for `-p pidroid-core` alone, as
+  # scripts/build-android-libs.sh builds it) has no `engine` and no rquickjs; the debug core's has.
+  core_tree() {
+    (cd "$ROOT/core" && cargo tree -p pidroid-core "$@" --target x86_64-linux-android -e normal --prefix none -f '{p} [{f}]')
+  }
+  release_tree="$(core_tree)"
+  if grep -E '^pidroid-runtime .*engine|^rquickjs' <<<"$release_tree"; then
+    echo "FAIL: the release core's feature set has pidroid-runtime's engine or rquickjs" >&2
+    exit 1
+  fi
+  core_tree --features test-hooks | grep -E '^pidroid-runtime .*engine' >/dev/null
   echo "== android: the release build's libraries are stripped, the debug build's are not =="
   # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
   has_symtab() {

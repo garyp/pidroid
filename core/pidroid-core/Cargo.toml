@@ -13,13 +13,16 @@ crate-type = ["rlib", "cdylib"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
 
 [features]
-default = ["in-process-runtime"]
+# The agent's runtime runs in a child process (`runtime_child::RemoteFactory`, Phase 4 Task 12):
+# the release library has no JS engine, no shims and no bundle bytes (scripts/test.sh checks).
+default = []
 # The JS engine in this library (pidroid-runtime's `engine`: QuickJS, the shims and the agent
-# bundle's bytes), for running the agent runtime in process.
+# bundle's bytes), for running the agent runtime in process (`runtime::QuickJsFactory`). Only
+# `test-hooks` turns it on: tests and the debug build may still run the runtime in process.
 in-process-runtime = ["pidroid-runtime/engine"]
 # Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
 # C25), which the debug JNI starts. A release build links neither.
-test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks"]
+test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runtime"]
 
 # The converter's child process (convert.rs `ChildRunner`): it links only the converter crate,
 # never this library. Tests find it through `CARGO_BIN_EXE_pidroid-convert`, the CLI next to its
@@ -123,6 +126,16 @@ proptest = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }
 sha2 = { workspace = true }
+
+# The in-process QuickJS runtime itself (`runtime::RuntimeHandle`), which only a build with the
+# engine has.
+[[test]]
+name = "runtime_basic"
+required-features = ["in-process-runtime"]
+
+[[test]]
+name = "runtime_limits"
+required-features = ["in-process-runtime"]
 
 [[test]]
 name = "egress"

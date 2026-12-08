@@ -519,6 +519,9 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
         FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
     );
     let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+    // The app's own runtime factory (the isolated `RuntimeService` unless `selectRuntime`
+    // chose otherwise): the desktop default cannot spawn on Android.
+    cfg.runtime_factory = core.runtimes.clone();
     if let Some(to) = &core.mock_origin {
         cfg.origin_rewrites = builtin_mock_rewrites(to);
     }
@@ -660,20 +663,22 @@ fn turn_times(core: &Core, a: TurnTimesArgs) -> Result<Value, String> {
     Ok(out)
 }
 
-/// `killRuntimeChild {midTurn}` (Phase 4 Task 11, M5; needs `selectRuntime {remote: true}`): a
+/// `killRuntimeChild {midTurn}` (Phase 4 Task 11, M5; needs the isolated runtime, the default): a
 /// fresh scratch agent in `$TMPDIR/split-kill` on the isolated runtime kills its child
 /// (`RemoteFactory::kill_runtime_child`: closes the pipe, unbinds the service), either mid-turn
 /// (a stalled mock reply, committed, with the runtime busy in a 1.5 s JS loop) or with nothing in
 /// flight after a turn. `{midTurn, before, after, reopenedMs, firstPid, secondPid, busy?}`:
-/// `before` and `after` are `Agent::restart_count` around the kill; `reopenedMs` is from the
-/// kill to the call that found the child dead returning (the Harness reopened in a fresh child).
+/// `before` and `after` are `Agent::restart_count` around the kill. Mid-turn, `reopenedMs` is
+/// from the kill to the in-flight turn returning `RuntimeRestarted` (the Harness reopened in a
+/// fresh child); idle, from the kill to the fresh child the agent started on its own, with no
+/// call (Task 12: the death signal), after which the next call must just work.
 /// The pids are the children's own reports (test evidence only).
 fn kill_runtime_child(core: &Core, a: KillArgs) -> Result<Value, String> {
     use crate::agent::AgentError;
     use crate::perf::{perf_conversation, probe_config};
     use std::time::{Duration, Instant};
     if !core.runtimes.remote_selected() {
-        return Err("killRuntimeChild: select the isolated runtime first (selectRuntime)".into());
+        return Err("killRuntimeChild: needs the isolated runtime (selectRuntime chose in process)".into());
     }
     let factory = core.runtimes.remote().clone();
     let mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -686,7 +691,7 @@ fn kill_runtime_child(core: &Core, a: KillArgs) -> Result<Value, String> {
         let res = async {
             let conversation = perf_conversation(&agent).await?;
             let mut busy = None;
-            let (before, first, kill_at, found) = if a.mid_turn {
+            let (before, first, reopened) = if a.mid_turn {
                 let served = mock.served();
                 mock.arm_stall_for(Duration::from_secs(60));
                 let turn = {
@@ -728,9 +733,16 @@ return 0;")
                     .await
                     .map_err(|_| "the in-flight turn did not end within 30 s".to_string())?
                     .map_err(|e| e.to_string())?;
+                let reopened = kill_at.elapsed();
                 busy = Some(format!("{:?}", looping.await.map_err(|e| e.to_string())?));
                 mock.release_stall();
-                (before, first, kill_at, found.map(|_| ()))
+                if !matches!(found, Err(AgentError::RuntimeRestarted)) {
+                    return Err(format!(
+                        "the call that found the child dead returned {:?}, not RuntimeRestarted",
+                        found.map(|_| ())
+                    ));
+                }
+                (before, first, reopened)
             } else {
                 agent
                     .submit("split kill idle", "kill-idle", Some(&conversation))
@@ -742,18 +754,21 @@ return 0;")
                 if !factory.kill_runtime_child() {
                     return Err("no runtime child to kill".to_string());
                 }
-                let found = agent.restart_count().await.map(|_| ());
-                (before, first, kill_at, found)
-            };
-            let reopened = kill_at.elapsed();
-            match found {
-                Err(AgentError::RuntimeRestarted) => {}
-                other => {
-                    return Err(format!(
-                        "the call that found the child dead returned {other:?}, not RuntimeRestarted"
-                    ))
+                // No call: the agent notices the death and starts a fresh child itself.
+                let wait = Instant::now() + Duration::from_secs(20);
+                while factory.last_pid().is_none_or(|p| Some(p) == first) {
+                    if Instant::now() > wait {
+                        return Err("no fresh child within 20 s of an idle death".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }
+                let reopened = kill_at.elapsed();
+                // The next call reaches the fresh runtime: nothing to report.
+                if let Err(e) = agent.restart_count().await {
+                    return Err(format!("the first call after the idle death returned {e:?}"));
+                }
+                (before, first, reopened)
+            };
             let second = factory.last_pid();
             let after = agent.restart_count().await.map_err(s)?;
             if a.mid_turn {
@@ -926,6 +941,9 @@ fn with_probe_agent<T>(
         FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
     );
     let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+    // The app's own runtime factory (the isolated `RuntimeService` unless `selectRuntime`
+    // chose otherwise): the desktop default cannot spawn on Android.
+    cfg.runtime_factory = core.runtimes.clone();
     if let Some(to) = &core.mock_origin {
         cfg.origin_rewrites = builtin_mock_rewrites(to);
     }

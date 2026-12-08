@@ -58,8 +58,9 @@ getrandom = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [build-dependencies]
-# Compiles the agent bundle to bytecode (build.rs); the same pinned version the target links.
-rquickjs = { workspace = true }
+# Compiles the agent bundle to bytecode (build.rs, `engine` only: `dep:rquickjs` turns on this
+# build dependency with the library's); the same pinned version the target links.
+rquickjs = { workspace = true, optional = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

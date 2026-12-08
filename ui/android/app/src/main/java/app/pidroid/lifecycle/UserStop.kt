@@ -6,8 +6,13 @@ import android.content.Context
 import android.os.Process
 import android.util.Log
 
-/** One `ApplicationExitInfo`: its reason, when the process died (epoch ms) and its description. */
-data class ExitRecord(val reason: Int, val timestampMs: Long, val description: String? = null)
+/** One `ApplicationExitInfo`: its reason, when the process died (epoch ms), its description and process name. */
+data class ExitRecord(
+    val reason: Int,
+    val timestampMs: Long,
+    val description: String? = null,
+    val processName: String? = null,
+)
 
 /**
  * The user-Stop check (spec §7.1). A user who stops the app (Task Manager "Stop" or force
@@ -26,7 +31,8 @@ object UserStop {
     private const val PREFS = "userstop"
     private const val KEY_PAUSED = "paused"
     private const val KEY_LAST_SEEN = "lastSeenMs"
-    private const val MAX_RECORDS = 5
+    /** Exit records read (newest first): enough that the child processes a Stop also ends do not crowd out the app's own. */
+    private const val MAX_RECORDS = 16
     /** Start records read to find this process's (newest first; it may still be in progress). */
     private const val MAX_START_RECORDS = 5
     /** `ApplicationExitInfo.description` of a swipe from Recents (`REASON_USER_REQUESTED`). */
@@ -38,16 +44,23 @@ object UserStop {
      * pauses. Otherwise only the newest record counts, and only if it is newer than
      * [lastSeenMs]: then a user request pauses, any other reason keeps [pausedNow]. Pausing is
      * undone only by [clear]. A swipe from Recents is recorded as a user request with the
-     * description [REMOVE_TASK]; it is not a Stop, so such records are ignored.
+     * description [REMOVE_TASK]; it is not a Stop, so such records are ignored. With [mainProcess],
+     * only that process's records count: a Stop also ends the child processes (the isolated
+     * `:runtime` child's record, "isolated not needed", can be newer than the app's own), and a
+     * child that exits on its own is not an app exit.
      */
     fun decide(
         records: List<ExitRecord>,
         lastSeenMs: Long,
         pausedNow: Boolean,
         forceStopped: Boolean = false,
+        mainProcess: String? = null,
     ): Pair<Boolean, Long> {
         val now = pausedNow || forceStopped
-        val newest = records.filter { it.description != REMOVE_TASK }.maxByOrNull { it.timestampMs }
+        val newest = records
+            .filter { mainProcess == null || it.processName == null || it.processName == mainProcess }
+            .filter { it.description != REMOVE_TASK }
+            .maxByOrNull { it.timestampMs }
         if (newest == null || newest.timestampMs <= lastSeenMs) return now to lastSeenMs
         val paused = now || newest.reason == ApplicationExitInfo.REASON_USER_REQUESTED
         return paused to newest.timestampMs
@@ -66,13 +79,14 @@ object UserStop {
     fun checkAtStart(ctx: Context): Boolean {
         val am = ctx.getSystemService(ActivityManager::class.java)
         val records = am.getHistoricalProcessExitReasons(ctx.packageName, 0, MAX_RECORDS)
-            .map { ExitRecord(it.reason, it.timestamp, it.description) }
+            .map { ExitRecord(it.reason, it.timestamp, it.description, it.processName) }
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val (paused, seen) = decide(
             records,
             prefs.getLong(KEY_LAST_SEEN, 0),
             prefs.getBoolean(KEY_PAUSED, false),
             forceStopped = startedAfterForceStop(ctx),
+            mainProcess = ctx.applicationInfo.processName,
         )
         prefs.edit().putBoolean(KEY_PAUSED, paused).putLong(KEY_LAST_SEEN, seen).commit()
         if (paused) Log.i(TAG, "user stop: the agent stays paused until the app is opened")

@@ -50,8 +50,9 @@ struct Core {
     /// pid from it (`extTests`).
     #[cfg(feature = "test-hooks")]
     sandbox: Arc<ProcessSandbox>,
-    /// The debug build's runtime factory (Phase 4 Task 11): in process until the `selectRuntime`
-    /// op picks the isolated `RuntimeService` child for the runtimes started after it.
+    /// The debug build's runtime factory (Phase 4 Tasks 11, 12): the isolated `RuntimeService`
+    /// child, as the release build, until the `selectRuntime` op picks in process for the
+    /// runtimes started after it.
     #[cfg(feature = "test-hooks")]
     runtimes: Arc<crate::perf::SwitchFactory>,
 }
@@ -222,17 +223,19 @@ fn init(
     // (runtime_child, Phase 4 Task 7).
     let sandbox = Arc::new(ProcessSandbox::new(Arc::new(bridge.runtime_spawner())));
     agent.sandbox = sandbox.clone();
-    // The agent's runtime: in process (the default until Task 12). The debug build can run it in
-    // an isolated `RuntimeService` process too (`ChildKind::Runtime`, one bound per runtime
-    // generation and unbound at its discard), chosen by the `selectRuntime` op (Task 11).
+    // The agent's runtime: in an isolated `RuntimeService` process (`ChildKind::Runtime`, one
+    // bound per runtime generation and unbound at its discard; Phase 4 Task 12). The debug build
+    // can run it in process too, chosen by the `selectRuntime` op (Task 11).
+    let remote = crate::runtime_child::RemoteFactory::new(Arc::new(bridge.runtime_spawner()));
     #[cfg(feature = "test-hooks")]
-    let runtimes = {
-        let remote = crate::runtime_child::RemoteFactory::new(Arc::new(bridge.runtime_spawner()));
-        Arc::new(crate::perf::SwitchFactory::new(Arc::new(remote)))
-    };
+    let runtimes = Arc::new(crate::perf::SwitchFactory::new(Arc::new(remote)));
     #[cfg(feature = "test-hooks")]
     {
         agent.runtime_factory = runtimes.clone();
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        agent.runtime_factory = Arc::new(remote);
     }
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());

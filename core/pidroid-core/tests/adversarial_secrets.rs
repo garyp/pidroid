@@ -643,3 +643,160 @@ async fn placeholder_in_one_of_three_slots() {
         .headers
         .contains(&("x-goog-api-key".into(), SECRET.into())));
 }
+
+// ---- class C in split mode: the runtime child's memory (Phase 4 Task 12, F24) ----
+
+/// Rust keeps every secret out of the runtime child: after a turn on a provider key and one on a
+/// ChatGPT sign-in, the live child's memory holds neither the key nor any sign-in token.
+///
+/// The agent runs on the shipped default runtime factory (`AgentConfig::new`'s), so this fails
+/// while the default runs the runtime in process. Positive control: the turns' text, which did
+/// cross into JS, is found by the same scan.
+#[tokio::test(flavor = "multi_thread")]
+async fn heap_scan_runtime_child_no_secret() {
+    use common::heap::{ascii_and_utf16, children_named, scan_memory};
+    use common::{row_models, test_cipher, test_config, within, TEST_KEY};
+    use pidroid_core::agent::AgentConfig;
+    use pidroid_core::app::{App, AppConfig, AppStatus, DebugSignIn};
+    use pidroid_core::models::AgentChoice;
+    use pidroid_core::providers::auth_origins;
+    use pidroid_core::signin::session::SignInState;
+    use test_support::mock_provider::{MockProvider, MOCK_TEST_CLIENT_ID};
+
+    const MARKER_KEY: &str = "heap-scan-turn-on-the-key-5e1c";
+    const MARKER_SIGNIN: &str = "heap-scan-turn-on-chatgpt-77ab";
+
+    let mock = MockProvider::start(0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = test_config(dir.path(), &mock.origin());
+    for o in auth_origins() {
+        if !agent.origin_rewrites.iter().any(|(from, _)| *from == o) {
+            agent.origin_rewrites.push((o, mock.origin()));
+        }
+    }
+    // The shipped default, not the tests' in-process one.
+    agent.runtime_factory =
+        AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path())).runtime_factory;
+    let mut cfg = AppConfig::new(agent, pidroid_core::waker::RecordingPlatform::new());
+    cfg.debug_sign_in = Some(DebugSignIn {
+        client_id: Some(MOCK_TEST_CLIENT_ID.into()),
+        port: Some(0),
+        timeout: None,
+    });
+    let app = App::new(cfg);
+    // A UI is attached, so the App never closes the agent (and its child) while it waits.
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+
+    // A turn on the stored provider key (`test-key`, the default model's row).
+    within("submit", app.submit_text(MARKER_KEY, vec![]))
+        .await
+        .unwrap();
+    let keyed = app
+        .with_agent(async |a| a.transcript_of(None).await.unwrap())
+        .await
+        .unwrap();
+
+    // Sign in to OpenAI with ChatGPT through the mock's authorize page, then a turn on it.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let plain = reqwest::Client::builder().no_proxy().build().unwrap();
+    let s = within("start_sign_in", app.start_sign_in("openai", "chatgpt"))
+        .await
+        .unwrap();
+    let mut rx = app.watch_sign_in(&s.id).unwrap();
+    let html = plain
+        .get(&s.url)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let end = html.find("\">Allow</a>").unwrap();
+    let start = html[..end].rfind("href=\"").unwrap() + 6;
+    let allow = html[start..end].replace("&amp;", "&");
+    assert_eq!(plain.get(&allow).send().await.unwrap().status(), 200);
+    let signed = within("sign-in", rx.wait_for(|s| s.is_terminal()))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        signed,
+        SignInState::Done {
+            provider: "OpenAI".into()
+        }
+    );
+    let openai = AgentChoice {
+        provider: "openai".into(),
+        model_id: row_models("openai").remove(0).id,
+        thinking_level: "off".into(),
+    };
+    let conv = within("new", app.new_conversation(Some(openai)))
+        .await
+        .unwrap();
+    within("submit", app.submit_text(MARKER_SIGNIN, vec![]))
+        .await
+        .unwrap();
+
+    // Both turns were answered with the credential the mock checks.
+    let signed_in = app
+        .with_agent(async |a| a.transcript_of(Some(&conv)).await.unwrap())
+        .await
+        .unwrap();
+    let last =
+        |t: &Vec<(String, String)>| t.last().map(|(_, text)| text.clone()).unwrap_or_default();
+    assert!(last(&keyed).ends_with("(auth ok)"), "{keyed:?}");
+    assert!(last(&signed_in).ends_with("(auth ok)"), "{signed_in:?}");
+    let tokens = mock.issued_tokens();
+    assert!(!tokens.is_empty(), "the mock issued no token");
+    assert!(
+        mock.oauth_bearers().iter().any(|b| tokens.contains(b)),
+        "no model request carried a sign-in token"
+    );
+
+    // The live child that ran both turns.
+    let children = children_named("pidroid-runtime");
+    assert_eq!(
+        children.len(),
+        1,
+        "expected the agent's one runtime child, found {children:?} (is the runtime in process?)"
+    );
+    let child = children[0];
+
+    let mut secrets: Vec<&str> = vec![TEST_KEY];
+    secrets.extend(tokens.iter().map(String::as_str));
+    let mut needles = ascii_and_utf16(&[MARKER_KEY, MARKER_SIGNIN]);
+    needles.extend(ascii_and_utf16(&secrets));
+    let bytes: Vec<Vec<u8>> = needles.iter().map(|(_, b)| b.clone()).collect();
+    let scan = scan_memory(child, &bytes);
+    assert!(
+        scan.bytes > 1 << 20,
+        "read only {} bytes of the child",
+        scan.bytes
+    );
+    assert!(
+        children_named("pidroid-runtime").contains(&child),
+        "the child died during the scan"
+    );
+    let found = |i: usize| scan.hits.iter().any(|h| h.needle == i);
+    // The control: each turn's text crossed into the child (as bytes or UTF-16).
+    assert!(
+        found(0) || found(1),
+        "{MARKER_KEY} not found: the scan sees nothing"
+    );
+    assert!(
+        found(2) || found(3),
+        "{MARKER_SIGNIN} not found: the scan sees nothing"
+    );
+    let leaks: Vec<String> = scan
+        .hits
+        .iter()
+        .filter(|h| h.needle >= 4)
+        .map(|h| format!("{} at {:#x} in {}", needles[h.needle].0, h.addr, h.mapping))
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "secrets in the runtime child's memory: {leaks:#?}"
+    );
+    app.shutdown().await.unwrap();
+}

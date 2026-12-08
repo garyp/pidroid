@@ -80,12 +80,12 @@ use crate::models::{check_choice, parse_models, read_default, store_default, Age
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
-use crate::runtime_child::{DesktopSpawner, ProcessSandbox};
+use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode,
-    QuickJsFactory, RuntimeError, SandboxRuntime,
+    RuntimeError, SandboxRuntime,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::providers::custom::{CustomProvider, CustomStore};
@@ -100,8 +100,9 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-// The agent bundle (`BUNDLE_BYTECODE`, `BUNDLE_CHUNKS`, `DURABLE_VERSION` and, with test hooks,
-// `BUNDLE` and `BUNDLE_CHUNK_SOURCES`), embedded by pidroid-runtime's `build.rs`.
+// The agent bundle, embedded by pidroid-runtime's `build.rs`: `DURABLE_VERSION`, the chunks' names
+// and `ENTRY_BYTECODE`, plus, with the engine in this library (`in-process-runtime`),
+// `BUNDLE_BYTECODE` and `BUNDLE_CHUNKS`, and with test hooks `BUNDLE` and `BUNDLE_CHUNK_SOURCES`.
 pub use pidroid_runtime::bundle::*;
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
@@ -342,10 +343,12 @@ pub struct AgentConfig {
     /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
     /// a small value so retried 429/529 responses do not slow them down.
     pub retry_base_delay_ms: Option<u32>,
-    /// Makes the agent's runtimes (one at start, one after each discard). Default: in process
-    /// ([`QuickJsFactory`]). [`crate::runtime_child::RemoteFactory`] runs each in a child process
-    /// (Part B); a runtime that cannot start fails the start or restart, and nothing falls back
-    /// to another factory.
+    /// Makes the agent's runtimes (one at start, one after each discard). Default: each in a
+    /// `pidroid-runtime` child process beside the current executable ([`RemoteFactory`] over
+    /// [`DesktopSpawner::beside_current_exe`], Part B, Phase 4 Task 12); Android sets its
+    /// isolated `RuntimeService`. Tests may run them in process (`runtime::QuickJsFactory`, with
+    /// `in-process-runtime`). A runtime that cannot start fails the start or restart, and nothing
+    /// falls back to another factory.
     pub runtime_factory: Arc<dyn RuntimeFactory>,
     /// Wall time and the local day, shared by the broker and the model budget.
     pub clock: Arc<dyn Clock>,
@@ -469,7 +472,7 @@ pub struct AgentConfig {
 
 impl AgentConfig {
     /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
-    /// and QuickJS runtimes.
+    /// and runtimes in child processes.
     pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
         Self {
             data_dir,
@@ -478,7 +481,9 @@ impl AgentConfig {
             origin_rewrites: Vec::new(),
             limits: RuntimeLimits::default(),
             retry_base_delay_ms: None,
-            runtime_factory: Arc::new(QuickJsFactory),
+            runtime_factory: Arc::new(RemoteFactory::new(Arc::new(
+                DesktopSpawner::beside_current_exe(),
+            ))),
             clock: Arc::new(SystemClock),
             storage_backoff: STORAGE_BACKOFF,
             close_timeout: CLOSE_TIMEOUT,
@@ -811,6 +816,9 @@ struct Settings {
     /// Set after [`MAX_UNATTRIBUTED_TRIPS`] of them: runtimes are built without installed
     /// extensions until the agent is started again (the store is unchanged).
     skip_extensions: std::sync::atomic::AtomicBool,
+    /// The generation of the parts in place, sent after each restart, so [`watch_deaths`]
+    /// moves on to the new runtime.
+    generations: watch::Sender<u64>,
     /// Test-only: how many runtimes this agent booted ([`Agent::debug_boots`]).
     #[cfg(feature = "test-hooks")]
     boots: std::sync::atomic::AtomicU32,
@@ -858,6 +866,9 @@ pub struct Agent {
     /// Tells the runtime which tasks wait on a card ([`push_waiting`]), aborted when the agent
     /// closes or drops.
     waiting: tokio::task::JoinHandle<()>,
+    /// Restarts a runtime that died while nothing called it ([`watch_deaths`]), aborted when
+    /// the agent closes or drops.
+    deaths: tokio::task::JoinHandle<()>,
     /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
     #[cfg(feature = "test-hooks")]
     retests_done: watch::Receiver<()>,
@@ -871,6 +882,7 @@ impl Drop for Agent {
         self.recovery.abort();
         self.retests.abort();
         self.waiting.abort();
+        self.deaths.abort();
         // Settings no longer shows this agent's MCP connections.
         self.settings.mcp.detach_broker(&self.settings.broker);
     }
@@ -1122,6 +1134,7 @@ impl Agent {
             activating: std::sync::Mutex::new(None),
             unattributed_trips: std::sync::atomic::AtomicU32::new(0),
             skip_extensions: std::sync::atomic::AtomicBool::new(false),
+            generations: watch::Sender::new(0),
             #[cfg(feature = "test-hooks")]
             boots: std::sync::atomic::AtomicU32::new(0),
         };
@@ -1151,12 +1164,17 @@ impl Agent {
             settings.broker.subscribe_waiting(),
             Arc::downgrade(&parts),
         ));
+        let deaths = tokio::spawn(watch_deaths(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+        ));
         Ok(Self {
             settings,
             parts,
             recovery,
             retests,
             waiting,
+            deaths,
             #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
@@ -2229,6 +2247,9 @@ impl Agent {
         self.retests.abort();
         let _ = (&mut self.retests).await;
         self.waiting.abort();
+        // Before the runtime stops: its death here is no crash to restart from.
+        self.deaths.abort();
+        let _ = (&mut self.deaths).await;
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         // The harness aborts its running calls: a host call waiting on a card keeps the card for
@@ -2525,7 +2546,76 @@ async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<
     fresh.restart_took = Some(t0.elapsed());
     log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
     *p = fresh;
+    settings.generations.send_replace(generation + 1);
     Ok(())
+}
+
+/// The least time between two restarts [`watch_deaths`] makes: a runtime that keeps dying is
+/// left to the next call, as before, rather than restarted in a loop.
+const IDLE_RESTART_GAP: Duration = Duration::from_secs(60);
+
+/// Restarts a runtime that died on its own (a runtime child that crashed, was killed by the
+/// system, or broke the protocol) while nothing called it, so its timers and the work Durable
+/// resumes do not wait for the next call (Phase 4 Task 12). Only runtimes that report their death
+/// ([`AgentRuntime::death`]) are watched. A death that a restart or [`Agent::close`] caused is no
+/// crash: a restart moves to the next generation first, and the close aborts this task before it
+/// stops the runtime. At most one such restart per [`IDLE_RESTART_GAP`]; a death inside it waits
+/// for the next call, which finds the runtime dead and restarts it. Ends with the agent.
+async fn watch_deaths(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
+    let Some(mut generations) = settings.upgrade().map(|s| s.generations.subscribe()) else {
+        return;
+    };
+    let mut last_restart: Option<Instant> = None;
+    loop {
+        generations.borrow_and_update();
+        let Some(lock) = parts.upgrade() else { return };
+        let (generation, death) = {
+            let p = lock.read().await;
+            (p.generation, p.rt.death())
+        };
+        drop(lock);
+        let died = async {
+            match death {
+                Some(mut d) => {
+                    let _ = d.wait_for(|dead| *dead).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            changed = generations.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            }
+            () = died => {}
+        }
+        // A restart under way holds the write lock: wait for it, then see whether it already
+        // replaced the runtime that died.
+        let Some(lock) = parts.upgrade() else { return };
+        if lock.read().await.generation != generation {
+            continue;
+        }
+        let Some(s) = settings.upgrade() else { return };
+        let recent = last_restart.is_some_and(|t| t.elapsed() < IDLE_RESTART_GAP);
+        if recent || matches!(s.diag.state(), AgentState::Terminal(_)) {
+            log::warn!(target: "pidroid::agent", "the runtime died; the next call restarts it");
+            drop((lock, s));
+        } else {
+            log::warn!(target: "pidroid::agent", "the runtime died while idle; restarting it");
+            last_restart = Some(Instant::now());
+            match restart(lock, s, generation).await {
+                Ok(()) => continue,
+                Err(e) => log::error!(target: "pidroid::agent", "restarting the dead runtime: {e}"),
+            }
+        }
+        // Left to the next call, holding nothing of the agent while it waits: wait until that
+        // call (or anything else) restarts the runtime.
+        if generations.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 impl Parts {
@@ -2827,7 +2917,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
                     .await?
             }
             None => {
-                rt.load_bytecode(MODULE, BUNDLE_BYTECODE, Trust::Bundled)
+                rt.load_bytecode(MODULE, ENTRY_BYTECODE, Trust::Bundled)
                     .await?
             }
         }

@@ -60,7 +60,9 @@ pub mod ui;
 
 // The JS runtime lives in its own crate (Phase 4 Task 3), which never depends on this one; these
 // keep its modules at their old paths.
-pub use pidroid_runtime::{boundary, runtime, shims};
+#[cfg(feature = "in-process-runtime")]
+pub use pidroid_runtime::shims;
+pub use pidroid_runtime::{boundary, runtime};
 
 /// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
 #[cfg(target_os = "android")]

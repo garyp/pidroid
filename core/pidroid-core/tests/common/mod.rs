@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 #[cfg(feature = "test-hooks")]
 pub mod exfil;
+pub mod heap;
 
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";
