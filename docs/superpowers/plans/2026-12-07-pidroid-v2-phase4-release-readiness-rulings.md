@@ -475,7 +475,7 @@ notification rate and the storage quota hold.
 
 | Id | Finding | Severity | Status |
 | --- | --- | --- | --- |
-| P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_keeps_answering`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |
+| P4-H1 | A `setInterval` storm in an extension is never ended. Each timer firing starts a new CPU slice under the per-call limit, and there is no cumulative CPU budget per extension or per turn, so a storm keeps the runtime busy: in tests, turns took from 1 s to over 120 s, the agent's start-up took from seconds to over 120 s (found at the phase end, Task 6), and the in-process shutdown ended in `CloseTimeout` after about 80 s. PiDroid's own reads (Rust side) stay under 1 s during the storm (`async_runaway_ui_keeps_answering`). It spends no provider requests (the cap bounds the spend); the harm is a stalled AI and battery. | Medium (availability; needs an installed, approved extension) | Open. Test `async_runaway_ends` is `#[ignore = "finding P4-H1: …"]`. Disclosed in `known-limits.md` ("An extension that keeps setting timers can slow the AI down"). Fix candidates: a cumulative CPU budget per extension per turn, or Stop/discard ending a child whose timers outlive the turn (the ~10 s Stop→discard carry). |
 
 ## Phase 4b Task 3 (class C, W13, class D's listener)
 
@@ -592,7 +592,7 @@ on PATH; run.cloud through the `runcloud` CLI 0.2.232 only.
 
 | Test | Finding | §9 row |
 |---|---|---|
-| `adversarial_spend::async_runaway_ends` | P4-H1: a `setInterval` storm is never ended (no cumulative CPU budget) | P4-H1 (`SPEC` §9 "Rows added in Phase 4"; Phase 4b Task 2 above). Open; in Known limits |
+| `adversarial_spend::async_runaway_ends` | P4-H1: a `setInterval` storm is never ended (no cumulative CPU budget); it stalls the agent's start-up and its turns | P4-H1 (`SPEC` §9 "Rows added in Phase 4"; Phase 4b Task 2 above). Open; in Known limits |
 
 The other `#[ignore]`d tests in `core/` are measurements or the fixture capture (`spike_cold_boot_ms`,
 `boot_times_source_vs_bytecode`, `turn_times_cross_check`, `capture_release_fixture`, codemode's
@@ -697,7 +697,7 @@ Pixel items 38, 39, 39a and 40 are required before the tag (`docs/release/checkl
 |---|---|---|
 | Phase 4 Task 9 | F3(c): a tag-only provider claim with a literal credential reached a keyed provider | Fixed in Rust; residual in Known limits |
 | Phase 4 Task 9 | Fix round I1: a credential under another header or param on a bound provider's route | Fixed (refused unless P's own placeholder); a credential under an unlisted name is in Known limits |
-| 4b Task 2 | P4-H1: a `setInterval` storm is never ended | **Open, §9 row P4-H1** (`SPEC` §9), test ignored, Known limits |
+| 4b Task 2 | P4-H1: a `setInterval` storm is never ended; it stalls start-up as well as turns (seen in Task 6) | **Open, §9 row P4-H1** (`SPEC` §9), test ignored, Known limits |
 | 4b Task 3 | A refused request renewed a sign-in's tokens | Fixed (`prepare_hop` order) |
 | 4b Task 3 | hyper's own 431/400 did not count toward the listener cap | Fixed |
 | 4b Task 4 | A granted `net:` hop reached the sign-in listener | Fixed (`sign_in_gate`) |

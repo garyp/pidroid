@@ -778,7 +778,7 @@ Rows added in Phase 4 (`FABLE §2` as ruled in the Phase 4 design, N1–N13, and
 | N11 | Play policy beyond FGS and alarms | Distribution | W11; owner items |
 | N12 | Phase 11 changes the boundary | Security | The suite's property rule ([§10](#10-testing-strategy)); re-run in Phase 11 |
 | N13 | After Part B, a compromised child misreports `limit_culprit` | Security | Accepted: it can only get an extension turned off, which the user can undo; the culprit must be an extension the runtime loaded |
-| P4-H1 | An extension's `setInterval` storm is never ended: each timer firing gets a new CPU slice and there is no cumulative budget, so turns stall (1 s to over 120 s in tests). No provider spend (the cap holds) | Availability | **Open** (Phase 4b Task 2; test `async_runaway_ends` is `#[ignore]`d with the finding). Stop ends the reply (a child that ignores Stop is discarded after about 10 s); Known limits says how to recover. Fix candidates: a cumulative CPU budget per extension per turn |
+| P4-H1 | An extension's `setInterval` storm is never ended: each timer firing gets a new CPU slice and there is no cumulative budget, so the agent's start-up and its turns stall (turns 1 s to over 120 s, start-up seconds to over 120 s, in tests). No provider spend (the cap holds) | Availability | **Open** (Phase 4b Task 2; test `async_runaway_ends` is `#[ignore]`d with the finding). Stop ends the reply (a child that ignores Stop is discarded after about 10 s); Stop cannot end a stalled start-up, where turning the extension off and Force stop recover; Known limits says how. Fix candidates: a cumulative CPU budget per extension per turn |
 
 ## 10. Testing strategy
 
