@@ -44,6 +44,7 @@ pub(crate) use grants::{mode_str, validate_spec};
 use grants::{request_from_json, request_json, Leases};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
+use crate::calendar::CalendarChoice;
 use crate::egress::EgressError;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
@@ -100,6 +101,15 @@ const MAX_ABORT_ID: usize = 64;
 /// Most `CapabilityRequired` notices a local day; one `CapabilityOverflow` notice stands for
 /// the rest.
 pub const MAX_CAPABILITY_NOTICES: usize = 50;
+
+/// What a card shows besides its request, stored with it when it is filed
+/// ([`Broker::file_approval`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CardExtras {
+    /// A calendar card's picker (P1): the calendars Rust's own `list` call found. Empty on every
+    /// other card.
+    pub calendars: Vec<CalendarChoice>,
+}
 
 /// What [`Broker::grant_from_notice`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,13 +437,33 @@ impl Broker {
         abort: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
         let aborted = self.watch_abort(abort);
-        self.ask_watching(req, ext, call, pin, aborted).await
+        self.ask_watching(req, ext, call, pin, aborted, CardExtras::default())
+            .await
+    }
+
+    /// [`Broker::ask_until`] for a calendar read (`device:calendar.read`, P1): a card it files
+    /// carries the picker, `choices` (the calendars Rust's own `list` call found, the ones the
+    /// card shows checked `selected`). Its answer ([`Broker::answer_calendars`], or a plain
+    /// allow of the selected ones) mints a [`Target::Calendars`] grant, a lease for `Once`.
+    pub async fn ask_calendar(
+        self: &Arc<Self>,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: Option<&str>,
+        abort: Option<&str>,
+        choices: Vec<CalendarChoice>,
+    ) -> Result<Authorized, CapabilityError> {
+        let aborted = self.watch_abort(abort);
+        let extras = CardExtras { calendars: choices };
+        self.ask_watching(req, ext, call, None, aborted, extras)
+            .await
     }
 
     /// [`Broker::ask`] for a host call that `aborted` aborts (egress: the fetch's
     /// `fetch_abort`, [`Broker::abort_watch`]): when it fires while the host call waits, the
     /// wait ends `CapabilityRequired: `[`ABORTED_BEFORE_ANSWER`] and its card is cancelled
-    /// ([`Broker::abandon`]: kept while the runtime closes, for the call's rerun).
+    /// ([`Broker::abandon`]: kept while the runtime closes, for the call's rerun). A card it
+    /// files carries `extras`.
     pub(crate) async fn ask_watching(
         self: &Arc<Self>,
         req: &CapabilityRequest,
@@ -441,6 +471,7 @@ impl Broker {
         call: Option<&str>,
         pin: Option<HopPin>,
         mut aborted: AbortWatch,
+        extras: CardExtras,
     ) -> Result<Authorized, CapabilityError> {
         let mut may_file = true;
         loop {
@@ -449,11 +480,24 @@ impl Broker {
             }
             let pass = {
                 let b = self.clone();
-                let (req, ext, call) =
-                    (req.clone(), ext.map(str::to_owned), call.map(str::to_owned));
-                blocking(move || b.ask_pass(&req, ext.as_deref(), call.as_deref(), pin, may_file))
-                    .await
-                    .map_err(CapabilityError::Denied)?
+                let (req, ext, call, extras) = (
+                    req.clone(),
+                    ext.map(str::to_owned),
+                    call.map(str::to_owned),
+                    extras.clone(),
+                );
+                blocking(move || {
+                    b.ask_pass(
+                        &req,
+                        ext.as_deref(),
+                        call.as_deref(),
+                        pin,
+                        may_file,
+                        &extras,
+                    )
+                })
+                .await
+                .map_err(CapabilityError::Denied)?
             };
             match pass {
                 Ok(auth) => return Ok(auth),
@@ -470,6 +514,7 @@ impl Broker {
     /// on (filed now, or already pending). For the VFS, which checks inside blocking work.
     /// `may_file`: false after a wait in the same host call, when a request still not allowed
     /// is refused `CapabilityRequired` (no notice) instead of filing a card nothing waits on.
+    /// A card it files carries `extras`.
     pub(crate) fn ask_pass(
         &self,
         req: &CapabilityRequest,
@@ -477,6 +522,7 @@ impl Broker {
         call: Option<&str>,
         pin: Option<HopPin>,
         may_file: bool,
+        extras: &CardExtras,
     ) -> Result<Authorized, AskPass> {
         let live = call.and_then(|t| self.lease_call(t));
         let refused = |deny: Option<DenyReason>, notice: bool| {
@@ -502,7 +548,7 @@ impl Broker {
         let task = Some(live.task.as_str());
         let filed = self
             .policy
-            .with_tx(|tx| self.file_approval(tx, &live.task, &live.tool, req, pin, None));
+            .with_tx(|tx| self.file_approval(tx, &live.task, &live.tool, req, pin, None, extras));
         match filed {
             Ok(Filed::Runs) => self
                 .decide(req, task, pin)
@@ -875,6 +921,11 @@ impl Broker {
             })
     }
 
+    /// Grant `id`, consumed or expired included; `None` when there is none.
+    pub fn grant_by_id(&self, id: i64) -> Result<Option<Grant>, PolicyError> {
+        self.policy.with_tx(|tx| grants::grant_by_id(tx, id))
+    }
+
     pub fn admin(self: &Arc<Self>) -> GrantAdmin {
         GrantAdmin {
             broker: self.clone(),
@@ -957,9 +1008,10 @@ impl Broker {
             ext: ext.map(str::to_owned),
             kind,
         });
-        // A capability approved only on its card gets no notice: nothing could grant it from
-        // there, and the refused call already says `CapabilityRequired`.
-        if !notice || denied || card_only(&capability) {
+        // A capability approved only on its card, or only for calendars chosen on its card,
+        // gets no notice: nothing could grant it from there, and the refused call already says
+        // `CapabilityRequired`.
+        if !notice || denied || card_only(&capability) || calendar_scoped(&capability) {
             return;
         }
         let key = match req.params() {
@@ -1110,6 +1162,14 @@ pub(crate) fn card_only(capability: &str) -> bool {
     matches!(capability, "device:intents.open" | "device:share")
 }
 
+/// Whether `capability` is allowed only for the calendars chosen on its card's picker
+/// (`device:calendar.read`, P4): never capability-wide ([`grants::validate_spec`]), never from
+/// an Inbox notice (its refusals add none), and never from a pickerless card ([`Broker::gate`]
+/// denies what would file one).
+pub(crate) fn calendar_scoped(capability: &str) -> bool {
+    capability == "device:calendar.read"
+}
+
 /// What a grant from the notice of refused `req` covers: an `fs` request's path and below,
 /// any use of every other capability.
 fn notice_target(req: &CapabilityRequest) -> Target {
@@ -1191,7 +1251,14 @@ mod tests {
     fn pass_after_wait_files_no_card() {
         let (_dir, b) = broker();
         let lease = live(&b, "t1");
-        let res = b.ask_pass(&files_write("/files/a"), None, Some(&lease), None, false);
+        let res = b.ask_pass(
+            &files_write("/files/a"),
+            None,
+            Some(&lease),
+            None,
+            false,
+            &CardExtras::default(),
+        );
         assert!(
             matches!(res, Err(AskPass::Refused(CapabilityError::Required(_)))),
             "{:?}",

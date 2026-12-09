@@ -198,7 +198,7 @@ pub use ssrf::{is_blocked, SsrfBlockedError};
 use crate::anytype::{AnytypeLink, HopFailure};
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
-use crate::broker::{Authorized, Broker, CapabilityError, HopPin};
+use crate::broker::{Authorized, Broker, CapabilityError, CardExtras, HopPin};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
 use crate::mcp::{Endpoint, EndpointKind, McpState};
@@ -1541,7 +1541,7 @@ impl Inner {
         let watch = self.broker.abort_watch(cancelled.as_deref().cloned());
         match self
             .broker
-            .ask_watching(req, who.ext, who.call, pin, watch)
+            .ask_watching(req, who.ext, who.call, pin, watch, CardExtras::default())
             .await
         {
             Ok(auth) => Ok(auth),

@@ -8,6 +8,9 @@
 //! Kotlin converts them in the device's zone. For dates `to` is inclusive, for date-times it is
 //! exclusive.
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
@@ -193,7 +196,7 @@ pub fn parse_when(s: &str) -> Result<When, String> {
 
 /// A canonical decimal id: 1–[`ID_DIGITS`] digits, no leading zero, at most `i64::MAX`. Ids are
 /// compared as strings, so each has one spelling.
-fn decimal_id(s: &str) -> bool {
+pub(crate) fn decimal_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= ID_DIGITS
         && s.bytes().all(|b| b.is_ascii_digit())
@@ -321,8 +324,6 @@ pub(crate) fn validate_args(args: &Map<String, Value>) -> Result<(), String> {
 
 /// The calendar ids a request names (`calendars`), or `None` when it names none. `args` were
 /// checked by [`validate_args`].
-// Task 2's `Target::Calendars::covers` calls it.
-#[allow(dead_code)]
 pub(crate) fn requested_ids(args: &Value) -> Option<Vec<String>> {
     let ids = args.get("calendars")?.as_array()?;
     Some(
@@ -331,6 +332,59 @@ pub(crate) fn requested_ids(args: &Value) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// The calendars a grant covers (`Target::Calendars`, P6): id → name. Coverage is decided by
+/// id only; the names are kept for Settings text (`Calendar: Work, Personal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalendarSet(pub BTreeMap<String, String>);
+
+impl CalendarSet {
+    /// The calendar ids, in order.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// Whether every id of `ids` is in the set.
+    pub fn contains_all(&self, ids: &[String]) -> bool {
+        ids.iter().all(|id| self.0.contains_key(id))
+    }
+
+    /// Whether the set may be stored (P6): 1–[`GRANT_CALENDARS`] canonical decimal ids, each
+    /// named with at most [`NAME_CHARS`] characters and nothing card-unsafe (Settings shows the
+    /// names).
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !(1..=GRANT_CALENDARS).contains(&self.0.len()) {
+            return Err(format!(
+                "a calendar grant names 1 to {GRANT_CALENDARS} calendars"
+            ));
+        }
+        for (id, name) in &self.0 {
+            if !decimal_id(id) {
+                return Err("calendar ids are decimal".into());
+            }
+            if name.chars().count() > NAME_CHARS || name.chars().any(card_unsafe) {
+                return Err(format!(
+                    "calendar {id}'s name is longer than {NAME_CHARS} characters or has a \
+                     control or format character"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One calendar on an approval card's picker (P1): what Rust's own `list` call found, and
+/// whether the card shows it checked (`selected`, the default selection a plain Allow takes,
+/// P5). `free_busy`: the device sees only its free/busy times (an access level below 200), and
+/// the picker says so. Stored with the card (`approvals.calendars`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarChoice {
+    pub id: String,
+    pub name: String,
+    pub account: String,
+    pub selected: bool,
+    pub free_busy: bool,
 }
 
 /// The approval card's fields for a calendar read (P14, R23): `tool` (which selects the device

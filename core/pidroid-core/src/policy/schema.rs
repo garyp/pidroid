@@ -19,8 +19,10 @@ use super::PolicyError;
 /// `approvals.uses_keys`, the saved keys a `net` card names (C22, Task 6), and the rest of 2g's
 /// stored-format changes with it: the `agent.default` setting names its provider
 /// (`{provider, modelId, thinkingLevel}`, Task 7). 8 (Phase 4 Task 6): an `mcp` request's
-/// stored params carry `args_text`, the arguments' source text (approvals and grants).
-pub(crate) const VERSION: i64 = 8;
+/// stored params carry `args_text`, the arguments' source text (approvals and grants). 9 (Phase 6
+/// Task 2): `approvals.calendars`, a calendar card's picker, and the `calendars` grant target
+/// (`Target::Calendars`, P6/P7).
+pub(crate) const VERSION: i64 = 9;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -83,7 +85,9 @@ const SCHEMA: &str = r#"
         -- The address such a hop was pinned to, so a restart keeps it local (and pinned).
         pinned_ip TEXT,
         -- A `net` card's saved key names (JSON array), read once when it was filed (C22).
-        uses_keys TEXT
+        uses_keys TEXT,
+        -- A calendar card's picker (JSON array of CalendarChoice), from Rust's own list call (P1).
+        calendars TEXT
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;

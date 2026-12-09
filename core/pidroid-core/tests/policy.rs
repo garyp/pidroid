@@ -74,7 +74,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 8);
+    assert_eq!(v, 9);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -133,7 +133,7 @@ fn version_6_refused() {
     let err = PolicyStore::open(&path).err().expect("version 6 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 6, but this build reads only version 8; \
+        "policy data corrupt: policy.db has schema version 6, but this build reads only version 9; \
          there is no migration before release, so clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
@@ -151,6 +151,29 @@ fn version_6_refused() {
         )
         .unwrap();
     assert_eq!(row, r#"{"modelId":"m","thinkingLevel":"off"}"#);
+}
+
+/// Phase 6's `policy.db` 9 (`approvals.calendars` and the `calendars` grant target, R1): a
+/// version 8 database is refused with the existing text and left untouched (no migration).
+#[test]
+fn version_8_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("PRAGMA user_version = 8").unwrap();
+    drop(c);
+    let err = PolicyStore::open(&path).err().expect("version 8 opened");
+    assert_eq!(
+        err.to_string(),
+        "policy data corrupt: policy.db has schema version 8, but this build reads only version 9; \
+         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         Apps → PiDroid → Storage & cache → Clear storage) and start again"
+    );
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 8);
 }
 
 #[test]

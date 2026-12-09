@@ -1,6 +1,7 @@
 //! Grants: what they cover, how they are stored, and which one decides a request
 //! (Global Constraints, "Grant scopes" and "Precedence").
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
@@ -8,9 +9,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::capability::{
-    parse_capability, Capability, CapabilityRequest, Mode, Params, ParsedCapability,
+    parse_capability, Capability, CapabilityRequest, DeviceOp, Mode, Params, ParsedCapability,
 };
 use super::{site, ApprovalId, Broker, BrokerError};
+use crate::calendar::CalendarSet;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 
 /// How long a [`GrantScope::OneHour`] grant lasts.
@@ -35,6 +37,11 @@ pub enum Target {
     /// URL has that scheme and port and whose host is `<domain>` or a subdomain of it with the
     /// same registrable domain. An `AllowSubdomains` answer mints it.
     Subdomains,
+    /// `device:calendar.read` only ([`validate_spec`], P4), scoped to these calendars (P3, P6):
+    /// a `list` request, or one whose `calendars` are absent or all in the set. The calendars
+    /// a request reads are Rust's intersection of the set and its `calendars`. An allow answer
+    /// to a calendar card mints it with the calendars picked on the card.
+    Calendars(CalendarSet),
 }
 
 impl Target {
@@ -66,6 +73,16 @@ impl Target {
                 _ => false,
             },
             (Self::Subdomains, _) => false,
+            (Self::Calendars(set), Params::Device { args }) => {
+                *req.capability()
+                    == (Capability::Device {
+                        op: DeviceOp::CalendarRead,
+                    })
+                    && (args.get("tool").and_then(Value::as_str) == Some("list")
+                        || crate::calendar::requested_ids(args)
+                            .is_none_or(|ids| set.contains_all(&ids)))
+            }
+            (Self::Calendars(_), _) => false,
         }
     }
 
@@ -76,6 +93,7 @@ impl Target {
             Self::Exact(p) => json!({"kind": "exact", "params": params_json(p)}),
             Self::Origin(origin) => json!({"kind": "origin", "origin": origin}),
             Self::Subdomains => json!({"kind": "subdomains"}),
+            Self::Calendars(set) => json!({"kind": "calendars", "calendars": set.0}),
         }
     }
 
@@ -86,6 +104,11 @@ impl Target {
             Some("exact") => Ok(Self::Exact(params_from_json(&v["params"])?)),
             Some("origin") => Ok(Self::Origin(str_field(v, "origin")?)),
             Some("subdomains") => Ok(Self::Subdomains),
+            Some("calendars") => {
+                let calendars = BTreeMap::<String, String>::deserialize(&v["calendars"])
+                    .map_err(|e| corrupt(format!("bad calendars in {v}: {e}")))?;
+                Ok(Self::Calendars(CalendarSet(calendars)))
+            }
             _ => Err(corrupt(format!("bad grant target {v}"))),
         }
     }
@@ -426,7 +449,9 @@ pub(crate) fn decide<'a>(
 /// `net:` origin of a registrable domain ([`site::subdomain_origin`]), deny or ask grants
 /// capability-wide only (ruling O3), and no capability-wide allow of a
 /// [`card_only`](super::card_only) capability (its uses are approved on their cards; a
-/// capability-wide deny is fine).
+/// capability-wide deny is fine). An allow of a [`calendar_scoped`](super::calendar_scoped)
+/// capability has a [`Target::Calendars`] target, and only it may (P4): a valid set
+/// ([`CalendarSet::check`]).
 pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
     if spec.scope == GrantScope::Once {
@@ -456,6 +481,16 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
         if canonical.as_deref() != Some(origin.as_str()) {
             return invalid(format!("{origin:?} is not a canonical http(s) origin"));
         }
+    }
+    if let Target::Calendars(set) = &spec.target {
+        if !super::calendar_scoped(&name) {
+            return invalid(format!(
+                "a calendars target is only for device:calendar.read, not {name}"
+            ));
+        }
+        set.check().map_err(BrokerError::InvalidGrant)?;
+    } else if spec.mode == Mode::Allow && super::calendar_scoped(&name) {
+        return invalid(format!("{name} is allowed for chosen calendars only"));
     }
     if spec.target == Target::Subdomains && !is_subdomain_capability(&spec.capability) {
         return invalid(format!(

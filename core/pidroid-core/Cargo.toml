@@ -481,3 +481,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "adversarial_persist"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "calendar_grants"
+required-features = ["test-hooks"]

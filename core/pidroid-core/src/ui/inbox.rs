@@ -342,9 +342,18 @@ pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAn
     })
 }
 
-/// What grant `g`'s target covers, as text.
-fn target_text(g: &Grant) -> String {
+/// What grant `g`'s target covers, as text: the Settings → Permissions line and the restore
+/// card's (G2).
+pub(crate) fn target_text(g: &Grant) -> String {
     match &g.target {
+        Target::Calendars(set) => format!(
+            "Calendar: {}",
+            set.0
+                .values()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Target::Any => "any".into(),
         Target::Subdomains => crate::broker::site::subdomains_text(&g.capability),
         Target::FsPrefix(p) => crate::broker::prefix_text(p),
@@ -439,6 +448,7 @@ mod tests {
             pinned_ip: None,
             site_label: None,
             domain_label: None,
+            calendars: Vec::new(),
         }
     }
 

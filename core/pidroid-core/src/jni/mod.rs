@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::anytype::{trusted_certs, AnytypeHost, AnytypeLink};
 use crate::app::{App, AppConfig, AppError, AppStatus};
-use crate::broker::{SystemClock, Target};
+use crate::broker::SystemClock;
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::runtime_child::ProcessSandbox;
 use crate::secrets::FileKeyCipher;
@@ -669,16 +669,9 @@ fn restore_json(s: &RestoreSummary) -> String {
         .grants_restored
         .iter()
         .map(|g| {
-            let target = match &g.target {
-                Target::Any => "any".to_string(),
-                Target::FsPrefix(p) => p.clone(),
-                Target::Exact(params) => format!("{params:?}"),
-                Target::Origin(origin) => format!("links on {origin}"),
-                Target::Subdomains => crate::broker::site::subdomains_text(&g.capability),
-            };
             json!({
                 "capability": g.capability.to_string(),
-                "target": target,
+                "target": crate::ui::target_text(g),
                 "mode": format!("{:?}", g.mode).to_lowercase(),
             })
         })

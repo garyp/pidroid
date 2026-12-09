@@ -49,7 +49,7 @@ use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
-use crate::broker::{ApprovalId, AskPass, Broker, ABORTED_BEFORE_ANSWER};
+use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
@@ -368,7 +368,10 @@ impl Vfs {
                 .map(|_| ())
                 .map_err(|e| FsError::permission_denied(e.to_string()));
         };
-        match self.broker.ask_pass(&req, None, call, None, may_file) {
+        match self
+            .broker
+            .ask_pass(&req, None, call, None, may_file, &CardExtras::default())
+        {
             Ok(_) => Ok(()),
             Err(AskPass::Refused(e)) => Err(FsError::permission_denied(e.to_string())),
             Err(AskPass::Wait(id)) => Err(FsError {
