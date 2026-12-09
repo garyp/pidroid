@@ -823,13 +823,14 @@ async fn release_fixture_opens() {
             .any(|g| g.capability == format!("net:{FIXTURE_GRANT_ORIGIN}") && g.scope == "always"),
         "{grants:?}"
     );
-    let servers: Vec<String> = app
-        .mcp_servers()
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|s| s.name)
-        .collect();
+    let shown = app.mcp_servers().await.unwrap();
+    let signed_in = shown.iter().find(|s| s.name == FIXTURE_SIGN_IN);
+    assert!(
+        signed_in
+            .is_some_and(|s| s.auth_kind == "oauth" && s.has_token && s.sign_in_need.is_none()),
+        "the fixture's MCP sign-in: {signed_in:?}"
+    );
+    let servers: Vec<String> = shown.into_iter().map(|s| s.name).collect();
     assert!(
         servers.contains(&FIXTURE_MCP.to_string())
             && servers.contains(&FIXTURE_ANYTYPE.to_string())
@@ -1021,22 +1022,19 @@ async fn capture_release_fixture() {
             None,
         )
         .unwrap();
-        mcp.save(
-            McpServer {
-                name: FIXTURE_SIGN_IN.into(),
-                url: Some("https://mcp-signin.fixture.example.org/mcp".into()),
-                description: "The 2.0.0 fixture's sign-in server".into(),
-                on: false,
-                local_network: false,
-                read_only_auto: false,
-                pins: None,
-                auth: Some(McpAuth::OAuth {
-                    client_id: Some("fixture-client".into()),
-                }),
-            },
-            None,
-        )
-        .unwrap();
+        let sign_in = McpServer {
+            name: FIXTURE_SIGN_IN.into(),
+            url: Some("https://mcp-signin.fixture.example.org/mcp".into()),
+            description: "The 2.0.0 fixture's sign-in server".into(),
+            on: false,
+            local_network: false,
+            read_only_auto: false,
+            pins: None,
+            auth: Some(McpAuth::OAuth {
+                client_id: Some("fixture-client".into()),
+            }),
+        };
+        mcp.save(sign_in.clone(), None).unwrap();
         mcp.save(
             McpServer {
                 name: FIXTURE_ANYTYPE.into(),
@@ -1067,6 +1065,32 @@ async fn capture_release_fixture() {
                     account: None,
                     scopes: None,
                     meta: None,
+                }),
+            )
+            .unwrap();
+        // The sign-in server's MCP sign-in (Phase 5 Task 8), with its stored client.
+        secrets
+            .put_credential(
+                pidroid_core::mcp::config::binding(&sign_in).unwrap(),
+                Credential::Oauth(OAuthCredential {
+                    method: pidroid_core::mcp::oauth::MCP_OAUTH_METHOD.into(),
+                    access: Zeroizing::new("test-fixture-mcp-access".into()),
+                    refresh: Zeroizing::new("test-fixture-mcp-refresh".into()),
+                    expires_ms: i64::MAX,
+                    account: None,
+                    scopes: Some(vec!["mcp.read".into()]),
+                    meta: Some(
+                        pidroid_core::mcp::oauth::McpMeta {
+                            issuer: "https://auth.fixture.example.org".into(),
+                            token_endpoint: "https://auth.fixture.example.org/token".into(),
+                            client_id: "fixture-client".into(),
+                            registration: pidroid_core::mcp::oauth::Registration::Preset,
+                            redirect_uri: "http://127.0.0.1:41234/callback".into(),
+                            resource: "https://mcp-signin.fixture.example.org/mcp".into(),
+                            server_url: "https://mcp-signin.fixture.example.org/mcp".into(),
+                        }
+                        .to_map(),
+                    ),
                 }),
             )
             .unwrap();
