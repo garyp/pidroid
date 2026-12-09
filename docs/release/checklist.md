@@ -20,6 +20,7 @@ when a step changes.
   `PIDROID_OPENAI_SIWC_CLIENT_ID` for the build and record the acceptance here: the client id, the OpenAI terms link
   read, and the date. Unset or empty, the method is compiled out (`scripts/release-check.sh` checks the `.so`).
   - Accepted: _(client id, terms link, date: owner)_
+- [ ] `PIDROID_MCP_CIMD_URL` unset unless the owner hosts a document (D1, owner item 1)
 - [ ] **Pixel items 38, 39, 39a and 40** (`ui/android/README.md`) are run and pass (F30, release-blocking). Item 40
   needs the build below.
 

@@ -192,7 +192,19 @@ pub struct AppConfig {
     /// Test-only: the sign-in overrides (plan Decision 5). `None` keeps the build's own values.
     #[cfg(feature = "test-hooks")]
     pub debug_sign_in: Option<DebugSignIn>,
+    /// Test-only: the CIMD URL an MCP sign-in presents instead of the build's
+    /// [`MCP_CIMD_URL`]. `None` keeps the build's own.
+    #[cfg(feature = "test-hooks")]
+    pub debug_mcp_cimd_url: Option<String>,
 }
+
+/// PiDroid's Client ID Metadata Document URL (MCP design D1): the build's
+/// `PIDROID_MCP_CIMD_URL`, unset (and empty) meaning none, so MCP sign-ins use DCR. Set it only
+/// once the owner hosts the document (owner item 1; `docs/release/checklist.md`).
+const MCP_CIMD_URL: Option<&str> = match option_env!("PIDROID_MCP_CIMD_URL") {
+    Some(v) if !v.is_empty() => Some(v),
+    _ => None,
+};
 
 /// Test-only sign-in overrides (plan Decision 5, F4).
 #[cfg(feature = "test-hooks")]
@@ -226,6 +238,8 @@ impl AppConfig {
             debug_suspend_report_timeout: None,
             #[cfg(feature = "test-hooks")]
             debug_sign_in: None,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_cimd_url: None,
         }
     }
 
@@ -267,6 +281,16 @@ impl AppConfig {
             return p;
         }
         own
+    }
+
+    /// The CIMD URL an MCP sign-in presents (design "Client identity" 2; D1): the test-hooks
+    /// override, else [`MCP_CIMD_URL`].
+    pub fn mcp_cimd_url(&self) -> Option<String> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(url) = &self.debug_mcp_cimd_url {
+            return Some(url.clone());
+        }
+        MCP_CIMD_URL.map(str::to_owned)
     }
 
     /// How long a sign-in waits for the browser.

@@ -3,6 +3,7 @@
 //! [`MCP_OAUTH_METHOD`] and the non-secret details of [`meta::McpMeta`] in its `meta`. Tokens
 //! never leave Rust; `mcp.json` holds only "this server signs in" ([`super::McpAuth::OAuth`]).
 
+pub mod client;
 pub mod discovery;
 pub mod meta;
 pub mod rules;
