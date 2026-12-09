@@ -394,9 +394,62 @@ async fn partial_pick_reads_picked() {
     .await;
     let ids: Vec<&str> = card.calendars.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["2", "3"], "only the calendars asked for");
-    out.unwrap();
+    let out = out.unwrap();
     let reads = calendar_calls(&device);
     assert_eq!(reads.last().unwrap()["calendarIds"], json!(["2"]));
+    // Review fix 1: the answer says calendar 3 was not read, so "no events" is not "free".
+    let (_, answer) = answer_json(&out);
+    assert_eq!(
+        answer["note"],
+        "Not read, because the user did not allow them: calendars 3. Their events are not in \
+         this answer; do not say anything about them without asking the user."
+    );
+    // A covered request has no such note.
+    let live = gate(&r.agent, "t1", json!([])).await;
+    let out = read(&r.agent, events(Some(&["2"])), Some(&live["lease"]))
+        .await
+        .unwrap();
+    assert!(answer_json(&out).1.get("note").is_none(), "{out}");
+    within("close", r.agent.close()).await.unwrap();
+}
+
+/// Review fix 2: Rust caps the rows at the request's `limit` (default 50) whatever Kotlin
+/// sends, and says it dropped some.
+#[tokio::test]
+async fn rows_over_limit_truncated() {
+    let many: Vec<Value> = (0..80)
+        .map(|i| timed(&(100 + i).to_string(), "2", "x"))
+        .collect();
+    let device = Arc::new(RecordingDevice::with_calendar(move |a| {
+        reply(a, many.clone(), calendars())
+    }));
+    let r = rig(device).await;
+    grant(&r.agent, &["2"]);
+    for (args, n) in [
+        (events(None), 50),
+        (
+            json!({"tool": "events", "from": "2027-01-07", "to": "2027-01-14", "limit": 5}),
+            5,
+        ),
+    ] {
+        let out = read(&r.agent, args, None).await.unwrap();
+        let (_, answer) = answer_json(&out);
+        assert_eq!(answer["events"].as_array().unwrap().len(), n);
+        assert_eq!(answer["events"][0]["eventId"], "100");
+        assert_eq!(answer["truncated"], true);
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["count"], n);
+    }
+    // Exactly the limit: nothing dropped, Kotlin's `false` stands.
+    let out = read(
+        &r.agent,
+        json!({"tool": "events", "from": "2027-01-07", "to": "2027-01-14", "limit": 80}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["truncated"], false);
+    assert_eq!(out["count"], 80);
     within("close", r.agent.close()).await.unwrap();
 }
 

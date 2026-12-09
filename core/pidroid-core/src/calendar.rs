@@ -426,6 +426,16 @@ pub const PERMISSION_ERROR: &str = "permission";
 pub const STALE_NOTE: &str = "Some calendars you allowed are gone or hidden; ask the user to \
      choose again in a new card.";
 
+/// The calendars a request named that the grant does not hold (a partial pick on the card):
+/// not read, and the answer says so, so "no events" is never read as "free".
+fn left_out_note(ids: &[String]) -> String {
+    format!(
+        "Not read, because the user did not allow them: calendars {}. Their events are not in \
+         this answer; do not say anything about them without asking the user.",
+        ids.join(", ")
+    )
+}
+
 /// What a private or confidential event's title reads (D5).
 const PRIVATE_TITLE: &str = "Private event";
 /// Longest `timeZone`, in characters.
@@ -749,13 +759,16 @@ pub fn shape_reply(
     shape_answer(tool, reply, set, None)
 }
 
-/// [`shape_reply`], with the request's `range` (`from`, `to`) for an `events` or `search`
-/// answer (G8: only when the request gave both).
+/// [`shape_reply`] for the request whose (validated) `args` are `request`. For an `events` or
+/// `search` answer: at most its `limit` rows ([`DEFAULT_ROWS`] when it gave none; without a
+/// request, [`MAX_ROWS`]), `truncated` when Rust drops any; its `range` (`from`, `to`; G8: only
+/// when it gave both); and a note naming the calendars it asked for that the grant does not
+/// hold, which were not read.
 pub(crate) fn shape_answer(
     tool: CalendarTool,
     reply: &Value,
     set: &CalendarSet,
-    range: Option<(&str, &str)>,
+    request: Option<&Value>,
 ) -> Result<CalendarAnswer, String> {
     if !reply.is_object() {
         return Err("the calendar reply is not an object".into());
@@ -771,25 +784,50 @@ pub(crate) fn shape_answer(
             Ok(fit(body, "calendars", rows, false, false))
         }
         CalendarTool::Events | CalendarTool::Search => {
-            let rows: Vec<Value> = reply
+            let text = |key: &str| request.and_then(|r| r.get(key)).and_then(Value::as_str);
+            let limit = match request {
+                Some(r) => r
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map_or(DEFAULT_ROWS, |n| usize::try_from(n).unwrap_or(MAX_ROWS)),
+                None => MAX_ROWS,
+            }
+            .min(MAX_ROWS);
+            let mut rows: Vec<Value> = reply
                 .get("events")
                 .and_then(Value::as_array)
                 .ok_or("the calendar reply has no events")?
                 .iter()
                 .filter_map(|e| event_row(e, set, false))
-                .take(MAX_ROWS)
+                .take(limit + 1)
                 .collect();
-            if let Some((from, to)) = range {
+            // Rust trusts no count of Kotlin's: a row past the limit is dropped, and said so.
+            let over = rows.len() > limit;
+            rows.truncate(limit);
+            if let (Some(from), Some(to)) = (text("from"), text("to")) {
                 body.insert("range".into(), serde_json::json!({"from": from, "to": to}));
+            }
+            let mut notes = Vec::new();
+            let left_out: Vec<String> = request
+                .and_then(requested_ids)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| !set.0.contains_key(id))
+                .collect();
+            if !left_out.is_empty() {
+                notes.push(left_out_note(&left_out));
             }
             let stale = reply
                 .get("missing")
                 .and_then(Value::as_array)
                 .is_some_and(|m| !m.is_empty());
             if stale {
-                body.insert("note".into(), STALE_NOTE.into());
+                notes.push(STALE_NOTE.to_owned());
             }
-            let truncated = reply.get("truncated").and_then(Value::as_bool) == Some(true);
+            if !notes.is_empty() {
+                body.insert("note".into(), notes.join(" ").into());
+            }
+            let truncated = over || reply.get("truncated").and_then(Value::as_bool) == Some(true);
             Ok(fit(body, "events", rows, truncated, true))
         }
         CalendarTool::Event => {

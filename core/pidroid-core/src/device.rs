@@ -614,8 +614,8 @@ impl DeviceHost {
         let args = calendar::platform_args(&p.args, &ids);
         let reply = self.calendar_device(&p.device, &args)?;
         let text = |key: &str| p.args.get(key).and_then(Value::as_str);
-        let range = text("from").zip(text("to"));
-        let answer = calendar::shape_answer(tool, &reply, &set, range).map_err(device_failed)?;
+        let answer =
+            calendar::shape_answer(tool, &reply, &set, Some(&p.args)).map_err(device_failed)?;
         self.broker.audit(AuditEvent {
             ext: Some(p.ext.clone()),
             kind: AuditKind::CalendarRead {
