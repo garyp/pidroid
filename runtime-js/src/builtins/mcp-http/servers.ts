@@ -168,6 +168,9 @@ export class McpConnection {
   /** The last `mcp_unauthorized` asked, while a call may still be waiting for its answer. */
   private asking?: Promise<unknown>;
 
+  /** `mcp_unauthorized` asked once a call found the connection closed with no answer pending (`callTool`). */
+  private askedAfterClose?: Promise<unknown>;
+
   /** `unauthorized` asks Rust about a 401; it is used only for an entry with `auth: "oauth"` that is not Anytype's. */
   constructor(
     readonly entry: McpServerEntry,
@@ -176,9 +179,14 @@ export class McpConnection {
     private readonly unauthorized?: AskUnauthorized,
   ) {}
 
+  /** Whether this is a signed-in server whose 401s (and 403 `insufficient_scope`) ask Rust; never Anytype's. */
+  private get asksRust(): boolean {
+    return this.entry.auth === "oauth" && this.entry.kind !== "anytype" && this.unauthorized !== undefined;
+  }
+
   /** The transport's `AuthProvider`: only a signed-in server's (the Anytype amendment: never Anytype's). */
   private authProvider(): AuthProvider | undefined {
-    if (this.entry.auth !== "oauth" || this.entry.kind === "anytype" || this.unauthorized === undefined) return undefined;
+    if (!this.asksRust || this.unauthorized === undefined) return undefined;
     const unauthorized = this.unauthorized;
     const ask: AskUnauthorized = server => {
       const answer = unauthorized(server);
@@ -220,11 +228,27 @@ export class McpConnection {
       // Rust drops a server that needs a sign-in (`mcpChanged`), which may close the connection under the call before
       // Rust's answer arrives: the agent gets the sign-in text either way.
       if (this.closed && this.asking !== undefined) await this.asking.catch(() => undefined);
+      // Or before the transport asked at all: egress marks a 403 `insufficient_scope` itself, so Rust's nudge can
+      // close the connection before the 403 reaches `onUnauthorized` (review I1). Rust answers from its own record.
+      if (this.closed && this.signInText === undefined && this.asking === undefined) await this.askAfterClose();
       if (this.signInText !== undefined && (error instanceof McpSignInNeededError || this.closed)) {
         throw new McpSignInNeededError(this.signInText);
       }
       throw error;
     }
+  }
+
+  /** Asks `mcp_unauthorized` once for this closed connection; a `{retry: false, text}` answer sets the sign-in text. */
+  private askAfterClose(): Promise<unknown> {
+    if (!this.asksRust || this.unauthorized === undefined) return Promise.resolve();
+    const unauthorized = this.unauthorized;
+    this.askedAfterClose ??= unauthorized(this.entry.name).then(
+      answer => {
+        if (answer.retry !== true && typeof answer.text === "string" && answer.text !== "") this.signInText = answer.text;
+      },
+      () => undefined,
+    );
+    return this.askedAfterClose;
   }
 
   private async callToolOn(

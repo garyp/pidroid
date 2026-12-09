@@ -1171,7 +1171,19 @@ async fn insufficient_scope_never_renews() {
     e.mock.arm_mcp_oauth(McpOAuthArm::InsufficientScope);
     let k = lease(&e, "s", "hi").await;
     assert_eq!(call_raw(&e, &sid, &k, "hi").await.0, 403);
-    assert_eq!(unauthorized(&e, "s").await.unwrap(), needs_user());
+    // Egress marked it itself, before anything asks (review I1: Rust's nudge may drop the server
+    // before the 403 reaches the runtime, which then asks after the close).
+    assert_eq!(
+        e.mcp.auth_state("s"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::MoreAccess))
+    );
+    // The answer's text is the runtime's tool error, word for word (the end-to-end turn:
+    // `mcp_http::agent_sees_more_access_text`); asked again, the same.
+    for _ in 0..2 {
+        let answer = unauthorized(&e, "s").await.unwrap();
+        assert_eq!(answer, needs_user());
+        assert_eq!(answer["text"], SIGN_IN_TEXT);
+    }
     assert_eq!(refreshes(&e), 0);
     assert_eq!(
         e.mcp.auth_state("s"),

@@ -1290,10 +1290,38 @@ async fn oauth_entry_has_auth_field() {
 
 /// Plan Task 11: a signed-in server refuses its token and no renewal is possible (no refresh
 /// token). The turn's call of its tool gets Rust's sign-in text as the tool error, and the
-/// runtime drops the server at once (Rust's `mcpChanged` nudge), not at its next configuration
-/// read: it is not listed afterwards.
+/// runtime drops the server at once: it is not listed afterwards.
 #[tokio::test]
 async fn agent_sees_sign_in_text() {
+    agent_sees_text(
+        |docs| docs.set_bearer(Some("another-token".into())),
+        "sign-in-again",
+    )
+    .await;
+}
+
+/// Task 11 review I1: a 403 `insufficient_scope` on the call. Egress marks the server itself,
+/// and Rust's nudge may drop it before the 403 reaches the runtime's `AuthProvider`: the tool
+/// error is the sign-in text all the same, and the server is not listed afterwards.
+#[tokio::test]
+async fn agent_sees_more_access_text() {
+    agent_sees_text(
+        |docs| {
+            docs.set_call_challenge(Some((
+                403,
+                r#"Bearer error="insufficient_scope", scope="mcp.write""#.into(),
+            )))
+        },
+        "more-access",
+    )
+    .await;
+}
+
+/// A signed-in `docs` (its token stored with no refresh token, its read-only tools allowed),
+/// which `refuse` then makes refuse the turn's call of `echo`. The turn's tool error is Rust's
+/// sign-in text, Settings shows `need`, and the runtime drops the server at once (Rust's
+/// `mcpChanged` nudge), not at its next configuration read.
+async fn agent_sees_text(refuse: impl FnOnce(&McpTestServer), need: &str) {
     use pidroid_core::egress::{AuthSlot, SecretBinding};
     use pidroid_core::secrets::{Credential, OAuthCredential};
     const ACCESS: &str = "mcp-access-test";
@@ -1349,8 +1377,7 @@ async fn agent_sees_sign_in_text() {
         }
     })
     .await;
-    // The server stops accepting the token.
-    docs.set_bearer(Some("another-token".into()));
+    refuse(&docs);
     assert_eq!(submit(&app, "echo hi").await, SubmitOutcome::Answered);
     assert!(calls_of(&docs, "echo").is_empty());
     let results = tool_results(&app).await;
@@ -1362,7 +1389,7 @@ async fn agent_sees_sign_in_text() {
     let s = one(&app, "docs").await;
     assert_eq!(
         (s.state.as_str(), s.sign_in_need.as_deref()),
-        ("sign-in-needed", Some("sign-in-again"))
+        ("sign-in-needed", Some(need))
     );
     assert_eq!(mcp_config(&app).await, json!({"servers": []}));
     // The runtime dropped it.

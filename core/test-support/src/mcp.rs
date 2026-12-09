@@ -65,6 +65,8 @@ struct Shared {
     session: Mutex<Option<String>>,
     sessions_issued: Mutex<u64>,
     status: Mutex<Option<u16>>,
+    /// Every `tools/call` answers this status with this `WWW-Authenticate` ([`McpTestServer::set_call_challenge`]).
+    call_challenge: Mutex<Option<(u16, String)>>,
     /// While `true`, a `tools/call` is recorded and then waits before it is answered.
     hold: tokio::sync::watch::Sender<bool>,
     /// The bearer token required: the config's `require_bearer`, until [`McpTestServer::set_bearer`].
@@ -94,6 +96,7 @@ impl McpTestServer {
             session: Mutex::new(None),
             sessions_issued: Mutex::new(0),
             status: Mutex::new(None),
+            call_challenge: Mutex::new(None),
             hold: tokio::sync::watch::Sender::new(false),
             origin_rejections: Mutex::new(0),
         });
@@ -198,6 +201,12 @@ impl McpTestServer {
     /// Every request answers `status` (an empty body) until called with `None`.
     pub fn set_status(&self, status: Option<u16>) {
         *self.shared.status.lock().unwrap() = status;
+    }
+
+    /// Every `tools/call` (recorded, not run) answers `status` with `WWW-Authenticate: <challenge>` and an empty
+    /// body until called with `None`: e.g. a 403 `insufficient_scope` step-up.
+    pub fn set_call_challenge(&self, answer: Option<(u16, String)>) {
+        *self.shared.call_challenge.lock().unwrap() = answer;
     }
 }
 
@@ -397,6 +406,16 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
     }
     if !session_ok {
         return reply(404, None, String::new());
+    }
+    if method == "tools/call" {
+        if let Some((status, challenge)) = sh.call_challenge.lock().unwrap().clone() {
+            let mut r = reply(status, None, String::new());
+            r.headers_mut().insert(
+                "www-authenticate",
+                challenge.parse().expect("valid challenge"),
+            );
+            return r;
+        }
     }
     match method {
         "ping" => message(false, result(&id, json!({}))),

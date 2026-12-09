@@ -864,3 +864,65 @@ test("bundle_has_no_oauth_code", async () => {
   const imports = Object.values(meta.outputs).flatMap(o => o.imports ?? []).map(i => i.path);
   assert.ok(!imports.some(p => p === "node:http" || p === "http"), JSON.stringify(imports));
 });
+
+test("insufficient_scope_gets_text_even_when_dropped_first", async () => {
+  // Task 11 review I1: egress marks a 403 `insufficient_scope` itself, so Rust's `mcpChanged` can close the connection
+  // before the transport hands the 403 to `onUnauthorized`. The call still ends with Rust's text, asked once.
+  const insufficient = () =>
+    new Response(null, { status: 403, headers: { "www-authenticate": 'Bearer error="insufficient_scope", scope="mcp.write"' } });
+  const toolError = async c => {
+    const reg = m.mcpTool({
+      server: "docs",
+      tool: tool("echo"),
+      name: "mcp__docs__echo",
+      connection: c,
+      namer: m.createCallNamingFetch(async () => new Response(null, { status: 500 })),
+      saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+    });
+    return (await run(reg, { text: "x" })).r;
+  };
+  const expected = { output: [{ type: "text", text: SIGN_IN_TEXT }], details: { server: "docs", tool: "echo" }, isError: true };
+
+  // The ordinary order: the 403 reaches `onUnauthorized`.
+  const s1 = mcpServer();
+  const h1 = fakeHost({ retry: false, text: SIGN_IN_TEXT });
+  const c1 = new m.McpConnection(entry({ auth: "oauth" }), async (input, init) => {
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) return insufficient();
+    return s1.fetch(input, init);
+  }, () => {}, h1.ask);
+  await c1.connect();
+  assert.deepEqual(await toolError(c1), expected);
+  assert.deepEqual(h1.asked, ["docs"]);
+
+  // Dropped first: the connection closes while the 403 is on its way.
+  const s2 = mcpServer();
+  const h2 = fakeHost({ retry: false, text: SIGN_IN_TEXT });
+  let c2;
+  c2 = new m.McpConnection(entry({ auth: "oauth" }), async (input, init) => {
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) {
+      await c2.close();
+      return insufficient();
+    }
+    return s2.fetch(input, init);
+  }, () => {}, h2.ask);
+  await c2.connect();
+  assert.deepEqual(await toolError(c2), expected);
+  // Asked after the close (and again by the transport if the 403 still reaches it: Rust's answer is the same).
+  assert.ok(h2.asked.length >= 1 && h2.asked.every(x => x === "docs"), JSON.stringify(h2.asked));
+
+  // A server that is not signed in never asks, closed or not.
+  const s3 = mcpServer();
+  const h3 = fakeHost({ retry: false, text: SIGN_IN_TEXT });
+  let c3;
+  c3 = new m.McpConnection(entry(), async (input, init) => {
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) {
+      await c3.close();
+      return insufficient();
+    }
+    return s3.fetch(input, init);
+  }, () => {}, h3.ask);
+  await c3.connect();
+  // pi-mcp's own close error, as before.
+  await assert.rejects(toolError(c3), /MCP connection closed/);
+  assert.deepEqual(h3.asked, []);
+});
