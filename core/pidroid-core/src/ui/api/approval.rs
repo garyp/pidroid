@@ -27,6 +27,22 @@ pub async fn answer_approval(
     .await
 }
 
+/// Answers calendar card `id`'s picker: allows the calendars `calendar_ids` (ids on the card)
+/// for `scope`, minting one `device:calendar.read` grant of just those (`Once`: for this call).
+/// `invalid` for a card without a picker, no calendar, or one not on the card; a second answer
+/// is `already_answered`. Deny is [`answer_approval`] with `allow` false.
+pub async fn answer_calendar_approval(
+    id: String,
+    scope: UiScope,
+    calendar_ids: Vec<String>,
+) -> Result<(), UiError> {
+    run(|app| async move {
+        app.answer_calendar_approval(&id, scope.into(), calendar_ids)
+            .await
+    })
+    .await
+}
+
 /// The broker's answer for a card's button. The site and site-and-subdomains buttons never
 /// answer Once (W3 C4): with Once selected they answer for 1 hour, which the card states with
 /// its `site_label` and `domain_label` ([`crate::broker::SITE_FOR_HOUR`],

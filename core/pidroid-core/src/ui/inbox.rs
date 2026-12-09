@@ -8,7 +8,7 @@ use crate::broker::capability::{card_details, Capability, CapabilityRequest, Mod
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Target};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
-use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
+use crate::ui::api::types::{UiApproval, UiCalendarChoice, UiField, UiGrant, UiNotice};
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -296,6 +296,17 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
+        calendars: p
+            .calendars
+            .iter()
+            .map(|c| UiCalendarChoice {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                account: c.account.clone(),
+                selected: c.selected,
+                free_busy: c.free_busy,
+            })
+            .collect(),
     }
 }
 

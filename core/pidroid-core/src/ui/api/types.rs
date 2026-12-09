@@ -334,6 +334,26 @@ pub struct UiApproval {
     /// Rust's line for [`UiApproval::uses_keys`], shown under the request fields; `None`
     /// without keys.
     pub keys_note: Option<String>,
+    /// A calendar read's picker (Phase 6 P5): the calendars to choose from, in Rust's order,
+    /// the ones `selected` shown checked; answered by `answer_calendar_approval`. Empty for
+    /// every other card.
+    pub calendars: Vec<UiCalendarChoice>,
+}
+
+/// One calendar on a calendar card's picker: Rust's list (Kotlin's `list`, cut and stripped
+/// of control characters before it reaches a card), never the agent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCalendarChoice {
+    /// Android's calendar id, which the answer names.
+    pub id: String,
+    pub name: String,
+    /// The account the calendar belongs to, shown under its name.
+    pub account: String,
+    /// Whether the picker shows it checked.
+    pub selected: bool,
+    /// The device shows only this calendar's free and busy times (an access level below 200);
+    /// the picker says so and starts it unchecked.
+    pub free_busy: bool,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.
@@ -345,8 +365,9 @@ pub struct UiNotice {
     /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
     /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
     /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
-    /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded` or `McpSignInNeeded` (which can
-    /// sign in to [`UiNotice::mcp_server`]).
+    /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
+    /// sign in to [`UiNotice::mcp_server`]) or `CalendarAccessOff` (Android's calendar
+    /// permission is off; no action: the user turns it on in Settings → Calendar).
     pub kind: String,
     pub title: String,
     pub body: String,

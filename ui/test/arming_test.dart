@@ -69,6 +69,7 @@ UiApproval resent(UiApproval a, {String? what}) => UiApproval(
   siteLabel: a.siteLabel,
   domainLabel: a.domainLabel,
   usesKeys: [...a.usesKeys],
+  calendars: [...a.calendars],
   keysNote: a.keysNote,
 );
 

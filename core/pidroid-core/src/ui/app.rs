@@ -1188,6 +1188,32 @@ impl App {
         res
     }
 
+    /// Answers calendar card `id`'s picker ([`ApprovalChannel::answer_calendars`]): allows the
+    /// calendars `ids` for `scope`, then delivers the answer to the parked read. Reopens and
+    /// resumes a closed agent as [`App::answer_approval`] does.
+    pub async fn answer_calendar_approval(
+        &self,
+        id: &str,
+        scope: GrantScope,
+        ids: Vec<String>,
+    ) -> Result<(), AppError> {
+        let (slot, reopened) = self.slot_reopened().await;
+        let res = match self.running(&slot) {
+            Ok(agent) => Ok(agent
+                .approvals()
+                .answer_calendars(&ApprovalId(id.to_owned()), scope, &ids)
+                .await?),
+            Err(e) => Err(e),
+        };
+        drop(slot);
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        res
+    }
+
     async fn answer_approval_in(
         &self,
         slot: &Option<Agent>,

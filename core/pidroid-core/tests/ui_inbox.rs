@@ -15,6 +15,7 @@ use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec, Target};
+use pidroid_core::device::RecordingDevice;
 use pidroid_core::mcp::{McpAuthState, McpNeed};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::providers::{builtin, builtin_binding, secret_name};
@@ -897,5 +898,212 @@ async fn sign_in_notice_goes_with_its_need() {
         v
     };
     assert_eq!(open, [0, 0, 0, 1], "{names:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Calendars 2 `Work`, 3 `Personal` and 4 `Shared` (free/busy, so unchecked).
+fn calendar_device() -> Arc<RecordingDevice> {
+    let calendar = |id: &str, name: &str, access: i64| {
+        json!({
+            "id": id, "name": name, "account": "me@example.org", "accountType": "LOCAL",
+            "color": -13_408_564, "primary": id == "2", "accessLevel": access, "visible": true,
+        })
+    };
+    Arc::new(RecordingDevice::with_calendar(move |args| {
+        Ok(match args["tool"].as_str() {
+            Some("list") => json!({
+                "calendars": [calendar("2", "Work", 700), calendar("3", "Personal", 700),
+                              calendar("4", "Shared", 100)],
+                "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin",
+            }),
+            _ => json!({
+                "events": [], "truncated": false, "missing": [],
+                "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin",
+            }),
+        })
+    }))
+}
+
+/// A running app whose device has a calendar.
+async fn calendar_app(dir: &Path, server: &ScriptedServer) -> Arc<App> {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.device = Some(calendar_device());
+    running_with(cfg).await.0
+}
+
+/// A calendar read of task `t1`: it files a card and waits on it. The read's result.
+async fn calendar_read(app: &App) -> Result<Value, String> {
+    app.with_agent(async |a| {
+        let gate = json!({"taskId": "t1", "tool": "calendar_events", "requests": []});
+        let live = a
+            .debug_host_call("broker_check", Message::json(gate.to_string()))
+            .await
+            .unwrap();
+        let live: Value = serde_json::from_str(&live.json).unwrap();
+        assert_eq!(live["verdict"], "allow", "{live}");
+        let call = json!({
+            "ext": "device", "op": "calendar.read", "call": live["lease"],
+            "args": {"tool": "events", "from": "2027-01-07", "to": "2027-01-14"},
+        });
+        a.debug_host_call("device_call", Message::json(call.to_string()))
+            .await
+            .map(|m| serde_json::from_str(&m.json).unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+/// P14: the calendar card's line, its `range` field and its picker in the card's order.
+#[tokio::test]
+async fn calendar_card_fields() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = calendar_app(dir.path(), &server).await;
+    let seen = async {
+        let card = one_approval(&app).await.approvals[0].clone();
+        app.answer_calendar_approval(&card.id, GrantScope::Once, vec!["2".into()])
+            .await
+            .unwrap();
+        card
+    };
+    let (_, card) = tokio::join!(
+        within("the read", calendar_read(&app)),
+        within("card", seen)
+    );
+    assert_eq!(
+        card.what,
+        "calendar_events wants to read your calendar (events)"
+    );
+    let fields: Vec<(&str, &str)> = card
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.value.as_str()))
+        .collect();
+    assert!(fields.iter().any(|(n, _)| *n == "range"), "{fields:?}");
+    let picker: Vec<(&str, &str, &str, bool, bool)> = card
+        .calendars
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.name.as_str(),
+                c.account.as_str(),
+                c.selected,
+                c.free_busy,
+            )
+        })
+        .collect();
+    assert_eq!(
+        picker,
+        [
+            ("2", "Work", "me@example.org", true, false),
+            ("3", "Personal", "me@example.org", true, false),
+            ("4", "Shared", "me@example.org", false, true),
+        ]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Every other card has no picker.
+#[tokio::test]
+async fn other_cards_have_no_calendars() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    park(&app).await;
+    let inbox = one_approval(&app).await;
+    assert!(inbox.approvals[0].calendars.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// P5: the picker's answer grants the picked calendars only, in the answer's scope, and the
+/// parked read goes on; a second answer is refused.
+#[tokio::test]
+async fn answer_calendar_approval_grants_picked() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = calendar_app(dir.path(), &server).await;
+    let answered = async {
+        let card = one_approval(&app).await.approvals[0].clone();
+        within(
+            "answer",
+            app.answer_calendar_approval(&card.id, GrantScope::OneHour, vec!["2".into()]),
+        )
+        .await
+        .unwrap();
+        card
+    };
+    let (read, card) = tokio::join!(within("the read", calendar_read(&app)), answered);
+    read.unwrap();
+    let grants = app.grants().await.unwrap();
+    let calendar: Vec<(&str, &str, &str)> = grants
+        .iter()
+        .filter(|g| g.capability == "device:calendar.read")
+        .map(|g| (g.target.as_str(), g.mode.as_str(), g.scope.as_str()))
+        .collect();
+    assert_eq!(calendar, [("Calendar: Work", "allow", "1h")]);
+    let again = app
+        .answer_calendar_approval(&card.id, GrantScope::OneHour, vec!["2".into()])
+        .await;
+    assert!(again.is_err(), "{again:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A pick with no calendar, or one that is not on the card, grants nothing and leaves the card.
+#[tokio::test]
+async fn answer_calendar_approval_refuses_bad_picks() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = calendar_app(dir.path(), &server).await;
+    let refused = async {
+        let card = one_approval(&app).await.approvals[0].clone();
+        for ids in [vec![], vec!["9".to_owned()]] {
+            let res = app
+                .answer_calendar_approval(&card.id, GrantScope::OneHour, ids)
+                .await;
+            assert!(res.is_err(), "{res:?}");
+        }
+        assert_eq!(app.watch_inbox().borrow().approvals.len(), 1);
+        assert!(app.grants().await.unwrap().is_empty());
+        // Deny, so the parked read ends.
+        app.answer_approval(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+            .await
+            .unwrap();
+    };
+    let (read, ()) = tokio::join!(
+        within("the read", calendar_read(&app)),
+        within("refused", refused)
+    );
+    assert!(read.unwrap_err().starts_with("CapabilityDenied"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// P18, Copy: the `CalendarAccessOff` notice's text, with no action.
+#[tokio::test]
+async fn calendar_access_off_notice_text() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    store
+        .add_notice(NoticeKind::CalendarAccessOff, json!({}))
+        .unwrap();
+    drop(store);
+    let mut inbox = app.watch_inbox();
+    let inbox = until("the notice", &mut inbox, |i: &Arc<UiInbox>| {
+        i.notices.iter().any(|n| n.kind == "CalendarAccessOff")
+    })
+    .await;
+    let n = inbox
+        .notices
+        .iter()
+        .find(|n| n.kind == "CalendarAccessOff")
+        .unwrap();
+    assert_eq!(n.title, "Calendar access is off");
+    assert_eq!(
+        n.body,
+        "The agent tried to read your calendar. Turn it on in Settings → Calendar."
+    );
+    assert!(n.capability.is_none() && n.extension.is_none() && n.mcp_server.is_none());
     within("shutdown", app.shutdown()).await.unwrap();
 }

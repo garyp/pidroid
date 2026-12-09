@@ -104,6 +104,7 @@ void main() {
       siteAllowed: false,
       localNetwork: false,
       usesKeys: const [],
+      calendars: const [],
     );
     await pumpInbox(
       tester,
