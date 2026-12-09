@@ -74,4 +74,10 @@ class UserStopTest {
         val childOnly = listOf(ExitRecord(REASON_OTHER, 300, null, processName = "$app:runtime"))
         assertEquals(false to 100L, UserStop.decide(childOnly, lastSeenMs = 100, pausedNow = false, mainProcess = app))
     }
+
+    @Test
+    fun unreadableStartRecordsReadAsNull() {
+        assertEquals(true, UserStop.readOrNull { true })
+        assertEquals(null, UserStop.readOrNull<Boolean> { throw IllegalStateException("bad parcel") })
+    }
 }
