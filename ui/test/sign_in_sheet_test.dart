@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/settings/sign_in_sheet.dart';
 import 'package:pidroid/src/rust/ui/api.dart' show UiError;
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
 
 import 'fake_gateway.dart';
 
@@ -52,6 +53,52 @@ Future<void> _open(
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
 }
+
+/// A page whose button runs [startMcpSignIn] for `docs`.
+Future<void> _openMcp(
+  WidgetTester tester,
+  FakeGateway gateway,
+  FakeHost host,
+) async {
+  tester.view.physicalSize = const Size(800, 1600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => startMcpSignIn(context, gateway, host, 'docs'),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('open'));
+  // The progress indicator never settles: pump the finding sheet in.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+const _finding = "Finding docs's sign-in page…";
+const _confirm = 'Sign in to docs at as.test?';
+
+/// Pumps the confirm sheet in, then [after] more.
+Future<void> _toConfirm(WidgetTester tester, {Duration? after}) async {
+  // The start answers (no delay set), the finding sheet leaves, the confirm sheet slides in.
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+  expect(find.text(_confirm), findsOneWidget);
+  if (after != null) {
+    await tester.pump(after);
+    await tester.pump();
+  }
+}
+
+/// Past the arming delay, with frames to see the card fully shown.
+const _armed = Duration(milliseconds: 700);
 
 void main() {
   testWidgets('waiting_text_and_cancel', (tester) async {
@@ -178,5 +225,152 @@ void main() {
     await _open(tester, gateway, host, []);
     await tester.pumpWidget(const SizedBox());
     expect(host.calls, contains('endSignIn'));
+  });
+
+  testWidgets('finding_then_confirm_then_waiting', (tester) async {
+    final gateway = FakeGateway()..mcpSignInDelay = const Duration(seconds: 3);
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    expect(gateway.calls, contains('startMcpSignIn(docs)'));
+    expect(find.text(_finding), findsOneWidget);
+    expect(find.text(_confirm), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(_finding), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await _toConfirm(tester, after: _armed);
+    expect(find.text(_finding), findsNothing);
+    expect(find.text('PiDroid opens as.test in your browser.'), findsOneWidget);
+    expect(gateway.calls, contains('watchSignIn(mcp-signin-1)'));
+    expect(host.calls.where((c) => c.startsWith('openSignIn')), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      host.calls,
+      contains('openSignIn(https://as.test/authorize?client_id=x, docs)'),
+    );
+    expect(find.text(_confirm), findsNothing);
+    expect(find.text('Waiting for docs in your browser…'), findsOneWidget);
+    gateway.signInStates.add(
+      const UiSignInState(
+        phase: UiSignInPhase.done,
+        message: 'Signed in to docs.',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting for docs in your browser…'), findsNothing);
+    expect(find.text('Signed in to docs.'), findsOneWidget);
+  });
+
+  testWidgets('start_failure_shows_rust_text', (tester) async {
+    final gateway = FakeGateway()
+      ..mcpSignInError = const UiError(
+        code: 'failed',
+        message: 'Sign-in failed: docs does not say where to sign in',
+      );
+    await _openMcp(tester, gateway, FakeHost());
+    await tester.pumpAndSettle();
+    expect(find.text(_finding), findsNothing);
+    expect(find.text(_confirm), findsNothing);
+    expect(
+      find.text('Sign-in failed: docs does not say where to sign in'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('cancel_while_finding', (tester) async {
+    final gateway = FakeGateway()..mcpSignInDelay = const Duration(seconds: 30);
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    expect(find.text(_finding), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('cancelMcpSignInStart'));
+    expect(find.text(_finding), findsNothing);
+    expect(find.text(_confirm), findsNothing);
+    expect(find.text('Sign-in cancelled.'), findsOneWidget);
+    expect(host.calls, isEmpty);
+    // The fake's start timer has nothing left to do.
+    await tester.pump(const Duration(seconds: 30));
+  });
+
+  testWidgets('confirm_cancel_cancels_session', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await _toConfirm(tester, after: _armed);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls,
+      contains('cancelSignIn(mcp-signin-1, noBrowser: false)'),
+    );
+    expect(find.text(_confirm), findsNothing);
+    expect(host.calls.where((c) => c.startsWith('openSignIn')), isEmpty);
+    expect(find.text('Sign-in cancelled.'), findsOneWidget);
+  });
+
+  testWidgets('confirm_continue_armed_after_delay', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await _toConfirm(tester);
+    // Before Arming.delay: the tap does nothing.
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    expect(find.text(_confirm), findsOneWidget);
+    expect(host.calls.where((c) => c.startsWith('openSignIn')), isEmpty);
+    await tester.pump(Arming.delay);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    expect(host.calls.where((c) => c.startsWith('openSignIn')), hasLength(1));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Waiting for docs in your browser…'), findsOneWidget);
+  });
+
+  testWidgets('confirm_sheet_holds_shield', (tester) async {
+    // Released on cancel.
+    var gateway = FakeGateway()..mcpSignInDelay = const Duration(seconds: 1);
+    var host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    expect(find.text(_finding), findsOneWidget);
+    expect(host.shieldCalls, isEmpty, reason: 'not while finding');
+    await tester.pump(const Duration(seconds: 1));
+    await _toConfirm(tester, after: _armed);
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
+
+    // Released on pop (Continue): the waiting sheet holds none.
+    await tester.pumpWidget(const SizedBox());
+    gateway = FakeGateway();
+    host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await _toConfirm(tester, after: _armed);
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Waiting for docs in your browser…'), findsOneWidget);
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
+
+    // Released on Back, which cancels the session.
+    await tester.pumpWidget(const SizedBox());
+    gateway = FakeGateway();
+    host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await _toConfirm(tester);
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    await nav.maybePop();
+    await tester.pumpAndSettle();
+    expect(find.text(_confirm), findsNothing);
+    expect(
+      gateway.calls,
+      contains('cancelSignIn(mcp-signin-1, noBrowser: false)'),
+    );
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
 }

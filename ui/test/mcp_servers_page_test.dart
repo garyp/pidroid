@@ -24,6 +24,8 @@ UiMcpServer server(
   String? shown = 'digest-1',
   String? authKind,
   String? clientId,
+  String? authHost,
+  String? signInNeed,
 }) => UiMcpServer(
   name: name,
   url: 'https://$name.example/mcp',
@@ -44,6 +46,8 @@ UiMcpServer server(
   kind: 'http',
   authKind: authKind ?? (hasToken ? 'token' : 'none'),
   clientId: clientId,
+  authHost: authHost,
+  signInNeed: signInNeed,
 );
 
 /// A tool that runs without asking now (`autoAllowed`: Rust's verdict).
@@ -382,6 +386,8 @@ void main() {
     await tester.tap(find.text('Add server'));
     await tester.pumpAndSettle();
     expect(find.text('Add MCP server'), findsOneWidget);
+    await tester.tap(find.text('Token'));
+    await tester.pumpAndSettle();
     expect(find.text('Authorization'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Name'), 'weather');
     await tester.enterText(
@@ -552,5 +558,145 @@ void main() {
     gateway.mcpServersController.addError(StateError('late'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  /// Phase 5 P6: an OAuth server's state lines and actions.
+  List<UiMcpServer> signInServers() => [
+    server(
+      'new',
+      state: 'sign-in-needed',
+      authKind: 'oauth',
+      signInNeed: 'sign-in',
+    ),
+    server(
+      'expired',
+      state: 'sign-in-needed',
+      authKind: 'oauth',
+      authHost: 'as.test',
+      signInNeed: 'sign-in-again',
+    ),
+    server(
+      'scope',
+      state: 'sign-in-needed',
+      authKind: 'oauth',
+      hasToken: true,
+      authHost: 'as.test',
+      signInNeed: 'more-access',
+    ),
+    server(
+      'docs',
+      tools: [readTool],
+      authKind: 'oauth',
+      hasToken: true,
+      authHost: 'as.test',
+    ),
+  ];
+
+  testWidgets('state_lines_per_need', (tester) async {
+    final gateway = FakeGateway()..nextMcpServers = signInServers();
+    await pumpPage(tester, gateway);
+    expect(find.text('Sign in needed'), findsOneWidget);
+    expect(find.text('Sign in again'), findsOneWidget);
+    expect(find.text('Needs more access'), findsOneWidget);
+    expect(find.text('Connected · 1 tool'), findsOneWidget);
+    // Only beside a usable sign-in's connection line.
+    expect(find.text('Signed in at as.test'), findsOneWidget);
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(
+      y(find.text('Signed in at as.test')),
+      greaterThan(y(find.text('Connected · 1 tool'))),
+    );
+  });
+
+  testWidgets('sign_in_actions_per_need', (tester) async {
+    final gateway = FakeGateway()..nextMcpServers = signInServers();
+    await pumpPage(tester, gateway);
+    Future<void> view(String name, List<String> want, List<String> not) async {
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+      Finder button(String text) => find.ancestor(
+        of: find.text(text),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      );
+      for (final w in want) {
+        expect(button(w), findsOneWidget, reason: '$name: $w');
+      }
+      for (final n in not) {
+        expect(button(n), findsNothing, reason: '$name: $n');
+      }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+
+    await view('new', ['Sign in'], ['Sign in again', 'Sign out']);
+    await view('expired', ['Sign in again', 'Sign out'], ['Sign in']);
+    await view('scope', ['Sign in again', 'Sign out'], ['Sign in']);
+    await view('docs', ['Sign out'], ['Sign in', 'Sign in again']);
+  });
+
+  testWidgets('sign_out_dialog_text', (tester) async {
+    final gateway = FakeGateway()..nextMcpServers = signInServers();
+    await pumpPage(tester, gateway);
+    await tester.tap(find.text('docs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Sign out of docs? Its tools stop working until you sign in again.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.where((c) => c.startsWith('signOutMcpServer')),
+      isEmpty,
+    );
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('signOutMcpServer(docs)'));
+    expect(find.text('Signed out of docs.'), findsOneWidget);
+  });
+
+  testWidgets('sign_in_action_starts_flow', (tester) async {
+    final host = FakeHost();
+    final gateway = FakeGateway()
+      ..nextMcpServers = signInServers()
+      ..mcpSignInDelay = const Duration(seconds: 1)
+      ..mcpSignInStart = const UiSignIn(
+        id: 'mcp-signin-1',
+        url: 'https://as.test/authorize',
+        providerName: 'expired',
+        methodLabel: 'Sign in',
+        expiresAtMs: 1,
+        authHost: 'as.test',
+      );
+    await pumpPage(tester, gateway, host: host);
+    await tester.tap(find.text('expired'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Sign in again'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(gateway.calls, contains('startMcpSignIn(expired)'));
+    expect(find.text("Finding expired's sign-in page…"), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('Sign in to expired at as.test?'), findsOneWidget);
+    // The confirm sheet and the server view both hold the shield: one `true` so far.
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign-in cancelled.'), findsOneWidget);
+    expect(
+      gateway.calls,
+      contains('cancelSignIn(mcp-signin-1, noBrowser: false)'),
+    );
   });
 }

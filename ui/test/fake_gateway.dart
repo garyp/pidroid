@@ -435,18 +435,55 @@ class FakeGateway implements Gateway {
     calls.add('cancelSignIn($id, noBrowser: $noBrowser)');
   }
 
-  // The MCP sign-in calls (Phase 5 Task 8); the Settings flow that uses them comes in Task 13.
-  @override
-  Future<UiSignIn> startMcpSignIn(String server) =>
-      throw UnimplementedError('startMcpSignIn');
+  /// The next [startMcpSignIn] result (its server is the provider name).
+  UiSignIn mcpSignInStart = const UiSignIn(
+    id: 'mcp-signin-1',
+    url: 'https://as.test/authorize?client_id=x',
+    providerName: 'docs',
+    methodLabel: 'Sign in',
+    expiresAtMs: 1,
+    authHost: 'as.test',
+  );
+
+  /// How long [startMcpSignIn] takes to find the sign-in service.
+  Duration mcpSignInDelay = Duration.zero;
+
+  /// When set, [startMcpSignIn] fails with it after [mcpSignInDelay].
+  UiError? mcpSignInError;
+
+  /// The running [startMcpSignIn], which [cancelMcpSignInStart] ends.
+  Completer<UiSignIn>? _mcpStart;
 
   @override
-  void cancelMcpSignInStart() =>
-      throw UnimplementedError('cancelMcpSignInStart');
+  Future<UiSignIn> startMcpSignIn(String server) {
+    calls.add('startMcpSignIn($server)');
+    final c = _mcpStart = Completer<UiSignIn>();
+    Timer(mcpSignInDelay, () {
+      if (c.isCompleted) return;
+      if (mcpSignInError case final e?) {
+        c.completeError(e);
+      } else {
+        c.complete(mcpSignInStart);
+      }
+    });
+    return c.future;
+  }
+
+  /// Like Rust, the running start then fails with `Sign-in cancelled.`.
+  @override
+  void cancelMcpSignInStart() {
+    calls.add('cancelMcpSignInStart');
+    final c = _mcpStart;
+    if (c != null && !c.isCompleted) {
+      c.completeError(
+        const UiError(code: 'failed', message: 'Sign-in cancelled.'),
+      );
+    }
+  }
 
   @override
   Future<void> signOutMcpServer(String server) =>
-      throw UnimplementedError('signOutMcpServer');
+      _call('signOutMcpServer($server)', null);
 
   /// Every [pinSurface] input, in order.
   final pinned = <UiSurfaceInput>[];

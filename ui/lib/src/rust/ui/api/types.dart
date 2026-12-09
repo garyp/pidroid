@@ -1579,8 +1579,10 @@ class UiNotice {
 
   /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
   /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
-  /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off) or
-  /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension).
+  /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
+  /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
+  /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded` or `McpSignInNeeded` (which can
+  /// sign in to [`UiNotice::mcp_server`]).
   final String kind;
   final String title;
   final String body;

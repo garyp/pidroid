@@ -6,7 +6,8 @@ import '../conversation/model_picker.dart' show withModelPick;
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../settings/extensions_page.dart';
-import '../src/rust/ui/api.dart';
+import '../settings/sign_in_sheet.dart';
+import '../src/rust/ui/api.dart' hide startMcpSignIn;
 import '../src/rust/ui/api/types.dart';
 import 'keys_note.dart';
 import 'trusted_frame.dart';
@@ -27,8 +28,11 @@ String retryFailure(UiError e) => switch (e.code) {
 /// and put in [UiNotice.extension_]), which dismisses it, and a `TasksBlocked` one stop the
 /// tasks blocked on a turned-off extension (**Stop them**; Rust aborts them and dismisses
 /// it). An extension notice (`ExtensionFailed`, `ExtensionFaulted`, `TasksBlocked`) also has
-/// **Open Extensions** (Settings → Extensions). One action runs at a time: a double tap sends
-/// one call.
+/// **Open Extensions** (Settings → Extensions). An `McpSignInNeeded` notice has **Sign in**
+/// for the server Rust put in [UiNotice.mcpServer] (P12): it starts the same finding, confirm
+/// and browser steps as Settings ([startMcpSignIn]), and answers nothing by itself (the
+/// confirm sheet arms its own buttons), so it is not armed. One action runs at a time: a
+/// double tap sends one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({
     super.key,
@@ -62,6 +66,10 @@ class _NoticeCardState extends State<NoticeCard> {
 
   bool get _stopsTasks => _notice.kind == 'TasksBlocked';
 
+  /// The MCP server this notice signs in to.
+  String? get _signsIn =>
+      _notice.kind == 'McpSignInNeeded' ? _notice.mcpServer : null;
+
   bool get _aboutExtensions =>
       _notice.kind == 'ExtensionFailed' ||
       _notice.kind == 'ExtensionFaulted' ||
@@ -89,6 +97,17 @@ class _NoticeCardState extends State<NoticeCard> {
       );
     } finally {
       // On success the notice leaves the list; re-enabling then is harmless.
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// **Sign in**: the sign-in shows its own outcome.
+  Future<void> _signIn(String server) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await startMcpSignIn(context, widget.gateway, widget.host, server);
+    } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -156,6 +175,11 @@ class _NoticeCardState extends State<NoticeCard> {
                       }),
                 child: Text('Turn off $ext'),
               ),
+            if (_signsIn case final server?)
+              FilledButton(
+                onPressed: _busy ? null : () => _signIn(server),
+                child: const Text('Sign in'),
+              ),
             if (_stopsTasks)
               FilledButton(
                 onPressed: _busy
@@ -207,7 +231,11 @@ class _NoticeCardState extends State<NoticeCard> {
         ),
       ],
     );
-    if (_grants || _retries || _stopsTasks || _turnsOff != null) {
+    if (_grants ||
+        _retries ||
+        _stopsTasks ||
+        _turnsOff != null ||
+        _signsIn != null) {
       return TrustedFrame(child: content);
     }
     return Card(

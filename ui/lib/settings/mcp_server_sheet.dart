@@ -18,10 +18,12 @@ Future<void> showMcpServerSheet(
   builder: (_) => McpServerSheet(gateway: gateway, editing: editing),
 );
 
-/// Add or edit one MCP server. The token field is never prefilled: Rust keeps the saved token
-/// unless a new one is typed or **Remove token** is chosen. A refused save shows Rust's text
-/// under the form. Every tool of a new server asks; read-only tools are allowed on the server
-/// page, once its tools are listed (Phase 4 F5).
+/// Add or edit one MCP server. `Authentication` is `None`, `Token` or `Sign in` (an Anytype
+/// server is never edited here). `Token` shows the token fields: the token field is never
+/// prefilled, and Rust keeps the saved token unless a new one is typed or **Remove token** is
+/// chosen. `Sign in` shows an optional `Client ID`; the sign-in itself starts from the server's
+/// page. A refused save shows Rust's text under the form. Every tool of a new server asks;
+/// read-only tools are allowed on the server page, once its tools are listed (Phase 4 F5).
 class McpServerSheet extends StatefulWidget {
   const McpServerSheet({super.key, required this.gateway, this.editing});
 
@@ -42,6 +44,13 @@ class _McpServerSheetState extends State<McpServerSheet> {
   late final _header = TextEditingController(
     text: widget.editing?.authHeader ?? 'Authorization',
   );
+  late final _clientId = TextEditingController(text: widget.editing?.clientId);
+
+  /// `none`, `token` or `oauth` (`Sign in`).
+  late String _auth = switch (widget.editing?.authKind) {
+    final k? when _authChoices.containsKey(k) => k,
+    _ => 'none',
+  };
   late bool _on = widget.editing?.on_ ?? true;
   late bool _local = widget.editing?.localNetwork ?? false;
   bool _clearToken = false;
@@ -55,6 +64,7 @@ class _McpServerSheetState extends State<McpServerSheet> {
     _description.dispose();
     _token.dispose();
     _header.dispose();
+    _clientId.dispose();
     super.dispose();
   }
 
@@ -64,18 +74,11 @@ class _McpServerSheetState extends State<McpServerSheet> {
       _busy = true;
       _error = null;
     });
-    final token = _token.text;
-    final editing = widget.editing;
-    final clearToken = _clearToken && token.isEmpty;
-    // Until the sheet offers the choice (Task 13): a signed-in server keeps signing in, a
-    // token server stays one (with or without a stored token: an edit of its description
-    // changes no auth, so nothing is revoked) unless its token is removed, and a token entered
-    // makes Token authentication (preflight F10, review I2).
-    final authKind = editing?.authKind == 'oauth'
-        ? 'oauth'
-        : token.isNotEmpty || (editing?.authKind == 'token' && !clearToken)
-        ? 'token'
-        : 'none';
+    final auth = _auth;
+    // Only the chosen kind's fields are sent: a token typed before switching away is dropped.
+    final token = auth == 'token' ? _token.text : '';
+    final clearToken = auth == 'token' && _clearToken && token.isEmpty;
+    final clientId = _clientId.text.trim();
     try {
       await widget.gateway.saveMcpServer(
         UiMcpServerInput(
@@ -85,9 +88,9 @@ class _McpServerSheetState extends State<McpServerSheet> {
           description: _description.text.trim(),
           on_: _on,
           localNetwork: _local,
-          authKind: authKind,
+          authKind: auth,
           authHeader: _header.text.trim(),
-          clientId: editing?.clientId,
+          clientId: auth == 'oauth' && clientId.isNotEmpty ? clientId : null,
           token: token.isEmpty ? null : token,
           clearToken: clearToken,
         ),
@@ -144,41 +147,73 @@ class _McpServerSheetState extends State<McpServerSheet> {
                 helperMaxLines: 2,
               ),
             ),
-            if (editing != null && editing.hasToken)
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _clearToken
-                          ? 'The saved token is removed when you save'
-                          : 'A token is saved',
+            const SizedBox(height: 16),
+            Text(
+              'Authentication',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              key: const ValueKey('authentication'),
+              showSelectedIcon: false,
+              segments: [
+                for (final MapEntry(:key, :value) in _authChoices.entries)
+                  ButtonSegment(value: key, label: Text(value)),
+              ],
+              selected: {_auth},
+              onSelectionChanged: (v) => setState(() => _auth = v.single),
+            ),
+            if (_auth == 'token') ...[
+              if (editing != null && editing.hasToken)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _clearToken
+                            ? 'The saved token is removed when you save'
+                            : 'A token is saved',
+                      ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: () => setState(() => _clearToken = !_clearToken),
-                    child: Text(_clearToken ? 'Keep token' : 'Remove token'),
-                  ),
-                ],
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _clearToken = !_clearToken),
+                      child: Text(_clearToken ? 'Keep token' : 'Remove token'),
+                    ),
+                  ],
+                ),
+              TextField(
+                controller: _token,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Token (optional)',
+                  helperText:
+                      'Sent only to this server, in the $header header. '
+                      'Leave empty to keep the saved token.',
+                  helperMaxLines: 3,
+                ),
               ),
-            TextField(
-              controller: _token,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'Token (optional)',
-                helperText:
-                    'Sent only to this server, in the $header header. '
-                    'Leave empty to keep the saved token.',
-                helperMaxLines: 3,
+              TextField(
+                controller: _header,
+                autocorrect: false,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Token header'),
               ),
-            ),
-            TextField(
-              controller: _header,
-              autocorrect: false,
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(labelText: 'Token header'),
-            ),
+            ],
+            if (_auth == 'oauth')
+              TextField(
+                controller: _clientId,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: 'Client ID',
+                  helperText:
+                      "Optional. A client ID you registered with the server's sign-in "
+                      'service for the redirect address http://127.0.0.1/callback.',
+                  helperMaxLines: 3,
+                ),
+              ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('On'),
@@ -216,3 +251,6 @@ class _McpServerSheetState extends State<McpServerSheet> {
     );
   }
 }
+
+/// The sheet's `Authentication` choices (Copy), by `auth_kind`.
+const _authChoices = {'none': 'None', 'token': 'Token', 'oauth': 'Sign in'};

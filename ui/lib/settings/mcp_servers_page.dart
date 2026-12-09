@@ -13,13 +13,15 @@ import 'anytype_sheet.dart';
 import 'anytype_view.dart';
 import 'mcp_server_sheet.dart';
 import 'settings_page.dart';
+import 'sign_in_sheet.dart';
 
 /// Settings → MCP servers: one tile per server (name, URL, state), **Add server**, and a
-/// server view with **Reconnect**, **Edit**, **Delete**, "Allow read-only tools without
-/// asking", its instructions and its tools. Name, URL and description are the user's; the
-/// connection error, the instructions and every tool name, title and description come from the
-/// runtime or the server (untrusted) and are drawn only inside [AgentContentFrame]; how many
-/// characters Rust cut from them is Rust's count, drawn outside.
+/// server view with **Sign in** or **Sign in again** (while Rust says it needs a sign-in),
+/// **Sign out** (a stored sign-in), **Reconnect**, **Edit**, **Delete**, "Allow read-only
+/// tools without asking", its instructions and its tools. Name, URL and description are the
+/// user's; the connection error, the instructions and every tool name, title and description
+/// come from the runtime or the server (untrusted) and are drawn only inside
+/// [AgentContentFrame]; how many characters Rust cut from them is Rust's count, drawn outside.
 ///
 /// The server view holds the overlay shield ([CardShield]) on [host] while open (F5, Decision
 /// 15, amended): its read-only toggle lets tools run without asking.
@@ -168,8 +170,9 @@ class _McpServersPageState extends State<McpServersPage>
   }
 }
 
-/// The state text (Rust's `state` as the Copy table words it). A failed server's reason is
-/// the runtime's text, so it sits in an [AgentContentFrame] after the trusted `Not reachable:`.
+/// The state text (Rust's `state` as the Copy table words it), and `Signed in at <host>`
+/// under it while a sign-in is stored and usable. A failed server's reason is the runtime's
+/// text, so it sits in an [AgentContentFrame] after the trusted `Not reachable:`.
 class _StateLine extends StatelessWidget {
   const _StateLine(this.server);
 
@@ -178,7 +181,7 @@ class _StateLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = server;
-    return switch (s.state) {
+    final line = switch (s.state) {
       'connected' => Text(
         'Connected · ${s.tools.length} ${s.tools.length == 1 ? 'tool' : 'tools'}',
       ),
@@ -196,11 +199,35 @@ class _StateLine extends StatelessWidget {
       ),
       'off' => const Text('Off'),
       'token-needed' => const Text('Token needed'),
+      'sign-in-needed' => Text(switch (s.signInNeed) {
+        'sign-in-again' => 'Sign in again',
+        'more-access' => 'Needs more access',
+        _ => 'Sign in needed',
+      }),
       'stopped' => const Text('Starts with PiDroid'),
       _ => const Text('Not reachable:'),
     };
+    final signedIn = s.signInNeed == null ? s.authHost : null;
+    if (signedIn == null) return line;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [line, Text('Signed in at $signedIn')],
+    );
   }
 }
+
+/// The sign-in action [server] offers: `Sign in` or `Sign in again` while Rust says it needs
+/// one ([UiMcpServer.signInNeed]: a server of any kind whose sign-in service asked); `null`
+/// otherwise.
+String? _signInAction(UiMcpServer server) => switch (server.signInNeed) {
+  null => null,
+  'sign-in' => 'Sign in',
+  _ => 'Sign in again',
+};
+
+/// [server] has a stored sign-in to sign out of (usable or not).
+bool _canSignOut(UiMcpServer server) =>
+    server.authKind == 'oauth' && (server.hasToken || server.authHost != null);
 
 /// One server: state, the actions, "Allow read-only tools without asking" (Phase 4 W3 C1,
 /// F5: a standing consent, set here where the tools it covers are listed), the instructions,
@@ -272,6 +299,50 @@ class _McpServerViewState extends State<McpServerView>
     }
   }
 
+  /// `Sign in` / `Sign in again`: the finding, confirm and waiting sheets ([startMcpSignIn]),
+  /// which show their own outcome.
+  Future<void> _signIn(String server) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await startMcpSignIn(context, widget.gateway, widget.host, server);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _signOut(String server) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: Text(
+          'Sign out of $server? Its tools stop working until you sign in again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    await _run(() async {
+      await widget.gateway.signOutMcpServer(server);
+      messenger?.showSnackBar(
+        SnackBar(content: Text('Signed out of $server.')),
+      );
+    });
+  }
+
   Future<void> _delete() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -318,6 +389,16 @@ class _McpServerViewState extends State<McpServerView>
             Wrap(
               spacing: 8,
               children: [
+                if (_signInAction(s) case final label?)
+                  FilledButton(
+                    onPressed: _busy ? null : () => _signIn(s.name),
+                    child: Text(label),
+                  ),
+                if (_canSignOut(s))
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _signOut(s.name),
+                    child: const Text('Sign out'),
+                  ),
                 OutlinedButton(
                   onPressed: _busy
                       ? null

@@ -54,17 +54,29 @@ void main() {
     );
   });
 
-  /// Phase 5 Task 8 (preflight F10): until the sheet offers the choice, the sheet sends Token
-  /// when a token is entered or kept, None when there is none or it is removed, and keeps a
-  /// signed-in server's kind and client id.
+  /// Phase 5: `Authentication` is None, Token or Sign in; only the chosen kind's fields show
+  /// and are sent.
   Future<String> save(
     WidgetTester tester,
-    UiMcpServer editing, {
+    UiMcpServer? editing, {
+    String? choose,
     String? token,
+    String? clientId,
     bool remove = false,
   }) async {
     final gateway = FakeGateway();
     await pumpSheet(tester, McpServerSheet(gateway: gateway, editing: editing));
+    if (editing == null) {
+      await tester.enterText(find.widgetWithText(TextField, 'Name'), 'new');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Server URL'),
+        'https://new.example/mcp',
+      );
+    }
+    if (choose != null) {
+      await tester.tap(find.text(choose));
+      await tester.pumpAndSettle();
+    }
     if (remove) {
       await tester.ensureVisible(find.text('Remove token'));
       await tester.tap(find.text('Remove token'));
@@ -76,17 +88,106 @@ void main() {
         token,
       );
     }
+    if (clientId != null) {
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Client ID'),
+        clientId,
+      );
+    }
     await tester.ensureVisible(find.text('Save'));
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     return gateway.calls.last;
   }
 
-  testWidgets('auth_kind_token_kept', (tester) async {
+  Set<String> selected(WidgetTester tester) => tester
+      .widget<SegmentedButton<String>>(find.byType(SegmentedButton<String>))
+      .selected;
+
+  testWidgets('auth_choices_and_client_id', (tester) async {
+    final gateway = FakeGateway();
+    await pumpSheet(tester, McpServerSheet(gateway: gateway));
+    expect(find.text('Authentication'), findsOneWidget);
+    for (final label in ['None', 'Token', 'Sign in']) {
+      expect(
+        find.descendant(
+          of: find.byType(SegmentedButton<String>),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+    }
+    // None: no token or client fields.
+    expect(selected(tester), {'none'});
+    expect(find.widgetWithText(TextField, 'Token (optional)'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Token header'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Client ID'), findsNothing);
+    // Token: the token fields as before.
+    await tester.tap(find.text('Token'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Token (optional)'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Token header'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Client ID'), findsNothing);
+    // Sign in: Client ID with the Copy helper, no token fields.
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Token (optional)'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Token header'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Client ID'), findsOneWidget);
     expect(
-      await save(tester, server('ok', hasToken: true)),
-      contains('kind: token,'),
+      find.text(
+        "Optional. A client ID you registered with the server's sign-in service "
+        'for the redirect address http://127.0.0.1/callback.',
+      ),
+      findsOneWidget,
     );
+  });
+
+  testWidgets('oauth_server_shows_no_token_controls', (tester) async {
+    await pumpSheet(
+      tester,
+      McpServerSheet(
+        gateway: FakeGateway(),
+        editing: server(
+          'ok',
+          hasToken: true,
+          authKind: 'oauth',
+          clientId: 'abc',
+          authHost: 'as.test',
+        ),
+      ),
+    );
+    expect(selected(tester), {'oauth'});
+    expect(find.text('A token is saved'), findsNothing);
+    expect(find.text('Remove token'), findsNothing);
+    expect(find.widgetWithText(TextField, 'Token (optional)'), findsNothing);
+    final client = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Client ID'),
+    );
+    expect(client.controller!.text, 'abc');
+  });
+
+  testWidgets('auth_kind_sign_in_with_client', (tester) async {
+    expect(
+      await save(tester, null, choose: 'Sign in', clientId: ' my-client '),
+      allOf(
+        contains('kind: oauth,'),
+        contains('client: my-client,'),
+        contains('token: null, clear: false'),
+      ),
+    );
+  });
+
+  testWidgets('auth_kind_sign_in_without_client', (tester) async {
+    expect(
+      await save(tester, null, choose: 'Sign in'),
+      allOf(contains('kind: oauth,'), contains('client: null,')),
+    );
+  });
+
+  testWidgets('auth_kind_token_kept', (tester) async {
+    final edit = await save(tester, server('ok', hasToken: true));
+    expect(edit, allOf(contains('kind: token,'), contains('clear: false')));
   });
 
   testWidgets('auth_kind_token_kept_without_stored_token', (tester) async {
@@ -99,17 +200,40 @@ void main() {
     expect(edit, allOf(contains('kind: token,'), contains('clear: false')));
   });
 
-  testWidgets('auth_kind_none_when_token_removed', (tester) async {
+  testWidgets('token_removed_stays_token', (tester) async {
     expect(
       await save(tester, server('ok', hasToken: true), remove: true),
-      allOf(contains('kind: none,'), contains('clear: true')),
+      allOf(contains('kind: token,'), contains('clear: true')),
     );
   });
 
   testWidgets('auth_kind_token_when_entered', (tester) async {
     expect(
-      await save(tester, server('ok'), token: 's3cret'),
+      await save(tester, server('ok'), choose: 'Token', token: 's3cret'),
       allOf(contains('kind: token,'), contains('token: s3cret')),
+    );
+  });
+
+  testWidgets('token_dropped_when_switched_away', (tester) async {
+    final gateway = FakeGateway();
+    await pumpSheet(
+      tester,
+      McpServerSheet(gateway: gateway, editing: server('ok')),
+    );
+    await tester.tap(find.text('Token'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Token (optional)'),
+      's3cret',
+    );
+    await tester.tap(find.text('None'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.last,
+      allOf(contains('kind: none,'), contains('token: null, clear: false')),
     );
   });
 

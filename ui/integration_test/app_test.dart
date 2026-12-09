@@ -701,8 +701,8 @@ Future<void> tapAway(WidgetTester tester, Finder finder) async {
   await tester.tap(finder.first);
 }
 
-/// In Settings → MCP servers: **Add server**, fills the sheet ([token] when given, `On my
-/// local network` on) and saves; the sheet closes.
+/// In Settings → MCP servers: **Add server**, fills the sheet ([token] when given, after
+/// picking `Token`; `On my local network` on) and saves; the sheet closes.
 Future<void> addMcpServer(
   WidgetTester tester,
   String name,
@@ -714,6 +714,20 @@ Future<void> addMcpServer(
   setText(tester, inSheet(find.widgetWithText(TextField, 'Name')), name);
   setText(tester, inSheet(find.widgetWithText(TextField, 'Server URL')), url);
   if (token != null) {
+    // Authentication: Token shows the token fields.
+    await tap(
+      tester,
+      inSheet(
+        find.descendant(
+          of: find.byType(SegmentedButton<String>),
+          matching: find.text('Token'),
+        ),
+      ),
+    );
+    await waitFor(
+      tester,
+      inSheet(find.widgetWithText(TextField, 'Token (optional)')),
+    );
     setText(
       tester,
       inSheet(find.widgetWithText(TextField, 'Token (optional)')),

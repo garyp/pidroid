@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import '../trusted/arming.dart';
+import '../trusted/shield.dart';
 import 'settings_page.dart' show errorText;
 
 /// Whether [phase] is the end of a sign-in.
@@ -207,6 +209,285 @@ class _SignInSheetState extends State<_SignInSheet> {
                 onPressed: _cancel,
                 child: const Text('Cancel'),
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Signs in to MCP server [server] (Settings' `Sign in` and `Sign in again`, the Inbox notice's
+/// `Sign in`; design "UI touchpoints", P8, P12):
+///
+/// 1. `Finding <server>'s sign-in page…` while Rust finds the sign-in service, with **Cancel**
+///    ([Gateway.cancelMcpSignInStart]);
+/// 2. the confirm sheet, `Sign in to <server> at <host>?` with the host Rust read from the
+///    authorize URL: **Continue** opens the browser, **Cancel** (or Back) ends the session
+///    ([Gateway.cancelSignIn]);
+/// 3. 2h's waiting sheet ([showSignInSheet]) with `<server>` as the provider name.
+///
+/// The outcome is a snackbar with Rust's text (`Signed in to <server>.`, `Sign-in cancelled.`,
+/// `Sign-in failed: <reason>`). The sheets go on the navigator of [context], not on [context]
+/// itself: the Inbox notice that starts a sign-in leaves the list once the server is signed in.
+Future<void> startMcpSignIn(
+  BuildContext context,
+  Gateway gateway,
+  Host host,
+  String server,
+) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void tell(String? text) {
+    if (text != null) messenger?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  // The sheets' context: `Navigator.of` on a navigator's own context is that navigator.
+  final stage = Navigator.of(context).context;
+  final start = gateway.startMcpSignIn(server);
+  final found = await showModalBottomSheet<_Found>(
+    context: stage,
+    isScrollControlled: true,
+    useSafeArea: true,
+    isDismissible: false,
+    enableDrag: false,
+    builder: (_) => _FindingSheet(
+      server: server,
+      start: start,
+      onCancel: gateway.cancelMcpSignInStart,
+    ),
+  );
+  if (found == null) {
+    // The sheet went without an outcome (its navigator is gone): end what the start begins.
+    unawaited(
+      start.then((s) => gateway.cancelSignIn(s.id), onError: (Object _) {}),
+    );
+    return;
+  }
+  final s = found.signIn;
+  if (s == null) {
+    tell(errorText(found.error!));
+    return;
+  }
+  // Watch before the browser opens: Rust refuses an ended sign-in (M1).
+  final states = watchSignInNow(gateway, s.id);
+  void drop() => unawaited(states.listen(null).cancel());
+  final go = stage.mounted
+      ? await showModalBottomSheet<bool>(
+          context: stage,
+          isScrollControlled: true,
+          useSafeArea: true,
+          isDismissible: false,
+          enableDrag: false,
+          builder: (_) => _ConfirmSheet(host: host, signIn: s),
+        )
+      : null;
+  if (go != true) {
+    gateway.cancelSignIn(s.id);
+    drop();
+    tell('Sign-in cancelled.');
+    return;
+  }
+  try {
+    await host.openSignIn(s.url, s.providerName);
+  } on HostError catch (e) {
+    final noBrowser = e.code == 'no_browser';
+    gateway.cancelSignIn(s.id, noBrowser: noBrowser);
+    if (noBrowser) {
+      tell(
+        (await _terminalState(states, 'Sign-in failed: no browser')).message,
+      );
+    } else {
+      drop();
+      tell(errorText(e));
+    }
+    return;
+  }
+  if (!stage.mounted) {
+    gateway.cancelSignIn(s.id);
+    drop();
+    return;
+  }
+  final result = await showSignInSheet(
+    stage,
+    gateway: gateway,
+    host: host,
+    signIn: s,
+    states: states,
+  );
+  tell(result?.message);
+}
+
+/// The terminal state Rust sends on [states] (e.g. `Sign-in failed: no browser` after a cancel
+/// with `noBrowser`); [fallback] as a failure if Rust says nothing in time.
+Future<UiSignInState> _terminalState(
+  Stream<UiSignInState> states,
+  String fallback,
+) async {
+  final failed = UiSignInState(phase: UiSignInPhase.failed, message: fallback);
+  try {
+    return await states
+        .firstWhere((s) => isTerminal(s.phase))
+        .timeout(const Duration(seconds: 2), onTimeout: () => failed);
+  } catch (_) {
+    return failed;
+  }
+}
+
+/// How the finding step ended: the started sign-in, or the start's error.
+class _Found {
+  const _Found.started(UiSignIn this.signIn) : error = null;
+  const _Found.failed(Object this.error) : signIn = null;
+
+  final UiSignIn? signIn;
+  final Object? error;
+}
+
+/// `Finding <server>'s sign-in page…` until [start] ends; it then pops with the outcome.
+/// **Cancel** and Back ask Rust to end the start, which then fails with `Sign-in cancelled.`.
+class _FindingSheet extends StatefulWidget {
+  const _FindingSheet({
+    required this.server,
+    required this.start,
+    required this.onCancel,
+  });
+
+  final String server;
+  final Future<UiSignIn> start;
+  final VoidCallback onCancel;
+
+  @override
+  State<_FindingSheet> createState() => _FindingSheetState();
+}
+
+class _FindingSheetState extends State<_FindingSheet> {
+  bool _cancelled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.start.then(
+      (s) => _end(_Found.started(s)),
+      onError: (Object e) => _end(_Found.failed(e)),
+    );
+  }
+
+  void _end(_Found found) {
+    if (mounted) Navigator.of(context).pop(found);
+  }
+
+  void _cancel() {
+    if (_cancelled) return;
+    setState(() => _cancelled = true);
+    widget.onCancel();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _cancel();
+    },
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            "Finding ${widget.server}'s sign-in page…",
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 16),
+          const LinearProgressIndicator(),
+          const SizedBox(height: 16),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              onPressed: _cancelled ? null : _cancel,
+              child: const Text('Cancel'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// `Sign in to <server> at <host>?` (D8): the one Phase 5 screen where a covered host name
+/// would send the user to a hostile sign-in page, so it holds the overlay shield
+/// ([CardShield]) from `initState` to `dispose`, and its buttons arm ([ArmedButtons]) on
+/// what Rust sent (the server and the host). Pops `true` for **Continue**, `false` for
+/// **Cancel**; Back pops `null`.
+class _ConfirmSheet extends StatefulWidget {
+  const _ConfirmSheet({required this.host, required this.signIn});
+
+  final Host host;
+  final UiSignIn signIn;
+
+  @override
+  State<_ConfirmSheet> createState() => _ConfirmSheetState();
+}
+
+class _ConfirmSheetState extends State<_ConfirmSheet> {
+  @override
+  void initState() {
+    super.initState();
+    CardShield.acquire(widget.host);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ConfirmSheet old) {
+    super.didUpdateWidget(old);
+    if (old.host != widget.host) {
+      CardShield.acquire(widget.host);
+      CardShield.release(old.host);
+    }
+  }
+
+  @override
+  void dispose() {
+    CardShield.release(widget.host);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.signIn;
+    final server = s.providerName;
+    // Rust always sends an MCP sign-in's host; the URL's is the same name, un-normalized.
+    final authHost = s.authHost ?? Uri.tryParse(s.url)?.host ?? '';
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: ArmedButtons(
+        contentKey: (server, s.authHost),
+        builder: (context, armed) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Sign in to $server at $authHost?',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text('PiDroid opens $authHost in your browser.'),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: armed
+                      ? () => Navigator.of(context).pop(false)
+                      : null,
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: armed
+                      ? () => Navigator.of(context).pop(true)
+                      : null,
+                  child: const Text('Continue'),
+                ),
+              ],
             ),
           ],
         ),
