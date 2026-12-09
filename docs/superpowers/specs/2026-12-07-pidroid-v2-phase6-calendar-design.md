@@ -4,8 +4,9 @@
   has a recommended ruling under [Decisions](#decisions); items that need the owner are under
   [Owner items](#owner-items).
 - **Spec:** [architecture design](2026-11-24-pidroid-v2-architecture-design.md) §7.9 "Device capabilities"
-  (L576–L587: "Later providers (calendar, contacts, …) are repository changes"), §7.3 capability table (L357–L360),
-  Approvals (L364–L372), Audit (L420), §12 Later (L857–L873: "More device providers"). This phase does not edit the
+  ("Later providers (calendar, contacts, …) are repository changes"), §7.3 capability table, Approvals, Audit, §12
+  Later ("More device providers"). *Refreshed 2026-12-09:* Phases 4–5 moved the architecture spec's lines, so it is
+  cited by section here; the line numbers elsewhere in this design are as of 2026-12-07. This phase does not edit the
   architecture spec; [Architecture spec updates](#architecture-spec-updates) lists the edits for phase end.
 - **Inputs:**
   - [upstream research, section C](../decisions/2026-12-07-upstream-research-phases-5-9.md) (L303–L321);
@@ -19,7 +20,7 @@
 - **Upstream checked 2026-12-07.** Pi, Pi Durable and pi-mcp have no calendar tool (research L316–L319), so there is
   nothing upstream to reuse. The guide's text is current for API 36. The runtime-permission request itself is not on
   the guide page (research L306); it follows `ActivityResultContracts.RequestPermission`, which PiDroid already uses
-  (`MainActivity.kt:58`).
+  (`MainActivity.kt`'s `askNotifications` launcher, L66 at f04344b).
 
 ## Intent
 
@@ -467,11 +468,12 @@ journeys run at the end of the phase. In a cloud session set `PATH`, `ANDROID_HO
 
 At phase end:
 
-- §7.3 capability table (L357–L358): add `device:calendar.read | ask, with a per-calendar scope`.
-- §7.3 Approvals (L364): "a grant may carry a calendar scope".
-- §7.9 (L576–L587): move calendar from "Later providers" to the v1 list.
-- §10 (L756): add the calendar self-test and the injection class.
-- §12 (L873): remove calendar from "More device providers".
+- §7.3 capability table, after the `device:share`, `device:intents.open` row: add `device:calendar.read | ask, with a
+  per-calendar scope`.
+- §7.3 Approvals: "a grant may carry a calendar scope".
+- §7.9: move calendar from "Later providers" to the v1 list.
+- §10 "Testing strategy": add the calendar self-test and the injection class.
+- §12 "More device providers": remove calendar.
 
 ## Left to the planner
 
