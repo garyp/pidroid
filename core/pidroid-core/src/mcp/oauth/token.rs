@@ -6,8 +6,10 @@
 //! Neither [`TokenFail`] nor [`McpTokens`]'s `Debug` carries text from the body, apart from an
 //! OAuth error code that matches `[a-z_]{1,64}`.
 
+use std::collections::HashMap;
 use std::fmt;
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -67,15 +69,25 @@ struct RawTokens {
 
 /// Parses the token endpoint's answer (`status`, `body`).
 pub fn parse_token_answer(status: u16, body: &[u8]) -> Result<McpTokens, TokenFail> {
+    // Only a JSON object is read (`isObject` in `PMO/flow.js` L118): serde would also fill a
+    // struct from an array, so `["invalid_grant"]` is neither an error nor tokens. The check
+    // reads the keys only, so no token is copied out of the zeroized body.
+    let object = serde_json::from_slice::<HashMap<String, IgnoredAny>>(body).is_ok();
     // Servers may report OAuth errors with any status (`PMO/flow.js` L118–L121).
-    if let Ok(ErrorOnly {
-        error: Some(Value::String(code)),
-    }) = serde_json::from_slice(body)
+    if let (
+        true,
+        Ok(ErrorOnly {
+            error: Some(Value::String(code)),
+        }),
+    ) = (object, serde_json::from_slice(body))
     {
         return Err(TokenFail::OAuth(shown_code(code)));
     }
     if !(200..300).contains(&status) {
         return Err(TokenFail::Http(status));
+    }
+    if !object {
+        return Err(TokenFail::NotUnderstood);
     }
     let raw: RawTokens = serde_json::from_slice(body).map_err(|_| TokenFail::NotUnderstood)?;
     raw.into_tokens().ok_or(TokenFail::NotUnderstood)

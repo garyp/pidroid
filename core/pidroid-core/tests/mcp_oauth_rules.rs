@@ -293,6 +293,32 @@ fn token_answer_errors() {
     );
 }
 
+/// pi-mcp reads only a JSON object (`isObject`, `PMO/flow.js` L118): an array is neither tokens
+/// nor an OAuth error, though serde would fill a struct from it by position.
+#[test]
+fn token_answer_must_be_object() {
+    assert_eq!(
+        parse_token_answer(
+            200,
+            br#"["mcp-access-1","Bearer",3600,"s","mcp-refresh-1"]"#
+        )
+        .unwrap_err(),
+        TokenFail::NotUnderstood
+    );
+    assert_eq!(
+        parse_token_answer(200, br#"["invalid_grant"]"#).unwrap_err(),
+        TokenFail::NotUnderstood
+    );
+    assert_eq!(
+        parse_token_answer(400, br#"["invalid_grant"]"#).unwrap_err(),
+        TokenFail::Http(400)
+    );
+    assert_eq!(
+        parse_token_answer(400, b"\"invalid_grant\"").unwrap_err(),
+        TokenFail::Http(400)
+    );
+}
+
 #[test]
 fn token_answer_checks() {
     let t = answer(200, &good()).unwrap();

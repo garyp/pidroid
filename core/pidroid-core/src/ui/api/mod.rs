@@ -678,6 +678,29 @@ pub fn cancel_sign_in(id: String, no_browser: bool) -> Result<(), UiError> {
     Ok(())
 }
 
+/// Starts signing in to MCP server `server` (Phase 5), ending any running sign-in: discovery,
+/// the listener and the client, then the authorize URL, which Flutter confirms with
+/// `auth_host` before the host opens it. `invalid`: an unknown server or one that does not
+/// sign in. `failed` carries `Sign-in failed: <reason>`, or `Sign-in cancelled.` after
+/// [`cancel_mcp_sign_in_start`]. Watch, finish and cancel it as a provider's sign-in.
+pub async fn start_mcp_sign_in(server: String) -> Result<UiSignIn, UiError> {
+    run(|app| async move { app.start_mcp_sign_in(&server).await.map(UiSignIn::from) }).await
+}
+
+/// Cancels an MCP sign-in start still finding the server's sign-in page (P8); nothing when none
+/// runs.
+#[frb(sync)]
+pub fn cancel_mcp_sign_in_start() -> Result<(), UiError> {
+    attached()?.app.cancel_mcp_sign_in_start();
+    Ok(())
+}
+
+/// Signs out of MCP server `server`: its sign-in is deleted and it keeps signing in (`oauth`).
+/// `invalid`: an unknown server or one that does not sign in.
+pub async fn sign_out_mcp_server(server: String) -> Result<(), UiError> {
+    run(|app| async move { app.sign_out_mcp_server(&server).await }).await
+}
+
 /// Pins a surface last on Home; returns its id.
 pub async fn pin_surface(input: UiSurfaceInput) -> Result<String, UiError> {
     run(|app| async move { app.pin_surface(input).await }).await

@@ -1152,6 +1152,15 @@ impl McpState {
         self.changed();
     }
 
+    /// A sign-in to `server` was stored or signed out (Phase 5 D17, preflight F12): a new
+    /// generation, so answers in flight are not recorded and the next `tools/list` is compared
+    /// with the pins again. Unlike [`Self::forget`], what was observed and the read-only set stay
+    /// until that answer.
+    pub(crate) fn bump_auth(&self, server: &str) {
+        self.lock().bump(server);
+        self.changed();
+    }
+
     /// Records one page of `server`'s `tools/list` answer under its current generation
     /// ([`Self::record_page_at`]), as the last page of its list.
     pub fn record_page(&self, server: &str, tools: Vec<ObservedTool>) {

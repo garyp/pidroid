@@ -35,6 +35,7 @@ UiMcpServer anytype({
   skipped: 0,
   shown: 'digest-1',
   kind: 'anytype',
+  authKind: 'anytype',
   package: 'io.anytype.app',
   tier: tier,
   anytypeState: state,

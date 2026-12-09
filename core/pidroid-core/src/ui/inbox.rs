@@ -237,6 +237,8 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
         conversation_id: notice_conversation(n)
             .filter(|id| crate::ui::conversation::visible_conversation_id(id))
             .map(str::to_owned),
+        // Task 9's `McpSignInNeeded` notice sets it.
+        mcp_server: None,
     }
 }
 

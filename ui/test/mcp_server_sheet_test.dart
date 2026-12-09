@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/settings/mcp_server_sheet.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'fake_gateway.dart';
 import 'mcp_servers_page_test.dart' show server;
@@ -48,7 +49,75 @@ void main() {
     expect(
       gateway.calls.last,
       'saveMcpServer(ok, ok, https://ok.example/mcp, About ok, on: true, '
-      'local: false, header: Authorization, token: null, clear: false)',
+      'local: false, kind: none, header: Authorization, client: null, '
+      'token: null, clear: false)',
+    );
+  });
+
+  /// Phase 5 Task 8 (preflight F10): until the sheet offers the choice, the sheet sends Token
+  /// when a token is entered or kept, None when there is none or it is removed, and keeps a
+  /// signed-in server's kind and client id.
+  Future<String> save(
+    WidgetTester tester,
+    UiMcpServer editing, {
+    String? token,
+    bool remove = false,
+  }) async {
+    final gateway = FakeGateway();
+    await pumpSheet(tester, McpServerSheet(gateway: gateway, editing: editing));
+    if (remove) {
+      await tester.ensureVisible(find.text('Remove token'));
+      await tester.tap(find.text('Remove token'));
+      await tester.pumpAndSettle();
+    }
+    if (token != null) {
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Token (optional)'),
+        token,
+      );
+    }
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    return gateway.calls.last;
+  }
+
+  testWidgets('auth_kind_token_kept', (tester) async {
+    expect(
+      await save(tester, server('ok', hasToken: true)),
+      contains('kind: token,'),
+    );
+  });
+
+  testWidgets('auth_kind_none_when_token_removed', (tester) async {
+    expect(
+      await save(tester, server('ok', hasToken: true), remove: true),
+      allOf(contains('kind: none,'), contains('clear: true')),
+    );
+  });
+
+  testWidgets('auth_kind_token_when_entered', (tester) async {
+    expect(
+      await save(tester, server('ok'), token: 's3cret'),
+      allOf(contains('kind: token,'), contains('token: s3cret')),
+    );
+  });
+
+  testWidgets('auth_kind_none_without_token', (tester) async {
+    expect(await save(tester, server('ok')), contains('kind: none,'));
+  });
+
+  testWidgets('auth_kind_oauth_kept_with_client', (tester) async {
+    expect(
+      await save(
+        tester,
+        server('ok', hasToken: true, authKind: 'oauth', clientId: 'abc'),
+      ),
+      allOf(
+        contains('kind: oauth,'),
+        contains('client: abc,'),
+        contains('clear: false'),
+      ),
     );
   });
 }

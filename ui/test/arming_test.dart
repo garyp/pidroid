@@ -298,6 +298,7 @@ void main() {
           instructionsMore: 0,
           skipped: 0,
           kind: 'http',
+          authKind: 'none',
         ),
       ];
     final pages = <String, WidgetBuilder>{

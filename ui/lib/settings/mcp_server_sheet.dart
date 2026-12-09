@@ -65,6 +65,19 @@ class _McpServerSheetState extends State<McpServerSheet> {
       _error = null;
     });
     final token = _token.text;
+    final editing = widget.editing;
+    final clearToken = _clearToken && token.isEmpty;
+    // Until the sheet offers the choice (Task 13): a signed-in server keeps signing in, and a
+    // token given or kept means Token authentication (preflight F10).
+    final authKind = editing?.authKind == 'oauth'
+        ? 'oauth'
+        : token.isNotEmpty ||
+              (!clearToken &&
+                  editing != null &&
+                  editing.authKind == 'token' &&
+                  editing.hasToken)
+        ? 'token'
+        : 'none';
     try {
       await widget.gateway.saveMcpServer(
         UiMcpServerInput(
@@ -74,9 +87,11 @@ class _McpServerSheetState extends State<McpServerSheet> {
           description: _description.text.trim(),
           on_: _on,
           localNetwork: _local,
+          authKind: authKind,
           authHeader: _header.text.trim(),
+          clientId: editing?.clientId,
           token: token.isEmpty ? null : token,
-          clearToken: _clearToken && token.isEmpty,
+          clearToken: clearToken,
         ),
       );
       if (mounted) Navigator.of(context).pop();

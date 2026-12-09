@@ -256,6 +256,24 @@ Future<void> finishSignIn({required String id, required String callbackUrl}) =>
 void cancelSignIn({required String id, required bool noBrowser}) =>
     RustLib.instance.api.crateUiApiCancelSignIn(id: id, noBrowser: noBrowser);
 
+/// Starts signing in to MCP server `server` (Phase 5), ending any running sign-in: discovery,
+/// the listener and the client, then the authorize URL, which Flutter confirms with
+/// `auth_host` before the host opens it. `invalid`: an unknown server or one that does not
+/// sign in. `failed` carries `Sign-in failed: <reason>`, or `Sign-in cancelled.` after
+/// [`cancel_mcp_sign_in_start`]. Watch, finish and cancel it as a provider's sign-in.
+Future<UiSignIn> startMcpSignIn({required String server}) =>
+    RustLib.instance.api.crateUiApiStartMcpSignIn(server: server);
+
+/// Cancels an MCP sign-in start still finding the server's sign-in page (P8); nothing when none
+/// runs.
+void cancelMcpSignInStart() =>
+    RustLib.instance.api.crateUiApiCancelMcpSignInStart();
+
+/// Signs out of MCP server `server`: its sign-in is deleted and it keeps signing in (`oauth`).
+/// `invalid`: an unknown server or one that does not sign in.
+Future<void> signOutMcpServer({required String server}) =>
+    RustLib.instance.api.crateUiApiSignOutMcpServer(server: server);
+
 /// Pins a surface last on Home; returns its id.
 Future<String> pinSurface({required UiSurfaceInput input}) =>
     RustLib.instance.api.crateUiApiPinSurface(input: input);

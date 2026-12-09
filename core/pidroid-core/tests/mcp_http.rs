@@ -111,7 +111,9 @@ fn input(name: &str) -> UiMcpServerInput {
         description: String::new(),
         on: true,
         local_network: false,
+        auth_kind: "none".into(),
         auth_header: None,
+        client_id: None,
         token: None,
         clear_token: false,
     }
@@ -496,7 +498,11 @@ async fn token_reaches_server_never_js() {
     let docs = docs_server(|c| c.require_bearer = Some(TOKEN.into())).await;
     let model = model(&[search(), call("mcp__docs__echo", json!({"text": "t"}))]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
-    add_docs(&app, |i| i.token = Some(TOKEN.into())).await;
+    add_docs(&app, |i| {
+        i.auth_kind = "token".into();
+        i.token = Some(TOKEN.into());
+    })
+    .await;
     assert_eq!(submit(&app, "echo t").await, SubmitOutcome::Answered);
     assert_eq!(calls_of(&docs, "echo"), vec![json!({"text": "t"})]);
     let requests = docs.requests();
@@ -992,9 +998,17 @@ async fn new_token_reconnects_a_failed_server() {
     let docs = docs_server(|c| c.require_bearer = Some(TOKEN.into())).await;
     let model = model(&[]).await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
-    add(&app, "docs", |i| i.token = Some("not-the-token".into())).await;
+    add(&app, "docs", |i| {
+        i.auth_kind = "token".into();
+        i.token = Some("not-the-token".into());
+    })
+    .await;
     in_state(&app, "docs", "failed").await;
-    edit_docs(&app, |i| i.token = Some(TOKEN.into())).await;
+    edit_docs(&app, |i| {
+        i.auth_kind = "token".into();
+        i.token = Some(TOKEN.into());
+    })
+    .await;
     let s = in_state(&app, "docs", "connected").await;
     assert_eq!(s.tools.len(), 4, "{s:?}");
     within("shutdown", app.shutdown()).await.unwrap();

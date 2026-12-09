@@ -363,6 +363,9 @@ pub struct UiNotice {
     pub uses_keys: Vec<String>,
     /// Rust's line for [`UiNotice::uses_keys`]; `None` without keys.
     pub keys_note: Option<String>,
+    /// The MCP server an `McpSignInNeeded` notice signs in to (Phase 5 P12); `None` for every
+    /// other notice.
+    pub mcp_server: Option<String>,
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
@@ -935,10 +938,20 @@ pub struct UiMcpServer {
     /// The header the token goes in (`authorization`, or a custom one); `None` when the server
     /// takes no token.
     pub auth_header: Option<String>,
-    /// The token (secret `mcp-<name>`) is stored.
+    /// The token (secret `mcp-<name>`) is stored; for `oauth`, a sign-in with an access token.
     pub has_token: bool,
-    /// `off`, `token-needed`, `stopped` (no agent runs), or the running runtime's connection:
-    /// `connecting`, `connected` or `failed`.
+    /// How the server authenticates: `none`, `token`, `oauth` (it signs in) or `anytype` (the
+    /// Anytype bridge, which the add and edit sheet never offers).
+    pub auth_kind: String,
+    /// An `oauth` server's pre-registered client id; `None` otherwise.
+    pub client_id: Option<String>,
+    /// The host of the authorization server a stored sign-in is at (its issuer's): `Signed in
+    /// at <host>`. `None` without a sign-in.
+    pub auth_host: Option<String>,
+    /// While `state` is `sign-in-needed`: `sign-in`, `sign-in-again` or `more-access` (P6).
+    pub sign_in_need: Option<String>,
+    /// `off`, `token-needed`, `sign-in-needed`, `stopped` (no agent runs), or the running
+    /// runtime's connection: `connecting`, `connected` or `failed`.
     pub state: String,
     /// Why the server is not reachable, while `failed` (the runtime's text: untrusted, cut at 300
     /// characters and cleaned).
@@ -1008,11 +1021,16 @@ pub struct UiMcpServerInput {
     pub description: String,
     pub on: bool,
     pub local_network: bool,
+    /// The sheet's Authentication: `none`, `token` or `oauth` (sign in).
+    pub auth_kind: String,
     /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
     pub auth_header: Option<String>,
-    /// A new token; `None` keeps the saved one.
+    /// For `oauth`: a client id registered with the server's authorization server; `None` or
+    /// empty: PiDroid identifies itself.
+    pub client_id: Option<String>,
+    /// A new token (`token` only); `None` keeps the saved one.
     pub token: Option<String>,
-    /// Removes the saved token (the server then takes none).
+    /// Removes the saved token or sign-in.
     pub clear_token: bool,
 }
 
@@ -1040,7 +1058,9 @@ impl std::fmt::Debug for UiMcpServerInput {
             .field("url", &self.url)
             .field("on", &self.on)
             .field("local_network", &self.local_network)
+            .field("auth_kind", &self.auth_kind)
             .field("auth_header", &self.auth_header)
+            .field("client_id", &self.client_id)
             .field("token", &self.token.as_ref().map(|_| "<token>"))
             .field("clear_token", &self.clear_token)
             .finish_non_exhaustive()
@@ -1053,11 +1073,15 @@ impl std::fmt::Debug for UiMcpServerInput {
 pub struct UiSignIn {
     pub id: String,
     pub url: String,
+    /// The provider's name, or the MCP server's.
     pub provider_name: String,
-    /// The method row's label, e.g. `Sign in with ChatGPT`.
+    /// The method row's label, e.g. `Sign in with ChatGPT`; `Sign in` for an MCP server.
     pub method_label: String,
     /// When the sign-in times out, in ms since the Unix epoch.
     pub expires_at_ms: i64,
+    /// An MCP sign-in's authorize URL host, as an approval card shows hosts (punycode for any
+    /// non-ASCII name), for `Sign in to <server> at <host>?` (D8); `None` for a provider.
+    pub auth_host: Option<String>,
 }
 
 impl std::fmt::Debug for UiSignIn {
@@ -1069,6 +1093,7 @@ impl std::fmt::Debug for UiSignIn {
             .field("provider_name", &self.provider_name)
             .field("method_label", &self.method_label)
             .field("expires_at_ms", &self.expires_at_ms)
+            .field("auth_host", &self.auth_host)
             .finish()
     }
 }
@@ -1081,6 +1106,7 @@ impl From<crate::signin::session::SignInStart> for UiSignIn {
             provider_name: s.provider_name,
             method_label: s.method_label,
             expires_at_ms: s.expires_at_ms,
+            auth_host: s.auth_host,
         }
     }
 }

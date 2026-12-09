@@ -41,7 +41,9 @@ fn input(name: &str, url: &str) -> UiMcpServerInput {
         description: String::new(),
         on: true,
         local_network: false,
+        auth_kind: "none".into(),
         auth_header: None,
+        client_id: None,
         token: None,
         clear_token: false,
     }
@@ -276,6 +278,7 @@ async fn token_binding_origin_and_header() {
     let app = app(dir.path()).await;
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add.clone()).await.unwrap();
     let saved = one(&app, "docs").await;
     assert!(saved.has_token);
@@ -334,9 +337,10 @@ async fn token_binding_origin_and_header() {
     assert!(one(&app, "docs").await.has_token);
     assert_eq!(mcp_secrets(&app).await.len(), 1);
 
-    // clear_token removes it, and the server takes none.
+    // clear_token removes it, and choosing None the server takes none.
     let mut clear = keep;
     clear.clear_token = true;
+    clear.auth_kind = "none".into();
     app.save_mcp_server(clear).await.unwrap();
     let cleared = one(&app, "docs").await;
     assert!(!cleared.has_token);
@@ -359,6 +363,7 @@ async fn http_token_refused_unless_local() {
     let app = app(dir.path()).await;
     let mut add = input("lan", "http://x.example/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     assert_eq!(
         invalid(app.save_mcp_server(add.clone()).await),
         "A token is sent only over https or to a server on your local network"
@@ -368,6 +373,7 @@ async fn http_token_refused_unless_local() {
     // Without a token, plain http is fine.
     let mut plain = add.clone();
     plain.token = None;
+    plain.auth_kind = "none".into();
     plain.name = "plain".into();
     plain.url = "http://y.example/mcp".into();
     app.save_mcp_server(plain).await.unwrap();
@@ -416,6 +422,7 @@ async fn delete_or_url_change_revokes_grants_and_token() {
     let app = app(dir.path()).await;
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add.clone()).await.unwrap();
     app.save_mcp_server(input("docs2", "https://other.example/mcp"))
         .await
@@ -445,6 +452,7 @@ async fn delete_or_url_change_revokes_grants_and_token() {
 
     // Delete revokes them and removes the token.
     edit.token = Some(TOKEN.into());
+    edit.auth_kind = "token".into();
     app.save_mcp_server(edit).await.unwrap();
     grant_search(&app, "docs").await;
     assert_eq!(mcp_secrets(&app).await.len(), 1);
@@ -473,6 +481,7 @@ async fn config_exported_token_not() {
     let source = app(&src).await;
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     source.save_mcp_server(add).await.unwrap();
     let archive = tmp.path().join("out.age");
     source.export(&archive, PASS).await.unwrap();
@@ -532,6 +541,7 @@ async fn saves_while_the_agent_is_stopped() {
     assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add).await.unwrap();
     let docs = one(&app, "docs").await;
     assert!(docs.has_token);
@@ -558,6 +568,7 @@ async fn restore_onto_existing_dir_with_another_url_needs_the_token() {
     let before = app(&root).await;
     let mut add = input("docs", "https://new.example.com/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     before.save_mcp_server(add.clone()).await.unwrap();
     let archive = tmp.path().join("out.age");
     before.export(&archive, PASS).await.unwrap();
@@ -598,6 +609,7 @@ async fn hand_set_secret_with_another_binding_is_not_the_token() {
     let app = app(dir.path()).await;
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add.clone()).await.unwrap();
     grant_search(&app, "docs").await;
     let other = SecretBinding {
@@ -636,6 +648,7 @@ async fn failed_url_change_leaves_no_old_grants() {
     let app = app(dir.path()).await;
     let mut add = input("docs", "https://mcp.example.com/v1/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add.clone()).await.unwrap();
     grant_search(&app, "docs").await;
     assert_eq!(mcp_secrets(&app).await.len(), 1);
@@ -991,6 +1004,7 @@ async fn auth_change_clears_read_only_and_grants() {
     let app = app(dir.path()).await;
     let mut add = input("docs", "https://mcp.example.com/mcp");
     add.token = Some(TOKEN.into());
+    add.auth_kind = "token".into();
     app.save_mcp_server(add).await.unwrap();
     grant_search(&app, "docs").await;
     McpStore::open(&config)
@@ -1006,6 +1020,7 @@ async fn auth_change_clears_read_only_and_grants() {
 
     let mut edit = input("docs", "https://mcp.example.com/mcp");
     edit.original_name = Some("docs".into());
+    edit.auth_kind = "token".into();
     edit.description = "Other words".into();
     app.save_mcp_server(edit.clone()).await.unwrap();
     let s = McpStore::open(&config)
@@ -1018,6 +1033,7 @@ async fn auth_change_clears_read_only_and_grants() {
     assert_eq!(mcp_secrets(&app).await.len(), 1);
 
     edit.clear_token = true;
+    edit.auth_kind = "none".into();
     app.save_mcp_server(edit).await.unwrap();
     let s = McpStore::open(&config)
         .unwrap()
@@ -1031,8 +1047,8 @@ async fn auth_change_clears_read_only_and_grants() {
     app.shutdown().await.unwrap();
 }
 
-/// Until the sheet can choose a kind (Task 8), an edit of a signing-in server that brings no
-/// token keeps it signing in.
+/// An edit of a signing-in server that keeps `oauth` and its client id keeps it signing in,
+/// with its grants (carry from Task 2: the sheet now names the kind).
 #[tokio::test]
 async fn sheet_edit_keeps_sign_in() {
     let dir = tempfile::tempdir().unwrap();
@@ -1049,12 +1065,69 @@ async fn sheet_edit_keeps_sign_in() {
     grant_search(&app, "s").await;
     let mut edit = input("s", "https://mcp.example.com/mcp");
     edit.original_name = Some("s".into());
+    edit.auth_kind = "oauth".into();
+    edit.client_id = Some(" abc ".into());
     edit.description = "Other words".into();
-    app.save_mcp_server(edit).await.unwrap();
+    app.save_mcp_server(edit.clone()).await.unwrap();
     let s = McpStore::open(&config).unwrap().get("s").unwrap().clone();
     assert_eq!(s.auth, signed.auth);
     assert_eq!(s.description, "Other words");
     assert_eq!(mcp_grants(&app).await, ["mcp:s/search"]);
+    let shown = one(&app, "s").await;
+    assert_eq!(
+        (shown.auth_kind.as_str(), shown.client_id.as_deref()),
+        ("oauth", Some("abc"))
+    );
+    assert_eq!(
+        (shown.state.as_str(), shown.sign_in_need.as_deref()),
+        ("sign-in-needed", Some("sign-in"))
+    );
+    // A token is taken only with `token`; an unknown kind (or `anytype`) is refused.
+    let mut with_token = edit.clone();
+    with_token.token = Some(TOKEN.into());
+    assert_eq!(
+        invalid(app.save_mcp_server(with_token).await),
+        "A token is saved only with Token authentication"
+    );
+    for kind in ["anytype", "", "OAuth"] {
+        let mut odd = edit.clone();
+        odd.auth_kind = kind.into();
+        assert_eq!(
+            invalid(app.save_mcp_server(odd).await),
+            "Choose None, Token or Sign in",
+            "{kind:?}"
+        );
+    }
+    app.shutdown().await.unwrap();
+}
+
+/// Carry from Task 2: a server that signs in needs an https URL, even "On my local network":
+/// discovery reaches only https, and the credential store takes a sign-in only for an https
+/// origin.
+#[tokio::test]
+async fn oauth_needs_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    for local in [false, true] {
+        let mut add = input("lan", "http://nas.example/mcp");
+        add.auth_kind = "oauth".into();
+        add.local_network = local;
+        assert_eq!(
+            invalid(app.save_mcp_server(add).await),
+            "A server you sign in to needs an https URL",
+            "local network: {local}"
+        );
+    }
+    assert!(app.mcp_servers().await.unwrap().is_empty());
+    let mut store = McpStore::open(&dir.path().join("config")).unwrap();
+    let mut lan = oauth_server("lan", "http://nas.example/mcp", None);
+    lan.local_network = true;
+    assert!(matches!(store.save(lan, None), Err(McpError::Invalid(_))));
+    let mut add = input("lan", "https://nas.example/mcp");
+    add.auth_kind = "oauth".into();
+    add.local_network = true;
+    app.save_mcp_server(add).await.unwrap();
+    assert_eq!(one(&app, "lan").await.auth_kind, "oauth");
     app.shutdown().await.unwrap();
 }
 

@@ -435,6 +435,19 @@ class FakeGateway implements Gateway {
     calls.add('cancelSignIn($id, noBrowser: $noBrowser)');
   }
 
+  // The MCP sign-in calls (Phase 5 Task 8); the Settings flow that uses them comes in Task 13.
+  @override
+  Future<UiSignIn> startMcpSignIn(String server) =>
+      throw UnimplementedError('startMcpSignIn');
+
+  @override
+  void cancelMcpSignInStart() =>
+      throw UnimplementedError('cancelMcpSignInStart');
+
+  @override
+  Future<void> signOutMcpServer(String server) =>
+      throw UnimplementedError('signOutMcpServer');
+
   /// Every [pinSurface] input, in order.
   final pinned = <UiSurfaceInput>[];
 
@@ -527,7 +540,8 @@ class FakeGateway implements Gateway {
   Future<void> saveMcpServer(UiMcpServerInput i) => _call(
     'saveMcpServer(${i.originalName}, ${i.name}, ${i.url}, ${i.description}, '
     'on: ${i.on_}, local: ${i.localNetwork}, '
-    'header: ${i.authHeader}, token: ${i.token}, clear: ${i.clearToken})',
+    'kind: ${i.authKind}, header: ${i.authHeader}, client: ${i.clientId}, '
+    'token: ${i.token}, clear: ${i.clearToken})',
     null,
   );
 

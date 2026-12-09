@@ -1,6 +1,12 @@
 //! One sign-in (spec "Sign-in session", C12–C14, C20; plan Task 6): its PKCE pair, `state`,
 //! `nonce`, loopback listener, authorize URL, exchange, store and end.
 //!
+//! Its [`Target`] is a built-in provider's OAuth method (2h) or an MCP server (Phase 5 design
+//! "The sign-in session"): an [`McpPlan`] from discovery and client identity. An MCP sign-in has
+//! `state` but no `nonce`, listens on `/callback`, checks the RFC 9207 `iss` (D13), exchanges
+//! the code at the discovered token endpoint through its own [`AuthHttp::discovered`] client
+//! (preflight F30) and stores an `mcp_oauth` credential. Everything else is shared.
+//!
 //! **One owner per outcome.** The claim in [`Expect::claimed`] is shared by the listener, the
 //! paste path ([`SignInSession::finish`]), the timeout, [`SignInSession::cancel`] and app
 //! shutdown. Whoever takes it decides how the sign-in ends, and nobody else does:
@@ -37,11 +43,18 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use super::exchange::{exchange_key, exchange_tokens, ExchangeError};
-use super::listener::{check_callback, Callback, Complete, Expect, Listener, Outcome, Reject};
+use super::listener::{
+    check_callback, Callback, Complete, Expect, IssRule, Listener, Outcome, Reject,
+};
 use super::pkce::{ct_eq, pkce, random_token, uuid_v4};
 use super::READ_TIMEOUT;
 use crate::app::App;
+#[cfg(doc)]
+use crate::egress::auth_http::AuthHttp;
+use crate::egress::auth_http::{AuthBody, AuthScope};
 use crate::mcp::oauth::discovery::SignInFail;
+use crate::mcp::oauth::token::{parse_token_answer, TokenFail};
+use crate::mcp::oauth::{McpPlan, MCP_OAUTH_METHOD};
 use crate::providers::builtin::{BuiltinProvider, OAuthMethod, OAuthResult};
 use crate::secrets::{Credential, OAuthCredential};
 
@@ -52,6 +65,10 @@ const FAILED: &str = "Sign-in failed: ";
 /// Why a sign-in failed when its credential could not be stored (plan Task 6 decision: the Copy
 /// list has no reason for it).
 const NOT_STORED: &str = "the sign-in could not be stored";
+/// An MCP sign-in's redirect path (design "The sign-in session" 1).
+const MCP_CALLBACK: &str = "/callback";
+/// An MCP sign-in's method label (plan Task 8).
+const MCP_LABEL: &str = "Sign in";
 
 /// Where a sign-in stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,10 +102,15 @@ pub struct SignInStart {
     pub id: String,
     /// The authorize URL: it holds `state` and the PKCE challenge, never the verifier.
     pub url: String,
+    /// The provider's name, or the MCP server's.
     pub provider_name: String,
+    /// The method row's label; `Sign in` for an MCP server.
     pub method_label: String,
     /// When the sign-in times out, in ms since the Unix epoch.
     pub expires_at_ms: i64,
+    /// An MCP sign-in's authorize URL host, as a card shows hosts (punycode, an explicit port
+    /// kept), for the confirm step (D8); `None` for a provider.
+    pub auth_host: Option<String>,
 }
 
 impl fmt::Debug for SignInStart {
@@ -99,7 +121,30 @@ impl fmt::Debug for SignInStart {
             .field("provider_name", &self.provider_name)
             .field("method_label", &self.method_label)
             .field("expires_at_ms", &self.expires_at_ms)
+            .field("auth_host", &self.auth_host)
             .finish()
+    }
+}
+
+/// What a sign-in is for.
+#[derive(Debug, Clone)]
+pub(crate) enum Target {
+    /// A built-in provider's OAuth method (2h).
+    Provider {
+        provider: &'static BuiltinProvider,
+        method: &'static OAuthMethod,
+    },
+    /// An MCP server, once discovery and client identity ran (Phase 5).
+    Mcp(McpPlan),
+}
+
+impl Target {
+    /// The name the pages, the states and the failures show: the provider's or the server's.
+    fn name(&self) -> &str {
+        match self {
+            Self::Provider { provider, .. } => provider.name,
+            Self::Mcp(plan) => &plan.server,
+        }
     }
 }
 
@@ -116,8 +161,7 @@ pub(crate) enum Stop {
 /// What [`SignInSession::start`] needs.
 #[derive(Clone)]
 pub(crate) struct Params {
-    pub provider: &'static BuiltinProvider,
-    pub method: &'static OAuthMethod,
+    pub target: Target,
     /// The port to bind (`0`: any).
     pub port: u16,
     /// The `client_id` the authorize URL sends (methods with one).
@@ -131,11 +175,45 @@ pub(crate) struct Params {
     pub app: Weak<App>,
 }
 
+/// A sign-in's secrets and listener, bound before its target is complete: an MCP sign-in binds
+/// before client identity, because DCR registers the listener's exact redirect URI (plan P10).
+/// Dropping it closes the listener.
+pub(crate) struct Bound {
+    listener: Listener,
+    /// The session, once it exists: the listener's completion reaches it through this.
+    me: Arc<OnceLock<Weak<SignInSession>>>,
+    /// The paste path's copy of the listener's [`Expect`].
+    expect: Expect,
+    verifier: Zeroizing<String>,
+    challenge: String,
+    state: Option<Zeroizing<String>>,
+    nonce: Option<Zeroizing<String>>,
+    /// OpenRouter's random redirect suffix.
+    suffix: Option<String>,
+}
+
+impl Bound {
+    /// The listener's port.
+    pub(crate) fn port(&self) -> u16 {
+        self.listener.port()
+    }
+}
+
+impl fmt::Debug for Bound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bound")
+            .field("listener", &self.listener)
+            .field("expect", &self.expect)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A running sign-in.
 pub struct SignInSession {
     id: String,
-    provider: &'static BuiltinProvider,
-    method: &'static OAuthMethod,
+    target: Target,
+    /// An MCP sign-in's authorize URL host ([`SignInStart::auth_host`]).
+    auth_host: Option<String>,
     verifier: Zeroizing<String>,
     /// The expected `state` (methods that send one), also in [`Self::expect`].
     state: Option<Zeroizing<String>>,
@@ -157,11 +235,18 @@ pub struct SignInSession {
 
 impl fmt::Debug for SignInSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SignInSession")
-            .field("id", &self.id)
-            .field("provider", &self.provider.id)
-            .field("method", &self.method.id)
-            .field("verifier", &"<redacted>")
+        let mut d = f.debug_struct("SignInSession");
+        d.field("id", &self.id);
+        match &self.target {
+            Target::Provider { provider, method } => d
+                .field("provider", &provider.id)
+                .field("method", &method.id),
+            Target::Mcp(plan) => d
+                .field("server", &plan.server)
+                .field("generation", &plan.generation)
+                .field("auth_host", &self.auth_host),
+        };
+        d.field("verifier", &"<redacted>")
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
             .field("nonce", &self.nonce.as_ref().map(|_| "<redacted>"))
             .field("expect", &self.expect)
@@ -176,19 +261,62 @@ impl SignInSession {
     /// Generates the sign-in's secrets, binds its listener and builds its authorize URL. A bind
     /// failure is returned as is. Call on the core runtime.
     pub(crate) async fn start(p: Params) -> std::io::Result<(Arc<Self>, SignInStart)> {
-        let m = p.method;
+        let bound = match &p.target {
+            Target::Provider { provider, method } => {
+                let siwc = method.client_id.is_some();
+                let suffix = method.redirect.random_suffix.then(uuid_v4);
+                let path = format!(
+                    "{}{}",
+                    method.redirect.path,
+                    suffix.as_deref().unwrap_or("")
+                );
+                let (state, nonce) = (siwc.then(random_token), siwc.then(random_token));
+                let name = provider.name.to_owned();
+                Self::bind(p.port, path, state, nonce, siwc, None, name, suffix).await?
+            }
+            Target::Mcp(plan) => Self::bind_mcp(p.port, &plan.server, iss_rule(plan)).await?,
+        };
+        Ok(Self::start_bound(bound, p))
+    }
+
+    /// Binds an MCP sign-in's listener on `port` (`0`: any) at `/callback`, expecting a fresh
+    /// `state` and the `iss` rule; no `nonce` (this is not an OpenID Connect sign-in). Call on
+    /// the core runtime.
+    pub(crate) async fn bind_mcp(port: u16, server: &str, iss: IssRule) -> std::io::Result<Bound> {
+        let path = MCP_CALLBACK.to_owned();
+        let state = Some(random_token());
+        Self::bind(
+            port,
+            path,
+            state,
+            None,
+            false,
+            Some(iss),
+            server.to_owned(),
+            None,
+        )
+        .await
+    }
+
+    /// Generates the PKCE pair and binds the listener at `path`, expecting `state`.
+    #[allow(clippy::too_many_arguments)]
+    async fn bind(
+        port: u16,
+        path: String,
+        state: Option<Zeroizing<String>>,
+        nonce: Option<Zeroizing<String>>,
+        need_client_id: bool,
+        iss: Option<IssRule>,
+        name: String,
+        suffix: Option<String>,
+    ) -> std::io::Result<Bound> {
         let pair = pkce();
-        let siwc = m.client_id.is_some();
-        let state = siwc.then(random_token);
-        let nonce = siwc.then(random_token);
-        let suffix = m.redirect.random_suffix.then(uuid_v4);
-        let path = format!("{}{}", m.redirect.path, suffix.as_deref().unwrap_or(""));
         let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let expect = || Expect {
             path: path.clone(),
             state: state.clone(),
-            need_client_id: siwc,
-            iss: None,
+            need_client_id,
+            iss: iss.clone(),
             claimed: claimed.clone(),
         };
         let (for_listener, for_paste) = (expect(), expect());
@@ -208,38 +336,67 @@ impl SignInSession {
                 .boxed()
             })
         };
-        let listener =
-            Listener::bind(p.port, for_listener, p.provider.name.to_owned(), complete).await?;
-        let port = listener.port();
-        let redirect_uri = m.redirect_uri(port, suffix.as_deref());
-        let url = authorize_url(&p, &pair.challenge, &redirect_uri, &state, &nonce);
-        let (tx, _) = watch::channel(SignInState::Waiting);
-        let session = Arc::new(Self {
-            id: uuid_v4(),
-            provider: p.provider,
-            method: m,
+        let listener = Listener::bind(port, for_listener, name, complete).await?;
+        Ok(Bound {
+            listener,
+            me,
+            expect: for_paste,
             verifier: pair.verifier,
+            challenge: pair.challenge,
             state,
             nonce,
-            expect: for_paste,
+            suffix,
+        })
+    }
+
+    /// The session over listener `b`, and its authorize URL. An MCP target's client must have
+    /// been chosen for `b`'s port. Call on the core runtime.
+    pub(crate) fn start_bound(b: Bound, p: Params) -> (Arc<Self>, SignInStart) {
+        let port = b.listener.port();
+        let (redirect_uri, url, auth_host, label) = match &p.target {
+            Target::Provider { method, .. } => {
+                let redirect_uri = method.redirect_uri(port, b.suffix.as_deref());
+                let url =
+                    authorize_url(&p, method, &b.challenge, &redirect_uri, &b.state, &b.nonce);
+                (redirect_uri, url, None, method.label.to_owned())
+            }
+            Target::Mcp(plan) => {
+                let redirect_uri = plan.client.redirect_uri.clone();
+                let state = b.state.as_deref().map_or("", String::as_str);
+                let (url, host) =
+                    mcp_authorize_url(plan, &p.rewrites, &b.challenge, &redirect_uri, state);
+                (redirect_uri, url, Some(host), MCP_LABEL.to_owned())
+            }
+        };
+        let (tx, _) = watch::channel(SignInState::Waiting);
+        let name = p.target.name().to_owned();
+        let session = Arc::new(Self {
+            id: uuid_v4(),
+            target: p.target,
+            auth_host: auth_host.clone(),
+            verifier: b.verifier,
+            state: b.state,
+            nonce: b.nonce,
+            expect: b.expect,
             port,
             redirect_uri,
-            listener: Mutex::new(Some(listener)),
+            listener: Mutex::new(Some(b.listener)),
             cancelled: OnceLock::new(),
             tx,
             app: p.app,
             rt: tokio::runtime::Handle::current(),
         });
-        let _ = me.set(Arc::downgrade(&session));
+        let _ = b.me.set(Arc::downgrade(&session));
         let ms = i64::try_from(p.timeout.as_millis()).unwrap_or(i64::MAX);
         let start = SignInStart {
             id: session.id.clone(),
             url,
-            provider_name: p.provider.name.to_owned(),
-            method_label: m.label.to_owned(),
+            provider_name: name,
+            method_label: label,
             expires_at_ms: p.now_ms.saturating_add(ms),
+            auth_host,
         };
-        Ok((session, start))
+        (session, start)
     }
 
     /// Test-only: a session with the given secrets and no listener or app, for `Debug` checks.
@@ -249,8 +406,11 @@ impl SignInSession {
         let m = b.oauth_methods().next().expect("an OAuth method");
         Arc::new(Self {
             id: "test".into(),
-            provider: b,
-            method: m,
+            target: Target::Provider {
+                provider: b,
+                method: m,
+            },
+            auth_host: None,
             verifier: Zeroizing::new(verifier.into()),
             state: Some(Zeroizing::new(state.into())),
             nonce: Some(Zeroizing::new(nonce.into())),
@@ -277,6 +437,14 @@ impl SignInSession {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    /// An MCP sign-in's plan; `None` for a provider's.
+    pub(crate) fn mcp_plan(&self) -> Option<&McpPlan> {
+        match &self.target {
+            Target::Mcp(plan) => Some(plan),
+            Target::Provider { .. } => None,
+        }
     }
 
     /// The sign-in's state, now and on every change.
@@ -383,7 +551,11 @@ impl SignInSession {
     /// The session's one completion (F5), run by the claim's owner: the listener
     /// (`from_browser`, which answers the browser with the result) or the paste path.
     async fn run(self: Arc<Self>, outcome: Outcome, from_browser: bool) -> bool {
-        let name = self.provider.name;
+        let name = self.target.name().to_owned();
+        let stored = match self.target {
+            Target::Provider { .. } => "ok",
+            Target::Mcp(_) => "stored",
+        };
         let (state, audit, ok) = match outcome {
             Outcome::Claimed(callback) => {
                 self.tx.send_replace(SignInState::Exchanging);
@@ -397,9 +569,9 @@ impl SignInSession {
                     match self.store(exchanged).await {
                         Ok(true) => (
                             SignInState::Done {
-                                provider: name.to_owned(),
+                                provider: name.clone(),
                             },
-                            "ok".to_owned(),
+                            stored.to_owned(),
                             true,
                         ),
                         // A cancel came before the write: nothing was stored.
@@ -416,11 +588,13 @@ impl SignInSession {
                 }
             }
             Outcome::ProviderError(code) => {
-                let (s, a) = failure(&format!("{name} answered {code}"));
+                // An MCP authorization server is named by its host (Copy `<host> answered …`).
+                let who = self.auth_host.as_deref().unwrap_or(&name);
+                let (s, a) = failure(&format!("{who} answered {code}"));
                 (s, a, false)
             }
             Outcome::OtherService(_) => {
-                let (s, a) = failure(&SignInFail::OtherService.reason(name));
+                let (s, a) = failure(&SignInFail::OtherService.reason(&name));
                 (s, a, false)
             }
             Outcome::TooManyRequests => {
@@ -449,8 +623,10 @@ impl SignInSession {
     /// Exchanges `callback`'s code for the credential to store. The Copy reason on failure.
     async fn exchange(&self, callback: Callback) -> Result<Credential, String> {
         let app = self.app.upgrade().ok_or_else(|| NOT_STORED.to_owned())?;
-        let m = self.method;
-        let name = self.provider.name;
+        let (name, m) = match &self.target {
+            Target::Provider { provider, method } => (provider.name, *method),
+            Target::Mcp(plan) => return self.exchange_mcp(&app, plan, callback).await,
+        };
         Ok(match m.result {
             OAuthResult::Key => {
                 let answer = exchange_key(&app.auth_http, m, &callback.code, &self.verifier)
@@ -487,16 +663,91 @@ impl SignInSession {
         })
     }
 
+    /// An MCP sign-in's exchange (design "The sign-in session" 4; `PMO/flow.js` L95–L125,
+    /// L144–L151): the authorization code grant posted as a form to the discovered token
+    /// endpoint, `client_id` in the body (a public client), through a new
+    /// [`AuthHttp::discovered`] instance that allows only that endpoint's origin, so its budget
+    /// starts now and not at discovery (preflight F30). The Copy reason on failure.
+    async fn exchange_mcp(
+        &self,
+        app: &App,
+        plan: &McpPlan,
+        callback: Callback,
+    ) -> Result<Credential, String> {
+        let fail = |f: SignInFail| f.reason(&plan.server);
+        let endpoint = &plan.discovered.metadata.token_endpoint;
+        let origin = url::Url::parse(&plan.url)
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default();
+        let mut http = app.auth_http.discovered(AuthScope {
+            server_origin: origin,
+            local_network: plan.local_network,
+        });
+        http.allow(endpoint);
+        let form = vec![
+            ("grant_type", "authorization_code".to_owned()),
+            ("code", callback.code.to_string()),
+            ("code_verifier", self.verifier.to_string()),
+            ("redirect_uri", self.redirect_uri.clone()),
+            ("resource", plan.discovered.resource.clone()),
+            ("client_id", plan.client.client_id.clone()),
+        ];
+        drop(callback);
+        let answer = http
+            .post(endpoint.as_str(), AuthBody::Form(form))
+            .await
+            .map_err(|e| fail(e.into()))?;
+        let tokens = parse_token_answer(answer.status, &answer.body).map_err(|e| {
+            fail(match e {
+                TokenFail::OAuth(code) => SignInFail::Answered {
+                    host: endpoint.host_str().unwrap_or_default().to_owned(),
+                    code,
+                },
+                TokenFail::Http(status) => SignInFail::Http(status),
+                TokenFail::NotUnderstood => SignInFail::NotUnderstood,
+            })
+        })?;
+        drop(answer);
+        let now = i64::try_from(app.cfg.agent.clock.now_ms()).unwrap_or(i64::MAX);
+        // Without `expires_in` the token is renewed only after a 401 (`PMO/auth-provider.js`
+        // L52–L54). `as` saturates a huge value.
+        let expires_ms = match tokens.expires_in {
+            Some(secs) => now.saturating_add((secs * 1000.0).ceil() as i64),
+            None => i64::MAX,
+        };
+        // The granted scope, else the requested one (RFC 6749 §5.1; `PMO/flow.js` L156–L158).
+        let scopes = tokens
+            .scope
+            .as_deref()
+            .or(plan.discovered.scope.as_deref())
+            .map(|s| s.split_whitespace().map(str::to_owned).collect());
+        Ok(Credential::Oauth(OAuthCredential {
+            method: MCP_OAUTH_METHOD.to_owned(),
+            access: tokens.access,
+            refresh: tokens
+                .refresh
+                .unwrap_or_else(|| Zeroizing::new(String::new())),
+            expires_ms,
+            account: None,
+            scopes,
+            meta: Some(plan.meta().to_map()),
+        }))
+    }
+
     /// Stores an exchanged credential: `Ok(false)` when a cancel came before the write. The Copy
     /// reason on failure.
     async fn store(&self, exchanged: Result<Credential, String>) -> Result<bool, String> {
         let credential = exchanged?;
         let app = self.app.upgrade().ok_or_else(|| NOT_STORED.to_owned())?;
-        app.store_sign_in(self.provider, self.method, credential, || {
-            self.cancelled.get().is_some()
-        })
-        .await
-        .map_err(|e| {
+        let cancelled = || self.cancelled.get().is_some();
+        let stored = match &self.target {
+            Target::Provider { provider, method } => {
+                app.store_sign_in(provider, method, credential, cancelled)
+                    .await
+            }
+            Target::Mcp(plan) => app.store_mcp_sign_in(plan, credential, cancelled).await,
+        };
+        stored.map_err(|e| {
             log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
             NOT_STORED.to_owned()
         })
@@ -506,15 +757,18 @@ impl SignInSession {
     async fn ended(&self, state: SignInState, outcome: &str) {
         let app = self.app.upgrade();
         if let Some(app) = &app {
-            app.audit_sign_in(self.provider.id, self.method.id, outcome)
-                .await;
+            match &self.target {
+                Target::Provider { provider, method } => {
+                    app.audit_sign_in(provider.id, method.id, outcome).await
+                }
+                Target::Mcp(plan) => app.audit_mcp_sign_in(plan, outcome).await,
+            }
         }
-        log::info!(
-            target: "pidroid::signin",
-            "sign-in to {} ended: {}",
-            self.provider.id,
-            outcome
-        );
+        let who = match &self.target {
+            Target::Provider { provider, .. } => provider.id,
+            Target::Mcp(plan) => plan.server.as_str(),
+        };
+        log::info!(target: "pidroid::signin", "sign-in to {who} ended: {outcome}");
         self.tx.send_replace(state);
         if let Some(app) = app {
             app.sign_in_ended(&self.id);
@@ -560,12 +814,12 @@ fn failure(reason: &str) -> (SignInState, String) {
 /// L117–121), in upstream's parameter order.
 fn authorize_url(
     p: &Params,
+    m: &OAuthMethod,
     challenge: &str,
     redirect_uri: &str,
     state: &Option<Zeroizing<String>>,
     nonce: &Option<Zeroizing<String>>,
 ) -> String {
-    let m = p.method;
     let mut q = form_urlencoded::Serializer::new(String::new());
     match (state, nonce) {
         (Some(state), Some(nonce)) => {
@@ -599,14 +853,88 @@ fn authorize_url(
             );
         }
     }
-    let mut url = rewritten(m.authorize_url, &p.rewrites);
+    let table = url::Url::parse(m.authorize_url).expect("a table authorize URL");
+    let mut url = rewritten(table, &p.rewrites);
     url.set_query(Some(&q.finish()));
     url.into()
 }
 
-/// `authorize` with its origin rewritten (test-hooks builds only; loopback targets only).
-fn rewritten(authorize: &str, rewrites: &[(String, String)]) -> url::Url {
-    let url = url::Url::parse(authorize).expect("a table authorize URL");
+/// The `iss` rule of an MCP sign-in (design "The `iss` check"): the issuer discovery recorded,
+/// and whether its metadata says the authorization response carries `iss`.
+pub(crate) fn iss_rule(plan: &McpPlan) -> IssRule {
+    IssRule {
+        expected: plan.discovered.issuer.clone(),
+        advertised: plan.discovered.metadata.iss_supported,
+    }
+}
+
+/// The parameters an MCP authorize URL sets; the endpoint's own query keeps its others.
+const MCP_PARAMS: [&str; 9] = [
+    "response_type",
+    "client_id",
+    "code_challenge",
+    "code_challenge_method",
+    "redirect_uri",
+    "state",
+    "scope",
+    "prompt",
+    "resource",
+];
+
+/// An MCP sign-in's authorize URL (`PMO/flow.js` L75–L93, in its order) and its host as a card
+/// shows hosts: the metadata's `authorization_endpoint` with `response_type=code`,
+/// `client_id`, the S256 challenge, `redirect_uri`, `state`, `scope` when one is requested,
+/// `prompt=consent` when that scope holds `offline_access` (D11), and `resource`. No `nonce`.
+fn mcp_authorize_url(
+    plan: &McpPlan,
+    rewrites: &[(String, String)],
+    challenge: &str,
+    redirect_uri: &str,
+    state: &str,
+) -> (String, String) {
+    let endpoint = &plan.discovered.metadata.authorization_endpoint;
+    let mut q = form_urlencoded::Serializer::new(String::new());
+    // `URLSearchParams.set` replaces the endpoint's own value of a parameter it sets.
+    for (k, v) in endpoint.query_pairs() {
+        if !MCP_PARAMS.contains(&k.as_ref()) {
+            q.append_pair(&k, &v);
+        }
+    }
+    q.append_pair("response_type", "code");
+    q.append_pair("client_id", &plan.client.client_id);
+    q.append_pair("code_challenge", challenge);
+    q.append_pair(
+        "code_challenge_method",
+        crate::providers::oauth::CODE_CHALLENGE_METHOD,
+    );
+    q.append_pair("redirect_uri", redirect_uri);
+    q.append_pair("state", state);
+    if let Some(scope) = &plan.discovered.scope {
+        q.append_pair("scope", scope);
+        if scope.split_whitespace().any(|s| s == "offline_access") {
+            q.append_pair("prompt", "consent");
+        }
+    }
+    q.append_pair("resource", &plan.discovered.resource);
+    let mut url = rewritten(endpoint.clone(), rewrites);
+    url.set_query(Some(&q.finish()));
+    url.set_fragment(None);
+    (url.into(), shown_host(endpoint))
+}
+
+/// `url`'s host as an approval card names it: ASCII (punycode for any non-ASCII name, so a
+/// mixed-script look-alike shows as `xn--…`), then `:<port>` when the URL gives a port that is
+/// not the scheme's default.
+fn shown_host(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
+}
+
+/// `url` with its origin rewritten (test-hooks builds only; loopback targets only).
+fn rewritten(url: url::Url, rewrites: &[(String, String)]) -> url::Url {
     #[cfg(feature = "test-hooks")]
     {
         let map = crate::egress::rewrites(rewrites.to_vec());

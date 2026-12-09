@@ -109,6 +109,19 @@ pub enum AuditKind {
         provider: String,
         outcome: String,
     },
+    /// An MCP server sign-in (Phase 5, P14): `outcome` is `started`, `stored`, `cancelled`,
+    /// `timed_out` or `failed: <Copy reason>`, never token text; `issuer_host` is the
+    /// authorization server's host.
+    McpSignIn {
+        server: String,
+        outcome: String,
+        issuer_host: String,
+    },
+    /// An MCP sign-in's tokens were renewed, or the renewal failed (Phase 5 Task 10).
+    McpSignInRefresh {
+        server: String,
+        outcome: String,
+    },
     Export,
     /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the
     /// version that last opened it (empty when its stamp was missing or unreadable), `to` the

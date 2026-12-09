@@ -1,6 +1,9 @@
 //! Settings → Providers sign-in (plan 2h Task 6, Decision 14; spec "Sign-in session", C13, C14,
 //! C17): the `App` calls that start, watch, finish and cancel a sign-in
-//! ([`crate::signin::session`]), and its store.
+//! ([`crate::signin::session`]), and its store. Settings → MCP servers signs in to a server
+//! through the same session (Phase 5 design "The sign-in session", plan Task 8):
+//! [`App::start_mcp_sign_in`], [`App::cancel_mcp_sign_in_start`] and
+//! [`App::sign_out_mcp_server`]; watch, finish and cancel are shared.
 //!
 //! One sign-in runs at a time (C14): a start ends the running one first. The credential is
 //! stored only when a sign-in succeeds, replacing whatever the provider had, under `boot_lock`
@@ -14,13 +17,21 @@ use tokio::sync::watch;
 
 use crate::agent::AgentError;
 use crate::app::{App, AppError, AppStatus, McpKeys};
+use crate::egress::auth_http::AuthScope;
+use crate::mcp::oauth::client::{choose_client, reusable_port};
+use crate::mcp::oauth::discovery::{discover, SignInFail};
+use crate::mcp::oauth::{McpMeta, McpPlan};
+use crate::mcp::{self, McpAuth, McpError, McpServer, McpStore};
 use crate::policy::{AuditEvent, AuditKind, AuditSink as _, PolicyStore};
 use crate::providers::builtin::{AuthMethod, BuiltinProvider, OAuthMethod, RedirectPort};
 use crate::providers::custom::CustomStore;
 use crate::providers::{builtin, method_binding};
 use crate::secrets::Credential;
 use crate::signin::install_id;
-use crate::signin::session::{Params, SignInSession, SignInStart, SignInState, Stop};
+use crate::signin::listener::IssRule;
+use crate::signin::session::{
+    Bound, Params, SignInSession, SignInStart, SignInState, Stop, Target,
+};
 
 /// How often a busy fixed port is tried in all, [`BIND_RETRY`] apart (about 1 s).
 const BIND_TRIES: u32 = 10;
@@ -67,8 +78,10 @@ impl App {
         let port = self.cfg.sign_in_port(own);
         let timeout = self.cfg.sign_in_timeout();
         let params = Params {
-            provider: b,
-            method: m,
+            target: Target::Provider {
+                provider: b,
+                method: m,
+            },
             port,
             client_id: self.cfg.sign_in_client_id(),
             install_id,
@@ -252,4 +265,288 @@ impl App {
             .cloned()
             .ok_or_else(|| AppError::Invalid("No sign-in is running with that id".into()))
     }
+}
+
+/// The text of a sign-in start cancelled before its session existed (P8; 2h's snackbar).
+const START_CANCELLED: &str = "Sign-in cancelled.";
+
+/// `Sign-in failed: <reason>` for server `server`, or [`START_CANCELLED`].
+fn start_failed(server: &str, f: SignInFail) -> AppError {
+    AppError::Failed(match f {
+        SignInFail::Cancelled => START_CANCELLED.to_owned(),
+        f => format!("Sign-in failed: {}", f.reason(server)),
+    })
+}
+
+/// Settings → MCP servers sign-in (Phase 5 design "The sign-in session", D8, P6, P8, P10).
+impl App {
+    /// Starts signing in to MCP server `server` (one whose `auth` is `oauth` or `null`), ending
+    /// any running sign-in first (C14), under the same `sign_in_start` lock as a provider's. In
+    /// order: the stored client and the server's "On my local network" are read; discovery
+    /// runs; the listener binds `127.0.0.1:<the stored DCR client's port, else any>` (a busy
+    /// reused port falls back to any once); the client is chosen; the session takes a fresh PKCE
+    /// pair and `state`, expects the discovered issuer's `iss`, and its timeout is armed. The
+    /// start is audited `started`.
+    ///
+    /// [`App::cancel_mcp_sign_in_start`] ends it before the session exists with
+    /// `Sign-in cancelled.`; a failure is `Sign-in failed: <reason>` (design Copy). `invalid` for
+    /// an unknown server or one that does not sign in. The URL is never logged.
+    pub async fn start_mcp_sign_in(
+        self: &Arc<Self>,
+        server: &str,
+    ) -> Result<SignInStart, AppError> {
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        *self
+            .mcp_start_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+        let cancelled = || AppError::Failed(START_CANCELLED.into());
+        let started = async {
+            let _start = tokio::select! {
+                biased;
+                () = cancel.notified() => return Err(cancelled()),
+                g = self.sign_in_start.lock() => g,
+            };
+            let (bound, params) = tokio::select! {
+                biased;
+                () = cancel.notified() => return Err(cancelled()),
+                r = self.prepare_mcp_sign_in(server) => r?,
+            };
+            // From here on the session exists: a cancel goes through `cancel_sign_in`.
+            Ok(self.begin_mcp_sign_in(bound, params).await)
+        }
+        .await;
+        {
+            let mut slot = self
+                .mcp_start_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                *slot = None;
+            }
+        }
+        started
+    }
+
+    /// Cancels an MCP sign-in start still finding the server's sign-in page or registering
+    /// (P8): it returns `Sign-in cancelled.` and binds nothing more. Nothing when none runs; a
+    /// started sign-in is cancelled with [`App::cancel_sign_in`].
+    pub fn cancel_mcp_sign_in_start(&self) {
+        let cancel = self
+            .mcp_start_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(cancel) = cancel {
+            cancel.notify_one();
+        }
+    }
+
+    /// Signs out of MCP server `server` (an `oauth` server): its credential `mcp-<server>` is
+    /// deleted, `auth` stays `oauth`, its generation bumps (D17) and a running agent is told.
+    /// `invalid` for an unknown server or one that does not sign in.
+    pub async fn sign_out_mcp_server(&self, server: &str) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let store = McpStore::open(&self.config_dir())?;
+        let s = known_server(&store, server)?;
+        if !matches!(s.auth, Some(McpAuth::OAuth { .. })) {
+            return Err(McpError::Invalid(format!("{} does not sign in", s.name)).into());
+        }
+        keys.remove_token(&mcp::secret_name(&s.name))?;
+        self.mcp_state.bump_auth(&s.name);
+        self.mcp_changed(slot.as_ref()).await;
+        self.publish_mcp(&store, &keys)?;
+        log::info!(target: "pidroid::signin", "signed out of MCP server {}", s.name);
+        Ok(())
+    }
+
+    /// A start's steps up to the client (cancellable): the running sign-in ended, discovery,
+    /// the listener and the client.
+    async fn prepare_mcp_sign_in(
+        self: &Arc<Self>,
+        server: &str,
+    ) -> Result<(Bound, Params), AppError> {
+        self.end_sign_in().await;
+        let (s, stored) = self.mcp_sign_in_server(server).await?;
+        let name = s.name.clone();
+        let fail = |f: SignInFail| start_failed(&name, f);
+        let url = s
+            .url
+            .as_deref()
+            .and_then(|u| url::Url::parse(u).ok())
+            .ok_or(SignInFail::NotContacted)
+            .map_err(fail)?;
+        let generation = self.mcp_state.generation(&name);
+        // Discovery and registration share one client and its budget (F30).
+        let mut http = self.auth_http.discovered(AuthScope {
+            server_origin: url.origin().ascii_serialization(),
+            local_network: s.local_network,
+        });
+        // Task 9 passes the 401's challenge recorded for this generation.
+        let discovered = discover(&mut http, &url, None, None).await.map_err(fail)?;
+        let rule = IssRule {
+            expected: discovered.issuer.clone(),
+            advertised: discovered.metadata.iss_supported,
+        };
+        // P10: the listener binds before DCR, which registers its exact redirect URI.
+        let reuse = reusable_port(stored.as_ref(), &discovered.issuer);
+        let bound = match SignInSession::bind_mcp(reuse.unwrap_or(0), &name, rule.clone()).await {
+            Err(e) if reuse.is_some() => {
+                log::info!(target: "pidroid::signin", "the stored client's port is busy ({e}); binding any");
+                SignInSession::bind_mcp(0, &name, rule).await
+            }
+            other => other,
+        }
+        .map_err(|e| {
+            log::warn!(target: "pidroid::signin", "binding the MCP sign-in listener: {e}");
+            AppError::Failed("Sign-in failed: the network failed".into())
+        })?;
+        let preset = match &s.auth {
+            Some(McpAuth::OAuth { client_id }) => client_id.as_deref(),
+            _ => None,
+        };
+        let cimd = self.cfg.mcp_cimd_url();
+        let client = choose_client(
+            &http,
+            &discovered,
+            preset,
+            cimd.as_deref(),
+            stored.as_ref(),
+            bound.port(),
+        )
+        .await
+        .map_err(fail)?;
+        let plan = McpPlan {
+            server: name,
+            url: url.into(),
+            local_network: s.local_network,
+            generation,
+            discovered,
+            client,
+        };
+        let params = Params {
+            port: bound.port(),
+            target: Target::Mcp(plan),
+            client_id: String::new(),
+            install_id: None,
+            timeout: self.cfg.sign_in_timeout(),
+            rewrites: self.cfg.agent.origin_rewrites.clone(),
+            now_ms: i64::try_from(self.cfg.agent.clock.now_ms()).unwrap_or(i64::MAX),
+            app: self.me.clone(),
+        };
+        Ok((bound, params))
+    }
+
+    /// The session over `bound`, in the app's slot, audited `started`, its timeout armed.
+    async fn begin_mcp_sign_in(self: &Arc<Self>, bound: Bound, params: Params) -> SignInStart {
+        let timeout = params.timeout;
+        let (session, start) = SignInSession::start_bound(bound, params);
+        *self.sign_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.clone());
+        if let Some(plan) = session.mcp_plan() {
+            self.audit_mcp_sign_in(plan, "started").await;
+            log::info!(target: "pidroid::signin", "sign-in to MCP server {} started", plan.server);
+        }
+        session.arm_timeout(timeout);
+        start
+    }
+
+    /// Server `server` as `mcp.json` holds it, when it may sign in (`auth` `oauth` or `null`),
+    /// and what its stored sign-in says of its client, read under `boot_lock`.
+    async fn mcp_sign_in_server(
+        &self,
+        server: &str,
+    ) -> Result<(McpServer, Option<McpMeta>), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let store = McpStore::open(&self.config_dir())?;
+        let s = known_server(&store, server)?;
+        if !matches!(s.auth, None | Some(McpAuth::OAuth { .. })) {
+            return Err(McpError::Invalid(format!("{} does not sign in", s.name)).into());
+        }
+        let stored = keys.mcp_meta(&mcp::secret_name(&s.name));
+        Ok((s, stored))
+    }
+
+    /// Stores an MCP sign-in's `credential` as server `plan.server`'s (design "The sign-in
+    /// session" 5), in place of its old one, applied live to a running agent or written to the
+    /// data directory's store (no agent is started: Review Focus 4). The server must still have
+    /// the URL and client the sign-in used, else nothing is stored (an error). Under
+    /// `McpState::lock_store`, `auth: null` becomes `oauth` before the credential is written
+    /// (preflight F6: not a save, so the grants and the read-only opt-in stay). Then the
+    /// generation bumps (D17), a running agent is told and Settings is published.
+    ///
+    /// `cancelled` is read right before the writes with no `.await` between: `Ok(false)`, nothing
+    /// stored. `Ok(true)`: stored.
+    pub(crate) async fn store_mcp_sign_in(
+        &self,
+        plan: &McpPlan,
+        credential: Credential,
+        cancelled: impl FnOnce() -> bool,
+    ) -> Result<bool, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let store = {
+            let _store_lock = self.mcp_state.lock_store();
+            let mut store = McpStore::open(&self.config_dir())?;
+            let s = known_server(&store, &plan.server)?;
+            let same_client = match &s.auth {
+                None => plan.preset().is_none(),
+                Some(McpAuth::OAuth { client_id }) => client_id.as_deref() == plan.preset(),
+                Some(_) => false,
+            };
+            if s.url.as_deref() != Some(plan.url.as_str()) || !same_client {
+                return Err(
+                    McpError::Invalid(format!("{} changed during the sign-in", s.name)).into(),
+                );
+            }
+            let binding = mcp::binding(&McpServer {
+                auth: Some(McpAuth::OAuth { client_id: None }),
+                ..s
+            })
+            .ok_or_else(|| AppError::Invalid("The server has no address".into()))?;
+            // No `.await` between this check and the writes.
+            if cancelled() {
+                return Ok(false);
+            }
+            store.sign_in_stored(&plan.server)?;
+            keys.put_credential(binding, credential)?;
+            store
+        };
+        self.mcp_state.bump_auth(&plan.server);
+        self.apply_servers(&store.servers());
+        self.mcp_changed(slot.as_ref()).await;
+        self.publish_mcp(&store, &keys)?;
+        Ok(true)
+    }
+
+    /// Records an `McpSignIn` audit row (P14) through the current policy store (F2). A failure
+    /// is logged.
+    pub(crate) async fn audit_mcp_sign_in(&self, plan: &McpPlan, outcome: &str) {
+        let issuer_host = url::Url::parse(&plan.discovered.issuer)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let event = AuditEvent {
+            ext: None,
+            kind: AuditKind::McpSignIn {
+                server: plan.server.clone(),
+                outcome: outcome.to_owned(),
+                issuer_host,
+            },
+        };
+        if let Err(e) = self.with_policy(|p| p.record(event)).await {
+            log::error!(target: "pidroid::signin", "MCP sign-in audit row lost: {e}");
+        }
+    }
+}
+
+/// Server `name` in `store`, else `invalid`.
+fn known_server(store: &McpStore, name: &str) -> Result<McpServer, AppError> {
+    store.get(name).cloned().ok_or_else(|| {
+        McpError::Invalid(format!("No server is named {}", mcp::config::shown(name))).into()
+    })
 }

@@ -11,6 +11,7 @@ use url::Url;
 use super::discovery::{Discovered, SignInFail};
 use super::meta::{McpMeta, Registration};
 use crate::egress::auth_http::{AuthBody, DiscoveredHttp};
+use crate::mcp::config::valid_client_id;
 
 /// The client a sign-in uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +103,8 @@ fn registration_body(redirect_uri: &str, scope: Option<&str>) -> Value {
 }
 
 /// Registers a public client; its `client_id` (`PMO/types.js` `parseClientInformation`: a
-/// non-empty string). Anything else in the answer, a `client_secret` included (D3), is dropped.
+/// non-empty string; PiDroid also holds it to the preset's rule, at most 256 visible ASCII
+/// characters). Anything else in the answer, a `client_secret` included (D3), is dropped.
 async fn register(
     http: &DiscoveredHttp,
     endpoint: &Url,
@@ -134,10 +136,11 @@ async fn register(
             None => SignInFail::Http(answer.status),
         });
     }
+    // The issued id reaches the credential's `meta` and Settings: the preset's rule (D2).
     body.as_ref()
         .and_then(|b| b.get("client_id"))
         .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
+        .filter(|id| valid_client_id(id))
         .map(str::to_owned)
         .ok_or(SignInFail::NotUnderstood)
 }

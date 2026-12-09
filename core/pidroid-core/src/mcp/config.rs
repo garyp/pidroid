@@ -82,6 +82,7 @@ const ANYTYPE_LOCAL_RULE: &str = "An Anytype server is not on your local network
 const ANYTYPE_ONE: &str = "Only one Anytype server can be added";
 const PACKAGE_RULE: &str = "Not a valid Android package name";
 const CLIENT_ID_RULE: &str = "Client ID must be at most 256 visible characters";
+const SIGN_IN_URL_RULE: &str = "A server you sign in to needs an https URL";
 
 /// The Anytype server's prefilled description (sent to the model in `mcp_servers`).
 pub const ANYTYPE_DESCRIPTION: &str = "The user's Anytype notes. Handle numbers from find last only until the next find or reconnect; for changes pass the full object id.";
@@ -454,6 +455,27 @@ impl McpStore {
         self.commit(next)
     }
 
+    /// A sign-in to server `name` was stored (Phase 5 design "The sign-in session" 5): an
+    /// `auth: null` server now signs in (`oauth`, no client id). Nothing else changes, and it is
+    /// not a save: no [`SaveEffect`], so the grants and the read-only opt-in stay (preflight F6,
+    /// D17). Written atomically only when `auth` was `null`; `false` when nothing changed.
+    pub fn sign_in_stored(&mut self, name: &str) -> Result<bool, McpError> {
+        let mut next = self.servers.clone();
+        let s = next
+            .iter_mut()
+            .find(|s| s.name == name)
+            .ok_or_else(|| McpError::Invalid(format!("No server is named {}", shown(name))))?;
+        if s.auth.is_some() {
+            return Ok(false);
+        }
+        s.auth = Some(McpAuth::OAuth { client_id: None });
+        // The rules hold for the server as it is now stored (an https URL).
+        let checked = check(&self.servers, s.clone(), Some(name), &[])?;
+        *s = checked;
+        self.commit(next)?;
+        Ok(true)
+    }
+
     /// Removes server `name` and returns it.
     pub fn remove(&mut self, name: &str) -> Result<McpServer, McpError> {
         let i = self
@@ -607,9 +629,11 @@ fn check(
             if client_id.as_deref().is_some_and(|c| !valid_client_id(c)) {
                 return invalid(CLIENT_ID_RULE.into());
             }
-            // The access token is sent as a token is.
-            if url.scheme() != "https" && !s.local_network {
-                return invalid(TOKEN_RULE.into());
+            // Discovery and the sign-in reach only https (D9), and the credential store takes a
+            // sign-in only for an https (or loopback) origin: "On my local network" does not
+            // lift it, as it does for a token.
+            if url.scheme() != "https" {
+                return invalid(SIGN_IN_URL_RULE.into());
             }
         }
         (Some(McpAuth::Anytype { package, .. }), _) if !valid_package(package) => {
@@ -666,7 +690,7 @@ pub(crate) fn valid_package(p: &str) -> bool {
 }
 
 /// A pre-registered client id: 1 to 256 visible ASCII characters.
-fn valid_client_id(c: &str) -> bool {
+pub(crate) fn valid_client_id(c: &str) -> bool {
     !c.is_empty() && c.len() <= MAX_CLIENT_ID_BYTES && c.bytes().all(|b| b.is_ascii_graphic())
 }
 

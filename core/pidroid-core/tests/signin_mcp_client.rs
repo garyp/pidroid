@@ -315,6 +315,24 @@ async fn dcr_bad_answers() {
         ),
         (answer(201, r#"{"client_id":7}"#), SignInFail::NotUnderstood),
         (answer(201, "<html>"), SignInFail::NotUnderstood),
+        // An issued client id follows the preset's rule (D2): at most 256 visible ASCII
+        // characters, since it reaches the credential and Settings.
+        (
+            answer(201, &format!(r#"{{"client_id":"{}"}}"#, "a".repeat(257))),
+            SignInFail::NotUnderstood,
+        ),
+        (
+            answer(201, r#"{"client_id":"a b"}"#),
+            SignInFail::NotUnderstood,
+        ),
+        (
+            answer(201, r#"{"client_id":"caf\u00e9"}"#),
+            SignInFail::NotUnderstood,
+        ),
+        (
+            answer(201, r#"{"client_id":"a\u001bb"}"#),
+            SignInFail::NotUnderstood,
+        ),
     ];
     for (route, want) in cases {
         let scripted = ScriptedServer::start(vec![("/oauth/register", route)]).await;
@@ -330,6 +348,20 @@ async fn dcr_bad_answers() {
         assert_eq!(e, want);
         assert_eq!(scripted.requests().len(), 1);
     }
+    // 256 visible characters are a client id.
+    let long = "a".repeat(256);
+    let route = answer(201, &format!(r#"{{"client_id":"{long}"}}"#));
+    let scripted = ScriptedServer::start(vec![("/oauth/register", route)]).await;
+    let http = Arc::new(AuthHttp::new(vec![(AS.into(), scripted.origin())], vec![]));
+    let mut h = http.discovered(AuthScope {
+        server_origin: MCP.into(),
+        local_network: false,
+    });
+    h.allow(base.metadata.registration_endpoint.as_ref().unwrap());
+    let c = choose_client(&h, &base, None, None, None, PORT)
+        .await
+        .unwrap();
+    assert_eq!(c.client_id, long);
 }
 
 /// D1: the build's CIMD URL is unset, so MCP sign-ins register; test-hooks builds override it.

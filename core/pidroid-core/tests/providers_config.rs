@@ -164,7 +164,9 @@ fn mcp_input(name: &str, url: &str) -> UiMcpServerInput {
         description: String::new(),
         on: true,
         local_network: false,
+        auth_kind: "none".into(),
         auth_header: None,
+        client_id: None,
         token: None,
         clear_token: false,
     }

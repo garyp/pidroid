@@ -22,6 +22,8 @@ UiMcpServer server(
   int skipped = 0,
   bool on_ = true,
   String? shown = 'digest-1',
+  String? authKind,
+  String? clientId,
 }) => UiMcpServer(
   name: name,
   url: 'https://$name.example/mcp',
@@ -40,6 +42,8 @@ UiMcpServer server(
   skipped: skipped,
   shown: shown,
   kind: 'http',
+  authKind: authKind ?? (hasToken ? 'token' : 'none'),
+  clientId: clientId,
 );
 
 /// A tool that runs without asking now (`autoAllowed`: Rust's verdict).
@@ -104,6 +108,7 @@ void main() {
           instructionsMore: 0,
           skipped: 0,
           kind: 'anytype',
+          authKind: 'anytype',
           package: 'io.anytype.app',
           tier: 'small',
           anytypeState: 'approval-needed',
@@ -408,8 +413,8 @@ void main() {
     expect(
       gateway.calls.last,
       'saveMcpServer(null, weather, https://w.example/mcp, , on: true, '
-      'local: false, header: Authorization, token: s3cret, '
-      'clear: false)',
+      'local: false, kind: token, header: Authorization, client: null, '
+      'token: s3cret, clear: false)',
     );
   });
 

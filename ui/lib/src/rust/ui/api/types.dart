@@ -1222,11 +1222,25 @@ class UiMcpServer {
   /// takes no token.
   final String? authHeader;
 
-  /// The token (secret `mcp-<name>`) is stored.
+  /// The token (secret `mcp-<name>`) is stored; for `oauth`, a sign-in with an access token.
   final bool hasToken;
 
-  /// `off`, `token-needed`, `stopped` (no agent runs), or the running runtime's connection:
-  /// `connecting`, `connected` or `failed`.
+  /// How the server authenticates: `none`, `token`, `oauth` (it signs in) or `anytype` (the
+  /// Anytype bridge, which the add and edit sheet never offers).
+  final String authKind;
+
+  /// An `oauth` server's pre-registered client id; `None` otherwise.
+  final String? clientId;
+
+  /// The host of the authorization server a stored sign-in is at (its issuer's): `Signed in
+  /// at <host>`. `None` without a sign-in.
+  final String? authHost;
+
+  /// While `state` is `sign-in-needed`: `sign-in`, `sign-in-again` or `more-access` (P6).
+  final String? signInNeed;
+
+  /// `off`, `token-needed`, `sign-in-needed`, `stopped` (no agent runs), or the running
+  /// runtime's connection: `connecting`, `connected` or `failed`.
   final String state;
 
   /// Why the server is not reachable, while `failed` (the runtime's text: untrusted, cut at 300
@@ -1282,6 +1296,10 @@ class UiMcpServer {
     required this.readOnlyAuto,
     this.authHeader,
     required this.hasToken,
+    required this.authKind,
+    this.clientId,
+    this.authHost,
+    this.signInNeed,
     required this.state,
     this.error,
     required this.tools,
@@ -1307,6 +1325,10 @@ class UiMcpServer {
       readOnlyAuto.hashCode ^
       authHeader.hashCode ^
       hasToken.hashCode ^
+      authKind.hashCode ^
+      clientId.hashCode ^
+      authHost.hashCode ^
+      signInNeed.hashCode ^
       state.hashCode ^
       error.hashCode ^
       tools.hashCode ^
@@ -1334,6 +1356,10 @@ class UiMcpServer {
           readOnlyAuto == other.readOnlyAuto &&
           authHeader == other.authHeader &&
           hasToken == other.hasToken &&
+          authKind == other.authKind &&
+          clientId == other.clientId &&
+          authHost == other.authHost &&
+          signInNeed == other.signInNeed &&
           state == other.state &&
           error == other.error &&
           tools == other.tools &&
@@ -1359,13 +1385,20 @@ class UiMcpServerInput {
   final bool on_;
   final bool localNetwork;
 
+  /// The sheet's Authentication: `none`, `token` or `oauth` (sign in).
+  final String authKind;
+
   /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
   final String? authHeader;
 
-  /// A new token; `None` keeps the saved one.
+  /// For `oauth`: a client id registered with the server's authorization server; `None` or
+  /// empty: PiDroid identifies itself.
+  final String? clientId;
+
+  /// A new token (`token` only); `None` keeps the saved one.
   final String? token;
 
-  /// Removes the saved token (the server then takes none).
+  /// Removes the saved token or sign-in.
   final bool clearToken;
 
   const UiMcpServerInput({
@@ -1375,7 +1408,9 @@ class UiMcpServerInput {
     required this.description,
     required this.on_,
     required this.localNetwork,
+    required this.authKind,
     this.authHeader,
+    this.clientId,
     this.token,
     required this.clearToken,
   });
@@ -1388,7 +1423,9 @@ class UiMcpServerInput {
       description.hashCode ^
       on_.hashCode ^
       localNetwork.hashCode ^
+      authKind.hashCode ^
       authHeader.hashCode ^
+      clientId.hashCode ^
       token.hashCode ^
       clearToken.hashCode;
 
@@ -1403,7 +1440,9 @@ class UiMcpServerInput {
           description == other.description &&
           on_ == other.on_ &&
           localNetwork == other.localNetwork &&
+          authKind == other.authKind &&
           authHeader == other.authHeader &&
+          clientId == other.clientId &&
           token == other.token &&
           clearToken == other.clearToken;
 }
@@ -1566,6 +1605,10 @@ class UiNotice {
   /// Rust's line for [`UiNotice::uses_keys`]; `None` without keys.
   final String? keysNote;
 
+  /// The MCP server an `McpSignInNeeded` notice signs in to (Phase 5 P12); `None` for every
+  /// other notice.
+  final String? mcpServer;
+
   const UiNotice({
     required this.id,
     required this.atMs,
@@ -1577,6 +1620,7 @@ class UiNotice {
     this.conversationId,
     required this.usesKeys,
     this.keysNote,
+    this.mcpServer,
   });
 
   @override
@@ -1590,7 +1634,8 @@ class UiNotice {
       extension_.hashCode ^
       conversationId.hashCode ^
       usesKeys.hashCode ^
-      keysNote.hashCode;
+      keysNote.hashCode ^
+      mcpServer.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1606,7 +1651,8 @@ class UiNotice {
           extension_ == other.extension_ &&
           conversationId == other.conversationId &&
           usesKeys == other.usesKeys &&
-          keysNote == other.keysNote;
+          keysNote == other.keysNote &&
+          mcpServer == other.mcpServer;
 }
 
 /// What [`crate::app::App::open_link`] did.
@@ -1961,13 +2007,19 @@ class UiSecret {
 class UiSignIn {
   final String id;
   final String url;
+
+  /// The provider's name, or the MCP server's.
   final String providerName;
 
-  /// The method row's label, e.g. `Sign in with ChatGPT`.
+  /// The method row's label, e.g. `Sign in with ChatGPT`; `Sign in` for an MCP server.
   final String methodLabel;
 
   /// When the sign-in times out, in ms since the Unix epoch.
   final PlatformInt64 expiresAtMs;
+
+  /// An MCP sign-in's authorize URL host, as an approval card shows hosts (punycode for any
+  /// non-ASCII name), for `Sign in to <server> at <host>?` (D8); `None` for a provider.
+  final String? authHost;
 
   const UiSignIn({
     required this.id,
@@ -1975,6 +2027,7 @@ class UiSignIn {
     required this.providerName,
     required this.methodLabel,
     required this.expiresAtMs,
+    this.authHost,
   });
 
   @override
@@ -1983,7 +2036,8 @@ class UiSignIn {
       url.hashCode ^
       providerName.hashCode ^
       methodLabel.hashCode ^
-      expiresAtMs.hashCode;
+      expiresAtMs.hashCode ^
+      authHost.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1994,7 +2048,8 @@ class UiSignIn {
           url == other.url &&
           providerName == other.providerName &&
           methodLabel == other.methodLabel &&
-          expiresAtMs == other.expiresAtMs;
+          expiresAtMs == other.expiresAtMs &&
+          authHost == other.authHost;
 }
 
 /// Where a sign-in stands (a unit enum: the bridge has no data enums).

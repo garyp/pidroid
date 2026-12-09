@@ -188,6 +188,17 @@ class RustGateway implements Gateway {
       api.cancelSignIn(id: id, noBrowser: noBrowser);
 
   @override
+  Future<UiSignIn> startMcpSignIn(String server) =>
+      api.startMcpSignIn(server: server);
+
+  @override
+  void cancelMcpSignInStart() => api.cancelMcpSignInStart();
+
+  @override
+  Future<void> signOutMcpServer(String server) =>
+      api.signOutMcpServer(server: server);
+
+  @override
   Future<String> pinSurface(UiSurfaceInput input) =>
       api.pinSurface(input: input);
 

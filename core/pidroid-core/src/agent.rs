@@ -207,6 +207,14 @@ impl AgentSecrets<'_> {
         self.store.list()
     }
 
+    /// The one entry `name`: its binding and credential (tokens included: never log it).
+    pub(crate) fn credential(
+        &self,
+        name: &str,
+    ) -> Result<Option<(SecretBinding, Credential)>, SecretError> {
+        self.store.credential(name)
+    }
+
     /// [`SecretStore::set`], then refreshes egress.
     pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError> {
         let set = self.store.set(binding, value);

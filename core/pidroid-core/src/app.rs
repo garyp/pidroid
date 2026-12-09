@@ -196,6 +196,10 @@ pub struct AppConfig {
     /// [`MCP_CIMD_URL`]. `None` keeps the build's own.
     #[cfg(feature = "test-hooks")]
     pub debug_mcp_cimd_url: Option<String>,
+    /// Test-only: an MCP sign-in's request timeout and per-client budget instead of 15 s and
+    /// 60 s ([`crate::egress::auth_http::AuthHttp::with_mcp_timeouts`]).
+    #[cfg(feature = "test-hooks")]
+    pub debug_mcp_timeouts: Option<(Duration, Duration)>,
 }
 
 /// PiDroid's Client ID Metadata Document URL (MCP design D1): the build's
@@ -240,6 +244,8 @@ impl AppConfig {
             debug_sign_in: None,
             #[cfg(feature = "test-hooks")]
             debug_mcp_cimd_url: None,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_timeouts: None,
         }
     }
 
@@ -644,6 +650,9 @@ pub struct App {
     pub(crate) sign_in: Mutex<Option<Arc<crate::signin::session::SignInSession>>>,
     /// Serializes sign-in starts, so a start ends the running sign-in before it binds.
     pub(crate) sign_in_start: tokio::sync::Mutex<()>,
+    /// The MCP sign-in start under way, until its session exists: notified to cancel it (P8,
+    /// [`App::cancel_mcp_sign_in_start`]).
+    pub(crate) mcp_start_cancel: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The sign-in HTTP client (Decision 2): every token exchange, and the refresher's.
     pub(crate) auth_http: Arc<crate::egress::auth_http::AuthHttp>,
     /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
@@ -689,10 +698,16 @@ impl App {
         let dns_overrides = cfg.agent.debug_dns_overrides.clone();
         #[cfg(not(feature = "test-hooks"))]
         let dns_overrides = Vec::new();
-        let auth_http = Arc::new(crate::egress::auth_http::AuthHttp::new(
+        let auth_http = crate::egress::auth_http::AuthHttp::new(
             cfg.agent.origin_rewrites.clone(),
             dns_overrides,
-        ));
+        );
+        #[cfg(feature = "test-hooks")]
+        let auth_http = match cfg.debug_mcp_timeouts {
+            Some((request, budget)) => auth_http.with_mcp_timeouts(request, budget),
+            None => auth_http,
+        };
+        let auth_http = Arc::new(auth_http);
         Arc::new_cyclic(|me| Self {
             cfg,
             agent: RwLock::new(None),
@@ -734,6 +749,7 @@ impl App {
             ui_open: Mutex::new(None),
             sign_in: Mutex::new(None),
             sign_in_start: tokio::sync::Mutex::new(()),
+            mcp_start_cancel: Mutex::new(None),
             auth_http,
             #[cfg(feature = "test-hooks")]
             panic_next_resume: AtomicBool::new(false),
@@ -1072,7 +1088,9 @@ impl App {
     /// A running sign-in ends first, as a cancel does (`ui/signin.rs`).
     pub async fn shutdown(&self) -> Result<(), AppError> {
         // A sign-in ends first: its listener closes and the end is audited (which takes
-        // `boot_lock`). An exchange already sent still finishes on its own task.
+        // `boot_lock`). An exchange already sent still finishes on its own task. An MCP start
+        // still finding the server's sign-in page is cancelled.
+        self.cancel_mcp_sign_in_start();
         self.end_sign_in().await;
         let _boot = self.boot_lock.lock().await;
         let bound = self.cfg.agent.close_timeout;
@@ -1917,15 +1935,17 @@ impl App {
     /// the input carries is held zeroized and never leaves Rust. A server turned off has its
     /// open `McpUnreachable` notices dismissed.
     ///
-    /// A token is removed when `clear_token` is set, or, unless the input carries a new one,
-    /// when the URL or the token header changes: it was bound to the old ones, and the server
-    /// then shows `token-needed`.
+    /// `auth_kind` is the sheet's Authentication: `none`, `token` (in `auth_header`) or `oauth`
+    /// (sign in, with the optional pre-registered `client_id`). A new token is taken only with
+    /// `token`. A token is removed when `clear_token` is set, or, unless the input carries a new
+    /// one, when the URL or the token header changes: it was bound to the old ones, and the
+    /// server then shows `token-needed`.
     ///
     /// An auth change ([`mcp::SaveEffect::auth_changed`]: another kind, or another client id) is
     /// fresh as a URL change is (plan P11): the grants, read-only opt-in and pins go, and so does
-    /// the credential under `mcp-<server>`. Until the sheet offers a kind (Phase 5 Task 8), a
-    /// signing-in server edited without a new token keeps signing in, and a new token makes it
-    /// a token server.
+    /// the credential under `mcp-<server>`, a sign-in's included. Choosing `none` deletes it too
+    /// ([`mcp::SaveEffect::removed_auth`]). A description, on/off or "On my local network" edit
+    /// keeps a sign-in.
     pub async fn save_mcp_server(&self, input: UiMcpServerInput) -> Result<(), AppError> {
         let UiMcpServerInput {
             original_name,
@@ -1934,7 +1954,9 @@ impl App {
             description,
             on,
             local_network,
+            auth_kind,
             auth_header,
+            client_id,
             token,
             clear_token,
         } = input;
@@ -1947,6 +1969,25 @@ impl App {
                 .into());
             }
             mcp::check_token(t)?;
+        }
+        // The sheet offers these three; an Anytype server is saved by `save_anytype_server`.
+        let auth = match auth_kind.as_str() {
+            "none" => None,
+            "token" => Some(McpAuth::for_header(auth_header.as_deref())),
+            "oauth" => Some(McpAuth::OAuth {
+                client_id: client_id
+                    .map(|c| c.trim().to_owned())
+                    .filter(|c| !c.is_empty()),
+            }),
+            _ => {
+                return Err(McpError::Invalid("Choose None, Token or Sign in".into()).into());
+            }
+        };
+        if token.is_some() && !matches!(auth, Some(McpAuth::Token { .. })) {
+            return Err(McpError::Invalid(
+                "A token is saved only with Token authentication".into(),
+            )
+            .into());
         }
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
@@ -1964,14 +2005,6 @@ impl App {
             );
         }
         let old_auth = old.as_ref().and_then(|o| o.auth.as_ref());
-        let auth = match old_auth {
-            _ if clear_token => None,
-            Some(a @ McpAuth::OAuth { .. }) if token.is_none() => Some(a.clone()),
-            Some(_) => Some(McpAuth::for_header(auth_header.as_deref())),
-            None => token
-                .is_some()
-                .then(|| McpAuth::for_header(auth_header.as_deref())),
-        };
         // Read-only auto-allow is set on the server page ([`App::set_mcp_read_only_auto`]); an
         // edit keeps it, unless the URL or the auth changes (a new server: it asks, decision
         // 12, P11). Decided here, as `SaveEffect` will, so the pins never reach the store.
@@ -2003,11 +2036,11 @@ impl App {
             (old_auth, saved.auth.as_ref()),
             (Some(a @ McpAuth::Token { .. }), Some(b @ McpAuth::Token { .. })) if a != b
         );
-        // A stored token not bound as the server was (a restore onto this data directory with
-        // another URL, a secret set by hand) is not this server's: it goes, with the grants,
-        // as for a URL change.
+        // A stored token or sign-in not bound as the server was (a restore onto this data
+        // directory with another URL, a secret set by hand) is not this server's: it goes, with
+        // the grants, as for a URL change.
         let stale = old.as_ref().is_some_and(|o| {
-            keys.binding_of(&secret)
+            keys.stored_binding(&secret)
                 .is_some_and(|b| Some(&b) != mcp::binding(o).as_ref())
         });
         let fresh = old.is_none() || effect.url_changed || effect.auth_changed || stale;
@@ -2018,7 +2051,7 @@ impl App {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
         }
-        if token.is_none() && (fresh || effect.removed_auth || header_changed) {
+        if token.is_none() && (fresh || effect.removed_auth || header_changed || clear_token) {
             keys.remove_token(&secret)?;
         }
         store.commit_prepared(prepared)?;
@@ -2224,14 +2257,14 @@ impl App {
 
     /// A save changed `servers`: the Anytype link takes its server (which drops, moves or
     /// connects its endpoint), then the endpoints follow the store.
-    fn apply_servers(&self, servers: &[McpServer]) {
+    pub(crate) fn apply_servers(&self, servers: &[McpServer]) {
         self.configure_anytype_from(servers);
         self.mcp_state.replace_servers(servers);
     }
 
     /// Tells a running agent that the configured servers changed, so its runtime connects,
     /// disconnects and re-registers tools ([`Agent::mcp_changed`]).
-    async fn mcp_changed(&self, agent: Option<&Agent>) {
+    pub(crate) async fn mcp_changed(&self, agent: Option<&Agent>) {
         if let Some(agent) = agent {
             agent.mcp_changed().await;
         }
@@ -2261,9 +2294,8 @@ impl App {
                     .iter()
                     .map(|u| {
                         let mut u = u.clone();
-                        let takes_token = u.auth_header.is_some();
                         let view = McpView::of(&a.mcp_state, &u.name, u.on);
-                        view.apply(&mut u, takes_token);
+                        view.apply(&mut u);
                         anytype_view(&a.cfg.agent.anytype, &mut u);
                         u
                     })
@@ -2285,19 +2317,43 @@ impl App {
 
     /// The servers in `store` as Settings shows them, published to
     /// [`App::watch_mcp_servers`] and returned.
-    fn publish_mcp(
+    pub(crate) fn publish_mcp(
         &self,
         store: &McpStore,
         keys: &McpKeys<'_>,
     ) -> Result<Vec<UiMcpServer>, AppError> {
-        let tokens = keys.bindings()?;
+        let stored: std::collections::HashMap<String, (SecretBinding, CredentialState)> = keys
+            .list()?
+            .into_iter()
+            .map(|(b, st)| (b.name.clone(), (b, st)))
+            .collect();
         let list: Vec<UiMcpServer> = store
             .servers()
             .iter()
             .map(|s| {
+                let secret = mcp::secret_name(&s.name);
                 // Stored and bound to this server's origin and header, as `binding` gives it.
-                let bound = tokens.get(&mcp::secret_name(&s.name)) == mcp::binding(s).as_ref();
-                let mut u = ui_mcp_server(s, bound && takes_token(s), &self.mcp_state);
+                let entry = stored
+                    .get(&secret)
+                    .filter(|(b, _)| Some(b) == mcp::binding(s).as_ref());
+                let credential = match (&s.auth, entry) {
+                    (Some(McpAuth::Token { .. }), Some((_, st)))
+                        if st.kind == CredentialKind::ApiKey =>
+                    {
+                        Some(StoredAuth::Token)
+                    }
+                    // A sign-in's host is read from its credential's non-secret `meta`.
+                    (Some(McpAuth::OAuth { .. }), Some((_, st)))
+                        if st.kind == CredentialKind::Oauth =>
+                    {
+                        Some(StoredAuth::SignIn {
+                            usable: !st.expired,
+                            issuer: keys.mcp_meta(&secret).map(|m| m.issuer),
+                        })
+                    }
+                    _ => None,
+                };
+                let mut u = ui_mcp_server(s, credential, &self.mcp_state);
                 anytype_view(&self.cfg.agent.anytype, &mut u);
                 u
             })
@@ -2354,16 +2410,20 @@ impl McpView {
     }
 
     /// Sets `u`'s state, error, tools, instructions and skipped count: `off`; `token-needed`
-    /// (it takes a token and none is stored); `stopped` (no agent runs); else the runtime's
-    /// last status (`connecting`, `connected` or `failed`), `connecting` before its first. A
-    /// server on the live Anytype origin is `failed` with [`mcp::ANYTYPE_COLLISION`].
-    fn apply(self, u: &mut UiMcpServer, takes_token: bool) {
+    /// (it takes a token and none is stored); `sign-in-needed` (it signs in and has no usable
+    /// sign-in: [`UiMcpServer::sign_in_need`] says which, P6); `stopped` (no agent runs); else
+    /// the runtime's last status (`connecting`, `connected` or `failed`), `connecting` before
+    /// its first. A server on the live Anytype origin is `failed` with
+    /// [`mcp::ANYTYPE_COLLISION`].
+    fn apply(self, u: &mut UiMcpServer) {
         let (state, error, skipped) = if !self.on {
             ("off", None, 0)
         } else if self.collision {
             ("failed", Some(mcp::ANYTYPE_COLLISION.to_owned()), 0)
-        } else if takes_token && !u.has_token {
+        } else if u.auth_kind == "token" && !u.has_token {
             ("token-needed", None, 0)
+        } else if u.sign_in_need.is_some() {
+            ("sign-in-needed", None, 0)
         } else if !self.running {
             ("stopped", None, 0)
         } else {
@@ -2398,16 +2458,46 @@ fn anytype_view(link: &crate::anytype::AnytypeLink, u: &mut UiMcpServer) {
     u.anytype_line = Some(st.line());
 }
 
-/// Server `s` takes a token (its `auth` is a `Token`).
-fn takes_token(s: &McpServer) -> bool {
-    matches!(s.auth, Some(McpAuth::Token { .. }))
+/// What a server's secret `mcp-<server>` holds, bound as the server is.
+enum StoredAuth {
+    /// A token, for a `token` server.
+    Token,
+    /// A sign-in, for an `oauth` server: `usable` when it has an access token; `issuer` from
+    /// its `meta`.
+    SignIn {
+        usable: bool,
+        issuer: Option<String>,
+    },
 }
 
-/// Server `s` for Settings ([`McpView::apply`]).
-fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServer {
+/// Server `s` for Settings ([`McpView::apply`]), with what its secret holds.
+fn ui_mcp_server(s: &McpServer, stored: Option<StoredAuth>, state: &McpState) -> UiMcpServer {
     let anytype = match &s.auth {
         Some(McpAuth::Anytype { package, tier }) => Some((package.as_str(), *tier)),
         _ => None,
+    };
+    let auth_kind = match &s.auth {
+        None => "none",
+        Some(McpAuth::Token { .. }) => "token",
+        Some(McpAuth::OAuth { .. }) => "oauth",
+        Some(McpAuth::Anytype { .. }) => "anytype",
+    };
+    let client_id = match &s.auth {
+        Some(McpAuth::OAuth { client_id }) => client_id.clone(),
+        _ => None,
+    };
+    let (has_token, auth_host, sign_in_need) = match (&s.auth, stored) {
+        (Some(McpAuth::Token { .. }), Some(StoredAuth::Token)) => (true, None, None),
+        (Some(McpAuth::OAuth { .. }), Some(StoredAuth::SignIn { usable, issuer })) => {
+            let host = issuer
+                .and_then(|i| url::Url::parse(&i).ok())
+                .and_then(|u| u.host_str().map(str::to_owned));
+            // The expired shape: signed in once, the renewal was refused.
+            let need = (!usable).then(|| "sign-in-again".to_owned());
+            (usable, host, need)
+        }
+        (Some(McpAuth::OAuth { .. }), _) => (false, None, Some("sign-in".to_owned())),
+        _ => (false, None, None),
     };
     let mut u = UiMcpServer {
         name: s.name.clone(),
@@ -2423,6 +2513,10 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
             .and_then(|a| a.token_header())
             .map(str::to_owned),
         has_token,
+        auth_kind: auth_kind.into(),
+        client_id,
+        auth_host,
+        sign_in_need,
         state: String::new(),
         error: None,
         tools: Vec::new(),
@@ -2437,7 +2531,7 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
         anytype_state: None,
         anytype_line: None,
     };
-    McpView::of(state, &s.name, s.on).apply(&mut u, takes_token(s));
+    McpView::of(state, &s.name, s.on).apply(&mut u);
     u
 }
 
@@ -2488,20 +2582,36 @@ impl<'a> McpKeys<'a> {
         Ok(list.map_err(AgentError::from)?)
     }
 
-    /// The stored API key secrets' bindings, by name (an `oauth` entry is no token).
-    fn bindings(&self) -> Result<std::collections::HashMap<String, SecretBinding>, AppError> {
-        Ok(self
-            .list()?
+    /// The binding of stored secret `name` (a token or a sign-in), if any. A store that cannot
+    /// be read counts as none here; the write that follows reports it.
+    fn stored_binding(&self, name: &str) -> Option<SecretBinding> {
+        self.list()
+            .ok()?
             .into_iter()
-            .filter(|(_, st)| st.kind == CredentialKind::ApiKey)
-            .map(|(b, _)| (b.name.clone(), b))
-            .collect())
+            .find(|(b, _)| b.name == name)
+            .map(|(b, _)| b)
     }
 
-    /// The binding of stored secret `name`, if any. A store that cannot be read counts as none
-    /// here; the write that follows reports it.
-    fn binding_of(&self, name: &str) -> Option<SecretBinding> {
-        self.bindings().ok()?.remove(name)
+    /// The non-secret details of the MCP sign-in stored under `name`
+    /// ([`crate::mcp::oauth::McpMeta`]); `None` when there is none, it is not an `mcp_oauth`
+    /// credential, or the store cannot be read (logged).
+    pub(crate) fn mcp_meta(&self, name: &str) -> Option<crate::mcp::oauth::McpMeta> {
+        let read = match self {
+            Self::Agent(a) => a.secrets().credential(name),
+            Self::Offline { secrets, .. } => secrets.credential(name),
+        };
+        match read {
+            Ok(Some((_, Credential::Oauth(c))))
+                if c.method == crate::mcp::oauth::MCP_OAUTH_METHOD =>
+            {
+                crate::mcp::oauth::McpMeta::from_map(c.meta.as_ref()?)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                log::warn!(target: LOG, "reading the sign-in {name}: {e}");
+                None
+            }
+        }
     }
 
     /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).

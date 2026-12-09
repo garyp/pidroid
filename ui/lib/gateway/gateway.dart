@@ -210,6 +210,22 @@ abstract interface class Gateway {
   /// failure). Nothing for an unknown or ended id.
   void cancelSignIn(String id, {bool noBrowser = false});
 
+  /// Starts signing in to MCP server [server] (its auth kind is none or oauth), ending any
+  /// running sign-in; returns the authorize URL for the host to open (never log it) and the
+  /// sign-in service's host to confirm ([UiSignIn.authHost]). The session then runs as
+  /// [startSignIn]'s: [watchSignIn], [finishSignIn] and [cancelSignIn] take its id. Throws
+  /// [UiError] (`invalid`: an unknown server or one that does not sign in; `failed`:
+  /// `Sign-in failed: <reason>`, or `Sign-in cancelled.` after [cancelMcpSignInStart]).
+  Future<UiSignIn> startMcpSignIn(String server);
+
+  /// Ends a [startMcpSignIn] still finding the sign-in service; it then throws
+  /// `Sign-in cancelled.`. Nothing when no start is under way.
+  void cancelMcpSignInStart();
+
+  /// Signs out of MCP server [server]: deletes its sign-in and keeps it set to sign in. Throws
+  /// [UiError] (`invalid`: an unknown server or one that does not sign in).
+  Future<void> signOutMcpServer(String server);
+
   /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`
   /// it comes from (`pidroid:surface` data updates address it by this), and
   /// `input.conversationId` the conversation, when known. Throws [UiError] (`invalid`: not the
