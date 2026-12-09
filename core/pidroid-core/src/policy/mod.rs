@@ -97,10 +97,16 @@ pub enum NoticeKind {
     /// no longer allows PiDroid (the user revoked it); one while open, dismissed when it is
     /// `Ready` again. `{server}`: the configured Anytype server's name ([`crate::anytype`]).
     AnytypeApprovalNeeded,
+    /// A configured MCP server needs the user to sign in (Phase 5 design "Finding out that a
+    /// server needs sign-in", P12): its sign-in state changed into `NeedsSignIn` while an agent
+    /// ran; one while open, dismissed by a sign-in. `{server, need}`: a configured server's
+    /// name, and `sign-in`, `sign-in-again` or `more-access` ([`crate::mcp::McpNeed`]).
+    McpSignInNeeded,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 13] = [
+    /// Every kind, as stored by name.
+    pub const ALL: [NoticeKind; 14] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -114,6 +120,7 @@ impl NoticeKind {
         Self::McpUnreachable,
         Self::McpChanged,
         Self::AnytypeApprovalNeeded,
+        Self::McpSignInNeeded,
     ];
 
     /// The stored name.
@@ -132,6 +139,7 @@ impl NoticeKind {
             Self::McpUnreachable => "McpUnreachable",
             Self::McpChanged => "McpChanged",
             Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
+            Self::McpSignInNeeded => "McpSignInNeeded",
         }
     }
 
@@ -575,13 +583,17 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 13);
+        assert_eq!(NoticeKind::ALL.len(), 14);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }
         assert_eq!(
             NoticeKind::parse("AnytypeApprovalNeeded").unwrap(),
             NoticeKind::AnytypeApprovalNeeded
+        );
+        assert_eq!(
+            NoticeKind::parse("McpSignInNeeded").unwrap(),
+            NoticeKind::McpSignInNeeded
         );
         assert!(NoticeKind::parse("Nope").is_err());
     }

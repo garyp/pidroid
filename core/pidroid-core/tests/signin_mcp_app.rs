@@ -11,10 +11,11 @@ mod common;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use common::{config_without_key, test_cipher, within};
+use common::{config_without_key, keyed_row, test_cipher, within, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus, DebugSignIn};
 use pidroid_core::datadir::DataDir;
-use pidroid_core::mcp::{self, McpAuth, McpState, McpStore};
+use pidroid_core::mcp::{self, McpAuth, McpAuthState, McpNeed, McpState, McpStore};
+use pidroid_core::policy::NoticeKind;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::auth_origins;
 use pidroid_core::secrets::{Credential, OAuthCredential, SecretStore};
@@ -269,6 +270,39 @@ fn audit(dir: &std::path::Path) -> (Vec<(String, String, String)>, Vec<String>) 
         .collect();
     mcp.reverse();
     (mcp, texts)
+}
+
+/// Stores the test key and opens the app, which boots the agent.
+async fn run_agent(app: &Arc<App>) -> AppStatus {
+    let row = keyed_row().expect("a built-in ships");
+    within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
+    within("open", app.app_opened()).await
+}
+
+/// Server `name` once Settings shows it in `state`.
+async fn in_state(app: &App, name: &str, state: &str) -> UiMcpServer {
+    within(&format!("{name} {state}"), async {
+        loop {
+            let s = one(app, name).await;
+            if s.state == state {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+/// The running agent's open `McpSignInNeeded` notices for `server`.
+async fn sign_in_notices(app: &App, server: &str) -> usize {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::McpSignInNeeded && n.detail["server"] == server)
+        .count()
 }
 
 fn param(url: &str, key: &str) -> Option<String> {
@@ -793,6 +827,11 @@ async fn sign_in_without_runtime() {
         ),
         ("stopped", true, Some("as.test"))
     );
+    // Preflight F11: once the agent starts, `mcp_config` lists the server with its placeholder
+    // header, egress puts the access token in its place, and the server connects.
+    assert_eq!(run_agent(&e.app).await, AppStatus::Running);
+    let s = in_state(&e.app, "s", "connected").await;
+    assert_eq!(s.sign_in_need, None);
     e.app.shutdown().await.unwrap();
 }
 
@@ -920,6 +959,63 @@ async fn start_refusals() {
     assert_eq!(
         text(e.app.start_mcp_sign_in("s").await),
         "Sign-in failed: s does not let PiDroid register. Enter a client ID in the server's settings."
+    );
+    e.app.shutdown().await.unwrap();
+}
+
+/// An `auth: null` server at the mock's protected resource, connected by a running agent: its
+/// 401 challenge (with `scope="mcp.admin"`) is recorded, and the server needs a sign-in.
+async fn challenged_env() -> Env {
+    let e = env().await;
+    e.mock.configure_mcp_oauth(McpOAuthConfig {
+        challenge_scope: Some("mcp.admin".into()),
+        ..McpOAuthConfig::default()
+    });
+    add(&e.app, "s", "none").await;
+    assert_eq!(run_agent(&e.app).await, AppStatus::Running);
+    let shown = in_state(&e.app, "s", "sign-in-needed").await;
+    assert_eq!(shown.sign_in_need.as_deref(), Some("sign-in"));
+    let rec = e.mcp.challenge("s").expect("the 401 recorded");
+    assert_eq!(rec.challenge.scope.as_deref(), Some("mcp.admin"));
+    assert_eq!(
+        e.mcp.auth_state("s"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::SignIn))
+    );
+    e
+}
+
+/// Plan Task 9: a recorded challenge's scope is what the sign-in asks for (design discovery 6).
+#[tokio::test(flavor = "multi_thread")]
+async fn challenge_scope_used() {
+    let e = challenged_env().await;
+    let s = start(&e.app, "s").await;
+    assert_eq!(
+        param(&s.url, "scope").as_deref(),
+        Some("mcp.admin offline_access")
+    );
+    e.app.cancel_sign_in(&s.id, false);
+    e.app.shutdown().await.unwrap();
+}
+
+/// Plan Task 9 (P12): signing in dismisses the server's `McpSignInNeeded` notice; the server is
+/// signed in, listed again and connects.
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_dismisses_notice() {
+    let e = challenged_env().await;
+    within("the notice", async {
+        while sign_in_notices(&e.app, "s").await != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(sign_in(&e.app, "s").await, done("s"));
+    assert_eq!(sign_in_notices(&e.app, "s").await, 0);
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    assert_eq!(e.mcp.challenge("s"), None);
+    let shown = in_state(&e.app, "s", "connected").await;
+    assert_eq!(
+        (shown.auth_kind.as_str(), shown.sign_in_need),
+        ("oauth", None)
     );
     e.app.shutdown().await.unwrap();
 }

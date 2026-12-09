@@ -182,6 +182,7 @@ use reqwest::header::{HeaderName, HeaderValue, LOCATION};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::Digest as _;
 use tokio::sync::{oneshot, watch};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -541,6 +542,15 @@ impl EgressSecrets {
         self.1.subscribe()
     }
 
+    /// Whether secret `name` is bound with a non-empty value (an expired sign-in has none).
+    /// Never the value.
+    pub(crate) fn has_value(&self, name: &str) -> bool {
+        self.current()
+            .bindings
+            .iter()
+            .any(|(b, v)| b.name == name && !v.is_empty())
+    }
+
     /// The bindings egress applies (both layers), without their values.
     pub fn bindings(&self) -> Vec<SecretBinding> {
         self.current()
@@ -603,6 +613,10 @@ struct McpUse {
     /// with the hop (an error, a redirect followed, a status that is not 2xx), it is recorded
     /// unreadable.
     list: Option<crate::mcp::Pending>,
+    /// The server's generation when the hop was classified: a 401 is recorded under it.
+    generation: u64,
+    /// The SHA-256 of the token substituted for `mcp-<server>` on this hop, if any.
+    token_hash: Option<[u8; 32]>,
 }
 
 /// The checked, immutable policy plus the client and open bodies.
@@ -1375,6 +1389,16 @@ impl Inner {
                     .map(|(b, _)| (i, b.name.clone()))
             })
             .collect();
+        // The hash of the token this hop carries, for a 401's record (Phase 5 Task 9), taken
+        // from the value in place (preflight F15: never copied).
+        if let Some(m) = hop.mcp.as_mut() {
+            m.token_hash = token_of
+                .as_deref()
+                .filter(|name| token_headers.iter().any(|(_, n)| n == name))
+                .and_then(|name| bindings.iter().find(|(b, _)| b.name == name))
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(_, v)| sha2::Sha256::digest(v.as_bytes()).into());
+        }
         check_and_substitute(req, bindings)
             .map_err(|e| self.audit_refusal(who.ext, &hop.origin, e))?;
         for (i, name) in token_headers {
@@ -1536,18 +1560,20 @@ impl Inner {
                 self.mcp.sent_request(&e.server, &id, init);
             }
         };
-        let use_of = |e: &Endpoint, list| {
+        let use_of = |e: &Endpoint, list, generation| {
             Some(McpUse {
                 local_network: e.local_network,
                 server: e.server.clone(),
                 list,
+                generation,
+                token_hash: None,
             })
         };
         // The Anytype endpoint is reached as its endpoint or not at all: if it went since the
         // gate (a loss), the hop never falls through to the ordinary rules (and a `net:` card).
         if let Some(a) = anytype {
             let at_endpoint = match &hop {
-                McpHop::Plain(e) | McpHop::Call(e, _) => Some(e),
+                McpHop::Plain(e, _) | McpHop::Call(e, _, _) => Some(e),
                 McpHop::Observed { endpoint, .. } => Some(endpoint),
                 McpHop::NotMcp | McpHop::OnOrigin(_) => None,
             };
@@ -1562,18 +1588,18 @@ impl Inner {
         let also = match hop {
             McpHop::NotMcp => None,
             McpHop::OnOrigin(call) => call,
-            McpHop::Plain(e) => {
+            McpHop::Plain(e, generation) => {
                 sent(&e);
                 return Ok(HopOrigin {
-                    mcp: use_of(&e, None),
+                    mcp: use_of(&e, None, generation),
                     ..HopOrigin::new(origin, metered)
                 });
             }
-            McpHop::Call(e, call) => {
+            McpHop::Call(e, call, generation) => {
                 self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
                 sent(&e);
                 return Ok(HopOrigin {
-                    mcp: use_of(&e, None),
+                    mcp: use_of(&e, None, generation),
                     ..HopOrigin::new(origin, metered)
                 });
             }
@@ -1592,7 +1618,7 @@ impl Inner {
                     generation,
                 ));
                 return Ok(HopOrigin {
-                    mcp: use_of(&endpoint, list),
+                    mcp: use_of(&endpoint, list, generation),
                     ..HopOrigin::new(origin, metered)
                 });
             }
@@ -2006,6 +2032,9 @@ impl Inner {
                 .send(&req, &origin, who.ext, cancelled.as_mut())
                 .await?;
             let status = resp.status();
+            if redirects == 0 {
+                self.record_challenge(&origin, &resp);
+            }
             let location = resp.headers().get(LOCATION).cloned();
             let Some(location) = location.filter(|_| status.is_redirection()) else {
                 break resp;
@@ -2117,6 +2146,37 @@ impl Inner {
             self.budget.clone().filter(|_| origin.metered),
             observer,
         ))
+    }
+
+    /// A 401 (or 403 `insufficient_scope`) on the first hop of a fetch, when it is a
+    /// configured server's exact endpoint, unpinned and not Anytype's, is recorded from its own
+    /// head ([`mcp::record_challenge`]). A hop a redirect led to never is.
+    fn record_challenge(&self, origin: &HopOrigin, resp: &reqwest::Response) {
+        let Some(m) = &origin.mcp else { return };
+        if origin.pinned.is_some() || origin.anytype.is_some() {
+            return;
+        }
+        let status = resp.status().as_u16();
+        if !matches!(status, 401 | 403) {
+            return;
+        }
+        let values: Vec<String> = resp
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .map(|v| latin1(v.as_bytes()))
+            .collect();
+        let joined = (!values.is_empty()).then(|| values.join(", "));
+        let at_ms = i64::try_from(self.broker.clock().now_ms()).unwrap_or(i64::MAX);
+        mcp::record_challenge(
+            &self.mcp,
+            &m.server,
+            m.generation,
+            status,
+            joined.as_deref(),
+            m.token_hash,
+            at_ms,
+        );
     }
 
     /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked

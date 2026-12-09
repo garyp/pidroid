@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    anytype_url, binding, secret_name, shown_reason, McpAuth, McpState, McpStore, Reported,
-    ServerStatus,
+    anytype_url, binding, secret_name, shown_reason, McpAuth, McpAuthState, McpState, McpStore,
+    Reported, ServerStatus,
 };
 use crate::anytype::{AnytypeLink, AnytypeState};
 use crate::egress::EgressSecrets;
@@ -65,10 +65,15 @@ struct ConfigArgs {
 
 /// Host function `mcp_config` `{ext}` →
 /// `{servers: [{name, url, description, headers, askAlways, localNetwork, kind,
-/// sessionScoped, install?}]}`: the servers that are on and whose token, when they take one, is stored
+/// sessionScoped, auth?, install?}]}`: the servers that are on and whose token, when they take one, is stored
 /// and bound as the server is (not `token-needed`). `headers` holds
 /// `{<header>: "<prefix>pidroid-secret:mcp-<name>"}` for a server with a token: egress puts the
 /// token in its place, at the server's endpoint only.
+///
+/// Phase 5: a server in `NeedsSignIn` ([`McpState::auth_state`]) is left out, and so is an
+/// `oauth` server without a usable sign-in (none stored, or the expired shape with no access
+/// token). An `oauth` entry has `"auth": "oauth"` and `authorization: Bearer
+/// pidroid-secret:mcp-<name>`.
 ///
 /// The Anytype server is listed only while its link is `Ready`, at
 /// `http://127.0.0.1:<port>/mcp/<tier>` with its key's placeholder in `authorization`
@@ -119,22 +124,38 @@ fn config_fn(h: McpHost) -> HostFn {
                     continue;
                 }
                 let Some(url) = &s.url else { continue };
+                // Phase 5: a server that needs a sign-in waits for it, as one waiting for a
+                // token does.
+                if matches!(
+                    h.state.auth_state(&s.name),
+                    Some(McpAuthState::NeedsSignIn(_))
+                ) {
+                    continue;
+                }
                 let mut headers = Map::new();
-                if let Some(McpAuth::Token { header, prefix }) = &s.auth {
+                if let Some(McpAuth::Token { .. } | McpAuth::OAuth { .. }) = &s.auth {
                     let secret = secret_name(&s.name);
                     let stored = bound.iter().find(|b| b.name == secret);
                     match (stored, binding(s)) {
-                        (Some(b), Some(want)) if *b == want => {
-                            headers.insert(
-                                header.clone(),
-                                json!(format!("{}{}", prefix, want.placeholder())),
-                            );
+                        // An `oauth` server needs a usable sign-in: an access token (the
+                        // expired shape has none, D16).
+                        (Some(b), Some(want))
+                            if *b == want
+                                && (matches!(s.auth, Some(McpAuth::Token { .. }))
+                                    || h.secrets.has_value(&secret)) =>
+                        {
+                            for slot in &want.auths {
+                                headers.insert(
+                                    slot.header.clone(),
+                                    json!(format!("{}{}", slot.prefix, want.placeholder())),
+                                );
+                            }
                         }
-                        // `token-needed`: not connected until a token is stored.
+                        // `token-needed` or `sign-in-needed`: not connected until it is stored.
                         _ => continue,
                     }
                 }
-                servers.push(json!({
+                let mut entry = json!({
                     "name": s.name,
                     "url": url,
                     "description": s.description,
@@ -147,7 +168,12 @@ fn config_fn(h: McpHost) -> HostFn {
                     "localNetwork": s.local_network,
                     "kind": "http",
                     "sessionScoped": false,
-                }));
+                });
+                if let Some(McpAuth::OAuth { .. }) = &s.auth {
+                    // The runtime gives this entry an `AuthProvider` (Task 11).
+                    entry["auth"] = json!("oauth");
+                }
+                servers.push(entry);
             }
             Ok(json!({ "servers": servers }).to_string())
         }

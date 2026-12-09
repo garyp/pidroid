@@ -394,7 +394,7 @@ impl App {
         server: &str,
     ) -> Result<(Bound, Params), AppError> {
         self.end_sign_in().await;
-        let (s, stored) = self.mcp_sign_in_server(server).await?;
+        let (s, stored, granted) = self.mcp_sign_in_server(server).await?;
         let name = s.name.clone();
         let fail = |f: SignInFail| start_failed(&name, f);
         let url = s
@@ -409,8 +409,25 @@ impl App {
             server_origin: url.origin().ascii_serialization(),
             local_network: s.local_network,
         });
-        // Task 9 passes the 401's challenge recorded for this generation.
-        let discovered = discover(&mut http, &url, None, None).await.map_err(fail)?;
+        // The challenge egress recorded for this generation (its PRM URL and scope), and for a
+        // 403 `insufficient_scope` the scope granted so far: a step-up asks for both
+        // (`SPEC/index.mdx` L399–L419).
+        let challenge = self
+            .mcp_state
+            .challenge(&name)
+            .filter(|c| c.generation == generation);
+        let step_up_from = challenge
+            .as_ref()
+            .filter(|c| c.status == 403)
+            .and(granted.as_deref());
+        let discovered = discover(
+            &mut http,
+            &url,
+            challenge.as_ref().map(|c| &c.challenge),
+            step_up_from,
+        )
+        .await
+        .map_err(fail)?;
         let rule = IssRule {
             expected: discovered.issuer.clone(),
             advertised: discovered.metadata.iss_supported,
@@ -478,11 +495,12 @@ impl App {
     }
 
     /// Server `server` as `mcp.json` holds it, when it may sign in (`auth` `oauth` or `null`),
-    /// and what its stored sign-in says of its client, read under `boot_lock`.
+    /// what its stored sign-in says of its client, and the scope it was granted, read under
+    /// `boot_lock`.
     async fn mcp_sign_in_server(
         &self,
         server: &str,
-    ) -> Result<(McpServer, Option<McpMeta>), AppError> {
+    ) -> Result<(McpServer, Option<McpMeta>, Option<String>), AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
@@ -491,8 +509,10 @@ impl App {
         if !matches!(s.auth, None | Some(McpAuth::OAuth { .. })) {
             return Err(McpError::Invalid(format!("{} does not sign in", s.name)).into());
         }
-        let stored = keys.mcp_meta(&mcp::secret_name(&s.name));
-        Ok((s, stored))
+        let secret = mcp::secret_name(&s.name);
+        let stored = keys.mcp_meta(&secret);
+        let granted = keys.mcp_scope(&secret);
+        Ok((s, stored, granted))
     }
 
     /// Stores an MCP sign-in's `credential` as server `plan.server`'s (design "The sign-in
@@ -501,7 +521,8 @@ impl App {
     /// the URL and client the sign-in used, else nothing is stored (an error). Under
     /// `McpState::lock_store`, `auth: null` becomes `oauth` before the credential is written
     /// (preflight F6: not a save, so the grants and the read-only opt-in stay). Then the
-    /// generation bumps (D17), a running agent is told and Settings is published.
+    /// generation bumps (D17), the server is `SignedIn` and its `McpSignInNeeded` notice is
+    /// dismissed, a running agent is told and Settings is published.
     ///
     /// The server must still be as the sign-in found it: its URL, its client and its generation
     /// (any save of its auth, URL or reach, or a sign-out, bumps it). Else `Failed("<name> changed
@@ -553,6 +574,11 @@ impl App {
             store
         };
         self.mcp_state.bump_auth(&plan.server);
+        self.mcp_state
+            .set_auth_state(&plan.server, Some(mcp::McpAuthState::SignedIn));
+        if let Err(e) = mcp::dismiss_sign_in_notices(keys.policy(), &plan.server) {
+            log::warn!(target: "pidroid::signin", "{}: could not dismiss the sign-in notice: {e}", plan.server);
+        }
         self.apply_servers(&store.servers());
         self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&store, &keys)?;

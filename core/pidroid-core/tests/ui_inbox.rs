@@ -15,14 +15,15 @@ use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec, Target};
+use pidroid_core::mcp::{McpAuthState, McpNeed};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::runtime::Message;
-use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
+use pidroid_core::ui::api::types::{UiInbox, UiItemKind, UiMcpServerInput, UiNotice};
 use pidroid_core::vfs::DirSharedFs;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::ScriptedServer;
+use test_support::{McpTestConfig, McpTestServer, ScriptedServer};
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -608,4 +609,192 @@ async fn notices_dedupe_per_path() {
         ]
     );
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Phase 5 Task 9: the `McpSignInNeeded` notice (design "Finding out that a server needs
+// sign-in", P12) ----
+
+/// The open notices of `kind` for server `server`.
+async fn mcp_notices(app: &App, kind: NoticeKind, server: &str) -> usize {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == kind && n.detail["server"] == server)
+        .count()
+}
+
+/// The Inbox's `McpSignInNeeded` cards, once there are `n`.
+async fn sign_in_cards(app: &App, n: usize) -> Vec<UiNotice> {
+    let mut rx = app.watch_inbox();
+    let inbox = until("sign-in cards", &mut rx, |i: &Arc<UiInbox>| {
+        i.notices
+            .iter()
+            .filter(|c| c.kind == "McpSignInNeeded")
+            .count()
+            == n
+    })
+    .await;
+    inbox
+        .notices
+        .iter()
+        .filter(|c| c.kind == "McpSignInNeeded")
+        .cloned()
+        .collect()
+}
+
+/// Two 401s from a server that needs a sign-in file one notice, and the connect failure the
+/// runtime reports files no `McpUnreachable` for it.
+#[tokio::test]
+async fn mcp_sign_in_notice_once() {
+    let docs = McpTestServer::start(McpTestConfig {
+        require_bearer: Some("never-sent".into()),
+        challenge: Some("Bearer".into()),
+        ..Default::default()
+    })
+    .await;
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.origin_rewrites
+        .push(("https://docs.test".into(), docs.origin()));
+    let (app, _) = running_with(cfg).await;
+    within(
+        "save",
+        app.save_mcp_server(UiMcpServerInput {
+            original_name: None,
+            name: "docs".into(),
+            url: "https://docs.test/mcp".into(),
+            description: String::new(),
+            on: true,
+            local_network: false,
+            auth_kind: "none".into(),
+            auth_header: None,
+            client_id: None,
+            token: None,
+            clear_token: false,
+        }),
+    )
+    .await
+    .unwrap();
+    sign_in_cards(&app, 1).await;
+    // The connect's `failed` report reached Rust.
+    within("the failure reported", async {
+        while app
+            .with_agent(async |a| a.mcp().status("docs"))
+            .await
+            .unwrap()
+            .is_none_or(|s| s.state != "failed")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // With the state cleared, the next 401 sets it again while the notice is still open. (Not a
+    // new generation: a connect retry in flight would then answer under the old one, unrecorded.)
+    app.with_agent(async |a| {
+        a.mcp().set_auth_state("docs", None);
+        let init = json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}});
+        let args = json!({
+            "method": "POST",
+            "url": "https://docs.test/mcp",
+            "headers": [["content-type", "application/json"]],
+            "body": {"$buf": 0},
+        });
+        let head = a
+            .debug_host_call(
+                "fetch_open",
+                Message {
+                    json: args.to_string(),
+                    bufs: vec![init.to_string().into_bytes()],
+                },
+            )
+            .await
+            .unwrap();
+        let head: Value = serde_json::from_str(&head.json).unwrap();
+        assert_eq!(head["status"], 401);
+        assert_eq!(
+            a.mcp().auth_state("docs"),
+            Some(McpAuthState::NeedsSignIn(McpNeed::SignIn))
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        mcp_notices(&app, NoticeKind::McpSignInNeeded, "docs").await,
+        1
+    );
+    assert_eq!(
+        mcp_notices(&app, NoticeKind::McpUnreachable, "docs").await,
+        0
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The notice's copy (plan Copy, design Copy) for each need, and `mcp_server` set.
+#[tokio::test]
+async fn notice_texts() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        for (s, need) in [
+            ("first", McpNeed::SignIn),
+            ("again", McpNeed::SignInAgain),
+            ("more", McpNeed::MoreAccess),
+        ] {
+            a.mcp()
+                .set_auth_state(s, Some(McpAuthState::NeedsSignIn(need)));
+        }
+    })
+    .await
+    .unwrap();
+    let mut cards = sign_in_cards(&app, 3).await;
+    cards.sort_by(|a, b| a.mcp_server.cmp(&b.mcp_server));
+    let shown: Vec<(Option<&str>, &str, &str)> = cards
+        .iter()
+        .map(|c| (c.mcp_server.as_deref(), c.title.as_str(), c.body.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                Some("again"),
+                "MCP server needs you to sign in",
+                "again needs you to sign in."
+            ),
+            (
+                Some("first"),
+                "MCP server needs you to sign in",
+                "first needs you to sign in."
+            ),
+            (
+                Some("more"),
+                "MCP server needs you to sign in",
+                "more needs more access. Sign in again to allow it."
+            ),
+        ]
+    );
+    assert!(cards.iter().all(|c| c.capability.is_none()));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13) lists the kind, so it is stored
+/// and read back by name.
+#[tokio::test]
+async fn notice_kinds_all() {
+    assert_eq!(NoticeKind::ALL.len(), 14);
+    assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
+    assert_eq!(NoticeKind::McpSignInNeeded.as_str(), "McpSignInNeeded");
+    let dir = tempfile::tempdir().unwrap();
+    let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+    policy
+        .add_notice(
+            NoticeKind::McpSignInNeeded,
+            json!({"server": "docs", "need": "sign-in"}),
+        )
+        .unwrap();
+    let n = policy.notices().unwrap();
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].kind, NoticeKind::McpSignInNeeded);
 }

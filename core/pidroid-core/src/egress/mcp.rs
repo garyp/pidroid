@@ -50,12 +50,14 @@ use base64::Engine as _;
 
 use super::EgressError;
 use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
+use crate::mcp::oauth::rules::parse_www_authenticate;
 use crate::mcp::observe::{
     id_match, is_json_rpc_response, json_items, media, IdMatch, Item, SseScanner,
 };
 pub use crate::mcp::Observe;
 use crate::mcp::{
-    without_fragment, Endpoint, HeaderBinding, McpState, Pending, MAX_OBSERVED_BYTES,
+    without_fragment, Endpoint, HeaderBinding, McpState, Pending, RecordedChallenge,
+    MAX_OBSERVED_BYTES,
 };
 
 /// The JSON-RPC methods sent as they are (decision 3); `tools/list` is observed, `tools/call`
@@ -81,10 +83,11 @@ const MAX_SHOWN: usize = 128;
 pub enum McpHop {
     /// Not on any configured server's origin: the ordinary rules.
     NotMcp,
-    /// To the endpoint, carrying nothing to check.
-    Plain(Endpoint),
-    /// A `tools/call`, sent once the broker allows the request.
-    Call(Endpoint, CapabilityRequest),
+    /// To the endpoint, carrying nothing to check; with the server's generation when the hop
+    /// was classified (its 401 is recorded under it, [`record_challenge`]).
+    Plain(Endpoint, u64),
+    /// A `tools/call`, sent once the broker allows the request; the generation as for `Plain`.
+    Call(Endpoint, CapabilityRequest, u64),
     /// A request whose answer is observed: a `tools/list`, or a handshake (`initialize`,
     /// `server/discover`), with JSON-RPC id `id`. `generation`: the server's when the request
     /// was classified ([`McpState::record_page_at`]).
@@ -98,6 +101,41 @@ pub enum McpHop {
     /// pinned redirect hop): the ordinary rules, and also, for a `tools/call` in a JSON body,
     /// the call's request ([`classify_hop`]).
     OnOrigin(Option<(Endpoint, CapabilityRequest)>),
+}
+
+/// Records what an endpoint hop of server `server` answered, as egress read its head (Phase 5
+/// design "Finding out that a server needs sign-in"): a **401**, or a **403** whose challenge's
+/// `error` is `insufficient_scope`, with its `WWW-Authenticate` (`www_authenticate`, every value
+/// joined as `Headers.get` joins them) parsed as pi-mcp does, under the generation the hop was
+/// classified in, with the SHA-256 of the token substituted on the hop (`token_hash`). The
+/// caller passes only the exact, unpinned endpoint hop's own head, never a redirect's
+/// ([`crate::egress`] docs, "MCP endpoints"), and never Anytype's. Any other status is not
+/// recorded. [`McpState::record_challenge`] drops an old generation's.
+pub(crate) fn record_challenge(
+    state: &McpState,
+    server: &str,
+    generation: u64,
+    status: u16,
+    www_authenticate: Option<&str>,
+    token_hash: Option<[u8; 32]>,
+    at_ms: i64,
+) {
+    let challenge = parse_www_authenticate(www_authenticate);
+    let recorded = status == 401
+        || (status == 403 && challenge.error.as_deref() == Some("insufficient_scope"));
+    if !recorded {
+        return;
+    }
+    state.record_challenge(
+        server,
+        RecordedChallenge {
+            status,
+            challenge,
+            token_hash,
+            generation,
+            at_ms,
+        },
+    );
 }
 
 /// The JSON-RPC id of request body `body` (one message with a `method`), and whether it is an
@@ -240,7 +278,7 @@ fn at_endpoint(
             return Err(EgressError::McpRefused(NOT_ONE_MESSAGE.into()));
         }
         check_mirrors(state, None, None, headers)?;
-        return Ok(McpHop::Plain(endpoint));
+        return Ok(McpHop::Plain(endpoint, generation));
     }
     if *method != Method::POST {
         return Err(EgressError::McpRefused(format!(
@@ -266,18 +304,18 @@ fn at_endpoint(
             endpoint: endpoint.clone(),
         },
         // A notification is not answered.
-        None => McpHop::Plain(endpoint.clone()),
+        None => McpHop::Plain(endpoint.clone(), generation),
     };
     match rpc_method(&msg)? {
         // A response to a server's request.
-        None => Ok(McpHop::Plain(endpoint)),
+        None => Ok(McpHop::Plain(endpoint, generation)),
         Some("initialize" | "server/discover") => Ok(observed(Observe::Handshake)),
-        Some(m) if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint)),
+        Some(m) if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint, generation)),
         Some("tools/list") => Ok(observed(Observe::Tools)),
         Some("tools/call") => {
             // `body` parsed above: it is this one message's text.
             let req = call_request(&endpoint, &msg, body.unwrap_or_default())?;
-            Ok(McpHop::Call(endpoint, req))
+            Ok(McpHop::Call(endpoint, req, generation))
         }
         Some(other) => Err(not_sent(other)),
     }
@@ -1100,7 +1138,7 @@ mod tests {
         );
         assert!(matches!(
             post(&s, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
-            Ok(McpHop::Plain(_))
+            Ok(McpHop::Plain(..))
         ));
         let Ok(McpHop::Observed { id, what, .. }) = post(
             &s,
@@ -1119,9 +1157,9 @@ mod tests {
         // A notification is not answered, so nothing is observed.
         assert!(matches!(
             post(&s, r#"{"jsonrpc":"2.0","method":"tools/list"}"#),
-            Ok(McpHop::Plain(_))
+            Ok(McpHop::Plain(..))
         ));
-        let Ok(McpHop::Call(_, req)) = post(
+        let Ok(McpHop::Call(_, req, _)) = post(
             &s,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#,
         ) else {

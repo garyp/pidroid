@@ -590,6 +590,9 @@ pub struct App {
     pub(crate) mcp_servers: watch::Sender<Arc<Vec<UiMcpServer>>>,
     /// What Rust knows of the MCP servers while the process runs.
     pub(crate) mcp_state: Arc<McpState>,
+    /// Each published server's sign-in need as its stored credential says it (P6), before
+    /// [`McpState::auth_state`] is applied: the state lines follow both ([`McpView::apply`]).
+    mcp_stored_needs: Mutex<std::collections::HashMap<String, Option<String>>>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
@@ -721,6 +724,7 @@ impl App {
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),
             mcp_servers: watch::Sender::new(Arc::new(Vec::new())),
             mcp_state,
+            mcp_stored_needs: Mutex::new(std::collections::HashMap::new()),
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
@@ -2288,6 +2292,11 @@ impl App {
                     return;
                 }
                 let Some(a) = app.upgrade() else { return };
+                let stored = a
+                    .mcp_stored_needs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let list: Vec<UiMcpServer> = a
                     .mcp_servers
                     .borrow()
@@ -2295,7 +2304,8 @@ impl App {
                     .map(|u| {
                         let mut u = u.clone();
                         let view = McpView::of(&a.mcp_state, &u.name, u.on);
-                        view.apply(&mut u);
+                        let need = stored.get(&u.name).cloned().flatten();
+                        view.apply(&mut u, need);
                         anytype_view(&a.cfg.agent.anytype, &mut u);
                         u
                     })
@@ -2327,6 +2337,7 @@ impl App {
             .into_iter()
             .map(|(b, st)| (b.name.clone(), (b, st)))
             .collect();
+        let mut needs = std::collections::HashMap::new();
         let list: Vec<UiMcpServer> = store
             .servers()
             .iter()
@@ -2353,11 +2364,16 @@ impl App {
                     }
                     _ => None,
                 };
-                let mut u = ui_mcp_server(s, credential, &self.mcp_state);
+                let (mut u, need) = ui_mcp_server(s, credential, &self.mcp_state);
+                needs.insert(s.name.clone(), need);
                 anytype_view(&self.cfg.agent.anytype, &mut u);
                 u
             })
             .collect();
+        *self
+            .mcp_stored_needs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = needs;
         self.mcp_servers.send_replace(Arc::new(list.clone()));
         Ok(list)
     }
@@ -2376,6 +2392,8 @@ struct McpView {
     on: bool,
     /// The live Anytype endpoint holds this server's origin ([`McpState::in_use_by_anytype`]).
     collision: bool,
+    /// The server's sign-in state, as egress or a sign-in set it ([`McpState::auth_state`]).
+    auth: Option<mcp::McpAuthState>,
 }
 
 impl McpView {
@@ -2406,6 +2424,7 @@ impl McpView {
             shown,
             on,
             collision: state.in_use_by_anytype(name),
+            auth: state.auth_state(name),
         }
     }
 
@@ -2415,7 +2434,14 @@ impl McpView {
     /// the runtime's last status (`connecting`, `connected` or `failed`), `connecting` before
     /// its first. A server on the live Anytype origin is `failed` with
     /// [`mcp::ANYTYPE_COLLISION`].
-    fn apply(self, u: &mut UiMcpServer) {
+    ///
+    /// `stored_need` is the sign-in need its stored credential gives ([`ui_mcp_server`]); a
+    /// `NeedsSignIn` state Rust set (a 401, a refused renewal) takes its place.
+    fn apply(self, u: &mut UiMcpServer, stored_need: Option<String>) {
+        u.sign_in_need = match self.auth {
+            Some(mcp::McpAuthState::NeedsSignIn(need)) => Some(need.as_str().to_owned()),
+            _ => stored_need,
+        };
         let (state, error, skipped) = if !self.on {
             ("off", None, 0)
         } else if self.collision {
@@ -2470,8 +2496,13 @@ enum StoredAuth {
     },
 }
 
-/// Server `s` for Settings ([`McpView::apply`]), with what its secret holds.
-fn ui_mcp_server(s: &McpServer, stored: Option<StoredAuth>, state: &McpState) -> UiMcpServer {
+/// Server `s` for Settings ([`McpView::apply`]), with what its secret holds, and the sign-in
+/// need that gives.
+fn ui_mcp_server(
+    s: &McpServer,
+    stored: Option<StoredAuth>,
+    state: &McpState,
+) -> (UiMcpServer, Option<String>) {
     let anytype = match &s.auth {
         Some(McpAuth::Anytype { package, tier }) => Some((package.as_str(), *tier)),
         _ => None,
@@ -2516,7 +2547,7 @@ fn ui_mcp_server(s: &McpServer, stored: Option<StoredAuth>, state: &McpState) ->
         auth_kind: auth_kind.into(),
         client_id,
         auth_host,
-        sign_in_need,
+        sign_in_need: None,
         state: String::new(),
         error: None,
         tools: Vec::new(),
@@ -2531,8 +2562,8 @@ fn ui_mcp_server(s: &McpServer, stored: Option<StoredAuth>, state: &McpState) ->
         anytype_state: None,
         anytype_line: None,
     };
-    McpView::of(state, &s.name, s.on).apply(&mut u);
-    u
+    McpView::of(state, &s.name, s.on).apply(&mut u, sign_in_need.clone());
+    (u, sign_in_need)
 }
 
 /// Where an MCP or provider change writes tokens, keys and grants: the running agent's stores,
@@ -2615,6 +2646,23 @@ impl<'a> McpKeys<'a> {
     }
 
     /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).
+    /// The scope granted to sign-in `name` (an MCP server's), space-separated; `None` when
+    /// there is none or it records none. A store that cannot be read counts as none.
+    pub(crate) fn mcp_scope(&self, name: &str) -> Option<String> {
+        let read = match self {
+            Self::Agent(a) => a.secrets().credential(name),
+            Self::Offline { secrets, .. } => secrets.credential(name),
+        };
+        match read {
+            Ok(Some((_, Credential::Oauth(c))))
+                if c.method == crate::mcp::oauth::MCP_OAUTH_METHOD =>
+            {
+                c.scopes.filter(|s| !s.is_empty()).map(|s| s.join(" "))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn put_credential(
         &self,
         binding: SecretBinding,

@@ -1128,3 +1128,150 @@ async fn stateless_server_gets_matching_mirror_headers() {
     );
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+// ---- Phase 5 Task 9: a server that needs a sign-in leaves the agent's list ----
+
+/// `mcp_config` as the running agent answers it.
+async fn mcp_config(app: &App) -> Value {
+    let config = app
+        .with_agent(async |a| {
+            a.debug_host_call("mcp_config", Message::json(r#"{"ext":"mcp-http"}"#))
+                .await
+                .unwrap()
+                .json
+        })
+        .await
+        .unwrap();
+    serde_json::from_str(&config).unwrap()
+}
+
+/// The open notices of `kind` for server `name`.
+async fn notices_of(app: &App, kind: NoticeKind, name: &str) -> usize {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == kind && n.detail["server"] == name)
+        .count()
+}
+
+/// Plan Task 9 (P4): a server with no authentication that answers its first connect with a 401
+/// `Bearer` challenge needs a sign-in. Settings shows `sign-in-needed`, `mcp_config` leaves it
+/// out, and the Inbox has one `McpSignInNeeded` notice and no `McpUnreachable` one.
+#[tokio::test]
+async fn needs_sign_in_left_out_of_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|c| {
+        c.require_bearer = Some("never-sent".into());
+        c.challenge = Some(
+            r#"Bearer resource_metadata="https://docs.test/.well-known/oauth-protected-resource/mcp""#
+                .into(),
+        );
+    })
+    .await;
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add(&app, "docs", |_| {}).await;
+    let s = in_state(&app, "docs", "sign-in-needed").await;
+    assert_eq!(
+        (s.auth_kind.as_str(), s.sign_in_need.as_deref()),
+        ("none", Some("sign-in"))
+    );
+    assert_eq!(mcp_config(&app).await, json!({"servers": []}));
+    within("the notice", async {
+        while notices_of(&app, NoticeKind::McpSignInNeeded, "docs").await != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The runtime's `failed` report of that connect files no `McpUnreachable`.
+    within("the failure reported", async {
+        while app
+            .with_agent(async |a| a.mcp().status("docs"))
+            .await
+            .unwrap()
+            .is_none_or(|s| s.state != "failed")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        notices_of(&app, NoticeKind::McpUnreachable, "docs").await,
+        0
+    );
+    assert_eq!(one(&app, "docs").await.state, "sign-in-needed");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Plan Task 9: an `oauth` server is listed only with a usable sign-in, with `"auth": "oauth"`
+/// and the placeholder header; egress puts the access token in its place, so it connects.
+#[tokio::test]
+async fn oauth_entry_has_auth_field() {
+    use pidroid_core::egress::{AuthSlot, SecretBinding};
+    use pidroid_core::secrets::{Credential, OAuthCredential};
+    const ACCESS: &str = "mcp-access-test";
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|c| c.require_bearer = Some(ACCESS.into())).await;
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add(&app, "docs", |i| i.auth_kind = "oauth".into()).await;
+    let s = in_state(&app, "docs", "sign-in-needed").await;
+    assert_eq!(s.sign_in_need.as_deref(), Some("sign-in"));
+    assert_eq!(mcp_config(&app).await, json!({"servers": []}));
+
+    let binding = SecretBinding {
+        name: "mcp-docs".into(),
+        origins: vec!["https://docs.test".into()],
+        auths: vec![AuthSlot {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }],
+        method: "mcp_oauth".into(),
+    };
+    let credential = |access: &str| {
+        Credential::Oauth(OAuthCredential {
+            method: "mcp_oauth".into(),
+            access: access.to_owned().into(),
+            refresh: String::new().into(),
+            expires_ms: i64::MAX,
+            account: None,
+            scopes: None,
+            meta: None,
+        })
+    };
+    app.with_agent(async |a| {
+        a.secrets()
+            .put_credential(binding.clone(), credential(ACCESS))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        mcp_config(&app).await,
+        json!({"servers": [{
+            "name": "docs", "url": "https://docs.test/mcp", "description": "",
+            "headers": {"authorization": "Bearer pidroid-secret:mcp-docs"},
+            "askAlways": true, "localNetwork": false, "kind": "http", "sessionScoped": false,
+            "auth": "oauth",
+        }]})
+    );
+    // A description edit tells the runtime, which connects with the token in place.
+    edit_docs(&app, |i| {
+        i.auth_kind = "oauth".into();
+        i.description = "Docs".into();
+    })
+    .await;
+    let s = in_state(&app, "docs", "connected").await;
+    assert_eq!(s.tools.len(), 4, "{s:?}");
+    let sent = docs.requests();
+    assert!(!sent.is_empty());
+    for r in &sent {
+        let auth = r.headers.iter().find(|(k, _)| k == "authorization");
+        assert_eq!(
+            auth.map(|(_, v)| v.as_str()),
+            Some(format!("Bearer {ACCESS}").as_str())
+        );
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+}

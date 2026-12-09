@@ -59,6 +59,7 @@ pub use observe::{
     instructions_digest, parse_tools_list, tool_digest, RpcId, ToolsPage, MAX_OBSERVED_BYTES,
 };
 
+use self::oauth::rules::Challenge;
 use crate::broker::capability::{card_unsafe, is_identifier};
 use crate::broker::Broker;
 use crate::policy::{NoticeKind, PolicyStore};
@@ -124,6 +125,109 @@ pub(crate) enum Reported {
     Unreachable,
     /// Connected: the server's open `McpUnreachable` notices are dismissed.
     Connected,
+}
+
+/// A 401, or a 403 `insufficient_scope`, that egress read on a server's endpoint hop (Phase 5
+/// design "Finding out that a server needs sign-in"): the hop's own head, before any redirect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedChallenge {
+    pub status: u16,
+    /// Its `WWW-Authenticate`, parsed as pi-mcp does ([`oauth::rules::parse_www_authenticate`]).
+    pub challenge: Challenge,
+    /// The SHA-256 of the token egress substituted for `mcp-<server>` on that hop, if any.
+    pub token_hash: Option<[u8; 32]>,
+    /// The server's generation the request was sent under.
+    pub generation: u64,
+    /// When egress read it, in ms since the Unix epoch.
+    pub at_ms: i64,
+}
+
+/// Why a server needs the user to sign in (P6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpNeed {
+    /// It needs a sign-in it never had.
+    SignIn,
+    /// Its sign-in can no longer be used or renewed.
+    SignInAgain,
+    /// It asked for more access than the sign-in has (a 403 `insufficient_scope`).
+    MoreAccess,
+}
+
+impl McpNeed {
+    /// `sign-in`, `sign-in-again` or `more-access`: Settings' `sign_in_need` and the notice's.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SignIn => "sign-in",
+            Self::SignInAgain => "sign-in-again",
+            Self::MoreAccess => "more-access",
+        }
+    }
+}
+
+impl std::fmt::Display for McpNeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A server's sign-in state, written only by Rust (egress, a sign-in, a renewal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpAuthState {
+    SignedIn,
+    NeedsSignIn(McpNeed),
+}
+
+/// What kind of authentication a configured server has, as egress's 401 rule reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthKind {
+    None,
+    Token,
+    OAuth,
+    Anytype,
+}
+
+impl AuthKind {
+    fn of(s: &McpServer) -> Self {
+        match &s.auth {
+            None => Self::None,
+            Some(McpAuth::Token { .. }) => Self::Token,
+            Some(McpAuth::OAuth { .. }) => Self::OAuth,
+            Some(McpAuth::Anytype { .. }) => Self::Anytype,
+        }
+    }
+}
+
+/// Files server `server`'s `McpSignInNeeded` notice `{server, need}` in `policy`, unless one is
+/// open for it.
+fn file_sign_in_notice(
+    policy: &PolicyStore,
+    server: &str,
+    need: McpNeed,
+) -> Result<(), crate::policy::PolicyError> {
+    let open = policy
+        .notices()?
+        .into_iter()
+        .any(|n| n.kind == NoticeKind::McpSignInNeeded && n.detail["server"] == server);
+    if !open {
+        policy.add_notice(
+            NoticeKind::McpSignInNeeded,
+            serde_json::json!({ "server": server, "need": need.as_str() }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Dismisses server `server`'s open `McpSignInNeeded` notices (it signed in).
+pub(crate) fn dismiss_sign_in_notices(
+    policy: &PolicyStore,
+    server: &str,
+) -> Result<(), crate::policy::PolicyError> {
+    for n in policy.notices()? {
+        if n.kind == NoticeKind::McpSignInNeeded && n.detail["server"] == server {
+            policy.dismiss_notice(n.id)?;
+        }
+    }
+    Ok(())
 }
 
 /// A configured server, as egress matches requests against it (plan 2e decisions 3 and 11).
@@ -424,6 +528,12 @@ struct Inner {
     anytype: Option<(String, SocketAddr, AnytypeTier)>,
     /// The store's flags of each Anytype server ([`McpState::replace_servers`]).
     anytype_flags: HashMap<String, AnytypeFlags>,
+    /// Each configured server's kind of authentication ([`McpState::replace_servers`]).
+    auth_kinds: HashMap<String, AuthKind>,
+    /// Each server's last challenge egress recorded under its current generation.
+    challenges: HashMap<String, RecordedChallenge>,
+    /// Each server's sign-in state under its current generation.
+    auth_states: HashMap<String, McpAuthState>,
 }
 
 impl Inner {
@@ -467,11 +577,35 @@ impl Inner {
         self.generations.get(server).copied().unwrap_or(0)
     }
 
+    /// Sets `server`'s sign-in state. Returns the need of a change into `NeedsSignIn` (from no
+    /// state, `SignedIn` or another need), which files a notice while an agent runs.
+    fn set_auth(&mut self, server: &str, state: Option<McpAuthState>) -> Option<McpNeed> {
+        let old = match state {
+            Some(s) => self.auth_states.insert(server.to_owned(), s),
+            None => self.auth_states.remove(server),
+        };
+        match state {
+            Some(McpAuthState::NeedsSignIn(need)) if old != state => Some(need),
+            _ => None,
+        }
+    }
+
+    /// `server` is in `NeedsSignIn`.
+    fn needs_sign_in(&self, server: &str) -> bool {
+        matches!(
+            self.auth_states.get(server),
+            Some(McpAuthState::NeedsSignIn(_))
+        )
+    }
+
     /// A new generation: answers in flight are not recorded. A paged list under way starts
-    /// again with the next page read.
+    /// again with the next page read. The server's recorded challenge and sign-in state go with
+    /// the old generation.
     fn bump(&mut self, server: &str) {
         let g = self.generations.entry(server.to_owned()).or_insert(0);
         *g = g.wrapping_add(1);
+        self.challenges.remove(server);
+        self.auth_states.remove(server);
         if let Some(o) = self.observed.get_mut(server) {
             o.listing = false;
         }
@@ -859,6 +993,9 @@ impl McpState {
                 inner.failing.remove(server);
                 Reported::Connected
             }
+            // A server that needs a sign-in has its own notice (`McpSignInNeeded`), filed
+            // when egress read its 401 (before JS did): its failed connect files no other.
+            "failed" if inner.needs_sign_in(server) => Reported::Nothing,
             "failed" if inner.failing.insert(server.to_owned()) => Reported::Unreachable,
             _ => Reported::Nothing,
         };
@@ -891,6 +1028,10 @@ impl McpState {
     /// Anytype server's flags (on, read-only auto-allow, pins) also apply to its link's endpoint.
     pub fn replace_servers(&self, servers: &[McpServer]) {
         let mut inner = self.lock();
+        inner.auth_kinds = servers
+            .iter()
+            .map(|s| (s.name.clone(), AuthKind::of(s)))
+            .collect();
         inner.anytype_flags = servers
             .iter()
             .filter(|s| matches!(s.auth, Some(McpAuth::Anytype { .. })))
@@ -1158,6 +1299,81 @@ impl McpState {
     /// until that answer.
     pub(crate) fn bump_auth(&self, server: &str) {
         self.lock().bump(server);
+        self.changed();
+    }
+
+    /// Records challenge `rec` that egress read on `server`'s endpoint hop (a 401, or a 403
+    /// `insufficient_scope`; [`crate::egress::mcp::record_challenge`]), when `rec.generation` is
+    /// the server's current one and the server is not Anytype's (an Anytype 401 is the link's to
+    /// reconnect, never a sign-in). Then, P4: an `auth: null` server answering 401 with a
+    /// `Bearer` challenge needs a sign-in, and an `oauth` server answering 403
+    /// `insufficient_scope` with one needs more access ([`Self::set_auth_state`]). An `oauth`
+    /// 401 is the renewal's (Tasks 10–11).
+    pub fn record_challenge(&self, server: &str, rec: RecordedChallenge) {
+        let mut inner = self.lock();
+        let anytype = inner.anytype_flags.contains_key(server)
+            || inner.auth_kinds.get(server) == Some(&AuthKind::Anytype)
+            || inner
+                .endpoints
+                .iter()
+                .any(|e| e.server == server && matches!(e.kind, EndpointKind::Anytype { .. }));
+        if anytype || inner.generation(server) != rec.generation {
+            return;
+        }
+        let c = &rec.challenge;
+        let need = match inner.auth_kinds.get(server) {
+            Some(AuthKind::None) if rec.status == 401 && c.bearer => Some(McpNeed::SignIn),
+            Some(AuthKind::OAuth)
+                if rec.status == 403
+                    && c.bearer
+                    && c.error.as_deref() == Some("insufficient_scope") =>
+            {
+                Some(McpNeed::MoreAccess)
+            }
+            _ => None,
+        };
+        inner.challenges.insert(server.to_owned(), rec);
+        match need {
+            Some(need) => {
+                self.set_auth_locked(inner, server, Some(McpAuthState::NeedsSignIn(need)))
+            }
+            None => drop(inner),
+        }
+    }
+
+    /// `server`'s last challenge recorded under its current generation.
+    pub fn challenge(&self, server: &str) -> Option<RecordedChallenge> {
+        self.lock().challenges.get(server).cloned()
+    }
+
+    /// `server`'s sign-in state under its current generation; `None` when Rust knows nothing
+    /// beyond what its stored credential says.
+    pub fn auth_state(&self, server: &str) -> Option<McpAuthState> {
+        self.lock().auth_states.get(server).copied()
+    }
+
+    /// Sets `server`'s sign-in state, and tells the watchers. A change into `NeedsSignIn` while
+    /// an agent runs files one `McpSignInNeeded` notice `{server, need}`, unless one is open for
+    /// the server. A sign-in dismisses it ([`dismiss_sign_in_notices`]).
+    pub fn set_auth_state(&self, server: &str, state: Option<McpAuthState>) {
+        let inner = self.lock();
+        self.set_auth_locked(inner, server, state);
+    }
+
+    fn set_auth_locked(
+        &self,
+        mut inner: MutexGuard<'_, Inner>,
+        server: &str,
+        state: Option<McpAuthState>,
+    ) {
+        let into = inner.set_auth(server, state);
+        let policy = inner.running.then(|| inner.sink.policy.clone());
+        drop(inner);
+        if let (Some(need), Some(policy)) = (into, policy.and_then(|p| p.upgrade())) {
+            if let Err(e) = file_sign_in_notice(&policy, server, need) {
+                log::warn!(target: "pidroid::mcp", "{server}: could not file the McpSignInNeeded notice: {e}");
+            }
+        }
         self.changed();
     }
 

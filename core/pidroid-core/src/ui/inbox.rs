@@ -154,6 +154,17 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 ),
             )
         }
+        // Rust stored a configured server's name (the user's) and its need: no server text.
+        NoticeKind::McpSignInNeeded => {
+            let server = n.detail["server"].as_str().unwrap_or("?");
+            let body = match n.detail["need"].as_str() {
+                Some("more-access") => {
+                    format!("{server} needs more access. Sign in again to allow it.")
+                }
+                _ => format!("{server} needs you to sign in."),
+            };
+            ("MCP server needs you to sign in".into(), body)
+        }
         // Only the Copy text: the server is the one Anytype server, named in Settings.
         NoticeKind::AnytypeApprovalNeeded => (
             "Anytype needs approval".into(),
@@ -237,8 +248,11 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
         conversation_id: notice_conversation(n)
             .filter(|id| crate::ui::conversation::visible_conversation_id(id))
             .map(str::to_owned),
-        // Task 9's `McpSignInNeeded` notice sets it.
-        mcp_server: None,
+        // The server whose `Sign in` the card starts (P12).
+        mcp_server: match n.kind {
+            NoticeKind::McpSignInNeeded => n.detail["server"].as_str().map(str::to_owned),
+            _ => None,
+        },
     }
 }
 
@@ -940,6 +954,37 @@ mod tests {
         );
         assert_eq!(notice_view(&n, &[]).kind, "AnytypeApprovalNeeded");
         assert_eq!(notice_view(&n, &[]).capability, None);
+    }
+
+    #[test]
+    fn mcp_sign_in_notice_text() {
+        let view = |need: &str| {
+            notice_view(
+                &notice(
+                    NoticeKind::McpSignInNeeded,
+                    json!({"server": "docs", "need": need}),
+                ),
+                &[],
+            )
+        };
+        for (need, body) in [
+            ("sign-in", "docs needs you to sign in."),
+            ("sign-in-again", "docs needs you to sign in."),
+            (
+                "more-access",
+                "docs needs more access. Sign in again to allow it.",
+            ),
+        ] {
+            let v = view(need);
+            assert_eq!(
+                (v.title.as_str(), v.body.as_str(), v.mcp_server.as_deref()),
+                ("MCP server needs you to sign in", body, Some("docs"))
+            );
+            assert_eq!(v.kind, "McpSignInNeeded");
+            assert_eq!(v.capability, None);
+        }
+        let other = notice(NoticeKind::McpUnreachable, json!({"server": "docs"}));
+        assert_eq!(notice_view(&other, &[]).mcp_server, None);
     }
 
     #[test]

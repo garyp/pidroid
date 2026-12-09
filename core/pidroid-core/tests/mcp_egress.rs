@@ -19,9 +19,10 @@ use pidroid_core::broker::capability::{Capability, Mode, Params};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::mcp::oauth::rules::Challenge;
 use pidroid_core::mcp::{
-    instructions_digest, tool_digest, Endpoint, EndpointKind, McpPins, McpServer, McpStore,
-    MAX_OBSERVED_BYTES,
+    instructions_digest, tool_digest, Endpoint, EndpointKind, McpAuth, McpAuthState, McpNeed,
+    McpPins, McpServer, McpStore, RecordedChallenge, MAX_OBSERVED_BYTES,
 };
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::policy::PolicyStore;
@@ -1621,5 +1622,392 @@ async fn endpoint_content_type_normalized() {
         "McpRefused: PiDroid sends MCP servers only UTF-8 JSON"
     );
     assert_eq!(server.requests().len(), 1);
+    agent.close().await.unwrap();
+}
+
+// ---- Phase 5 Task 9: the 401 observation (design "Finding out that a server needs sign-in") ----
+
+/// A route answering `status` with `WWW-Authenticate: challenge` (when given) and no body.
+fn challenged(status: u16, challenge: Option<&str>) -> Vec<Step> {
+    let mut steps = vec![Step::Status(status)];
+    if let Some(c) = challenge {
+        steps.push(Step::Header("www-authenticate", c.into()));
+    }
+    steps.push(Step::End);
+    steps
+}
+
+/// `docs` (with `edit` applied) at [`ENDPOINT`] on `host`, `net:` allowed on its origin.
+async fn challenged_agent(
+    dir: &Path,
+    host: &ScriptedServer,
+    edit: impl FnOnce(&mut McpServer),
+) -> Agent {
+    let mut s = docs(ENDPOINT);
+    edit(&mut s);
+    let ho = host.origin();
+    let agent = agent_with(dir, s, |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), ho));
+    })
+    .await;
+    allow_net(&agent, ORIGIN);
+    agent
+}
+
+/// `mcp-docs` holding `value`, bound as a token for [`ORIGIN`].
+fn set_token(agent: &Agent, value: &str) {
+    agent
+        .secrets()
+        .set(
+            SecretBinding {
+                name: "mcp-docs".into(),
+                origins: vec![ORIGIN.into()],
+                auths: vec![AuthSlot {
+                    header: "authorization".into(),
+                    prefix: "Bearer ".into(),
+                }],
+                method: "api_key".into(),
+            },
+            value,
+        )
+        .unwrap();
+}
+
+fn oauth(s: &mut McpServer) {
+    s.auth = Some(McpAuth::OAuth { client_id: None });
+}
+
+const BEARER: &str = r#"Bearer resource_metadata="https://docs.test/.well-known/oauth-protected-resource/mcp", scope="docs.read""#;
+
+/// Plan Task 9: a 401 on the endpoint hop itself is recorded with its parsed challenge under the
+/// server's generation; a 401 elsewhere on the origin is not.
+#[tokio::test]
+async fn records_endpoint_401_only() {
+    let host = ScriptedServer::start(vec![
+        ("/mcp", vec![challenged(401, Some(BEARER))]),
+        ("/other", vec![challenged(401, Some(BEARER))]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    let (status, _) = fetch(
+        &agent,
+        "POST",
+        &format!("{ORIGIN}/other"),
+        json_headers(),
+        Some(&rpc(1, "initialize", json!({}))),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 401);
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+
+    let before = agent.mcp().generation("docs");
+    let (status, _) = post(&agent, &rpc(2, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    assert_eq!(status, 401, "the head still reaches JS");
+    let rec = agent.mcp().challenge("docs").expect("recorded");
+    assert_eq!(
+        (rec.status, rec.token_hash, rec.generation),
+        (401, None, before)
+    );
+    assert_eq!(
+        rec.challenge,
+        Challenge {
+            bearer: true,
+            resource_metadata: Some(
+                url::Url::parse("https://docs.test/.well-known/oauth-protected-resource/mcp")
+                    .unwrap()
+            ),
+            scope: Some("docs.read".into()),
+            error: None,
+        }
+    );
+    assert!(rec.at_ms > 0);
+    agent.close().await.unwrap();
+}
+
+/// A 403 is recorded only for `insufficient_scope`; an `oauth` server then needs more access.
+#[tokio::test]
+async fn records_403_insufficient_scope() {
+    let scope = r#"Bearer error="insufficient_scope", scope="docs.write""#;
+    let host = ScriptedServer::start(vec![("/mcp", vec![challenged(403, Some(scope))])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, oauth).await;
+    let (status, _) = post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    assert_eq!(status, 403);
+    let rec = agent.mcp().challenge("docs").expect("recorded");
+    assert_eq!(rec.status, 403);
+    assert_eq!(rec.challenge.error.as_deref(), Some("insufficient_scope"));
+    assert_eq!(rec.challenge.scope.as_deref(), Some("docs.write"));
+    assert_eq!(
+        agent.mcp().auth_state("docs"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::MoreAccess))
+    );
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn ignores_403_other() {
+    let host = ScriptedServer::start(vec![(
+        "/mcp",
+        vec![
+            challenged(403, Some(r#"Bearer error="invalid_token""#)),
+            challenged(403, None),
+        ],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, oauth).await;
+    for id in 1..=2 {
+        let (status, _) = post(&agent, &rpc(id, "initialize", json!({})), None)
+            .await
+            .unwrap();
+        assert_eq!(status, 403);
+    }
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.close().await.unwrap();
+}
+
+/// A server that answers once `release` is notified: a 401 with a `Bearer` challenge, its head
+/// held back until then. Returns its origin.
+async fn held_401(release: Arc<tokio::sync::Notify>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 4096];
+        // The request's head and its (small) body.
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") || !seen.ends_with(b"}") {
+            let n = stream.read(&mut buf).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            seen.extend_from_slice(&buf[..n]);
+        }
+        release.notified().await;
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Bearer\r\ncontent-length: 0\r\n\r\n",
+            )
+            .await;
+        let _ = stream.flush().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    origin
+}
+
+/// A 401 that lands after the server's generation was bumped (a sign-in, a sign-out, a new URL)
+/// is dropped: it answered a request sent before.
+#[tokio::test]
+async fn old_generation_not_recorded() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let origin = held_401(release.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), origin));
+    })
+    .await;
+    let mcp = agent.mcp().clone();
+    let init = rpc(1, "initialize", json!({}));
+    let (res, ()) = tokio::join!(post(&agent, &init, None), async {
+        // The request is in flight (its body was read) before the bump.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        mcp.forget("docs");
+        release.notify_one();
+    });
+    assert_eq!(res.unwrap().0, 401);
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.close().await.unwrap();
+}
+
+/// `token_hash` is the SHA-256 of the token egress substituted on that hop (never the token).
+#[tokio::test]
+async fn token_hash_of_substituted() {
+    use sha2::{Digest, Sha256};
+    let host = ScriptedServer::start(vec![("/mcp", vec![challenged(401, Some(BEARER))])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    set_token(&agent, TOKEN);
+    let headers = json!([
+        ["content-type", "application/json"],
+        ["authorization", "Bearer pidroid-secret:mcp-docs"]
+    ]);
+    let (status, _) = fetch(
+        &agent,
+        "POST",
+        ENDPOINT,
+        headers,
+        Some(&rpc(1, "initialize", json!({}))),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 401);
+    let want: [u8; 32] = Sha256::digest(TOKEN.as_bytes()).into();
+    let rec = agent.mcp().challenge("docs").expect("recorded");
+    assert_eq!(rec.token_hash, Some(want));
+    assert!(!format!("{rec:?}").contains(TOKEN));
+    agent.close().await.unwrap();
+}
+
+/// P4: an `auth: null` server answering 401 with a `Bearer` challenge needs a sign-in; a token
+/// server answering the same does not (its token is the user's to fix).
+#[tokio::test]
+async fn null_auth_bearer_needs_sign_in() {
+    let host = ScriptedServer::start(vec![("/mcp", vec![challenged(401, Some(BEARER))])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        agent.mcp().auth_state("docs"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::SignIn))
+    );
+    agent.close().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |s| {
+        s.auth = Some(McpAuth::Token {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        })
+    })
+    .await;
+    post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    assert!(agent.mcp().challenge("docs").is_some());
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.close().await.unwrap();
+}
+
+/// P4: a `DPoP`-only challenge is recorded as read, but sets no sign-in state.
+#[tokio::test]
+async fn dpop_only_sets_nothing() {
+    let dpop = r#"DPoP algs="ES256", resource_metadata="https://docs.test/.well-known/oauth-protected-resource/mcp""#;
+    let host = ScriptedServer::start(vec![("/mcp", vec![challenged(401, Some(dpop))])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    let rec = agent.mcp().challenge("docs").expect("recorded");
+    assert!(!rec.challenge.bearer);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.close().await.unwrap();
+}
+
+/// The record is taken from the endpoint hop's own head, before any redirect: a 401 on the hop
+/// a redirect led to is not recorded, and a redirect onto another configured server's endpoint
+/// (Phase 4's refusal) records nothing for either.
+#[tokio::test]
+async fn redirect_hop_401_not_recorded() {
+    let host = ScriptedServer::start(vec![
+        ("/mcp", vec![vec![Step::Redirect(302, "/other".into())]]),
+        ("/other", vec![challenged(401, Some(BEARER))]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    let (status, _) = post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    assert_eq!(status, 401);
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.close().await.unwrap();
+
+    // `docs` redirects onto `two`'s endpoint, which would answer 401.
+    let two = ScriptedServer::start(vec![("/mcp", vec![challenged(401, Some(BEARER))])]).await;
+    let first = ScriptedServer::start(vec![(
+        "/mcp",
+        vec![vec![Step::Redirect(302, "https://two.test/mcp".into())]],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut second = docs("https://two.test/mcp");
+    second.name = "two".into();
+    configure(dir.path(), second);
+    let (fo, to) = (first.origin(), two.origin());
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), fo));
+        cfg.origin_rewrites.push(("https://two.test".into(), to));
+    })
+    .await;
+    refused(
+        post(&agent, &rpc(1, "initialize", json!({})), None).await,
+        "McpRefused",
+    );
+    assert!(two.requests().is_empty());
+    for s in ["docs", "two"] {
+        assert_eq!(agent.mcp().challenge(s), None, "{s}");
+        assert_eq!(agent.mcp().auth_state(s), None, "{s}");
+    }
+    agent.close().await.unwrap();
+}
+
+/// 2i interface check (preflight F26): an MCP endpoint hop carrying its token's placeholder and
+/// no `x-pidroid-provider` tag passes `hop_claim` (an `mcp-*` binding names no provider).
+#[tokio::test]
+async fn mcp_hop_needs_no_provider_tag() {
+    let server = McpTestServer::start(McpTestConfig {
+        require_bearer: Some(TOKEN.into()),
+        ..Default::default()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, oauth).await;
+    set_token(&agent, TOKEN);
+    let headers = json!([
+        ["content-type", "application/json"],
+        ["authorization", "Bearer pidroid-secret:mcp-docs"]
+    ]);
+    let (status, text) = fetch(
+        &agent,
+        "POST",
+        ENDPOINT,
+        headers,
+        Some(&rpc(1, "initialize", json!({}))),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    let sent = server.requests();
+    assert!(sent[0]
+        .headers
+        .iter()
+        .all(|(k, _)| k != "x-pidroid-provider"));
+    agent.close().await.unwrap();
+}
+
+/// The record is a plain value: a later bump clears it (and the state), and a record of an old
+/// generation passed directly is dropped too.
+#[tokio::test]
+async fn bump_clears_record_and_state() {
+    let host = ScriptedServer::start(vec![("/mcp", vec![challenged(401, Some(BEARER))])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = challenged_agent(dir.path(), &host, |_| {}).await;
+    post(&agent, &rpc(1, "initialize", json!({})), None)
+        .await
+        .unwrap();
+    let rec: RecordedChallenge = agent.mcp().challenge("docs").unwrap();
+    agent.mcp().forget("docs");
+    assert_eq!(agent.mcp().challenge("docs"), None);
+    assert_eq!(agent.mcp().auth_state("docs"), None);
+    agent.mcp().record_challenge("docs", rec);
+    assert_eq!(agent.mcp().challenge("docs"), None);
     agent.close().await.unwrap();
 }
