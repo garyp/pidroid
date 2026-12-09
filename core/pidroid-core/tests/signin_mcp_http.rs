@@ -153,6 +153,31 @@ async fn origin_not_allowed_until_allowed() {
     );
 }
 
+/// Controller ruling (Task 5): a URL with userinfo is refused on every request, so reqwest never
+/// turns an attacker-chosen `user:pass@` into an `Authorization: Basic` header.
+#[tokio::test]
+async fn refuses_userinfo() {
+    let mock = MockProvider::start(0).unwrap();
+    let mut d = http(&mock).discovered(scope(MCP, false));
+    d.allow(&url(AS));
+    for target in [
+        "https://user:pass@as.test/.well-known/oauth-authorization-server",
+        "https://user@as.test/.well-known/oauth-authorization-server",
+        "https://:pass@as.test/.well-known/oauth-authorization-server",
+    ] {
+        let e = d.get_json(target).await.unwrap_err();
+        assert_eq!(e, AuthHttpError::NotPublic, "{target}");
+        let e = d
+            .post(target, AuthBody::Form(vec![("a", "b".into())]))
+            .await
+            .unwrap_err();
+        assert_eq!(e, AuthHttpError::NotPublic, "{target}");
+    }
+    assert!(mock_saw_nothing(&mock));
+    // The same URL without userinfo goes through.
+    assert_eq!(d.get_json(AS_META).await.unwrap().status, 200);
+}
+
 #[tokio::test]
 async fn no_redirects() {
     let mock = MockProvider::start(0).unwrap();

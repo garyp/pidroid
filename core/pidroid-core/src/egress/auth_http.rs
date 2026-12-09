@@ -198,7 +198,7 @@ impl AuthHttp {
 }
 
 /// [`AuthHttp::discovered`]'s client: see the module doc. Each request checks, in order: https
-/// ([`AuthHttpError::NotPublic`]), an allowed origin ([`AuthHttpError::OriginNotAllowed`]), a
+/// and no userinfo ([`AuthHttpError::NotPublic`]), an allowed origin ([`AuthHttpError::OriginNotAllowed`]), a
 /// blocked IP-literal host (`NotPublic`) and the budget left ([`AuthHttpError::Timeout`]). Then
 /// the test-hooks rewrites apply and it sends: no redirect followed (a 3xx is an answer), at most
 /// 15 s, at most 64 KiB read, no credential, cookie or user agent.
@@ -256,7 +256,8 @@ impl DiscoveredHttp {
     /// The checks, in order; then the client, the (rewritten) target and the time it may take.
     fn check(&self, url: &str) -> Result<(&reqwest::Client, Url, Duration), AuthHttpError> {
         let parsed = Url::parse(url).map_err(|_| AuthHttpError::OriginNotAllowed)?;
-        if parsed.scheme() != "https" {
+        // Userinfo would become an `Authorization: Basic` header that the URL's author chose.
+        if parsed.scheme() != "https" || has_userinfo(&parsed) {
             return Err(AuthHttpError::NotPublic);
         }
         let origin = super::origin_of(&parsed).ok_or(AuthHttpError::OriginNotAllowed)?;
@@ -286,6 +287,11 @@ impl DiscoveredHttp {
         let timeout = left.min(self.http.mcp_request_timeout);
         Ok((client, self.http.target(&origin, parsed), timeout))
     }
+}
+
+/// Whether `url` carries a user name or password (`user:pass@`).
+pub fn has_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 /// A body's content type and bytes.
