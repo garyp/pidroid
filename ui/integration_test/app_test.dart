@@ -3788,6 +3788,7 @@ void journeys() {
     if (text != '500') throw StateError('requests limit reads "$text"');
     await back(tester);
     final (:used, :line) = await budgetRequests(tester);
+    _log('INFO budget_limit_and_count: $line');
     if (used < 20 || !line.contains('500')) {
       throw StateError('Budgets reads "$line"');
     }
