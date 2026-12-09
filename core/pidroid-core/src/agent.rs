@@ -1232,6 +1232,7 @@ impl Agent {
             cfg.clock.clone(),
             core.clone(),
             credentials_changed(agent_ref.clone(), core),
+            cfg.mcp.clone(),
         );
         let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
         let settings = Settings {
@@ -2685,6 +2686,21 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub async fn debug_loaded_chunks(&self) -> Vec<String> {
         self.parts.read().await.modules.loaded()
+    }
+
+    /// Test-only: [`Refresher::force_mcp`] (the renewal `mcp_unauthorized` asks for, Phase 5
+    /// Task 11); `Err` carries the refusal's text.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_force_mcp(
+        &self,
+        server: &str,
+        stale_hash: [u8; 32],
+    ) -> Result<crate::signin::refresh::ForceOutcome, String> {
+        self.settings
+            .tokens
+            .force_mcp(server, stale_hash)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Test-only: calls host function `name` of the current runtime's table with `msg`, as JS

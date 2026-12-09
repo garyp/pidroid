@@ -30,6 +30,25 @@
 //!
 //! Each write is audited `SignInRefresh` through the agent's policy store (F2), and each failure
 //! too; a row never holds a token. Tokens are [`Zeroizing`] and never logged.
+//!
+//! **An MCP server's sign-in** (Phase 5 Task 10; design "Refresh inside egress", D12, P5) is the
+//! secret `mcp-<server>` with method `mcp_oauth` ([`TokenKind::Mcp`]). It renews the same way,
+//! under the same per-secret lock and with the same "sent, then completes" rule, with these
+//! differences:
+//! - its margin is [`MCP_REFRESH_MARGIN_MS`] (30 s), and a token without a known expiry
+//!   (`expires_ms == i64::MAX`) is never renewed early: a 401 renews it ([`Refresher::force_mcp`]);
+//! - a sign-in without a refresh token is used as it is until the server refuses it (D16): the
+//!   store gives egress its access token, and this refresher returns it, so the two agree;
+//! - the refresh grant goes only to the token endpoint stored in its `meta`, through a new
+//!   [`AuthHttp::discovered`] client that allows only that endpoint's origin (preflight F30), with
+//!   the stored `client_id` and `resource`; there is no new discovery;
+//! - `invalid_grant` stores the expired shape with its `meta`; `invalid_client` and
+//!   `unauthorized_client` store it without a DCR client's `clientId`, `registration` and
+//!   `redirectUri`, so the next sign-in registers again (P5). Each sets the server
+//!   `NeedsSignIn(SignInAgain)` (with a new generation and its notice) and refuses the request
+//!   `mcp_sign_in_needed`; any other failure refuses it `mcp_sign_in_refresh_failed` and backs
+//!   off for [`REFRESH_BACKOFF`];
+//! - each is audited `McpSignInRefresh { server, outcome, issuer_host }`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -39,10 +58,16 @@ use futures::FutureExt as _;
 use tokio::sync::OwnedMutexGuard;
 use zeroize::Zeroizing;
 
+use sha2::Digest as _;
+
 use super::exchange::refresh_tokens;
 use crate::broker::Clock;
-use crate::egress::auth_http::AuthHttp;
-use crate::egress::{EgressError, SecretBinding, TokenSource};
+use crate::egress::auth_http::{AuthBody, AuthHttp, AuthScope};
+use crate::egress::{EgressError, SecretBinding, TokenKind, TokenSource};
+use crate::mcp::oauth::discovery::SignInFail;
+use crate::mcp::oauth::token::{parse_token_answer, refresh_form, TokenFail};
+use crate::mcp::oauth::{McpMeta, Registration, MCP_OAUTH_METHOD};
+use crate::mcp::{McpAuthState, McpNeed, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink as _, PolicyStore};
 use crate::providers::builtin::{BuiltinProvider, OAuthMethod};
 use crate::providers::oauth::{REFRESH_BACKOFF, REFRESH_MARGIN_MS};
@@ -51,6 +76,40 @@ use crate::secrets::{Credential, OAuthCredential, SecretStore};
 const LOG: &str = "pidroid::signin";
 /// The `meta` key of the client id the provider issued at sign-in.
 const CLIENT_ID: &str = "clientId";
+/// The `meta` keys of an MCP sign-in's client, dropped with a DCR client the authorization server
+/// no longer knows (P5).
+const DCR_CLIENT_KEYS: [&str; 3] = ["clientId", "registration", "redirectUri"];
+
+/// How long before its expiry an MCP sign-in's access token is renewed (D12): pi-mcp's
+/// `REFRESH_SKEW_MS` (`PMO/auth-provider.js` L11). Built-in providers keep [`REFRESH_MARGIN_MS`].
+pub const MCP_REFRESH_MARGIN_MS: i64 = 30_000;
+
+/// What [`Refresher::force_mcp`] did (for `mcp_unauthorized`, Task 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForceOutcome {
+    /// The tokens were renewed: the stored access token is a new one.
+    Renewed,
+    /// The stored access token is not the one the server refused (another request renewed it,
+    /// or the user signed in again meanwhile): nothing was sent.
+    AlreadyNewer,
+    /// There is no refresh token, or no usable sign-in: nothing was sent.
+    NoRefresh,
+    /// The authorization server refused the renewal for good: the expired shape is stored and
+    /// the server needs a new sign-in.
+    Refused,
+}
+
+/// What a sent MCP refresh came to.
+enum McpSent {
+    /// Stored; the new access token.
+    Renewed(Zeroizing<String>),
+    /// A sign-out or a new sign-in landed meanwhile: what is stored now stands.
+    Replaced,
+    /// Refused for good: the expired shape is stored.
+    Refused,
+    /// Only this request fails (`mcp_sign_in_refresh_failed`, or a storage error).
+    Failed(EgressError),
+}
 
 /// A provider's refresh state, behind its lock.
 #[derive(Default)]
@@ -70,6 +129,9 @@ pub struct Refresher {
     clock: Arc<dyn Clock>,
     core: tokio::runtime::Handle,
     on_change: Arc<dyn Fn() + Send + Sync>,
+    /// The MCP servers' state: each one's "On my local network" flag, and where a refused
+    /// renewal sets `NeedsSignIn`.
+    mcp: Arc<McpState>,
     /// One lock per secret name, created on first use.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Backoff>>>>,
     /// Refreshes spawned and not yet ended ([`Refresher::settle`]).
@@ -96,7 +158,8 @@ impl Drop for InFlight {
 impl Refresher {
     /// A refresher over `store` that posts through `http`, audits to `policy` (the agent's,
     /// F2), reads the time from `clock`, runs each refresh on `core` (the core runtime, F3) and
-    /// calls `on_change` after each write (the agent reloads egress and its providers).
+    /// calls `on_change` after each write (the agent reloads egress and its providers). An MCP
+    /// sign-in refused for good sets its server's state in `mcp`.
     pub fn new(
         store: Arc<SecretStore>,
         http: Arc<AuthHttp>,
@@ -104,6 +167,7 @@ impl Refresher {
         clock: Arc<dyn Clock>,
         core: tokio::runtime::Handle,
         on_change: Arc<dyn Fn() + Send + Sync>,
+        mcp: Arc<McpState>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -113,6 +177,7 @@ impl Refresher {
             clock,
             core,
             on_change,
+            mcp,
             locks: Mutex::new(HashMap::new()),
             in_flight: Arc::new(tokio::sync::watch::Sender::new(0)),
         })
@@ -270,6 +335,339 @@ impl Refresher {
             }
         }
     }
+
+    // ---- MCP sign-ins (Phase 5 Task 10) ----
+
+    /// The stored MCP sign-in under `binding` while it is still the one egress applies: an
+    /// `mcp_oauth` credential with an access token, sealed with the same binding. Its refresh
+    /// token may be empty (D16). Anything else is `McpSignInNeeded`.
+    fn mcp_usable(
+        &self,
+        binding: &SecretBinding,
+        server: &str,
+    ) -> Result<OAuthCredential, EgressError> {
+        match self.store.credential(&binding.name) {
+            Ok(Some((stored, Credential::Oauth(c))))
+                if stored == *binding && c.method == MCP_OAUTH_METHOD && !c.access.is_empty() =>
+            {
+                Ok(c)
+            }
+            Ok(_) => Err(EgressError::mcp_sign_in_needed(server)),
+            Err(e) => Err(EgressError::Storage(format!(
+                "reading the {server} sign-in: {e}"
+            ))),
+        }
+    }
+
+    /// Whether egress sends `c`'s access token as it is: it has no refresh token (D16), no known
+    /// expiry (a 401 renews it), or more than [`MCP_REFRESH_MARGIN_MS`] left.
+    fn mcp_as_is(&self, c: &OAuthCredential) -> bool {
+        let now = i64::try_from(self.now_ms()).unwrap_or(i64::MAX);
+        c.refresh.is_empty()
+            || c.expires_ms == i64::MAX
+            || c.expires_ms.saturating_sub(now) > MCP_REFRESH_MARGIN_MS
+    }
+
+    fn audit_mcp(&self, server: &str, outcome: String, issuer_host: &str) {
+        self.policy.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::McpSignInRefresh {
+                server: server.to_owned(),
+                outcome,
+                issuer_host: issuer_host.to_owned(),
+            },
+        });
+    }
+
+    /// Under `binding`'s lock (`guard`), on the core runtime: reads the sign-in again, then
+    /// renews it unless it is sent as it is now or the server is backing off.
+    async fn renew_mcp(
+        self: Arc<Self>,
+        binding: SecretBinding,
+        server: String,
+        mut guard: OwnedMutexGuard<Backoff>,
+    ) -> Result<Zeroizing<String>, EgressError> {
+        let old = self.mcp_usable(&binding, &server)?;
+        if self.mcp_as_is(&old) {
+            return Ok(old.access);
+        }
+        if self.now_ms() < guard.until_ms {
+            return Err(EgressError::mcp_sign_in_refresh_failed(
+                &server,
+                &guard.reason,
+            ));
+        }
+        match self.send_mcp(&binding, &server, &old, &mut guard).await {
+            McpSent::Renewed(access) => Ok(access),
+            McpSent::Replaced => self.mcp_usable(&binding, &server).map(|c| c.access),
+            McpSent::Refused => Err(EgressError::mcp_sign_in_needed(&server)),
+            McpSent::Failed(e) => Err(e),
+        }
+    }
+
+    /// [`Self::force_mcp`]'s work, under the lock (`guard`), on the core runtime.
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        allow(dead_code, reason = "Task 11 calls it")
+    )]
+    async fn force_mcp_locked(
+        self: Arc<Self>,
+        server: String,
+        stale_hash: [u8; 32],
+        mut guard: OwnedMutexGuard<Backoff>,
+    ) -> Result<ForceOutcome, EgressError> {
+        let name = crate::mcp::secret_name(&server);
+        let (binding, old) = match self.store.credential(&name) {
+            Ok(Some((b, Credential::Oauth(c))))
+                if c.method == MCP_OAUTH_METHOD && !c.access.is_empty() =>
+            {
+                (b, c)
+            }
+            Ok(_) => return Ok(ForceOutcome::NoRefresh),
+            Err(e) => {
+                return Err(EgressError::Storage(format!(
+                    "reading the {server} sign-in: {e}"
+                )))
+            }
+        };
+        // Hashed in place, as egress hashed the token it sent (Task 9).
+        let stored: [u8; 32] = sha2::Sha256::digest(old.access.as_bytes()).into();
+        if stored != stale_hash {
+            return Ok(ForceOutcome::AlreadyNewer);
+        }
+        if old.refresh.is_empty() {
+            return Ok(ForceOutcome::NoRefresh);
+        }
+        if self.now_ms() < guard.until_ms {
+            return Err(EgressError::mcp_sign_in_refresh_failed(
+                &server,
+                &guard.reason,
+            ));
+        }
+        match self.send_mcp(&binding, &server, &old, &mut guard).await {
+            McpSent::Renewed(_) => Ok(ForceOutcome::Renewed),
+            McpSent::Replaced => Ok(ForceOutcome::AlreadyNewer),
+            McpSent::Refused => Ok(ForceOutcome::Refused),
+            McpSent::Failed(e) => Err(e),
+        }
+    }
+
+    /// Sends `old`'s refresh grant to the token endpoint in its `meta`, and stores the outcome
+    /// under `replace_if` (2h F1): only while `binding.name` still holds `old`'s tokens.
+    async fn send_mcp(
+        &self,
+        binding: &SecretBinding,
+        server: &str,
+        old: &OAuthCredential,
+        guard: &mut Backoff,
+    ) -> McpSent {
+        let meta = old.meta.as_ref().and_then(McpMeta::from_map);
+        let endpoint = meta
+            .as_ref()
+            .and_then(|m| url::Url::parse(&m.token_endpoint).ok());
+        let (Some(meta), Some(endpoint)) = (meta, endpoint) else {
+            // A sign-in stored without its details cannot be renewed; only a new one helps.
+            log::error!(target: LOG, "the {server} sign-in has no token endpoint to renew at");
+            return McpSent::Failed(EgressError::mcp_sign_in_needed(server));
+        };
+        let issuer_host = url::Url::parse(&meta.issuer)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        // A new client for this one refresh, allowing only the token endpoint's origin, its
+        // budget starting now (preflight F30).
+        let server_url = url::Url::parse(&meta.server_url).ok();
+        let local_network = server_url
+            .as_ref()
+            .and_then(|u| self.mcp.endpoint_for(u))
+            .is_some_and(|e| e.server == server && e.local_network);
+        let mut http = self.http.discovered(AuthScope {
+            server_origin: server_url
+                .map(|u| u.origin().ascii_serialization())
+                .unwrap_or_default(),
+            local_network,
+        });
+        http.allow(&endpoint);
+        let form = refresh_form(&old.refresh, &meta.client_id, &meta.resource);
+        log::info!(target: LOG, "renewing the {server} sign-in");
+        let answer = match http.post(endpoint.as_str(), AuthBody::Form(form)).await {
+            Ok(a) => parse_token_answer(a.status, &a.body).map_err(|f| match f {
+                TokenFail::OAuth(code) => SignInFail::Answered {
+                    host: endpoint.host_str().unwrap_or_default().to_owned(),
+                    code,
+                },
+                TokenFail::Http(status) => SignInFail::Http(status),
+                TokenFail::NotUnderstood => SignInFail::NotUnderstood,
+            }),
+            Err(e) => Err(SignInFail::from(e)),
+        };
+        // Only while the stored entry still holds the tokens renewed here (F1).
+        let same = |cur: Option<&Credential>| {
+            matches!(cur, Some(Credential::Oauth(c))
+                if c.refresh == old.refresh && c.access == old.access)
+        };
+        let fail = match answer {
+            Ok(t) => {
+                guard.until_ms = 0;
+                let now = i64::try_from(self.now_ms()).unwrap_or(i64::MAX);
+                // As the exchange stores it: without `expires_in` only a 401 renews it; `as`
+                // saturates a huge value.
+                let expires_ms = match t.expires_in {
+                    Some(secs) => now.saturating_add((secs * 1000.0).ceil() as i64),
+                    None => i64::MAX,
+                };
+                let new = OAuthCredential {
+                    method: old.method.clone(),
+                    access: t.access,
+                    // A missing `refresh_token` keeps the old one, a missing `scope` the granted
+                    // one (`PMO/flow.js` L154, L270–L271).
+                    refresh: t.refresh.unwrap_or_else(|| old.refresh.clone()),
+                    expires_ms,
+                    account: old.account.clone(),
+                    scopes: match t.scope {
+                        Some(s) => Some(s.split_whitespace().map(str::to_owned).collect()),
+                        None => old.scopes.clone(),
+                    },
+                    meta: old.meta.clone(),
+                };
+                let access = new.access.clone();
+                return match self
+                    .store
+                    .replace_if(binding.clone(), Credential::Oauth(new), same)
+                {
+                    Ok(true) => {
+                        self.audit_mcp(server, "ok".into(), &issuer_host);
+                        (self.on_change)();
+                        McpSent::Renewed(access)
+                    }
+                    Ok(false) => McpSent::Replaced,
+                    Err(e) => {
+                        log::error!(target: LOG, "storing the renewed {server} sign-in: {e}");
+                        McpSent::Failed(EgressError::Storage(format!(
+                            "storing the renewed {server} sign-in: {e}"
+                        )))
+                    }
+                };
+            }
+            Err(fail) => fail,
+        };
+        let reason = fail.reason(server);
+        // `Some(client gone)` when the authorization server refused the renewal for good.
+        let for_good = match &fail {
+            SignInFail::Answered { code, .. } => match code.as_str() {
+                "invalid_grant" => Some(false),
+                "invalid_client" | "unauthorized_client" => Some(true),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(client_gone) = for_good else {
+            log::warn!(target: LOG, "renewing the {server} sign-in failed: {reason}");
+            guard.until_ms = self
+                .now_ms()
+                .saturating_add(u64::try_from(REFRESH_BACKOFF.as_millis()).unwrap_or(u64::MAX));
+            guard.reason = reason.clone();
+            self.audit_mcp(server, format!("failed: {reason}"), &issuer_host);
+            return McpSent::Failed(EgressError::mcp_sign_in_refresh_failed(server, &reason));
+        };
+        log::warn!(target: LOG, "the {server} sign-in expired: {reason}");
+        let mut kept = old.meta.clone();
+        // The client itself is gone (P5): a DCR client is not reused by the next sign-in.
+        if client_gone && meta.registration == Registration::Dcr {
+            if let Some(m) = kept.as_mut() {
+                for k in DCR_CLIENT_KEYS {
+                    m.remove(k);
+                }
+            }
+        }
+        let expired = OAuthCredential::expired_shape(&old.method, kept);
+        match self
+            .store
+            .replace_if(binding.clone(), Credential::Oauth(expired), same)
+        {
+            Ok(true) => {
+                self.audit_mcp(server, format!("failed: {reason}"), &issuer_host);
+                self.mcp.bump_auth(
+                    server,
+                    Some(McpAuthState::NeedsSignIn(McpNeed::SignInAgain)),
+                );
+                (self.on_change)();
+                McpSent::Refused
+            }
+            Ok(false) => McpSent::Replaced,
+            Err(e) => {
+                log::error!(target: LOG, "storing the expired {server} sign-in: {e}");
+                McpSent::Failed(EgressError::mcp_sign_in_needed(server))
+            }
+        }
+    }
+
+    /// [`TokenSource::access`] for server `server`'s MCP sign-in under `binding`.
+    async fn mcp_access(
+        &self,
+        binding: &SecretBinding,
+        server: String,
+    ) -> Result<Zeroizing<String>, EgressError> {
+        let c = self.mcp_usable(binding, &server)?;
+        if self.mcp_as_is(&c) {
+            return Ok(c.access);
+        }
+        drop(c);
+        let me = self
+            .me
+            .upgrade()
+            .ok_or_else(|| EgressError::mcp_sign_in_needed(&server))?;
+        let guard = self.lock_for(&binding.name).lock_owned().await;
+        // Spawned, as a provider's is (F3).
+        let counted = InFlight::new(&self.in_flight);
+        let renew = me.renew_mcp(binding.clone(), server, guard);
+        let task = self.core.spawn(async move {
+            let _counted = counted;
+            renew.await
+        });
+        task.await.unwrap_or_else(|e| {
+            Err(EgressError::Network(format!(
+                "the sign-in renewal stopped: {e}"
+            )))
+        })
+    }
+
+    /// Renews server `server`'s MCP sign-in once, ignoring the margin, under its lock, only
+    /// while the stored access token's SHA-256 is `stale_hash` (the token a 401 refused, Task
+    /// 11). A refresh once sent completes and stores, as [`TokenSource::access`]'s does.
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        allow(dead_code, reason = "Task 11 calls it")
+    )]
+    pub(crate) fn force_mcp(
+        &self,
+        server: &str,
+        stale_hash: [u8; 32],
+    ) -> BoxFuture<'_, Result<ForceOutcome, EgressError>> {
+        let server = server.to_owned();
+        async move {
+            let me = self
+                .me
+                .upgrade()
+                .ok_or_else(|| EgressError::mcp_sign_in_needed(&server))?;
+            let guard = self
+                .lock_for(&crate::mcp::secret_name(&server))
+                .lock_owned()
+                .await;
+            let counted = InFlight::new(&self.in_flight);
+            let force = me.force_mcp_locked(server, stale_hash, guard);
+            let task = self.core.spawn(async move {
+                let _counted = counted;
+                force.await
+            });
+            task.await.unwrap_or_else(|e| {
+                Err(EgressError::Network(format!(
+                    "the sign-in renewal stopped: {e}"
+                )))
+            })
+        }
+        .boxed()
+    }
 }
 
 impl TokenSource for Refresher {
@@ -278,8 +676,10 @@ impl TokenSource for Refresher {
         binding: &'a SecretBinding,
     ) -> BoxFuture<'a, Result<Zeroizing<String>, EgressError>> {
         async move {
-            let Some((row, m)) = crate::egress::tokens_method(binding) else {
-                return Err(EgressError::sign_in_expired(&binding.name));
+            let (row, m) = match crate::egress::token_kind(binding) {
+                Some(TokenKind::Provider(row, m)) => (row, m),
+                Some(TokenKind::Mcp { server }) => return self.mcp_access(binding, server).await,
+                None => return Err(EgressError::sign_in_expired(&binding.name)),
             };
             let c = self.usable(binding, row.name)?;
             if self.fresh(&c) {

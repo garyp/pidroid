@@ -117,10 +117,14 @@ pub enum AuditKind {
         outcome: String,
         issuer_host: String,
     },
-    /// An MCP sign-in's tokens were renewed, or the renewal failed (Phase 5 Task 10).
+    /// An MCP sign-in's tokens were renewed, or the renewal failed, or a request was refused
+    /// for an expired sign-in (Phase 5 Task 10): `outcome` is `ok`, `failed: <Copy reason>` or
+    /// `refused: expired`, never token text; `issuer_host` is the authorization server's host
+    /// (empty where egress refused a request, which does not read the sign-in's details).
     McpSignInRefresh {
         server: String,
         outcome: String,
+        issuer_host: String,
     },
     Export,
     /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the

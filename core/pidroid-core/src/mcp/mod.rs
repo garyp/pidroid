@@ -1308,19 +1308,20 @@ impl McpState {
         self.changed();
     }
 
-    /// A sign-in to `server` was stored or signed out (Phase 5 D17, preflight F12): a new
-    /// generation, so answers in flight are not recorded and the next `tools/list` is compared
+    /// A sign-in to `server` was stored, signed out or expired (Phase 5 D17, preflight F12): a
+    /// new generation, so answers in flight are not recorded and the next `tools/list` is compared
     /// with the pins again, and the sign-in state `state` (`SignedIn` after a sign-in), set
     /// under the same lock, so no 401 of the new generation lands between them. Unlike
     /// [`Self::forget`], what was observed and the read-only set stay until that answer. The
     /// caller replaces the servers ([`Self::replace_servers`]) first, so the new generation is
     /// read with the server's new auth kind.
+    ///
+    /// A change into `NeedsSignIn` (a renewal refused for good, Task 10) files the server's
+    /// notice as [`Self::set_auth_state`] does.
     pub(crate) fn bump_auth(&self, server: &str, state: Option<McpAuthState>) {
         let mut inner = self.lock();
         inner.bump(server);
-        inner.set_auth(server, state);
-        drop(inner);
-        self.changed();
+        self.set_auth_locked(inner, server, state);
         #[cfg(feature = "test-hooks")]
         {
             let hook = self

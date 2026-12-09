@@ -10,12 +10,13 @@
 //! The substring `pidroid-secret:` anywhere else (method, URL, any other header name or value,
 //! body) refuses the request with `PlaceholderMisuse` before any byte is sent.
 //!
-//! A sign-in whose method gives tokens (`chatgpt`, [`tokens_method`]) is substituted by the same
-//! rule; its value is the access token. Before the substitution egress asks its
-//! [`TokenSource`](super::TokenSource) for that token, only for a slot the placeholder fills
-//! toward one of the binding's origins, and the source renews a token that is about to expire
-//! (C5). An expired sign-in (no refresh token) has an empty value in egress, which is never
-//! sent: its source refuses it `sign_in_expired`, and without a source it is `PlaceholderMisuse`.
+//! A sign-in whose method gives tokens (`chatgpt`, or an MCP server's `mcp_oauth`: [`token_kind`])
+//! is substituted by the same rule; its value is the access token. Before the substitution egress
+//! asks its [`TokenSource`](super::TokenSource) for that token, only for a slot the placeholder
+//! fills toward one of the binding's origins, and the source renews a token that is about to
+//! expire (C5). An expired sign-in has an empty value in egress, which is never sent: egress
+//! refuses it `sign_in_expired` (a provider's) or `mcp_sign_in_needed` (an MCP server's), and
+//! without a token source it is `PlaceholderMisuse`.
 
 use std::fmt;
 
@@ -80,9 +81,35 @@ impl SecretBinding {
     }
 }
 
+/// The kind of sign-in whose access token egress substitutes for a binding (Phase 5 Task 10):
+/// the [`TokenSource`](super::TokenSource) renews it, and an empty value means it expired.
+pub(crate) enum TokenKind {
+    /// A built-in provider's sign-in whose method gives tokens ([`tokens_method`]).
+    Provider(
+        &'static crate::providers::BuiltinProvider,
+        &'static crate::providers::OAuthMethod,
+    ),
+    /// An MCP server's sign-in: the secret `mcp-<server>` with method
+    /// [`crate::mcp::oauth::MCP_OAUTH_METHOD`]. An `mcp-*` secret of another method (a token,
+    /// Anytype's `anytype_bridge` key) is none.
+    Mcp { server: String },
+}
+
+/// The kind of sign-in `b` is, when egress substitutes an access token for it.
+pub(crate) fn token_kind(b: &SecretBinding) -> Option<TokenKind> {
+    if let Some((row, m)) = tokens_method(b) {
+        return Some(TokenKind::Provider(row, m));
+    }
+    let server = b.name.strip_prefix("mcp-")?;
+    (b.method == crate::mcp::oauth::MCP_OAUTH_METHOD && crate::mcp::secret_name(server) == b.name)
+        .then(|| TokenKind::Mcp {
+            server: server.to_owned(),
+        })
+}
+
 /// The built-in row and OAuth method of `b` when it is a sign-in whose method gives tokens
 /// ([`crate::providers::OAuthResult::Tokens`]): the secret `provider-<id>` of a built-in row that
-/// lists `b.method` as such a method.
+/// lists `b.method` as such a method. [`token_kind`]'s provider arm.
 pub(crate) fn tokens_method(
     b: &SecretBinding,
 ) -> Option<(
@@ -972,5 +999,39 @@ mod tests {
             None,
         );
         assert_eq!(hop_claim(&mut r, &b).unwrap().stray_credential, None);
+    }
+
+    /// Phase 5 Task 10 (Anytype amendment): only an `mcp-*` secret with method `mcp_oauth` is an
+    /// MCP sign-in; a token's (`api_key`) and Anytype's key (`anytype_bridge`, memory-only, never
+    /// renewed) are not, and neither is `mcp_oauth` under another name.
+    #[test]
+    fn token_kind_mcp_only_for_mcp_oauth() {
+        let b = |name: &str, method: &str| SecretBinding {
+            name: name.into(),
+            origins: vec!["https://mcp.test".into()],
+            auths: vec![slot("authorization", "Bearer ")],
+            method: method.into(),
+        };
+        let mcp = |k: Option<TokenKind>| match k {
+            Some(TokenKind::Mcp { server }) => Some(server),
+            _ => None,
+        };
+        assert_eq!(
+            mcp(token_kind(&b("mcp-docs", "mcp_oauth"))),
+            Some("docs".into())
+        );
+        for (name, method) in [
+            ("mcp-docs", "api_key"),
+            ("mcp-anytype", "anytype_bridge"),
+            ("provider-docs", "mcp_oauth"),
+            ("docs", "mcp_oauth"),
+        ] {
+            assert!(token_kind(&b(name, method)).is_none(), "{name} {method}");
+        }
+        assert!(token_kind(&crate::anytype::secret_binding(
+            "anytype",
+            "127.0.0.1:31009".parse().unwrap()
+        ))
+        .is_none());
     }
 }

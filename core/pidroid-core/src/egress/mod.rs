@@ -187,12 +187,12 @@ use tokio::sync::{oneshot, watch};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
-pub(crate) use secrets::tokens_method;
 use secrets::Claim;
 pub use secrets::{
     check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
     SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
 };
+pub(crate) use secrets::{token_kind, TokenKind};
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::anytype::{AnytypeLink, HopFailure};
@@ -290,6 +290,14 @@ pub enum EgressError {
     /// ([`EgressError::sign_in_refresh_failed`]).
     #[error("sign_in_refresh_failed: {0}")]
     SignInRefreshFailed(String),
+    /// An MCP server's sign-in expired, or its renewal was refused for good (Phase 5 P16): the
+    /// user signs in again. Holds the whole Copy text ([`EgressError::mcp_sign_in_needed`]).
+    #[error("mcp_sign_in_needed: {0}")]
+    McpSignInNeeded(String),
+    /// An MCP server's sign-in could not be renewed this time (P16): only this request is
+    /// refused. Holds the whole Copy text ([`EgressError::mcp_sign_in_refresh_failed`]).
+    #[error("mcp_sign_in_refresh_failed: {0}")]
+    McpSignInRefreshFailed(String),
 }
 
 impl EgressError {
@@ -306,6 +314,22 @@ impl EgressError {
             "Could not renew the {name} sign-in: {reason}. Try again."
         ))
     }
+
+    /// `mcp_sign_in_needed: <server> needs you to sign in again in Settings → MCP servers.`
+    /// (Copy).
+    pub fn mcp_sign_in_needed(server: &str) -> Self {
+        Self::McpSignInNeeded(format!(
+            "{server} needs you to sign in again in Settings → MCP servers."
+        ))
+    }
+
+    /// `mcp_sign_in_refresh_failed: Could not renew the <server> sign-in: <reason>. Try again.`
+    /// (Copy).
+    pub fn mcp_sign_in_refresh_failed(server: &str, reason: &str) -> Self {
+        Self::McpSignInRefreshFailed(format!(
+            "Could not renew the {server} sign-in: {reason}. Try again."
+        ))
+    }
 }
 
 /// Where egress gets the access token of a sign-in whose method gives tokens
@@ -313,7 +337,8 @@ impl EgressError {
 /// (C5, plan Decision 3). Implemented by [`crate::signin::refresh::Refresher`].
 pub trait TokenSource: Send + Sync {
     /// The access token to send for `binding` now, or why the request is refused
-    /// ([`EgressError::SignInExpired`], [`EgressError::SignInRefreshFailed`]).
+    /// ([`EgressError::SignInExpired`], [`EgressError::SignInRefreshFailed`]; for an MCP
+    /// server's, [`EgressError::McpSignInNeeded`], [`EgressError::McpSignInRefreshFailed`]).
     fn access<'a>(
         &'a self,
         binding: &'a SecretBinding,
@@ -1316,13 +1341,27 @@ impl Inner {
             .map(|(b, _)| b.name.as_str())
             .collect();
         // An expired sign-in (an empty value, C5) is refused as such: its provider has no model
-        // route any more.
+        // route any more, and an MCP server's sign-in needs the user (Phase 5 Task 10, audited).
         let expired = bindings
             .iter()
             .filter(|(b, v)| v.is_empty() && fills_slot(req, b, &origin))
-            .find_map(|(b, _)| secrets::tokens_method(b));
-        if let Some((row, _)) = expired {
-            return Err(EgressError::sign_in_expired(row.name));
+            .find_map(|(b, _)| secrets::token_kind(b));
+        match expired {
+            Some(TokenKind::Provider(row, _)) => {
+                return Err(EgressError::sign_in_expired(row.name));
+            }
+            Some(TokenKind::Mcp { server }) => {
+                self.audit(
+                    who.ext,
+                    AuditKind::McpSignInRefresh {
+                        server: server.clone(),
+                        outcome: "refused: expired".into(),
+                        issuer_host: String::new(),
+                    },
+                );
+                return Err(EgressError::mcp_sign_in_needed(&server));
+            }
+            None => {}
         }
         secrets::check_provider_keys(req, bindings, on_route)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
@@ -1332,7 +1371,7 @@ impl Inner {
         let renews = self.tokens.is_some()
             && bindings
                 .iter()
-                .any(|(b, _)| secrets::tokens_method(b).is_some() && fills_slot(req, b, &origin));
+                .any(|(b, _)| secrets::token_kind(b).is_some() && fills_slot(req, b, &origin));
         let mut hop = self
             .authorize_hop(
                 req,
@@ -1444,10 +1483,10 @@ impl Inner {
     }
 
     /// `bindings` with the current access token ([`TokenSource::access`]) of each sign-in whose
-    /// method gives tokens and whose placeholder fills one of its slots in `req`, toward
-    /// `origin`, one of its origins (plan Decision 3); `None` when there is none (or no token
-    /// source). The wait ends `Aborted` when `cancelled` turns `true`; a refresh under way goes
-    /// on without this request (C5).
+    /// method gives tokens (a provider's or an MCP server's, [`secrets::token_kind`]) and whose
+    /// placeholder fills one of its slots in `req`, toward `origin`, one of its origins (plan
+    /// Decision 3); `None` when there is none (or no token source). The wait ends `Aborted` when
+    /// `cancelled` turns `true`; a refresh under way goes on without this request (C5).
     async fn fresh_tokens(
         &self,
         req: &PreparedRequest,
@@ -1461,7 +1500,7 @@ impl Inner {
         // A copy of the bindings, zeroized when dropped (Phase 4b carry i).
         let mut out: Option<SecretSet> = None;
         for (i, (b, _)) in bindings.iter().enumerate() {
-            if secrets::tokens_method(b).is_none() || !fills_slot(req, b, origin) {
+            if secrets::token_kind(b).is_none() || !fills_slot(req, b, origin) {
                 continue;
             }
             let access = tokens.access(b);

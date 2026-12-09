@@ -1,7 +1,7 @@
-//! The token endpoint's answer to an MCP sign-in's exchange or refresh (design "The sign-in
-//! session" 4), in pi-mcp's order (`PMO/flow.js` L112–L124): an OAuth `error` in a JSON body
-//! whatever the status, then a non-2xx status, then pi-mcp's `parseOAuthTokens`
-//! (`PMO/types.js` L87–L101) with 2e's token rule on the access token.
+//! The refresh grant's form, and the token endpoint's answer to an MCP sign-in's exchange or
+//! refresh (design "The sign-in session" 4), in pi-mcp's order (`PMO/flow.js` L112–L124): an
+//! OAuth `error` in a JSON body whatever the status, then a non-2xx status, then pi-mcp's
+//! `parseOAuthTokens` (`PMO/types.js` L87–L101) with 2e's token rule on the access token.
 //!
 //! Neither [`TokenFail`] nor [`McpTokens`]'s `Debug` carries text from the body, apart from an
 //! OAuth error code that matches `[a-z_]{1,64}`.
@@ -65,6 +65,18 @@ struct RawTokens {
     expires_in: Option<Value>,
     scope: Option<Value>,
     refresh_token: Option<Zeroizing<String>>,
+}
+
+/// The refresh grant's form (design "Refresh inside egress"; `PMO/flow.js` L152–L155,
+/// L95–L99): `client_id` in the body (a public client) and the sign-in's `resource`, both from
+/// its stored `meta`.
+pub fn refresh_form(refresh: &str, client_id: &str, resource: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("grant_type", "refresh_token".to_owned()),
+        ("refresh_token", refresh.to_owned()),
+        ("client_id", client_id.to_owned()),
+        ("resource", resource.to_owned()),
+    ]
 }
 
 /// Parses the token endpoint's answer (`status`, `body`).
