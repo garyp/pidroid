@@ -4,6 +4,7 @@
 //! never leave Rust; `mcp.json` holds only "this server signs in" ([`super::McpAuth::OAuth`]).
 
 pub mod meta;
+pub mod rules;
 
 pub use meta::{McpMeta, Registration};
 
