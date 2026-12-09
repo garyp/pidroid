@@ -473,3 +473,56 @@ fn card_shows_arguments_cut() {
     let bare = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
     assert_eq!(field(&bare), "{}");
 }
+
+/// Phase 6 Task 1: `device:calendar.read` parses, displays and converts from the wire.
+#[test]
+fn calendar_read_round_trips() {
+    let cap = Capability::Device {
+        op: DeviceOp::CalendarRead,
+    };
+    assert_eq!(
+        parse_capability("device:calendar.read").unwrap(),
+        ParsedCapability::Capability(cap.clone())
+    );
+    assert_eq!(cap.to_string(), "device:calendar.read");
+    let r = convert(r#"{"kind":"device","op":"calendar.read","args":{"tool":"list"}}"#).unwrap();
+    assert_eq!(*r.capability(), cap);
+    // The arguments are checked on conversion too.
+    assert!(convert(r#"{"kind":"device","op":"calendar.read","args":{"tool":"write"}}"#).is_err());
+}
+
+/// D3: a calendar read asks by default.
+#[test]
+fn calendar_default_ask() {
+    let cap = Capability::Device {
+        op: DeviceOp::CalendarRead,
+    };
+    assert_eq!(default_mode(&cap, &defaults()), Mode::Ask);
+}
+
+/// P14, R23: the card line comes from the device template's first alternative, which a
+/// calendar request's `tool` field selects; other device cards keep the second.
+#[test]
+fn calendar_card_line() {
+    use pidroid_core::broker::capability::{card_details, card_what};
+    let req = convert(
+        r#"{"kind":"device","op":"calendar.read","args":{"tool":"events","from":"2026-12-10","to":"2026-12-11"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        card_what("calendar_events", &req, None).text,
+        "calendar_events wants to read your calendar (events)"
+    );
+    assert_eq!(
+        card_details(&req, None),
+        vec![
+            ("tool", "events".to_owned()),
+            ("range", "2026-12-10 to 2026-12-11".to_owned())
+        ]
+    );
+    let share = convert(r#"{"kind":"device","op":"share","args":{"text":"hi"}}"#).unwrap();
+    assert_eq!(
+        card_what("share", &share, None).text,
+        "share wants to use the device action share"
+    );
+}

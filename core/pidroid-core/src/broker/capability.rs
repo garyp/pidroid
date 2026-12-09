@@ -86,6 +86,8 @@ pub enum DeviceOp {
     Share,
     IntentsOpen,
     NotifyPost,
+    /// The read-only calendar tools (Phase 6); `args.tool` names which.
+    CalendarRead,
 }
 
 impl DeviceOp {
@@ -94,13 +96,19 @@ impl DeviceOp {
             Self::Share => "share",
             Self::IntentsOpen => "intents.open",
             Self::NotifyPost => "notify.post",
+            Self::CalendarRead => "calendar.read",
         }
     }
 
     pub(crate) fn parse(s: &str) -> Option<Self> {
-        [Self::Share, Self::IntentsOpen, Self::NotifyPost]
-            .into_iter()
-            .find(|o| o.as_str() == s)
+        [
+            Self::Share,
+            Self::IntentsOpen,
+            Self::NotifyPost,
+            Self::CalendarRead,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == s)
     }
 }
 
@@ -547,6 +555,7 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                     wire::DeviceOp::Share => DeviceOp::Share,
                     wire::DeviceOp::IntentsOpen => DeviceOp::IntentsOpen,
                     wire::DeviceOp::NotifyPost => DeviceOp::NotifyPost,
+                    wire::DeviceOp::CalendarRead => DeviceOp::CalendarRead,
                 };
                 (
                     Capability::Device { op },
@@ -708,7 +717,7 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
         Capability::Secret { .. } => Allow,
         Capability::Surface => Allow,
         Capability::Device {
-            op: DeviceOp::Share | DeviceOp::IntentsOpen,
+            op: DeviceOp::Share | DeviceOp::IntentsOpen | DeviceOp::CalendarRead,
         } => Ask,
         Capability::Device {
             op: DeviceOp::NotifyPost,
@@ -752,7 +761,8 @@ fn templates() -> &'static [(String, String)] {
 
 /// The approval card's fields for `req`, in card order: `net` gives its origin first, then the
 /// method and URL of the use; `fs` gives the path (the mount when the use names none), the op
-/// and the mount; `device` its op, then the action's `path`, `url`, `title` and `text` (F4);
+/// and the mount; `device` its op, then the action's `path`, `url`, `title` and `text` (F4) or
+/// a calendar read's `tool`, `range` and `query` (P14);
 /// `mcp` its server and tool, then the call's `arguments` ([`card_arguments`]); every other
 /// kind its capability's own fields.
 pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
@@ -777,7 +787,8 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
         }
         (Capability::Secret { name }, _) => vec![("name", name.clone())],
         (Capability::Surface, _) => vec![],
-        // F4: `op`, then `path`, `url`, `title` and `text` when present, `text` cut for the card.
+        // F4: `op`, then `path`, `url`, `title` and `text` when present, `text` cut for the card;
+        // a calendar read's `tool`, `range` and `query` (P14).
         (Capability::Device { op }, params) => {
             let mut f = vec![("op", op.as_str().to_owned())];
             if let Params::Device { args } = params {

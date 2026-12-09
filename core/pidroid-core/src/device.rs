@@ -1,7 +1,9 @@
 //! `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): the device actions an extension may
 //! ask for, `share` (a VFS file or text, through Android's share sheet), `notify.post` (an agent
 //! notification; tapping it opens its conversation) and `intents.open` (a link of any scheme,
-//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI).
+//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI)
+//! and `calendar.read` (the read-only calendar tools, Phase 6; its arguments and card fields are
+//! [`crate::calendar`]'s).
 //!
 //! The host function `device_call` `{ext, call?, op, args}` validates `args` ([`validate`]: the
 //! caps of the Global Constraints, card-safe titles (F4), no title posing as PiDroid (F10)),
@@ -128,7 +130,8 @@ fn scheme_of(url: &str) -> String {
 
 /// The card's fields for a device request's `args`, after `op`: `path`; for a link (G2) its
 /// `scheme`, then the `origin` of an `http(s)` link, then the exact `url`; then `title` and
-/// `text` when present ([`card_text`] for `text`).
+/// `text` when present ([`card_text`] for `text`); for a calendar read (an `args.tool`), its
+/// [`crate::calendar::card_fields`].
 pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
     let mut f = Vec::new();
     for key in ["path", "url", "title", "text"] {
@@ -148,10 +151,16 @@ pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
             f.push((key, shown));
         }
     }
+    if args.get("tool").is_some() {
+        f.extend(crate::calendar::card_fields(args));
+    }
     f
 }
 
-fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
+pub(crate) fn string<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
@@ -159,7 +168,7 @@ fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>
     }
 }
 
-fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+pub(crate) fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(format!(
             "unknown argument {:?}",
@@ -280,6 +289,7 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
             }
             Ok(())
         }
+        DeviceOp::CalendarRead => crate::calendar::validate_args(args),
     }
 }
 

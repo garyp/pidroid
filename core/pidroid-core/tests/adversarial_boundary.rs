@@ -386,7 +386,12 @@ fn every_capability(
         Capability::Secret { name: "k".into() },
     ));
     out.push(named("surface:write", Capability::Surface));
-    for op in [DeviceOp::Share, DeviceOp::NotifyPost, DeviceOp::IntentsOpen] {
+    for op in [
+        DeviceOp::Share,
+        DeviceOp::NotifyPost,
+        DeviceOp::IntentsOpen,
+        DeviceOp::CalendarRead,
+    ] {
         let c = Capability::Device { op };
         out.push((c.to_string(), default_mode(&c, d)));
     }

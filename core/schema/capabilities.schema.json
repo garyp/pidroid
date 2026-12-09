@@ -95,7 +95,7 @@
         },
         {
           "title": "DeviceRequest",
-          "description": "Use the device action {op}",
+          "description": "Read your calendar ({tool}) | Use the device action {op}",
           "type": "object",
           "properties": {
             "kind": {
@@ -185,7 +185,8 @@
       "enum": [
         "share",
         "intents.open",
-        "notify.post"
+        "notify.post",
+        "calendar.read"
       ]
     }
   }

@@ -16,7 +16,7 @@ export type FsOp = "read" | "write";
 /**
  * A device action.
  */
-export type DeviceOp = "share" | "intents.open" | "notify.post";
+export type DeviceOp = "share" | "intents.open" | "notify.post" | "calendar.read";
 
 /**
  * {op} files at {path}
@@ -50,7 +50,7 @@ export interface SurfaceRequest {
   kind: "surface";
 }
 /**
- * Use the device action {op}
+ * Read your calendar ({tool}) | Use the device action {op}
  */
 export interface DeviceRequest {
   kind: "device";

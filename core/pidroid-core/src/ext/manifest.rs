@@ -489,7 +489,7 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
             let op = DeviceOp::parse(o).ok_or_else(|| {
                 bad(
                     "op",
-                    format!("{o:?} is not share, intents.open or notify.post"),
+                    format!("{o:?} is not share, intents.open, notify.post or calendar.read"),
                 )
             })?;
             let args = match obj.get("args") {
