@@ -835,7 +835,8 @@ no result. `KEEP_GOING=1` runs on past `FAIL` lines to DONE.
 The debug APK's heartbeat is 10 s (tick 4 s; release 60 s, journey audit Part 3), so `kill_resume_via_alarm` waits
 ~10 s for the alarm, not ~60 s.
 
-Last runs (2026-12-08, run.cloud API 36, the Phase 4b phase end, Task 6, at 5b4044a. They predate the later commits: f400ac8 and c77fefe (docs and the bundled Known limits text) and the review fix that split `adversarial_spend::async_runaway_ui_keeps_answering` into two tests (tests only); none of them was run on the emulator):
+Last runs (2026-12-09, run.cloud API 36, the Phase 5 mid-phase run, Task 12, at 5c179f4): `ui` 38 of 38 (failed=0, expected=38) in 15m30s with the build (05:42:21–05:57:51 UTC), all 20 drives OK, longest gap between test lines 35 s; J32 (`mcp_server_add_and_call`) passed, its token server saved through the sheet that now fills `auth_kind` (Task 8); W16's cards 19 shown, 19 answered. `scripts/test.sh` passed at 5c179f4 in 32m16s with the Flutter and Android steps and `PIDROID_REQUIRE_AUDIT=1`: runtime-js 320, no-hooks lib 229, workspace 2020 passed (6 skipped), remote-runtime pass 139 passed (2 skipped), Flutter 486 passed. A first `test.sh` at 6df09b2 failed `ui_inbox::mcp_sign_in_notice_once` under load (fixed in 5c179f4, tests only).
+Before (2026-12-08, run.cloud API 36, the Phase 4b phase end, Task 6, at 5b4044a. They predate the later commits: f400ac8 and c77fefe (docs and the bundled Known limits text) and the review fix that split `adversarial_spend::async_runaway_ui_keeps_answering` into two tests (tests only); none of them was run on the emulator):
 `ui` 38 of 38 (failed=0, expected=38) in 15m56s with the build (22:06:58–22:22:54 UTC), all 20 drives OK, longest gap
 between test lines 35 s; J17 (`budget_limit_and_count`) and every journey before it fit the new 300-request default,
 and no journey needed a change for the composer's Stop button. W16's card table (19 cards shown, 19 answered, in 13
