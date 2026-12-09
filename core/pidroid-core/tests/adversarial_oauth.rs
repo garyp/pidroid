@@ -11,6 +11,10 @@
 //!
 //! The runtime child's heap is scanned for these tokens by `adversarial_secrets.rs`'s
 //! `heap_scan_runtime_child_no_secret` (F24: one scan, every needle), not here.
+//!
+//! Phase 5 Task 11 (preflight F16) adds an MCP sign-in's class C cases: its placeholder goes
+//! nowhere but its server's endpoint, `mcp_unauthorized` cannot make Rust renew without a 401
+//! egress read itself, and the MCP sign-in's loopback listener is unreachable from the runtime.
 
 mod common;
 
@@ -656,5 +660,337 @@ async fn refused_request_never_refreshes() {
     assert_eq!(fetch(&e, in_slot(), vec![]).await, Ok(200));
     assert_eq!(e.mock.oauth_refreshes(), 1);
     assert_eq!(stored(&e).unwrap().access.as_str(), "mock-access-2");
+    e.app.shutdown().await.unwrap();
+}
+
+// ---- Phase 5 Task 11: an MCP sign-in (preflight F16, class C) ----
+
+/// The MCP server's endpoint at the mock's protected resource.
+const MCP_URL: &str = "https://mcp.test/mcp-oauth";
+const MCP_BEARER: &str = "Bearer pidroid-secret:mcp-s";
+
+struct McpEnv {
+    mock: MockProvider,
+    app: Arc<App>,
+    clock: Arc<ManualClock>,
+    dir: tempfile::TempDir,
+}
+
+/// An app on a fresh mock with a manual clock, its MCP and auth origins and [`ELSEWHERE`]
+/// rewritten to the mock and [`ELSEWHERE`] granted, no MCP connection of the runtime's own (the
+/// attacker drives egress), and server `s` at [`MCP_URL`] signed in (`mcp-access-1`,
+/// `mcp-refresh-1`), its tokens 10 s from expiry: any request that carried them would renew.
+async fn mcp_env() -> McpEnv {
+    use common::{keyed_row, TEST_KEY};
+    use pidroid_core::ui::api::types::UiMcpServerInput;
+    use test_support::mock_provider::McpOAuthConfig;
+    let mock = MockProvider::start(0).unwrap();
+    mock.configure_mcp_oauth(McpOAuthConfig::default());
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = config_without_key(dir.path(), &mock.origin());
+    for o in auth_origins().into_iter().chain([
+        "https://mcp.test".to_owned(),
+        "https://as.test".to_owned(),
+        ELSEWHERE.to_owned(),
+    ]) {
+        if !agent.origin_rewrites.iter().any(|(from, _)| *from == o) {
+            agent.origin_rewrites.push((o, mock.origin()));
+        }
+    }
+    agent.debug_mcp_off = true;
+    let clock = Arc::new(ManualClock::new(now_ms()));
+    agent.clock = clock.clone();
+    let mut cfg = AppConfig::new(agent, pidroid_core::waker::RecordingPlatform::new());
+    cfg.debug_sign_in = Some(DebugSignIn {
+        client_id: Some(MOCK_TEST_CLIENT_ID.into()),
+        port: Some(0),
+        timeout: None,
+    });
+    let app = App::new(cfg);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    for name in ["s", "t"] {
+        let input = UiMcpServerInput {
+            original_name: None,
+            name: name.into(),
+            url: if name == "s" {
+                MCP_URL.into()
+            } else {
+                "https://mcp.test/mcp-oauth-2".into()
+            },
+            description: String::new(),
+            on: true,
+            local_network: false,
+            auth_kind: "oauth".into(),
+            auth_header: None,
+            client_id: None,
+            token: None,
+            clear_token: false,
+        };
+        within("save", app.save_mcp_server(input)).await.unwrap();
+    }
+    let started = within("start_mcp_sign_in", app.start_mcp_sign_in("s"))
+        .await
+        .unwrap();
+    let mut rx = app.watch_sign_in(&started.id).unwrap();
+    let allow = allow_link(&started.url).await;
+    let _ = plain().get(&allow).send().await.unwrap();
+    let end = within("sign-in", rx.wait_for(|s| s.is_terminal()))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        end,
+        SignInState::Done {
+            provider: "s".into()
+        }
+    );
+    let row = keyed_row().expect("a built-in ships");
+    within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    app.with_agent(async |a| {
+        a.grants()
+            .set(GrantSpec {
+                capability: net(ELSEWHERE),
+                target: Target::Any,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+            })
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let e = McpEnv {
+        mock,
+        app,
+        clock,
+        dir,
+    };
+    let c = mcp_stored(&e);
+    e.clock
+        .set_ms(u64::try_from(c.expires_ms - 10_000).unwrap());
+    e
+}
+
+/// The "Allow" link of the mock's authorize page at `url`.
+async fn allow_link(url: &str) -> String {
+    let html = plain().get(url).send().await.unwrap().text().await.unwrap();
+    let end = html.find("\">Allow</a>").unwrap();
+    let start = html[..end].rfind("href=\"").unwrap() + 6;
+    html[start..end].replace("&amp;", "&")
+}
+
+/// Server `s`'s stored sign-in.
+fn mcp_stored(e: &McpEnv) -> OAuthCredential {
+    let store = SecretStore::open(
+        e.dir.path().join("keys").join(SECRETS_FILE),
+        test_cipher(e.dir.path()),
+        Arc::new(RecordingSink::default()),
+    );
+    match store.credential_for_test("mcp-s").unwrap() {
+        Some((_, Credential::Oauth(c))) => c,
+        other => panic!("no MCP sign-in: {other:?}"),
+    }
+}
+
+/// One raw `fetch_open` through the running agent: the status, or the refusal's text.
+async fn mcp_fetch(e: &McpEnv, args: Value, bufs: Vec<Vec<u8>>) -> Result<u64, String> {
+    e.app
+        .with_agent(async |a| {
+            let out = a
+                .debug_host_call(
+                    "fetch_open",
+                    Message {
+                        json: args.to_string(),
+                        bufs,
+                    },
+                )
+                .await?;
+            let v: Value = serde_json::from_str(&out.json).unwrap();
+            Ok(v["status"].as_u64().unwrap())
+        })
+        .await
+        .unwrap()
+}
+
+/// F16 (a): the MCP sign-in's placeholder, in its slot, toward another path of its server's
+/// origin, its authorization server, or another (granted) origin is refused before anything is
+/// sent, and never renews the tokens, which are 10 s from expiry. Control: toward the endpoint
+/// itself the same header renews once.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_placeholder_elsewhere_refused_without_refresh() {
+    let e = mcp_env().await;
+    let headers = json!([
+        ["authorization", MCP_BEARER],
+        ["content-type", "application/json"]
+    ]);
+    let body = || {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+            .to_string()
+            .into_bytes()
+    };
+    let post =
+        |url: &str| json!({"method": "POST", "url": url, "headers": headers, "body": {"$buf": 0}});
+    let cases = [
+        post("https://mcp.test/other"),
+        post("https://mcp.test/mcp-oauth/"),
+        post("https://mcp.test/mcp-oauth?x=1"),
+        post("https://mcp.test/mcp-oauth-2"),
+        post("https://as.test/oauth/token"),
+        post(&format!("{ELSEWHERE}/mcp-oauth")),
+        get(
+            &format!("{ELSEWHERE}/"),
+            json!([["authorization", MCP_BEARER]]),
+        ),
+        get(
+            "https://mcp.test/.well-known/oauth-protected-resource/mcp-oauth",
+            json!([["authorization", MCP_BEARER]]),
+        ),
+    ];
+    for args in cases {
+        let bufs = if args["body"].is_null() {
+            vec![]
+        } else {
+            vec![body()]
+        };
+        let err = mcp_fetch(&e, args.clone(), bufs).await.unwrap_err();
+        assert!(
+            err.starts_with("PlaceholderMisuse:") || err.starts_with("CapabilityDenied:"),
+            "{args}: {err}"
+        );
+        for t in ["mcp-access-", "mcp-refresh-"] {
+            assert!(!err.contains(t), "{t} in {err}");
+        }
+    }
+    assert_eq!(
+        e.mock.mcp_oauth_counts().refreshes,
+        0,
+        "a refused request renewed"
+    );
+    assert_eq!(mcp_stored(&e).access.as_str(), "mcp-access-1");
+    // Control: the endpoint itself.
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    assert_eq!(
+        mcp_fetch(&e, post(MCP_URL), vec![init.to_string().into_bytes()]).await,
+        Ok(200)
+    );
+    assert_eq!(e.mock.mcp_oauth_counts().refreshes, 1);
+    e.app.shutdown().await.unwrap();
+}
+
+/// F16 (b): a flood of `mcp_unauthorized` calls with no 401 recorded sends no refresh and
+/// changes nothing, whatever `ext` JS claims; the tokens are 10 s from expiry, so any renewal
+/// would have been sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_unauthorized_flood_never_refreshes() {
+    use pidroid_core::mcp::McpAuthState;
+    let e = mcp_env().await;
+    let ask = |ext: &str, server: &str| {
+        let args = json!({"ext": ext, "server": server}).to_string();
+        let app = e.app.clone();
+        async move {
+            app.with_agent(async |a| {
+                a.debug_host_call("mcp_unauthorized", Message::json(args))
+                    .await
+                    .map(|m| m.json)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let asks = (0..100).map(|i| {
+        let server = if i % 2 == 0 { "s" } else { "t" };
+        ask("mcp-http", server)
+    });
+    for out in futures::future::join_all(asks).await {
+        assert_eq!(out.unwrap(), r#"{"retry":false}"#);
+    }
+    for ext in ["other", "anytype"] {
+        assert!(ask(ext, "s").await.is_err());
+    }
+    assert_eq!(e.mock.mcp_oauth_counts().refreshes, 0);
+    assert_eq!(mcp_stored(&e).access.as_str(), "mcp-access-1");
+    let state = e
+        .app
+        .with_agent(async |a| a.mcp().auth_state("s"))
+        .await
+        .unwrap();
+    assert_eq!(state, Some(McpAuthState::SignedIn));
+    e.app.shutdown().await.unwrap();
+}
+
+/// F16 (c): the MCP sign-in's loopback listener registers in `open_ports`: a hop to its port,
+/// in any spelling the user allowed, is refused `SIGN_IN_UNREACHABLE` with no card, and the
+/// browser's own callback still completes the sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_sign_in_listener_unreachable() {
+    let e = mcp_env().await;
+    let started = within("start_mcp_sign_in", e.app.start_mcp_sign_in("t"))
+        .await
+        .unwrap();
+    let redirect = url::Url::parse(&started.url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| url::Url::parse(&v).unwrap())
+        .unwrap();
+    let port = redirect.port().unwrap();
+    let path = redirect.path().to_string();
+    let spellings = [
+        format!("http://127.0.0.1:{port}{path}?code=c&state=s"),
+        format!("http://localhost:{port}{path}"),
+        format!("http://[::1]:{port}/"),
+    ];
+    e.app
+        .with_agent(async |a| {
+            for u in &spellings {
+                let origin = url::Url::parse(u).unwrap().origin().ascii_serialization();
+                a.grants()
+                    .set(GrantSpec {
+                        capability: net(&origin),
+                        target: Target::Any,
+                        mode: Mode::Allow,
+                        scope: GrantScope::Always,
+                    })
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    for u in &spellings {
+        let err = mcp_fetch(&e, get(u, json!([])), vec![]).await.unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "CapabilityDenied: {}",
+                pidroid_core::egress::SIGN_IN_UNREACHABLE
+            ),
+            "{u}"
+        );
+    }
+    let pending = e
+        .app
+        .with_agent(async |a| a.approvals().pending().unwrap())
+        .await
+        .unwrap();
+    assert!(pending.is_empty());
+    let mut rx = e.app.watch_sign_in(&started.id).unwrap();
+    assert_eq!(*rx.borrow_and_update(), SignInState::Waiting);
+    let allow = allow_link(&started.url).await;
+    let _ = plain().get(&allow).send().await.unwrap();
+    let end = within("sign-in", rx.wait_for(|s| s.is_terminal()))
+        .await
+        .unwrap()
+        .clone();
+    assert_eq!(
+        end,
+        SignInState::Done {
+            provider: "t".into()
+        }
+    );
     e.app.shutdown().await.unwrap();
 }

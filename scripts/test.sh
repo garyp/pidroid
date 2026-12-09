@@ -151,7 +151,7 @@ PIDROID_TEST_RUNTIME=remote cargo nextest run -p pidroid-core --features test-ho
   --test turn --test agent_lifecycle --test retry --test ext_propose \
   --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
   --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
-  --test adversarial_persist
+  --test adversarial_persist --test adversarial_secrets
 
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
 # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only

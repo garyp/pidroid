@@ -1,5 +1,7 @@
 //! Phase 5 Task 10: renewing an MCP sign-in's tokens inside egress (design "Refresh inside
-//! egress", D12, D16, P5, P16; preflight F15, F30; Review Focus 3).
+//! egress", D12, D16, P5, P16; preflight F15, F30; Review Focus 3). Task 11: host function
+//! `mcp_unauthorized`, which a 401 of the runtime's `AuthProvider` asks (design "After a 401",
+//! D7).
 //!
 //! Each test signs a server in through the mock authorization server's authorize page (Task 8's
 //! flow), runs the agent with no MCP connection of its own, and drives raw `fetch_open` /
@@ -37,6 +39,8 @@ const URL_2: &str = "https://mcp.test/mcp-oauth-2";
 const NEEDED: &str = "mcp_sign_in_needed: s needs you to sign in again in Settings → MCP servers.";
 const FAILED_503: &str =
     "mcp_sign_in_refresh_failed: Could not renew the s sign-in: as.test answered server_error. Try again.";
+/// `mcp_unauthorized`'s text for server `s` (the plan's Task 11 value).
+const SIGN_IN_TEXT: &str = "MCP server s needs the user to sign in. Ask them to open Settings → MCP servers → s and tap Sign in.";
 
 struct Env {
     mock: MockProvider,
@@ -884,8 +888,26 @@ async fn force_renews_only_the_stale_token() {
         Ok(ForceOutcome::AlreadyNewer)
     );
     assert_eq!(refreshes(&e), 1);
+    // Task 11: the token a forced renewal stored is refused too: not renewed again.
+    assert_eq!(
+        force(hash("mcp-access-2")).await,
+        Ok(ForceOutcome::Repeated)
+    );
+    assert_eq!(refreshes(&e), 1);
+    e.app.shutdown().await.unwrap();
+
+    // Refused for good.
+    let e = env(&[]).await;
+    let force = |h: [u8; 32]| {
+        let app = e.app.clone();
+        async move {
+            app.with_agent(async |a| a.debug_force_mcp("s", h).await)
+                .await
+                .unwrap()
+        }
+    };
     e.mock.arm_mcp_oauth(McpOAuthArm::InvalidGrant);
-    assert_eq!(force(hash("mcp-access-2")).await, Ok(ForceOutcome::Refused));
+    assert_eq!(force(hash("mcp-access-1")).await, Ok(ForceOutcome::Refused));
     assert_eq!(
         e.mcp.auth_state("s"),
         Some(McpAuthState::NeedsSignIn(McpNeed::SignInAgain))
@@ -902,5 +924,264 @@ async fn force_renews_only_the_stale_token() {
         .unwrap();
     assert_eq!(out, Ok(ForceOutcome::NoRefresh));
     assert_eq!(refreshes(&e), 0);
+    e.app.shutdown().await.unwrap();
+}
+
+// ---- mcp_unauthorized (Task 11) ----
+
+/// Host function `mcp_unauthorized` `{ext: "mcp-http", server}`, as the runtime's
+/// `AuthProvider` calls it: its answer, or the error JS sees.
+async fn unauthorized(e: &Env, server: &str) -> Result<Value, String> {
+    let args = json!({"ext": "mcp-http", "server": server}).to_string();
+    e.app
+        .with_agent(async |a| {
+            a.debug_host_call("mcp_unauthorized", Message::json(args))
+                .await
+                .map(|m| serde_json::from_str(&m.json).unwrap())
+        })
+        .await
+        .unwrap()
+}
+
+fn retry() -> Value {
+    json!({"retry": true})
+}
+
+fn no_retry() -> Value {
+    json!({"retry": false})
+}
+
+fn needs_user() -> Value {
+    json!({"retry": false, "text": SIGN_IN_TEXT})
+}
+
+/// One `tools/call` of `s`'s `echo` under lease `k` in session `sid`: the status and the body.
+async fn call_raw(e: &Env, sid: &str, k: &str, text: &str) -> (u64, String) {
+    let body = rpc(
+        7,
+        "tools/call",
+        json!({"name": "echo", "arguments": {"text": text}}),
+    );
+    let (status, _, out) = fetch(e, post_args(URL, "s", Some(sid), Some(k), None), &body)
+        .await
+        .unwrap();
+    (status, out)
+}
+
+/// A `tools/call` that the server answers 401 (its tokens revoked): its lease, for the resend.
+async fn refused_call(e: &Env, sid: &str) -> String {
+    e.mock.arm_mcp_oauth(McpOAuthArm::Revoke);
+    let k = lease(e, "s", "hi").await;
+    assert_eq!(call_raw(e, sid, &k, "hi").await.0, 401);
+    k
+}
+
+/// The open `McpSignInNeeded` notices of server `s`, as `need`s.
+async fn sign_in_notices(e: &Env) -> Vec<String> {
+    e.app
+        .with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::McpSignInNeeded && n.detail["server"] == "s")
+        .map(|n| n.detail["need"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Design Review focus 4 (preflight F16 b): with no 401 recorded, `mcp_unauthorized` answers
+/// `{retry: false}` and sends nothing, however often JS asks; a 401 older than 60 s by the
+/// broker's clock and a server that is not configured are answered the same. Nothing changes the server's state.
+#[tokio::test(flavor = "multi_thread")]
+async fn unauthorized_without_401_never_refreshes() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    assert_eq!(call(&e, &sid).await.unwrap(), "hi");
+    for _ in 0..20 {
+        assert_eq!(unauthorized(&e, "s").await.unwrap(), no_retry());
+    }
+    assert_eq!(refreshes(&e), 0);
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    // A 401 61 s ago is too old.
+    let t0 = e.clock.now_ms();
+    refused_call(&e, &sid).await;
+    e.clock.set_ms(t0 + 61_000);
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), no_retry());
+    assert_eq!(unauthorized(&e, "nobody").await.unwrap(), no_retry());
+    assert_eq!(refreshes(&e), 0);
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    assert!(sign_in_notices(&e).await.is_empty());
+    // Only the `mcp-http` built-in asks.
+    let err = e
+        .app
+        .with_agent(async |a| {
+            a.debug_host_call(
+                "mcp_unauthorized",
+                Message::json(json!({"ext": "other", "server": "s"}).to_string()),
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        err.starts_with("CapabilityDenied:") || err.starts_with("BadHandle:"),
+        "{err}"
+    );
+    e.app.shutdown().await.unwrap();
+}
+
+/// A 401 on a token another request has renewed since: `{retry: true}`, and nothing is sent
+/// (`PMO/flow.js` L336–L339).
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_token_retries_without_refresh() {
+    // Short-lived tokens, so the renewal below falls inside the 401's 60 s window.
+    let e = env(&[McpOAuthArm::ExpiresIn(40)]).await;
+    let sid = init(&e, URL, "s").await;
+    let k = refused_call(&e, &sid).await;
+    // Another request renews inside the margin meanwhile.
+    expire_in(&e, "s", 10_000);
+    assert_eq!(call(&e, &sid).await.unwrap(), "hi");
+    assert_eq!(refreshes(&e), 1);
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), retry());
+    assert_eq!(refreshes(&e), 1);
+    // The resent call carries the new token.
+    let (status, out) = call_raw(&e, &sid, &k, "hi").await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    e.app.shutdown().await.unwrap();
+}
+
+/// The server revoked the access token: one forced renewal, ignoring the margin (an hour is
+/// left), and the resent call succeeds. Asking again about the same 401 sends nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_token_renews_once() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    let k = refused_call(&e, &sid).await;
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), retry());
+    assert_eq!(refreshes(&e), 1);
+    assert_eq!(stored(&e, "s").unwrap().access.as_str(), "mcp-access-2");
+    let (status, out) = call_raw(&e, &sid, &k, "hi").await;
+    assert_eq!(status, 200, "{out}");
+    assert!(out.contains("\"hi\""), "{out}");
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), retry());
+    assert_eq!(refreshes(&e), 1);
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    assert!(sign_in_notices(&e).await.is_empty());
+    e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(&e);
+    assert_eq!(rows, [row("ok", "as.test")]);
+}
+
+/// The server refuses the renewed token too: no second renewal. The server needs a sign-in
+/// again (`sign-in-again`, one notice, out of `mcp_config`), and the stored tokens are kept:
+/// a server that rejects good tokens must not wipe them.
+#[tokio::test(flavor = "multi_thread")]
+async fn second_401_needs_sign_in_keeps_refresh() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    let k = refused_call(&e, &sid).await;
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), retry());
+    assert_eq!(call_raw(&e, &sid, &k, "hi").await.0, 200);
+    let renewed = stored(&e, "s").unwrap();
+    assert_eq!(
+        (renewed.access.as_str(), renewed.refresh.as_str()),
+        ("mcp-access-2", "mcp-refresh-2")
+    );
+    refused_call(&e, &sid).await;
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), needs_user());
+    assert_eq!(refreshes(&e), 1, "no second renewal");
+    assert_eq!(stored(&e, "s").unwrap(), renewed);
+    assert_eq!(
+        e.mcp.auth_state("s"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::SignInAgain))
+    );
+    assert_eq!(
+        one(&e.app, "s").await.sign_in_need.as_deref(),
+        Some("sign-in-again")
+    );
+    assert_eq!(sign_in_notices(&e).await, ["sign-in-again"]);
+    assert!(mcp_config_names(&e).await.is_empty());
+    // Asked again: the same answer, nothing sent, still one notice.
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), needs_user());
+    assert_eq!(refreshes(&e), 1);
+    assert_eq!(sign_in_notices(&e).await.len(), 1);
+    e.app.shutdown().await.unwrap();
+}
+
+/// Phase 4 `BodyWatch`: a `tools/list` answered 401, resent by the runtime once the sign-in is
+/// renewed, is classified again and its 2xx answer observed as any other. The server is not
+/// tainted, and its read-only opt-in, turned on before the revoke, still matches its pins.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_after_401_observed_normally() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    let list = |id: u64| {
+        let (e, sid) = (&e, sid.clone());
+        async move {
+            fetch(
+                e,
+                post_args(URL, "s", Some(&sid), None, None),
+                &rpc(id, "tools/list", json!({})),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let (status, _, out) = list(2).await;
+    assert_eq!(status, 200, "{out}");
+    let shown = one(&e.app, "s").await.shown;
+    within(
+        "opt in",
+        e.app.set_mcp_read_only_auto("s", true, shown.as_deref()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(e.mcp.auto_allowed("s"), ["echo"]);
+    e.mock.arm_mcp_oauth(McpOAuthArm::Revoke);
+    let (status, _, _) = list(3).await;
+    assert_eq!(status, 401);
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), retry());
+    // The same request again, as the transport resends it.
+    let (status, _, out) = list(3).await;
+    assert_eq!(status, 200, "{out}");
+    assert!(out.contains("\"echo\""), "{out}");
+    assert_eq!(e.mcp.auto_allowed("s"), ["echo"], "not tainted, pins match");
+    let s = one(&e.app, "s").await;
+    assert!(s.read_only_auto, "{s:?}");
+    let changed = e
+        .app
+        .with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::McpChanged)
+        .count();
+    assert_eq!(changed, 0);
+    assert_eq!(refreshes(&e), 1);
+    e.app.shutdown().await.unwrap();
+}
+
+/// A 403 `insufficient_scope` is never renewed (a refresh keeps the granted scope): the server
+/// needs more access, and the answer has the text the agent's tool error carries.
+#[tokio::test(flavor = "multi_thread")]
+async fn insufficient_scope_never_renews() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    e.mock.arm_mcp_oauth(McpOAuthArm::InsufficientScope);
+    let k = lease(&e, "s", "hi").await;
+    assert_eq!(call_raw(&e, &sid, &k, "hi").await.0, 403);
+    assert_eq!(unauthorized(&e, "s").await.unwrap(), needs_user());
+    assert_eq!(refreshes(&e), 0);
+    assert_eq!(
+        e.mcp.auth_state("s"),
+        Some(McpAuthState::NeedsSignIn(McpNeed::MoreAccess))
+    );
+    assert_eq!(
+        one(&e.app, "s").await.sign_in_need.as_deref(),
+        Some("more-access")
+    );
+    assert_eq!(sign_in_notices(&e).await, ["more-access"]);
+    assert_eq!(stored(&e, "s").unwrap().access.as_str(), "mcp-access-1");
     e.app.shutdown().await.unwrap();
 }

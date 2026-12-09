@@ -97,6 +97,10 @@ pub enum ForceOutcome {
     /// The authorization server refused the renewal for good: the expired shape is stored and
     /// the server needs a new sign-in.
     Refused,
+    /// The refused access token is the one an earlier forced renewal stored
+    /// ([`crate::mcp::McpState::forced`]): the server refuses fresh tokens, so another renewal
+    /// would not help. Nothing was sent.
+    Repeated,
 }
 
 /// What a sent MCP refresh came to.
@@ -406,10 +410,6 @@ impl Refresher {
     }
 
     /// [`Self::force_mcp`]'s work, under the lock (`guard`), on the core runtime.
-    #[cfg_attr(
-        not(feature = "test-hooks"),
-        allow(dead_code, reason = "Task 11 calls it")
-    )]
     async fn force_mcp_locked(
         self: Arc<Self>,
         server: String,
@@ -438,6 +438,9 @@ impl Refresher {
         if old.refresh.is_empty() {
             return Ok(ForceOutcome::NoRefresh);
         }
+        if self.mcp.forced(&server) == Some(stored) {
+            return Ok(ForceOutcome::Repeated);
+        }
         if self.now_ms() < guard.until_ms {
             return Err(EgressError::mcp_sign_in_refresh_failed(
                 &server,
@@ -445,7 +448,12 @@ impl Refresher {
             ));
         }
         match self.send_mcp(&binding, &server, &old, &mut guard).await {
-            McpSent::Renewed(_) => Ok(ForceOutcome::Renewed),
+            McpSent::Renewed(access) => {
+                // Under the lock: a 401 on this new token is not renewed again.
+                self.mcp
+                    .set_forced(&server, sha2::Sha256::digest(access.as_bytes()).into());
+                Ok(ForceOutcome::Renewed)
+            }
             McpSent::Replaced => Ok(ForceOutcome::AlreadyNewer),
             McpSent::Refused => Ok(ForceOutcome::Refused),
             McpSent::Failed(e) => Err(e),
@@ -635,10 +643,6 @@ impl Refresher {
     /// Renews server `server`'s MCP sign-in once, ignoring the margin, under its lock, only
     /// while the stored access token's SHA-256 is `stale_hash` (the token a 401 refused, Task
     /// 11). A refresh once sent completes and stores, as [`TokenSource::access`]'s does.
-    #[cfg_attr(
-        not(feature = "test-hooks"),
-        allow(dead_code, reason = "Task 11 calls it")
-    )]
     pub(crate) fn force_mcp(
         &self,
         server: &str,

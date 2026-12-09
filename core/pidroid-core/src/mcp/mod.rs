@@ -472,6 +472,10 @@ impl Watch {
 #[cfg(feature = "test-hooks")]
 pub type BumpHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// What tells the running runtime that the servers it may list changed (`mcpChanged`,
+/// [`McpState::set_nudge`]).
+pub type NudgeHook = Arc<dyn Fn() + Send + Sync>;
+
 /// What Rust knows of the configured servers while the process runs, one per
 /// [`crate::app::App`] (shared with each agent it starts, through
 /// [`crate::agent::AgentConfig::mcp`], and so with egress): every configured server's
@@ -498,6 +502,8 @@ pub struct McpState {
     /// changes into `NeedsSignIn` never both file one (review M3). Taken with no other lock of
     /// this state held.
     sign_in_notices: Mutex<()>,
+    /// Tells the running runtime to read `mcp_config` again ([`Self::set_nudge`]).
+    nudge: Mutex<Option<NudgeHook>>,
     /// Test-only: runs after [`Self::bump_auth`] has bumped and set the state.
     #[cfg(feature = "test-hooks")]
     after_bump_auth: Mutex<Option<BumpHook>>,
@@ -510,6 +516,7 @@ impl Default for McpState {
             store: Mutex::default(),
             changes: watch::Sender::new(0),
             sign_in_notices: Mutex::default(),
+            nudge: Mutex::default(),
             #[cfg(feature = "test-hooks")]
             after_bump_auth: Mutex::default(),
         }
@@ -549,6 +556,9 @@ struct Inner {
     challenges: HashMap<String, RecordedChallenge>,
     /// Each server's sign-in state under its current generation.
     auth_states: HashMap<String, McpAuthState>,
+    /// Each server's last access token a forced renewal stored under its current generation, as
+    /// a SHA-256 ([`McpState::forced`], Task 11).
+    forced: HashMap<String, [u8; 32]>,
 }
 
 impl Inner {
@@ -621,6 +631,7 @@ impl Inner {
         *g = g.wrapping_add(1);
         self.challenges.remove(server);
         self.auth_states.remove(server);
+        self.forced.remove(server);
         if let Some(o) = self.observed.get_mut(server) {
             o.listing = false;
         }
@@ -1417,6 +1428,23 @@ impl McpState {
         self.set_auth_locked(inner, server, state);
     }
 
+    /// [`Self::set_auth_state`], only while `server`'s generation is still `generation` (a
+    /// decision taken before an `.await` must not land on a newer sign-in). Returns whether it
+    /// was set.
+    pub(crate) fn set_auth_state_at(
+        &self,
+        server: &str,
+        generation: u64,
+        state: Option<McpAuthState>,
+    ) -> bool {
+        let inner = self.lock();
+        if inner.generation(server) != generation {
+            return false;
+        }
+        self.set_auth_locked(inner, server, state);
+        true
+    }
+
     fn set_auth_locked(
         &self,
         mut inner: MutexGuard<'_, Inner>,
@@ -1424,7 +1452,8 @@ impl McpState {
         state: Option<McpAuthState>,
     ) {
         let into = inner.set_auth(server, state);
-        let policy = inner.running.then(|| inner.sink.policy.clone());
+        let running = inner.running;
+        let policy = running.then(|| inner.sink.policy.clone());
         drop(inner);
         if let (Some(need), Some(policy)) = (into, policy.and_then(|p| p.upgrade())) {
             let _notices = self
@@ -1435,7 +1464,45 @@ impl McpState {
                 log::warn!(target: "pidroid::mcp", "{server}: could not file the McpSignInNeeded notice: {e}");
             }
         }
+        // `mcp_config` leaves a server that needs a sign-in out: the runtime drops it now, not
+        // at its next read (Tasks 9–11 carry).
+        if into.is_some() && running {
+            self.nudge();
+        }
         self.changed();
+    }
+
+    /// Makes `hook` what tells the running runtime that `mcp_config` changed (`mcpChanged`):
+    /// the starting agent's. A server that changes into `NeedsSignIn` calls it, whether egress
+    /// read a challenge, a renewal was refused for good, or `mcp_unauthorized` decided.
+    pub(crate) fn set_nudge(&self, hook: Option<NudgeHook>) {
+        *self.nudge.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// Calls the hook [`Self::set_nudge`] set, if any. Holds no lock of this state.
+    fn nudge(&self) {
+        let hook = self.nudge.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Whether server `server` is configured with `auth: oauth` (an MCP sign-in).
+    pub fn is_oauth(&self, server: &str) -> bool {
+        self.lock().auth_kinds.get(server) == Some(&AuthKind::OAuth)
+    }
+
+    /// The SHA-256 of the access token a forced renewal of `server` last stored under its
+    /// current generation ([`crate::signin::refresh::Refresher::force_mcp`]): a 401 on that
+    /// token is not renewed again (`mcp_unauthorized`, Task 11).
+    pub(crate) fn forced(&self, server: &str) -> Option<[u8; 32]> {
+        self.lock().forced.get(server).copied()
+    }
+
+    /// Records that a forced renewal of `server` stored the access token whose SHA-256 is
+    /// `hash`, under the current generation ([`Self::forced`]).
+    pub(crate) fn set_forced(&self, server: &str, hash: [u8; 32]) {
+        self.lock().forced.insert(server.to_owned(), hash);
     }
 
     /// Records one page of `server`'s `tools/list` answer under its current generation

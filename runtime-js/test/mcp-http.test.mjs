@@ -702,3 +702,165 @@ test("section_render_reconnects_long_failed_servers", t => {
   m.reconnectFailed([recent, old, connecting, connected]);
   assert.deepEqual([recent, old, connecting, connected].map(s => s.attempts), [0, 1, 0, 0]);
 });
+
+// --- Phase 5 Task 11: the `AuthProvider` of a signed-in server (design "After a 401") ---------------------------------
+
+const SIGN_IN_TEXT =
+  "MCP server docs needs the user to sign in. Ask them to open Settings → MCP servers → docs and tap Sign in.";
+
+/** A fake host's `mcp_unauthorized`: answers `answers` in turn (then the last), recording each server asked. */
+function fakeHost(...answers) {
+  const asked = [];
+  const ask = async server => {
+    asked.push(server);
+    return answers[Math.min(asked.length - 1, answers.length - 1)];
+  };
+  return { asked, ask };
+}
+
+/** A connection to `server` whose 401s ask `host`. */
+function signedIn(server, host, over = {}) {
+  const c = new m.McpConnection(entry({ auth: "oauth", headers: { authorization: "Bearer pidroid-secret:mcp-docs" }, ...over }), server.fetch, () => {}, host.ask);
+  return c;
+}
+
+test("auth_provider_only_for_oauth", async () => {
+  // Only an `auth: "oauth"` entry that is not Anytype's asks Rust about a 401 (the Anytype amendment).
+  for (const [over, asks] of [
+    [{ auth: "oauth" }, true],
+    [{}, false],
+    [{ auth: "oauth", kind: "anytype", sessionScoped: true }, false],
+  ]) {
+    const server = mcpServer();
+    server.failures = [401];
+    const host = fakeHost({ retry: true });
+    const c = new m.McpConnection(entry(over), server.fetch, () => {}, host.ask);
+    if (asks) {
+      await c.connect();
+      assert.equal(c.state, "connected");
+      assert.deepEqual(host.asked, ["docs"], JSON.stringify(over));
+    } else {
+      await assert.rejects(c.connect());
+      assert.deepEqual(host.asked, [], JSON.stringify(over));
+      assert.equal(server.methods().filter(x => x === "initialize").length, 1, "no retry without the hook");
+    }
+    await c.close();
+  }
+  // Without an `unauthorized` function (no host), an `oauth` entry has none either.
+  const server = mcpServer();
+  server.failures = [401];
+  const c = new m.McpConnection(entry({ auth: "oauth" }), server.fetch, () => {});
+  await assert.rejects(c.connect(), /requires authentication/);
+});
+
+test("token_is_undefined", async () => {
+  const host = fakeHost({ retry: true });
+  assert.equal(await m.createAuthProvider("docs", host.ask).token(), undefined);
+  // The entry's placeholder header goes out unchanged on every request, the retried one included.
+  const server = mcpServer();
+  server.failures = [401];
+  const c = signedIn(server, host);
+  await c.connect();
+  await c.callTool("echo", { text: "hi" }, { signal: never() });
+  assert.ok(server.requests.length >= 4);
+  for (const r of server.requests) {
+    assert.equal(r.headers.get("authorization"), "Bearer pidroid-secret:mcp-docs", r.rpc?.method ?? r.method);
+  }
+  await c.close();
+});
+
+test("retry_once_on_true", async () => {
+  const server = mcpServer();
+  const host = fakeHost({ retry: true });
+  const c = signedIn(server, host);
+  await c.connect();
+  server.failures = [401];
+  const before = server.requests.length;
+  const r = await c.callTool("echo", { text: "hi" }, { signal: never() });
+  assert.deepEqual(r.content, [{ type: "text", text: "hi" }]);
+  const sent = server.requests.slice(before);
+  assert.deepEqual(sent.map(x => x.rpc?.method), ["tools/call", "tools/call"], "the request, then its retry");
+  assert.deepEqual(host.asked, ["docs"]);
+  assert.deepEqual(server.calls, [["echo", { text: "hi" }]]);
+  // Retried once only: a second 401 on the retry fails the call without asking again.
+  server.failures = [401, 401];
+  await assert.rejects(c.callTool("echo", { text: "again" }, { signal: never() }), /requires authentication/);
+  assert.deepEqual(host.asked, ["docs", "docs"]);
+  // A 403 `insufficient_scope` asks too; a plain 403 does not.
+  server.failures = [403];
+  await assert.rejects(c.callTool("echo", { text: "x" }, { signal: never() }));
+  assert.equal(host.asked.length, 2);
+  await c.close();
+});
+
+test("fails_with_text_on_false", async () => {
+  // A tool call: the tool error is Rust's text, exactly.
+  const server = mcpServer();
+  const host = fakeHost({ retry: true }, { retry: false, text: SIGN_IN_TEXT });
+  const c = signedIn(server, host);
+  server.failures = [401];
+  await c.connect();
+  server.failures = [401];
+  const reg = m.mcpTool({
+    server: "docs",
+    tool: tool("echo"),
+    name: "mcp__docs__echo",
+    connection: c,
+    namer: m.createCallNamingFetch(server.fetch),
+    saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+  });
+  const before = server.requests.length;
+  const { r } = await run(reg, { text: "x" });
+  assert.deepEqual(r, { output: [{ type: "text", text: SIGN_IN_TEXT }], details: { server: "docs", tool: "echo" }, isError: true });
+  assert.equal(server.requests.length - before, 1, "not retried");
+  assert.deepEqual(server.calls, []);
+  // Rust drops the server before it answers (`mcpChanged`), closing the connection under the call: still the text.
+  const s2 = mcpServer();
+  const host2 = fakeHost({ retry: false, text: SIGN_IN_TEXT });
+  const c2 = new m.McpConnection(entry({ auth: "oauth" }), s2.fetch, () => {}, async server => {
+    await c2.close();
+    return host2.ask(server);
+  });
+  await c2.connect();
+  s2.failures = [401];
+  await assert.rejects(c2.callTool("echo", { text: "x" }, { signal: never() }), e => e instanceof m.McpSignInNeededError && e.message === SIGN_IN_TEXT);
+
+  // A connect: it fails with the text alone, which the status reports, and so does the tool error.
+  const s3 = mcpServer();
+  s3.status = 401;
+  const c3 = signedIn(s3, fakeHost({ retry: false, text: SIGN_IN_TEXT }));
+  await assert.rejects(c3.connect(), e => e instanceof m.McpNotConnectedError && e.message === SIGN_IN_TEXT);
+  assert.equal(c3.state, "failed");
+  assert.equal(c3.error, SIGN_IN_TEXT);
+  const reg3 = m.mcpTool({
+    server: "docs",
+    tool: tool("echo"),
+    name: "mcp__docs__echo",
+    connection: c3,
+    namer: m.createCallNamingFetch(s3.fetch),
+    saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+  });
+  const { r: r3 } = await run(reg3, { text: "x" });
+  assert.deepEqual(r3.output, [{ type: "text", text: SIGN_IN_TEXT }]);
+  assert.equal(r3.isError, true);
+
+  // `retry: false` without text: the request fails as it would without the hook.
+  const s4 = mcpServer();
+  s4.status = 401;
+  const c4 = signedIn(s4, fakeHost({ retry: false }));
+  await assert.rejects(c4.connect(), /failed to connect: MCP server requires authentication/);
+});
+
+test("bundle_has_no_oauth_code", async () => {
+  // `npm run build`, then its metafile: pi-mcp's OAuth flow (and `node:http`, its callback server's) stays out of the
+  // agent bundle, while the transport that takes the `AuthProvider` is in.
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(process.execPath, ["build.mjs"], { stdio: "pipe" });
+  const meta = JSON.parse(fs.readFileSync("dist/agent.meta.json", "utf8"));
+  const inputs = Object.values(meta.outputs).flatMap(o => Object.entries(o.inputs)).filter(([, i]) => i.bytesInOutput > 0);
+  const paths = inputs.map(([p]) => p.replaceAll("\\", "/"));
+  assert.deepEqual(paths.filter(p => p.includes("pi-mcp/dist/oauth/")), []);
+  assert.ok(paths.some(p => p.endsWith("pi-mcp/dist/transports/streamable-http.js")));
+  const imports = Object.values(meta.outputs).flatMap(o => o.imports ?? []).map(i => i.path);
+  assert.ok(!imports.some(p => p === "node:http" || p === "http"), JSON.stringify(imports));
+});

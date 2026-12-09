@@ -652,6 +652,10 @@ async fn placeholder_in_one_of_three_slots() {
 /// this one scan carries every provider needle; the Anytype key's needle is scanned the same way
 /// by `anytype.rs`'s `key_absent_from_runtime_child_heap`, which needs its bridge set-up).
 ///
+/// Phase 5 Task 11 (preflight F16): an MCP server signed in, connected by the child, then its
+/// token revoked and the child reconnected, so its `AuthProvider` asks `mcp_unauthorized` and
+/// Rust renews: no `mcp-access-*` or `mcp-refresh-*` token is in the child either.
+///
 /// The agent runs on the shipped default runtime factory (`AgentConfig::new`'s), so this fails
 /// while the default runs the runtime in process. Positive control: the turns' text, which did
 /// cross into JS, is found by the same scan.
@@ -664,15 +668,22 @@ async fn heap_scan_runtime_child_no_secret() {
     use pidroid_core::models::AgentChoice;
     use pidroid_core::providers::auth_origins;
     use pidroid_core::signin::session::SignInState;
-    use test_support::mock_provider::{MockProvider, MOCK_TEST_CLIENT_ID};
+    use pidroid_core::ui::api::types::UiMcpServerInput;
+    use test_support::mock_provider::{
+        McpOAuthArm, McpOAuthConfig, MockProvider, MOCK_TEST_CLIENT_ID,
+    };
 
     const MARKER_KEY: &str = "heap-scan-turn-on-the-key-5e1c";
     const MARKER_SIGNIN: &str = "heap-scan-turn-on-chatgpt-77ab";
 
     let mock = MockProvider::start(0).unwrap();
     let dir = tempfile::tempdir().unwrap();
+    mock.configure_mcp_oauth(McpOAuthConfig::default());
     let mut agent = test_config(dir.path(), &mock.origin());
-    for o in auth_origins() {
+    for o in auth_origins()
+        .into_iter()
+        .chain(["https://mcp.test".to_owned(), "https://as.test".to_owned()])
+    {
         if !agent.origin_rewrites.iter().any(|(from, _)| *from == o) {
             agent.origin_rewrites.push((o, mock.origin()));
         }
@@ -704,9 +715,15 @@ async fn heap_scan_runtime_child_no_secret() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let plain = reqwest::Client::builder().no_proxy().build().unwrap();
     let sign_in = async |provider: &str, method: &str, name: &str| {
-        let s = within("start_sign_in", app.start_sign_in(provider, method))
-            .await
-            .unwrap();
+        let s = if method == "mcp" {
+            within("start_mcp_sign_in", app.start_mcp_sign_in(provider))
+                .await
+                .unwrap()
+        } else {
+            within("start_sign_in", app.start_sign_in(provider, method))
+                .await
+                .unwrap()
+        };
         let mut rx = app.watch_sign_in(&s.id).unwrap();
         let html = plain
             .get(&s.url)
@@ -769,6 +786,54 @@ async fn heap_scan_runtime_child_no_secret() {
         .await
         .unwrap();
 
+    // Sign in to an MCP server, which the child connects; then the server revokes the token and
+    // the child reconnects: its 401 asks `mcp_unauthorized`, and Rust renews (Task 11).
+    let input = UiMcpServerInput {
+        original_name: None,
+        name: "s".into(),
+        url: "https://mcp.test/mcp-oauth".into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        auth_kind: "oauth".into(),
+        auth_header: None,
+        client_id: None,
+        token: None,
+        clear_token: false,
+    };
+    within("save", app.save_mcp_server(input)).await.unwrap();
+    sign_in("s", "mcp", "s").await;
+    let connected = async || {
+        within("s connected", async {
+            loop {
+                let s = app.mcp_servers().await.unwrap();
+                if s.iter().any(|s| s.name == "s" && s.state == "connected") {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    };
+    connected().await;
+    mock.arm_mcp_oauth(McpOAuthArm::Revoke);
+    within("reconnect", app.reconnect_mcp_server("s"))
+        .await
+        .unwrap();
+    within("the renewal", async {
+        while mock.mcp_oauth_counts().refreshes < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    connected().await;
+    let mcp_tokens = [
+        "mcp-access-1",
+        "mcp-access-2",
+        "mcp-refresh-1",
+        "mcp-refresh-2",
+    ];
+
     // Every turn was answered with the credential the mock checks.
     let last =
         |t: &Vec<(String, String)>| t.last().map(|(_, text)| text.clone()).unwrap_or_default();
@@ -804,6 +869,7 @@ async fn heap_scan_runtime_child_no_secret() {
 
     let mut secrets: Vec<&str> = vec![TEST_KEY];
     secrets.extend(tokens.iter().map(String::as_str));
+    secrets.extend(mcp_tokens);
     let mut needles = ascii_and_utf16(&[MARKER_KEY, MARKER_SIGNIN]);
     needles.extend(ascii_and_utf16(&secrets));
     let bytes: Vec<Vec<u8>> = needles.iter().map(|(_, b)| b.clone()).collect();

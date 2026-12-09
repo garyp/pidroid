@@ -18,7 +18,7 @@ import {
   type Tool,
 } from "@earendil-works/pi-mcp";
 import type { createCallNamingFetch } from "./fetch.ts";
-import { ANYTYPE_NOT_CONNECTED, McpNotConnectedError, type McpConnection } from "./servers.ts";
+import { ANYTYPE_NOT_CONNECTED, McpNotConnectedError, McpSignInNeededError, type McpConnection } from "./servers.ts";
 
 /** Most tools one server offers the agent; the rest are left out, in list order. */
 export const MAX_MCP_TOOLS = 256;
@@ -150,10 +150,12 @@ export function mcpTool(o: {
           }),
         );
       } catch (error) {
-        if (!(error instanceof McpNotConnectedError)) throw error;
-        // The Anytype server's Copy stands alone (servers.ts `ANYTYPE_NOT_CONNECTED`).
+        if (!(error instanceof McpNotConnectedError) && !(error instanceof McpSignInNeededError)) throw error;
+        // The Anytype server's Copy and Rust's sign-in text stand alone (servers.ts).
         const text =
-          error.message === ANYTYPE_NOT_CONNECTED ? error.message : `MCP server "${server}" is not connected: ${error.reason}`;
+          error instanceof McpSignInNeededError || error.standalone || error.message === ANYTYPE_NOT_CONNECTED
+            ? error.message
+            : `MCP server "${server}" is not connected: ${error.reason}`;
         return {
           output: [{ type: "text", text }],
           details: { server, tool: tool.name },

@@ -1145,6 +1145,20 @@ async fn mcp_config(app: &App) -> Value {
     serde_json::from_str(&config).unwrap()
 }
 
+/// Whether the runtime has server `name`'s extension installed (`mcp__<name>`).
+async fn runtime_lists(app: &App, name: &str) -> bool {
+    let ext = app
+        .with_agent(async |a| {
+            a.debug_call("agent", "debugExtensions", "[]")
+                .await
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    let ext: Value = serde_json::from_str(&ext).unwrap();
+    ext.get(format!("mcp__{name}")).is_some()
+}
+
 /// The open notices of `kind` for server `name`.
 async fn notices_of(app: &App, kind: NoticeKind, name: &str) -> usize {
     app.with_agent(async |a| a.notices().unwrap())
@@ -1184,14 +1198,10 @@ async fn needs_sign_in_left_out_of_config() {
         }
     })
     .await;
-    // The runtime's `failed` report of that connect files no `McpUnreachable`.
-    within("the failure reported", async {
-        while app
-            .with_agent(async |a| a.mcp().status("docs"))
-            .await
-            .unwrap()
-            .is_none_or(|s| s.state != "failed")
-        {
+    // Task 11: the runtime drops the server at once (Rust's `mcpChanged` nudge), so its failed
+    // connect is reported at most once, and files no `McpUnreachable` either way.
+    within("the runtime drops docs", async {
+        while runtime_lists(&app, "docs").await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -1273,5 +1283,98 @@ async fn oauth_entry_has_auth_field() {
             Some(format!("Bearer {ACCESS}").as_str())
         );
     }
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Phase 5 Task 11: a 401 asks `mcp_unauthorized` ----
+
+/// Plan Task 11: a signed-in server refuses its token and no renewal is possible (no refresh
+/// token). The turn's call of its tool gets Rust's sign-in text as the tool error, and the
+/// runtime drops the server at once (Rust's `mcpChanged` nudge), not at its next configuration
+/// read: it is not listed afterwards.
+#[tokio::test]
+async fn agent_sees_sign_in_text() {
+    use pidroid_core::egress::{AuthSlot, SecretBinding};
+    use pidroid_core::secrets::{Credential, OAuthCredential};
+    const ACCESS: &str = "mcp-access-test";
+    const TEXT: &str = "MCP server docs needs the user to sign in. Ask them to open Settings → MCP servers → docs and tap Sign in.";
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|c| c.require_bearer = Some(ACCESS.into())).await;
+    let model = model(&[search(), call("mcp__docs__echo", json!({"text": "hi"}))]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add(&app, "docs", |i| i.auth_kind = "oauth".into()).await;
+    let binding = SecretBinding {
+        name: "mcp-docs".into(),
+        origins: vec!["https://docs.test".into()],
+        auths: vec![AuthSlot {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }],
+        method: "mcp_oauth".into(),
+    };
+    let credential = Credential::Oauth(OAuthCredential {
+        method: "mcp_oauth".into(),
+        access: ACCESS.to_owned().into(),
+        refresh: String::new().into(),
+        expires_ms: i64::MAX,
+        account: None,
+        scopes: None,
+        meta: None,
+    });
+    app.with_agent(async |a| a.secrets().put_credential(binding.clone(), credential))
+        .await
+        .unwrap()
+        .unwrap();
+    // A description edit tells the runtime, which connects with the token in place.
+    edit_docs(&app, |i| {
+        i.auth_kind = "oauth".into();
+        i.description = "Docs".into();
+    })
+    .await;
+    in_state(&app, "docs", "connected").await;
+    let shown = one(&app, "docs").await.shown;
+    within(
+        "opt in",
+        app.set_mcp_read_only_auto("docs", true, shown.as_deref()),
+    )
+    .await
+    .unwrap();
+    within("connected again", async {
+        loop {
+            let s = one(&app, "docs").await;
+            if s.state == "connected" && s.tools.iter().any(|t| t.auto_allowed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // The server stops accepting the token.
+    docs.set_bearer(Some("another-token".into()));
+    assert_eq!(submit(&app, "echo hi").await, SubmitOutcome::Answered);
+    assert!(calls_of(&docs, "echo").is_empty());
+    let results = tool_results(&app).await;
+    assert_eq!(
+        results.last().map(String::as_str),
+        Some(TEXT),
+        "{results:?}"
+    );
+    let s = one(&app, "docs").await;
+    assert_eq!(
+        (s.state.as_str(), s.sign_in_need.as_deref()),
+        ("sign-in-needed", Some("sign-in-again"))
+    );
+    assert_eq!(mcp_config(&app).await, json!({"servers": []}));
+    // The runtime dropped it.
+    within("the runtime drops docs", async {
+        while runtime_lists(&app, "docs").await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        notices_of(&app, NoticeKind::McpSignInNeeded, "docs").await,
+        1
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }

@@ -17,6 +17,7 @@ html_text
 image_prepare
 mcp_config
 mcp_status
+mcp_unauthorized
 run_failed
 skill_propose
 skills_check

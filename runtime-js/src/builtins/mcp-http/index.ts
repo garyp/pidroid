@@ -8,7 +8,8 @@
 // `ToolNamespace` has none (`dist/harness/types.d.ts` L431–435).
 //
 // Rust owns the configuration and every check (plan 2e Tasks 3 and 4): `mcp_config` lists the servers that are on and
-// not waiting for a token, with the token's placeholder in their headers; Rust's egress checks each `tools/call` as
+// not waiting for a token or a sign-in, with the token's placeholder in their headers (and `auth: "oauth"` for a server
+// the user signed in to, whose 401s ask `mcp_unauthorized`, Phase 5 Task 11); Rust's egress checks each `tools/call` as
 // `mcp:<server>/<tool>` with the call's own arguments and decides whether it runs without asking from the server's
 // `tools/list` answer as Rust saw it. Each tool also declares that capability, so a direct call asks on its card at the
 // gate. `mcp_status` reports each connection's state for Settings and the Inbox, display only.
@@ -26,7 +27,7 @@ import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
 import { stampTool, toolOwners } from "../install.ts";
 import { createCallNamingFetch } from "./fetch.ts";
 import { MCP_SERVERS_SECTION, renderServersSection } from "./section.ts";
-import { McpConnection, type McpServerEntry } from "./servers.ts";
+import { McpConnection, type McpServerEntry, type UnauthorizedAnswer } from "./servers.ts";
 import { assignToolNames, isSupportedToolName, mcpTool, vfsOutputSaver } from "./tools.ts";
 import { reconnectFailed, waitForServers, type WaitTarget } from "./wait.ts";
 import pkg from "./package.json";
@@ -183,6 +184,14 @@ function changed(s: Server, gen: number): void {
   report(s);
 }
 
+/**
+ * Asks Rust about a 401 of signed-in server `server` (Phase 5 Task 11), as `mcp_status` is called: Rust answers from
+ * the 401 its egress read, renewing the sign-in or marking the server as needing one (servers.ts `createAuthProvider`).
+ */
+function unauthorized(server: string): Promise<UnauthorizedAnswer> {
+  return hostCall<UnauthorizedAnswer>("mcp_unauthorized", { ext: MCP_EXT, server });
+}
+
 /** Lists server `entry`: its extension (no tools until it connects), then a connect in the background. */
 function add(entry: McpServerEntry, gen: number): void {
   const namer = createCallNamingFetch((input, init) => fetch(input, init));
@@ -197,7 +206,7 @@ function add(entry: McpServerEntry, gen: number): void {
     lastWait: 0,
     reports: Promise.resolve(),
   } as Omit<Server, "connection"> as Server;
-  s.connection = new McpConnection(entry, namer.fetch, () => changed(s, gen));
+  s.connection = new McpConnection(entry, namer.fetch, () => changed(s, gen), unauthorized);
   servers.set(entry.name, s);
   install(s);
   // A new connection is already `connecting` before its first attempt, which `attempt` would not record.

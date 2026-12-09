@@ -1052,20 +1052,33 @@ impl AgentAnytypeHook {
     }
 }
 
-impl AnytypeHook for AgentAnytypeHook {
-    fn endpoint_changed(&self) {
+impl AgentAnytypeHook {
+    /// Tells the running runtime that `mcp_config` changed (`mcpChanged`), in its own task;
+    /// nothing while the agent is still booting (it tells the runtime once it is up). Also
+    /// [`McpState::set_nudge`]'s hook: a server that needs a sign-in leaves the runtime at once.
+    /// Returns whether it was sent.
+    fn mcp_changed(&self, why: &'static str) -> bool {
         let Some(parts) = self.parts.get().cloned() else {
-            // Still booting: the agent tells the runtime once it is up (`Agent::start`).
-            return;
+            return false;
         };
         self.rt.spawn(async move {
             let Some(parts) = parts.upgrade() else { return };
             let rt = parts.read().await.rt.clone();
             drop(parts);
             if let Err(e) = rt.call(MODULE, "mcpChanged", Message::json("[]")).await {
-                log::warn!(target: "pidroid::agent", "telling the runtime Anytype changed: {e}");
+                log::warn!(target: "pidroid::agent", "telling the runtime {why}: {e}");
             }
         });
+        true
+    }
+}
+
+impl AnytypeHook for AgentAnytypeHook {
+    fn endpoint_changed(&self) {
+        // Still booting: the agent tells the runtime once it is up (`Agent::start`).
+        if !self.mcp_changed("Anytype changed") {
+            return;
+        }
         #[cfg(feature = "test-hooks")]
         self.nudges
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1392,6 +1405,13 @@ impl Agent {
         // From now on the link's endpoint changes reach the runtime; one that came during the
         // first boot is told now.
         let _ = settings.anytype_hook.parts.set(Arc::downgrade(&parts));
+        // A server that changes into `NeedsSignIn` leaves the runtime at once (Phase 5 Task 11).
+        let hook = Arc::downgrade(&settings.anytype_hook);
+        settings.mcp.set_nudge(Some(Arc::new(move || {
+            if let Some(hook) = hook.upgrade() {
+                hook.mcp_changed("an MCP server needs a sign-in");
+            }
+        })));
         // Whether or not an endpoint is installed now: a loss meanwhile is a change too
         // (`mcpChanged` is cheap and idempotent).
         settings.anytype_hook.endpoint_changed();
@@ -3335,7 +3355,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.clock.clone(),
         ),
     );
-    // `mcp_config` and `mcp_status`: the `mcp-http` built-in's only (plan 2e Task 6).
+    // `mcp_config`, `mcp_status` and `mcp_unauthorized`: the `mcp-http` built-in's only (plan
+    // 2e Task 6, Phase 5 Task 11).
     host.extend(crate::mcp::host::host_fns(crate::mcp::host::McpHost {
         state: settings.mcp.clone(),
         policy: settings.policy.clone(),
@@ -3343,6 +3364,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         config_dir: settings.data_dir.config_dir(),
         known: settings.known.clone(),
         anytype: settings.anytype.clone(),
+        tokens: settings.tokens.clone(),
+        clock: settings.broker.clock(),
     }));
     host.insert(
         "surface_apply".into(),

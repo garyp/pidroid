@@ -1,16 +1,26 @@
 // Connections to the configured HTTP MCP servers (plan 2e Task 5, decisions 5, 9 and 15), ported from pi-coding-agent
-// 1.8.0 `dist/extensions/mcp/runtime.js` (`McpServerConnection`) for Streamable HTTP only: no stdio, no OAuth, no roots,
-// no `subscriptions/listen` and no server-to-client GET stream (`openGetStream: false`), so the tools are listed on each
-// (re)connect. The transport's `fetch` is PiDroid's call-naming fetch over the global one, which is Rust's egress: Rust
-// checks every request body and puts the server's token in its header (Task 4). Nothing here is a security check.
+// 1.8.0 `dist/extensions/mcp/runtime.js` (`McpServerConnection`) for Streamable HTTP only: no stdio, no OAuth flow, no
+// roots, no `subscriptions/listen` and no server-to-client GET stream (`openGetStream: false`), so the tools are listed
+// on each (re)connect. The transport's `fetch` is PiDroid's call-naming fetch over the global one, which is Rust's egress:
+// Rust checks every request body and puts the server's token in its header (Task 4). Nothing here is a security check.
+//
+// A server the user signed in to (`auth: "oauth"`, Phase 5 Task 11) gets pi-mcp's `AuthProvider` hook
+// (`PM/auth-provider.d.ts`), which upstream's `createMcpAuthProvider` fills with the tokens themselves
+// (`PMO/auth-provider.js` L59–L66). PiDroid's holds none: `token()` resolves `undefined`, so the entry's placeholder
+// header stays (`buildHeaders`, `PM/transports/streamable-http.js` L372–L383), and on a 401 (or a 403
+// `insufficient_scope`) `onUnauthorized` asks Rust (`mcp_unauthorized`), which decides from the answer egress read
+// itself whether to renew. The transport then retries the request once (`authorizedFetch`, L343–L366).
 import {
+  McpAuthRequiredError,
   McpClient,
   McpHttpError,
   McpSessionExpiredError,
   StreamableHttpTransport,
+  type AuthProvider,
   type CallToolResult,
   type McpFetch,
   type Tool,
+  type UnauthorizedContext,
 } from "@earendil-works/pi-mcp";
 import pkg from "./package.json";
 
@@ -35,7 +45,45 @@ export type McpServerEntry = {
   sessionScoped?: boolean;
   /** Bumped by Rust on every reinstall: a same-URL reinstall changes the entry, so it replaces the connection. */
   install?: number;
+  /** `"oauth"`: the user signed in to the server, whose 401s Rust handles (`mcp_unauthorized`). */
+  auth?: "oauth";
 };
+
+/** Rust's answer to a 401 of a signed-in server (`mcp_unauthorized`): retry once, or the user must sign in (`text`). */
+export type UnauthorizedAnswer = { retry: boolean; text?: string };
+
+/** Asks Rust about a 401 of server `server` (index.ts: host function `mcp_unauthorized`). */
+export type AskUnauthorized = (server: string) => Promise<UnauthorizedAnswer>;
+
+/** The server needs the user to sign in; the message is Rust's text for the agent. */
+export class McpSignInNeededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpSignInNeededError";
+  }
+}
+
+/**
+ * The `AuthProvider` of signed-in server `server`: no token (Rust's egress puts it in the placeholder's place), and a
+ * 401 asks Rust. `{retry: true}` lets the transport retry once; `{retry: false, text}` throws `McpSignInNeededError`
+ * with the text, which `signedOut` is told first. With no `text` the request fails as it would without the hook.
+ */
+export function createAuthProvider(server: string, ask: AskUnauthorized, signedOut: (text: string) => void = () => {}): AuthProvider {
+  return {
+    token: async () => undefined,
+    async onUnauthorized(context: UnauthorizedContext): Promise<void> {
+      const answer = await ask(server);
+      if (answer.retry === true) return;
+      if (typeof answer.text === "string" && answer.text !== "") {
+        signedOut(answer.text);
+        throw new McpSignInNeededError(answer.text);
+      }
+      const status = context.response.status;
+      if (status === 401) throw new McpAuthRequiredError(context.response);
+      throw new McpHttpError(status, `MCP server refused the request: HTTP ${status}`);
+    },
+  };
+}
 
 /** The error of a call on a session-scoped server whose session expired (Copy: "Agent, session restarted"). */
 export const SESSION_RESTARTED =
@@ -66,6 +114,8 @@ export class McpNotConnectedError extends Error {
   constructor(
     message: string,
     readonly reason: string,
+    /** The message is the whole text the agent gets (the sign-in text): no "is not connected" prefix. */
+    readonly standalone = false,
   ) {
     super(message);
   }
@@ -113,12 +163,32 @@ export class McpConnection {
   private opening?: Promise<McpClient>;
   /** Aborted by `close()`; cancels a connect in progress, including the wait between retries. */
   private readonly shutdown = new AbortController();
+  /** Rust's sign-in text, once a 401 of this signed-in server needs the user (`mcp_unauthorized`). */
+  private signInText?: string;
+  /** The last `mcp_unauthorized` asked, while a call may still be waiting for its answer. */
+  private asking?: Promise<unknown>;
 
+  /** `unauthorized` asks Rust about a 401; it is used only for an entry with `auth: "oauth"` that is not Anytype's. */
   constructor(
     readonly entry: McpServerEntry,
     private readonly fetch: McpFetch,
     private readonly onChange: (c: McpConnection) => void,
+    private readonly unauthorized?: AskUnauthorized,
   ) {}
+
+  /** The transport's `AuthProvider`: only a signed-in server's (the Anytype amendment: never Anytype's). */
+  private authProvider(): AuthProvider | undefined {
+    if (this.entry.auth !== "oauth" || this.entry.kind === "anytype" || this.unauthorized === undefined) return undefined;
+    const unauthorized = this.unauthorized;
+    const ask: AskUnauthorized = server => {
+      const answer = unauthorized(server);
+      this.asking = answer;
+      return answer;
+    };
+    return createAuthProvider(this.entry.name, ask, text => {
+      this.signInText = text;
+    });
+  }
 
   private get closed(): boolean {
     return this.shutdown.signal.aborted;
@@ -146,6 +216,12 @@ export class McpConnection {
       // The Anytype server's connection was removed (its link left `Ready`): the agent gets the Copy.
       if (this.entry.kind === "anytype" && this.closed) {
         throw new McpNotConnectedError(ANYTYPE_NOT_CONNECTED, "closed");
+      }
+      // Rust drops a server that needs a sign-in (`mcpChanged`), which may close the connection under the call before
+      // Rust's answer arrives: the agent gets the sign-in text either way.
+      if (this.closed && this.asking !== undefined) await this.asking.catch(() => undefined);
+      if (this.signInText !== undefined && (error instanceof McpSignInNeededError || this.closed)) {
+        throw new McpSignInNeededError(this.signInText);
       }
       throw error;
     }
@@ -251,12 +327,14 @@ export class McpConnection {
     };
     this.shutdown.signal.addEventListener("abort", closeClient, { once: true });
     try {
+      const authProvider = this.authProvider();
       const transport = new StreamableHttpTransport({
         url: this.entry.url,
         headers: this.entry.headers,
         fetch: this.fetch,
         openGetStream: false,
         maxMessageBytes: MAX_MESSAGE_BYTES,
+        ...(authProvider === undefined ? {} : { authProvider }),
       });
       await client.connect(transport);
       client.onClose(() => this.handleClientClose(client));
@@ -278,11 +356,16 @@ export class McpConnection {
     }
   }
 
-  /** Upstream `connectFailed`, `runtime.js` L370–379, without sign-in. */
+  /**
+   * Upstream `connectFailed`, `runtime.js` L370–379, without its sign-in flow: a server that needs the user to sign in
+   * fails with Rust's text alone (`mcp_unauthorized`), which the status and the tool error carry.
+   */
   private connectFailed(error: unknown): McpNotConnectedError {
     this.state = this.closed ? "closed" : "failed";
-    this.error = errorMessage(error);
+    const signIn = error instanceof McpSignInNeededError ? error.message : this.signInText;
+    this.error = signIn ?? errorMessage(error);
     this.changed();
+    if (signIn !== undefined) return new McpNotConnectedError(signIn, signIn, true);
     return new McpNotConnectedError(`MCP server "${this.entry.name}" failed to connect: ${this.error}`, this.error);
   }
 
