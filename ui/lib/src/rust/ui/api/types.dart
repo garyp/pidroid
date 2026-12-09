@@ -1232,8 +1232,8 @@ class UiMcpServer {
   /// An `oauth` server's pre-registered client id; `None` otherwise.
   final String? clientId;
 
-  /// The host of the authorization server a stored sign-in is at (its issuer's): `Signed in
-  /// at <host>`. `None` without a sign-in.
+  /// The host the user confirmed for a stored sign-in (the sign-in page's, as the confirm
+  /// sheet showed it, with any port): `Signed in at <host>`. `None` without a sign-in.
   final String? authHost;
 
   /// While `state` is `sign-in-needed`: `sign-in`, `sign-in-again` or `more-access` (P6).

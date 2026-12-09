@@ -1358,7 +1358,8 @@ async fn http_edit_of_anytype_refused() {
     app.shutdown().await.unwrap();
 }
 
-/// An MCP sign-in's `meta` (plan Values): the seven keys, and back.
+/// An MCP sign-in's `meta` (plan Values): the seven keys, `shownHost` (final review M3), and
+/// back.
 #[test]
 fn mcp_meta_round_trip() {
     use mcp::oauth::{McpMeta, Registration};
@@ -1370,6 +1371,7 @@ fn mcp_meta_round_trip() {
         redirect_uri: "http://127.0.0.1:43123/callback".into(),
         resource: "https://mcp.example.com/mcp".into(),
         server_url: "https://mcp.example.com/mcp".into(),
+        shown_host: "login.example:8443".into(),
     };
     let map = meta.to_map();
     assert_eq!(
@@ -1381,6 +1383,7 @@ fn mcp_meta_round_trip() {
             "registration",
             "resource",
             "serverUrl",
+            "shownHost",
             "tokenEndpoint"
         ]
     );
@@ -1397,9 +1400,11 @@ fn mcp_meta_round_trip() {
         assert_eq!(m.to_map()["registration"], name);
         assert_eq!(McpMeta::from_map(&m.to_map()), Some(m));
     }
-    let mut missing = map.clone();
-    missing.remove("tokenEndpoint");
-    assert_eq!(McpMeta::from_map(&missing), None);
+    for key in ["tokenEndpoint", "shownHost"] {
+        let mut missing = map.clone();
+        missing.remove(key);
+        assert_eq!(McpMeta::from_map(&missing), None, "{key}");
+    }
     let mut unknown = map;
     unknown.insert("registration".into(), "manual".into());
     assert_eq!(McpMeta::from_map(&unknown), None);

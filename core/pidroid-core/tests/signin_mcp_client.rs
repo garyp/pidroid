@@ -64,6 +64,7 @@ fn stored(issuer: &str, redirect_uri: &str, registration: Registration) -> McpMe
         redirect_uri: redirect_uri.into(),
         resource: SERVER.into(),
         server_url: SERVER.into(),
+        shown_host: "as.test".into(),
     }
 }
 

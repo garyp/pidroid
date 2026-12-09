@@ -711,7 +711,16 @@ async fn invalid_client_drops_dcr_client() {
     assert!(c.access.is_empty() && c.refresh.is_empty());
     let meta = c.meta.unwrap();
     let keys: Vec<&str> = meta.keys().map(String::as_str).collect();
-    assert_eq!(keys, ["issuer", "resource", "serverUrl", "tokenEndpoint"]);
+    assert_eq!(
+        keys,
+        [
+            "issuer",
+            "resource",
+            "serverUrl",
+            "shownHost",
+            "tokenEndpoint"
+        ]
+    );
     assert_eq!(
         e.mcp.auth_state("s"),
         Some(McpAuthState::NeedsSignIn(McpNeed::SignInAgain))

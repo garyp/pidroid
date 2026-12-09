@@ -2368,7 +2368,7 @@ impl App {
                     {
                         Some(StoredAuth::SignIn {
                             usable: !st.expired,
-                            issuer: keys.mcp_meta(&secret).map(|m| m.issuer),
+                            host: keys.mcp_meta(&secret).map(|m| m.shown_host),
                         })
                     }
                     _ => None,
@@ -2497,12 +2497,9 @@ fn anytype_view(link: &crate::anytype::AnytypeLink, u: &mut UiMcpServer) {
 enum StoredAuth {
     /// A token, for a `token` server.
     Token,
-    /// A sign-in, for an `oauth` server: `usable` when it has an access token; `issuer` from
-    /// its `meta`.
-    SignIn {
-        usable: bool,
-        issuer: Option<String>,
-    },
+    /// A sign-in, for an `oauth` server: `usable` when it has an access token; `host` from its
+    /// `meta`, the sign-in page's host the user confirmed (final review M3).
+    SignIn { usable: bool, host: Option<String> },
 }
 
 /// Server `s` for Settings ([`McpView::apply`]), with what its secret holds, and the sign-in
@@ -2528,10 +2525,7 @@ fn ui_mcp_server(
     };
     let (has_token, auth_host, sign_in_need) = match (&s.auth, stored) {
         (Some(McpAuth::Token { .. }), Some(StoredAuth::Token)) => (true, None, None),
-        (Some(McpAuth::OAuth { .. }), Some(StoredAuth::SignIn { usable, issuer })) => {
-            let host = issuer
-                .and_then(|i| url::Url::parse(&i).ok())
-                .and_then(|u| u.host_str().map(str::to_owned));
+        (Some(McpAuth::OAuth { .. }), Some(StoredAuth::SignIn { usable, host })) => {
             // The expired shape: signed in once, the renewal was refused.
             let need = (!usable).then(|| "sign-in-again".to_owned());
             (usable, host, need)

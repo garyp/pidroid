@@ -324,6 +324,38 @@ fn text<T: std::fmt::Debug>(r: Result<T, AppError>) -> String {
 
 // ---- the flows ----
 
+/// Final review M3: Settings' `Signed in at <host>` names the host the user confirmed (the
+/// authorize endpoint's, with its port), not the issuer's, when the two differ.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_host_is_the_confirmed_one() {
+    const LOGIN: &str = "https://login.test:8443";
+    let e = env_with(false, |cfg| {
+        let rewrites = &mut cfg.agent.origin_rewrites;
+        let mock = rewrites
+            .iter()
+            .find(|(from, _)| from == "https://as.test")
+            .map(|(_, to)| to.clone())
+            .unwrap();
+        rewrites.push((LOGIN.into(), mock));
+    })
+    .await;
+    e.mock.configure_mcp_oauth(McpOAuthConfig {
+        authorization_endpoint_override: Some(format!("{LOGIN}/oauth/authorize")),
+        ..Default::default()
+    });
+    add(&e.app, "s", "oauth").await;
+    let s = start(&e.app, "s").await;
+    assert_eq!(s.auth_host.as_deref(), Some("login.test:8443"));
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    assert_eq!(get(&allow(&s).await).await.0, 200);
+    assert_eq!(end_of(&mut rx).await, done("s"));
+    let shown = one(&e.app, "s").await;
+    assert_eq!(
+        (shown.has_token, shown.auth_host.as_deref()),
+        (true, Some("login.test:8443"))
+    );
+}
+
 /// Design "The sign-in session" 1–5 end to end with DCR: the authorize URL, the confirm host,
 /// the exchange's form and the stored credential, audited without a token.
 #[tokio::test(flavor = "multi_thread")]

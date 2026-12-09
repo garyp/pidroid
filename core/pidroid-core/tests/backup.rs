@@ -826,9 +826,11 @@ async fn release_fixture_opens() {
     let shown = app.mcp_servers().await.unwrap();
     let signed_in = shown.iter().find(|s| s.name == FIXTURE_SIGN_IN);
     assert!(
-        signed_in
-            .is_some_and(|s| s.auth_kind == "oauth" && s.has_token && s.sign_in_need.is_none()),
-        "the fixture's MCP sign-in: {signed_in:?}"
+        signed_in.is_some_and(|s| s.auth_kind == "oauth"
+            && s.has_token
+            && s.sign_in_need.is_none()
+            && s.auth_host.as_deref() == Some("auth.fixture.example.org")),
+        "the fixture's MCP sign-in: {signed_in:?}; {RECAPTURE}"
     );
     let servers: Vec<String> = shown.into_iter().map(|s| s.name).collect();
     assert!(
@@ -1088,6 +1090,7 @@ async fn capture_release_fixture() {
                             redirect_uri: "http://127.0.0.1:41234/callback".into(),
                             resource: "https://mcp-signin.fixture.example.org/mcp".into(),
                             server_url: "https://mcp-signin.fixture.example.org/mcp".into(),
+                            shown_host: "auth.fixture.example.org".into(),
                         }
                         .to_map(),
                     ),

@@ -47,6 +47,10 @@ pub struct McpMeta {
     pub resource: String,
     /// The MCP server URL the sign-in was for.
     pub server_url: String,
+    /// The sign-in page's host as the confirm sheet showed it (`Sign in to <server> at
+    /// <host>?`): the authorize endpoint's, with a port that is not the scheme's default.
+    /// Settings' `Signed in at <host>` shows it, so both name the host the user confirmed.
+    pub shown_host: String,
 }
 
 const ISSUER: &str = "issuer";
@@ -56,6 +60,7 @@ const REGISTRATION: &str = "registration";
 const REDIRECT_URI: &str = "redirectUri";
 const RESOURCE: &str = "resource";
 const SERVER_URL: &str = "serverUrl";
+const SHOWN_HOST: &str = "shownHost";
 
 impl McpMeta {
     /// The credential's `meta` map.
@@ -68,6 +73,7 @@ impl McpMeta {
             (REDIRECT_URI, self.redirect_uri.as_str()),
             (RESOURCE, self.resource.as_str()),
             (SERVER_URL, self.server_url.as_str()),
+            (SHOWN_HOST, self.shown_host.as_str()),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -86,6 +92,7 @@ impl McpMeta {
             redirect_uri: get(REDIRECT_URI)?,
             resource: get(RESOURCE)?,
             server_url: get(SERVER_URL)?,
+            shown_host: get(SHOWN_HOST)?,
         })
     }
 }

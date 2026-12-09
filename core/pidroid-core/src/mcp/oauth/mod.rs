@@ -41,6 +41,9 @@ impl McpPlan {
             redirect_uri: self.client.redirect_uri.clone(),
             resource: self.discovered.resource.clone(),
             server_url: self.url.clone(),
+            shown_host: crate::signin::session::shown_host(
+                &self.discovered.metadata.authorization_endpoint,
+            ),
         }
     }
 

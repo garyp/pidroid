@@ -947,8 +947,8 @@ pub struct UiMcpServer {
     pub auth_kind: String,
     /// An `oauth` server's pre-registered client id; `None` otherwise.
     pub client_id: Option<String>,
-    /// The host of the authorization server a stored sign-in is at (its issuer's): `Signed in
-    /// at <host>`. `None` without a sign-in.
+    /// The host the user confirmed for a stored sign-in (the sign-in page's, as the confirm
+    /// sheet showed it, with any port): `Signed in at <host>`. `None` without a sign-in.
     pub auth_host: Option<String>,
     /// While `state` is `sign-in-needed`: `sign-in`, `sign-in-again` or `more-access` (P6).
     pub sign_in_need: Option<String>,

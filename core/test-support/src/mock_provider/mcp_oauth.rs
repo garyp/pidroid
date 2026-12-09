@@ -112,6 +112,8 @@ pub struct McpOAuthConfig {
     pub authorization_servers_override: Option<Vec<String>>,
     /// The metadata's `token_endpoint` alone (e.g. an `http://` one).
     pub token_endpoint_override: Option<String>,
+    /// The metadata's `authorization_endpoint` alone (e.g. on another host, with a port).
+    pub authorization_endpoint_override: Option<String>,
     /// The PRM's `resource` alone (a resource that is not the server's).
     pub prm_resource_override: Option<String>,
     /// The PRM answer is padded to 65 KiB (still JSON).
@@ -139,6 +141,7 @@ impl Default for McpOAuthConfig {
             issuer_override: None,
             authorization_servers_override: None,
             token_endpoint_override: None,
+            authorization_endpoint_override: None,
             prm_resource_override: None,
             oversize_prm: false,
             metadata_garbage: false,
@@ -422,7 +425,10 @@ async fn well_known(st: &McpOAuthState, path: &str) -> Resp {
     let base = &cfg.as_origin;
     let mut v = json!({
         "issuer": cfg.issuer(),
-        "authorization_endpoint": format!("{base}/oauth/authorize"),
+        "authorization_endpoint": cfg
+            .authorization_endpoint_override
+            .clone()
+            .unwrap_or_else(|| format!("{base}/oauth/authorize")),
         "token_endpoint": cfg
             .token_endpoint_override
             .clone()

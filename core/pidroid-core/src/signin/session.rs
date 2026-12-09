@@ -951,8 +951,8 @@ fn mcp_authorize_url(
 
 /// `url`'s host as an approval card names it: ASCII (punycode for any non-ASCII name, so a
 /// mixed-script look-alike shows as `xn--…`), then `:<port>` when the URL gives a port that is
-/// not the scheme's default.
-fn shown_host(url: &url::Url) -> String {
+/// not the scheme's default. The stored sign-in keeps it ([`crate::mcp::oauth::McpMeta`]).
+pub(crate) fn shown_host(url: &url::Url) -> String {
     let host = url.host_str().unwrap_or_default();
     match url.port() {
         Some(port) => format!("{host}:{port}"),
