@@ -229,8 +229,9 @@ export class McpConnection {
       // Rust's answer arrives: the agent gets the sign-in text either way.
       if (this.closed && this.asking !== undefined) await this.asking.catch(() => undefined);
       // Or before the transport asked at all: egress marks a 403 `insufficient_scope` itself, so Rust's nudge can
-      // close the connection before the 403 reaches `onUnauthorized` (review I1). Rust answers from its own record.
-      if (this.closed && this.signInText === undefined && this.asking === undefined) await this.askAfterClose();
+      // close the connection before the 403 reaches `onUnauthorized` (review I1). Rust answers from its own record. An
+      // earlier ask on this connection (a 401 Rust renewed) does not count: the line above waited for any pending one.
+      if (this.closed && this.signInText === undefined) await this.askAfterClose();
       if (this.signInText !== undefined && (error instanceof McpSignInNeededError || this.closed)) {
         throw new McpSignInNeededError(this.signInText);
       }

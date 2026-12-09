@@ -926,3 +926,52 @@ test("insufficient_scope_gets_text_even_when_dropped_first", async () => {
   await assert.rejects(toolError(c3), /MCP connection closed/);
   assert.deepEqual(h3.asked, []);
 });
+
+test("insufficient_scope_after_earlier_renewal_gets_text_when_dropped_first", async () => {
+  // Task 11 re-review I1: an earlier ask on the same connection (a 401 that Rust renewed with `{retry: true}`) must not
+  // stop a later 403 that loses the race from asking after the close.
+  const s = mcpServer();
+  const h = fakeHost({ retry: true }, { retry: false, text: SIGN_IN_TEXT });
+  let calls = 0;
+  let c;
+  c = new m.McpConnection(entry({ auth: "oauth" }), async (input, init) => {
+    if (typeof init?.body === "string" && init.body.includes('"tools/call"')) {
+      calls++;
+      // Call 1's first request: a 401 that Rust renews; its retry succeeds.
+      if (calls === 1) return new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } });
+      // Call 2: Rust drops the server before the 403 reaches the transport.
+      if (calls === 3) {
+        await c.close();
+        return new Response(null, {
+          status: 403,
+          headers: { "www-authenticate": 'Bearer error="insufficient_scope", scope="mcp.write"' },
+        });
+      }
+    }
+    return s.fetch(input, init);
+  }, () => {}, h.ask);
+  await c.connect();
+  const toolRun = () =>
+    run(
+      m.mcpTool({
+        server: "docs",
+        tool: tool("echo"),
+        name: "mcp__docs__echo",
+        connection: c,
+        namer: m.createCallNamingFetch(async () => new Response(null, { status: 500 })),
+        saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+      }),
+      { text: "x" },
+    );
+  const first = (await toolRun()).r;
+  assert.notEqual(first.isError, true, JSON.stringify(first));
+  assert.deepEqual(h.asked, ["docs"]);
+  assert.deepEqual((await toolRun()).r, {
+    output: [{ type: "text", text: SIGN_IN_TEXT }],
+    details: { server: "docs", tool: "echo" },
+    isError: true,
+  });
+  // Asked after the close at most once more (and again by the transport only if the 403 still reaches it).
+  assert.ok(h.asked.length >= 2 && h.asked.length <= 3 && h.asked.every(x => x === "docs"), JSON.stringify(h.asked));
+});
+
