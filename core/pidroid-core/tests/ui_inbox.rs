@@ -678,18 +678,40 @@ async fn mcp_sign_in_notice_once() {
     .await
     .unwrap();
     sign_in_cards(&app, 1).await;
-    // The connect's `failed` report reached Rust.
-    within("the failure reported", async {
-        while app
-            .with_agent(async |a| a.mcp().status("docs"))
+    // The connect's `failed` report, as the runtime sends it. The runtime's own report reaches
+    // Rust only when its connect fails before the server leaves its list (the 401 takes it out
+    // of `mcp_config`); under load the list change comes first and it never does, so the test
+    // sends it. Then the runtime reads the list once more and the test waits for that: the
+    // server is gone from the runtime, so no late report of its connect lands while the test
+    // clears the state below.
+    app.with_agent(async |a| {
+        a.debug_call("agent", "mcpChanged", "[]").await.unwrap();
+        let status = json!({
+            "ext": "mcp-http",
+            "server": "docs",
+            "state": "failed",
+            "error": "MCP server requires authentication",
+            "tools": 0,
+        });
+        a.debug_host_call(
+            "mcp_status",
+            Message {
+                json: status.to_string(),
+                bufs: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        app.with_agent(async |a| a.mcp().status("docs"))
             .await
             .unwrap()
-            .is_none_or(|s| s.state != "failed")
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+            .map(|s| s.state),
+        Some("failed")
+    );
     // With the state cleared, the next 401 sets it again while the notice is still open. (Not a
     // new generation: a connect retry in flight would then answer under the old one, unrecorded.)
     app.with_agent(async |a| {
