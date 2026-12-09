@@ -227,6 +227,10 @@ pub struct SignInSession {
     /// A cancel that found the claim taken (rulings, I1): the claimed exchange's result is not
     /// stored, and the sign-in ends as this says. Set at most once.
     cancelled: OnceLock<Stop>,
+    /// Whether a stop (a cancel, the timeout, shutdown) took the claim. Set with the claim under
+    /// this lock, so a later stop that finds the claim taken knows whether a stop's end is under
+    /// way, and waits for it.
+    stop_owns: Mutex<bool>,
     tx: watch::Sender<SignInState>,
     app: Weak<App>,
     /// The core runtime: every task of the session runs there.
@@ -382,6 +386,7 @@ impl SignInSession {
             redirect_uri,
             listener: Mutex::new(Some(b.listener)),
             cancelled: OnceLock::new(),
+            stop_owns: Mutex::new(false),
             tx,
             app: p.app,
             rt: tokio::runtime::Handle::current(),
@@ -425,6 +430,7 @@ impl SignInSession {
             redirect_uri: format!("http://127.0.0.1:1{path}"),
             listener: Mutex::new(None),
             cancelled: OnceLock::new(),
+            stop_owns: Mutex::new(false),
             tx: watch::channel(SignInState::Waiting).0,
             app: Weak::new(),
             rt: tokio::runtime::Builder::new_current_thread()
@@ -485,8 +491,20 @@ impl SignInSession {
 
     /// Ends the sign-in for `stop`. The claim is taken now, before the returned future runs; a
     /// cancel that finds it taken is recorded now too.
+    ///
+    /// A cancel that finds the claim taken by another stop returns once that stop has ended the
+    /// sign-in (audited and published): shutdown right after a cancel (whose end runs on a task
+    /// of its own) then leaves nothing writing behind it. A claim the exchange took is not
+    /// waited for: the exchange still finishes on its own task.
     pub(crate) fn end(self: &Arc<Self>, stop: Stop) -> impl Future<Output = ()> + Send + 'static {
-        let owner = self.expect.try_claim();
+        let (owner, stop_owns) = {
+            let mut stop_owns = self.stop_owns.lock().unwrap_or_else(|e| e.into_inner());
+            let owner = self.expect.try_claim();
+            if owner {
+                *stop_owns = true;
+            }
+            (owner, *stop_owns)
+        };
         if !owner && stop != Stop::TimedOut {
             let _ = self.cancelled.set(stop);
         }
@@ -498,6 +516,10 @@ impl SignInSession {
                 // the timeout leaves it to the owner.
                 if stop != Stop::TimedOut {
                     me.close_listener().await;
+                    if stop_owns {
+                        let mut rx = me.tx.subscribe();
+                        let _ = rx.wait_for(SignInState::is_terminal).await;
+                    }
                 }
                 return;
             }

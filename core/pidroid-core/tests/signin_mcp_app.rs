@@ -641,6 +641,29 @@ async fn second_start_ends_first() {
     );
 }
 
+/// Shutdown right after a cancel waits for that cancel's end: when it returns, the sign-in has
+/// ended `Cancelled` and its `cancelled` audit row is written, so nothing writes to the data dir
+/// after shutdown (a restore replaces it next). Repeated: the cancel's end runs on a task of its
+/// own, and shutdown used to return before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_waits_for_a_cancel() {
+    for round in 0..5 {
+        let e = env().await;
+        add(&e.app, "s", "oauth").await;
+        let s = start(&e.app, "s").await;
+        let rx = e.app.watch_sign_in(&s.id).unwrap();
+        e.app.cancel_sign_in(&s.id, false);
+        e.app.shutdown().await.unwrap();
+        assert_eq!(*rx.borrow(), SignInState::Cancelled, "round {round}");
+        let (rows, _) = audit(e.dir.path());
+        assert_eq!(
+            rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+            ["started", "cancelled"],
+            "round {round}"
+        );
+    }
+}
+
 /// Review I3 (C14): a provider start ends an MCP start still discovering at once, rather than
 /// waiting behind its discovery budget.
 #[tokio::test(flavor = "multi_thread")]
