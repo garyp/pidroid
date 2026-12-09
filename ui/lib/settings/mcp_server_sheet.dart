@@ -67,15 +67,13 @@ class _McpServerSheetState extends State<McpServerSheet> {
     final token = _token.text;
     final editing = widget.editing;
     final clearToken = _clearToken && token.isEmpty;
-    // Until the sheet offers the choice (Task 13): a signed-in server keeps signing in, and a
-    // token given or kept means Token authentication (preflight F10).
+    // Until the sheet offers the choice (Task 13): a signed-in server keeps signing in, a
+    // token server stays one (with or without a stored token: an edit of its description
+    // changes no auth, so nothing is revoked) unless its token is removed, and a token entered
+    // makes Token authentication (preflight F10, review I2).
     final authKind = editing?.authKind == 'oauth'
         ? 'oauth'
-        : token.isNotEmpty ||
-              (!clearToken &&
-                  editing != null &&
-                  editing.authKind == 'token' &&
-                  editing.hasToken)
+        : token.isNotEmpty || (editing?.authKind == 'token' && !clearToken)
         ? 'token'
         : 'none';
     try {

@@ -504,36 +504,63 @@ async fn one_sign_in_at_a_time() {
     );
 }
 
-/// P8: a cancel while discovery waits on a stalled metadata answer ends the start with
-/// `Sign-in cancelled.` at once; nothing is registered, no session or listener exists, and the
-/// next start works.
-#[tokio::test(flavor = "multi_thread")]
-async fn cancel_during_discovery() {
-    let e = env().await;
-    add(&e.app, "s", "oauth").await;
-    e.mock
-        .arm_mcp_oauth(McpOAuthArm::StallMetadata(Duration::from_secs(30)));
-    let app = e.app.clone();
-    let t0 = Instant::now();
-    let starting = tokio::spawn(async move { app.start_mcp_sign_in("s").await });
+/// How many AS metadata requests the mock saw.
+fn as_metadata_requests(mock: &MockProvider) -> usize {
+    mock.mcp_oauth_counts()
+        .metadata_paths
+        .iter()
+        .filter(|p| p.starts_with("/.well-known/oauth-authorization-server"))
+        .count()
+}
+
+/// Waits until the mock has seen more than `before` AS metadata requests.
+async fn metadata_requested(mock: &MockProvider, before: usize) {
     within("the metadata request", async {
-        while !e
-            .mock
-            .mcp_oauth_counts()
-            .metadata_paths
-            .iter()
-            .any(|p| p.starts_with("/.well-known/oauth-authorization-server"))
-        {
+        while as_metadata_requests(mock) <= before {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
+}
+
+fn port_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn redirect_port(uri: &str) -> u16 {
+    url::Url::parse(uri).unwrap().port().unwrap()
+}
+
+/// P8: a cancel while discovery waits on a stalled metadata answer ends the start with
+/// `Sign-in cancelled.` at once; nothing is registered, no session or listener exists, and the
+/// next start works. The server has a stored DCR client, so a start that went on would bind its
+/// redirect port: that port stays free past the stall.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_during_discovery() {
+    let e = env().await;
+    add(&e.app, "s", "oauth").await;
+    assert_eq!(sign_in(&e.app, "s").await, done("s"));
+    let meta =
+        mcp::oauth::McpMeta::from_map(stored(e.dir.path(), "s").unwrap().meta.as_ref().unwrap())
+            .unwrap();
+    let port = redirect_port(&meta.redirect_uri);
+    let registered = e.mock.mcp_oauth_counts().registrations;
+    let before = as_metadata_requests(&e.mock);
+    e.mock
+        .arm_mcp_oauth(McpOAuthArm::StallMetadata(Duration::from_secs(1)));
+    let app = e.app.clone();
+    let t0 = Instant::now();
+    let starting = tokio::spawn(async move { app.start_mcp_sign_in("s").await });
+    metadata_requested(&e.mock, before).await;
     e.app.cancel_mcp_sign_in_start();
     let r = within("the cancelled start", starting).await.unwrap();
     assert_eq!(text(r), CANCELLED);
-    assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    // Past the stall: nothing went on to bind, register or exchange.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(port_free(port), "the stored client's port {port} is bound");
     let counts = e.mock.mcp_oauth_counts();
-    assert_eq!((counts.registrations, counts.exchanges), (0, 0));
+    assert_eq!((counts.registrations, counts.exchanges), (registered, 1));
     // A cancel with no start under way does nothing; the next start goes through.
     e.app.cancel_mcp_sign_in_start();
     let s = start(&e.app, "s").await;
@@ -542,9 +569,127 @@ async fn cancel_during_discovery() {
     let (rows, _) = audit(e.dir.path());
     assert_eq!(
         rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
-        ["started", "cancelled"],
+        ["started", "stored", "started", "cancelled"],
         "the cancelled start never started a session"
     );
+}
+
+/// Review I3 (C14): a second MCP start ends one still discovering with `Sign-in cancelled.`,
+/// and the second stays cancellable while it discovers in turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn second_start_ends_first() {
+    let e = env().await;
+    add(&e.app, "s", "oauth").await;
+    add(&e.app, "t", "oauth").await;
+    e.mock
+        .arm_mcp_oauth(McpOAuthArm::StallMetadata(Duration::from_secs(30)));
+    let app = e.app.clone();
+    let first = tokio::spawn(async move { app.start_mcp_sign_in("s").await });
+    metadata_requested(&e.mock, 0).await;
+    e.mock
+        .arm_mcp_oauth(McpOAuthArm::StallMetadata(Duration::from_secs(30)));
+    let app = e.app.clone();
+    let second = tokio::spawn(async move { app.start_mcp_sign_in("t").await });
+    let r = within("the first start", first).await.unwrap();
+    assert_eq!(text(r), CANCELLED);
+    metadata_requested(&e.mock, 1).await;
+    e.app.cancel_mcp_sign_in_start();
+    let r = within("the second start", second).await.unwrap();
+    assert_eq!(text(r), CANCELLED);
+    // Neither started a session; a third start goes through.
+    let s = start(&e.app, "s").await;
+    e.app.cancel_sign_in(&s.id, false);
+    e.app.shutdown().await.unwrap();
+    let (rows, _) = audit(e.dir.path());
+    assert_eq!(
+        rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+        ["started", "cancelled"]
+    );
+}
+
+/// Review I3 (C14): a provider start ends an MCP start still discovering at once, rather than
+/// waiting behind its discovery budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_start_ends_mcp_discovery() {
+    let e = env().await;
+    add(&e.app, "s", "oauth").await;
+    e.mock
+        .arm_mcp_oauth(McpOAuthArm::StallMetadata(Duration::from_secs(30)));
+    let app = e.app.clone();
+    let mcp_start = tokio::spawn(async move { app.start_mcp_sign_in("s").await });
+    metadata_requested(&e.mock, 0).await;
+    let t0 = Instant::now();
+    let p = within(
+        "provider",
+        e.app.start_sign_in("openrouter", "openrouter_oauth"),
+    )
+    .await
+    .unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    let r = within("the MCP start", mcp_start).await.unwrap();
+    assert_eq!(text(r), CANCELLED);
+    let mut rx = e.app.watch_sign_in(&p.id).unwrap();
+    assert_eq!(*rx.borrow_and_update(), SignInState::Waiting);
+    e.app.cancel_sign_in(&p.id, false);
+    assert_eq!(end_of(&mut rx).await, SignInState::Cancelled);
+    e.app.shutdown().await.unwrap();
+}
+
+/// Review I1: a save that changes the server while its sign-in is in the browser wins. The
+/// callback's sign-in is refused (`<name> changed during the sign-in`), nothing is stored and
+/// `auth` stays as the user chose. A sign-out in between is refused too; a description edit is
+/// no change to the sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_during_sign_in() {
+    let e = env().await;
+    add(&e.app, "s", "oauth").await;
+    let mut edit = input("s", "none");
+    edit.original_name = Some("s".into());
+
+    // oauth → None while in the browser.
+    let s = start(&e.app, "s").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    within("save", e.app.save_mcp_server(edit.clone()))
+        .await
+        .unwrap();
+    let (status, _) = get(&href).await;
+    assert_eq!(status, 502);
+    assert_eq!(
+        end_of(&mut rx).await,
+        failed("s changed during the sign-in")
+    );
+    assert_eq!(e.mock.mcp_oauth_counts().exchanges, 1);
+    assert!(stored(e.dir.path(), "s").is_none());
+    assert_eq!(auth_of(e.dir.path(), "s"), None);
+    assert_eq!(one(&e.app, "s").await.auth_kind, "none");
+
+    // A sign-out while a second sign-in is in the browser.
+    assert_eq!(sign_in(&e.app, "s").await, done("s"));
+    let s = start(&e.app, "s").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    within("sign out", e.app.sign_out_mcp_server("s"))
+        .await
+        .unwrap();
+    get(&href).await;
+    assert_eq!(
+        end_of(&mut rx).await,
+        failed("s changed during the sign-in")
+    );
+    assert!(stored(e.dir.path(), "s").is_none());
+
+    // A description edit is not a change to the sign-in.
+    let s = start(&e.app, "s").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
+    let href = allow(&s).await;
+    edit.auth_kind = "oauth".into();
+    edit.description = "Docs".into();
+    within("save", e.app.save_mcp_server(edit)).await.unwrap();
+    get(&href).await;
+    assert_eq!(end_of(&mut rx).await, done("s"));
+    assert!(stored(e.dir.path(), "s").is_some());
+    e.app.shutdown().await.unwrap();
 }
 
 /// D13: an authorization response whose `iss` names another sign-in service ends the sign-in
@@ -679,8 +824,11 @@ async fn no_token_exposure() {
     seen.extend(texts);
     seen.extend(LOGS.lock().unwrap().iter().cloned());
     let o = stored(e.dir.path(), "s").unwrap();
+    let verifier = e.mock.mcp_oauth_counts().last_code_verifier.unwrap();
+    assert!(verifier.len() >= 43, "a PKCE verifier");
     for text in &seen {
         for needle in [
+            verifier.as_str(),
             "mcp-access-",
             "mcp-refresh-",
             "mcp-code-",

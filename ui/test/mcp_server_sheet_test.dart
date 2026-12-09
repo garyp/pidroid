@@ -89,6 +89,16 @@ void main() {
     );
   });
 
+  testWidgets('auth_kind_token_kept_without_stored_token', (tester) async {
+    // A `token-needed` server (Token, nothing stored) edited for its description only stays
+    // a token server (review I2): no auth change, so its grants stay.
+    final edit = await save(
+      tester,
+      server('ok', authKind: 'token', state: 'token-needed'),
+    );
+    expect(edit, allOf(contains('kind: token,'), contains('clear: false')));
+  });
+
   testWidgets('auth_kind_none_when_token_removed', (tester) async {
     expect(
       await save(tester, server('ok', hasToken: true), remove: true),

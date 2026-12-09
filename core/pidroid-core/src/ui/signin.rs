@@ -65,6 +65,9 @@ impl App {
                 )))
             }
         };
+        // C14: a new start ends a running one, an MCP start still discovering included (review
+        // I3), so this never waits behind its discovery.
+        self.cancel_mcp_sign_in_start();
         let _start = self.sign_in_start.lock().await;
         self.end_sign_in().await;
         let install_id = match m.client_id {
@@ -288,18 +291,24 @@ impl App {
     /// pair and `state`, expects the discovered issuer's `iss`, and its timeout is armed. The
     /// start is audited `started`.
     ///
-    /// [`App::cancel_mcp_sign_in_start`] ends it before the session exists with
-    /// `Sign-in cancelled.`; a failure is `Sign-in failed: <reason>` (design Copy). `invalid` for
+    /// [`App::cancel_mcp_sign_in_start`], a later MCP start or a provider start ends it before
+    /// the session exists with `Sign-in cancelled.`; a failure is `Sign-in failed: <reason>` (design Copy). `invalid` for
     /// an unknown server or one that does not sign in. The URL is never logged.
     pub async fn start_mcp_sign_in(
         self: &Arc<Self>,
         server: &str,
     ) -> Result<SignInStart, AppError> {
         let cancel = Arc::new(tokio::sync::Notify::new());
-        *self
+        // C14: a start still discovering ends with `Sign-in cancelled.` (review I3); its
+        // handle is replaced in one step, so every running start stays cancellable.
+        let earlier = self
             .mcp_start_cancel
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(cancel.clone());
+        if let Some(earlier) = earlier {
+            earlier.notify_one();
+        }
         let cancelled = || AppError::Failed(START_CANCELLED.into());
         let started = async {
             let _start = tokio::select! {
@@ -312,20 +321,36 @@ impl App {
                 () = cancel.notified() => return Err(cancelled()),
                 r = self.prepare_mcp_sign_in(server) => r?,
             };
-            // From here on the session exists: a cancel goes through `cancel_sign_in`.
-            Ok(self.begin_mcp_sign_in(bound, params).await)
+            if !self.mcp_start_is(&cancel, false) {
+                return Err(cancelled());
+            }
+            let start = self.begin_mcp_sign_in(bound, params).await;
+            // A cancel (or a later start, or shutdown) that came while the session began ends
+            // it here (review M2): from the slot's clearing on, a cancel goes through
+            // `cancel_sign_in` with the id this returns.
+            if !self.mcp_start_is(&cancel, true) {
+                self.cancel_sign_in(&start.id, false);
+                return Err(cancelled());
+            }
+            Ok(start)
         }
         .await;
-        {
-            let mut slot = self
-                .mcp_start_cancel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
-                *slot = None;
-            }
-        }
+        self.mcp_start_is(&cancel, true);
         started
+    }
+
+    /// Whether `cancel` is still the running MCP start's handle (no cancel, later start or
+    /// shutdown took it); with `clear`, the slot is then emptied.
+    fn mcp_start_is(&self, cancel: &Arc<tokio::sync::Notify>, clear: bool) -> bool {
+        let mut slot = self
+            .mcp_start_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ours = slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, cancel));
+        if ours && clear {
+            *slot = None;
+        }
+        ours
     }
 
     /// Cancels an MCP sign-in start still finding the server's sign-in page or registering
@@ -478,6 +503,10 @@ impl App {
     /// (preflight F6: not a save, so the grants and the read-only opt-in stay). Then the
     /// generation bumps (D17), a running agent is told and Settings is published.
     ///
+    /// The server must still be as the sign-in found it: its URL, its client and its generation
+    /// (any save of its auth, URL or reach, or a sign-out, bumps it). Else `Failed("<name> changed
+    /// during the sign-in")`, which the session shows as its reason.
+    ///
     /// `cancelled` is read right before the writes with no `.await` between: `Ok(false)`, nothing
     /// stored. `Ok(true)`: stored.
     pub(crate) async fn store_mcp_sign_in(
@@ -498,10 +527,17 @@ impl App {
                 Some(McpAuth::OAuth { client_id }) => client_id.as_deref() == plan.preset(),
                 Some(_) => false,
             };
-            if s.url.as_deref() != Some(plan.url.as_str()) || !same_client {
-                return Err(
-                    McpError::Invalid(format!("{} changed during the sign-in", s.name)).into(),
-                );
+            // Any save that changes the server's auth, URL or reach (or a sign-out) bumps its
+            // generation under this lock (`McpState::forget`, `bump_auth`): the user's choice
+            // made while the sign-in was in the browser wins (review I1).
+            if s.url.as_deref() != Some(plan.url.as_str())
+                || !same_client
+                || self.mcp_state.generation(&plan.server) != plan.generation
+            {
+                return Err(AppError::Failed(format!(
+                    "{} changed during the sign-in",
+                    s.name
+                )));
             }
             let binding = mcp::binding(&McpServer {
                 auth: Some(McpAuth::OAuth { client_id: None }),

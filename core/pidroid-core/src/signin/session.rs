@@ -48,7 +48,7 @@ use super::listener::{
 };
 use super::pkce::{ct_eq, pkce, random_token, uuid_v4};
 use super::READ_TIMEOUT;
-use crate::app::App;
+use crate::app::{App, AppError};
 #[cfg(doc)]
 use crate::egress::auth_http::AuthHttp;
 use crate::egress::auth_http::{AuthBody, AuthScope};
@@ -749,7 +749,11 @@ impl SignInSession {
         };
         stored.map_err(|e| {
             log::warn!(target: "pidroid::signin", "storing a sign-in: {e}");
-            NOT_STORED.to_owned()
+            match e {
+                // The user's text (an MCP server changed during the sign-in).
+                AppError::Failed(reason) => reason,
+                _ => NOT_STORED.to_owned(),
+            }
         })
     }
 

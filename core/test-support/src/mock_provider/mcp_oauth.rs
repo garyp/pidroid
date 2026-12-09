@@ -219,6 +219,9 @@ pub struct McpOAuthCounts {
     pub last_registration: Option<Value>,
     /// The last token request's form, `code`, `code_verifier` and `refresh_token` as `<set>`.
     pub last_token_form: Option<HashMap<String, String>>,
+    /// The last token request's `code_verifier` itself, for a test that scans what the core
+    /// shows for it (Phase 5 Task 8 review: the token-exposure scan).
+    pub last_code_verifier: Option<String>,
     /// The headers (lowercase names) of the last discovery request: a `/.well-known/` path or an
     /// `/oauth/test/` route.
     pub last_discovery_headers: Option<HashMap<String, String>>,
@@ -580,6 +583,9 @@ async fn token(st: &McpOAuthState, body: &str) -> Resp {
             "authorization_code" => s.counts.exchanges += 1,
             "refresh_token" => s.counts.refreshes += 1,
             _ => {}
+        }
+        if let Some(v) = f.get("code_verifier") {
+            s.counts.last_code_verifier = Some(v.clone());
         }
         let mut shown = f.clone();
         for k in ["code", "code_verifier", "refresh_token"] {
