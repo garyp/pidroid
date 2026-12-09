@@ -463,6 +463,10 @@ name = "signin_exchange"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "signin_mcp_http"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "signin_app"
 required-features = ["test-hooks"]
 

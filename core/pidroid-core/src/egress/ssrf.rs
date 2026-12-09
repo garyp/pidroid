@@ -3,7 +3,7 @@
 //! Two parts, because reqwest never calls a resolver for an IP-literal URL:
 //! - IP literals are checked by egress `send` on the connect URL of every hop;
 //! - hostnames go through [`SsrfResolver`], which drops every blocked address except loopback
-//!   for the name `localhost`.
+//!   for the name `localhost` ([`SsrfResolver::strict`]: no exception).
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -105,6 +105,8 @@ pub(crate) struct SsrfResolver {
     overrides: Arc<RwLock<HashMap<String, VecDeque<Vec<IpAddr>>>>>,
     /// `false` only for [`Self::unfiltered`]: blocked addresses are kept.
     filter: bool,
+    /// Whether the name `localhost` keeps its loopback addresses; `false` for [`Self::strict`].
+    localhost: bool,
 }
 
 impl SsrfResolver {
@@ -125,6 +127,16 @@ impl SsrfResolver {
         Self {
             overrides: Arc::new(RwLock::new(map)),
             filter: true,
+            localhost: true,
+        }
+    }
+
+    /// Like [`Self::new`], without the `localhost` exception: every blocked address is dropped,
+    /// whatever the name. For the MCP sign-in client (Phase 5 design "Auth requests and SSRF").
+    pub(crate) fn strict(overrides: Vec<(String, IpAddr)>) -> Self {
+        Self {
+            localhost: false,
+            ..Self::new(overrides)
         }
     }
 
@@ -135,6 +147,7 @@ impl SsrfResolver {
         Self {
             overrides: self.overrides.clone(),
             filter: false,
+            localhost: self.localhost,
         }
     }
 
@@ -181,8 +194,13 @@ impl SsrfResolver {
 }
 
 /// The addresses of `host` that may be connected to, or the first blocked one if none may.
-fn filter(host: &str, addrs: Vec<IpAddr>) -> Result<Vec<IpAddr>, SsrfBlockedError> {
-    let localhost = host.eq_ignore_ascii_case("localhost");
+/// `localhost_exception`: the name `localhost` keeps its loopback addresses.
+fn filter(
+    host: &str,
+    addrs: Vec<IpAddr>,
+    localhost_exception: bool,
+) -> Result<Vec<IpAddr>, SsrfBlockedError> {
+    let localhost = localhost_exception && host.eq_ignore_ascii_case("localhost");
     let (ok, blocked): (Vec<IpAddr>, Vec<IpAddr>) = addrs
         .into_iter()
         .partition(|ip| !is_blocked(*ip) || (localhost && ip.is_loopback()));
@@ -202,7 +220,7 @@ impl Resolve for SsrfResolver {
         Box::pin(async move {
             let addrs = resolver.lookup(&host).await?;
             let ok = if resolver.filter {
-                filter(&host, addrs)?
+                filter(&host, addrs, resolver.localhost)?
             } else {
                 addrs
             };
@@ -285,14 +303,24 @@ mod tests {
     #[test]
     fn filter_keeps_loopback_only_for_localhost() {
         let lo = vec![ip("127.0.0.1"), ip("::1")];
-        assert_eq!(filter("localhost", lo.clone()).unwrap(), lo);
-        assert_eq!(filter("LocalHost", lo.clone()).unwrap(), lo);
-        let e = filter("localhost", vec![ip("10.0.0.1")]).unwrap_err();
+        assert_eq!(filter("localhost", lo.clone(), true).unwrap(), lo);
+        assert_eq!(filter("LocalHost", lo.clone(), true).unwrap(), lo);
+        let e = filter("localhost", vec![ip("10.0.0.1")], true).unwrap_err();
         assert_eq!(e.to_string(), "localhost -> 10.0.0.1");
-        let e = filter("rebind.test", vec![ip("127.0.0.1")]).unwrap_err();
+        let e = filter("rebind.test", vec![ip("127.0.0.1")], true).unwrap_err();
         assert_eq!(e.to_string(), "rebind.test -> 127.0.0.1");
         assert_eq!(
-            filter("mixed.test", vec![ip("10.0.0.1"), ip("1.1.1.1")]).unwrap(),
+            filter("mixed.test", vec![ip("10.0.0.1"), ip("1.1.1.1")], true).unwrap(),
+            vec![ip("1.1.1.1")]
+        );
+    }
+
+    #[test]
+    fn strict_filter_has_no_localhost_exception() {
+        let e = filter("localhost", vec![ip("127.0.0.1"), ip("::1")], false).unwrap_err();
+        assert_eq!(e.to_string(), "localhost -> 127.0.0.1");
+        assert_eq!(
+            filter("LocalHost", vec![ip("127.0.0.1"), ip("1.1.1.1")], false).unwrap(),
             vec![ip("1.1.1.1")]
         );
     }
