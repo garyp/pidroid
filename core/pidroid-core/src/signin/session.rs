@@ -779,7 +779,8 @@ impl SignInSession {
         })
     }
 
-    /// Audits the end, publishes `state` and leaves the app's slot.
+    /// Audits the end, leaves the app's slot and publishes `state`: a watcher that sees the end
+    /// finds the id unknown.
     async fn ended(&self, state: SignInState, outcome: &str) {
         let app = self.app.upgrade();
         if let Some(app) = &app {
@@ -795,10 +796,10 @@ impl SignInSession {
             Target::Mcp(plan) => plan.server.as_str(),
         };
         log::info!(target: "pidroid::signin", "sign-in to {who} ended: {outcome}");
-        self.tx.send_replace(state);
         if let Some(app) = app {
             app.sign_in_ended(&self.id);
         }
+        self.tx.send_replace(state);
     }
 
     fn take_listener(&self) -> Option<Listener> {
