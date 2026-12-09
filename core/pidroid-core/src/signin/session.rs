@@ -52,7 +52,7 @@ use crate::app::{App, AppError};
 #[cfg(doc)]
 use crate::egress::auth_http::AuthHttp;
 use crate::egress::auth_http::{AuthBody, AuthScope};
-use crate::mcp::oauth::discovery::SignInFail;
+use crate::mcp::oauth::discovery::{Discovered, SignInFail};
 use crate::mcp::oauth::token::{parse_token_answer, TokenFail};
 use crate::mcp::oauth::{McpPlan, MCP_OAUTH_METHOD};
 use crate::providers::builtin::{BuiltinProvider, OAuthMethod, OAuthResult};
@@ -262,24 +262,27 @@ impl fmt::Debug for SignInSession {
 }
 
 impl SignInSession {
-    /// Generates the sign-in's secrets, binds its listener and builds its authorize URL. A bind
-    /// failure is returned as is. Call on the core runtime.
+    /// A built-in provider's sign-in: generates its secrets, binds its listener and builds its
+    /// authorize URL. A bind failure is returned as is. Call on the core runtime. An MCP sign-in
+    /// binds first ([`Self::bind_mcp`]: DCR needs the port) and starts with
+    /// [`Self::start_bound`]; it is refused here.
     pub(crate) async fn start(p: Params) -> std::io::Result<(Arc<Self>, SignInStart)> {
-        let bound = match &p.target {
-            Target::Provider { provider, method } => {
-                let siwc = method.client_id.is_some();
-                let suffix = method.redirect.random_suffix.then(uuid_v4);
-                let path = format!(
-                    "{}{}",
-                    method.redirect.path,
-                    suffix.as_deref().unwrap_or("")
-                );
-                let (state, nonce) = (siwc.then(random_token), siwc.then(random_token));
-                let name = provider.name.to_owned();
-                Self::bind(p.port, path, state, nonce, siwc, None, name, suffix).await?
-            }
-            Target::Mcp(plan) => Self::bind_mcp(p.port, &plan.server, iss_rule(plan)).await?,
+        let Target::Provider { provider, method } = &p.target else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "an MCP sign-in binds with bind_mcp",
+            ));
         };
+        let siwc = method.client_id.is_some();
+        let suffix = method.redirect.random_suffix.then(uuid_v4);
+        let path = format!(
+            "{}{}",
+            method.redirect.path,
+            suffix.as_deref().unwrap_or("")
+        );
+        let (state, nonce) = (siwc.then(random_token), siwc.then(random_token));
+        let name = provider.name.to_owned();
+        let bound = Self::bind(p.port, path, state, nonce, siwc, None, name, suffix).await?;
         Ok(Self::start_bound(bound, p))
     }
 
@@ -888,10 +891,10 @@ fn authorize_url(
 
 /// The `iss` rule of an MCP sign-in (design "The `iss` check"): the issuer discovery recorded,
 /// and whether its metadata says the authorization response carries `iss`.
-pub(crate) fn iss_rule(plan: &McpPlan) -> IssRule {
+pub(crate) fn iss_rule(discovered: &Discovered) -> IssRule {
     IssRule {
-        expected: plan.discovered.issuer.clone(),
-        advertised: plan.discovered.metadata.iss_supported,
+        expected: discovered.issuer.clone(),
+        advertised: discovered.metadata.iss_supported,
     }
 }
 

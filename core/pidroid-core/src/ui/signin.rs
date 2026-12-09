@@ -28,9 +28,8 @@ use crate::providers::custom::CustomStore;
 use crate::providers::{builtin, method_binding};
 use crate::secrets::Credential;
 use crate::signin::install_id;
-use crate::signin::listener::IssRule;
 use crate::signin::session::{
-    Bound, Params, SignInSession, SignInStart, SignInState, Stop, Target,
+    iss_rule, Bound, Params, SignInSession, SignInStart, SignInState, Stop, Target,
 };
 
 /// How often a busy fixed port is tried in all, [`BIND_RETRY`] apart (about 1 s).
@@ -433,10 +432,7 @@ impl App {
         )
         .await
         .map_err(fail)?;
-        let rule = IssRule {
-            expected: discovered.issuer.clone(),
-            advertised: discovered.metadata.iss_supported,
-        };
+        let rule = iss_rule(&discovered);
         // P10: the listener binds before DCR, which registers its exact redirect URI.
         let reuse = reusable_port(stored.as_ref(), &discovered.issuer);
         let bound = match SignInSession::bind_mcp(reuse.unwrap_or(0), &name, rule.clone()).await {
