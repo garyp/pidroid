@@ -149,14 +149,19 @@ impl App {
 
     /// Ends the running sign-in, if any, as cancelled (a new start, shutdown): its listener is
     /// closed when this returns.
+    ///
+    /// The end runs on a task of its own, and the session stays in the slot until it has ended
+    /// ([`App::sign_in_ended`]): a caller dropped halfway (an MCP start cancelled while it ends
+    /// the running sign-in, review I1) leaves the end to finish, and shutdown's own call still
+    /// finds the session and waits for that end.
     pub(crate) async fn end_sign_in(&self) {
         let session = self
             .sign_in
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
+            .clone();
         if let Some(session) = session {
-            session.end(Stop::Cancelled).await;
+            let _ = tokio::spawn(session.end(Stop::Cancelled)).await;
         }
     }
 

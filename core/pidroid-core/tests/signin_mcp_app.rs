@@ -666,6 +666,33 @@ async fn shutdown_waits_for_a_cancel() {
     }
 }
 
+/// Task 12 review I1: a cancel (here shutdown's) that reaches an MCP start while it is ending
+/// the running sign-in does not drop that end halfway: when shutdown returns, the running
+/// sign-in has ended `Cancelled` and its `cancelled` row is written. The window is a few
+/// milliseconds, so the shutdown comes at a range of delays after the second start, over many
+/// rounds (stress-backed: run it with `--stress-count` to be sure).
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_while_a_start_ends_the_running_one() {
+    for round in 0..20u64 {
+        let e = env().await;
+        add(&e.app, "s", "oauth").await;
+        add(&e.app, "t", "oauth").await;
+        let s = start(&e.app, "s").await;
+        let rx = e.app.watch_sign_in(&s.id).unwrap();
+        let app = e.app.clone();
+        let second = tokio::spawn(async move { app.start_mcp_sign_in("t").await });
+        tokio::time::sleep(Duration::from_micros(round * 150)).await;
+        within("shutdown", e.app.shutdown()).await.unwrap();
+        let _ = within("the second start", second).await;
+        assert_eq!(*rx.borrow(), SignInState::Cancelled, "round {round}");
+        let (rows, _) = audit(e.dir.path());
+        assert!(
+            rows.iter().any(|r| r.0 == "s" && r.1 == "cancelled"),
+            "round {round}: {rows:?}"
+        );
+    }
+}
+
 /// Review I3 (C14): a provider start ends an MCP start still discovering at once, rather than
 /// waiting behind its discovery budget.
 #[tokio::test(flavor = "multi_thread")]
