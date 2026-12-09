@@ -380,7 +380,7 @@ impl App {
             return Err(McpError::Invalid(format!("{} does not sign in", s.name)).into());
         }
         keys.remove_token(&mcp::secret_name(&s.name))?;
-        self.mcp_state.bump_auth(&s.name);
+        self.mcp_state.bump_auth(&s.name, None);
         self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&store, &keys)?;
         log::info!(target: "pidroid::signin", "signed out of MCP server {}", s.name);
@@ -573,13 +573,18 @@ impl App {
             keys.put_credential(binding, credential)?;
             store
         };
-        self.mcp_state.bump_auth(&plan.server);
+        // The server's auth kind (`null` → `oauth`) reaches `McpState` before the new
+        // generation, so no 401 under that generation is read as an `auth: null` server's
+        // (review I1); the bump and `SignedIn` are one step.
+        self.apply_servers(&store.servers());
         self.mcp_state
-            .set_auth_state(&plan.server, Some(mcp::McpAuthState::SignedIn));
-        if let Err(e) = mcp::dismiss_sign_in_notices(keys.policy(), &plan.server) {
+            .bump_auth(&plan.server, Some(mcp::McpAuthState::SignedIn));
+        if let Err(e) = self
+            .mcp_state
+            .dismiss_sign_in_notices(keys.policy(), &plan.server)
+        {
             log::warn!(target: "pidroid::signin", "{}: could not dismiss the sign-in notice: {e}", plan.server);
         }
-        self.apply_servers(&store.servers());
         self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&store, &keys)?;
         Ok(true)

@@ -2328,6 +2328,88 @@ mod lifecycle {
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
+    /// Task 9 amendment (fix round 1, I2): an Anytype 401, even one with a Bearer challenge,
+    /// is never a sign-in need. Egress records no challenge, the server never turns
+    /// `NeedsSignIn`, no `McpSignInNeeded` notice is filed, and the link reconnects through the
+    /// bridge as before. A challenge handed to `McpState` directly is refused too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unauthorized_is_not_a_sign_in_need() {
+        use pidroid_core::mcp::oauth::rules::Challenge;
+        use pidroid_core::mcp::{McpState, RecordedChallenge};
+        let dir = tempfile::tempdir().unwrap();
+        let a = McpTestServer::start(McpTestConfig {
+            tools: small_tools(),
+            session: true,
+            require_bearer: Some(KEY.into()),
+            reject_origin: true,
+            path: Some("/mcp/small".into()),
+            challenge: Some(
+                "Bearer resource_metadata=\"https://anytype.test/.well-known/oauth-protected-resource\""
+                    .into(),
+            ),
+            ..Default::default()
+        })
+        .await;
+        let b = strict_server(KEY).await;
+        let host = FakeAnytypeHost::new();
+        host.script(code::OK, Some(&a.origin()), Some(KEY));
+        let model = model(&[]).await;
+        let mut state: Option<Arc<McpState>> = None;
+        let (app, link) = app_with(dir.path(), &model, &host, |cfg| {
+            cfg.debug_mcp_off = true;
+            state = Some(cfg.mcp.clone());
+        });
+        let state = state.unwrap();
+        app.set_ui_visible(true);
+        start(&app).await;
+        add(&app).await;
+        let port = ready(&link).await;
+        let told = nudges(&app).await;
+        host.script(code::OK, Some(&b.origin()), Some(KEY));
+        a.set_bearer(Some("other".into()));
+        let url = endpoint(port, "small").to_string();
+        let got = post(&app, &url, &rpc(2, "ping")).await;
+        assert_eq!(got, Err(RECONNECTING.to_string()));
+        // The 401 (with its Bearer challenge) reached egress.
+        assert!(
+            !a.requests().is_empty(),
+            "the ping never reached the server"
+        );
+        // A bridge reconnect, as for any Anytype 401.
+        assert!(!has_key(&app).await, "the key outlived the 401");
+        assert_eq!(ready(&link).await, b.port());
+        eventually_async("mcpChanged", || async { nudges(&app).await > told }).await;
+        // Never a sign-in need.
+        assert_eq!(state.challenge(NAME), None, "an Anytype 401 was recorded");
+        assert_eq!(state.auth_state(NAME), None);
+        assert_eq!(notices(&app, NoticeKind::McpSignInNeeded).await, 0);
+        let shown = one(&app).await;
+        assert_eq!(shown.sign_in_need, None);
+        // The second layer: `McpState` refuses an Anytype challenge handed to it directly.
+        state.record_challenge(
+            NAME,
+            RecordedChallenge {
+                status: 401,
+                challenge: Challenge {
+                    bearer: true,
+                    ..Challenge::default()
+                },
+                token_hash: None,
+                generation: state.generation(NAME),
+                at_ms: 1,
+            },
+        );
+        assert_eq!(state.challenge(NAME), None);
+        assert_eq!(state.auth_state(NAME), None);
+        assert_eq!(notices(&app, NoticeKind::McpSignInNeeded).await, 0);
+        // The new endpoint serves with the key.
+        let (status, text) = post(&app, endpoint(b.port(), "small").as_str(), &init())
+            .await
+            .unwrap();
+        assert_eq!(status, 200, "{text}");
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+
     /// A refused connection at the endpoint drops the key; the link reconnects.
     #[tokio::test(flavor = "multi_thread")]
     async fn refused_connect_reconnects() {

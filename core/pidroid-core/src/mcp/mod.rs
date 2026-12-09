@@ -198,7 +198,7 @@ impl AuthKind {
 }
 
 /// Files server `server`'s `McpSignInNeeded` notice `{server, need}` in `policy`, unless one is
-/// open for it.
+/// open for it. The caller holds [`McpState::sign_in_notices`].
 fn file_sign_in_notice(
     policy: &PolicyStore,
     server: &str,
@@ -218,7 +218,7 @@ fn file_sign_in_notice(
 }
 
 /// Dismisses server `server`'s open `McpSignInNeeded` notices (it signed in).
-pub(crate) fn dismiss_sign_in_notices(
+fn dismiss_sign_in_notices(
     policy: &PolicyStore,
     server: &str,
 ) -> Result<(), crate::policy::PolicyError> {
@@ -467,6 +467,11 @@ impl Watch {
     }
 }
 
+/// Test-only: a hook [`McpState::debug_after_bump_auth`] runs after each sign-in bump, with
+/// the server's name.
+#[cfg(feature = "test-hooks")]
+pub type BumpHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What Rust knows of the configured servers while the process runs, one per
 /// [`crate::app::App`] (shared with each agent it starts, through
 /// [`crate::agent::AgentConfig::mcp`], and so with egress): every configured server's
@@ -489,6 +494,13 @@ pub struct McpState {
     /// Bumped on every status change, running or not, and endpoint change: Settings' state
     /// lines follow it ([`crate::app::App`]).
     changes: watch::Sender<u64>,
+    /// Held across each `McpSignInNeeded` notice's check and add, and its dismissal, so two
+    /// changes into `NeedsSignIn` never both file one (review M3). Taken with no other lock of
+    /// this state held.
+    sign_in_notices: Mutex<()>,
+    /// Test-only: runs after [`Self::bump_auth`] has bumped and set the state.
+    #[cfg(feature = "test-hooks")]
+    after_bump_auth: Mutex<Option<BumpHook>>,
 }
 
 impl Default for McpState {
@@ -497,6 +509,9 @@ impl Default for McpState {
             inner: Mutex::default(),
             store: Mutex::default(),
             changes: watch::Sender::new(0),
+            sign_in_notices: Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            after_bump_auth: Mutex::default(),
         }
     }
 }
@@ -1295,11 +1310,52 @@ impl McpState {
 
     /// A sign-in to `server` was stored or signed out (Phase 5 D17, preflight F12): a new
     /// generation, so answers in flight are not recorded and the next `tools/list` is compared
-    /// with the pins again. Unlike [`Self::forget`], what was observed and the read-only set stay
-    /// until that answer.
-    pub(crate) fn bump_auth(&self, server: &str) {
-        self.lock().bump(server);
+    /// with the pins again, and the sign-in state `state` (`SignedIn` after a sign-in), set
+    /// under the same lock, so no 401 of the new generation lands between them. Unlike
+    /// [`Self::forget`], what was observed and the read-only set stay until that answer. The
+    /// caller replaces the servers ([`Self::replace_servers`]) first, so the new generation is
+    /// read with the server's new auth kind.
+    pub(crate) fn bump_auth(&self, server: &str, state: Option<McpAuthState>) {
+        let mut inner = self.lock();
+        inner.bump(server);
+        inner.set_auth(server, state);
+        drop(inner);
         self.changed();
+        #[cfg(feature = "test-hooks")]
+        {
+            let hook = self
+                .after_bump_auth
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(hook) = hook {
+                hook(server);
+            }
+        }
+    }
+
+    /// Test-only: `hook` runs after every [`Self::bump_auth`] (a sign-in stored, a sign-out),
+    /// once the new generation and state are set and before the caller goes on.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_after_bump_auth(&self, hook: Option<BumpHook>) {
+        *self
+            .after_bump_auth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// Dismisses server `server`'s open `McpSignInNeeded` notices in `policy` (it signed in),
+    /// serialized with their filing.
+    pub(crate) fn dismiss_sign_in_notices(
+        &self,
+        policy: &PolicyStore,
+        server: &str,
+    ) -> Result<(), crate::policy::PolicyError> {
+        let _notices = self
+            .sign_in_notices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        dismiss_sign_in_notices(policy, server)
     }
 
     /// Records challenge `rec` that egress read on `server`'s endpoint hop (a 401, or a 403
@@ -1354,7 +1410,7 @@ impl McpState {
 
     /// Sets `server`'s sign-in state, and tells the watchers. A change into `NeedsSignIn` while
     /// an agent runs files one `McpSignInNeeded` notice `{server, need}`, unless one is open for
-    /// the server. A sign-in dismisses it ([`dismiss_sign_in_notices`]).
+    /// the server. A sign-in dismisses it ([`Self::dismiss_sign_in_notices`]).
     pub fn set_auth_state(&self, server: &str, state: Option<McpAuthState>) {
         let inner = self.lock();
         self.set_auth_locked(inner, server, state);
@@ -1370,6 +1426,10 @@ impl McpState {
         let policy = inner.running.then(|| inner.sink.policy.clone());
         drop(inner);
         if let (Some(need), Some(policy)) = (into, policy.and_then(|p| p.upgrade())) {
+            let _notices = self
+                .sign_in_notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Err(e) = file_sign_in_notice(&policy, server, need) {
                 log::warn!(target: "pidroid::mcp", "{server}: could not file the McpSignInNeeded notice: {e}");
             }

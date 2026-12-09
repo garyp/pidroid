@@ -1019,3 +1019,49 @@ async fn sign_in_dismisses_notice() {
     );
     e.app.shutdown().await.unwrap();
 }
+
+/// Review I1 (fix round 1): a sign-in of an `auth: null` server gives `McpState` the server's
+/// new kind (`oauth`) before its new generation. A 401 recorded right after the bump, under the
+/// new generation (a connect retry in flight), is an `oauth` server's: the server stays
+/// `SignedIn` and is not left out of `mcp_config`. The hook records it deterministically at
+/// that point.
+#[tokio::test(flavor = "multi_thread")]
+async fn kind_set_before_bump() {
+    use pidroid_core::mcp::oauth::rules::Challenge;
+    use pidroid_core::mcp::RecordedChallenge;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let e = env().await;
+    add(&e.app, "s", "none").await;
+    let state = Arc::downgrade(&e.mcp);
+    let fired = Arc::new(AtomicU32::new(0));
+    let count = fired.clone();
+    e.mcp
+        .debug_after_bump_auth(Some(Arc::new(move |server: &str| {
+            let Some(state) = state.upgrade() else { return };
+            count.fetch_add(1, Ordering::SeqCst);
+            state.record_challenge(
+                server,
+                RecordedChallenge {
+                    status: 401,
+                    challenge: Challenge {
+                        bearer: true,
+                        ..Challenge::default()
+                    },
+                    token_hash: None,
+                    generation: state.generation(server),
+                    at_ms: 1,
+                },
+            );
+        })));
+    assert_eq!(sign_in(&e.app, "s").await, done("s"));
+    e.mcp.debug_after_bump_auth(None);
+    assert_eq!(fired.load(Ordering::SeqCst), 1);
+    assert!(e.mcp.challenge("s").is_some(), "the 401 was recorded");
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    let shown = one(&e.app, "s").await;
+    assert_eq!(
+        (shown.auth_kind.as_str(), shown.sign_in_need),
+        ("oauth", None)
+    );
+    e.app.shutdown().await.unwrap();
+}

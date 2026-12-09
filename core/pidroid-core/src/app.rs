@@ -2645,7 +2645,6 @@ impl<'a> McpKeys<'a> {
         }
     }
 
-    /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).
     /// The scope granted to sign-in `name` (an MCP server's), space-separated; `None` when
     /// there is none or it records none. A store that cannot be read counts as none.
     pub(crate) fn mcp_scope(&self, name: &str) -> Option<String> {
@@ -2663,6 +2662,7 @@ impl<'a> McpKeys<'a> {
         }
     }
 
+    /// [`SecretStore::put_credential`] (through the agent, which refreshes egress).
     pub(crate) fn put_credential(
         &self,
         binding: SecretBinding,
