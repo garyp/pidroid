@@ -859,8 +859,8 @@ These are inputs and conditions the design implies but its test list does not pi
 
 ## Entry record
 
-- Mid-phase run (Task 12): *to be filled.*
-- Phase end (Task 15): *to be filled.*
+- Mid-phase run (Task 12, 2026-12-09, at 5c179f4): `scripts/test.sh` passed in 32m16s (workspace 2020 passed, remote-runtime pass 139, Flutter 486); `ui` 38 of 38 in 15m30s (J48 and J49 not yet written). Fixes: 5765417, 00e0e9e (sign-in lifecycle), 699e6ca (review round); tests 6df09b2, 5c179f4.
+- Phase end (Task 15, 2026-12-09, run.cloud API 36): `scripts/test.sh` passed at c2f0780 in 27m37s (runtime-js 320, workspace 2025 passed, remote-runtime pass 139, Flutter 508); `ui` 40 of 40 at 0aa25e8 in 17m29s, J48 and J49 included; `all` 48 of 48 at 0aa25e8 in 4m33s; `perf` 6 of 6 (`bootMs` medians source 1,078.9, bytecode 879.1, preinstalled 513.8 ms); the day's `Requests: 109 of 500`. Fixes: 2d9b01e (`RemoteFactory::last_pid`, test hooks), 0aa25e8 (`UserStop` tolerates an unreadable start record); test c2f0780 (J17 logs its count). Details in the [rulings](2026-12-07-pidroid-v2-phase5-mcp-oauth-rulings.md).
 
 ## Known gaps after Phase 5
 

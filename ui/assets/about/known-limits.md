@@ -67,6 +67,22 @@ PiDroid 2.0.
 - **A sign-in can time out while PiDroid is in the background.** Android stops PiDroid's sign-in helper after about
   three minutes. If that happens, nothing is saved; start the sign-in again.
 
+## MCP sign-in
+
+- **A server you sign in to must use https, even on your local network.** "On my local network" lets a token go to
+  a plain http server, but not a sign-in. The server's sign-in service must also use https, and it must be on the
+  public internet unless it shares the server's own address.
+- **Signing in registers PiDroid at the server's sign-in service.** Unless you enter a Client ID for the server,
+  PiDroid registers itself there as an app, and may register again on a later sign-in. PiDroid cannot remove those
+  registrations; the service's owner can.
+- **A server whose sign-in details are broken cannot be signed in to.** If a server publishes details about its
+  sign-in that PiDroid cannot read, the sign-in fails with "the sign-in service's details are not valid", even when
+  another app might still manage to sign in.
+- **A server that accepts only DPoP sign-ins shows "Not reachable".** PiDroid does not support DPoP, a way of tying
+  a token to one device, so it cannot sign in to such a server.
+- **Sign-in and renewal requests are not counted in the daily budget,** like the rest of the traffic to MCP
+  servers.
+
 ## Your phone
 
 - **PiDroid has no app lock.** Anyone who has your phone unlocked can use PiDroid and see your conversations.
