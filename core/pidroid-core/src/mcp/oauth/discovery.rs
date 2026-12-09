@@ -121,7 +121,8 @@ impl From<AuthHttpError> for SignInFail {
 /// The PRM fields discovery uses (`PMO/types.js` `parseProtectedResourceMetadata`).
 struct Prm {
     resource: String,
-    authorization_servers: Option<Vec<String>>,
+    /// Never empty.
+    authorization_servers: Vec<String>,
     scopes_supported: Option<Vec<String>>,
 }
 
@@ -179,12 +180,12 @@ pub async fn discover(
         None => canonical_resource(server),
     };
 
-    // 2. The first listed authorization server, kept as listed; with no PRM or an empty list, the
-    // origin (D5, `PMO/discovery.js` L125) without a trailing slash (P2).
-    let issuer = prm
-        .as_ref()
-        .and_then(|p| p.authorization_servers.as_ref()?.first().cloned())
-        .unwrap_or_else(|| server.origin().ascii_serialization());
+    // 2. The first listed authorization server, kept as listed; with no PRM at all (every
+    // candidate a miss), the origin (D5, `PMO/discovery.js` L125) without a trailing slash (P2).
+    let issuer = match &prm {
+        Some(p) => p.authorization_servers[0].clone(),
+        None => server.origin().ascii_serialization(),
+    };
     let issuer_url = Url::parse(&issuer).map_err(|_| SignInFail::DetailsInvalid)?;
     if issuer_url.scheme() != "https" || has_userinfo(&issuer_url) {
         return Err(SignInFail::NotContacted);
@@ -268,17 +269,17 @@ fn endpoint(v: Option<&Value>) -> Option<Url> {
 }
 
 /// `parseProtectedResourceMetadata`: an object, an http(s) `resource` (kept as listed, as
-/// `selectResource` returns it), `authorization_servers` a list of http(s) URLs,
+/// `selectResource` returns it), `authorization_servers` a non-empty list of http(s) URLs (stricter
+/// than pi-mcp, which falls back to the origin without one: the PRM MUST name one,
+/// `SPEC/authorization-server-discovery.mdx` L13–L15, and P3 falls back only on a miss),
 /// `scopes_supported` a list of strings.
 fn parse_prm(v: &Value) -> Option<Prm> {
     let o = v.as_object()?;
     let resource = o.get("resource")?.as_str()?;
     http_url(resource)?;
-    let authorization_servers = strings(o.get("authorization_servers"))?;
-    if !authorization_servers
-        .iter()
-        .flatten()
-        .all(|s| http_url(s).is_some())
+    let authorization_servers = strings(o.get("authorization_servers"))??;
+    if authorization_servers.is_empty()
+        || !authorization_servers.iter().all(|s| http_url(s).is_some())
     {
         return None;
     }

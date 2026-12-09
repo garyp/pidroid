@@ -189,6 +189,43 @@ async fn invalid_prm_fails() {
     assert_eq!(paths(&mock), [PRM_PATH]);
 }
 
+/// A PRM must name an authorization server (`SPEC/authorization-server-discovery.mdx` L13–L15):
+/// a missing, `null` or empty `authorization_servers` fails, with no fallback to the origin
+/// (P3: only a miss at every candidate falls back), although an AS answers there.
+#[tokio::test]
+async fn prm_without_authorization_servers_fails() {
+    let mock = start(McpOAuthConfig {
+        authorization_servers_override: Some(vec![]),
+        as_origin: MCP.into(),
+        ..McpOAuthConfig::default()
+    });
+    assert_eq!(run(&mock).await.unwrap_err(), SignInFail::DetailsInvalid);
+    assert_eq!(paths(&mock), [PRM_PATH]);
+    for prm in [
+        serde_json::json!({"resource": SERVER}),
+        serde_json::json!({"resource": SERVER, "authorization_servers": null}),
+    ] {
+        let ok = |body: String| {
+            vec![vec![
+                Step::Status(200),
+                Step::Header("content-type", "application/json".into()),
+                Step::Chunk(body.into_bytes()),
+                Step::End,
+            ]]
+        };
+        let scripted = ScriptedServer::start(vec![
+            (PRM_PATH, ok(prm.to_string())),
+            (AS_META, ok(serde_json::json!({"issuer": MCP}).to_string())),
+        ])
+        .await;
+        let h = Arc::new(AuthHttp::new(vec![(MCP.into(), scripted.origin())], vec![]));
+        let e = run_on(&h, SERVER, None, None).await.unwrap_err();
+        assert_eq!(e, SignInFail::DetailsInvalid, "{prm}");
+        let seen: Vec<String> = scripted.requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(seen, [PRM_PATH], "{prm}");
+    }
+}
+
 #[tokio::test]
 async fn resource_mismatch_fails() {
     for resource in [
