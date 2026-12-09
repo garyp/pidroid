@@ -469,12 +469,16 @@ class FakeGateway implements Gateway {
     return c.future;
   }
 
+  /// When false, [cancelMcpSignInStart] comes too late: the start still answers with a session
+  /// (Rust's start had already ended discovery).
+  bool cancelEndsMcpStart = true;
+
   /// Like Rust, the running start then fails with `Sign-in cancelled.`.
   @override
   void cancelMcpSignInStart() {
     calls.add('cancelMcpSignInStart');
     final c = _mcpStart;
-    if (c != null && !c.isCompleted) {
+    if (cancelEndsMcpStart && c != null && !c.isCompleted) {
       c.completeError(
         const UiError(code: 'failed', message: 'Sign-in cancelled.'),
       );

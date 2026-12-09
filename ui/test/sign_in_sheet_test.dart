@@ -373,4 +373,48 @@ void main() {
     );
     expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
   });
+
+  testWidgets('cancel_while_finding_ends_a_late_session', (tester) async {
+    final gateway = FakeGateway()
+      ..mcpSignInDelay = const Duration(seconds: 1)
+      ..cancelEndsMcpStart = false;
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(gateway.calls, contains('cancelMcpSignInStart'));
+    // The start answers with a session anyway: it is ended, never confirmed.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text(_finding), findsNothing);
+    expect(find.text(_confirm), findsNothing);
+    expect(
+      gateway.calls,
+      contains('cancelSignIn(mcp-signin-1, noBrowser: false)'),
+    );
+    expect(find.text('Sign-in cancelled.'), findsOneWidget);
+    expect(host.calls, isEmpty, reason: 'no shield, no browser');
+  });
+
+  testWidgets('no_auth_host_fails_closed', (tester) async {
+    final gateway = FakeGateway()
+      ..mcpSignInStart = const UiSignIn(
+        id: 'mcp-signin-1',
+        url: 'https://as.test/authorize',
+        providerName: 'docs',
+        methodLabel: 'Sign in',
+        expiresAtMs: 1,
+      );
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await tester.pumpAndSettle();
+    expect(find.text(_finding), findsNothing);
+    expect(find.textContaining('Sign in to docs'), findsNothing);
+    expect(
+      gateway.calls,
+      contains('cancelSignIn(mcp-signin-1, noBrowser: false)'),
+    );
+    expect(find.text(noAuthHost), findsOneWidget);
+    expect(host.calls, isEmpty, reason: 'no shield, no browser');
+  });
 }

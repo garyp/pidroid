@@ -268,6 +268,21 @@ Future<void> startMcpSignIn(
     tell(errorText(found.error!));
     return;
   }
+  if (found.cancelled) {
+    // Cancel was tapped, but the start had already made its session: end it.
+    gateway.cancelSignIn(s.id);
+    tell('Sign-in cancelled.');
+    return;
+  }
+  // The confirm sheet names the host Rust read from the authorize URL (D8, normalized as
+  // approval cards show hosts). Without it the user cannot tell where the browser goes:
+  // fail closed.
+  final authHost = s.authHost;
+  if (authHost == null || authHost.isEmpty) {
+    gateway.cancelSignIn(s.id);
+    tell(noAuthHost);
+    return;
+  }
   // Watch before the browser opens: Rust refuses an ended sign-in (M1).
   final states = watchSignInNow(gateway, s.id);
   void drop() => unawaited(states.listen(null).cancel());
@@ -278,7 +293,8 @@ Future<void> startMcpSignIn(
           useSafeArea: true,
           isDismissible: false,
           enableDrag: false,
-          builder: (_) => _ConfirmSheet(host: host, signIn: s),
+          builder: (_) =>
+              _ConfirmSheet(host: host, signIn: s, authHost: authHost),
         )
       : null;
   if (go != true) {
@@ -333,13 +349,20 @@ Future<UiSignInState> _terminalState(
   }
 }
 
-/// How the finding step ended: the started sign-in, or the start's error.
+/// What [startMcpSignIn] shows when Rust sent no sign-in host for the confirm sheet.
+const noAuthHost =
+    'Sign-in failed: PiDroid could not tell which site the sign-in page is on.';
+
+/// How the finding step ended: the started sign-in, or the start's error. [cancelled]: Cancel
+/// was tapped first (a sign-in that started anyway is ended, never confirmed).
 class _Found {
-  const _Found.started(UiSignIn this.signIn) : error = null;
-  const _Found.failed(Object this.error) : signIn = null;
+  const _Found.started(UiSignIn this.signIn, {required this.cancelled})
+    : error = null;
+  const _Found.failed(Object this.error) : signIn = null, cancelled = false;
 
   final UiSignIn? signIn;
   final Object? error;
+  final bool cancelled;
 }
 
 /// `Finding <server>'s sign-in page…` until [start] ends; it then pops with the outcome.
@@ -366,7 +389,7 @@ class _FindingSheetState extends State<_FindingSheet> {
   void initState() {
     super.initState();
     widget.start.then(
-      (s) => _end(_Found.started(s)),
+      (s) => _end(_Found.started(s, cancelled: _cancelled)),
       onError: (Object e) => _end(_Found.failed(e)),
     );
   }
@@ -419,10 +442,17 @@ class _FindingSheetState extends State<_FindingSheet> {
 /// what Rust sent (the server and the host). Pops `true` for **Continue**, `false` for
 /// **Cancel**; Back pops `null`.
 class _ConfirmSheet extends StatefulWidget {
-  const _ConfirmSheet({required this.host, required this.signIn});
+  const _ConfirmSheet({
+    required this.host,
+    required this.signIn,
+    required this.authHost,
+  });
 
   final Host host;
   final UiSignIn signIn;
+
+  /// [UiSignIn.authHost], which Rust sent.
+  final String authHost;
 
   @override
   State<_ConfirmSheet> createState() => _ConfirmSheetState();
@@ -454,12 +484,11 @@ class _ConfirmSheetState extends State<_ConfirmSheet> {
   Widget build(BuildContext context) {
     final s = widget.signIn;
     final server = s.providerName;
-    // Rust always sends an MCP sign-in's host; the URL's is the same name, un-normalized.
-    final authHost = s.authHost ?? Uri.tryParse(s.url)?.host ?? '';
+    final authHost = widget.authHost;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: ArmedButtons(
-        contentKey: (server, s.authHost),
+        contentKey: (server, authHost),
         builder: (context, armed) => Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

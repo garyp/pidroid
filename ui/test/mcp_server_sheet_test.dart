@@ -254,4 +254,49 @@ void main() {
       ),
     );
   });
+
+  // Review I1: an oauth server's `hasToken` is its sign-in, not a token to keep.
+  testWidgets('oauth_switched_to_token_shows_no_saved_token', (tester) async {
+    final gateway = FakeGateway();
+    await pumpSheet(
+      tester,
+      McpServerSheet(
+        gateway: gateway,
+        editing: server(
+          'ok',
+          hasToken: true,
+          authKind: 'oauth',
+          authHost: 'as.test',
+        ),
+      ),
+    );
+    await tester.tap(find.text('Token'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Token (optional)'), findsOneWidget);
+    expect(find.text('A token is saved'), findsNothing);
+    expect(find.text('Remove token'), findsNothing);
+    expect(find.textContaining('keep the saved token'), findsNothing);
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.last,
+      allOf(contains('kind: token,'), contains('token: null, clear: false')),
+    );
+  });
+
+  testWidgets('token_server_shows_saved_token', (tester) async {
+    await pumpSheet(
+      tester,
+      McpServerSheet(
+        gateway: FakeGateway(),
+        editing: server('ok', hasToken: true),
+      ),
+    );
+    expect(find.text('A token is saved'), findsOneWidget);
+    expect(
+      find.textContaining('Leave empty to keep the saved token.'),
+      findsOneWidget,
+    );
+  });
 }

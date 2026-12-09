@@ -107,6 +107,10 @@ class _McpServerSheetState extends State<McpServerSheet> {
   @override
   Widget build(BuildContext context) {
     final editing = widget.editing;
+    // A token is stored only for a Token server: an oauth server's `hasToken` is its sign-in,
+    // which a switch to Token replaces (Rust deletes it on save).
+    final savedToken =
+        editing != null && editing.authKind == 'token' && editing.hasToken;
     final header = _header.text.trim().isEmpty
         ? 'Authorization'
         : _header.text.trim();
@@ -164,7 +168,7 @@ class _McpServerSheetState extends State<McpServerSheet> {
               onSelectionChanged: (v) => setState(() => _auth = v.single),
             ),
             if (_auth == 'token') ...[
-              if (editing != null && editing.hasToken)
+              if (savedToken)
                 Row(
                   children: [
                     Expanded(
@@ -188,9 +192,10 @@ class _McpServerSheetState extends State<McpServerSheet> {
                 enableSuggestions: false,
                 decoration: InputDecoration(
                   labelText: 'Token (optional)',
-                  helperText:
-                      'Sent only to this server, in the $header header. '
-                      'Leave empty to keep the saved token.',
+                  helperText: savedToken
+                      ? 'Sent only to this server, in the $header header. '
+                            'Leave empty to keep the saved token.'
+                      : 'Sent only to this server, in the $header header.',
                   helperMaxLines: 3,
                 ),
               ),
