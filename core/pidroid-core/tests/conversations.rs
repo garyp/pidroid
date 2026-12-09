@@ -63,6 +63,36 @@ async fn until<T: std::fmt::Debug>(
     }
 }
 
+/// Waits (at most 10 s) until [`App::selected_conversation`] is `id`. It names the conversation
+/// of the latest push the feed took, and the feed's forwarding task takes a push one task hop
+/// after the runtime sent it: `selectConversation` resolves once its first push is in the agent's
+/// window, which can be before that task ran. Every taken push publishes the live state after
+/// setting the conversation, under the feed's lock, so waking on `watch_live` misses none.
+async fn shown(app: &App, id: &str) {
+    let mut live = app.watch_live();
+    let wait = async {
+        loop {
+            live.borrow_and_update();
+            if app.selected_conversation().as_deref() == Some(id) {
+                return;
+            }
+            if live.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .is_err()
+        || app.selected_conversation().as_deref() != Some(id)
+    {
+        panic!(
+            "{id} not shown within 10 s; shown {:?}",
+            app.selected_conversation()
+        );
+    }
+}
+
 fn kinds_texts(c: &UiConversation) -> Vec<(UiItemKind, String)> {
     c.items.iter().map(|i| (i.kind, i.text.clone())).collect()
 }
@@ -254,7 +284,9 @@ async fn stop_goes_to_submitted_conversation() {
     let turn_a = tokio::spawn(async move { app2.submit_text("in A", vec![]).await });
     until("A busy", &mut live, |l| l.busy).await;
     let b = within("new", app.new_conversation(None)).await.unwrap();
-    assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
+    // What the screen shows is B as soon as `new_conversation` returns.
+    assert_eq!(app.watch_conversation().borrow().conversation_id, b);
+    shown(&app, &b).await;
     within("stop", app.stop_composer_turn()).await.unwrap();
     let out = within("A's turn", turn_a).await.unwrap();
     assert!(
