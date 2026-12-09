@@ -5,6 +5,7 @@ use pidroid_core::mcp::oauth::rules::{
     as_metadata_urls, canonical_resource, check_iss, parse_www_authenticate, pick_scope, prm_urls,
     select_resource, step_up_scope, IssError,
 };
+use pidroid_core::mcp::oauth::token::{parse_token_answer, McpTokens, TokenFail};
 use serde_json::{json, Value};
 use url::Url;
 
@@ -225,4 +226,208 @@ fn canonical_resource_cases() {
     assert_eq!(c("https://h/mcp#f"), "https://h/mcp");
     assert_eq!(c("https://h/mcp/#f"), "https://h/mcp");
     assert_eq!(c("https://H:443/mcp?x=1"), "https://h/mcp?x=1");
+}
+
+// Phase 5 Task 7: the token endpoint's answer (`mcp/oauth/token.rs`).
+
+fn answer(status: u16, body: &Value) -> Result<McpTokens, TokenFail> {
+    parse_token_answer(status, body.to_string().as_bytes())
+}
+
+fn good() -> Value {
+    json!({
+        "access_token": "mcp-access-1",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "refresh_token": "mcp-refresh-1",
+        "scope": "mcp.read offline_access",
+    })
+}
+
+fn with(key: &str, v: Value) -> Value {
+    let mut b = good();
+    b[key] = v;
+    b
+}
+
+#[test]
+fn token_answer_errors() {
+    assert_eq!(
+        answer(400, &json!({"error": "invalid_grant"})).unwrap_err(),
+        TokenFail::OAuth("invalid_grant".into())
+    );
+    // An OAuth error is reported whatever the status, before the status is looked at.
+    assert_eq!(
+        answer(
+            200,
+            &json!({"error": "invalid_client", "access_token": "a"})
+        )
+        .unwrap_err(),
+        TokenFail::OAuth("invalid_client".into())
+    );
+    assert_eq!(
+        answer(503, &json!({"error": "temporarily_unavailable"})).unwrap_err(),
+        TokenFail::OAuth("temporarily_unavailable".into())
+    );
+    // A code outside `[a-z_]{1,64}` is not repeated.
+    assert_eq!(
+        answer(400, &json!({"error": "<b>Bad</b> things"})).unwrap_err(),
+        TokenFail::OAuth("error".into())
+    );
+    assert_eq!(
+        parse_token_answer(502, b"Bad Gateway").unwrap_err(),
+        TokenFail::Http(502)
+    );
+    assert_eq!(
+        answer(401, &json!({"error": 5})).unwrap_err(),
+        TokenFail::Http(401)
+    );
+    assert_eq!(answer(500, &good()).unwrap_err(), TokenFail::Http(500));
+    assert_eq!(
+        parse_token_answer(200, b"not-json").unwrap_err(),
+        TokenFail::NotUnderstood
+    );
+    assert_eq!(
+        parse_token_answer(200, b"[1]").unwrap_err(),
+        TokenFail::NotUnderstood
+    );
+}
+
+#[test]
+fn token_answer_checks() {
+    let t = answer(200, &good()).unwrap();
+    assert_eq!(t.access.as_str(), "mcp-access-1");
+    assert_eq!(
+        t.refresh.as_deref().map(String::as_str),
+        Some("mcp-refresh-1")
+    );
+    assert_eq!(t.expires_in, Some(3600.0));
+    assert_eq!(t.scope.as_deref(), Some("mcp.read offline_access"));
+    // 8 KiB of visible ASCII is the longest access token.
+    assert!(answer(200, &with("access_token", json!("a".repeat(8 * 1024)))).is_ok());
+
+    for (key, v) in [
+        ("token_type", json!("mac")),
+        ("token_type", json!(null)),
+        ("token_type", json!("")),
+        ("access_token", json!("")),
+        ("access_token", json!(null)),
+        ("access_token", json!(7)),
+        ("access_token", json!("a".repeat(9 * 1024))),
+        ("access_token", json!("a".repeat(8 * 1024 + 1))),
+        ("access_token", json!("mcp access")),
+        ("access_token", json!("mcp\naccess")),
+        ("access_token", json!("mcp-accès")),
+        ("expires_in", json!(0)),
+        ("expires_in", json!(-1)),
+        ("expires_in", json!("abc")),
+        ("expires_in", json!("0")),
+        ("expires_in", json!(" ")),
+        ("expires_in", json!("Infinity")),
+        ("expires_in", json!("inf")),
+        ("expires_in", json!("NaN")),
+        ("expires_in", json!("0x")),
+        ("expires_in", json!("0x1g")),
+        ("expires_in", json!("-0x10")),
+        ("expires_in", json!("é5")),
+        ("expires_in", json!("5é")),
+        ("expires_in", json!("1e")),
+        ("expires_in", json!(".")),
+        ("expires_in", json!(true)),
+        ("expires_in", json!([])),
+        ("scope", json!(5)),
+        ("refresh_token", json!(5)),
+    ] {
+        assert_eq!(
+            answer(200, &with(key, v.clone())).unwrap_err(),
+            TokenFail::NotUnderstood,
+            "{key}: {v}"
+        );
+    }
+    let mut missing = good();
+    missing.as_object_mut().unwrap().remove("access_token");
+    assert_eq!(answer(200, &missing).unwrap_err(), TokenFail::NotUnderstood);
+    let mut missing = good();
+    missing.as_object_mut().unwrap().remove("token_type");
+    assert_eq!(answer(200, &missing).unwrap_err(), TokenFail::NotUnderstood);
+}
+
+/// Review Focus 5: the shapes pi-mcp's `parseOAuthTokens` accepts.
+#[test]
+fn token_answer_lenient_shapes() {
+    let body = json!({
+        "access_token": "mcp-access-1",
+        "token_type": "BEARER",
+        "expires_in": "3600",
+        "scope": "",
+        "refresh_token": null,
+    });
+    let t = answer(200, &body).unwrap();
+    assert_eq!(t.expires_in, Some(3600.0));
+    assert_eq!(t.scope, None);
+    assert!(t.refresh.is_none());
+
+    for tt in ["bearer", "Bearer", "bEaReR"] {
+        assert!(answer(200, &with("token_type", json!(tt))).is_ok(), "{tt}");
+    }
+    // `expires_in`: absent, null and "" are absent; strings are read as JavaScript's `Number`.
+    let mut absent = good();
+    absent.as_object_mut().unwrap().remove("expires_in");
+    assert_eq!(answer(200, &absent).unwrap().expires_in, None);
+    for (v, want) in [
+        (json!(null), None),
+        (json!(""), None),
+        (json!(0.5), Some(0.5)),
+        (json!(" 60 "), Some(60.0)),
+        (json!("1e3"), Some(1000.0)),
+        (json!("0x10"), Some(16.0)),
+        (json!(".5"), Some(0.5)),
+        (json!("+7"), Some(7.0)),
+    ] {
+        assert_eq!(
+            answer(200, &with("expires_in", v.clone()))
+                .unwrap()
+                .expires_in,
+            want,
+            "{v}"
+        );
+    }
+    assert_eq!(
+        answer(200, &with("scope", json!(null))).unwrap().scope,
+        None
+    );
+    let mut no_scope = good();
+    no_scope.as_object_mut().unwrap().remove("scope");
+    assert_eq!(answer(200, &no_scope).unwrap().scope, None);
+    assert!(answer(200, &with("refresh_token", json!("")))
+        .unwrap()
+        .refresh
+        .is_none());
+    // Any 2xx carries tokens.
+    assert!(answer(201, &good()).is_ok());
+}
+
+#[test]
+fn token_debug_redacted() {
+    let t = answer(200, &good()).unwrap();
+    let d = format!("{t:?}");
+    for needle in ["mcp-access-1", "mcp-refresh-1", "mcp.read"] {
+        assert!(!d.contains(needle), "{d}");
+    }
+    assert!(d.contains("3600"), "{d}");
+    for (status, body) in [
+        (200, &b"secret-body-text"[..]),
+        (502, &b"secret-body-text"[..]),
+        (
+            200,
+            &br#"{"access_token":"secret-body-text","token_type":"mac"}"#[..],
+        ),
+        (
+            400,
+            &br#"{"error":"secret body text","error_description":"secret-body-text"}"#[..],
+        ),
+    ] {
+        let e = parse_token_answer(status, body).unwrap_err();
+        assert!(!format!("{e:?}").contains("secret"), "{e:?}");
+    }
 }

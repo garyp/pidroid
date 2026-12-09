@@ -3,6 +3,8 @@
 //! It follows upstream's shared callback server (`OA/callback-server.js` L43–77): the method and
 //! exact path, then `state`, then `?error=`, then `code` (and the issued `client_id` for SIWC,
 //! `OA/openai-chatgpt.js` L39–41), then the claim, then the exchange, and only then the page.
+//! An MCP sign-in checks the RFC 9207 `iss` between `state` and `?error=` (Phase 5 design "The
+//! sign-in session" 3, D13).
 //! Any local app can reach it, so every request is treated as hostile:
 //! - a request that does not prove it belongs to this sign-in (a wrong path, a missing or wrong
 //!   `state`) never ends it, `?error=` included;
@@ -38,6 +40,7 @@ use zeroize::Zeroizing;
 use super::pages::{error_page, success_page};
 use super::pkce::ct_eq;
 use super::{MAX_CONNECTIONS, MAX_HEAD, MAX_REQUESTS, READ_TIMEOUT};
+use crate::mcp::oauth::rules::{check_iss, IssError};
 
 /// What a callback must carry to belong to this sign-in.
 pub struct Expect {
@@ -48,6 +51,9 @@ pub struct Expect {
     pub state: Option<Zeroizing<String>>,
     /// Whether the callback must carry the issued `client_id` (SIWC).
     pub need_client_id: bool,
+    /// The RFC 9207 `iss` rule of an MCP sign-in; `None` for 2h's providers, which never read
+    /// `iss`.
+    pub iss: Option<IssRule>,
     /// The one claim on this sign-in's code, shared by the listener and the paste path (F5).
     pub claimed: Arc<AtomicBool>,
 }
@@ -73,9 +79,20 @@ impl fmt::Debug for Expect {
             .field("path", &"<redacted>")
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
             .field("need_client_id", &self.need_client_id)
+            .field("iss", &self.iss)
             .field("claimed", &self.claimed.load(Ordering::SeqCst))
             .finish()
     }
+}
+
+/// The authorization server a callback's `iss` must name (design "The `iss` check").
+#[derive(Debug, Clone)]
+pub struct IssRule {
+    /// The expected issuer, exactly as discovery recorded it.
+    pub expected: String,
+    /// Whether the authorization server advertises
+    /// `authorization_response_iss_parameter_supported`.
+    pub advertised: bool,
 }
 
 /// A callback that passed every check.
@@ -101,6 +118,9 @@ pub enum Outcome {
     Claimed(Callback),
     /// The provider's `error` value when it matches `[a-z_]{1,64}`, else `"error"`.
     ProviderError(String),
+    /// The callback carried this sign-in's `state` but failed the `iss` check: the answer came
+    /// from another sign-in service (D13). Its `error`, if any, was not read.
+    OtherService(IssError),
     /// More than [`MAX_REQUESTS`] requests reached the listener (F10). This is a local cap, never
     /// worded as the provider's answer.
     TooManyRequests,
@@ -113,23 +133,41 @@ pub enum Reject {
     KeepWaiting,
     /// It ends the sign-in (a matching `error=`).
     Ended(Outcome),
+    /// It carries this sign-in's `state` but fails the `iss` check: it ends the sign-in as
+    /// [`Outcome::OtherService`] (D13).
+    Iss(IssError),
 }
 
-/// Checks a callback's raw query string, in upstream's order: `state`, then `error`, then `code`
-/// and `client_id`. It does not claim. The listener and the paste path both use it (F5).
+impl Reject {
+    /// How the sign-in ends; `None` when it keeps waiting.
+    pub(crate) fn ending(self) -> Option<Outcome> {
+        match self {
+            Self::KeepWaiting => None,
+            Self::Ended(outcome) => Some(outcome),
+            Self::Iss(e) => Some(Outcome::OtherService(e)),
+        }
+    }
+}
+
+/// Checks a callback's raw query string, in upstream's order: `state`, then `iss` when
+/// [`Expect::iss`] is set, then `error`, then `code` and `client_id`. It does not claim. The
+/// listener and the paste path both use it (F5).
 ///
-/// A parameter given twice counts as missing.
+/// A parameter given twice counts as missing; a repeated `iss` is a mismatch. A failed `iss`
+/// check ends the sign-in without reading `error`, `error_description` or `error_uri`.
 pub(crate) fn check_callback(expect: &Expect, query: &str) -> Result<Callback, Reject> {
     let mut states: Vec<Zeroizing<String>> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut codes: Vec<Zeroizing<String>> = Vec::new();
     let mut client_ids: Vec<String> = Vec::new();
+    let mut isses: Vec<String> = Vec::new();
     for (k, v) in form_urlencoded::parse(query.as_bytes()) {
         match &*k {
             "state" => states.push(Zeroizing::new(v.into_owned())),
             "error" => errors.push(v.into_owned()),
             "code" => codes.push(Zeroizing::new(v.into_owned())),
             "client_id" => client_ids.push(v.into_owned()),
+            "iss" => isses.push(v.into_owned()),
             _ => {}
         }
     }
@@ -141,6 +179,10 @@ pub(crate) fn check_callback(expect: &Expect, query: &str) -> Result<Callback, R
         if !ok {
             return Err(Reject::KeepWaiting);
         }
+    }
+    if let Some(rule) = &expect.iss {
+        let isses: Vec<&str> = isses.iter().map(String::as_str).collect();
+        check_iss(&rule.expected, rule.advertised, &isses).map_err(Reject::Iss)?;
     }
     if !errors.is_empty() {
         let shown = match errors.as_slice() {
@@ -177,7 +219,8 @@ fn shown_error(e: &str) -> bool {
 
 /// The session's completion (F5). The listener calls it at most once per sign-in, after taking
 /// the claim, and answers the browser only once it returns: `true` gives 200 and the success
-/// page, `false` 502 and the error page. A `ProviderError` always gets 400 and the error page.
+/// page, `false` 502 and the error page. A `ProviderError` or `OtherService` always gets 400 and
+/// the error page.
 /// The completion runs on a task of its own: neither a client that disconnects nor
 /// [`Listener::close`] cancels it, so an exchange already sent always finishes.
 pub type Complete = Arc<dyn Fn(Outcome) -> BoxFuture<'static, bool> + Send + Sync>;
@@ -410,28 +453,30 @@ async fn handle(
         return Ok(answer(StatusCode::NOT_FOUND, error_page()));
     }
     let query = req.uri().query().unwrap_or("");
-    Ok(match check_callback(&shared.expect, query) {
-        Err(Reject::KeepWaiting) => answer(StatusCode::BAD_REQUEST, error_page()),
-        Err(Reject::Ended(outcome)) => {
-            if !shared.expect.try_claim() {
-                return Ok(answer(StatusCode::CONFLICT, error_page()));
+    Ok(
+        match check_callback(&shared.expect, query).map_err(Reject::ending) {
+            Err(None) => answer(StatusCode::BAD_REQUEST, error_page()),
+            Err(Some(outcome)) => {
+                if !shared.expect.try_claim() {
+                    return Ok(answer(StatusCode::CONFLICT, error_page()));
+                }
+                terminal.store(true, Ordering::SeqCst);
+                run_complete(&shared, outcome).await;
+                answer(StatusCode::BAD_REQUEST, error_page())
             }
-            terminal.store(true, Ordering::SeqCst);
-            run_complete(&shared, outcome).await;
-            answer(StatusCode::BAD_REQUEST, error_page())
-        }
-        Ok(callback) => {
-            if !shared.expect.try_claim() {
-                return Ok(answer(StatusCode::CONFLICT, error_page()));
+            Ok(callback) => {
+                if !shared.expect.try_claim() {
+                    return Ok(answer(StatusCode::CONFLICT, error_page()));
+                }
+                terminal.store(true, Ordering::SeqCst);
+                if run_complete(&shared, Outcome::Claimed(callback)).await {
+                    answer(StatusCode::OK, success_page(&shared.provider))
+                } else {
+                    answer(StatusCode::BAD_GATEWAY, error_page())
+                }
             }
-            terminal.store(true, Ordering::SeqCst);
-            if run_complete(&shared, Outcome::Claimed(callback)).await {
-                answer(StatusCode::OK, success_page(&shared.provider))
-            } else {
-                answer(StatusCode::BAD_GATEWAY, error_page())
-            }
-        }
-    })
+        },
+    )
 }
 
 /// Runs the completion on its own task. Hyper drops a handler whose client went away, and

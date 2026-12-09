@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt as _;
+use pidroid_core::mcp::oauth::rules::IssError;
 use pidroid_core::signin::listener::{
-    check_callback_for_test, Callback, Complete, Expect, Listener, Outcome, Reject,
+    check_callback_for_test, Callback, Complete, Expect, IssRule, Listener, Outcome, Reject,
 };
 use pidroid_core::signin::pages::{error_page, success_page};
 use pidroid_core::signin::pkce::{challenge_of, pkce, random_token, uuid_v4};
@@ -44,6 +45,7 @@ fn expect_with(state: Option<&str>, need_client_id: bool) -> Expect {
         path: PATH.into(),
         state: state.map(|s| Zeroizing::new(s.to_string())),
         need_client_id,
+        iss: None,
         claimed: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -825,4 +827,249 @@ async fn open_ports_lists_listener_until_closed() {
     assert!(open_ports().contains(&port));
     l.close().await;
     assert!(!open_ports().contains(&port));
+}
+
+// Phase 5 Task 7 (D13): an MCP target checks `iss` after `state` and before `error` and `code`.
+
+const ISSUER: &str = "https://as.test";
+const MCP_PATH: &str = "/callback";
+
+/// An MCP sign-in's `Expect`: `state`, no `client_id`, and the `iss` rule.
+fn mcp_expect(advertised: bool) -> Expect {
+    Expect {
+        path: MCP_PATH.into(),
+        state: Some(Zeroizing::new(STATE.to_string())),
+        need_client_id: false,
+        iss: Some(IssRule {
+            expected: ISSUER.into(),
+            advertised,
+        }),
+        claimed: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+async fn mcp(seen: &Seen, advertised: bool) -> Listener {
+    start(mcp_expect(advertised), seen, Duration::ZERO, true).await
+}
+
+/// `ISSUER` form-encoded, as an authorization server puts it in a query.
+fn enc(v: &str) -> String {
+    form_urlencoded::byte_serialize(v.as_bytes()).collect()
+}
+
+#[tokio::test]
+async fn iss_rows() {
+    let wrong = enc("https://evil.test");
+    let right = enc(ISSUER);
+    // (advertised, the `iss` part of the query, accepted?)
+    let rows: [(bool, Option<&str>, Option<IssError>); 6] = [
+        (true, Some(&right), None),
+        (true, Some(&wrong), Some(IssError::Mismatch)),
+        (true, None, Some(IssError::Missing)),
+        (false, Some(&right), None),
+        (false, Some(&wrong), Some(IssError::Mismatch)),
+        (false, None, None),
+    ];
+    for (advertised, iss, fails) in rows {
+        let seen = Seen::default();
+        let l = mcp(&seen, advertised).await;
+        let iss_part = iss.map(|i| format!("&iss={i}")).unwrap_or_default();
+        let a = get(
+            l.port(),
+            &format!("{MCP_PATH}?code=the-code&state={STATE}{iss_part}"),
+        )
+        .await;
+        wait_ended(&l).await;
+        let got = seen.take();
+        let row = format!("advertised {advertised}, iss {iss:?}");
+        match fails {
+            None => {
+                assert_eq!(a.status, 200, "{row}");
+                assert!(
+                    matches!(&got[..], [Outcome::Claimed(c)] if c.code.as_str() == "the-code"),
+                    "{row}: {got:?}"
+                );
+            }
+            Some(e) => {
+                assert_eq!(a.status, 400, "{row}");
+                assert!(a.body.contains(FAILURE), "{row}: {}", a.body);
+                assert!(
+                    matches!(&got[..], [Outcome::OtherService(g)] if *g == e),
+                    "{row}: {got:?}"
+                );
+            }
+        }
+    }
+    // Form-decoding is the only normalization: a percent-encoded issuer matches, a trailing slash
+    // does not.
+    let seen = Seen::default();
+    let l = mcp(&seen, true).await;
+    let a = get(
+        l.port(),
+        &format!("{MCP_PATH}?code=c&state={STATE}&iss=https%3A%2F%2Fas%2Etest"),
+    )
+    .await;
+    assert_eq!(a.status, 200);
+    let seen = Seen::default();
+    let l2 = mcp(&seen, true).await;
+    let a = get(
+        l2.port(),
+        &format!(
+            "{MCP_PATH}?code=c&state={STATE}&iss={}",
+            enc("https://as.test/")
+        ),
+    )
+    .await;
+    assert_eq!(a.status, 400);
+    wait_ended(&l2).await;
+    assert!(matches!(
+        &seen.take()[..],
+        [Outcome::OtherService(IssError::Mismatch)]
+    ));
+    drop(l);
+}
+
+#[tokio::test]
+async fn iss_before_error() {
+    let seen = Seen::default();
+    let l = mcp(&seen, false).await;
+    let a = get(
+        l.port(),
+        &format!(
+            "{MCP_PATH}?error=access_denied&error_description=access_denied&\
+             error_uri=https%3A%2F%2Fevil.test%2Faccess_denied&state={STATE}&iss={}",
+            enc("https://evil.test")
+        ),
+    )
+    .await;
+    assert_eq!(a.status, 400);
+    assert!(a.body.contains(FAILURE), "{}", a.body);
+    assert!(!a.body.contains("access_denied"), "{}", a.body);
+    wait_ended(&l).await;
+    let got = seen.take();
+    assert!(
+        matches!(&got[..], [Outcome::OtherService(IssError::Mismatch)]),
+        "{got:?}"
+    );
+    assert!(!format!("{got:?}").contains("access_denied"), "{got:?}");
+}
+
+#[tokio::test]
+async fn state_before_iss() {
+    let seen = Seen::default();
+    let l = mcp(&seen, true).await;
+    let port = l.port();
+    for q in [
+        format!("code=c&state=wrong&iss={}", enc("https://evil.test")),
+        "code=c&iss=x".to_string(),
+        format!(
+            "error=access_denied&state=wrong&iss={}",
+            enc("https://evil.test")
+        ),
+        "error=access_denied&state=wrong".to_string(),
+    ] {
+        let a = get(port, &format!("{MCP_PATH}?{q}")).await;
+        assert_eq!(a.status, 400, "{q}");
+    }
+    assert!(!ended(&l));
+    assert_eq!(seen.len(), 0);
+    // The sign-in is still waiting for its callback.
+    let a = get(
+        port,
+        &format!("{MCP_PATH}?code=c&state={STATE}&iss={}", enc(ISSUER)),
+    )
+    .await;
+    assert_eq!(a.status, 200);
+    wait_ended(&l).await;
+    assert!(matches!(&seen.take()[..], [Outcome::Claimed(_)]));
+}
+
+#[tokio::test]
+async fn repeated_iss_mismatch() {
+    for advertised in [true, false] {
+        let seen = Seen::default();
+        let l = mcp(&seen, advertised).await;
+        let a = get(
+            l.port(),
+            &format!(
+                "{MCP_PATH}?code=c&state={STATE}&iss={0}&iss={0}",
+                enc(ISSUER)
+            ),
+        )
+        .await;
+        assert_eq!(a.status, 400);
+        wait_ended(&l).await;
+        let got = seen.take();
+        assert!(
+            matches!(&got[..], [Outcome::OtherService(IssError::Mismatch)]),
+            "{got:?}"
+        );
+    }
+}
+
+/// The paste path runs the same `check_callback`, so the same order: `state`, `iss`, `error`,
+/// `code`.
+#[test]
+fn paste_same_order() {
+    let paste = mcp_expect(true);
+    let right = enc(ISSUER);
+    let wrong = enc("https://evil.test");
+    // A wrong state keeps waiting, whatever `iss` and `error` say.
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("code=c&state=wrong&iss={wrong}")),
+        Err(Reject::KeepWaiting)
+    ));
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("error=access_denied&iss={wrong}")),
+        Err(Reject::KeepWaiting)
+    ));
+    // `iss` before `error`.
+    assert!(matches!(
+        check_callback_for_test(
+            &paste,
+            &format!("error=access_denied&state={STATE}&iss={wrong}")
+        ),
+        Err(Reject::Iss(IssError::Mismatch))
+    ));
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("error=access_denied&state={STATE}")),
+        Err(Reject::Iss(IssError::Missing))
+    ));
+    // `iss` before `code`.
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("state={STATE}&iss={wrong}")),
+        Err(Reject::Iss(IssError::Mismatch))
+    ));
+    // Then `error`, then `code`.
+    assert!(matches!(
+        check_callback_for_test(
+            &paste,
+            &format!("error=access_denied&code=c&state={STATE}&iss={right}")
+        ),
+        Err(Reject::Ended(Outcome::ProviderError(e))) if e == "access_denied"
+    ));
+    assert!(matches!(
+        check_callback_for_test(&paste, &format!("state={STATE}&iss={right}")),
+        Err(Reject::KeepWaiting)
+    ));
+    let cb =
+        check_callback_for_test(&paste, &format!("code=pasted&state={STATE}&iss={right}")).unwrap();
+    assert_eq!(cb.code.as_str(), "pasted");
+    assert_eq!(cb.client_id, None);
+    assert!(!paste.claimed.load(Ordering::SeqCst));
+}
+
+/// 2h's providers have no `iss` rule: an `iss` parameter is not read.
+#[tokio::test]
+async fn providers_ignore_iss() {
+    let seen = Seen::default();
+    let l = chatgpt(&seen).await;
+    let a = get(
+        l.port(),
+        &format!("{}&iss={}&iss=x", good_target(), enc("https://evil.test")),
+    )
+    .await;
+    assert_eq!(a.status, 200);
+    wait_ended(&l).await;
+    assert!(matches!(&seen.take()[..], [Outcome::Claimed(_)]));
 }

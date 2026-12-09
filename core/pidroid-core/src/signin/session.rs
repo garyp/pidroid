@@ -41,6 +41,7 @@ use super::listener::{check_callback, Callback, Complete, Expect, Listener, Outc
 use super::pkce::{ct_eq, pkce, random_token, uuid_v4};
 use super::READ_TIMEOUT;
 use crate::app::App;
+use crate::mcp::oauth::discovery::SignInFail;
 use crate::providers::builtin::{BuiltinProvider, OAuthMethod, OAuthResult};
 use crate::secrets::{Credential, OAuthCredential};
 
@@ -187,6 +188,7 @@ impl SignInSession {
             path: path.clone(),
             state: state.clone(),
             need_client_id: siwc,
+            iss: None,
             claimed: claimed.clone(),
         };
         let (for_listener, for_paste) = (expect(), expect());
@@ -256,6 +258,7 @@ impl SignInSession {
                 path: path.into(),
                 state: Some(Zeroizing::new(state.into())),
                 need_client_id: true,
+                iss: None,
                 claimed: Arc::default(),
             },
             port: 1,
@@ -346,10 +349,10 @@ impl SignInSession {
         let Some(query) = self.pasted_query(callback_url) else {
             return Err(NOT_THIS_SIGN_IN.into());
         };
-        let outcome = match check_callback(&self.expect, &query) {
+        let outcome = match check_callback(&self.expect, &query).map_err(Reject::ending) {
             Ok(callback) => Outcome::Claimed(callback),
-            Err(Reject::Ended(outcome)) => outcome,
-            Err(Reject::KeepWaiting) => return Err(NOT_THIS_SIGN_IN.into()),
+            Err(Some(outcome)) => outcome,
+            Err(None) => return Err(NOT_THIS_SIGN_IN.into()),
         };
         drop(query);
         if !self.expect.try_claim() {
@@ -414,6 +417,10 @@ impl SignInSession {
             }
             Outcome::ProviderError(code) => {
                 let (s, a) = failure(&format!("{name} answered {code}"));
+                (s, a, false)
+            }
+            Outcome::OtherService(_) => {
+                let (s, a) = failure(&SignInFail::OtherService.reason(name));
                 (s, a, false)
             }
             Outcome::TooManyRequests => {

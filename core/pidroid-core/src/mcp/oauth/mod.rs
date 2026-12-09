@@ -7,6 +7,7 @@ pub mod client;
 pub mod discovery;
 pub mod meta;
 pub mod rules;
+pub mod token;
 
 pub use meta::{McpMeta, Registration};
 

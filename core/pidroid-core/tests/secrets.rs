@@ -1199,6 +1199,7 @@ fn debug_output_redacts_tokens() {
         path: "/oauth/callback/MARK-PATH".into(),
         state: Some(Zeroizing::new("MARK-STATE".into())),
         need_client_id: true,
+        iss: None,
         claimed: Arc::new(AtomicBool::new(false)),
     };
     let callback = Callback {

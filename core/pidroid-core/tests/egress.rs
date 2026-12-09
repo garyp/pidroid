@@ -2425,6 +2425,7 @@ async fn sign_in_listener_unreachable() {
         path: "/auth/callback".into(),
         state: None,
         need_client_id: false,
+        iss: None,
         claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let l = Listener::bind(0, expect, "Example".into(), complete)
