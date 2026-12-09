@@ -1949,7 +1949,8 @@ impl App {
     /// fresh as a URL change is (plan P11): the grants, read-only opt-in and pins go, and so does
     /// the credential under `mcp-<server>`, a sign-in's included. Choosing `none` deletes it too
     /// ([`mcp::SaveEffect::removed_auth`]). A description, on/off or "On my local network" edit
-    /// keeps a sign-in.
+    /// keeps a sign-in. A fresh save also dismisses the server's open `McpSignInNeeded` notice:
+    /// its sign-in state went with the old URL or auth (final review I1).
     pub async fn save_mcp_server(&self, input: UiMcpServerInput) -> Result<(), AppError> {
         let UiMcpServerInput {
             original_name,
@@ -2054,6 +2055,11 @@ impl App {
         if fresh {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
+            // The need went with the state (another URL, kind or client: final review I1). No
+            // challenge of the new generation is read before `apply_servers` below.
+            self.mcp_state
+                .dismiss_sign_in_notices(keys.policy(), &saved.name)
+                .map_err(AgentError::from)?;
         }
         if token.is_none() && (fresh || effect.removed_auth || header_changed || clear_token) {
             keys.remove_token(&secret)?;
@@ -2147,8 +2153,8 @@ impl App {
     }
 
     /// Deletes MCP server `name` (trusted UI only): the store first, then its token, its
-    /// `mcp:<name>/*` grants, its read-only set and its open `McpUnreachable` notices
-    /// (decision 12); a running agent is told.
+    /// `mcp:<name>/*` grants, its read-only set and its open `McpUnreachable` and
+    /// `McpSignInNeeded` notices (decision 12, final review I1); a running agent is told.
     pub async fn remove_mcp_server(&self, name: &str) -> Result<(), AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
@@ -2164,6 +2170,9 @@ impl App {
         self.mcp_state.forget(&gone.name);
         self.mcp_changed(slot.as_ref()).await;
         keys.dismiss_unreachable(&gone.name)?;
+        self.mcp_state
+            .dismiss_sign_in_notices(keys.policy(), &gone.name)
+            .map_err(AgentError::from)?;
         self.publish_mcp(&store, &keys)?;
         Ok(())
     }

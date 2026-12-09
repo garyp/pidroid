@@ -820,3 +820,81 @@ async fn notice_kinds_all() {
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].kind, NoticeKind::McpSignInNeeded);
 }
+
+/// Final review I1: a server's open `McpSignInNeeded` notice goes when the need does. Removing
+/// the server, switching it to Token, or changing its URL (a fresh save) dismisses it; a
+/// description edit keeps it.
+#[tokio::test]
+async fn sign_in_notice_goes_with_its_need() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    let input = |name: &str, url: &str, description: &str, auth_kind: &str| UiMcpServerInput {
+        original_name: None,
+        name: name.into(),
+        url: url.into(),
+        description: description.into(),
+        on: false,
+        local_network: false,
+        auth_kind: auth_kind.into(),
+        auth_header: None,
+        client_id: None,
+        token: None,
+        clear_token: false,
+    };
+    let names = ["gone", "token", "moved", "kept"];
+    for name in names {
+        let url = format!("https://{name}.test/mcp");
+        within("save", app.save_mcp_server(input(name, &url, "", "none")))
+            .await
+            .unwrap();
+    }
+    app.with_agent(async |a| {
+        for name in names {
+            a.mcp()
+                .set_auth_state(name, Some(McpAuthState::NeedsSignIn(McpNeed::SignIn)));
+        }
+    })
+    .await
+    .unwrap();
+    for name in names {
+        assert_eq!(
+            mcp_notices(&app, NoticeKind::McpSignInNeeded, name).await,
+            1
+        );
+    }
+    within("remove", app.remove_mcp_server("gone"))
+        .await
+        .unwrap();
+    let edit = |name: &str, url: &str, description: &str, auth_kind: &str| UiMcpServerInput {
+        original_name: Some(name.into()),
+        ..input(name, url, description, auth_kind)
+    };
+    within(
+        "to token",
+        app.save_mcp_server(edit("token", "https://token.test/mcp", "", "token")),
+    )
+    .await
+    .unwrap();
+    within(
+        "new url",
+        app.save_mcp_server(edit("moved", "https://elsewhere.test/mcp", "", "none")),
+    )
+    .await
+    .unwrap();
+    within(
+        "description",
+        app.save_mcp_server(edit("kept", "https://kept.test/mcp", "Docs", "none")),
+    )
+    .await
+    .unwrap();
+    let open: Vec<usize> = {
+        let mut v = Vec::new();
+        for name in names {
+            v.push(mcp_notices(&app, NoticeKind::McpSignInNeeded, name).await);
+        }
+        v
+    };
+    assert_eq!(open, [0, 0, 0, 1], "{names:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
