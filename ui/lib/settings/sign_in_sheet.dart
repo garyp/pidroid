@@ -283,8 +283,28 @@ Future<void> startMcpSignIn(
     tell(noAuthHost);
     return;
   }
-  // Watch before the browser opens: Rust refuses an ended sign-in (M1).
-  final states = watchSignInNow(gateway, s.id);
+  // Watch before the browser opens: Rust refuses an ended sign-in (M1). The states are
+  // relayed to the waiting sheet; a terminal one that comes first (the session timed out while
+  // the user looked) closes the confirm sheet, and its message is the outcome (final review M6).
+  final relay = StreamController<UiSignInState>();
+  final ended = Completer<UiSignInState>();
+  void end(UiSignInState state) {
+    if (!ended.isCompleted) ended.complete(state);
+  }
+
+  final watch = watchSignInNow(gateway, s.id).listen(
+    (state) {
+      if (isTerminal(state.phase)) end(state);
+      relay.add(state);
+    },
+    onError: (Object e) {
+      end(UiSignInState(phase: UiSignInPhase.failed, message: errorText(e)));
+      relay.addError(e);
+    },
+    onDone: relay.close,
+  );
+  relay.onCancel = () => unawaited(watch.cancel());
+  final states = relay.stream;
   void drop() => unawaited(states.listen(null).cancel());
   final go = stage.mounted
       ? await showModalBottomSheet<bool>(
@@ -293,13 +313,21 @@ Future<void> startMcpSignIn(
           useSafeArea: true,
           isDismissible: false,
           enableDrag: false,
-          builder: (_) =>
-              _ConfirmSheet(host: host, signIn: s, authHost: authHost),
+          builder: (_) => _ConfirmSheet(
+            host: host,
+            signIn: s,
+            authHost: authHost,
+            ended: ended.future,
+          ),
         )
       : null;
   if (go != true) {
-    gateway.cancelSignIn(s.id);
     drop();
+    if (ended.isCompleted) {
+      tell((await ended.future).message);
+      return;
+    }
+    gateway.cancelSignIn(s.id);
     tell('Sign-in cancelled.');
     return;
   }
@@ -440,16 +468,21 @@ class _FindingSheetState extends State<_FindingSheet> {
 /// would send the user to a hostile sign-in page, so it holds the overlay shield
 /// ([CardShield]) from `initState` to `dispose`, and its buttons arm ([ArmedButtons]) on
 /// what Rust sent (the server and the host). Pops `true` for **Continue**, `false` for
-/// **Cancel**; Back pops `null`.
+/// **Cancel**; Back pops `null`, and so does the session ending first ([ended], e.g. its
+/// timeout), so Continue never opens the browser on an ended session.
 class _ConfirmSheet extends StatefulWidget {
   const _ConfirmSheet({
     required this.host,
     required this.signIn,
     required this.authHost,
+    required this.ended,
   });
 
   final Host host;
   final UiSignIn signIn;
+
+  /// Completes when the session reaches a terminal state.
+  final Future<UiSignInState> ended;
 
   /// [UiSignIn.authHost], which Rust sent.
   final String authHost;
@@ -459,10 +492,21 @@ class _ConfirmSheet extends StatefulWidget {
 }
 
 class _ConfirmSheetState extends State<_ConfirmSheet> {
+  bool _popped = false;
+
   @override
   void initState() {
     super.initState();
     CardShield.acquire(widget.host);
+    widget.ended.then((_) => _pop(null));
+  }
+
+  /// Pops once with [go], while this sheet is the top route.
+  void _pop(bool? go) {
+    if (_popped || !mounted) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _popped = true;
+    Navigator.of(context).pop(go);
   }
 
   @override
@@ -504,16 +548,12 @@ class _ConfirmSheetState extends State<_ConfirmSheet> {
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 TextButton(
-                  onPressed: armed
-                      ? () => Navigator.of(context).pop(false)
-                      : null,
+                  onPressed: armed ? () => _pop(false) : null,
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
-                  onPressed: armed
-                      ? () => Navigator.of(context).pop(true)
-                      : null,
+                  onPressed: armed ? () => _pop(true) : null,
                   child: const Text('Continue'),
                 ),
               ],

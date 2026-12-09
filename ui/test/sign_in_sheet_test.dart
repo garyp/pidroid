@@ -310,6 +310,27 @@ void main() {
     expect(find.text('Sign-in cancelled.'), findsOneWidget);
   });
 
+  testWidgets('confirm_closes_when_the_session_ends', (tester) async {
+    // Final review M6: the session times out while the confirm sheet is open.
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    await _openMcp(tester, gateway, host);
+    await _toConfirm(tester, after: _armed);
+    gateway.signInStates.add(
+      const UiSignInState(
+        phase: UiSignInPhase.timedOut,
+        message: 'Sign-in timed out. Try again.',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(_confirm), findsNothing);
+    expect(find.text('Sign-in timed out. Try again.'), findsOneWidget);
+    expect(find.text('Sign-in cancelled.'), findsNothing);
+    expect(host.calls.where((c) => c.startsWith('openSignIn')), isEmpty);
+    expect(find.text('Waiting for docs in your browser…'), findsNothing);
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
+  });
+
   testWidgets('confirm_continue_armed_after_delay', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost();
