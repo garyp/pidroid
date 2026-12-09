@@ -630,9 +630,11 @@ async fn second_start_ends_first() {
     e.app.cancel_mcp_sign_in_start();
     let r = within("the second start", second).await.unwrap();
     assert_eq!(text(r), CANCELLED);
-    // Neither started a session; a third start goes through.
+    // Neither started a session; a third start goes through, and its cancel ends it.
     let s = start(&e.app, "s").await;
+    let mut rx = e.app.watch_sign_in(&s.id).unwrap();
     e.app.cancel_sign_in(&s.id, false);
+    assert_eq!(end_of(&mut rx).await, SignInState::Cancelled);
     e.app.shutdown().await.unwrap();
     let (rows, _) = audit(e.dir.path());
     assert_eq!(

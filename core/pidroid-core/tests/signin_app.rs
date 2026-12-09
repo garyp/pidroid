@@ -245,6 +245,20 @@ fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
+/// Whether `127.0.0.1:<port>` is free within 5 s. For an end the listener answered the browser
+/// for: the session publishes the end, then closes the listener once its answer is written
+/// (`SignInSession::run`), so the port frees just after the end is seen.
+async fn port_freed(port: u16) -> bool {
+    let t0 = std::time::Instant::now();
+    while !port_free(port) {
+        if t0.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
 /// A full sign-in through the browser; the final state.
 async fn sign_in(app: &Arc<App>, provider: &str, method: &str) -> SignInState {
     let s = start(app, provider, method).await;
@@ -870,7 +884,7 @@ async fn state_guessing_bounded() {
         failed("Sign-in failed: too many requests reached the sign-in")
     );
     assert_eq!(e.mock.oauth_exchanges(), 0);
-    assert!(port_free(redirect_port(&s)));
+    assert!(port_freed(redirect_port(&s)).await);
     assert_eq!(provider(&e.app, "openai").await.active_method, None);
     e.app.shutdown().await.unwrap();
 }
