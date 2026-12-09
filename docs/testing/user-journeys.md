@@ -831,8 +831,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   issues now expires in 31 s, inside the 30 s renewal margin a second after it is issued). Settings → MCP servers →
   **Add server**: `Name` `signin`, `Server URL` `https://mcp.test/mcp-oauth`, `Authentication` `Sign in`
   (`On my local network` stays off); **Save**; wait for the tile's `Sign in needed`. Open `signin`'s server view →
-  `Sign in` → the confirm sheet → `Continue` (after waiting out its arming with plain pumps: `Arming.delay` and one
-  frame, not `waitArmed`, so no `CARD` line is logged for the sheet) → `DRIVE` `press Allow ; expect PiDroid is signed in to signin. You can close this tab. ; press Return to PiDroid`
+  `Sign in` → the confirm sheet → `Continue` (once its `onPressed` is set, after the sheet's entrance and arming, as J47 waits; not `waitArmed`, so no
+  `CARD` line is logged for the sheet) → `DRIVE` `press Allow ; expect PiDroid is signed in to signin. You can close this tab. ; press Return to PiDroid`
   (the links by keyboard, as J42). On the server view turn on `Allow read-only tools without asking` (Phase 4 F5:
   otherwise `echo` files a card); Back twice. A new conversation: `pidroid-call:tool_search {"query":"signin echo"}`,
   then `pidroid-call:mcp__signin__echo {"text":"J48-ECHO"}`. `mockArmMcpOAuth {arm:"expires_in", expiresIn:3600}`.

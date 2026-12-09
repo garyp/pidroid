@@ -1383,8 +1383,9 @@ Future<int> mcpRefreshes() async =>
 /// Starts an MCP sign-in by tapping [start] (the server view's or the Inbox notice's `Sign in`),
 /// confirms it, and signs in through the browser (the mock's `Allow`, the listener's success
 /// page, `Return to PiDroid`: J42 shows why the links are pressed), then waits for
-/// `Signed in to <server>.`. The confirm sheet's `Continue` arms itself: plain pumps wait it
-/// out, not [waitArmed], which would log the sheet as a card into W16's table (F22).
+/// `Signed in to <server>.`. The confirm sheet's `Continue` arms itself after its entrance:
+/// waiting for its `onPressed` (as J47 does), not [waitArmed], which would log the sheet as a
+/// card into W16's table (F22).
 Future<void> mcpSignIn(WidgetTester tester, String server, Finder start) async {
   final away = _lifecycle.away;
   await tap(tester, start);
@@ -1393,14 +1394,17 @@ Future<void> mcpSignIn(WidgetTester tester, String server, Finder start) async {
     find.text('Sign in to $server at as.test?'),
     timeout: const Duration(seconds: 30),
   );
-  await tester.pump();
-  await tester.pump(Arming.delay);
-  await tester.pump();
   drive(
     'press Allow ; expect PiDroid is signed in to $server. You can close this tab. ; '
     'press Return to PiDroid',
   );
-  await tapAway(tester, find.widgetWithText(FilledButton, 'Continue'));
+  final go = find.widgetWithText(FilledButton, 'Continue');
+  await waitUntil(
+    tester,
+    () => tester.widget<FilledButton>(go.first).onPressed != null,
+    'Continue armed',
+  );
+  await tapAway(tester, go);
   await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
   await waitFor(
     tester,
@@ -3757,6 +3761,7 @@ void journeys() {
     await openSettings(tester, 'MCP servers');
     await openMcpServer(tester, 'later');
     await deleteMcpServer(tester, 'later');
+    await settledBack(tester); // Settings: the MCP servers list has no drawer
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
   });
