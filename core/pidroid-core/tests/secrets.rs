@@ -985,6 +985,117 @@ fn expired_shape_validates() {
     assert_eq!(values[0].1, "");
 }
 
+/// An MCP server's sign-in binding (`mcp::binding` of an `oauth` server).
+fn mcp_oauth_bound(name: &str) -> SecretBinding {
+    let s = McpServer {
+        name: name.into(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        read_only_auto: false,
+        pins: None,
+        auth: Some(McpAuth::OAuth { client_id: None }),
+    };
+    pidroid_core::mcp::binding(&s).unwrap()
+}
+
+/// A sign-in credential of method `method` with access token `access` and refresh token
+/// `refresh` (test values only).
+fn signed_in(method: &str, access: &str, refresh: &str) -> Credential {
+    Credential::Oauth(OAuthCredential {
+        method: method.into(),
+        access: Zeroizing::new(access.into()),
+        refresh: Zeroizing::new(refresh.into()),
+        expires_ms: i64::MAX,
+        account: None,
+        scopes: Some(vec!["mcp.read".into()]),
+        meta: None,
+    })
+}
+
+/// Phase 5: an MCP sign-in is an `mcp_oauth` credential on its server's `mcp-*` binding, and
+/// only there.
+#[test]
+fn mcp_oauth_prepare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let b = mcp_oauth_bound("x");
+    assert_eq!(b.name, "mcp-x");
+    assert_eq!(b.method, "mcp_oauth");
+    store
+        .put_credential(b.clone(), signed_in("mcp_oauth", "test-mcp-access", ""))
+        .unwrap();
+    assert_eq!(
+        store.list().unwrap(),
+        vec![(
+            b.clone(),
+            CredentialState {
+                kind: CredentialKind::Oauth,
+                expired: false
+            }
+        )]
+    );
+    // Not on a provider's binding, even one that names the method.
+    let provider = SecretBinding {
+        name: "provider-openai".into(),
+        ..b.clone()
+    };
+    assert!(matches!(
+        store.put_credential(provider, signed_in("mcp_oauth", "test-mcp-access", "r")),
+        Err(SecretError::InvalidBinding(_))
+    ));
+    // Nor another sign-in method on an MCP server's binding.
+    let other = SecretBinding {
+        method: "chatgpt".into(),
+        ..b
+    };
+    assert!(matches!(
+        store.put_credential(other, signed_in("chatgpt", "test-access", "r")),
+        Err(SecretError::InvalidBinding(_))
+    ));
+    assert_eq!(store.list().unwrap().len(), 1);
+}
+
+/// D16: expired means no access token, for a built-in sign-in and an MCP one. An access token
+/// without a refresh token is not expired; the expired shape is. Egress gets an MCP sign-in's
+/// access token without a refresh token, but not a built-in's, which its refresher refuses
+/// (`signin_refresh` `expired_entry_has_no_egress_value`).
+#[test]
+fn expired_means_no_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let usable = |expired: bool| CredentialState {
+        kind: CredentialKind::Oauth,
+        expired,
+    };
+    for (b, method, sent) in [
+        (method_bound("provider-openai", "chatgpt"), "chatgpt", ""),
+        (mcp_oauth_bound("x"), "mcp_oauth", "test-access-only"),
+    ] {
+        store
+            .put_credential(b.clone(), signed_in(method, "test-access-only", ""))
+            .unwrap();
+        assert_eq!(
+            signed_in(method, "test-access-only", "").state(),
+            usable(false)
+        );
+        assert!(
+            store.list().unwrap().contains(&(b.clone(), usable(false))),
+            "{method}"
+        );
+        let values = store.bindings_with_values_for_test().unwrap();
+        assert!(values.contains(&(b.clone(), sent.to_string())), "{method}");
+        let expired = Credential::Oauth(OAuthCredential::expired_shape(method, None));
+        assert_eq!(expired.state(), usable(true), "{method}");
+        store.put_credential(b.clone(), expired).unwrap();
+        let listed = store.list().unwrap();
+        assert!(listed.contains(&(b.clone(), usable(true))), "{method}");
+        let values = store.bindings_with_values_for_test().unwrap();
+        assert!(values.contains(&(b, String::new())), "{method}");
+    }
+}
+
 #[test]
 fn empty_api_key_still_refused() {
     let tmp = tempfile::tempdir().unwrap();

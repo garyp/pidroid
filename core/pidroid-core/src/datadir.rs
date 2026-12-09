@@ -19,8 +19,9 @@
 //! <root>/config/skills.json      the skills' review record (crate::skills); outside the VFS,
 //!                                 written only by trusted UI, exported and restored
 //! <root>/config/mcp.json         the MCP servers (crate::mcp); outside the VFS, written only
-//!                                 by trusted UI, exported and restored; their tokens are in
-//!                                 keys/secrets.sealed, which export excludes
+//!                                 by trusted UI and by a sign-in (Rust), exported and restored;
+//!                                 their tokens and sign-ins are in keys/secrets.sealed, which
+//!                                 export excludes
 //! <root>/config/providers.json   the custom providers (crate::providers::custom); outside the
 //!                                 VFS, written only by trusted UI, exported and restored; their
 //!                                 keys are in keys/secrets.sealed, which export excludes

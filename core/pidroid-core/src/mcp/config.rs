@@ -1,10 +1,13 @@
 //! The MCP server store, `<data>/config/mcp.json` (plan 2e decisions 1, 10–12).
 //!
 //! ```json
-//! {"version":3,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
+//! {"version":4,"servers":[{"name":"docs","url":"https://mcp.example.com/v1/mcp",
 //!   "description":"","on":true,"localNetwork":false,"readOnlyAuto":true,
 //!   "pins":{"tools":{"search":"<64 hex>"},"instructions":"<64 hex>"},
 //!   "auth":{"kind":"token","header":"authorization","prefix":"Bearer "}},
+//!  {"name":"sentry","url":"https://mcp.sentry.dev/mcp","description":"","on":true,
+//!   "localNetwork":false,"readOnlyAuto":false,"pins":null,
+//!   "auth":{"kind":"oauth","clientId":null}},
 //!  {"name":"anytype","url":null,"description":"...","on":true,"localNetwork":false,
 //!   "readOnlyAuto":false,"pins":null,
 //!   "auth":{"kind":"anytype","package":"io.anytype.app","tier":"small"}}]}
@@ -14,15 +17,18 @@
 //! "Allow read-only tools without asking": the tools the server marks read-only run without a
 //! card while what the server reports still matches `pins`, the digests
 //! ([`super::observe::tool_digest`], [`super::observe::instructions_digest`]) of what it
-//! reported when the user turned it on. Version 3 tags `auth` (`token` or `anytype`) and makes `url`
-//! `null` for the Anytype entry (its address is the bridge's, known only at runtime); versions 1
-//! and 2 are refused.
+//! reported when the user turned it on. `auth` is tagged: `token`, `oauth` (the server signs in,
+//! Phase 5; `clientId` is an optional pre-registered client id) or `anytype`, whose entry has a
+//! `null` `url` (its address is the bridge's, known only at runtime). Version 4 added `oauth`;
+//! versions 1 to 3 are refused.
 //!
-//! Outside the VFS, written only by trusted UI ([`crate::app::App::save_mcp_server`]),
-//! exported and restored like `config/skills.json`. A server's token is not here: it is the
-//! secret [`secret_name`] in `keys/secrets.sealed`, which export leaves out. A `token` `auth` says
-//! the server takes a token and in which header; a server whose `auth` is set but whose secret is
-//! missing (after a restore, or a URL change) shows `Token needed`.
+//! Outside the VFS, written only by trusted UI ([`crate::app::App::save_mcp_server`]) and by a
+//! sign-in (Rust), exported and restored like `config/skills.json`. A server's token or sign-in
+//! is not here: it is the secret [`secret_name`] in `keys/secrets.sealed`, which export leaves
+//! out. A `token` `auth` says the server takes a token and in which header; a server whose
+//! `auth` is set but whose secret is missing (after a restore, or a URL change) shows
+//! `Token needed`. An `oauth` `auth` says only that the server signs in: its tokens and what the
+//! sign-in found are the sealed `mcp_oauth` credential ([`super::oauth`]).
 //!
 //! Another `version` is refused with a "Clear storage" instruction (CLAUDE.md: no migration).
 //! Every change is written atomically (a synced temporary file renamed over the old one, then
@@ -41,7 +47,7 @@ use crate::broker::capability::card_unsafe;
 use crate::egress::{origin_of, AuthSlot, SecretBinding, FORBIDDEN_REQUEST_HEADERS};
 
 /// The only `mcp.json` format this build reads and writes.
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 /// Most servers the store holds.
 pub const MAX_MCP_SERVERS: usize = 16;
 /// The file's name inside the config directory.
@@ -60,6 +66,8 @@ const MAX_DESCRIPTION_CHARS: usize = 250;
 const MAX_HEADER_LEN: usize = 64;
 /// Longest token, in bytes.
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
+/// Longest pre-registered client id, in bytes (design D2).
+const MAX_CLIENT_ID_BYTES: usize = 256;
 /// The default token header, and the one that takes the `Bearer ` prefix.
 pub const DEFAULT_HEADER: &str = "authorization";
 
@@ -73,6 +81,7 @@ const ANYTYPE_URL_RULE: &str = "An Anytype server has no address";
 const ANYTYPE_LOCAL_RULE: &str = "An Anytype server is not on your local network";
 const ANYTYPE_ONE: &str = "Only one Anytype server can be added";
 const PACKAGE_RULE: &str = "Not a valid Android package name";
+const CLIENT_ID_RULE: &str = "Client ID must be at most 256 visible characters";
 
 /// The Anytype server's prefilled description (sent to the model in `mcp_servers`).
 pub const ANYTYPE_DESCRIPTION: &str = "The user's Anytype notes. Handle numbers from find last only until the next find or reconnect; for changes pass the full object id.";
@@ -106,6 +115,11 @@ pub enum McpError {
 pub enum McpAuth {
     /// A token the user entered, sent in `header` after `prefix`.
     Token { header: String, prefix: String },
+    /// The server signs in (Phase 5): its access token goes in `authorization` after `Bearer `.
+    /// `client_id` is a client the user registered with the server's authorization server;
+    /// `None`: PiDroid identifies itself (CIMD or DCR).
+    #[serde(rename = "oauth")]
+    OAuth { client_id: Option<String> },
     /// Anytype's local bridge: the app `package` and the tool `tier` of its MCP endpoint.
     Anytype { package: String, tier: AnytypeTier },
 }
@@ -171,8 +185,19 @@ impl McpAuth {
     pub fn token_header(&self) -> Option<&str> {
         match self {
             Self::Token { header, .. } => Some(header),
-            Self::Anytype { .. } => None,
+            Self::OAuth { .. } | Self::Anytype { .. } => None,
         }
+    }
+}
+
+/// Whether a save that changes a server's `auth` from `old` to `new` is an auth change
+/// ([`SaveEffect::auth_changed`], plan P11): another kind (none counts as one), another client
+/// id, or another Anytype package or tier. A token's header edit is not: the token is bound
+/// again to the new header.
+pub fn auth_changes(old: Option<&McpAuth>, new: Option<&McpAuth>) -> bool {
+    match (old, new) {
+        (Some(McpAuth::Token { .. }), Some(McpAuth::Token { .. })) => false,
+        (old, new) => old != new,
     }
 }
 
@@ -197,6 +222,7 @@ pub struct McpServer {
     /// `None` while it is off.
     pub pins: Option<McpPins>,
     /// `Some(Token)`: the server takes the token [`secret_name`] in this header.
+    /// `Some(OAuth)`: the server signs in; [`secret_name`] holds the `mcp_oauth` credential.
     /// `Some(Anytype)`: the Anytype bridge. `None`: no credential.
     pub auth: Option<McpAuth>,
 }
@@ -270,8 +296,9 @@ pub struct SaveEffect {
     pub url_changed: bool,
     /// An existing server's `auth` was cleared: its token goes.
     pub removed_auth: bool,
-    /// An Anytype entry's `package` or `tier` changed: another install or another tool set, so
-    /// the save is fresh like a URL change.
+    /// An existing server's auth kind, client id, or Anytype `package` or `tier` changed
+    /// ([`auth_changes`]): another account, install or tool set, so the save is fresh like a URL
+    /// change, and its credential goes (plan P11). A token's header edit is not one.
     pub auth_changed: bool,
 }
 
@@ -289,21 +316,26 @@ pub fn secret_name(server: &str) -> String {
     format!("mcp-{server}")
 }
 
-/// Where server `s`'s token may go: the origin of its URL, in its auth header. `None` when it
+/// Where server `s`'s token may go: the origin of its URL, in its auth header. A token is an
+/// `api_key` in the header the user chose; a sign-in is an `mcp_oauth` credential in
+/// `authorization` after `Bearer ` (the MCP authorization spec's only header). `None` when it
 /// takes no token (an Anytype server's binding is made by its link).
 pub fn binding(s: &McpServer) -> Option<SecretBinding> {
-    let Some(McpAuth::Token { header, prefix }) = s.auth.as_ref() else {
-        return None;
+    let (header, prefix, method) = match s.auth.as_ref()? {
+        McpAuth::Token { header, prefix } => (header.clone(), prefix.clone(), "api_key"),
+        McpAuth::OAuth { .. } => (
+            DEFAULT_HEADER.to_owned(),
+            "Bearer ".to_owned(),
+            super::oauth::MCP_OAUTH_METHOD,
+        ),
+        McpAuth::Anytype { .. } => return None,
     };
     let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
     Some(SecretBinding {
         name: secret_name(&s.name),
         origins: vec![origin],
-        auths: vec![AuthSlot {
-            header: header.clone(),
-            prefix: prefix.clone(),
-        }],
-        method: "api_key".into(),
+        auths: vec![AuthSlot { header, prefix }],
+        method: method.into(),
     })
 }
 
@@ -382,12 +414,10 @@ impl McpStore {
         let effect = match original.and_then(|o| next.iter().position(|x| x.name == o)) {
             Some(i) => {
                 let old = std::mem::replace(&mut next[i], s.clone());
-                let anytype = |a: &Option<McpAuth>| matches!(a, Some(McpAuth::Anytype { .. }));
                 SaveEffect {
                     url_changed: old.url != next[i].url,
                     removed_auth: old.auth.is_some() && next[i].auth.is_none(),
-                    auth_changed: (anytype(&old.auth) || anytype(&next[i].auth))
-                        && old.auth != next[i].auth,
+                    auth_changed: auth_changes(old.auth.as_ref(), next[i].auth.as_ref()),
                 }
             }
             None => {
@@ -573,6 +603,15 @@ fn check(
                 return invalid(TOKEN_RULE.into());
             }
         }
+        (Some(McpAuth::OAuth { client_id }), Some(url)) => {
+            if client_id.as_deref().is_some_and(|c| !valid_client_id(c)) {
+                return invalid(CLIENT_ID_RULE.into());
+            }
+            // The access token is sent as a token is.
+            if url.scheme() != "https" && !s.local_network {
+                return invalid(TOKEN_RULE.into());
+            }
+        }
         (Some(McpAuth::Anytype { package, .. }), _) if !valid_package(package) => {
             return invalid(PACKAGE_RULE.into());
         }
@@ -624,6 +663,11 @@ pub(crate) fn valid_package(p: &str) -> bool {
             seg.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
                 && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
+}
+
+/// A pre-registered client id: 1 to 256 visible ASCII characters.
+fn valid_client_id(c: &str) -> bool {
+    !c.is_empty() && c.len() <= MAX_CLIENT_ID_BYTES && c.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// The name as its tools are namespaced (`mcp__<name>` with `-`→`_`, pi-coding-agent 1.8.0

@@ -50,6 +50,7 @@ const FIXTURE_PROMPT: &str = "Read the PiDroid README.";
 const FIXTURE_GRANT_ORIGIN: &str = "https://fixture.example.org";
 const FIXTURE_MCP: &str = "fixture-docs";
 const FIXTURE_ANYTYPE: &str = "anytype";
+const FIXTURE_SIGN_IN: &str = "fixture-signin";
 const FIXTURE_SKILL: &str = "fixture-skill";
 const FIXTURE_EXTENSION: &str = "greeter";
 const FIXTURE_PROVIDER: &str = "fixture-llm";
@@ -831,7 +832,8 @@ async fn release_fixture_opens() {
         .collect();
     assert!(
         servers.contains(&FIXTURE_MCP.to_string())
-            && servers.contains(&FIXTURE_ANYTYPE.to_string()),
+            && servers.contains(&FIXTURE_ANYTYPE.to_string())
+            && servers.contains(&FIXTURE_SIGN_IN.to_string()),
         "{servers:?}"
     );
     let skills = pidroid_core::skills::SkillRecord::open(&root.join("config")).unwrap();
@@ -1015,6 +1017,22 @@ async fn capture_release_fixture() {
                 read_only_auto: false,
                 pins: None,
                 auth: Some(McpAuth::for_header(None)),
+            },
+            None,
+        )
+        .unwrap();
+        mcp.save(
+            McpServer {
+                name: FIXTURE_SIGN_IN.into(),
+                url: Some("https://mcp-signin.fixture.example.org/mcp".into()),
+                description: "The 2.0.0 fixture's sign-in server".into(),
+                on: false,
+                local_network: false,
+                read_only_auto: false,
+                pins: None,
+                auth: Some(McpAuth::OAuth {
+                    client_id: Some("fixture-client".into()),
+                }),
             },
             None,
         )

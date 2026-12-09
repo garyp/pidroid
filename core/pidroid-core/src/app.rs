@@ -1896,6 +1896,12 @@ impl App {
     /// A token is removed when `clear_token` is set, or, unless the input carries a new one,
     /// when the URL or the token header changes: it was bound to the old ones, and the server
     /// then shows `token-needed`.
+    ///
+    /// An auth change ([`mcp::SaveEffect::auth_changed`]: another kind, or another client id) is
+    /// fresh as a URL change is (plan P11): the grants, read-only opt-in and pins go, and so does
+    /// the credential under `mcp-<server>`. Until the sheet offers a kind (Phase 5 Task 8), a
+    /// signing-in server edited without a new token keeps signing in, and a new token makes it
+    /// a token server.
     pub async fn save_mcp_server(&self, input: UiMcpServerInput) -> Result<(), AppError> {
         let UiMcpServerInput {
             original_name,
@@ -1933,12 +1939,21 @@ impl App {
                 McpError::Invalid("An Anytype server has no address to edit".into()).into(),
             );
         }
-        let takes_token =
-            !clear_token && (token.is_some() || old.as_ref().is_some_and(|o| o.auth.is_some()));
+        let old_auth = old.as_ref().and_then(|o| o.auth.as_ref());
+        let auth = match old_auth {
+            _ if clear_token => None,
+            Some(a @ McpAuth::OAuth { .. }) if token.is_none() => Some(a.clone()),
+            Some(_) => Some(McpAuth::for_header(auth_header.as_deref())),
+            None => token
+                .is_some()
+                .then(|| McpAuth::for_header(auth_header.as_deref())),
+        };
         // Read-only auto-allow is set on the server page ([`App::set_mcp_read_only_auto`]); an
-        // edit keeps it, unless the URL changes (a new server: it asks, decision 12).
+        // edit keeps it, unless the URL or the auth changes (a new server: it asks, decision
+        // 12, P11). Decided here, as `SaveEffect` will, so the pins never reach the store.
         let kept = old.as_ref().filter(|o| {
             mcp::config::normalized_url(&url).is_some_and(|u| Some(u.as_str()) == o.url.as_deref())
+                && !mcp::config::auth_changes(o.auth.as_ref(), auth.as_ref())
         });
         let server = McpServer {
             name: name.clone(),
@@ -1948,7 +1963,7 @@ impl App {
             local_network,
             read_only_auto: kept.is_some_and(|o| o.read_only_auto),
             pins: kept.and_then(|o| o.pins.clone()),
-            auth: takes_token.then(|| McpAuth::for_header(auth_header.as_deref())),
+            auth,
         };
         // An MCP server shares no origin with a model provider.
         let providers = crate::providers::custom::CustomStore::open(&self.config_dir())?;
@@ -1959,10 +1974,11 @@ impl App {
         let effect = prepared.effect;
         let saved = prepared.server.clone();
         let secret = mcp::secret_name(&saved.name);
-        let header_changed = old
-            .as_ref()
-            .and_then(|o| o.auth.as_ref())
-            .is_some_and(|a| saved.auth.as_ref().is_some_and(|b| a != b));
+        // A token's header edit: the token was bound to the old header.
+        let header_changed = matches!(
+            (old_auth, saved.auth.as_ref()),
+            (Some(a @ McpAuth::Token { .. }), Some(b @ McpAuth::Token { .. })) if a != b
+        );
         // A stored token not bound as the server was (a restore onto this data directory with
         // another URL, a secret set by hand) is not this server's: it goes, with the grants,
         // as for a URL change.

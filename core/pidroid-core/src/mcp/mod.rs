@@ -38,6 +38,7 @@
 
 pub mod config;
 pub(crate) mod host;
+pub mod oauth;
 pub mod observe;
 
 use std::collections::{HashMap, HashSet};

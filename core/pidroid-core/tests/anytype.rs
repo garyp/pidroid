@@ -1829,7 +1829,7 @@ mod lifecycle {
             seen.push((format!("export {path}"), text));
         }
         let mcp_json: Value = serde_json::from_str(&mcp_json.expect("mcp.json exported")).unwrap();
-        assert_eq!(mcp_json["version"], 3);
+        assert_eq!(mcp_json["version"], 4);
         assert_eq!(mcp_json["servers"][0]["name"], NAME);
         assert_eq!(mcp_json["servers"][0]["auth"]["kind"], "anytype");
         assert_eq!(mcp_json["servers"][0]["url"], Value::Null);

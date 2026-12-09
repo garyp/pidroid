@@ -149,9 +149,11 @@ impl OAuthCredential {
         }
     }
 
-    /// Whether this is the expired shape's kind of entry: no refresh token to renew with.
+    /// Whether this sign-in gives no access: no access token, as in the expired shape (Phase 5
+    /// D16). An access token without a refresh token is usable until the server refuses it (an
+    /// MCP server need not issue a refresh token); renewing one is the refresher's concern.
     fn is_expired(&self) -> bool {
-        self.refresh.is_empty()
+        self.access.is_empty()
     }
 }
 
@@ -184,7 +186,7 @@ impl Credential {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialState {
     pub kind: CredentialKind,
-    /// An `Oauth` entry with an empty refresh token (the expired shape).
+    /// An `Oauth` entry with an empty access token (the expired shape).
     pub expired: bool,
 }
 
@@ -407,17 +409,24 @@ impl SecretStore {
     }
 
     /// Every binding with its opened value, by name, for egress: an API key's key, an `oauth`
-    /// entry's access token (Decision 4). An expired `oauth` entry (no refresh token: the
-    /// expired shape, or any entry without one) is listed with an empty value, whatever access
-    /// token it still holds: egress never sends an empty value, and its token source refuses
-    /// the placeholder `sign_in_expired` (C5).
+    /// entry's access token (Decision 4). An expired `oauth` entry (no access token: the
+    /// expired shape) is listed with an empty value: egress never sends an empty value, and its
+    /// token source refuses the placeholder `sign_in_expired` (C5). So is a built-in provider's
+    /// sign-in without a refresh token, whatever access token it still holds, as its refresher
+    /// refuses it (2h Task 2 deferred finding); an MCP sign-in without one is usable (D16).
     pub(crate) fn bindings_with_values(&self) -> Result<Vec<(SecretBinding, String)>, SecretError> {
         let mut out = Vec::new();
         for (name, entry) in file::read_entries(&self.path)? {
             let e = self.open_entry(&name, &entry)?;
             let value = match &e.credential {
                 Credential::ApiKey { key } => key.to_string(),
-                Credential::Oauth(c) if c.is_expired() => String::new(),
+                Credential::Oauth(c)
+                    if c.is_expired()
+                        || (c.refresh.is_empty()
+                            && c.method != crate::mcp::oauth::MCP_OAUTH_METHOD) =>
+                {
+                    String::new()
+                }
                 Credential::Oauth(c) => c.access.to_string(),
             };
             out.push((e.binding, value));
@@ -491,6 +500,16 @@ fn prepare(
             return Err(SecretError::InvalidBinding(format!(
                 "secret {:?}: the sign-in method {:?} is not the binding's {:?}",
                 binding.name, c.method, binding.method
+            )));
+        }
+        // An MCP sign-in lives only under an MCP server's secret, and an MCP server's secret
+        // holds no other sign-in (Phase 5).
+        let mcp_secret = binding.name.starts_with("mcp-");
+        let mcp_method = c.method == crate::mcp::oauth::MCP_OAUTH_METHOD;
+        if mcp_secret != mcp_method {
+            return Err(SecretError::InvalidBinding(format!(
+                "secret {:?}: the sign-in method {:?} is not one for this secret",
+                binding.name, c.method
             )));
         }
     }

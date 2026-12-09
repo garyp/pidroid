@@ -1587,3 +1587,74 @@ async fn mcp_restore_drops_read_only_auto() {
         }]
     );
 }
+
+/// Phase 5 (D10): an MCP sign-in is exported as "this server signs in" only. The archive's
+/// `mcp.json` holds `"kind":"oauth"`; the sealed `mcp_oauth` credential stays behind, so no
+/// token of it is anywhere in the archive.
+#[tokio::test]
+async fn export_mcp_oauth_has_no_token() {
+    use pidroid_core::mcp::{self, McpAuth, McpServer, McpStore};
+    use pidroid_core::secrets::{Credential, OAuthCredential};
+    use zeroize::Zeroizing;
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let server = McpServer {
+        name: "sentry".into(),
+        url: Some("https://mcp.sentry.example/mcp".into()),
+        description: String::new(),
+        on: false,
+        local_network: false,
+        read_only_auto: false,
+        pins: None,
+        auth: Some(McpAuth::OAuth {
+            client_id: Some("test-client".into()),
+        }),
+    };
+    McpStore::open(&root.join("config"))
+        .unwrap()
+        .save(server.clone(), None)
+        .unwrap();
+    // Test values only.
+    agent
+        .secrets()
+        .put_credential(
+            mcp::binding(&server).unwrap(),
+            Credential::Oauth(OAuthCredential {
+                method: mcp::oauth::MCP_OAUTH_METHOD.into(),
+                access: Zeroizing::new("mcp-access-test-4b1e".into()),
+                refresh: Zeroizing::new("mcp-refresh-test-9c2d".into()),
+                expires_ms: i64::MAX,
+                account: None,
+                scopes: Some(vec!["mcp.read".into()]),
+                meta: Some(BTreeMap::from([(
+                    "issuer".to_string(),
+                    "https://as.example".to_string(),
+                )])),
+            }),
+        )
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let plain = decrypt(&out);
+    let mcp_json: Vec<_> = entries(&plain)
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/mcp.json")
+        .map(|(_, _, d)| String::from_utf8(d).unwrap())
+        .collect();
+    assert_eq!(mcp_json.len(), 1);
+    assert!(
+        mcp_json[0].contains(r#""auth":{"kind":"oauth","clientId":"test-client"}"#),
+        "{}",
+        mcp_json[0]
+    );
+    assert!(!contains(&plain, b"mcp-access-"));
+    assert!(!contains(&plain, b"mcp-refresh-"));
+}

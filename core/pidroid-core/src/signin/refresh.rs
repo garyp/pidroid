@@ -4,7 +4,9 @@
 //! Egress asks the [`Refresher`] ([`TokenSource`]) for the access token of every ChatGPT
 //! placeholder it substitutes. The refresher opens the stored entry each time, so there is no
 //! expiry cache to keep coherent:
-//! - an entry with no refresh token is Expired: the request is refused `sign_in_expired`;
+//! - an entry with no refresh token is refused `sign_in_expired`: a built-in provider's sign-in
+//!   always stores one, so it has no other way to renew. (The store counts only an entry with no
+//!   access token as expired, Phase 5 D16: an MCP sign-in may have no refresh token.)
 //! - a token with more than [`REFRESH_MARGIN_MS`] left is returned as it is;
 //! - otherwise the provider's lock is taken (one refresh per provider at a time), the entry is
 //!   read again, and, unless another request renewed it meanwhile or the provider is backing off,
@@ -132,8 +134,9 @@ impl Refresher {
     }
 
     /// The stored sign-in under `binding` while it is still the one egress applies: an `oauth`
-    /// credential, with a refresh token, sealed with the same binding. Anything else (signed
-    /// out, expired, replaced by a key or another method) is `SignInExpired`.
+    /// credential, with an access and a refresh token, sealed with the same binding. Anything
+    /// else (signed out, expired, no refresh token, replaced by a key or another method) is
+    /// `SignInExpired`: a built-in provider's sign-in without a refresh token cannot be renewed.
     fn usable(&self, binding: &SecretBinding, name: &str) -> Result<OAuthCredential, EgressError> {
         match self.store.credential(&binding.name) {
             Ok(Some((stored, Credential::Oauth(c))))
