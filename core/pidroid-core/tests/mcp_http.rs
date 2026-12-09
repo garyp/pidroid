@@ -1214,6 +1214,46 @@ async fn needs_sign_in_left_out_of_config() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// Final review M2: an `auth: null` server on plain http (local network) that answers 401
+/// `Bearer` cannot sign in (sign-in needs https), so it is not marked `Sign in needed`: it stays
+/// a connect failure, listed in `mcp_config`, with Rust's text saying why, and no sign-in notice.
+#[tokio::test]
+async fn plain_http_401_is_a_connect_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|c| {
+        c.require_bearer = Some("never-sent".into());
+        c.challenge = Some("Bearer".into());
+    })
+    .await;
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[]).await;
+    let url = format!("{}/mcp", docs.origin());
+    assert!(url.starts_with("http://"), "{url}");
+    add(&app, "docs", |i| {
+        i.url = url.clone();
+        i.local_network = true;
+    })
+    .await;
+    let s = in_state(&app, "docs", "failed").await;
+    assert_eq!(s.sign_in_need, None, "{s:?}");
+    assert_eq!(
+        s.error.as_deref(),
+        Some(pidroid_core::mcp::PLAIN_HTTP_SIGN_IN)
+    );
+    assert_eq!(
+        app.with_agent(async |a| a.mcp().auth_state("docs"))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(mcp_config(&app).await["servers"][0]["name"], "docs");
+    assert_eq!(
+        notices_of(&app, NoticeKind::McpSignInNeeded, "docs").await,
+        0
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Plan Task 9: an `oauth` server is listed only with a usable sign-in, with `"auth": "oauth"`
 /// and the placeholder header; egress puts the access token in its place, so it connects.
 #[tokio::test]

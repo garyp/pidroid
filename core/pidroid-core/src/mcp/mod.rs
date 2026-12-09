@@ -103,6 +103,11 @@ pub fn shown_reason(reason: &str) -> String {
         .collect()
 }
 
+/// Why an `auth: null` server on plain http that answered 401 `Bearer` failed to connect
+/// (final review M2): sign-in needs https, so it is not marked as needing one.
+pub const PLAIN_HTTP_SIGN_IN: &str =
+    "The server asks for a token or a sign-in. Sign-in needs an https address: choose Token and enter one.";
+
 /// A server's connection as the running runtime last reported it (`mcp_status`): display only
 /// (Settings' state line). Nothing is allowed or refused on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,6 +621,23 @@ impl Inner {
     }
 
     /// `server` is in `NeedsSignIn`.
+    /// Whether `server`'s configured URL is https.
+    fn on_https(&self, server: &str) -> bool {
+        self.endpoints
+            .iter()
+            .any(|e| e.server == server && e.url.scheme() == "https")
+    }
+
+    /// Whether `server` is an `auth: null` server on plain http whose last challenge, under its
+    /// current generation, was a 401 `Bearer`: it asks for a sign-in it cannot have.
+    fn plain_http_bearer(&self, server: &str) -> bool {
+        self.auth_kinds.get(server) == Some(&AuthKind::None)
+            && !self.on_https(server)
+            && self.challenges.get(server).is_some_and(|r| {
+                r.generation == self.generation(server) && r.status == 401 && r.challenge.bearer
+            })
+    }
+
     fn needs_sign_in(&self, server: &str) -> bool {
         matches!(
             self.auth_states.get(server),
@@ -1009,10 +1031,16 @@ impl McpState {
 
     /// Records the runtime's status of `server`, a configured server that is on (else `None`):
     /// connected ends its failure episode; the first failure of an episode asks for a notice.
-    pub(crate) fn report(&self, server: &str, status: ServerStatus) -> Option<Reported> {
+    /// The failure of an `auth: null` server on plain http after a 401 `Bearer` gets
+    /// [`PLAIN_HTTP_SIGN_IN`] as its reason.
+    pub(crate) fn report(&self, server: &str, mut status: ServerStatus) -> Option<Reported> {
         let mut inner = self.lock();
         if !inner.endpoints.iter().any(|e| e.server == server && e.on) {
             return None;
+        }
+        // Rust's own reason, from the 401 egress read, over the runtime's (final review M2).
+        if status.state == "failed" && inner.plain_http_bearer(server) {
+            status.error = Some(PLAIN_HTTP_SIGN_IN.to_owned());
         }
         let out = match status.state {
             "connected" => {
@@ -1399,8 +1427,9 @@ impl McpState {
     /// Records challenge `rec` that egress read on `server`'s endpoint hop (a 401, or a 403
     /// `insufficient_scope`; [`crate::egress::mcp::record_challenge`]), when `rec.generation` is
     /// the server's current one and the server is not Anytype's (an Anytype 401 is the link's to
-    /// reconnect, never a sign-in). Then, P4: an `auth: null` server answering 401 with a
-    /// `Bearer` challenge needs a sign-in, and an `oauth` server answering 403
+    /// reconnect, never a sign-in). Then, P4: an `auth: null` server on https answering 401
+    /// with a `Bearer` challenge needs a sign-in (on plain http it cannot have one: its failed
+    /// connect says so instead, final review M2), and an `oauth` server answering 403
     /// `insufficient_scope` with one needs more access ([`Self::set_auth_state`]). An `oauth`
     /// 401 is the renewal's (Tasks 10–11).
     pub fn record_challenge(&self, server: &str, rec: RecordedChallenge) {
@@ -1416,7 +1445,11 @@ impl McpState {
         }
         let c = &rec.challenge;
         let need = match inner.auth_kinds.get(server) {
-            Some(AuthKind::None) if rec.status == 401 && c.bearer => Some(McpNeed::SignIn),
+            // Sign-in needs https (discovery refuses anything else): a plain http server's 401
+            // stays a connect failure, worded by `report` (final review M2).
+            Some(AuthKind::None) if rec.status == 401 && c.bearer && inner.on_https(server) => {
+                Some(McpNeed::SignIn)
+            }
             Some(AuthKind::OAuth)
                 if rec.status == 403
                     && c.bearer
