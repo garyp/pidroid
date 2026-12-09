@@ -1,5 +1,6 @@
 //! Scripted chunked HTTP/1.1 test server; the MCP test server ([`McpTestServer`]); the debug mock
-//! model server ([`mock_provider`]).
+//! model server ([`mock_provider`]), with its sign-in servers and its MCP authorization server
+//! (`mock_provider::McpOAuthConfig`).
 mod mcp;
 pub mod mock_provider;
 pub use mcp::{McpTestConfig, McpTestServer};

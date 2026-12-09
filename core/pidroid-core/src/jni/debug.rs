@@ -10,7 +10,7 @@ use ::jni::objects::{JObject, JString};
 use ::jni::EnvUnowned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use test_support::mock_provider::{MockProvider, OAuthArm, MOCK_PORT};
+use test_support::mock_provider::{McpOAuthArm, MockProvider, OAuthArm, MOCK_PORT};
 
 use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
@@ -376,6 +376,39 @@ fn oauth_arm(a: OAuthArmArgs) -> Result<OAuthArm, String> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct McpOAuthArmArgs {
+    arm: String,
+    expires_in: Option<i64>,
+    /// The pause of `stall` and `stall_metadata`, in milliseconds.
+    ms: Option<u64>,
+}
+
+fn mcp_oauth_arm(a: McpOAuthArmArgs) -> Result<McpOAuthArm, String> {
+    let pause = |arm: &str| {
+        a.ms.map(std::time::Duration::from_millis)
+            .ok_or(format!("mockArmMcpOAuth: {arm} needs ms"))
+    };
+    Ok(match a.arm.as_str() {
+        "invalid_grant" => McpOAuthArm::InvalidGrant,
+        "invalid_client" => McpOAuthArm::InvalidClient,
+        "server_error" => McpOAuthArm::ServerError,
+        "stall" => McpOAuthArm::Stall(pause("stall")?),
+        "wrong_token_type" => McpOAuthArm::WrongTokenType,
+        "expires_in" => McpOAuthArm::ExpiresIn(
+            a.expires_in
+                .ok_or("mockArmMcpOAuth: expires_in needs expiresIn")?,
+        ),
+        "no_expires_in" => McpOAuthArm::NoExpiresIn,
+        "no_refresh_token" => McpOAuthArm::NoRefreshToken,
+        "insufficient_scope" => McpOAuthArm::InsufficientScope,
+        "revoke" => McpOAuthArm::Revoke,
+        "stall_metadata" => McpOAuthArm::StallMetadata(pause("stall_metadata")?),
+        other => return Err(format!("mockArmMcpOAuth: unknown arm {other:?}")),
+    })
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
@@ -407,6 +440,26 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 json!({})
             })
         }
+        // The mock MCP authorization server's next behavior (Phase 5): `arm` is one of
+        // `invalid_grant`, `invalid_client`, `server_error`, `stall` (with `ms`), `wrong_token_type`,
+        // `expires_in` (with `expiresIn` seconds), `no_expires_in`, `no_refresh_token`,
+        // `insufficient_scope`, `revoke`, `stall_metadata` (with `ms`).
+        "mockArmMcpOAuth" => {
+            let arm = mcp_oauth_arm(parse(op, args)?)?;
+            with_mock(|m| {
+                m.arm_mcp_oauth(arm);
+                json!({})
+            })
+        }
+        // What the mock MCP authorization server saw: `{registrations, exchanges, refreshes}`.
+        "mockMcpOAuthCounts" => with_mock(|m| {
+            let c = m.mcp_oauth_counts();
+            json!({
+                "registrations": c.registrations,
+                "exchanges": c.exchanges,
+                "refreshes": c.refreshes,
+            })
+        }),
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
         "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),

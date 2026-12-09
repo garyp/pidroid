@@ -178,7 +178,7 @@ pub(crate) async fn serve(
     })
 }
 
-fn params(text: &str) -> HashMap<String, String> {
+pub(super) fn params(text: &str) -> HashMap<String, String> {
     form_urlencoded::parse(text.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect()
@@ -202,19 +202,19 @@ fn invalid_grant() -> Resp {
     )
 }
 
-fn s256(verifier: &str) -> String {
+pub(super) fn s256(verifier: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 /// `<base>?<query>` (or `&` when `base` already has a query).
-fn with_query(base: &str, query: &str) -> String {
+pub(super) fn with_query(base: &str, query: &str) -> String {
     format!(
         "{base}{}{query}",
         if base.contains('?') { '&' } else { '?' }
     )
 }
 
-fn enc(v: &str) -> String {
+pub(super) fn enc(v: &str) -> String {
     form_urlencoded::byte_serialize(v.as_bytes()).collect()
 }
 
@@ -225,7 +225,7 @@ fn escape(v: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn page(provider: &str, allow: &str, deny: &str) -> Resp {
+pub(super) fn page(provider: &str, allow: &str, deny: &str) -> Resp {
     reply(
         200,
         Some(HTML),

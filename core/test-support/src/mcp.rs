@@ -36,6 +36,8 @@ pub struct McpTestConfig {
     pub session: bool,
     /// Require `Authorization: Bearer <token>`; 401 otherwise.
     pub require_bearer: Option<String>,
+    /// The `WWW-Authenticate` value of that 401 (`require_bearer`); `None`: the 401 has none.
+    pub challenge: Option<String>,
     /// Tools per `tools/list` page; the rest follow `nextCursor`. `None`: one page.
     pub page_size: Option<usize>,
     /// The `instructions` of the `initialize` result.
@@ -310,7 +312,12 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let bearer = sh.bearer.lock().unwrap().clone();
     if let Some(token) = &bearer {
         if header("authorization").as_deref() != Some(format!("Bearer {token}").as_str()) {
-            return reply(401, None, String::new());
+            let mut r = reply(401, None, String::new());
+            if let Some(c) = &sh.cfg.challenge {
+                r.headers_mut()
+                    .insert("www-authenticate", c.parse().expect("valid challenge"));
+            }
+            return r;
         }
     }
     let live = sh.session.lock().unwrap().clone();
@@ -596,5 +603,36 @@ mod tests {
             .await
             .contains(r#""isError":true"#));
         assert!(exchange(&server, "GET", auth, "").await.contains("405"));
+    }
+
+    #[tokio::test]
+    async fn challenge_on_401() {
+        let challenge =
+            r#"Bearer resource_metadata="https://mcp.test/.well-known/oauth-protected-resource""#;
+        let server = McpTestServer::start(McpTestConfig {
+            require_bearer: Some("tok".into()),
+            challenge: Some(challenge.into()),
+            ..Default::default()
+        })
+        .await;
+        let init = rpc(1, "initialize", json!({}));
+        let out = exchange(&server, "POST", "", &init).await;
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+        assert!(
+            out.to_lowercase()
+                .contains(&format!("www-authenticate: {}", challenge.to_lowercase())),
+            "{out}"
+        );
+        // Without a configured challenge the 401 has none.
+        let plain = McpTestServer::start(McpTestConfig {
+            require_bearer: Some("tok".into()),
+            ..Default::default()
+        })
+        .await;
+        let out = exchange(&plain, "POST", "", &init).await;
+        assert!(
+            out.starts_with("HTTP/1.1 401") && !out.to_lowercase().contains("www-authenticate"),
+            "{out}"
+        );
     }
 }

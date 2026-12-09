@@ -121,6 +121,16 @@ const MOCK_PAGE_ORIGIN: &str = "http://page.test";
 /// mock too (`test_support::mock_provider` serves `/mcp` and `/mcp-down`).
 const MOCK_MCP_ORIGIN: &str = "http://mcp.test";
 
+/// The OAuth-protected test MCP server's origin in the debug build (Phase 5, journeys J48–J49):
+/// rewritten to the in-app mock too (`test_support::mock_provider` serves `/mcp-oauth` and its
+/// protected-resource metadata).
+const MOCK_MCP_OAUTH_ORIGIN: &str = "https://mcp.test";
+
+/// The test MCP authorization server's origin in the debug build: rewritten to the in-app mock too
+/// (`test_support::mock_provider` serves its metadata, `/oauth/register`, `/oauth/authorize` and
+/// `/oauth/token`).
+const MOCK_AS_ORIGIN: &str = "https://as.test";
+
 /// A custom provider's origin for the debug build's journeys: rewritten to the in-app mock too
 /// (`test_support::mock_provider` answers every API on it, and `GET /v1/models` for Fetch models).
 const MOCK_LLM_ORIGIN: &str = "http://llm.test";
@@ -269,6 +279,8 @@ fn init(
         agent.origin_rewrites.extend([
             (MOCK_PAGE_ORIGIN.to_string(), to.clone()),
             (MOCK_MCP_ORIGIN.to_string(), to.clone()),
+            (MOCK_MCP_OAUTH_ORIGIN.to_string(), to.clone()),
+            (MOCK_AS_ORIGIN.to_string(), to.clone()),
             (MOCK_LLM_ORIGIN.to_string(), to.clone()),
         ]);
         agent.origin_rewrites.extend(

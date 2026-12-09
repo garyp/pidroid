@@ -59,6 +59,11 @@
 //! `/mcp` is an MCP server over Streamable HTTP for the MCP journeys (J32–J33) ([`mcp`]);
 //! `/mcp-down` answers 503 to everything. The debug core rewrites `http://mcp.test` to this server.
 //!
+//! `/mcp-oauth` and `/mcp-oauth-2` serve `/mcp`'s answers behind OAuth, and the `/.well-known/`
+//! paths and `/oauth/` routes are their authorization server ([`mcp_oauth`], Phase 5; configured
+//! with [`MockProvider::configure_mcp_oauth`], scripted with [`MockProvider::arm_mcp_oauth`]). The
+//! debug core rewrites `https://mcp.test` and `https://as.test` to this server.
+//!
 //! The OAuth routes (`/api/accounts/authorize`, `/api/accounts/oauth/token`, `/auth`,
 //! `/api/v1/auth/keys`) are a mock ChatGPT and OpenRouter sign-in server ([`oauth`], plan 2h
 //! Task 3; scripted with [`MockProvider::arm_oauth`]). A model request with `Authorization: Bearer
@@ -69,6 +74,7 @@
 //! blocks) the core's runtime.
 mod api;
 mod mcp;
+mod mcp_oauth;
 mod oauth;
 
 pub use api::{
@@ -76,6 +82,9 @@ pub use api::{
     text_sse, tool_call_sse, Api, Auth, PerfEvent, ToolResult, KEY,
 };
 pub use mcp::MCP_TOKEN;
+pub use mcp_oauth::{
+    Iss, McpOAuthArm, McpOAuthConfig, McpOAuthCounts, Meta, Prm, MCP_PRESET_CLIENT_ID, RESOURCES,
+};
 pub use oauth::{OAuthArm, MOCK_ISSUED_CLIENT_ID, MOCK_TEST_CLIENT_ID};
 
 use crate::ChanBody;
@@ -237,6 +246,8 @@ pub(crate) struct State {
     /// The next model request is answered 401 ([`MockProvider::arm_model_401`]).
     unauthorized_armed: AtomicBool,
     oauth: oauth::OAuthState,
+    /// The MCP authorization server and its protected resources ([`mcp_oauth`]).
+    mcp_oauth: mcp_oauth::McpOAuthState,
     /// What the [`PERF_MARKER`] replies did since the last [`MockProvider::perf_take`].
     perf: Arc<Mutex<PerfLog>>,
 }
@@ -282,6 +293,7 @@ impl MockProvider {
             stall_release: Arc::new(Notify::new()),
             unauthorized_armed: AtomicBool::new(false),
             oauth: oauth::OAuthState::default(),
+            mcp_oauth: mcp_oauth::McpOAuthState::default(),
             perf: Arc::new(Mutex::new(PerfLog::default())),
         });
         let (stop, stopped) = oneshot::channel::<()>();
@@ -326,6 +338,22 @@ impl MockProvider {
     /// The live access tokens and OpenRouter keys model requests carried, in order.
     pub fn oauth_bearers(&self) -> Vec<String> {
         self.state.oauth.bearers()
+    }
+
+    /// Configures the MCP authorization server and its protected resources ([`McpOAuthConfig`]);
+    /// registered clients, codes and tokens stay.
+    pub fn configure_mcp_oauth(&self, cfg: McpOAuthConfig) {
+        self.state.mcp_oauth.configure(cfg);
+    }
+
+    /// Scripts the MCP authorization server ([`McpOAuthArm`]).
+    pub fn arm_mcp_oauth(&self, arm: McpOAuthArm) {
+        self.state.mcp_oauth.arm(arm);
+    }
+
+    /// What the MCP authorization server saw so far ([`McpOAuthCounts`]).
+    pub fn mcp_oauth_counts(&self) -> McpOAuthCounts {
+        self.state.mcp_oauth.counts()
     }
 
     /// The next model request, of any API, is answered `401` with an OpenAI-style
@@ -448,6 +476,9 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Result<Resp, Infal
     }
     if path == "/mcp" || path == "/mcp-down" {
         return Ok(mcp::serve(&state, method, path, &headers, &body));
+    }
+    if let Some(r) = mcp_oauth::serve(&state, method, path, query, &headers, &body).await {
+        return Ok(r);
     }
     if let Some(r) = oauth::serve(&state.oauth, method, path, query, &body).await {
         return Ok(r);

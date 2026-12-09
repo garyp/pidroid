@@ -57,6 +57,17 @@ pub(super) fn serve(
     if headers.get("authorization").map(String::as_str) != Some(&format!("Bearer {MCP_TOKEN}")) {
         return empty(401);
     }
+    answer(state, method, headers, body)
+}
+
+/// One authorized request to an MCP endpoint of the mock: `/mcp`'s, and `/mcp-oauth`'s once its
+/// access token passed ([`super::mcp_oauth`]). The sessions are shared.
+pub(super) fn answer(
+    state: &State,
+    method: &str,
+    headers: &HashMap<String, String>,
+    body: &str,
+) -> Resp {
     let session = headers.get("mcp-session-id");
     let session_ok = session.is_some_and(|s| state.mcp_sessions.lock().unwrap().contains(s));
     match method {
