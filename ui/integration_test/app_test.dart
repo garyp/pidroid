@@ -59,11 +59,12 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 38;
+const _expected = 40;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -702,12 +703,15 @@ Future<void> tapAway(WidgetTester tester, Finder finder) async {
 }
 
 /// In Settings → MCP servers: **Add server**, fills the sheet ([token] when given, after
-/// picking `Token`; `On my local network` on) and saves; the sheet closes.
+/// picking `Token`; [signIn]: `Sign in`; `On my local network` on unless [local] is false)
+/// and saves; the sheet closes.
 Future<void> addMcpServer(
   WidgetTester tester,
   String name,
   String url, {
   String? token,
+  bool signIn = false,
+  bool local = true,
 }) async {
   await tap(tester, find.widgetWithText(FloatingActionButton, 'Add server'));
   await waitFor(tester, inSheet(find.text('Add MCP server')));
@@ -734,15 +738,28 @@ Future<void> addMcpServer(
       token,
     );
   }
-  final local = inSheet(
-    find.widgetWithText(SwitchListTile, 'On my local network'),
-  );
-  await tap(tester, local);
-  await waitUntil(
-    tester,
-    () => tester.widget<SwitchListTile>(local.first).value,
-    'On my local network on',
-  );
+  if (signIn) {
+    await tap(
+      tester,
+      inSheet(
+        find.descendant(
+          of: find.byType(SegmentedButton<String>),
+          matching: find.text('Sign in'),
+        ),
+      ),
+    );
+  }
+  if (local) {
+    final lan = inSheet(
+      find.widgetWithText(SwitchListTile, 'On my local network'),
+    );
+    await tap(tester, lan);
+    await waitUntil(
+      tester,
+      () => tester.widget<SwitchListTile>(lan.first).value,
+      'On my local network on',
+    );
+  }
   await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Save')));
   await waitUntil(
     tester,
@@ -1341,6 +1358,106 @@ Future<void> signInWithChatGpt(WidgetTester tester, String name) async {
     ),
   );
   await snackbarGone(tester);
+}
+
+/// A debug op on the mock's MCP authorization server (`mockArmMcpOAuth`, `mockMcpOAuthCounts`).
+Future<Map<String, Object?>> mockMcpOAuth(
+  String op, [
+  Map<String, Object?> args = const {},
+]) async {
+  final out = await _debug.invokeMethod<String>('debugCall', {
+    'op': op,
+    'args': jsonEncode(args),
+  });
+  final json = out == null ? null : jsonDecode(out);
+  if (json is! Map<String, Object?> || json.containsKey('error')) {
+    throw StateError('$op: $out');
+  }
+  return json;
+}
+
+/// How many refreshes the mock's MCP authorization server has served.
+Future<int> mcpRefreshes() async =>
+    (await mockMcpOAuth('mockMcpOAuthCounts'))['refreshes']! as int;
+
+/// Starts an MCP sign-in by tapping [start] (the server view's or the Inbox notice's `Sign in`),
+/// confirms it, and signs in through the browser (the mock's `Allow`, the listener's success
+/// page, `Return to PiDroid`: J42 shows why the links are pressed), then waits for
+/// `Signed in to <server>.`. The confirm sheet's `Continue` arms itself: plain pumps wait it
+/// out, not [waitArmed], which would log the sheet as a card into W16's table (F22).
+Future<void> mcpSignIn(WidgetTester tester, String server, Finder start) async {
+  final away = _lifecycle.away;
+  await tap(tester, start);
+  await waitFor(
+    tester,
+    find.text('Sign in to $server at as.test?'),
+    timeout: const Duration(seconds: 30),
+  );
+  await tester.pump();
+  await tester.pump(Arming.delay);
+  await tester.pump();
+  drive(
+    'press Allow ; expect PiDroid is signed in to $server. You can close this tab. ; '
+    'press Return to PiDroid',
+  );
+  await tapAway(tester, find.widgetWithText(FilledButton, 'Continue'));
+  await awayAndBack(tester, away, timeout: const Duration(seconds: 180));
+  await waitFor(
+    tester,
+    find.text('Signed in to $server.'),
+    timeout: const Duration(seconds: 30),
+  );
+  await snackbarGone(tester);
+}
+
+/// On an MCP server's view, once its tools are listed: turns on `Allow read-only tools without
+/// asking` (Phase 4 F5; otherwise `echo` files a card) and waits for `echo` to read `Runs
+/// without asking`.
+Future<void> allowReadOnlyTools(WidgetTester tester) async {
+  await waitFor(
+    tester,
+    find.descendant(
+      of: find.byKey(const ValueKey('tool:echo')),
+      matching: find.text('Asks first (the server marks it read-only)'),
+    ),
+    timeout: const Duration(seconds: 60),
+  );
+  await setSwitch(tester, 'Allow read-only tools without asking', true);
+  await waitFor(
+    tester,
+    find.descendant(
+      of: find.byKey(const ValueKey('tool:echo')),
+      matching: find.text(
+        'Runs without asking (the server marks it read-only)',
+      ),
+    ),
+  );
+}
+
+/// In Settings → MCP servers: opens the server view of [name] and waits for its route.
+Future<void> openMcpServer(WidgetTester tester, String name) async {
+  await tap(tester, mcpTile(name));
+  await tester.pump(const Duration(milliseconds: 400)); // the route transition
+  await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
+}
+
+/// On the server view of [name]: **Delete**, the dialog's **Delete**; waits for its row to go.
+Future<void> deleteMcpServer(WidgetTester tester, String name) async {
+  await snackbarGone(tester);
+  await tap(tester, find.widgetWithText(OutlinedButton, 'Delete'));
+  await tap(
+    tester,
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Delete'),
+    ),
+  );
+  await waitUntil(
+    tester,
+    () => find.text(name).evaluate().isEmpty,
+    'the $name server gone',
+    timeout: const Duration(seconds: 10),
+  );
 }
 
 const _journeyA = String.fromEnvironment(
@@ -3485,6 +3602,163 @@ void journeys() {
       );
       await cancelRequiredPicker(tester);
     }
+  });
+
+  pidroidTest('mcp_sign_in_and_renew', (tester) async {
+    // J48: an MCP server that asks for a sign-in: added with `Sign in`, signed in through the
+    // browser (the confirm sheet names `as.test`), read-only tools allowed on its view; every
+    // token the mock issues expires in 31 s, so the first tool call renews it inside egress
+    // (the mock counts the refresh); then `Sign out` and Delete. No sign-in sheet or Inbox
+    // notice shows when the call runs.
+    final refreshesBefore = await mcpRefreshes();
+    await mockMcpOAuth('mockArmMcpOAuth', {
+      'arm': 'expires_in',
+      'expiresIn': 31,
+    });
+    await startApp(tester);
+    await openSettings(tester, 'MCP servers');
+    await addMcpServer(
+      tester,
+      'signin',
+      'https://mcp.test/mcp-oauth',
+      signIn: true,
+      local: false,
+    );
+    final tile = mcpTile('signin');
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('Sign in needed')),
+      timeout: const Duration(seconds: 60),
+    );
+    await openMcpServer(tester, 'signin');
+    await mcpSignIn(
+      tester,
+      'signin',
+      find.widgetWithText(FilledButton, 'Sign in'),
+    );
+    await waitFor(tester, find.text('Signed in at as.test'));
+    await waitFor(
+      tester,
+      find.text('Connected · 2 tools'),
+      timeout: const Duration(seconds: 60),
+    );
+    await allowReadOnlyTools(tester);
+    await settledBack(tester); // the MCP servers list
+    for (final line in ['Signed in at as.test', 'Connected · 2 tools']) {
+      await waitFor(
+        tester,
+        find.descendant(of: tile, matching: find.text(line)),
+      );
+    }
+    await settledBack(tester); // Settings
+
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'tool_search', {
+      'query': 'signin echo',
+    });
+    await answerWithoutCard(tester, before, 'Tool result');
+    before = await callTool(tester, 'mcp__signin__echo', {'text': 'J48-ECHO'});
+    await answerWithoutCard(tester, before, 'Tool result: J48-ECHO');
+    if (find.byType(BottomSheet).evaluate().isNotEmpty ||
+        (_inbox?.notices ?? const []).any((n) => n.kind == 'McpSignInNeeded')) {
+      throw StateError('a sign-in sheet or notice showed during the call');
+    }
+    final refreshes = await mcpRefreshes();
+    if (refreshes < refreshesBefore + 1) {
+      throw StateError('refreshes $refreshesBefore -> $refreshes: no renewal');
+    }
+
+    await mockMcpOAuth('mockArmMcpOAuth', {
+      'arm': 'expires_in',
+      'expiresIn': 3600,
+    });
+    await openSettings(tester, 'MCP servers');
+    await openMcpServer(tester, 'signin');
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Sign out'));
+    final dialog = find.byType(AlertDialog);
+    await waitFor(
+      tester,
+      find.descendant(
+        of: dialog,
+        matching: find.textContaining('Sign out of signin?'),
+      ),
+    );
+    await tap(
+      tester,
+      find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(FilledButton, 'Sign out'),
+      ),
+    );
+    await waitFor(tester, find.text('Signed out of signin.'));
+    await deleteMcpServer(tester, 'signin');
+  });
+
+  pidroidTest('mcp_needs_sign_in_from_inbox', (tester) async {
+    // J49: a server added without authentication that then asks for a sign-in: its tile says
+    // `Sign in needed` and the Inbox files `MCP server needs you to sign in`; `Sign in` on that
+    // card signs in as J48 does, the card goes, and a read-only tool runs.
+    await startApp(tester);
+    await openSettings(tester, 'MCP servers');
+    await addMcpServer(
+      tester,
+      'later',
+      'https://mcp.test/mcp-oauth',
+      local: false,
+    );
+    final tile = mcpTile('later');
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('Sign in needed')),
+      timeout: const Duration(seconds: 60),
+    );
+    await settledBack(tester); // Settings
+
+    await goTo(tester, 'Inbox');
+    const body = 'later needs you to sign in.';
+    await waitFor(tester, find.text('MCP server needs you to sign in'));
+    final card = find.ancestor(
+      of: find.text(body),
+      matching: find.byType(NoticeCard),
+    );
+    await waitFor(tester, card);
+    await mcpSignIn(
+      tester,
+      'later',
+      find.descendant(
+        of: card,
+        matching: find.widgetWithText(FilledButton, 'Sign in'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => find.text(body).evaluate().isEmpty,
+      'the sign-in card gone',
+      timeout: const Duration(seconds: 10),
+    );
+
+    await openSettings(tester, 'MCP servers');
+    await openMcpServer(tester, 'later');
+    await waitFor(
+      tester,
+      find.text('Connected · 2 tools'),
+      timeout: const Duration(seconds: 60),
+    );
+    await allowReadOnlyTools(tester);
+    await settledBack(tester); // the MCP servers list
+    await settledBack(tester); // Settings
+
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'tool_search', {'query': 'later echo'});
+    await answerWithoutCard(tester, before, 'Tool result');
+    before = await callTool(tester, 'mcp__later__echo', {'text': 'J49-ECHO'});
+    await answerWithoutCard(tester, before, 'Tool result: J49-ECHO');
+
+    await openSettings(tester, 'MCP servers');
+    await openMcpServer(tester, 'later');
+    await deleteMcpServer(tester, 'later');
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
   });
 
   pidroidTest('budget_limit_and_count', (tester) async {

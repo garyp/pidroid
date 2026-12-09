@@ -822,6 +822,48 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   keys.)
 - **Crosses:** UI → frb → core (sign-out, the registry) → the required picker.
 
+### J48. Sign in to an MCP server, and renew the token
+
+- **Preconditions:** J45's data dir (Chrome's first-run screens are handled by J42); no MCP server named `signin`.
+  The journey reads no other journey's state. The mock serves an MCP authorization server for `https://mcp.test/mcp-oauth`
+  (its sign-in service is `as.test`; debug ops `mockArmMcpOAuth` and `mockMcpOAuthCounts`).
+- **Steps:** read `mockMcpOAuthCounts`, then `mockArmMcpOAuth {arm:"expires_in", expiresIn:31}` (every token the mock
+  issues now expires in 31 s, inside the 30 s renewal margin a second after it is issued). Settings → MCP servers →
+  **Add server**: `Name` `signin`, `Server URL` `https://mcp.test/mcp-oauth`, `Authentication` `Sign in`
+  (`On my local network` stays off); **Save**; wait for the tile's `Sign in needed`. Open `signin`'s server view →
+  `Sign in` → the confirm sheet → `Continue` (after waiting out its arming with plain pumps: `Arming.delay` and one
+  frame, not `waitArmed`, so no `CARD` line is logged for the sheet) → `DRIVE` `press Allow ; expect PiDroid is signed in to signin. You can close this tab. ; press Return to PiDroid`
+  (the links by keyboard, as J42). On the server view turn on `Allow read-only tools without asking` (Phase 4 F5:
+  otherwise `echo` files a card); Back twice. A new conversation: `pidroid-call:tool_search {"query":"signin echo"}`,
+  then `pidroid-call:mcp__signin__echo {"text":"J48-ECHO"}`. `mockArmMcpOAuth {arm:"expires_in", expiresIn:3600}`.
+  Settings → MCP servers → `signin` → `Sign out` → the dialog's `Sign out`, then **Delete** (confirm).
+- **Expected:** the confirm sheet shows `Sign in to signin at as.test?`; `Signed in to signin.`; the server view and the
+  row show `Signed in at as.test` and `Connected · 2 tools`; `echo` reads `Runs without asking (the server marks it
+  read-only)` once the opt-in is on; `Tool result: J48-ECHO` with no card, no sign-in sheet and no `MCP server needs you
+  to sign in` notice; `mockMcpOAuthCounts.refreshes` grew by at least 1 since the first step (Rust renewed the token
+  inside egress); `Signed out of signin.`; after Delete the row is gone.
+- **Crosses:** UI (`McpServerView`, the confirm and waiting sheets) → frb `start_mcp_sign_in` → core (discovery,
+  `AuthHttp::discovered`, the session, listener, `iss`, exchange) → Android (`SignInService`, Custom Tab,
+  `SignInReturnActivity`) → Chrome → mock; then JS (pi-mcp with the `AuthProvider`) → egress (token substituted, refresh)
+  → mock `/mcp-oauth`.
+
+### J49. An MCP server that needs a sign-in, from the Inbox
+
+- **Preconditions:** J48's data dir; no MCP server named `later`.
+- **Steps:** Settings → MCP servers → **Add server**: `later` at `https://mcp.test/mcp-oauth`, `Authentication` `None`;
+  **Save**; wait for the tile's `Sign in needed`. Open the Inbox. On the `MCP server needs you to sign in` card tap
+  `Sign in` → `Continue` (armed as in J48) → `DRIVE` `press Allow`, then `press Return to PiDroid`. Open `later`'s
+  server view and turn on `Allow read-only tools without asking`; Back twice. A new conversation:
+  `pidroid-call:tool_search {"query":"later echo"}`, then `pidroid-call:mcp__later__echo {"text":"J49-ECHO"}`.
+  Settings → MCP servers → `later` → **Delete** (confirm); open the Inbox.
+- **Expected:** the card's body is `later needs you to sign in.`; the tile showed `Sign in needed` before the sign-in;
+  after it, `Signed in to later.`, the card is gone, and `Tool result: J49-ECHO` with no card; after Delete, the Inbox
+  reads `Nothing needs you.`.
+- **Crosses:** UI (`NoticeCard`, `startMcpSignIn`) → frb `start_mcp_sign_in` → core (the notice, discovery,
+  `AuthHttp::discovered`, the session, listener, `iss`, exchange) → Android (`SignInService`, Custom Tab,
+  `SignInReturnActivity`) → Chrome → mock; then JS (pi-mcp with the `AuthProvider`) → egress (token substituted) → mock
+  `/mcp-oauth`.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -1015,6 +1057,8 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J45 Sign out of both | not (new in plan 2h; desktop `signin_*.rs`, widget tests `providers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:sign_out_both` |
 | J46 Two built-in providers on one address | not (new in plan 2i; desktop `egress_routes.rs`, `providers_runtime.rs`) | `ui:provider_shared_origin` |
 | J47 Anytype through the in-APK fake bridge | not (new in the Anytype phase; desktop `anytype.rs`, `mcp_egress.rs`, widget tests in `anytype_test.dart`) | `ui:anytype_fake`; the real Anytype app: phase-end agent-driven run |
+| J48 Sign in to an MCP server, and renew the token | not (new in Phase 5; desktop `signin_mcp_*.rs`, `adversarial_oauth.rs`, widget tests `mcp_servers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_sign_in_and_renew` |
+| J49 An MCP server that needs a sign-in, from the Inbox | not (new in Phase 5; desktop `ui_inbox.rs`, widget tests `notice_card_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_needs_sign_in_from_inbox` |
 
 ### Run notes
 
