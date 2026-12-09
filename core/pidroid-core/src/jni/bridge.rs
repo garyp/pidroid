@@ -495,9 +495,9 @@ impl Converter for AndroidBridge {
     }
 }
 
-/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares or posts, already
-/// validated and authorized by Rust ([`crate::device`]). The reply is `{"shown": …}` or
-/// `{"error": message}`.
+/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares, posts, opens or
+/// reads the calendar, already validated and authorized by Rust ([`crate::device`]). The reply
+/// is parsed by [`crate::device::parse_device_reply`].
 impl Device for AndroidBridge {
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {
         let reply = upcall(&self.vm, |env| {
@@ -520,13 +520,7 @@ impl Device for AndroidBridge {
             let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
             out.try_to_string(env).map_err(|e| caught(env, e))
         })?;
-        let v: Value =
-            serde_json::from_str(&reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
-        match (v.get("shown").and_then(Value::as_str), v.get("error")) {
-            (Some(shown), None) => Ok(json!({ "shown": shown })),
-            (_, Some(e)) => Err(e.as_str().unwrap_or("device call failed").to_string()),
-            _ => Err("bad deviceCall reply".to_string()),
-        }
+        crate::device::parse_device_reply(op, &reply)
     }
 }
 

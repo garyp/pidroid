@@ -63,7 +63,7 @@ use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmi
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
 use crate::datadir::{DataDir, DataDirError};
-use crate::device::{Device, DeviceHost, NotifyWindow};
+use crate::device::{Device, DeviceHost, HourWindow};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::routes::EgressRoutes;
@@ -829,7 +829,9 @@ struct Settings {
     /// The platform's device actions, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
-    notify_window: Arc<NotifyWindow>,
+    notify_window: Arc<HourWindow>,
+    /// The `calendar.read` rate window (D9), kept across runtime restarts.
+    calendar_window: Arc<HourWindow>,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -1335,7 +1337,8 @@ impl Agent {
                 ..wire::VmLimits::default()
             },
             device: cfg.device,
-            notify_window: Arc::new(NotifyWindow::default()),
+            notify_window: Arc::new(HourWindow::notify()),
+            calendar_window: Arc::new(HourWindow::calendar()),
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -3329,6 +3332,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs: vfs.clone(),
             clock: settings.clock.clone(),
             notify: settings.notify_window.clone(),
+            calendar: settings.calendar_window.clone(),
             known: settings.known.clone(),
         }),
     );

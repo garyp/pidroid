@@ -801,11 +801,12 @@ async fn notice_texts() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13) lists the kind, so it is stored
-/// and read back by name.
+/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13; 15 with `CalendarAccessOff`,
+/// Phase 6 G1) lists the kind, so it is stored and read back by name.
 #[tokio::test]
 async fn notice_kinds_all() {
-    assert_eq!(NoticeKind::ALL.len(), 14);
+    assert_eq!(NoticeKind::ALL.len(), 15);
+    assert!(NoticeKind::ALL.contains(&NoticeKind::CalendarAccessOff));
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
     assert_eq!(NoticeKind::McpSignInNeeded.as_str(), "McpSignInNeeded");
     let dir = tempfile::tempdir().unwrap();

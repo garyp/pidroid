@@ -12,14 +12,24 @@
 //! on its path, which the VFS resolves to the real file (symlinks refused). Only then does it
 //! reach the platform's [`Device`] (Android: `HostBridge.deviceCall`, `DeviceProvider.kt`).
 //! `notify.post` is capped at [`NOTIFY_PER_HOUR`] per rolling hour.
+//!
+//! A calendar read has its own path ([`DeviceHost::calendar_call`], Phase 6): before a card,
+//! Rust lists the calendars itself (P1), which also finds Android's permission off before any
+//! card (P18); the card carries the picker; Kotlin reads only Rust's intersection of the grant
+//! and the request (D2), at most [`crate::calendar::READS_PER_HOUR`] times an hour; and its reply
+//! is shaped by [`crate::calendar::shape_reply`] before the agent sees it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
-use crate::broker::capability::{card_unsafe, Capability, CapabilityRequest, FsOp, Mount, Params};
-use crate::broker::{Broker, Clock};
+use crate::broker::capability::{
+    card_unsafe, Capability, CapabilityRequest, FsOp, Mode, Mount, Params,
+};
+use crate::broker::{Authorized, Broker, Clock, Target};
+use crate::calendar::{self, CalendarTool};
+use crate::policy::{AuditEvent, AuditKind};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -52,12 +62,32 @@ pub trait Device: Send + Sync {
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;
 }
 
-/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`.
+/// A test device's calendar ([`RecordingDevice::with_calendar`]).
+#[cfg(feature = "test-hooks")]
+type CalendarFixture = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
+/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`; a
+/// calendar read is answered by its calendar ([`RecordingDevice::with_calendar`]), or
+/// `Err("permission")` (Android's permission off) without one. Every call is recorded (G15).
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 pub struct RecordingDevice {
     /// `(op, args)` of each call, oldest first.
     pub calls: Mutex<Vec<(String, Value)>>,
+    calendar: Option<CalendarFixture>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RecordingDevice {
+    /// A device whose calendar reads `f` answers, given the call's `args`.
+    pub fn with_calendar(
+        f: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            calls: Mutex::default(),
+            calendar: Some(Box::new(f)),
+        }
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -67,7 +97,39 @@ impl Device for RecordingDevice {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((op.as_str().to_string(), args.clone()));
-        Ok(json!({ "shown": "activity" }))
+        match (op, &self.calendar) {
+            (DeviceOp::CalendarRead, Some(f)) => f(args),
+            (DeviceOp::CalendarRead, None) => Err(calendar::PERMISSION_ERROR.into()),
+            _ => Ok(json!({ "shown": "activity" })),
+        }
+    }
+}
+
+/// The platform's reply to `op` (`HostBridge.deviceCall`'s JSON), as [`Device::call`] returns
+/// it. `share`, `notify.post` and `intents.open`: `{"shown": …}` (only that key is kept) or
+/// `{"error": message}`. `calendar.read` (P10): the whole object, unless it has an `error`
+/// (`Err` with its text) or is larger than [`calendar::REPLY_BYTES`]; Rust checks its contents
+/// ([`calendar::shape_reply`]).
+// Called by the Android bridge only (and this module's tests).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn parse_device_reply(op: DeviceOp, reply: &str) -> Result<Value, String> {
+    if op == DeviceOp::CalendarRead && reply.len() > calendar::REPLY_BYTES {
+        return Err(format!(
+            "the calendar reply is larger than {} bytes",
+            calendar::REPLY_BYTES
+        ));
+    }
+    let v: Value = serde_json::from_str(reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
+    if let Some(e) = v.get("error") {
+        return Err(e.as_str().unwrap_or("device call failed").to_string());
+    }
+    match op {
+        DeviceOp::CalendarRead if v.is_object() => Ok(v),
+        DeviceOp::CalendarRead => Err("bad deviceCall reply".to_string()),
+        _ => match v.get("shown").and_then(Value::as_str) {
+            Some(shown) => Ok(json!({ "shown": shown })),
+            None => Err("bad deviceCall reply".to_string()),
+        },
     }
 }
 
@@ -293,24 +355,49 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
     }
 }
 
-/// The `notify.post` times of the last hour, shared by every runtime of an agent.
-#[derive(Default)]
-pub(crate) struct NotifyWindow(Mutex<VecDeque<u64>>);
+/// The times of one kind of device action in the last hour (P19), shared by every runtime of
+/// an agent: notifications ([`HourWindow::notify`]) and calendar reads
+/// ([`HourWindow::calendar`]).
+pub(crate) struct HourWindow {
+    cap: usize,
+    /// What is counted, as the refusal names it.
+    what: &'static str,
+    times: Mutex<VecDeque<u64>>,
+}
 
-impl NotifyWindow {
-    /// Counts a post at `now_ms`, or refuses it when [`NOTIFY_PER_HOUR`] posts were counted in
-    /// the hour before.
-    fn admit(&self, now_ms: u64) -> Result<(), String> {
-        let mut times = self.0.lock().unwrap_or_else(|e| e.into_inner());
+impl HourWindow {
+    pub(crate) fn new(cap: usize, what: &'static str) -> Self {
+        Self {
+            cap,
+            what,
+            times: Mutex::default(),
+        }
+    }
+
+    /// `notify.post`: [`NOTIFY_PER_HOUR`] an hour.
+    pub(crate) fn notify() -> Self {
+        Self::new(NOTIFY_PER_HOUR, "agent notifications")
+    }
+
+    /// `calendar.read`: [`calendar::READS_PER_HOUR`] an hour (D9).
+    pub(crate) fn calendar() -> Self {
+        Self::new(calendar::READS_PER_HOUR, "calendar reads")
+    }
+
+    /// Counts an action at `now_ms`, or refuses it (`LimitExceeded: at most <cap> <what> per
+    /// hour`) when `cap` were counted in the hour before.
+    pub(crate) fn admit(&self, now_ms: u64) -> Result<(), String> {
+        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
         while times
             .front()
             .is_some_and(|t| now_ms.saturating_sub(*t) >= HOUR_MS)
         {
             times.pop_front();
         }
-        if times.len() >= NOTIFY_PER_HOUR {
+        if times.len() >= self.cap {
             return Err(format!(
-                "LimitExceeded: at most {NOTIFY_PER_HOUR} agent notifications per hour"
+                "LimitExceeded: at most {} {} per hour",
+                self.cap, self.what
             ));
         }
         times.push_back(now_ms);
@@ -337,7 +424,9 @@ pub(crate) struct DeviceHost {
     pub broker: Arc<Broker>,
     pub vfs: Arc<Vfs>,
     pub clock: Arc<dyn Clock>,
-    pub notify: Arc<NotifyWindow>,
+    pub notify: Arc<HourWindow>,
+    /// The calendar reads' window (D9), shared per agent as `notify` is.
+    pub calendar: Arc<HourWindow>,
     /// The extension names `ext` may be (plan 2a Task 7).
     pub known: crate::ext::KnownExtensions,
 }
@@ -369,6 +458,9 @@ struct Prepared {
 impl DeviceHost {
     async fn call(&self, json: &str) -> Result<Value, String> {
         let p = self.prepare(json)?;
+        if p.op == DeviceOp::CalendarRead {
+            return self.calendar_call(p).await;
+        }
         // An abort while it waits cancels the card: the action never runs.
         let abort = p.abort.clone();
         self.broker
@@ -443,14 +535,121 @@ impl DeviceHost {
                 }
                 p.args.clone()
             }
+            // Never with the request's own arguments: only `calendar_call` reaches the device.
+            (DeviceOp::CalendarRead, _) => return Ok(Err(calendar::EMPTY_INTERSECTION.into())),
             _ => p.args.clone(),
         };
-        Ok(p.device.call(p.op, &platform_args).map_err(|e| {
-            format!(
-                "DeviceFailed: {}",
-                e.chars().take(MAX_ERROR_CHARS).collect::<String>()
-            )
+        Ok(p.device.call(p.op, &platform_args).map_err(device_failed))
+    }
+
+    /// A calendar read (Phase 6). The mode decides first: a deny refuses with no device call
+    /// (R20). When it would ask, Rust lists the calendars for the card's picker (P1); Android's
+    /// permission off ends the read there, with one Inbox notice a day and no card (P18). The
+    /// card is always filed with the picker ([`Broker::ask_calendar`]); a read a grant already
+    /// allows (or refuses) files none ([`Broker::authorize`]). Then [`DeviceHost::calendar_read`].
+    async fn calendar_call(&self, p: Prepared) -> Result<Value, String> {
+        let call = p.call.as_deref();
+        let mode = {
+            let (b, req, call) = (self.broker.clone(), p.req.clone(), p.call.clone());
+            blocking(move || b.check(&req, call.as_deref())).await?
+        };
+        let auth = if mode == Mode::Ask {
+            let host = self.clone();
+            let device = p.device.clone();
+            let listed =
+                blocking(move || host.calendar_device(&device, &json!({"tool": "list"}))).await??;
+            let requested = calendar::requested_ids(&p.args);
+            let choices = calendar::choices_from_list(&listed, requested.as_deref())
+                .map_err(device_failed)?;
+            if choices.is_empty() {
+                return Err(match requested {
+                    Some(_) => "invalid: none of the calendars asked for is on this device, or \
+                                each is hidden. Call calendar_list for their ids."
+                        .to_owned(),
+                    None => device_failed("There is no visible calendar on this device.".into()),
+                });
+            }
+            self.broker
+                .ask_calendar(&p.req, Some(&p.ext), call, p.abort.as_deref(), choices)
+                .await
+        } else {
+            let (b, req, ext, call) = (
+                self.broker.clone(),
+                p.req.clone(),
+                p.ext.clone(),
+                p.call.clone(),
+            );
+            blocking(move || b.authorize(&req, Some(&ext), call.as_deref())).await?
+        }
+        .map_err(|e| e.to_string())?;
+        let host = self.clone();
+        blocking(move || host.calendar_read(&p, &auth)).await?
+    }
+
+    /// After a calendar read is authorized (`auth`): the grant's calendars narrowed to the
+    /// request's (D2; none in common is the empty-intersection `CapabilityDenied`, and Kotlin
+    /// is not called), the hourly cap (D9), Kotlin's read of exactly those calendars, its reply
+    /// shaped for the agent, and a `CalendarRead` audit row of counts only (P21).
+    /// `{"text", "count", "truncated"}`.
+    fn calendar_read(&self, p: &Prepared, auth: &Authorized) -> Result<Value, String> {
+        let set = match auth.grant_id.map(|id| self.broker.grant_by_id(id)) {
+            Some(Ok(Some(g))) if g.mode == Mode::Allow => match g.target {
+                Target::Calendars(set) => set,
+                _ => return Err(calendar::EMPTY_INTERSECTION.into()),
+            },
+            _ => return Err(calendar::EMPTY_INTERSECTION.into()),
+        };
+        let requested = calendar::requested_ids(&p.args);
+        let ids = calendar::effective_ids(&set, requested.as_deref());
+        if ids.is_empty() {
+            return Err(calendar::EMPTY_INTERSECTION.into());
+        }
+        let tool = p
+            .args
+            .get("tool")
+            .and_then(Value::as_str)
+            .and_then(CalendarTool::parse)
+            .ok_or("invalid: tool is required")?;
+        self.calendar.admit(self.clock.now_ms())?;
+        let args = calendar::platform_args(&p.args, &ids);
+        let reply = self.calendar_device(&p.device, &args)?;
+        let text = |key: &str| p.args.get(key).and_then(Value::as_str);
+        let range = text("from").zip(text("to"));
+        let answer = calendar::shape_answer(tool, &reply, &set, range).map_err(device_failed)?;
+        self.broker.audit(AuditEvent {
+            ext: Some(p.ext.clone()),
+            kind: AuditKind::CalendarRead {
+                tool: tool.as_str().to_owned(),
+                from: text("from").map(str::to_owned),
+                to: text("to").map(str::to_owned),
+                calendars: if tool == CalendarTool::List {
+                    0
+                } else {
+                    ids.len()
+                },
+                rows: answer.count,
+                truncated: answer.truncated,
+            },
+        });
+        Ok(json!({
+            "text": answer.text,
+            "count": answer.count,
+            "truncated": answer.truncated,
         }))
+    }
+
+    /// Kotlin's calendar call with `args`. Android's permission off is the
+    /// [`calendar::PERMISSION_OFF`] tool error, after the Inbox notice (once a day, P18); any
+    /// other failure is `DeviceFailed: …`.
+    fn calendar_device(&self, device: &Arc<dyn Device>, args: &Value) -> Result<Value, String> {
+        match device.call(DeviceOp::CalendarRead, args) {
+            Ok(v) => Ok(v),
+            Err(e) if e == calendar::PERMISSION_ERROR => {
+                self.broker.notice_calendar_off();
+                Err(calendar::PERMISSION_OFF.into())
+            }
+            Err(e) => Err(device_failed(e)),
+        }
     }
 
     /// `{realPath, mime, name}` of the file at VFS `path`, after `fs:<mount>:read` on it for
@@ -485,6 +684,22 @@ impl DeviceHost {
             .unwrap_or("application/octet-stream");
         Ok(json!({ "realPath": real, "mime": mime, "name": name }))
     }
+}
+
+/// A platform error as `device_call` reports it: `DeviceFailed: ` and its text, cut to
+/// [`MAX_ERROR_CHARS`].
+fn device_failed(e: String) -> String {
+    format!(
+        "DeviceFailed: {}",
+        e.chars().take(MAX_ERROR_CHARS).collect::<String>()
+    )
+}
+
+/// `f` on a blocking thread (the policy store and the platform call block).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("device task failed: {e}"))
 }
 
 /// A VFS refusal as `device_call` reports it: a permission refusal's own text
@@ -534,14 +749,53 @@ mod tests {
     }
 
     #[test]
-    fn notify_window_rolls() {
-        let w = NotifyWindow::default();
+    fn hour_window_rolls() {
+        let w = HourWindow::notify();
         for i in 0..NOTIFY_PER_HOUR as u64 {
             w.admit(i).unwrap();
         }
-        assert!(w.admit(HOUR_MS - 1).is_err());
+        assert_eq!(
+            w.admit(HOUR_MS - 1).unwrap_err(),
+            "LimitExceeded: at most 20 agent notifications per hour"
+        );
         w.admit(HOUR_MS).unwrap();
         assert!(w.admit(HOUR_MS).is_err());
+        let c = HourWindow::calendar();
+        for _ in 0..calendar::READS_PER_HOUR {
+            c.admit(0).unwrap();
+        }
+        assert_eq!(
+            c.admit(1).unwrap_err(),
+            "LimitExceeded: at most 60 calendar reads per hour"
+        );
+    }
+
+    /// R12, P10: what `AndroidBridge::call` keeps of Kotlin's reply.
+    #[test]
+    fn calendar_reply_passthrough() {
+        assert_eq!(
+            parse_device_reply(DeviceOp::Share, r#"{"shown":"sheet","x":1}"#).unwrap(),
+            json!({"shown": "sheet"})
+        );
+        assert!(parse_device_reply(DeviceOp::Share, r#"{"events":[]}"#).is_err());
+        assert_eq!(
+            parse_device_reply(DeviceOp::NotifyPost, r#"{"error":"no channel"}"#).unwrap_err(),
+            "no channel"
+        );
+        let full = json!({"events": [{"eventId": "1"}], "truncated": false, "missing": [],
+                          "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin"});
+        assert_eq!(
+            parse_device_reply(DeviceOp::CalendarRead, &full.to_string()).unwrap(),
+            full
+        );
+        assert_eq!(
+            parse_device_reply(DeviceOp::CalendarRead, r#"{"error":"permission"}"#).unwrap_err(),
+            "permission"
+        );
+        assert!(parse_device_reply(DeviceOp::CalendarRead, "[1]").is_err());
+        assert!(parse_device_reply(DeviceOp::CalendarRead, "not json").is_err());
+        let big = json!({"events": [], "pad": "x".repeat(calendar::REPLY_BYTES)}).to_string();
+        assert!(parse_device_reply(DeviceOp::CalendarRead, &big).is_err());
     }
 
     #[test]

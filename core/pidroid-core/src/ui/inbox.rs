@@ -165,6 +165,11 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             };
             ("MCP server needs you to sign in".into(), body)
         }
+        // Only the Copy text (P18): the notice stores nothing.
+        NoticeKind::CalendarAccessOff => (
+            "Calendar access is off".into(),
+            "The agent tried to read your calendar. Turn it on in Settings → Calendar.".into(),
+        ),
         // Only the Copy text: the server is the one Anytype server, named in Settings.
         NoticeKind::AnytypeApprovalNeeded => (
             "Anytype needs approval".into(),

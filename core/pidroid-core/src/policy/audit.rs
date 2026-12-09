@@ -127,6 +127,17 @@ pub enum AuditKind {
         issuer_host: String,
     },
     Export,
+    /// A calendar read reached Kotlin (Phase 6 P21): the tool, the agent's own range (`from`,
+    /// `to` as given), how many calendars it read (`0` for `list`), how many rows the answer
+    /// holds and whether rows were left out. Never event text or the search query.
+    CalendarRead {
+        tool: String,
+        from: Option<String>,
+        to: Option<String>,
+        calendars: usize,
+        rows: usize,
+        truncated: bool,
+    },
     /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the
     /// version that last opened it (empty when its stamp was missing or unreadable), `to` the
     /// bundled version about to open it, `bytes` the copy's size.

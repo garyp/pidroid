@@ -505,9 +505,89 @@ impl Broker {
                 Err(AskPass::Wait(id)) => {
                     self.wait_or_abort(&id, &mut aborted).await?;
                     may_file = false;
+                    if !extras.calendars.is_empty() {
+                        let b = self.clone();
+                        let (req, call) = (req.clone(), call.map(str::to_owned));
+                        let picked =
+                            blocking(move || b.picked_calendars(&id, &req, call.as_deref()))
+                                .await
+                                .map_err(CapabilityError::Denied)?;
+                        if let Some(auth) = picked {
+                            return Ok(auth);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// After calendar card `id` was answered: the grant its allow minted when the user picked
+    /// fewer calendars than the request names (Task 2 review (c)), so the waiting read runs on
+    /// the picked ones, the grant's intersection with the request (D2), instead of failing.
+    /// `None` when the request is now decided without it (allowed, or denied: a deny still
+    /// wins), or the answer minted no live calendar grant sharing a calendar with the request.
+    fn picked_calendars(
+        &self,
+        id: &ApprovalId,
+        req: &CapabilityRequest,
+        call: Option<&str>,
+    ) -> Option<Authorized> {
+        let task = call.and_then(|t| self.lease_task(t))?;
+        if !matches!(self.decide(req, Some(&task), None), Err(None)) {
+            return None;
+        }
+        let Params::Device { args } = req.params() else {
+            return None;
+        };
+        let requested = crate::calendar::requested_ids(args);
+        let now = self.clock.now_ms();
+        let found = self.policy.with_tx(|tx| {
+            let minted: Vec<i64> = tx
+                .prepare("SELECT id FROM grants WHERE approval = ?1 ORDER BY id DESC")?
+                .query_map([&id.0], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for gid in minted {
+                let Some(g) = grants::grant_by_id(tx, gid)? else {
+                    continue;
+                };
+                let live = g.mode == Mode::Allow
+                    && !g.consumed
+                    && g.expires_ms.is_none_or(|t| t > now)
+                    && g.capability == *req.capability();
+                if let (true, Target::Calendars(set)) = (live, &g.target) {
+                    if !crate::calendar::effective_ids(set, requested.as_deref()).is_empty() {
+                        return Ok(Some(gid));
+                    }
+                }
+            }
+            Ok(None)
+        });
+        match found {
+            Ok(grant) => grant.map(|id| Authorized { grant_id: Some(id) }),
+            Err(e) => {
+                log::error!(target: "pidroid::broker", "reading a calendar answer failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// P18, R13: Android's calendar permission is off; one `CalendarAccessOff` notice a local
+    /// day.
+    pub(crate) fn notice_calendar_off(&self) {
+        let day = local_day(self.clock.as_ref());
+        if let Err(e) = self.policy.add_notice_once_per_day(
+            NoticeKind::CalendarAccessOff,
+            "calendar",
+            &day,
+            json!({}),
+        ) {
+            log::error!(target: "pidroid::broker", "calendar notice lost: {e}");
+        }
+    }
+
+    /// Records `event` in the audit log (a host call's own row, e.g. `CalendarRead`).
+    pub(crate) fn audit(&self, event: AuditEvent) {
+        self.policy.record(event);
     }
 
     /// One pass of [`Broker::ask`], with no wait: authorized, refused, or the approval to wait
