@@ -1330,7 +1330,33 @@ impl McpState {
     /// A change into `NeedsSignIn` (a renewal refused for good, Task 10) files the server's
     /// notice as [`Self::set_auth_state`] does.
     pub(crate) fn bump_auth(&self, server: &str, state: Option<McpAuthState>) {
-        let mut inner = self.lock();
+        let inner = self.lock();
+        self.bump_auth_locked(inner, server, state);
+    }
+
+    /// [`Self::bump_auth`], only while `server`'s generation is still `generation`: a renewal
+    /// refused for good, decided across an `.await`, never marks a server that a sign-in (or a
+    /// sign-out, or a save) moved on meanwhile (final review M1). Returns whether it bumped.
+    pub(crate) fn bump_auth_at(
+        &self,
+        server: &str,
+        generation: u64,
+        state: Option<McpAuthState>,
+    ) -> bool {
+        let inner = self.lock();
+        if inner.generation(server) != generation {
+            return false;
+        }
+        self.bump_auth_locked(inner, server, state);
+        true
+    }
+
+    fn bump_auth_locked(
+        &self,
+        mut inner: MutexGuard<'_, Inner>,
+        server: &str,
+        state: Option<McpAuthState>,
+    ) {
         inner.bump(server);
         self.set_auth_locked(inner, server, state);
         #[cfg(feature = "test-hooks")]

@@ -653,6 +653,31 @@ async fn invalid_grant_expires() {
     );
 }
 
+/// Final review M1: a renewal refused for good marks the server `Sign in again` only while its
+/// generation is still the one the renewal started under. Here a new generation lands while
+/// the token request is in flight (the mock stalls it), as a sign-in stored between the
+/// refresher's `replace_if` and its bump would: the later state stands, no notice is filed.
+/// The real window has no `.await` in it; this pins the guard deterministically.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_renewal_never_overrides_a_newer_generation() {
+    let e = env(&[]).await;
+    let sid = init(&e, URL, "s").await;
+    expire_in(&e, "s", 10_000);
+    e.mock
+        .arm_mcp_oauth(McpOAuthArm::Stall(Duration::from_millis(800)));
+    e.mock.arm_mcp_oauth(McpOAuthArm::InvalidGrant);
+    let newer = async {
+        until_refreshes(&e, 1).await;
+        e.mcp.forget("s");
+        e.mcp.set_auth_state("s", Some(McpAuthState::SignedIn));
+    };
+    let (refused, ()) = tokio::join!(call(&e, &sid), newer);
+    assert_eq!(refused.unwrap_err(), NEEDED);
+    assert_eq!(e.mcp.auth_state("s"), Some(McpAuthState::SignedIn));
+    assert!(sign_in_notices(&e).await.is_empty());
+    e.app.shutdown().await.unwrap();
+}
+
 /// The names `mcp_config` lists, as the running agent answers it.
 async fn mcp_config_names(e: &Env) -> Vec<String> {
     let out = e

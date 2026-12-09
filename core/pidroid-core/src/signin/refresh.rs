@@ -478,6 +478,8 @@ impl Refresher {
             log::error!(target: LOG, "the {server} sign-in has no token endpoint to renew at");
             return McpSent::Failed(EgressError::mcp_sign_in_needed(server));
         };
+        // A refusal for good marks the server only under this generation (final review M1).
+        let generation = self.mcp.generation(server);
         let issuer_host = url::Url::parse(&meta.issuer)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
@@ -595,8 +597,11 @@ impl Refresher {
         {
             Ok(true) => {
                 self.audit_mcp(server, format!("failed: {reason}"), &issuer_host);
-                self.mcp.bump_auth(
+                // Not serialized with `store_mcp_sign_in`: a sign-in stored since `send` began
+                // (a new generation) keeps its state.
+                self.mcp.bump_auth_at(
                     server,
+                    generation,
                     Some(McpAuthState::NeedsSignIn(McpNeed::SignInAgain)),
                 );
                 (self.on_change)();
