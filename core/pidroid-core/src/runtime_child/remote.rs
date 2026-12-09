@@ -97,6 +97,10 @@ pub struct RemoteFactory {
     /// Test-only: the last runtime this started.
     #[cfg(feature = "test-hooks")]
     last: Mutex<std::sync::Weak<Inner>>,
+    /// Test-only: the pid of the last runtime's child, kept after that runtime is released (a
+    /// failed start can release it before the caller asks).
+    #[cfg(feature = "test-hooks")]
+    last_pid: Mutex<Option<u32>>,
     /// Test-only: a pause inside a cancellation, given to the runtimes this starts.
     #[cfg(feature = "test-hooks")]
     cancel_delay: Mutex<Duration>,
@@ -108,6 +112,8 @@ impl RemoteFactory {
             spawner,
             #[cfg(feature = "test-hooks")]
             last: Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            last_pid: Mutex::default(),
             #[cfg(feature = "test-hooks")]
             cancel_delay: Mutex::default(),
         }
@@ -160,15 +166,11 @@ impl RemoteFactory {
             == 0
     }
 
-    /// Test-only: the pid of the last runtime's child, when the spawner knows it.
+    /// Test-only: the pid of the last runtime's child, when the spawner knows it, even after
+    /// that runtime is released.
     #[cfg(feature = "test-hooks")]
     pub fn last_pid(&self) -> Option<u32> {
-        let last = self
-            .last
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .upgrade();
-        last.and_then(|inner| inner.pid)
+        *self.last_pid.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -246,6 +248,7 @@ impl RuntimeFactory for RemoteFactory {
         #[cfg(feature = "test-hooks")]
         {
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&inner);
+            *self.last_pid.lock().unwrap_or_else(|e| e.into_inner()) = inner.pid;
         }
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let writer = {
