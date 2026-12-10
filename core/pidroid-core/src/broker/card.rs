@@ -290,7 +290,10 @@ pub fn grant_sentence(g: &Grant) -> String {
                     format!("Send requests that can change things at {host}")
                 }
                 (_, false) => {
-                    format!("Send requests that can change things at {} and below", url())
+                    format!(
+                        "Send requests that can change things at {} and below",
+                        url()
+                    )
                 }
             }
         }

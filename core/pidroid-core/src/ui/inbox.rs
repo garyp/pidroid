@@ -350,10 +350,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
                 })
                 .collect()
         }),
-        max_pick: p
-            .picker
-            .as_ref()
-            .map_or(0, |k| to_i64(k.max_pick() as u64)),
+        max_pick: p.picker.as_ref().map_or(0, |k| to_i64(k.max_pick() as u64)),
     }
 }
 
