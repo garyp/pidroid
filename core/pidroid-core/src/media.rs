@@ -369,11 +369,17 @@ fn refused(e: CapabilityError) -> MediaError {
     MediaError::Refused(refused_text(&what))
 }
 
-/// What a refusal names ([`refused_text`]), or another egress failure.
+/// What a refusal names ([`refused_text`]), or another egress failure. A media fetch names no
+/// tool call, so egress ends a redirect hop's `CapabilityRequired` with its
+/// [`NO_CALL_HINT`](crate::egress::NO_CALL_HINT), which is for the agent: it is cut before the
+/// request is read.
 fn egress_error(e: EgressError) -> MediaError {
     match e {
         EgressError::CapabilityRequired(what) | EgressError::CapabilityDenied(what) => {
-            MediaError::Refused(refused_text(&what))
+            let what = what
+                .strip_suffix(crate::egress::NO_CALL_HINT)
+                .unwrap_or(&what);
+            MediaError::Refused(refused_text(what))
         }
         e => MediaError::Failed(e.to_string()),
     }

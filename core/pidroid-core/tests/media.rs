@@ -147,6 +147,34 @@ async fn ungranted_origin_no_egress() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// H10, fix round 1: a granted image that redirects to an origin with no grant is refused
+/// naming that origin (so the placeholder offers the Inbox), not with egress's "names no tool
+/// call" hint glued to the path; the other origin is never reached.
+#[tokio::test]
+async fn redirect_to_ungranted_origin_names_it() {
+    const OTHER: &str = "http://other.test";
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let other = ScriptedServer::start(vec![("/b.png", vec![served(png(4, 4), "image/png")])]).await;
+    let media = ScriptedServer::start(vec![(
+        "/a.png",
+        vec![vec![Step::Redirect(302, format!("{OTHER}/b.png?u=me"))]],
+    )])
+    .await;
+    let mut cfg = config(dir.path(), &model, &media);
+    cfg.origin_rewrites.push((OTHER.into(), other.origin()));
+    let agent = start(cfg).await;
+    allow_always(&agent, MEDIA);
+    let err = stage(&agent, "http://media.test/a.png", MediaKind::Image)
+        .await
+        .unwrap_err();
+    assert_eq!(err, MediaError::Refused(OTHER.into()));
+    assert_eq!(media.requests().len(), 1);
+    assert!(other.requests().is_empty());
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
 /// F8: a staged file is not shown again once its grant is revoked.
 #[tokio::test]
 async fn revoked_grant_not_served_from_cache() {

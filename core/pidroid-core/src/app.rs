@@ -515,11 +515,13 @@ impl From<AgentError> for AppError {
 
 impl AppError {
     /// The error as the UI shows it to the user: readable text for export failures and a
-    /// stopped agent, the `Display` text otherwise.
+    /// stopped agent, a refused answer's own sentence, the `Display` text otherwise.
     pub fn user_message(&self) -> String {
         match self {
             Self::Export(e) => e.user_message(),
             Self::NotRunning(_) => "PiDroid is not running. Open it and try again.".into(),
+            // The broker's sentence is for the card; "invalid grant:" is for logs.
+            Self::Broker(crate::broker::BrokerError::InvalidGrant(m)) => m.clone(),
             Self::Io(_) | Self::Providers(crate::providers::custom::ProvidersError::Io(_)) => {
                 "PiDroid could not read or save this setting. Try again.".into()
             }
@@ -1006,7 +1008,11 @@ impl App {
     /// Revokes every grant of `verb` whose path lies at or below `prefix` (segment-wise, as a
     /// prefix grant covers), and returns how many there were. Forgetting a `/shared` tree uses
     /// it, so no grant outlives its tree.
-    pub async fn revoke_prefix(&self, verb: Verb, prefix: &ResourcePath) -> Result<usize, AppError> {
+    pub async fn revoke_prefix(
+        &self,
+        verb: Verb,
+        prefix: &ResourcePath,
+    ) -> Result<usize, AppError> {
         let slot = self.slot().await;
         let admin = self.running(&slot)?.grants();
         let mut n = 0;
