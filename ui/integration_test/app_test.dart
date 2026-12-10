@@ -2087,7 +2087,7 @@ void journeys() {
 
   pidroidTest('web_fetch_html', (tester) async {
     // J8, J23 and J8b's site grant. A page from the test web server (the debug core sends
-    // http://page.test to the mock): asks for net:http://page.test, then Rust fetches it and the
+    // http://page.test to the mock): asks to read http://page.test, then Rust fetches it and the
     // isolated converter turns the HTML into text (no script or style text). Redirect hops, the
     // local-network card and subdomain grants are covered in Rust (`web_fetch.rs`) and widget
     // tests (`approval_card_test.dart`), journey audit 2026-12-07 #21.
@@ -2116,7 +2116,7 @@ void journeys() {
     // 1 hour (request_grant's card takes no Once) grants it, and the fetch then runs without
     // asking.
     before = await callTool(tester, 'request_grant', {
-      'capability': {'kind': 'net', 'origin': 'http://page.test', 'url': url},
+      'capability': {'verb': 'read', 'url': url},
       'reason': 'read the notes',
     });
     await answerCard(
@@ -2138,7 +2138,7 @@ void journeys() {
     );
     await waitFor(tester, row, timeout: const Duration(seconds: 5));
     if (find
-        .descendant(of: row, matching: anyText('{"kind"'))
+        .descendant(of: row, matching: anyText('{"verb"'))
         .evaluate()
         .isNotEmpty) {
       throw StateError('the request_grant row shows its raw JSON');

@@ -7,9 +7,11 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
-use pidroid_core::broker::capability::{Capability, Defaults, Mode};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::{
-    ApprovalAnswer, ApprovalId, Broker, GrantScope, GrantSpec, SystemClock, Target,
+    ApprovalAnswer, ApprovalId, Broker, BrokerError, GrantAdmin, GrantScope, GrantSpec, Request,
+    SystemClock,
 };
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{ExtensionStore, Snapshot};
@@ -329,24 +331,72 @@ pub fn granted_broker(origins: &[&str]) -> Arc<Broker> {
     broker
 }
 
-/// `net:<origin>`; `origin` must already be canonical (`scheme://host[:port]`).
-pub fn net(origin: &str) -> Capability {
-    Capability::Net {
-        origin: origin.to_string(),
+/// The `/net/…/` path of `origin` (`scheme://host[:port]`): a prefix grant on it covers every
+/// page of the origin.
+pub fn net(origin: &str) -> ResourcePath {
+    path::net_origin(&url::Url::parse(origin).unwrap()).unwrap()
+}
+
+/// `request`'s wire form (`{verb, path, args}`), as the runtime declares it to the gate.
+pub fn wire(request: &Request) -> Value {
+    json!({"verb": request.verb().as_str(), "path": request.path().as_str(), "args": request.args()})
+}
+
+/// The wire form of the page request `method url` ([`Request::net`]).
+pub fn page_request(method: &str, url: &str) -> Value {
+    wire(&Request::net(method, url).unwrap())
+}
+
+/// The wire form of `verb` on VFS path `vfs`.
+pub fn fs_request(verb: &str, vfs: &str) -> Value {
+    json!({"verb": verb, "path": format!("/fs{vfs}")})
+}
+
+/// A grant spec of `verb` on `path` (prefix), with no conversation or label.
+pub fn spec(verb: Verb, path: ResourcePath, mode: Mode, scope: GrantScope) -> GrantSpec {
+    GrantSpec {
+        verb,
+        path,
+        matching: Match::Prefix,
+        mode,
+        scope,
+        conversation: None,
+        label: None,
     }
 }
 
-/// Adds a capability-wide grant of `capability` to `broker`.
-pub fn grant(broker: &Arc<Broker>, capability: Capability, mode: Mode, scope: GrantScope) -> i64 {
-    broker
-        .admin()
-        .set(GrantSpec {
-            capability,
-            target: Target::Any,
-            mode,
-            scope,
+/// The specs of an origin-wide grant: `read` and `call` on every page of `origin` (what one
+/// grant of the whole origin used to be).
+pub fn origin_specs(origin: &str, mode: Mode, scope: GrantScope) -> [GrantSpec; 2] {
+    [Verb::Read, Verb::Call].map(|v| spec(v, net(origin), mode, scope))
+}
+
+/// Sets an origin-wide grant of `origin` (`scheme://host[:port]`) through `admin`: `read` and
+/// `call` on all its pages. Returns the `read` grant's id.
+pub fn set_origin(
+    admin: &GrantAdmin,
+    origin: &str,
+    mode: Mode,
+    scope: GrantScope,
+) -> Result<i64, BrokerError> {
+    let [read, call] = origin_specs(origin, mode, scope);
+    let id = admin.set(read)?;
+    admin.set(call)?;
+    Ok(id)
+}
+
+/// Adds an origin-wide grant of `origin` (`read` and `call` on all its pages) to `broker`;
+/// returns the `read` grant's id.
+pub fn grant(broker: &Arc<Broker>, origin: ResourcePath, mode: Mode, scope: GrantScope) -> i64 {
+    let ids: Vec<i64> = [Verb::Read, Verb::Call]
+        .map(|v| {
+            broker
+                .admin()
+                .set(spec(v, origin.clone(), mode, scope))
+                .unwrap()
         })
-        .unwrap()
+        .into();
+    ids[0]
 }
 
 /// `broker_check` for tool call `task` declaring `requests` (wire JSON): the gate's verdict.

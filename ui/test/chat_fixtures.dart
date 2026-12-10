@@ -128,7 +128,6 @@ UiApproval fsApproval({
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],
-  calendars: const [],
 );
 
 /// A page card's line as Rust writes it, with the host's place (UTF-16) Rust gives.
@@ -175,7 +174,6 @@ UiApproval pageApproval({
     siteLabel: siteLabel,
     domainLabel: domainLabel,
     usesKeys: usesKeys,
-    calendars: const [],
     keysNote: keysNote,
   );
 }
@@ -231,7 +229,6 @@ UiApproval hugeIntegerApproval() => UiApproval(
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],
-  calendars: const [],
 );
 
 /// A redirect hop egress pinned to a device on the local network, as Rust builds its card: the
@@ -257,7 +254,6 @@ UiApproval pinnedIpApproval() {
     siteAllowed: false,
     localNetwork: true,
     usesKeys: const [],
-    calendars: const [],
   );
 }
 

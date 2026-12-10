@@ -1,6 +1,6 @@
 // `pidroid:surface` (spec §7.4): refreshes the data of surfaces pinned to Home, over the Rust `surface_update` host
 // function. A surface is addressed by the A2UI `surfaceId` it was pinned from; with `conversationId`, only the pins
-// made from that conversation change (F12). Rust authorizes `surface:write` (default allow), applies the update with
+// made from that conversation change (F12). Rust authorizes `write /ui/surfaces` (default allow), applies the update with
 // A2UI `updateDataModel` semantics (`path` a JSON Pointer; `"/"` replaces the whole data model, which must be an
 // object; missing parents are created as objects) and caps the result (`value` ≤ 64 KiB; the surface within its pin
 // cap), all or nothing. Pinning stays the user's: `update()` cannot create, change the components of, or remove a
@@ -9,7 +9,7 @@
 // `apply()` (Task 4) is the a2ui built-in's own: `render_ui` updates a surface in place, and its pinned copies with it,
 // over the `surface_apply` host function. Rust refuses it to an instance bound to any other extension (P7: an
 // extension's API stays `update()`, spec §7.4), but that check is advisory: the extension name comes from JS, so it is
-// not a boundary. Rust's `surface:write` authorization and its per-pin checks are.
+// not a boundary. Rust's `write /ui/surfaces` authorization and its per-pin checks are.
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
 import { hostCallUntil } from "../host.ts";

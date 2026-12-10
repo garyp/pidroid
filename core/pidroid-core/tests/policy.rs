@@ -74,7 +74,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 9);
+    assert_eq!(v, 10);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -94,7 +94,7 @@ fn schema_reopens() {
 /// an error that says to clear PiDroid's storage. Nothing is changed.
 #[test]
 fn other_schema_versions_refused() {
-    for version in [1, 2, 3, 4, 5, 6, 99, -1] {
+    for version in [1, 2, 3, 4, 5, 6, 8, 9, 99, -1] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.db");
         let c = rusqlite::Connection::open(&path).unwrap();
@@ -133,7 +133,7 @@ fn version_6_refused() {
     let err = PolicyStore::open(&path).err().expect("version 6 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 6, but this build reads only version 9; \
+        "policy data corrupt: policy.db has schema version 6, but this build reads only version 10; \
          there is no migration before release, so clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
@@ -165,7 +165,7 @@ fn version_8_refused() {
     let err = PolicyStore::open(&path).err().expect("version 8 opened");
     assert_eq!(
         err.to_string(),
-        "policy data corrupt: policy.db has schema version 8, but this build reads only version 9; \
+        "policy data corrupt: policy.db has schema version 8, but this build reads only version 10; \
          there is no migration before release, so clear PiDroid's storage (Android Settings → \
          Apps → PiDroid → Storage & cache → Clear storage) and start again"
     );
@@ -174,6 +174,100 @@ fn version_8_refused() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(v, 8);
+}
+
+/// Phase 6a's `policy.db` 10 (grants and approvals in verbs and paths): a version 9 database
+/// is refused with the existing text and left untouched (no migration).
+#[test]
+fn version_9_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE grants (id INTEGER PRIMARY KEY, capability TEXT NOT NULL); \
+         INSERT INTO grants VALUES (1, 'net:https://a.example'); \
+         PRAGMA user_version = 9",
+    )
+    .unwrap();
+    drop(c);
+    let err = PolicyStore::open(&path).err().expect("version 9 opened");
+    assert_eq!(
+        err.to_string(),
+        "policy data corrupt: policy.db has schema version 9, but this build reads only version 10; \
+         there is no migration before release, so clear PiDroid's storage (Android Settings → \
+         Apps → PiDroid → Storage & cache → Clear storage) and start again"
+    );
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 9);
+    let row: String = c
+        .query_row("SELECT capability FROM grants WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(row, "net:https://a.example");
+}
+
+/// Values: the `grants` and `approvals` columns of `policy.db` 10, and the `(verb, path)`
+/// index.
+#[test]
+fn schema_10_columns() {
+    let (dir, store) = store();
+    drop(store);
+    let c = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    let columns = |table: &str| -> Vec<String> {
+        let mut st = c
+            .prepare(&format!(
+                "SELECT name FROM pragma_table_info('{table}') ORDER BY cid"
+            ))
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(
+        columns("grants"),
+        [
+            "id",
+            "verb",
+            "path",
+            "match_kind",
+            "args_pin",
+            "mode",
+            "scope",
+            "conversation",
+            "label",
+            "created_ms",
+            "expires_ms",
+            "consumed",
+            "approval"
+        ]
+    );
+    let approvals = columns("approvals");
+    for col in [
+        "conversation",
+        "thread",
+        "choices",
+        "covered",
+        "request_json",
+    ] {
+        assert!(
+            approvals.iter().any(|c| c == col),
+            "{col} missing: {approvals:?}"
+        );
+    }
+    assert!(!approvals.iter().any(|c| c == "calendars"), "{approvals:?}");
+    let index: String = c
+        .query_row(
+            "SELECT group_concat(name) FROM pragma_index_info('grants_verb_path')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, "verb,path");
 }
 
 #[test]

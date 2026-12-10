@@ -1,1 +1,1 @@
-{ "kind": "net", "origin": "http://localhost:8080" }
+{"verb": "read", "path": "/net/http:8080/localhost/"}

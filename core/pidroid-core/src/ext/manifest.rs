@@ -13,23 +13,20 @@
 //! }
 //! ```
 //!
-//! A request template is a `CapabilityRequest` (`core/schema/capabilities.schema.json`) in which
-//! a string field may be exactly `"{args.<key>}"`, filled from the call's arguments by the
-//! runtime (`fillRequests`) before `broker_check` validates the full request. Placeholders are
-//! refused in `kind`, `mount` and `op`, and inside a device request's `args` only top-level
-//! values may be one. `fs` may omit `mount` (derived from `path`) and `net` may omit `origin`
-//! (derived from `url`). Every literal field is validated here, with
-//! [`crate::broker::capability`]'s rules.
+//! A request template ([`Template`]) is `{verb, path | file | url, method?, args?}` (Phase 6
+//! design "Extension manifests"): a canonical path, or `file` (a VFS path) or `url` (an
+//! `http(s)` URL) that the runtime (`resolveTemplate`) turns into one. A string field may be
+//! exactly `"{args.<key>}"`, filled from the call's arguments before `broker_check` validates
+//! the full request; placeholders are refused in `verb`, and inside `args` only top-level values
+//! may be one. Every literal field is validated here, with [`Request`]'s rules.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
 use super::snapshot::{check_path, snapshot_key};
-use crate::broker::capability::{
-    is_identifier, normalize_origin, parse_http_url, Capability, CapabilityRequest, DeviceOp, FsOp,
-    Mount, Params,
-};
+use crate::broker::path::{Root, Verb};
+use crate::broker::request::Request;
 
 /// Most entries in `pidroid.extensions`.
 pub const MAX_ENTRIES: usize = 8;
@@ -332,23 +329,8 @@ fn tool_views(v: &Value) -> Result<Value, String> {
     Ok(v.clone())
 }
 
-/// A string field of a request template: a literal or a placeholder (`{args.<key>}`).
-enum Field<'a> {
-    Literal(&'a str),
-    Placeholder,
-}
-
-impl<'a> Field<'a> {
-    fn literal(&self) -> Option<&'a str> {
-        match self {
-            Self::Literal(s) => Some(s),
-            Self::Placeholder => None,
-        }
-    }
-}
-
 /// Whether `s` is exactly `{args.<key>}`, key `^[A-Za-z0-9_]{1,64}$`.
-fn is_placeholder(s: &str) -> bool {
+pub(crate) fn is_placeholder(s: &str) -> bool {
     s.strip_prefix("{args.")
         .and_then(|k| k.strip_suffix('}'))
         .is_some_and(|k| {
@@ -368,137 +350,136 @@ fn not_a_bad_placeholder(field: &str, s: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The fields a request of `kind` may have, besides `kind`: (required, optional).
-fn fields_of(kind: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
-    Some(match kind {
-        "fs" => (&["op", "path"], &["mount"]),
-        "net" => (&[], &["origin", "method", "url"]),
-        "secret" => (&["name"], &[]),
-        "surface" => (&[], &[]),
-        "device" => (&["op"], &["args"]),
-        "model" => (&["provider"], &[]),
-        "mcp" => (&["server", "tool"], &[]),
-        _ => return None,
-    })
+/// What a request template names: a canonical path, or the `file` and `url` sugar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateTarget {
+    /// A canonical resource path, or a placeholder.
+    Path(String),
+    /// A VFS path (`fs`), or a placeholder; the runtime resolves it against the cwd.
+    File(String),
+    /// An `http(s)` URL (`net`), or a placeholder.
+    Url(String),
 }
 
-const KINDS: &str = "fs, net, secret, surface, device, model, mcp";
+/// A request template, `{verb, path | file | url, method?, args?}` (Phase 6 design "Extension
+/// manifests"): its shape only; [`check_request`] validates its literal fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    pub verb: Verb,
+    pub target: TemplateTarget,
+    /// With `url` only: the HTTP method (default `GET`), or a placeholder.
+    pub method: Option<String>,
+    /// For `device` and `mcp` paths: the arguments, top-level values possibly placeholders.
+    pub args: Option<Map<String, Value>>,
+}
 
-/// Checks one request template at `at` (`pidroid.capabilities.<tool>[i]`).
-fn check_request(at: &str, r: &Value) -> Result<(), String> {
-    let Value::Object(obj) = r else {
-        return Err(format!("{at}: not an object"));
-    };
-    let kind = match obj.get("kind") {
-        None => return Err(format!("{at}.kind: missing")),
-        Some(Value::String(k)) => k.as_str(),
-        Some(_) => return Err(format!("{at}.kind: not a string")),
-    };
-    let Some((required, optional)) = fields_of(kind) else {
-        return Err(format!("{at}.kind: unknown kind {kind:?} (one of {KINDS})"));
-    };
-    for k in obj.keys() {
-        if k != "kind" && !required.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
-            return Err(format!("{at}.{k}: not a field of a {kind} request"));
-        }
-    }
-    if let Some(k) = required.iter().find(|k| !obj.contains_key(**k)) {
-        return Err(format!("{at}.{k}: missing"));
-    }
-    // A string field: non-empty, a literal or (where `placeholder`) a placeholder.
-    let field = |key: &str, placeholder: bool| -> Result<Option<Field<'_>>, String> {
-        let f = format!("{at}.{key}");
-        match obj.get(key) {
-            None => Ok(None),
-            Some(Value::String(s)) if !s.is_empty() => {
-                if is_placeholder(s) {
-                    if !placeholder {
-                        return Err(format!("{f}: a placeholder is not allowed here"));
-                    }
-                    return Ok(Some(Field::Placeholder));
-                }
-                not_a_bad_placeholder(&f, s)?;
-                Ok(Some(Field::Literal(s)))
-            }
-            Some(_) => Err(format!("{f}: not a non-empty string")),
-        }
-    };
-    let bad = |key: &str, e: String| format!("{at}.{key}: {e}");
-    match kind {
-        "fs" => {
-            let mount = match field("mount", false)? {
-                Some(f) => {
-                    let m = f.literal().unwrap_or_default();
-                    Some(
-                        Mount::parse(m)
-                            .ok_or_else(|| bad("mount", format!("unknown mount {m:?}")))?,
-                    )
-                }
-                None => None,
-            };
-            let o = field("op", false)?
-                .and_then(|f| f.literal())
-                .unwrap_or_default();
-            let op =
-                FsOp::parse(o).ok_or_else(|| bad("op", format!("{o:?} is not read or write")))?;
-            if let Some(path) = field("path", true)?.and_then(|f| f.literal()) {
-                fs_path(mount, op, path).map_err(|e| bad("path", e))?;
-            }
-        }
-        "net" => {
-            let origin = field("origin", true)?;
-            let method = field("method", true)?;
-            let url = field("url", true)?;
-            if origin.is_none() && url.is_none() {
-                return Err(bad(
-                    "origin",
-                    "missing (give an origin, a url or both)".into(),
+impl Template {
+    /// Reads template `r` at `at` (`pidroid.capabilities.<tool>[i]`), checking its shape.
+    pub fn parse(at: &str, r: &Value) -> Result<Self, String> {
+        let Value::Object(obj) = r else {
+            return Err(format!("{at}: not an object"));
+        };
+        for k in obj.keys() {
+            if !matches!(k.as_str(), "verb" | "path" | "file" | "url" | "method" | "args") {
+                return Err(format!(
+                    "{at}.{k}: not a field of a request template \
+                     (verb, path, file, url, method, args)"
                 ));
             }
-            if method.is_some() && url.is_none() {
-                return Err(bad("method", "a method needs a url".into()));
-            }
-            let origin = match origin.as_ref().and_then(Field::literal) {
-                Some(o) => Some(normalize_origin(o).map_err(|e| bad("origin", e.0))?),
-                None => None,
-            };
-            if let Some(m) = method.as_ref().and_then(Field::literal) {
-                if !m.bytes().all(|b| b.is_ascii_alphabetic()) {
-                    return Err(bad("method", format!("bad HTTP method {m:?}")));
+        }
+        let string = |key: &str| -> Result<Option<&str>, String> {
+            match obj.get(key) {
+                None => Ok(None),
+                Some(Value::String(s)) if !s.is_empty() => {
+                    not_a_bad_placeholder(&format!("{at}.{key}"), s)?;
+                    Ok(Some(s.as_str()))
                 }
+                Some(_) => Err(format!("{at}.{key}: not a non-empty string")),
             }
-            if let Some(u) = url.as_ref().and_then(Field::literal) {
-                let parsed = parse_http_url("url", u).map_err(|e| bad("url", e.0))?;
-                if let Some(origin) = origin {
-                    let method = method.as_ref().and_then(Field::literal).unwrap_or("GET");
-                    CapabilityRequest::new(
-                        Capability::Net { origin },
-                        Params::Net {
-                            method: method.to_owned(),
-                            url: parsed.to_string(),
-                        },
-                    )
-                    .map_err(|e| bad("url", e.0))?;
+        };
+        let verb = match string("verb")? {
+            None => return Err(format!("{at}.verb: missing")),
+            Some(v) => Verb::parse(v)
+                .ok_or_else(|| format!("{at}.verb: {v:?} is not read, write or call"))?,
+        };
+        let targets = [
+            string("path")?.map(|p| TemplateTarget::Path(p.to_owned())),
+            string("file")?.map(|p| TemplateTarget::File(p.to_owned())),
+            string("url")?.map(|p| TemplateTarget::Url(p.to_owned())),
+        ];
+        let mut given = targets.into_iter().flatten();
+        let Some(target) = given.next() else {
+            return Err(format!("{at}.path: missing (give a path, a file or a url)"));
+        };
+        if given.next().is_some() {
+            return Err(format!("{at}: give one of path, file and url"));
+        }
+        let method = string("method")?.map(str::to_owned);
+        if method.is_some() && !matches!(target, TemplateTarget::Url(_)) {
+            return Err(format!("{at}.method: a method needs a url"));
+        }
+        let args = match obj.get("args") {
+            None => None,
+            Some(Value::Object(a)) => Some(a.clone()),
+            Some(_) => return Err(format!("{at}.args: not an object")),
+        };
+        if args.is_some() && !matches!(target, TemplateTarget::Path(_)) {
+            return Err(format!("{at}.args: arguments need a path"));
+        }
+        Ok(Self {
+            verb,
+            target,
+            method,
+            args,
+        })
+    }
+}
+
+/// Checks one request template at `at` (`pidroid.capabilities.<tool>[i]`): its shape, then
+/// every literal field with the broker's rules ([`Request`]); a template without placeholders
+/// must be a valid request as written.
+fn check_request(at: &str, r: &Value) -> Result<(), String> {
+    let t = Template::parse(at, r)?;
+    let bad = |key: &str, e: String| format!("{at}.{key}: {e}");
+    match &t.target {
+        TemplateTarget::File(f) => {
+            if is_placeholder(f) {
+                return Ok(());
+            }
+            if !f.starts_with('/') {
+                return Err(bad("file", format!("{f:?} must be absolute (or a placeholder)")));
+            }
+            Request::fs(t.verb, f).map_err(|e| bad("file", e.0))?;
+        }
+        TemplateTarget::Url(u) => {
+            let method = t.method.as_deref().unwrap_or("GET");
+            if is_placeholder(method) || is_placeholder(u) {
+                if !is_placeholder(method) {
+                    let fits = Verb::for_method(&method.to_ascii_uppercase()) == t.verb;
+                    if !fits {
+                        return Err(bad("method", format!("{method} is not a {} request", t.verb.as_str())));
+                    }
                 }
+                if !is_placeholder(u) {
+                    Request::net("GET", u).map_err(|e| bad("url", e.0))?;
+                }
+                return Ok(());
+            }
+            let req = Request::net(method, u).map_err(|e| bad("url", e.0))?;
+            if req.verb() != t.verb {
+                return Err(bad(
+                    "verb",
+                    format!("a {method} request is {}, not {}", req.verb().as_str(), t.verb.as_str()),
+                ));
             }
         }
-        "device" => {
-            let o = field("op", false)?
-                .and_then(|f| f.literal())
-                .unwrap_or_default();
-            let op = DeviceOp::parse(o).ok_or_else(|| {
-                bad(
-                    "op",
-                    format!("{o:?} is not share, intents.open, notify.post or calendar.read"),
-                )
-            })?;
-            let args = match obj.get("args") {
-                None => Value::Object(Map::new()),
-                Some(a @ Value::Object(_)) => a.clone(),
-                Some(_) => return Err(bad("args", "not an object".into())),
-            };
+        TemplateTarget::Path(p) => {
+            if is_placeholder(p) {
+                return Ok(());
+            }
+            let path = crate::broker::path::parse(p).map_err(|e| bad("path", e.0))?;
             let mut placeholders = false;
-            for (k, v) in args.as_object().into_iter().flatten() {
+            for (k, v) in t.args.iter().flatten() {
                 let f = format!("{at}.args.{k}");
                 match v {
                     Value::String(s) if is_placeholder(s) => placeholders = true,
@@ -506,42 +487,38 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
                     v => nested_literal(&f, v)?,
                 }
             }
-            // With a placeholder, the filled arguments are checked by `broker_check`.
+            if t.args.is_some() && !matches!(path.root(), Root::Device | Root::Mcp) {
+                return Err(bad("args", "only device and mcp requests take arguments".into()));
+            }
+            if path.root() == Root::Mcp && t.verb != Verb::Call {
+                return Err(bad("verb", "an MCP tool is called (\"call\")".into()));
+            }
+            // With a placeholder, the filled arguments are checked by `broker_check`. No `args`
+            // on an MCP template: the request carries `{}`, deliberately, and a "Once" answer
+            // pins exactly that (egress checks the real arguments against it).
             if !placeholders {
-                crate::device::validate(op, &args).map_err(|e| bad("args", e))?;
+                let args = t.args.clone().map(Value::Object);
+                Request::new(t.verb, path, args).map_err(|e| bad("path", e.0))?;
+            } else if path.root() == Root::Device {
+                let src = crate::device::decl::sources()
+                    .get(path.as_str())
+                    .ok_or_else(|| bad("path", format!("{p:?} is not a device source")))?;
+                if let Some(Value::String(op)) = t.args.as_ref().and_then(|a| a.get("op")) {
+                    let o = src
+                        .ops
+                        .get(op)
+                        .ok_or_else(|| bad("args.op", format!("{p} has no op {op:?}")))?;
+                    if o.verb != t.verb {
+                        return Err(bad("verb", format!("{p} {op} is {}", o.verb.as_str())));
+                    }
+                }
             }
         }
-        "secret" => identifier(&field, &bad, "name")?,
-        "model" => identifier(&field, &bad, "provider")?,
-        // No `args` in a template: the request carries `{}`, deliberately, and a "Once" answer
-        // binds exactly that (egress checks the real arguments against it).
-        "mcp" => {
-            identifier(&field, &bad, "server")?;
-            identifier(&field, &bad, "tool")?;
-        }
-        _ => {} // surface: no fields
     }
     Ok(())
 }
 
-/// A literal identifier field (secret name, provider, MCP server or tool), if literal.
-fn identifier<'a>(
-    field: &impl Fn(&str, bool) -> Result<Option<Field<'a>>, String>,
-    bad: &impl Fn(&str, String) -> String,
-    key: &str,
-) -> Result<(), String> {
-    if let Some(s) = field(key, true)?.and_then(|f| f.literal()) {
-        if !is_identifier(s) {
-            return Err(bad(
-                key,
-                format!("{s:?} is not 1-128 characters of [A-Za-z0-9._-]"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// A value nested in a device request's `args`: no placeholder anywhere in it.
+/// A value nested in a request template's `args`: no placeholder anywhere in it.
 fn nested_literal(field: &str, v: &Value) -> Result<(), String> {
     match v {
         Value::String(s) if s.contains("{args.") => Err(format!(
@@ -550,47 +527,5 @@ fn nested_literal(field: &str, v: &Value) -> Result<(), String> {
         Value::Array(a) => a.iter().try_for_each(|v| nested_literal(field, v)),
         Value::Object(o) => o.values().try_for_each(|v| nested_literal(field, v)),
         _ => Ok(()),
-    }
-}
-
-/// A literal `fs` path: absolute, and inside `mount`, or inside some mount when `mount` is
-/// omitted (the runtime derives it the same way).
-fn fs_path(mount: Option<Mount>, op: FsOp, path: &str) -> Result<(), String> {
-    let request = |mount| {
-        CapabilityRequest::new(
-            Capability::Fs { mount, op },
-            Params::Fs {
-                path: path.to_owned(),
-            },
-        )
-    };
-    if let Some(m) = mount {
-        return request(m).map(drop).map_err(|e| e.0);
-    }
-    if !path.starts_with('/') {
-        return Err(format!("{path:?} must be absolute (or a placeholder)"));
-    }
-    const ALL: [Mount; 6] = [
-        Mount::Files,
-        Mount::Inbox,
-        Mount::Workspace,
-        Mount::Extensions,
-        Mount::Shared,
-        Mount::Resources,
-    ];
-    let mut first = None;
-    for m in ALL {
-        match request(m) {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                first.get_or_insert(e.0);
-            }
-        }
-    }
-    // A path the request itself refuses (`..` above `/`, a control character) says why;
-    // otherwise it is outside every mount.
-    match first {
-        Some(e) if !e.contains("is outside") => Err(e),
-        _ => Err(format!("{path:?} is not inside any mount")),
     }
 }

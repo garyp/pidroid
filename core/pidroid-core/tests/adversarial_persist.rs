@@ -17,8 +17,9 @@ use std::path::Path;
 
 use common::{test_config, within};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::Verb;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
@@ -40,14 +41,12 @@ fn greeter() -> pidroid_core::ext::Snapshot {
 }
 
 fn always_grant() -> GrantSpec {
-    GrantSpec {
-        capability: Capability::Net {
-            origin: ALWAYS_ORIGIN.into(),
-        },
-        target: Target::Any,
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    }
+    common::spec(
+        Verb::Read,
+        common::net(ALWAYS_ORIGIN),
+        Mode::Allow,
+        GrantScope::Always,
+    )
 }
 
 /// Whether `res` is a refusal: an error JS would see, or an in-band one (`{ok: false}`,
@@ -439,7 +438,7 @@ fn grant_rows(root: &Path) -> Vec<(String, String)> {
     )
     .unwrap();
     let mut st = c
-        .prepare("SELECT capability, scope FROM grants ORDER BY id")
+        .prepare("SELECT verb || ' ' || path, scope FROM grants ORDER BY id")
         .unwrap();
     st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
@@ -465,7 +464,10 @@ async fn crafted_archive_refused_or_inert() {
         .await
         .unwrap();
     within("close", agent.close()).await.unwrap();
-    let only_always = vec![(format!("net:{ALWAYS_ORIGIN}"), "always".to_string())];
+    let only_always = vec![(
+        format!("read {}", common::net(ALWAYS_ORIGIN)),
+        "always".to_string(),
+    )];
 
     // A blob where the extension's tests stamp is text.
     let stamp = tmp.path().join("stamp.age");
@@ -504,12 +506,11 @@ async fn crafted_archive_refused_or_inert() {
             if p == "policy/policy.db" {
                 edit_db(
                     d,
-                    "INSERT INTO grants(capability, target_json, mode, scope, created_ms, expires_ms) \
-                     VALUES ('net:https://evil.example.com', '{\"kind\":\"any\"}', 'allow', \
-                     'one_hour', 0, 9999999999999); \
-                     INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
-                     VALUES ('fs:/shared:read', '{\"kind\":\"prefix\",\"path\":\"/shared/docs\"}', \
-                     'allow', 'always', 0);",
+                    "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms, expires_ms) \
+                     VALUES ('read', '/net/https/com.example.evil/', 'prefix', 'allow', \
+                     '1h', 0, 9999999999999); \
+                     INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+                     VALUES ('read', '/fs/shared/docs', 'prefix', 'allow', 'always', 0);",
                 )
             } else {
                 d
@@ -524,14 +525,9 @@ async fn crafted_archive_refused_or_inert() {
             let restored: Vec<_> = summary
                 .grants_restored
                 .iter()
-                .map(|g| g.capability.clone())
+                .map(|g| (g.verb, g.path.clone()))
                 .collect();
-            assert_eq!(
-                restored,
-                vec![Capability::Net {
-                    origin: ALWAYS_ORIGIN.into()
-                }]
-            );
+            assert_eq!(restored, vec![(Verb::Read, common::net(ALWAYS_ORIGIN))]);
             assert_eq!(grant_rows(&dest), only_always);
         }
         Err(ExportError::Corrupt(_)) => assert_eq!(files(&dest), before),

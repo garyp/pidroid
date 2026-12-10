@@ -9,8 +9,9 @@ use std::sync::Arc;
 use common::{end_task, lease, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::boundary::Bufs;
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
 use pidroid_core::vfs::{
     DirSharedFs, FsError, SharedEntry, SharedFs, SharedStat, MAX_SHARED_READER_BYTES,
@@ -164,20 +165,13 @@ async fn files_write_asks_workspace_allows() {
     assert_err(
         f.write("/files/a", b"x").await,
         "permission_denied",
-        "CapabilityRequired: fs:/files:write",
+        "CapabilityRequired: write /fs/files",
     );
     f.agent
         .grants()
         .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            target: Target::Exact(Params::Fs {
-                path: "/files/a".into(),
-            }),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
+            matching: Match::Exact,
+            ..fs_grant(Verb::Write, "/files/a", Mode::Allow, GrantScope::Always)
         })
         .unwrap();
     f.write("/files/a", b"granted").await.unwrap();
@@ -186,7 +180,7 @@ async fn files_write_asks_workspace_allows() {
     assert_err(
         f.write("/files/b", b"x").await,
         "permission_denied",
-        "CapabilityRequired: fs:/files:write",
+        "CapabilityRequired: write /fs/files",
     );
 }
 
@@ -497,7 +491,7 @@ async fn file_operations() {
         )
         .await,
         "permission_denied",
-        "CapabilityRequired: fs:/files:write",
+        "CapabilityRequired: write /fs/files",
     );
     f.call(
         "vfs_rename",
@@ -630,20 +624,13 @@ async fn reader_survives_rename() {
     assert_eq!(got, b"one");
 }
 
-fn files_write_grant(target: Target, mode: Mode, scope: GrantScope) -> GrantSpec {
-    GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        target,
-        mode,
-        scope,
-    }
+/// A grant of `verb` on VFS path `vfs` and below.
+fn fs_grant(verb: Verb, vfs: &str, mode: Mode, scope: GrantScope) -> GrantSpec {
+    common::spec(verb, path::fs(vfs).unwrap(), mode, scope)
 }
 
-fn prefix(p: &str) -> Target {
-    Target::FsPrefix(p.into())
+fn files_write_grant(vfs: &str, mode: Mode, scope: GrantScope) -> GrantSpec {
+    fs_grant(Verb::Write, vfs, mode, scope)
 }
 
 /// A sparse `/workspace/big` of `size` bytes, made through the VFS.
@@ -686,7 +673,7 @@ async fn folder_grant_covers_rename_and_remove() {
     f.agent
         .grants()
         .set(files_write_grant(
-            prefix("/files/proj"),
+            "/files/proj",
             Mode::Allow,
             GrantScope::Always,
         ))
@@ -717,7 +704,7 @@ async fn lease_needs_its_call() {
     let k = lease(
         &f.agent,
         "t1",
-        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/y"}),
+        json!({"verb": "write", "path": "/fs/files/y"}),
     )
     .await;
     for data in [b"1", b"2"] {
@@ -783,13 +770,13 @@ async fn list_files_needs_read_and_a_mount() {
     f.agent
         .grants()
         .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Read,
-            },
-            target: Target::Any,
+            verb: pidroid_core::broker::path::Verb::Read,
+            path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Deny,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .unwrap();
     assert_err(list_files(&f, "/files").await, "permission_denied", "");
@@ -964,17 +951,9 @@ async fn watch_changes_and_read_gate() {
     watch(&f, json!([{ "path": "/files", "recursive": true }]))
         .await
         .unwrap();
-    let read_grant = |target| GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Read,
-        },
-        target,
-        mode: Mode::Deny,
-        scope: GrantScope::Always,
-    };
+    let read_grant = |vfs| fs_grant(Verb::Read, vfs, Mode::Deny, GrantScope::Always);
     watch(&f, json!([{ "path": "/workspace" }])).await.unwrap();
-    f.agent.grants().set(read_grant(Target::Any)).unwrap();
+    f.agent.grants().set(read_grant("/files")).unwrap();
     assert_err(
         watch(&f, json!([{ "path": "/files" }])).await,
         "permission_denied",
@@ -1015,31 +994,25 @@ fn failed_change(next: &Value) -> (String, String) {
     )
 }
 
-/// Audit rows of `kind` for `capability` in the agent's `policy.db`.
-fn audit_count(f: &Fixture, kind: &str, capability: &str) -> usize {
+/// Audit rows of `kind` for a request `<verb> <path>` starting with `request` in the agent's
+/// `policy.db`.
+fn audit_count(f: &Fixture, kind: &str, request: &str) -> usize {
     let c = rusqlite::Connection::open_with_flags(
         f.dir.path().join("policy/policy.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
     c.query_row(
-        "SELECT count(*) FROM audit WHERE kind = ?1 AND json_extract(detail_json, '$.capability') = ?2",
-        [kind, capability],
+        "SELECT count(*) FROM audit WHERE kind = ?1 AND json_extract(detail_json, '$.verb') || ' ' \
+         || json_extract(detail_json, '$.path') LIKE ?2 || '%'",
+        [kind, request],
         |r| r.get::<_, i64>(0),
     )
     .unwrap() as usize
 }
 
-fn read_grant(mount: Mount, target: Target, mode: Mode, scope: GrantScope) -> GrantSpec {
-    GrantSpec {
-        capability: Capability::Fs {
-            mount,
-            op: FsOp::Read,
-        },
-        target,
-        mode,
-        scope,
-    }
+fn read_grant(vfs: &str, mode: Mode, scope: GrantScope) -> GrantSpec {
+    fs_grant(Verb::Read, vfs, mode, scope)
 }
 
 /// Ruling W2: every poll checks the targets again, consuming nothing.
@@ -1053,19 +1026,9 @@ async fn watch_stops_after_a_later_deny() {
 
     // Unrelated grant changes leave the watch running.
     for g in [
-        read_grant(
-            Mount::Workspace,
-            Target::Any,
-            Mode::Deny,
-            GrantScope::Always,
-        ),
-        read_grant(
-            Mount::Files,
-            prefix("/files/other"),
-            Mode::Allow,
-            GrantScope::Always,
-        ),
-        files_write_grant(Target::Any, Mode::Deny, GrantScope::Always),
+        read_grant("/workspace", Mode::Deny, GrantScope::Always),
+        read_grant("/files/other", Mode::Allow, GrantScope::Always),
+        files_write_grant("/files", Mode::Deny, GrantScope::Always),
     ] {
         f.agent.grants().set(g).unwrap();
     }
@@ -1076,15 +1039,10 @@ async fn watch_stops_after_a_later_deny() {
     );
 
     // A capability-wide deny stops it, audited once.
-    let before = audit_count(&f, "CapabilityDenied", "fs:/files:read");
+    let before = audit_count(&f, "CapabilityDenied", "read /fs/files");
     f.agent
         .grants()
-        .set(read_grant(
-            Mount::Files,
-            Target::Any,
-            Mode::Deny,
-            GrantScope::Always,
-        ))
+        .set(read_grant("/files", Mode::Deny, GrantScope::Always))
         .unwrap();
     std::fs::write(f.vfs_dir().join("files/d/y"), b"y").unwrap();
     let (code, message) = failed_change(&watch_next(&f, &id).await);
@@ -1093,7 +1051,7 @@ async fn watch_stops_after_a_later_deny() {
     assert_eq!(watch_next(&f, &id).await, json!({ "stopped": true }));
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert_eq!(
-        audit_count(&f, "CapabilityDenied", "fs:/files:read"),
+        audit_count(&f, "CapabilityDenied", "read /fs/files"),
         before + 1
     );
 }
@@ -1104,17 +1062,12 @@ async fn watch_under_a_lease_ends_with_its_tool_call() {
     let f = Fixture::new().await;
     f.agent
         .grants()
-        .set(read_grant(
-            Mount::Files,
-            Target::Any,
-            Mode::Ask,
-            GrantScope::Always,
-        ))
+        .set(read_grant("/files", Mode::Ask, GrantScope::Always))
         .unwrap();
     let k = lease(
         &f.agent,
         "t1",
-        json!({"kind": "fs", "mount": "/files", "op": "read", "path": "/files/w"}),
+        json!({"verb": "read", "path": "/fs/files/w"}),
     )
     .await;
     let targets = json!([{ "path": "/files/w" }]);
@@ -1195,20 +1148,12 @@ impl Shared {
         }
     }
 
-    /// An `Always` grant of `fs:/shared:<op>` with `mode` on `target`.
-    fn grant(&self, op: FsOp, target: Target, mode: Mode) {
+    /// An `Always` grant of `verb` with `mode` on `vfs` (under `/shared`) and below.
+    fn grant(&self, verb: Verb, vfs: &str, mode: Mode) {
         self.f
             .agent
             .grants()
-            .set(GrantSpec {
-                capability: Capability::Fs {
-                    mount: Mount::Shared,
-                    op,
-                },
-                target,
-                mode,
-                scope: GrantScope::Always,
-            })
+            .set(fs_grant(verb, vfs, mode, GrantScope::Always))
             .unwrap();
     }
 }
@@ -1230,7 +1175,7 @@ fn names_kinds(v: &Value) -> Vec<(String, String)> {
 #[tokio::test]
 async fn shared_lists_trees() {
     let s = Shared::new().await;
-    s.grant(FsOp::Read, prefix("/shared"), Mode::Allow);
+    s.grant(Verb::Read, "/shared", Mode::Allow);
     let trees =
         s.f.call("vfs_list", json!({"path": "/shared"}))
             .await
@@ -1292,10 +1237,10 @@ async fn shared_read_needs_grant_or_prefix() {
     assert_err(
         s.f.read("/shared/docs/a.txt").await,
         "permission_denied",
-        "CapabilityRequired: fs:/shared:read",
+        "CapabilityRequired: read /fs/shared",
     );
     // What picking a tree mints.
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     assert_eq!(s.f.read("/shared/docs/a.txt").await.unwrap(), b"hello");
     let id =
         s.f.call(
@@ -1317,7 +1262,7 @@ async fn shared_read_needs_grant_or_prefix() {
     assert_err(
         s.f.read("/shared/other/x").await,
         "permission_denied",
-        "CapabilityRequired: fs:/shared:read",
+        "CapabilityRequired: read /fs/shared",
     );
     assert_err(s.f.read("/shared/docs").await, "is_directory", "");
 }
@@ -1325,13 +1270,13 @@ async fn shared_read_needs_grant_or_prefix() {
 #[tokio::test]
 async fn shared_write_mkdir_remove() {
     let s = Shared::new().await;
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let mut k = String::new();
     for path in ["/shared/docs/d", "/shared/docs/d/b.txt"] {
         k = lease(
             &s.f.agent,
             "t1",
-            json!({"kind": "fs", "mount": "/shared", "op": "write", "path": path}),
+            json!({"verb": "write", "path": format!("/fs{path}")}),
         )
         .await;
     }
@@ -1352,7 +1297,7 @@ async fn shared_write_mkdir_remove() {
     assert_err(
         s.f.write("/shared/docs/d/b.txt", b"x").await,
         "permission_denied",
-        "CapabilityRequired: fs:/shared:write",
+        "CapabilityRequired: write /fs/shared",
     );
     assert_err(
         s.f.call(
@@ -1371,14 +1316,14 @@ async fn shared_write_mkdir_remove() {
     .unwrap();
     assert!(!s.docs.join("d").exists());
     // A missing parent is not created.
-    s.grant(FsOp::Write, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Write, "/shared/docs", Mode::Allow);
     assert_err(
         s.f.write("/shared/docs/d/b.txt", b"x").await,
         "not_found",
         "",
     );
     // Trees are the user's to add and forget.
-    s.grant(FsOp::Write, prefix("/shared"), Mode::Allow);
+    s.grant(Verb::Write, "/shared", Mode::Allow);
     for path in ["/shared/docs", "/shared"] {
         assert_err(
             s.f.call("vfs_remove", json!({"path": path, "recursive": true}))
@@ -1406,8 +1351,8 @@ async fn shared_write_mkdir_remove() {
 async fn shared_refusals_and_ambiguity() {
     eprintln!("case: unsupported operations are not_supported");
     let s = Shared::new().await;
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
-    s.grant(FsOp::Write, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
+    s.grant(Verb::Write, "/shared/docs", Mode::Allow);
     std::fs::write(s.docs.join("a.txt"), b"a").unwrap();
     let not_supported = |res: Result<Value, (String, String)>| assert_err(res, "not_supported", "");
     not_supported(
@@ -1450,22 +1395,17 @@ async fn shared_refusals_and_ambiguity() {
     not_supported(s.f.write_with("/shared/docs/a.txt", b"b", true).await);
     assert_eq!(std::fs::read(s.docs.join("a.txt")).unwrap(), b"a");
     eprintln!("case: an escaping path is decided by its real mount");
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     std::fs::write(s.f.vfs_dir().join("files/x"), b"files").unwrap();
     // Lexically `/files/x`: decided as `/files`, which a deny covers, never by the tree's grant.
     s.f.agent
         .grants()
-        .set(read_grant(
-            Mount::Files,
-            Target::Any,
-            Mode::Deny,
-            GrantScope::Always,
-        ))
+        .set(read_grant("/files", Mode::Deny, GrantScope::Always))
         .unwrap();
     assert_err(
         s.f.read("/shared/docs/../../files/x").await,
         "permission_denied",
-        "CapabilityDenied: Blocked by a permission setting: fs:/files:read",
+        "CapabilityDenied: Blocked by a permission setting: read /fs/files",
     );
     // Encoded dots are a literal name.
     std::fs::write(s.docs.join("%2e%2e"), b"dots").unwrap();
@@ -1484,7 +1424,7 @@ async fn shared_refusals_and_ambiguity() {
         "",
     );
     eprintln!("case: ambiguous and vanished entries");
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     std::fs::write(s.docs.join("dup.txt"), b"one").unwrap();
     std::fs::write(s.docs.join("gone.txt"), b"two").unwrap();
     s.fs.debug_duplicate("docs", "", "dup.txt");
@@ -1605,7 +1545,7 @@ async fn shared_denied_ops_never_reach_the_provider() {
 #[tokio::test]
 async fn shared_reader_memory_is_capped() {
     let s = Shared::new().await;
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let size = MAX_SHARED_READER_BYTES / 2 - 1;
     for name in ["a", "b", "c"] {
         let file = std::fs::File::create(s.docs.join(name)).unwrap();
@@ -1679,12 +1619,7 @@ async fn shared_read_refuses_an_oversized_provider_result() {
     let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
     f.agent
         .grants()
-        .set(read_grant(
-            Mount::Shared,
-            prefix("/shared/docs"),
-            Mode::Allow,
-            GrantScope::Always,
-        ))
+        .set(read_grant("/shared/docs", Mode::Allow, GrantScope::Always))
         .unwrap();
     assert_err(
         f.read("/shared/docs/a.txt").await,
@@ -1698,7 +1633,7 @@ async fn shared_read_refuses_an_oversized_provider_result() {
 #[tokio::test]
 async fn shared_readers_closed_on_restart() {
     let s = Shared::new().await;
-    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(Verb::Read, "/shared/docs", Mode::Allow);
     let size = MAX_SHARED_READER_BYTES / 2 - 1;
     for name in ["a", "b"] {
         let file = std::fs::File::create(s.docs.join(name)).unwrap();
@@ -1803,12 +1738,7 @@ async fn gated_fixture(gated: &Arc<Gated>) -> Fixture {
     let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
     f.agent
         .grants()
-        .set(read_grant(
-            Mount::Shared,
-            prefix("/shared/docs"),
-            Mode::Allow,
-            GrantScope::Always,
-        ))
+        .set(read_grant("/shared/docs", Mode::Allow, GrantScope::Always))
         .unwrap();
     f
 }
@@ -2044,14 +1974,16 @@ async fn answer_cards(
 }
 
 fn files_write_path(card: &PendingApproval) -> String {
-    assert_eq!(card.request.capability().to_string(), "fs:/files:write");
-    match card.request.params() {
-        Params::Fs { path } => path.clone(),
-        p => panic!("not an fs request: {p:?}"),
-    }
+    assert_eq!(card.request.verb(), Verb::Write);
+    card.request
+        .path()
+        .vfs_path()
+        .filter(|p| p.starts_with("/files/"))
+        .unwrap_or_else(|| panic!("not a /files request: {}", card.request))
+        .to_string()
 }
 
-/// A write of a live call that needs `fs:/files:write` files the call's card and waits; once
+/// A write of a live call that needs `write /fs/files` files the call's card and waits; once
 /// allowed it writes. No Inbox notice: the call asked.
 #[tokio::test]
 async fn fs_write_asks_then_writes() {
@@ -2103,7 +2035,7 @@ async fn fs_ask_has_no_effect_before_answer() {
     assert_err(
         written,
         "permission_denied",
-        "CapabilityDenied: Denied by the user: fs:/files:write",
+        "CapabilityDenied: Denied by the user: write /fs/files",
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"old");
 }

@@ -1,9 +1,8 @@
 //! The argument kinds of a device declaration (Phase 6 design "The declaration": "The argument
 //! kinds are a closed set implemented in Rust"; P7). Each check takes one argument's value and
-//! its declared bounds, and refuses anything outside them; nothing is fixed. The calendar's
-//! time forms and caps (`CORE/calendar.rs` L160–L282 at `9392444`) and share, notify and open's
-//! rules (`CORE/device.rs` `validate`) moved here, so the declarations, the old calendar code
-//! and the old device validation share one copy.
+//! its declared bounds, and refuses anything outside them; nothing is fixed. The time forms and
+//! caps (from Phase 6 Task 2's event reads, `9392444`) and share, notify and open's rules
+//! (`CORE/device.rs` `validate`) moved here, so every declaration shares one copy.
 //!
 //! Also the card text helpers: [`card_title`], [`card_text`], [`one_line`] and [`cut`].
 //!
@@ -11,7 +10,7 @@
 //! wall-clock time in the device's zone), or that date-time with `Z` or `±HH:MM` (an instant).
 //! For dates `to` is inclusive, for date-times it is exclusive.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 use crate::broker::capability::{card_unsafe, Mount};
@@ -318,29 +317,6 @@ pub fn check_conversation_id(s: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("must be a decimal conversation id".into())
-    }
-}
-
-/// `key` of `args` as a string: `None` when absent, an error when another type.
-pub(crate) fn string<'a>(
-    args: &'a Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, String> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => Err(format!("{key} must be a string")),
-    }
-}
-
-/// Refuses a key of `args` outside `allowed`.
-pub(crate) fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
-    match args.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(format!(
-            "unknown argument {:?}",
-            k.chars().take(64).collect::<String>()
-        )),
-        None => Ok(()),
     }
 }
 

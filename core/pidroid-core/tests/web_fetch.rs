@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 
 use common::{net, test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
-use pidroid_core::broker::capability::{card_fields, Defaults, Mode};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::card::card_details;
+use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
 use pidroid_core::broker::{
-    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
-    Target,
+    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, PendingApproval, Request, SystemClock,
 };
 use pidroid_core::html_text::TOO_COMPLEX;
 use pidroid_core::policy::{NoticeKind, PolicyStore};
@@ -76,15 +77,7 @@ async fn start(cfg: AgentConfig) -> Agent {
 
 /// Grants `net:<origin>` always, as the user's "Always" would.
 fn allow_always(agent: &Agent, origin: &str) {
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(origin),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    common::set_origin(&agent.grants(), origin, Mode::Allow, GrantScope::Always).unwrap();
 }
 
 /// Runs one turn per call in order, each answered without parking, each within `max`;
@@ -138,14 +131,9 @@ async fn once_lease_covers_web_fetch() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "web_fetch");
     assert!(pending[0].once_allowed);
-    let fields: Vec<(&str, String)> = card_fields(&pending[0].request);
     assert_eq!(
-        fields,
-        vec![
-            ("origin", PAGE.to_string()),
-            ("method", "GET".to_string()),
-            ("url", format!("{PAGE}/a")),
-        ]
+        card_fields(&pending[0].request),
+        page_fields(PAGE, &format!("{PAGE}/a"))
     );
     agent
         .approvals()
@@ -378,7 +366,7 @@ async fn grant_then_fetch_model(url: &str, fetched: &str) -> ScriptedServer {
     let grant = tool_call_sse(
         "request_grant",
         &json!({
-            "capability": {"kind": "net", "origin": PAGE, "url": url},
+            "capability": {"verb": "read", "url": url},
             "reason": "read the page",
         }),
     );
@@ -509,12 +497,17 @@ fn the_card(agent: &Agent) -> PendingApproval {
 }
 
 /// The fields of the card for a GET of `url` on `origin`.
-fn page_fields(origin: &str, url: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("origin", origin.to_string()),
-        ("method", "GET".to_string()),
-        ("url", url.to_string()),
-    ]
+/// What a card shows of a `GET`: the origin's path its request is on, and its fields.
+type PageFields = (ResourcePath, Vec<(String, String)>);
+
+fn page_fields(origin: &str, url: &str) -> PageFields {
+    (net(origin), vec![("url".to_string(), url.to_string())])
+}
+
+/// [`page_fields`] of a card's request.
+fn card_fields(req: &Request) -> PageFields {
+    assert_eq!(req.verb(), Verb::Read, "{req}");
+    (req.path().family_root(), card_details(req, None))
 }
 
 /// The first pending card, once one is filed.
@@ -688,7 +681,8 @@ async fn other_origin_case(site: bool) {
     // Egress asks the hop's card itself: its deny reads as the first card's, naming the request.
     assert!(
         last.starts_with(&format!(
-            "CapabilityDenied: Denied by the user: net:{OTHER} GET {OTHER}/x"
+            "CapabilityDenied: Denied by the user: read {}x",
+            net(OTHER)
         )),
         "{last}"
     );
@@ -784,8 +778,8 @@ async fn local_case(allow: bool) {
     } else {
         assert!(
             last.starts_with(&format!(
-                "CapabilityDenied: Denied by the user: net:{} GET {target}",
-                local.origin()
+                "CapabilityDenied: Denied by the user: read {}x",
+                net(&local.origin())
             )),
             "{last}"
         );
@@ -932,7 +926,7 @@ async fn local_answer_after_restart(
     }
     let card = submit_parks_on_hop(&agent).await;
     assert!(card.local_network, "{card:?}");
-    let url = card_fields(&card.request).pop().unwrap().1;
+    let url = card_fields(&card.request).1.pop().unwrap().1;
     assert_eq!(url, target);
     within("close", agent.close()).await.unwrap();
     {
@@ -976,8 +970,8 @@ async fn local_deny_after_restart_beats_site_grant() {
     let last = results.last().unwrap();
     assert!(
         last.starts_with(&format!(
-            "CapabilityDenied: Denied by the user: net:{} GET {target}",
-            local.origin()
+            "CapabilityDenied: Denied by the user: read {}x",
+            net(&local.origin())
         )),
         "{last}"
     );
@@ -1182,7 +1176,8 @@ async fn subdomain_grant_covers_duckduckgo_redirect() {
     // Each answered allow mints one grant: one card was filed.
     let grants = agent.grants().list().unwrap();
     assert_eq!(grants.len(), 1, "{grants:?}");
-    assert_eq!(grants[0].target, Target::Subdomains);
+    assert!(grants[0].path.is_domain_form(), "{grants:?}");
+    assert_eq!(grants[0].matching, Match::Prefix);
     let results = tool_results(&agent).await;
     assert_eq!(
         results.last().unwrap(),
@@ -1234,12 +1229,13 @@ async fn subdomain_grant_does_not_cover_pinned_hop() {
     let agent = start(cfg).await;
     agent
         .grants()
-        .set(GrantSpec {
-            capability: net(&format!("http://example.com:{port}")),
-            target: Target::Subdomains,
-            mode: Mode::Allow,
-            scope: GrantScope::OneHour,
-        })
+        .set(common::spec(
+            Verb::Read,
+            path::net_domain(&url::Url::parse(&format!("http://example.com:{port}/")).unwrap())
+                .unwrap(),
+            Mode::Allow,
+            GrantScope::OneHour,
+        ))
         .unwrap();
     let card = submit_parks_on_hop(&agent).await;
     assert!(card.local_network && card.domain.is_none(), "{card:?}");
@@ -1302,10 +1298,6 @@ async fn site_grant_still_asks_for_subdomain_redirect() {
         &[ApprovalAnswer::Allow(GrantScope::Once)],
         |_, hop| {
             assert_eq!(
-                hop.request.capability().to_string(),
-                format!("net:{DDG_HTML}")
-            );
-            assert_eq!(
                 card_fields(&hop.request),
                 page_fields(DDG_HTML, &format!("{DDG_HTML}/?q=heron"))
             );
@@ -1364,7 +1356,8 @@ async fn subdomain_redirect_other_domain_asks() {
     let last = results.last().unwrap();
     assert!(
         last.starts_with(&format!(
-            "CapabilityDenied: Denied by the user: net:{DDG_NET} GET {DDG_NET}/"
+            "CapabilityDenied: Denied by the user: read {}",
+            net(DDG_NET)
         )),
         "{last}"
     );

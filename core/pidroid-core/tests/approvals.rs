@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mode, Mount, Params};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::Verb;
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, BrokerError, GrantScope, GrantSpec, PendingApproval,
-    SystemClock, Target,
+    Request, SystemClock,
 };
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::policy::PolicyStore;
@@ -63,21 +64,11 @@ fn notes(dir: &Path) -> PathBuf {
 fn the_card(pending: &[PendingApproval]) -> PendingApproval {
     assert_eq!(pending.len(), 1, "{pending:?}");
     let p = pending[0].clone();
-    assert_eq!(
-        p.request.capability(),
-        &Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write
-        }
-    );
-    assert_eq!(p.request.capability().to_string(), "fs:/files:write");
-    assert_eq!(
-        p.request.params(),
-        &Params::Fs {
-            path: "/files/notes.md".into()
-        }
-    );
-    assert_eq!(p.description, "Write files at /files/notes.md");
+    assert_eq!(p.request.verb(), Verb::Write);
+    assert_eq!(p.request.path().as_str(), "/fs/files/notes.md");
+    assert_eq!(p.request.to_string(), "write /fs/files/notes.md");
+    assert!(p.request.args().is_empty());
+    assert_eq!(p.description, "Change files at /files/notes.md");
     assert_eq!(p.tool, "write");
     assert!(p.once_allowed);
     p
@@ -177,7 +168,7 @@ async fn parallel_calls_do_not_share_a_lease() {
     let card = |path: &str| {
         pending
             .iter()
-            .find(|p| p.description == format!("Write files at {path}"))
+            .find(|p| p.description == format!("Change files at {path}"))
             .unwrap_or_else(|| panic!("no card for {path}: {pending:?}"))
             .clone()
     };
@@ -221,7 +212,7 @@ async fn deny_blocks() {
     assert!(
         results
             .iter()
-            .any(|t| t.contains("Denied by the user: fs:/files:write")),
+            .any(|t| t.contains("Denied by the user: write /fs/files/notes.md")),
         "{results:?}"
     );
     assert!(agent.approvals().pending().unwrap().is_empty());
@@ -280,13 +271,13 @@ async fn deny_grant_blocks_as_permission_setting() {
     agent
         .grants()
         .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            target: Target::Any,
+            verb: pidroid_core::broker::path::Verb::Write,
+            path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Deny,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .unwrap();
 
@@ -298,10 +289,9 @@ async fn deny_grant_blocks_as_permission_setting() {
     assert!(!notes(dir.path()).exists());
     let results = tool_results(&agent).await;
     assert!(
-        results
-            .iter()
-            .any(|t| t
-                .contains("CapabilityDenied: Blocked by a permission setting: fs:/files:write")),
+        results.iter().any(|t| t.contains(
+            "CapabilityDenied: Blocked by a permission setting: write /fs/files/notes.md"
+        )),
         "{results:?}"
     );
 }
@@ -569,7 +559,7 @@ async fn broker_check_refuses_nested_key() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let write = json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"});
+    let write = json!({"verb": "write", "path": "/fs/files/a"});
 
     for core in [
         json!({"kind": "core"}),
@@ -584,7 +574,7 @@ async fn broker_check_refuses_nested_key() {
     }
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "fs", "mount": "/files", "op": "write", "path": "../a"}]}),
+        json!({"taskId": "t1", "tool": "x", "requests": [{"verb": "write", "path": "/fs/../a"}]}),
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
@@ -628,12 +618,12 @@ async fn broker_check_refuses_nested_key() {
     assert!(agent.approvals().pending().unwrap().is_empty());
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "write", "requests": [{"kind": "fs", "mount": "/inbox", "op": "write", "path": "/inbox/a"}]}),
+        json!({"taskId": "t1", "tool": "write", "requests": [{"verb": "write", "path": "/fs/inbox/a"}]}),
     )
     .await;
     assert_eq!(
         v,
-        json!({"verdict": "deny", "capability": "fs:/inbox:write", "reason": "default"})
+        json!({"verdict": "deny", "capability": "write /fs/inbox/a", "reason": "default"})
     );
     assert!(agent.approvals().pending().unwrap().is_empty());
 
@@ -690,7 +680,7 @@ async fn js_fetch(agent: &Agent, url: &str) -> String {
     serde_json::from_str::<String>(&out).unwrap()
 }
 
-/// The model asks for `net:<origin>` with `request_grant`; the card carries its reason, and
+/// The model asks to read `/net/<origin>/` with `request_grant`; the card carries its reason, and
 /// an `Allow(Always)` answer mints the grant a later `fetch` uses.
 #[tokio::test]
 async fn request_grant_flow() {
@@ -702,7 +692,7 @@ async fn request_grant_flow() {
     let origin = docs.origin();
     let call = tool_use(
         "request_grant",
-        json!({"capability": {"kind": "net", "origin": origin}, "reason": "fetch docs"}),
+        json!({"capability": {"verb": "read", "path": common::net(&origin).as_str()}, "reason": "fetch docs"}),
     );
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
@@ -720,10 +710,7 @@ async fn request_grant_flow() {
     let card = &pending[0];
     assert_eq!(card.tool, "request_grant");
     assert_eq!(card.agent_says.as_deref(), Some("fetch docs"));
-    assert_eq!(
-        card.request.capability().to_string(),
-        format!("net:{origin}")
-    );
+    assert_eq!(card.request.path().family_root(), common::net(&origin));
     // A lease would end with this call, unused: the card takes no `Allow(Once)`.
     assert!(!card.once_allowed);
     let err = agent
@@ -753,8 +740,8 @@ async fn request_grant_flow() {
     assert_eq!(
         common::tool_details(&agent).await.last(),
         Some(&json!({
-            "capability": format!("net:{origin}"),
-            "asked": format!("Asked for net:{origin}"),
+            "capability": format!("read {}", common::net(&origin)),
+            "asked": format!("Asked for read {}", common::net(&origin)),
             "_pidroid": {"ext": "request-grant", "ver": "1.0.0"},
         }))
     );
@@ -776,7 +763,7 @@ async fn request_grant_core_only_refused() {
     );
     let bad = tool_use(
         "request_grant",
-        json!({"capability": {"kind": "net", "origin": "ftp://example.com"}, "reason": "x"}),
+        json!({"capability": {"verb": "read", "url": "ftp://example.com/"}, "reason": "x"}),
     );
     let server = ScriptedServer::start(vec![(
         "/v1/messages",
@@ -834,9 +821,8 @@ async fn card_text_refuses_format_characters() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let write = json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"});
-    let bidi_path =
-        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a\u{202E}gpj.exe"});
+    let write = json!({"verb": "write", "path": "/fs/files/a"});
+    let bidi_path = json!({"verb": "write", "path": "/fs/files/a\u{202E}gpj.exe"});
     for (tool, says, req) in [
         ("wri\u{202E}te", "ok", &write),
         ("wri\u{200B}te", "ok", &write),
@@ -874,7 +860,7 @@ async fn card_text_refuses_format_characters() {
 async fn request_grant_deny_once() {
     let call = tool_use(
         "request_grant",
-        json!({"capability": {"kind": "net", "origin": "https://docs.example"}, "reason": "docs"}),
+        json!({"capability": {"verb": "read", "path": "/net/https/example.docs/"}, "reason": "docs"}),
     );
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
@@ -895,7 +881,7 @@ async fn request_grant_deny_once() {
     let results = tool_results(&agent).await;
     assert_eq!(results.len(), 1, "{results:?}");
     assert!(
-        results[0].contains("Denied by the user: net:https://docs.example"),
+        results[0].contains("Denied by the user: read /net/https/example.docs/"),
         "{results:?}"
     );
     assert!(agent.approvals().pending().unwrap().is_empty());
@@ -961,14 +947,10 @@ async fn start_with(cfg: AgentConfig) -> Agent {
 /// Checks `card` is `get_page`'s card for `GET PAGE/a`.
 fn assert_page_card(card: &PendingApproval) {
     assert_eq!(card.tool, "get_page");
-    assert_eq!(card.request.capability().to_string(), format!("net:{PAGE}"));
-    assert_eq!(
-        card.request.params(),
-        &Params::Net {
-            method: "GET".into(),
-            url: format!("{PAGE}/a"),
-        }
-    );
+    assert_eq!(card.request.path().family_root(), common::net(PAGE));
+    assert_eq!(card.request.verb(), Verb::Read);
+    assert_eq!(card.request.method(), Some("GET"));
+    assert_eq!(card.request.url(), Some(format!("{PAGE}/a").as_str()));
 }
 
 /// The rows in the data directory's `approvals` table.
@@ -1033,8 +1015,7 @@ async fn undeclared_tool_call_gets_token_and_ends() {
     assert_eq!(approval_rows(dir.path()), 1);
 
     // The call ended: its once lease is gone, so its task id asks again.
-    let request =
-        json!({"kind": "net", "origin": PAGE, "method": "GET", "url": format!("{PAGE}/a")});
+    let request = common::page_request("GET", &format!("{PAGE}/a"));
     let v = common::gate(&agent, &card.task_id, json!([request])).await;
     assert_eq!(v["verdict"], "ask", "{v}");
     within("close", agent.close()).await.unwrap();
@@ -1301,24 +1282,13 @@ async fn resume_right_after_answer_from_another_thread() {
 /// device, local-network or not, says the device is on the local network (preflight P19).
 #[tokio::test]
 async fn pending_what_and_details() {
-    use pidroid_core::broker::capability::CapabilityRequest;
     use pidroid_core::broker::{GateVerdict, HopPin};
 
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("policy")).unwrap();
     let b = offline_broker(dir.path());
-    let net = |url: &str, method: &str| {
-        let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
-        CapabilityRequest::new(
-            Capability::Net { origin },
-            Params::Net {
-                method: method.into(),
-                url: url.into(),
-            },
-        )
-        .unwrap()
-    };
-    let ask = |task: &str, tool: &str, req: &CapabilityRequest| {
+    let net = |url: &str, method: &str| Request::net(method, url).unwrap();
+    let ask = |task: &str, tool: &str, req: &Request| {
         let v = b.gate(task, tool, std::slice::from_ref(req), None).unwrap();
         assert!(matches!(v, GateVerdict::Ask { .. }), "{v:?}");
     };
@@ -1335,16 +1305,7 @@ async fn pending_what_and_details() {
     ask(
         "fs",
         "write",
-        &CapabilityRequest::new(
-            Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            Params::Fs {
-                path: "/files/notes.md".into(),
-            },
-        )
-        .unwrap(),
+        &Request::fs(Verb::Write, "/files/notes.md").unwrap(),
     );
     // Hops pinned to 192.168.1.5, as egress's redirect loop files them: a local-network hop
     // and a same-origin hop inside the pinned device.
@@ -1370,17 +1331,17 @@ async fn pending_what_and_details() {
             .unwrap();
     }
 
-    let cards: Vec<(String, String, Option<String>, Vec<(&str, String)>)> = b
+    let cards: Vec<(String, String, Option<String>, Vec<(String, String)>)> = b
         .pending()
         .unwrap()
         .into_iter()
         .map(|p| {
             let bold = p.what_host.clone().map(|r| p.what[r].to_owned());
-            let details = pidroid_core::broker::capability::card_details(&p.request, p.pinned_ip);
+            let details = pidroid_core::broker::card::card_details(&p.request, p.pinned_ip);
             (p.task_id, p.what, bold, details)
         })
         .collect();
-    let url = |u: &str| vec![("url", u.to_owned())];
+    let url = |u: &str| vec![("url".to_owned(), u.to_owned())];
     let want = [
         (
             "get",
@@ -1390,14 +1351,17 @@ async fn pending_what_and_details() {
         ),
         (
             "post",
-            "web_fetch wants to send a POST request to api.example.com",
+            "web_fetch wants to send requests that can change things at api.example.com",
             Some("api.example.com"),
-            url("https://api.example.com/v1"),
+            vec![
+                ("method".to_owned(), "POST".to_owned()),
+                ("url".to_owned(), "https://api.example.com/v1".to_owned()),
+            ],
         ),
         (
             "fs",
-            "write wants to write files at /files/notes.md",
-            None,
+            "write wants to change files at /files/notes.md",
+            Some("/files/notes.md"),
             vec![],
         ),
         (

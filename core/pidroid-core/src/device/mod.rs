@@ -1,23 +1,16 @@
 //! `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): the device actions an extension may
 //! ask for, `share` (a VFS file or text, through Android's share sheet), `notify.post` (an agent
 //! notification; tapping it opens its conversation) and `intents.open` (a link of any scheme,
-//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI)
-//! and `calendar.read` (the read-only calendar tools, Phase 6; its arguments and card fields are
-//! [`crate::calendar`]'s).
+//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI).
 //!
-//! The host function `device_call` `{ext, call?, op, args}` validates `args` ([`validate`]: the
-//! caps of the Global Constraints, card-safe titles (F4), no title posing as PiDroid (F10)),
-//! authorizes `device:<op>` with exactly those `args` through the broker (so an `Allow once`
-//! answer to the call's card covers it, ruling O9), and for a shared file also `fs:<mount>:read`
-//! on its path, which the VFS resolves to the real file (symlinks refused). Only then does it
+//! The host function `device_call` `{ext, call?, op, args}` builds the source's request
+//! ([`Request::device`]: `share` is `call /device/share`, `notify.post` `call /device/notify` op
+//! `post`, `intents.open` `call /device/open` op `open`; its arguments checked by the
+//! declaration), authorizes it with exactly those `args` through the broker (so an `Allow once`
+//! answer to the call's card covers it, ruling O9), and for a shared file also `read` on its
+//! `/fs` path, which the VFS resolves to the real file (symlinks refused). Only then does it
 //! reach the platform's [`Device`] (Android: `HostBridge.deviceCall`, `DeviceProvider.kt`).
 //! `notify.post` is capped at [`NOTIFY_PER_HOUR`] per rolling hour.
-//!
-//! A calendar read has its own path ([`DeviceHost::calendar_call`], Phase 6): before a card,
-//! Rust lists the calendars itself (P1), which also finds Android's permission off before any
-//! card (P18); the card carries the picker; Kotlin reads only Rust's intersection of the grant
-//! and the request (D2), at most [`crate::calendar::READS_PER_HOUR`] times an hour; and its reply
-//! is shaped by [`crate::calendar::shape_reply`] before the agent sees it.
 //!
 //! Phase 6a: device sources are declared ([`decl`], `core/schema/device-sources.json`), their
 //! arguments are checked by [`kinds`], and a reply is checked by [`result`]'s contract.
@@ -31,19 +24,46 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::broker::capability::{
-    card_unsafe, Capability, CapabilityRequest, FsOp, Mode, Mount, Params,
-};
-use crate::broker::{Authorized, Broker, Clock, Target};
-use crate::calendar::{self, CalendarTool};
-use crate::policy::{AuditEvent, AuditKind};
+use crate::broker::capability::{FsOp, Mount};
+use crate::broker::{Broker, Clock, Request};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
-pub(crate) use kinds::{card_text, only_keys, string};
-use kinds::{card_title, check_vfs_file};
 
-pub use crate::broker::capability::DeviceOp;
+/// The platform's device actions, as the host call and the Android bridge name them.
+/// Transitional (Phase 6a Task 3, preflight H9): Task 4 replaces it with declared sources and
+/// ops ([`decl`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceOp {
+    Share,
+    IntentsOpen,
+    NotifyPost,
+}
+
+impl DeviceOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Share => "share",
+            Self::IntentsOpen => "intents.open",
+            Self::NotifyPost => "notify.post",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Share, Self::IntentsOpen, Self::NotifyPost]
+            .into_iter()
+            .find(|o| o.as_str() == s)
+    }
+
+    /// The declared source and op ([`decl`]) of this action.
+    pub(crate) fn source_op(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Share => ("/device/share", "share"),
+            Self::IntentsOpen => ("/device/open", "open"),
+            Self::NotifyPost => ("/device/notify", "post"),
+        }
+    }
+}
 
 /// Longest `title` (a notification's, or a shared text's), in characters.
 pub const MAX_TITLE_CHARS: usize = 100;
@@ -69,32 +89,13 @@ pub trait Device: Send + Sync {
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;
 }
 
-/// A test device's calendar ([`RecordingDevice::with_calendar`]).
-#[cfg(feature = "test-hooks")]
-type CalendarFixture = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
-
-/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`; a
-/// calendar read is answered by its calendar ([`RecordingDevice::with_calendar`]), or
-/// `Err("permission")` (Android's permission off) without one. Every call is recorded (G15).
+/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`. Every
+/// call is recorded (G15).
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 pub struct RecordingDevice {
     /// `(op, args)` of each call, oldest first.
     pub calls: Mutex<Vec<(String, Value)>>,
-    calendar: Option<CalendarFixture>,
-}
-
-#[cfg(feature = "test-hooks")]
-impl RecordingDevice {
-    /// A device whose calendar reads `f` answers, given the call's `args`.
-    pub fn with_calendar(
-        f: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            calls: Mutex::default(),
-            calendar: Some(Box::new(f)),
-        }
-    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -104,197 +105,28 @@ impl Device for RecordingDevice {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((op.as_str().to_string(), args.clone()));
-        match (op, &self.calendar) {
-            (DeviceOp::CalendarRead, Some(f)) => f(args),
-            (DeviceOp::CalendarRead, None) => Err(calendar::PERMISSION_ERROR.into()),
-            _ => Ok(json!({ "shown": "activity" })),
-        }
+        Ok(json!({ "shown": "activity" }))
     }
 }
 
 /// The platform's reply to `op` (`HostBridge.deviceCall`'s JSON), as [`Device::call`] returns
 /// it. `share`, `notify.post` and `intents.open`: `{"shown": …}` (only that key is kept) or
-/// `{"error": message}`. `calendar.read` (P10): the whole object, unless it has an `error`
-/// (`Err` with its text) or is larger than [`calendar::REPLY_BYTES`]; Rust checks its contents
-/// ([`calendar::shape_reply`]).
+/// `{"error": message}`.
 // Called by the Android bridge only (and this module's tests).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn parse_device_reply(op: DeviceOp, reply: &str) -> Result<Value, String> {
-    if op == DeviceOp::CalendarRead && reply.len() > calendar::REPLY_BYTES {
-        return Err(format!(
-            "the calendar reply is larger than {} bytes",
-            calendar::REPLY_BYTES
-        ));
-    }
+pub(crate) fn parse_device_reply(_op: DeviceOp, reply: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
     if let Some(e) = v.get("error") {
         return Err(e.as_str().unwrap_or("device call failed").to_string());
     }
-    match op {
-        DeviceOp::CalendarRead if v.is_object() => Ok(v),
-        DeviceOp::CalendarRead => Err("bad deviceCall reply".to_string()),
-        _ => match v.get("shown").and_then(Value::as_str) {
-            Some(shown) => Ok(json!({ "shown": shown })),
-            None => Err("bad deviceCall reply".to_string()),
-        },
-    }
-}
-
-/// A Durable conversation id: a positive decimal safe integer, which the `chat:<id>`
-/// route (F9) also accepts.
-fn valid_conversation_id(id: &str) -> bool {
-    crate::ui::conversation::valid_conversation_id(id)
-}
-
-/// The canonical origin (`scheme://host[:port]`, as `net:` writes it) of an `http(s)` URL with
-/// a host and no credentials; `None` for anything else.
-pub(crate) fn http_origin(url: &str) -> Option<String> {
-    let u = url::Url::parse(url).ok()?;
-    if !matches!(u.scheme(), "http" | "https")
-        || u.host_str().is_none_or(str::is_empty)
-        || !u.username().is_empty()
-        || u.password().is_some()
-    {
-        return None;
-    }
-    Some(u.origin().ascii_serialization())
-}
-
-/// The scheme of an absolute URI (validated by [`validate`]), lowercased.
-fn scheme_of(url: &str) -> String {
-    url::Url::parse(url)
-        .map(|u| u.scheme().to_owned())
-        .unwrap_or_else(|_| url.split(':').next().unwrap_or("").to_ascii_lowercase())
-}
-
-/// The card's fields for a device request's `args`, after `op`: `path`; for a link (G2) its
-/// `scheme`, then the `origin` of an `http(s)` link, then the exact `url`; then `title` and
-/// `text` when present ([`card_text`] for `text`); for a calendar read (an `args.tool`), its
-/// [`crate::calendar::card_fields`].
-pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
-    let mut f = Vec::new();
-    for key in ["path", "url", "title", "text"] {
-        if let Some(v) = args.get(key).and_then(Value::as_str) {
-            if key == "url" {
-                f.push(("scheme", scheme_of(v)));
-                if let Some(origin) = http_origin(v) {
-                    f.push(("origin", origin));
-                }
-            }
-            let shown = match key {
-                "text" => card_text(v),
-                // Validated card-safe after this normalization.
-                "title" => card_title(v).unwrap_or_else(|| card_text(v)),
-                _ => v.to_string(),
-            };
-            f.push((key, shown));
-        }
-    }
-    if args.get("tool").is_some() {
-        f.extend(crate::calendar::card_fields(args));
-    }
-    f
-}
-
-fn check_title(title: &str) -> Result<(), String> {
-    if title.chars().count() > MAX_TITLE_CHARS {
-        return Err(format!("title is longer than {MAX_TITLE_CHARS} characters"));
-    }
-    if card_title(title).is_none() {
-        return Err("title contains a control or format character".into());
-    }
-    Ok(())
-}
-
-/// Whether `args` fit `op` (Global Constraints caps; F4, F10). The approval card shows them, so
-/// every request for `device:<op>` must pass this ([`CapabilityRequest::new`]).
-pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
-    let args = args.as_object().ok_or("args must be an object")?;
-    match op {
-        DeviceOp::Share => {
-            only_keys(args, &["path", "text", "title"])?;
-            match (string(args, "path")?, string(args, "text")?) {
-                (Some(path), None) => {
-                    if args.contains_key("title") {
-                        return Err("a shared file takes no title".into());
-                    }
-                    check_vfs_file(path, &[Mount::Files, Mount::Workspace, Mount::Inbox])
-                }
-                (None, Some(text)) => {
-                    if text.is_empty() {
-                        return Err("text is empty".into());
-                    }
-                    if text.len() > MAX_SHARE_TEXT_BYTES {
-                        return Err(format!(
-                            "text is {} bytes; at most {MAX_SHARE_TEXT_BYTES}",
-                            text.len()
-                        ));
-                    }
-                    string(args, "title")?.map_or(Ok(()), check_title)
-                }
-                _ => Err("share takes a path or a text".into()),
-            }
-        }
-        DeviceOp::NotifyPost => {
-            only_keys(args, &["title", "text", "conversationId"])?;
-            let title = string(args, "title")?.ok_or("title is required")?;
-            let text = string(args, "text")?.ok_or("text is required")?;
-            if title.trim().is_empty() {
-                return Err("title is empty".into());
-            }
-            check_title(title)?;
-            // F10: an agent notification cannot pose as PiDroid's own.
-            if title
-                .trim_start()
-                .get(..7)
-                .is_some_and(|p| p.eq_ignore_ascii_case("pidroid"))
-            {
-                return Err("an agent notification's title cannot start with \"PiDroid\"".into());
-            }
-            if text.chars().count() > MAX_NOTIFY_TEXT_CHARS {
-                return Err(format!(
-                    "text is longer than {MAX_NOTIFY_TEXT_CHARS} characters"
-                ));
-            }
-            if let Some(id) = string(args, "conversationId")? {
-                if !valid_conversation_id(id) {
-                    return Err("conversationId must be a decimal conversation id".into());
-                }
-            }
-            Ok(())
-        }
-        // G2: any absolute URI (every scheme asks), shown exactly as given on the card.
-        DeviceOp::IntentsOpen => {
-            only_keys(args, &["url"])?;
-            let url = string(args, "url")?.ok_or("url is required")?;
-            if url.len() > MAX_URL_BYTES {
-                return Err(format!("url is longer than {MAX_URL_BYTES} bytes"));
-            }
-            if url.chars().any(card_unsafe) {
-                return Err("url contains a control or format character".into());
-            }
-            // The URL parser drops surrounding spaces silently; the card shows the URI as given.
-            if url.trim() != url {
-                return Err("url has leading or trailing spaces".into());
-            }
-            let parsed =
-                url::Url::parse(url).map_err(|e| format!("url is not an absolute URI: {e}"))?;
-            // `https://bank.example@evil.example/` reads as the wrong host: with no user info,
-            // the card's bold origin is always the host it opens.
-            if matches!(parsed.scheme(), "http" | "https")
-                && (!parsed.username().is_empty() || parsed.password().is_some())
-            {
-                return Err("an http(s) url cannot carry a user name or password".into());
-            }
-            Ok(())
-        }
-        DeviceOp::CalendarRead => crate::calendar::validate_args(args),
+    match v.get("shown").and_then(Value::as_str) {
+        Some(shown) => Ok(json!({ "shown": shown })),
+        None => Err("bad deviceCall reply".to_string()),
     }
 }
 
 /// The times of one kind of device action in the last hour (P19), shared by every runtime of
-/// an agent: notifications ([`HourWindow::notify`]) and calendar reads
-/// ([`HourWindow::calendar`]).
+/// an agent: notifications ([`HourWindow::notify`]).
 pub(crate) struct HourWindow {
     cap: usize,
     /// What is counted, as the refusal names it.
@@ -314,11 +146,6 @@ impl HourWindow {
     /// `notify.post`: [`NOTIFY_PER_HOUR`] an hour.
     pub(crate) fn notify() -> Self {
         Self::new(NOTIFY_PER_HOUR, "agent notifications")
-    }
-
-    /// `calendar.read`: [`calendar::READS_PER_HOUR`] an hour (D9).
-    pub(crate) fn calendar() -> Self {
-        Self::new(calendar::READS_PER_HOUR, "calendar reads")
     }
 
     /// Counts an action at `now_ms`, or refuses it (`LimitExceeded: at most <cap> <what> per
@@ -362,8 +189,6 @@ pub(crate) struct DeviceHost {
     pub vfs: Arc<Vfs>,
     pub clock: Arc<dyn Clock>,
     pub notify: Arc<HourWindow>,
-    /// The calendar reads' window (D9), shared per agent as `notify` is.
-    pub calendar: Arc<HourWindow>,
     /// The extension names `ext` may be (plan 2a Task 7).
     pub known: crate::ext::KnownExtensions,
 }
@@ -384,7 +209,7 @@ pub(crate) fn host_fn(host: DeviceHost) -> HostFn {
 struct Prepared {
     op: DeviceOp,
     args: Value,
-    req: CapabilityRequest,
+    req: Request,
     ext: String,
     call: Option<String>,
     /// The host call's `abortId` ([`Broker::abort_host_call`]).
@@ -395,9 +220,6 @@ struct Prepared {
 impl DeviceHost {
     async fn call(&self, json: &str) -> Result<Value, String> {
         let p = self.prepare(json)?;
-        if p.op == DeviceOp::CalendarRead {
-            return self.calendar_call(p).await;
-        }
         // An abort while it waits cancels the card: the action never runs.
         let abort = p.abort.clone();
         self.broker
@@ -420,7 +242,8 @@ impl DeviceHost {
         }
     }
 
-    /// Parses and validates the arguments (`CapabilityRequest::new` validates `args`).
+    /// Parses and validates the arguments ([`Request::device`] checks them against the source's
+    /// declaration).
     fn prepare(&self, json: &str) -> Result<Prepared, String> {
         let v: Value = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
@@ -439,11 +262,16 @@ impl DeviceHost {
             )
         })?;
         let args = a.args.unwrap_or_else(|| json!({}));
-        let req = CapabilityRequest::new(
-            Capability::Device { op },
-            Params::Device { args: args.clone() },
-        )
-        .map_err(|e| format!("invalid: {}", e.0))?;
+        let Value::Object(mut declared) = args.clone() else {
+            return Err("invalid: args must be an object".into());
+        };
+        if declared.contains_key("op") {
+            return Err("invalid: args.op is not an argument".into());
+        }
+        let (source, name) = op.source_op();
+        declared.insert("op".into(), Value::String(name.into()));
+        let req = Request::device(source, Value::Object(declared))
+            .map_err(|e| format!("invalid: {}", e.0))?;
         Ok(Prepared {
             op,
             args,
@@ -472,121 +300,9 @@ impl DeviceHost {
                 }
                 p.args.clone()
             }
-            // Never with the request's own arguments: only `calendar_call` reaches the device.
-            (DeviceOp::CalendarRead, _) => return Ok(Err(calendar::EMPTY_INTERSECTION.into())),
             _ => p.args.clone(),
         };
         Ok(p.device.call(p.op, &platform_args).map_err(device_failed))
-    }
-
-    /// A calendar read (Phase 6). The mode decides first: a deny refuses with no device call
-    /// (R20). When it would ask, Rust lists the calendars for the card's picker (P1); Android's
-    /// permission off ends the read there, with one Inbox notice a day and no card (P18). The
-    /// card is always filed with the picker ([`Broker::ask_calendar`]); a read a grant already
-    /// allows (or refuses) files none ([`Broker::authorize`]). Then [`DeviceHost::calendar_read`].
-    async fn calendar_call(&self, p: Prepared) -> Result<Value, String> {
-        let call = p.call.as_deref();
-        let mode = {
-            let (b, req, call) = (self.broker.clone(), p.req.clone(), p.call.clone());
-            blocking(move || b.check(&req, call.as_deref())).await?
-        };
-        let auth = if mode == Mode::Ask {
-            let host = self.clone();
-            let device = p.device.clone();
-            let listed =
-                blocking(move || host.calendar_device(&device, &json!({"tool": "list"}))).await??;
-            let requested = calendar::requested_ids(&p.args);
-            let choices = calendar::choices_from_list(&listed, requested.as_deref())
-                .map_err(device_failed)?;
-            if choices.is_empty() {
-                return Err(match requested {
-                    Some(_) => "invalid: none of the calendars asked for is on this device, or \
-                                each is hidden. Call calendar_list for their ids."
-                        .to_owned(),
-                    None => device_failed("There is no visible calendar on this device.".into()),
-                });
-            }
-            self.broker
-                .ask_calendar(&p.req, Some(&p.ext), call, p.abort.as_deref(), choices)
-                .await
-        } else {
-            let (b, req, ext, call) = (
-                self.broker.clone(),
-                p.req.clone(),
-                p.ext.clone(),
-                p.call.clone(),
-            );
-            blocking(move || b.authorize(&req, Some(&ext), call.as_deref())).await?
-        }
-        .map_err(|e| e.to_string())?;
-        let host = self.clone();
-        blocking(move || host.calendar_read(&p, &auth)).await?
-    }
-
-    /// After a calendar read is authorized (`auth`): the grant's calendars narrowed to the
-    /// request's (D2; none in common is the empty-intersection `CapabilityDenied`, and Kotlin
-    /// is not called), the hourly cap (D9), Kotlin's read of exactly those calendars, its reply
-    /// shaped for the agent, and a `CalendarRead` audit row of counts only (P21).
-    /// `{"text", "count", "truncated"}`.
-    fn calendar_read(&self, p: &Prepared, auth: &Authorized) -> Result<Value, String> {
-        let set = match auth.grant_id.map(|id| self.broker.grant_by_id(id)) {
-            Some(Ok(Some(g))) if g.mode == Mode::Allow => match g.target {
-                Target::Calendars(set) => set,
-                _ => return Err(calendar::EMPTY_INTERSECTION.into()),
-            },
-            _ => return Err(calendar::EMPTY_INTERSECTION.into()),
-        };
-        let requested = calendar::requested_ids(&p.args);
-        let ids = calendar::effective_ids(&set, requested.as_deref());
-        if ids.is_empty() {
-            return Err(calendar::EMPTY_INTERSECTION.into());
-        }
-        let tool = p
-            .args
-            .get("tool")
-            .and_then(Value::as_str)
-            .and_then(CalendarTool::parse)
-            .ok_or("invalid: tool is required")?;
-        self.calendar.admit(self.clock.now_ms())?;
-        let args = calendar::platform_args(&p.args, &ids);
-        let reply = self.calendar_device(&p.device, &args)?;
-        let text = |key: &str| p.args.get(key).and_then(Value::as_str);
-        let answer =
-            calendar::shape_answer(tool, &reply, &set, Some(&p.args)).map_err(device_failed)?;
-        self.broker.audit(AuditEvent {
-            ext: Some(p.ext.clone()),
-            kind: AuditKind::CalendarRead {
-                tool: tool.as_str().to_owned(),
-                from: text("from").map(str::to_owned),
-                to: text("to").map(str::to_owned),
-                calendars: if tool == CalendarTool::List {
-                    0
-                } else {
-                    ids.len()
-                },
-                rows: answer.count,
-                truncated: answer.truncated,
-            },
-        });
-        Ok(json!({
-            "text": answer.text,
-            "count": answer.count,
-            "truncated": answer.truncated,
-        }))
-    }
-
-    /// Kotlin's calendar call with `args`. Android's permission off is the
-    /// [`calendar::PERMISSION_OFF`] tool error, after the Inbox notice (once a day, P18); any
-    /// other failure is `DeviceFailed: …`.
-    fn calendar_device(&self, device: &Arc<dyn Device>, args: &Value) -> Result<Value, String> {
-        match device.call(DeviceOp::CalendarRead, args) {
-            Ok(v) => Ok(v),
-            Err(e) if e == calendar::PERMISSION_ERROR => {
-                self.broker.notice_calendar_off();
-                Err(calendar::PERMISSION_OFF.into())
-            }
-            Err(e) => Err(device_failed(e)),
-        }
     }
 
     /// `{realPath, mime, name}` of the file at VFS `path`, after `fs:<mount>:read` on it for
@@ -632,13 +348,6 @@ fn device_failed(e: String) -> String {
     )
 }
 
-/// `f` on a blocking thread (the policy store and the platform call block).
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|e| format!("device task failed: {e}"))
-}
-
 /// A VFS refusal as `device_call` reports it: a permission refusal's own text
 /// (`CapabilityRequired: …`, `CapabilityDenied: …`), anything else as `invalid: …`.
 fn fs_text(e: crate::vfs::FsError) -> String {
@@ -653,28 +362,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn link_card_fields() {
-        let fields = |url: &str| card_fields(&json!({ "url": url }));
-        assert_eq!(
-            fields("HTTPS://A.example:443/x?y"),
-            vec![
-                ("scheme", "https".to_string()),
-                ("origin", "https://a.example".to_string()),
-                ("url", "HTTPS://A.example:443/x?y".to_string()),
-            ]
-        );
-        assert_eq!(
-            fields("mailto:a@b"),
-            vec![
-                ("scheme", "mailto".to_string()),
-                ("url", "mailto:a@b".to_string())
-            ]
-        );
-        assert_eq!(http_origin("https://u:p@a.example/"), None);
-        assert_eq!(http_origin("geo:0,0"), None);
-    }
-
-    #[test]
     fn hour_window_rolls() {
         let w = HourWindow::notify();
         for i in 0..NOTIFY_PER_HOUR as u64 {
@@ -686,19 +373,11 @@ mod tests {
         );
         w.admit(HOUR_MS).unwrap();
         assert!(w.admit(HOUR_MS).is_err());
-        let c = HourWindow::calendar();
-        for _ in 0..calendar::READS_PER_HOUR {
-            c.admit(0).unwrap();
-        }
-        assert_eq!(
-            c.admit(1).unwrap_err(),
-            "LimitExceeded: at most 60 calendar reads per hour"
-        );
     }
 
-    /// R12, P10: what `AndroidBridge::call` keeps of Kotlin's reply.
+    /// What `AndroidBridge::call` keeps of Kotlin's reply.
     #[test]
-    fn calendar_reply_passthrough() {
+    fn device_reply_passthrough() {
         assert_eq!(
             parse_device_reply(DeviceOp::Share, r#"{"shown":"sheet","x":1}"#).unwrap(),
             json!({"shown": "sheet"})
@@ -708,63 +387,6 @@ mod tests {
             parse_device_reply(DeviceOp::NotifyPost, r#"{"error":"no channel"}"#).unwrap_err(),
             "no channel"
         );
-        let full = json!({"events": [{"eventId": "1"}], "truncated": false, "missing": [],
-                          "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin"});
-        assert_eq!(
-            parse_device_reply(DeviceOp::CalendarRead, &full.to_string()).unwrap(),
-            full
-        );
-        assert_eq!(
-            parse_device_reply(DeviceOp::CalendarRead, r#"{"error":"permission"}"#).unwrap_err(),
-            "permission"
-        );
-        assert!(parse_device_reply(DeviceOp::CalendarRead, "[1]").is_err());
-        assert!(parse_device_reply(DeviceOp::CalendarRead, "not json").is_err());
-        let big = json!({"events": [], "pad": "x".repeat(calendar::REPLY_BYTES)}).to_string();
-        assert!(parse_device_reply(DeviceOp::CalendarRead, &big).is_err());
-    }
-
-    #[test]
-    fn validate_rules() {
-        let share = |a: Value| validate(DeviceOp::Share, &a);
-        assert!(share(json!({"path": "/files/a.txt"})).is_ok());
-        assert!(share(json!({"path": "/workspace/d/a"})).is_ok());
-        assert!(share(json!({"path": "/inbox/x"})).is_ok());
-        assert!(share(json!({"path": "/files/a", "text": "x"})).is_err());
-        assert!(share(json!({"path": "/files/a", "title": "x"})).is_err());
-        assert!(share(json!({"path": "/files/./a"})).is_err());
-        assert!(share(json!({})).is_err());
-        assert!(share(json!({"text": "x", "title": "t".repeat(101)})).is_err());
-        assert!(share(json!({"text": "x", "title": "a\nb"})).is_ok());
-        let notify = |a: Value| validate(DeviceOp::NotifyPost, &a);
-        assert!(notify(json!({"title": "PiDroi", "text": ""})).is_ok());
-        assert!(notify(json!({"title": "PIDROID!", "text": ""})).is_err());
-        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "12"})).is_ok());
-        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_err());
-        assert!(notify(json!({"title": "t", "text": 1})).is_err());
-        let open = |a: Value| validate(DeviceOp::IntentsOpen, &a);
-        for url in [
-            "https://a.example/x",
-            "mailto:a@b",
-            "tel:1",
-            "geo:0,0",
-            "intent://x#Intent;end",
-        ] {
-            assert!(open(json!({ "url": url })).is_ok(), "{url}");
-        }
-        for url in [
-            "x/y",
-            " https://a.example/",
-            "https://a.example/\u{202E}",
-            "https://bank.example@evil.example/",
-            "http://u:p@a.example/",
-        ] {
-            assert!(open(json!({ "url": url })).is_err(), "{url}");
-        }
-        assert!(
-            open(json!({ "url": format!("https://a.example/{}", "x".repeat(8 * 1024)) })).is_err()
-        );
-        assert!(open(json!({})).is_err());
-        assert!(open(json!({"url": "tel:1", "x": 1})).is_err());
+        assert!(parse_device_reply(DeviceOp::Share, "not json").is_err());
     }
 }

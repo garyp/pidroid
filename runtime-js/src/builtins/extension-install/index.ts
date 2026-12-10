@@ -29,13 +29,13 @@ export function draftDir(name: unknown): string | undefined {
   return typeof name === "string" && NAME.test(name) ? `${DRAFTS}/${name}` : undefined;
 }
 
-// Rust reads the draft under the call's lease: `fs:/workspace:read` on its directory.
+// Rust reads the draft under the call's lease: `read /fs/workspace/…` on its directory.
 declareCapabilities("propose_extension", args => {
   const dir = draftDir(args.name);
   return dir === undefined ? [] : fsRequest("read", dir);
 });
 
-// `edit_extension` writes the draft under the call's lease: `fs:/workspace:write` on its directory (a default allow, so
+// `edit_extension` writes the draft under the call's lease: `write /fs/workspace/…` on its directory (a default allow, so
 // no card: it writes only into the agent's own scratch, with bytes from an extension the user installed). The installed
 // files are read by Rust from the store, the trusted copy, so the read side needs no request of its own.
 declareCapabilities("edit_extension", args => {

@@ -57,9 +57,9 @@ void main() {
       kind: 'CapabilityRequired',
       title: 'Permission needed',
       body:
-          'A request for "net:https://svc.test" was refused because it could '
-          'not be asked in a chat. Allow it here, or dismiss.',
-      capability: 'net:https://svc.test',
+          'A request for "read /net/https/test.svc/" was refused because it '
+          'could not be asked in a chat. Allow it here, or dismiss.',
+      request: 'read /net/https/test.svc/',
       keysNote: note,
     );
     final gateway = FakeGateway();
@@ -79,7 +79,7 @@ void main() {
     double y(Finder f) => tester.getTopLeft(f).dy;
     expect(
       y(find.text(note)),
-      greaterThan(y(find.text('net:https://svc.test'))),
+      greaterThan(y(find.text('read /net/https/test.svc/'))),
     );
     expect(y(find.text(note)), lessThan(y(find.text('Dismiss'))));
 

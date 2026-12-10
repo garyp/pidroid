@@ -9,11 +9,14 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{gate, grant, granted_broker, key_header, keyed_row, net, test_config};
+use common::{
+    gate, grant, granted_broker, key_header, keyed_row, net, origin_specs, spec, test_config,
+};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
 use pidroid_core::broker::{
-    ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, PendingApproval, Target,
+    ApprovalAnswer, Broker, GateVerdict, GrantScope, PendingApproval, Request,
 };
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
@@ -142,16 +145,16 @@ fn assert_refused(v: &Value, code: &str) {
     assert!(!msg.contains(SECRET), "secret leaked into error: {msg}");
 }
 
-/// Mints and opens a lease on tool call `task` for `net:<origin>` (ruling O9): the gate asks,
-/// the user answers `Allow(Once)`, and the gate run again lets the call run. Returns the
-/// call's lease token as a JS string literal.
+/// Mints and opens a lease on tool call `task` for reading every page of `origin` (ruling O9):
+/// the gate asks for its first page, the user answers "Allow this site" once, and the gate run
+/// again lets the call run. Returns the call's lease token as a JS string literal.
 fn lease_net(broker: &Broker, task: &str, origin: &str) -> String {
-    let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
+    let req = [Request::net("GET", &format!("{origin}/")).unwrap()];
     let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None).unwrap() else {
         panic!("expected Ask");
     };
     broker
-        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Once))
         .unwrap();
     match broker.gate(task, "fetch", &req, None).unwrap() {
         GateVerdict::Allow { lease } => json!(lease).to_string(),
@@ -490,7 +493,7 @@ async fn redirect_to_disallowed_origin_refused() {
         v["message"]
             .as_str()
             .unwrap()
-            .starts_with("CapabilityRequired: net:http://127.0.0.1:1 "),
+            .starts_with("CapabilityRequired: read /net/http:1/127.0.0.1/nope "),
         "{v}"
     );
 }
@@ -953,7 +956,7 @@ async fn net_needs_grant() {
         v["message"]
             .as_str()
             .unwrap()
-            .starts_with(&format!("CapabilityRequired: net:{o}")),
+            .starts_with(&format!("CapabilityRequired: read {}", net(&o))),
         "{v}"
     );
     // Owner answer 8: the fetch names no tool call (no signal), so no card; the text says how
@@ -1080,15 +1083,16 @@ async fn model_origin_via_model_grant() {
         .headers
         .contains(&("x-api-key".into(), SECRET.into())));
 
-    // A deny grant on `model:anthropic` refuses it.
-    grant(
-        &broker,
-        Capability::Model {
-            provider: "anthropic".into(),
-        },
-        Mode::Deny,
-        GrantScope::Always,
-    );
+    // A deny grant on `call /model/anthropic` refuses it.
+    broker
+        .admin()
+        .set(spec(
+            Verb::Call,
+            path::model("anthropic").unwrap(),
+            Mode::Deny,
+            GrantScope::Always,
+        ))
+        .unwrap();
     let v = run(
         host_broker(broker, vec![b], vec![(ANTHROPIC.into(), o.clone())]),
         &o,
@@ -1097,31 +1101,6 @@ async fn model_origin_via_model_grant() {
     .await;
     assert_refused(&v, "CapabilityDenied");
     assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn secret_inject_denied() {
-    let server = ScriptedServer::start(vec![ok_route("/s")]).await;
-    let o = server.origin();
-    let broker = granted_broker(&[&o]);
-    grant(
-        &broker,
-        Capability::Secret {
-            name: "anthropic".into(),
-        },
-        Mode::Deny,
-        GrantScope::Always,
-    );
-    let v = run(
-        host_broker(broker, vec![binding(&[&o], "x-api-key", "")], vec![]),
-        &o,
-        &catching(
-            r#"await fetch(origin + "/s", { headers: { "x-api-key": "pidroid-secret:anthropic" } })"#,
-        ),
-    )
-    .await;
-    assert_refused(&v, "CapabilityDenied");
-    assert!(server.requests().is_empty());
 }
 
 // ---- Task 12b fix round 1 ----
@@ -1228,32 +1207,12 @@ async fn follow_hop_asks_per_origin() {
     );
     assert_eq!(v["text"], json!("ok"), "{v}");
     assert_eq!(v["url"], json!("http://c.test/c"), "{v}");
-    let asked: Vec<(String, Params)> = cards
-        .iter()
-        .map(|c| {
-            (
-                c.request.capability().to_string(),
-                c.request.params().clone(),
-            )
-        })
-        .collect();
+    let asked: Vec<Request> = cards.iter().map(|c| c.request.clone()).collect();
     assert_eq!(
         asked,
         vec![
-            (
-                "net:http://b.test".to_string(),
-                Params::Net {
-                    method: "GET".into(),
-                    url: "http://b.test/b".into()
-                }
-            ),
-            (
-                "net:http://c.test".to_string(),
-                Params::Net {
-                    method: "GET".into(),
-                    url: "http://c.test/c".into()
-                }
-            ),
+            hop_request("http://b.test/b"),
+            hop_request("http://c.test/c")
         ]
     );
     for c in &cards {
@@ -1425,18 +1384,12 @@ async fn follow_303_drops_body_307_keeps_it() {
     );
     assert_eq!(v[0]["text"], json!("ok"), "{v}");
     assert_eq!(v[1]["text"], json!("ok"), "{v}");
-    let methods: Vec<Params> = cards.iter().map(|c| c.request.params().clone()).collect();
+    let methods: Vec<Request> = cards.iter().map(|c| c.request.clone()).collect();
     assert_eq!(
         methods,
         vec![
-            Params::Net {
-                method: "GET".into(),
-                url: "http://land.test/see".into()
-            },
-            Params::Net {
-                method: "POST".into(),
-                url: "http://land.test/temp".into()
-            },
+            hop_request("http://land.test/see"),
+            Request::net("POST", "http://land.test/temp").unwrap(),
         ]
     );
     let landed: Vec<(String, Vec<u8>)> = land
@@ -1574,7 +1527,7 @@ async fn scheme_change_authorized_afresh() {
         v["message"]
             .as_str()
             .unwrap()
-            .starts_with(&format!("CapabilityRequired: net:{https} ")),
+            .starts_with(&format!("CapabilityRequired: read {}", net(&https))),
         "{v}"
     );
     assert!(server.requests().is_empty());
@@ -1669,15 +1622,9 @@ async fn removed_secret_not_substituted() {
     let agent = Agent::start(test_config(dir.path(), "http://127.0.0.1:9"))
         .await
         .unwrap();
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(&o),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    for g in origin_specs(&o, Mode::Allow, GrantScope::Always) {
+        agent.grants().set(g).unwrap();
+    }
     agent.secrets().set(extra(&[&o]), "extra-value").unwrap();
     agent_fetch(&agent, &format!("{o}/e"), "extra")
         .await
@@ -1724,7 +1671,7 @@ async fn removed_provider_key_closes_route() {
                 .await
         }
     };
-    let model = json!({"kind": "model", "provider": row.id});
+    let model = json!({"verb": "call", "path": format!("/model/{}", row.id)});
     fetch(Some(key_header(&row.id))).await.unwrap();
     assert_eq!(gate(&agent, "t1", json!([model])).await["verdict"], "allow");
 
@@ -1740,10 +1687,10 @@ async fn removed_provider_key_closes_route() {
             row.id
         )
     );
-    // Naming none: an ordinary request to the origin, which needs `net:`.
+    // Naming none: an ordinary request to the origin, which needs a `net` grant.
     let err = fetch(None).await.unwrap_err();
     assert!(err.starts_with("CapabilityRequired:"), "{err}");
-    assert!(err.contains(&format!("net:{origin}")), "{err}");
+    assert!(err.contains(net(&origin).as_str()), "{err}");
     assert_eq!(gate(&agent, "t2", json!([model])).await["verdict"], "deny");
     assert_eq!(server.requests().len(), 1);
     agent.close().await.unwrap();
@@ -1759,15 +1706,9 @@ async fn narrowed_binding_stops_at_dropped_origin() {
         .await
         .unwrap();
     for o in [&k, &d] {
-        agent
-            .grants()
-            .set(GrantSpec {
-                capability: net(o),
-                target: Target::Any,
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            })
-            .unwrap();
+        for g in origin_specs(o, Mode::Allow, GrantScope::Always) {
+            agent.grants().set(g).unwrap();
+        }
     }
     agent
         .secrets()
@@ -1894,17 +1835,14 @@ fn egress_dns(broker: Arc<Broker>, dns: &[(&str, &str)]) -> Arc<Egress> {
     }))
 }
 
-/// The page request (`net:<origin> GET <url>`) of a redirect hop.
-fn hop_request(url: &str) -> CapabilityRequest {
-    let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
-    CapabilityRequest::new(
-        net(&origin),
-        Params::Net {
-            method: "GET".into(),
-            url: url.into(),
-        },
-    )
-    .unwrap()
+/// The page request (`GET <url>`, `read` on its path) of a redirect hop.
+fn hop_request(url: &str) -> Request {
+    Request::net("GET", url).unwrap()
+}
+
+/// What a refusal of the page request for `url` names: `read <path of url>`.
+fn page_text(url: &str) -> String {
+    hop_request(url).to_string()
 }
 
 /// Plan 2c Task 5 (preflight F1): with the `web_fetch` hop loop gone, a manual redirect's
@@ -2019,8 +1957,8 @@ async fn follow_hop_to_private_literal_card_takes_once_or_deny() {
     let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
     assert!(
         msg.starts_with(&format!(
-            "CapabilityDenied: Denied by the user: net:{} GET {target}",
-            local.origin()
+            "CapabilityDenied: Denied by the user: {}",
+            page_text(&target)
         )),
         "{msg}"
     );
@@ -2072,9 +2010,7 @@ async fn hop_deny_says_who_decided() {
         };
         assert_eq!(
             v,
-            json!(format!(
-                "CapabilityDenied: {who}: net:http://b.test GET http://b.test/b"
-            ))
+            json!(format!("CapabilityDenied: {who}: read /net/http/test.b/b"))
         );
         assert!(broker.pending().unwrap().is_empty());
         assert!(other.requests().is_empty());
@@ -2109,7 +2045,7 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
         answer_cards(&broker, 3, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
     );
     assert_eq!(v["text"], json!("ok"), "{v}");
-    let requests: Vec<&CapabilityRequest> = cards.iter().map(|c| &c.request).collect();
+    let requests: Vec<&Request> = cards.iter().map(|c| &c.request).collect();
     assert_eq!(
         requests,
         vec![
@@ -2232,10 +2168,8 @@ async fn local_hop_without_stored_pin_fails_closed() {
         let v = run(egress.host_fns(), &o, &src).await;
         let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
         assert!(
-            msg.starts_with(&format!(
-                "CapabilityDenied: net:{} GET {target}",
-                local.origin()
-            )) && msg.contains("no pinned address"),
+            msg.starts_with(&format!("CapabilityDenied: {}", page_text(&target)))
+                && msg.contains("no pinned address"),
             "{broken}: {msg}"
         );
         assert_eq!(local.requests().len(), 1, "{broken}: failed closed");
@@ -2407,7 +2341,8 @@ async fn subdomain_grant_does_not_cover_local_hop() {
     assert_eq!(
         v,
         json!(format!(
-            "CapabilityDenied: Denied by the user: net:http://lan.example.com GET {target}"
+            "CapabilityDenied: Denied by the user: {}",
+            page_text(&target)
         ))
     );
     assert!(broker.pending().unwrap().is_empty());
@@ -2457,7 +2392,10 @@ async fn sign_in_listener_unreachable() {
             .map(|e| e.kind.clone())
             .collect::<Vec<_>>(),
         vec![AuditKind::CapabilityDenied {
-            capability: format!("net:{o}")
+            verb: "read".into(),
+            path: net(&o).to_string(),
+            conversation: None,
+            thread: None,
         }]
     );
     assert!(!*l.ended().borrow(), "the listener counted no request");
@@ -2471,4 +2409,154 @@ async fn sign_in_listener_unreachable() {
     )
     .await;
     assert_refused(&v, "Network");
+}
+
+// ---- Phase 6a: verbs on net paths ----
+
+/// A broker whose only grant is "Allow this site" for `origin`: `read` on its origin path.
+fn site_broker(origin: &str) -> Arc<Broker> {
+    let broker = granted_broker(&[]);
+    broker
+        .admin()
+        .set(spec(
+            Verb::Read,
+            net(origin),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    broker
+}
+
+/// A site grant covers reading its pages, not changing anything there: a `POST` is
+/// `call /net/…`, which still asks (here, with no call to ask on, `CapabilityRequired`).
+#[tokio::test]
+async fn post_after_site_asks() {
+    let server = ScriptedServer::start(vec![ok_route("/form")]).await;
+    let o = server.origin();
+    let v = run(
+        host_broker(site_broker(&o), vec![], vec![]),
+        &o,
+        &catching(r#"await fetch(origin + "/form", { method: "POST", body: "x" })"#),
+    )
+    .await;
+    assert_refused(&v, "CapabilityRequired");
+    let want = format!(
+        "CapabilityRequired: {}",
+        Request::net("POST", &format!("{o}/form")).unwrap()
+    );
+    assert!(v["message"].as_str().unwrap().starts_with(&want), "{v}");
+    assert!(want.contains(" call /net/"), "{want}");
+    assert!(server.requests().is_empty());
+}
+
+/// The same site grant lets a `GET` (and a `HEAD`) of any of its pages run.
+#[tokio::test]
+async fn get_after_site_runs() {
+    let server = ScriptedServer::start(vec![ok_route("/a"), ok_route("/b/c")]).await;
+    let o = server.origin();
+    let v = run(
+        host_broker(site_broker(&o), vec![], vec![]),
+        &o,
+        r#"const a = await (await fetch(origin + "/a")).text();
+           const b = await (await fetch(origin + "/b/c?q=1")).text();
+           return [a, b];"#,
+    )
+    .await;
+    assert_eq!(v, json!(["ok", "ok"]));
+    let paths: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a", "/b/c"]);
+}
+
+/// A request on a model route is `call /model/<provider>`, not a `net` use: a deny of that
+/// path refuses it, naming it; no `net` grant is needed or consulted.
+#[tokio::test]
+async fn model_route_is_call_model() {
+    let server = ScriptedServer::start(vec![ok_route("/v1/messages")]).await;
+    let o = server.origin();
+    let broker = granted_broker(&[]);
+    broker
+        .admin()
+        .set(spec(
+            Verb::Call,
+            path::model("anthropic").unwrap(),
+            Mode::Deny,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let v = run(
+        host_broker(
+            broker,
+            vec![provider_binding(&[ANTHROPIC])],
+            vec![(ANTHROPIC.into(), o.clone())],
+        ),
+        &o,
+        &catching(
+            r#"await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": "pidroid-secret:provider-anthropic" }, body: "{}" })"#,
+        ),
+    )
+    .await;
+    assert_refused(&v, "CapabilityDenied");
+    assert_eq!(
+        v["message"],
+        json!("CapabilityDenied: Blocked by a permission setting: call /model/anthropic")
+    );
+    assert!(server.requests().is_empty());
+}
+
+/// A secret needs no grant of its own (the `secret:` capability is gone): a placeholder toward
+/// its binding's origin is substituted with only the page's grant; toward another origin it is
+/// refused and audited `PlaceholderRefused`, with nothing sent.
+#[tokio::test]
+async fn secret_needs_no_grant() {
+    let server = ScriptedServer::start(vec![ok_route("/s")]).await;
+    let other = ScriptedServer::start(vec![ok_route("/s")]).await;
+    let (o, x) = (server.origin(), other.origin());
+    let audit = Arc::new(RecordingSink::default());
+    let host = Arc::new(Egress::new(EgressConfig {
+        secrets: EgressSecrets::new(vec![binding(&[&o], "x-api-key", "")]),
+        ..audited(&[&o, &x], audit.clone())
+    }))
+    .host_fns();
+    let v = run(
+        host,
+        &o,
+        &format!(
+            r#"const h = {{ headers: {{ "x-api-key": "pidroid-secret:anthropic" }} }};
+               const ok = await (await fetch(origin + "/s", h)).text();
+               let refused;
+               try {{ await fetch({x:?} + "/s", h); }} catch (e) {{ refused = String(e.message); }}
+               return {{ ok, refused }};"#
+        ),
+    )
+    .await;
+    assert_eq!(v["ok"], json!("ok"), "{v}");
+    assert!(
+        v["refused"]
+            .as_str()
+            .unwrap()
+            .starts_with("PlaceholderMisuse:"),
+        "{v}"
+    );
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]
+        .headers
+        .contains(&("x-api-key".into(), SECRET.into())));
+    assert!(other.requests().is_empty());
+    let refused: Vec<AuditKind> = audit
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.kind.clone())
+        .filter(|k| matches!(k, AuditKind::PlaceholderRefused { .. }))
+        .collect();
+    assert_eq!(
+        refused,
+        vec![AuditKind::PlaceholderRefused {
+            origin: x.clone(),
+            place: "header:x-api-key".into(),
+        }]
+    );
 }

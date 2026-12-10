@@ -841,8 +841,8 @@ mod lifecycle {
     use pidroid_core::agent::{AgentConfig, SubmitOutcome};
     use pidroid_core::anytype::{trusted_certs, AnytypeHost, AnytypeLink, AnytypeState};
     use pidroid_core::app::{App, AppConfig, AppStatus};
-    use pidroid_core::broker::capability::{Capability, Mode};
-    use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+    use pidroid_core::broker::capability::Mode;
+    use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
     use pidroid_core::mcp::{McpStore, ANYTYPE_DEFAULT_PACKAGE, ANYTYPE_DESCRIPTION};
     use pidroid_core::policy::NoticeKind;
     use pidroid_core::runtime::Message;
@@ -1071,20 +1071,20 @@ mod lifecycle {
             .await
             .unwrap()
             .into_iter()
-            .map(|g| g.capability)
-            .filter(|c| c.starts_with("mcp:anytype/"))
+            .map(|g| format!("{} {}", g.verb, g.path))
+            .filter(|c| c.starts_with("call /mcp/anytype/"))
             .collect()
     }
 
     async fn grant_note(app: &App) {
         app.grant(GrantSpec {
-            capability: Capability::Mcp {
-                server: NAME.into(),
-                tool: "note".into(),
-            },
-            target: Target::Any,
+            verb: pidroid_core::broker::path::Verb::Call,
+            path: pidroid_core::broker::path::mcp(NAME, "note").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Allow,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .await
         .unwrap();
@@ -1379,7 +1379,7 @@ mod lifecycle {
         let s = store().get(NAME).unwrap().clone();
         assert!(s.read_only_auto);
         assert_eq!(s.pins.as_ref(), Some(&pins));
-        assert_eq!(mcp_grants(&app).await, ["mcp:anytype/note"]);
+        assert_eq!(mcp_grants(&app).await, ["call /mcp/anytype/note"]);
         assert_eq!(notices(&app, NoticeKind::McpChanged).await, 0);
 
         // Back on port A, whose `find` changed: the opt-in goes, with one notice.
@@ -1399,7 +1399,11 @@ mod lifecycle {
         })
         .await;
         assert!(mcp.auto_allowed(NAME).is_empty());
-        assert_eq!(mcp_grants(&app).await, ["mcp:anytype/note"], "grants stay");
+        assert_eq!(
+            mcp_grants(&app).await,
+            ["call /mcp/anytype/note"],
+            "grants stay"
+        );
         within("shutdown", app.shutdown()).await.unwrap();
     }
 
@@ -1944,7 +1948,7 @@ mod lifecycle {
             super::common::lease(
                 a,
                 "t1",
-                json!({"kind": "net", "origin": "https://example.com", "url": "https://example.com/x"}),
+                super::common::page_request("GET", "https://example.com/x"),
             )
             .await
         })
@@ -2082,7 +2086,7 @@ mod lifecycle {
         assert!(server.requests().is_empty(), "{:?}", server.requests());
         // Audited as refused `net:` uses.
         let audit = format!("{:?}", app.activity(1_000).await.unwrap());
-        assert!(audit.contains(&format!("net:{o}")), "{audit}");
+        assert!(audit.contains(crate::common::net(&o).as_str()), "{audit}");
 
         // A loss: the server moves, the link reconnects (held), and the old port is refused
         // with the "not connected" text; a listener there sees nothing.
@@ -2153,10 +2157,8 @@ mod lifecycle {
         })
         .await;
         assert_eq!(
-            card.request.capability(),
-            &Capability::Net {
-                origin: other.origin()
-            }
+            card.request.path().family_root(),
+            crate::common::net(&other.origin())
         );
         within(
             "deny",
@@ -2460,7 +2462,7 @@ mod lifecycle {
         let json = json!([["content-type", "application/json"]]);
         let old_url = endpoint(port, "small").to_string();
         let old = fetch(&app, "POST", &old_url, json, Some(&init()), None).await;
-        let want = format!("CapabilityRequired: net:http://127.0.0.1:{port} ");
+        let want = format!("CapabilityRequired: call /net/http:{port}/127.0.0.1/");
         assert!(matches!(&old, Err(e) if e.starts_with(&want)), "{old:?}");
         let (status, _) = post(&app, endpoint(b.port(), "small").as_str(), &init())
             .await

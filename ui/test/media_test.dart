@@ -81,9 +81,9 @@ void main() {
     const refusals = {
       'https://a.example/x.png': UiError(
         code: 'refused',
-        message: 'net:https://a.example',
+        message: 'https://a.example',
       ),
-      '/shared/t/x.png': UiError(code: 'refused', message: 'fs:/shared:read'),
+      '/shared/t/x.png': UiError(code: 'refused', message: '/shared/t/x.png'),
       '/files/big.png': UiError(code: 'limit', message: 'too large to show'),
       '/files/x.txt': UiError(code: 'invalid', message: 'not an allowed type'),
     };

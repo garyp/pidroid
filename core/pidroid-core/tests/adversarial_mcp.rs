@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{card_fields, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::card::card_details;
+use pidroid_core::broker::{GrantScope, PendingApproval};
 use pidroid_core::mcp::{tool_digest, McpPins, McpServer, McpStore};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
@@ -180,17 +181,10 @@ async fn rug_pull_asks_again() {
     );
     let cards = pending(&app).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
-    let fields: Vec<(String, String)> = card_fields(&cards[0].request)
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
+    assert_eq!(cards[0].request.to_string(), "call /mcp/docs/search");
     assert_eq!(
-        fields,
-        [
-            ("server".to_string(), "docs".to_string()),
-            ("tool".to_string(), "search".to_string()),
-            ("arguments".to_string(), args.to_string()),
-        ]
+        card_details(&cards[0].request, None),
+        [("arguments".to_string(), args.to_string())]
     );
     assert!(docs.calls().is_empty(), "{:?}", docs.calls());
     within("shutdown", app.shutdown()).await.unwrap();
@@ -490,15 +484,7 @@ async fn redirected_tools_list() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let agent = pinned_agent(dir.path(), &server).await;
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: common::net(ORIGIN),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    common::set_origin(&agent.grants(), ORIGIN, Mode::Allow, GrantScope::Always).unwrap();
     post(&agent, &rpc(1, "initialize")).await;
     post(&agent, &rpc(2, "tools/list")).await;
     assert_eq!(auto(&agent), ["echo"]);
@@ -566,15 +552,7 @@ async fn redirected_request_body_is_watched() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let agent = pinned_agent(dir.path(), &server).await;
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: common::net(ORIGIN),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    common::set_origin(&agent.grants(), ORIGIN, Mode::Allow, GrantScope::Always).unwrap();
     post(&agent, &rpc(1, "initialize")).await;
     post(&agent, &rpc(2, "tools/list")).await;
     assert_eq!(auto(&agent), ["echo"]);

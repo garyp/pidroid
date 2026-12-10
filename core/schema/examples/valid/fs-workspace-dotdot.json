@@ -1,1 +1,0 @@
-{ "kind": "fs", "mount": "/workspace", "op": "read", "path": "/workspace/notes/../todo.txt" }

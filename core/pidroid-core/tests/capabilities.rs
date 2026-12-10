@@ -1,13 +1,16 @@
-//! The capability schema, its generated wire types, parsing and default modes (spec §6.3, §7.3).
+//! Requests (Phase 6 design "Requests", "Card copy", P2, P3): the schema's wire type, the
+//! per-root closed argument sets, the canonical argument text, default modes by family root, the
+//! card's line and fields, and a grant's sentence and status.
 
 use std::path::{Path, PathBuf};
 
-use pidroid_core::broker::capability::{
-    card_description, default_mode, parse_capability, Capability, CapabilityRequest, Defaults,
-    DeviceOp, FsOp, Mode, Mount, ParsedCapability,
+use pidroid_core::broker::capability::{default_mode, Defaults, Mode};
+use pidroid_core::broker::card::{
+    card_description, card_details, card_what, grant_sentence, grant_status,
 };
-use pidroid_core::broker::wire;
-use proptest::prelude::*;
+use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
+use pidroid_core::broker::{wire, Grant, GrantScope, Request};
+use serde_json::{json, value::RawValue, Value};
 
 fn defaults() -> Defaults {
     Defaults {
@@ -20,101 +23,18 @@ fn defaults() -> Defaults {
     }
 }
 
-fn fs(mount: Mount, op: FsOp) -> Capability {
-    Capability::Fs { mount, op }
+fn p(s: &str) -> ResourcePath {
+    path::parse(s).unwrap_or_else(|e| panic!("{s}: {e:?}"))
 }
 
-#[test]
-fn default_modes_match_spec() {
-    use Mode::*;
-    let d = defaults();
-    let mode = |c: Capability| default_mode(&c, &d);
-    // fs:/workspace:{read,write}: allow
-    assert_eq!(mode(fs(Mount::Workspace, FsOp::Read)), Allow);
-    assert_eq!(mode(fs(Mount::Workspace, FsOp::Write)), Allow);
-    // fs:/files:read / fs:/files:write: allow / ask
-    assert_eq!(mode(fs(Mount::Files, FsOp::Read)), Allow);
-    assert_eq!(mode(fs(Mount::Files, FsOp::Write)), Ask);
-    // fs:/inbox:read: allow
-    assert_eq!(mode(fs(Mount::Inbox, FsOp::Read)), Allow);
-    // net:<origin>: ask on first use
-    assert_eq!(
-        mode(Capability::Net {
-            origin: "https://a.example".into()
-        }),
-        Ask
-    );
-    // secret:<name>:inject: allow (origins are enforced by the placeholder rule)
-    assert_eq!(
-        mode(Capability::Secret {
-            name: "anthropic".into()
-        }),
-        Allow
-    );
-    // surface:write: allow
-    assert_eq!(mode(Capability::Surface), Allow);
-    // device:share, device:intents.open: ask; device:notify.post: allow
-    assert_eq!(
-        mode(Capability::Device {
-            op: DeviceOp::Share
-        }),
-        Ask
-    );
-    assert_eq!(
-        mode(Capability::Device {
-            op: DeviceOp::IntentsOpen
-        }),
-        Ask
-    );
-    assert_eq!(
-        mode(Capability::Device {
-            op: DeviceOp::NotifyPost
-        }),
-        Allow
-    );
-    // model:<provider>: allow for the configured provider
-    assert_eq!(
-        mode(Capability::Model {
-            provider: "anthropic".into()
-        }),
-        Allow
-    );
-    // mcp:<server>/<tool>: ask, unless annotated read-only
-    let mcp = |s: &str, t: &str| Capability::Mcp {
-        server: s.into(),
-        tool: t.into(),
-    };
-    assert_eq!(mode(mcp("github", "create_issue")), Ask);
-    assert_eq!(mode(mcp("github", "search_issues")), Allow);
-    // Not in the table: deny.
-    assert_eq!(mode(fs(Mount::Inbox, FsOp::Write)), Deny);
-    // `/extensions` (plan 2d Task 7, owner answer 10): read allowed, write denied.
-    assert_eq!(mode(fs(Mount::Extensions, FsOp::Read)), Allow);
-    assert_eq!(mode(fs(Mount::Extensions, FsOp::Write)), Deny);
-    // The bundled resources (plan 1d Task 4, owner-approved): read allowed, anything else denied.
-    assert_eq!(mode(fs(Mount::Resources, FsOp::Read)), Allow);
-    assert_eq!(mode(fs(Mount::Resources, FsOp::Write)), Deny);
-    assert_eq!(
-        mode(Capability::Model {
-            provider: "openai".into()
-        }),
-        Deny
-    );
+fn req(verb: Verb, path: &str, args: Option<Value>) -> Result<Request, String> {
+    Request::new(verb, p(path), args).map_err(|e| e.to_string())
 }
 
-/// Plan 2d Task 7 (owner answer 10): the agent reads every installed extension and writes none;
-/// only the trusted install flow writes `/extensions`.
-#[test]
-fn extensions_read_allowed_write_denied() {
-    let d = defaults();
-    assert_eq!(
-        default_mode(&fs(Mount::Extensions, FsOp::Read), &d),
-        Mode::Allow
-    );
-    assert_eq!(
-        default_mode(&fs(Mount::Extensions, FsOp::Write), &d),
-        Mode::Deny
-    );
+/// A request from its wire JSON.
+fn convert(json: &str) -> Result<Request, String> {
+    let w: wire::Request = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Request::try_from(w).map_err(|e| e.to_string())
 }
 
 fn examples(dir: &str) -> Vec<PathBuf> {
@@ -131,398 +51,470 @@ fn examples(dir: &str) -> Vec<PathBuf> {
     out
 }
 
-fn load(path: &Path) -> Result<CapabilityRequest, String> {
-    let text = std::fs::read_to_string(path).unwrap();
-    let w: wire::CapabilityRequest = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    CapabilityRequest::try_from(w).map_err(|e| e.to_string())
-}
-
+/// The schema examples: every valid one converts and reads as a sentence; every invalid one is
+/// refused, by the wire type or by `Request::new`.
 #[test]
 fn examples_roundtrip() {
-    for p in examples("valid") {
-        let req = load(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-        let card = card_description(&req);
+    for f in examples("valid") {
+        let r = convert(&std::fs::read_to_string(&f).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        let line = card_description(&r, None);
         assert!(
-            !card.contains('{'),
-            "{}: unfilled template {card:?}",
-            p.display()
+            !line.is_empty() && !line.contains('{'),
+            "{}: {line:?}",
+            f.display()
         );
     }
-    for p in examples("invalid") {
-        assert!(load(&p).is_err(), "{} was accepted", p.display());
+    for f in examples("invalid") {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(convert(&text).is_err(), "{} was accepted", f.display());
     }
 }
 
+/// Each root's arguments are a closed set: an unknown key is refused; a `net` page's `url` must
+/// be on its path and its method must fit the verb; an origin path takes no arguments.
 #[test]
-fn conversion_normalizes() {
-    let req = |json: &str| {
-        let w: wire::CapabilityRequest = serde_json::from_str(json).unwrap();
-        CapabilityRequest::try_from(w).unwrap()
+fn request_closed_keys() {
+    // fs, model, ui: no arguments.
+    assert!(req(Verb::Read, "/fs/files/a.md", Some(json!({"x": 1}))).is_err());
+    assert!(req(Verb::Call, "/model/anthropic", Some(json!({"x": 1}))).is_err());
+    assert!(req(Verb::Write, "/ui/surfaces", Some(json!({"x": 1}))).is_err());
+    assert!(req(Verb::Read, "/fs/files/a.md", Some(json!({}))).is_ok());
+    // net: {method, url}, nothing else.
+    let page = "/net/https/example.a/v1";
+    assert!(req(
+        Verb::Read,
+        page,
+        Some(json!({"method": "GET", "url": "https://a.example/v1", "x": 1}))
+    )
+    .is_err());
+    // The url's path differs from the request's.
+    assert!(req(
+        Verb::Read,
+        page,
+        Some(json!({"method": "GET", "url": "https://a.example/v2"}))
+    )
+    .is_err());
+    assert!(req(
+        Verb::Read,
+        page,
+        Some(json!({"method": "GET", "url": "https://b.example/v1"}))
+    )
+    .is_err());
+    // POST is call, not read.
+    assert!(req(
+        Verb::Read,
+        page,
+        Some(json!({"method": "POST", "url": "https://a.example/v1"}))
+    )
+    .is_err());
+    let ok = req(
+        Verb::Call,
+        page,
+        Some(json!({"method": "post", "url": "https://a.example/v1?q=1"})),
+    )
+    .unwrap();
+    assert_eq!(ok.method(), Some("POST"));
+    assert_eq!(ok.url(), Some("https://a.example/v1?q=1"));
+    // A page with no arguments is refused; an origin path with arguments too.
+    assert!(req(Verb::Read, page, None).is_err());
+    assert!(req(Verb::Read, "/net/https/example.a/", None).is_ok());
+    assert!(req(
+        Verb::Read,
+        "/net/https/example.a/",
+        Some(json!({"method": "GET", "url": "https://b.example/"}))
+    )
+    .is_err());
+    // device: the source's declared arguments, `op` included.
+    assert!(req(
+        Verb::Call,
+        "/device/share",
+        Some(json!({"op": "share", "text": "hi", "x": 1}))
+    )
+    .is_err());
+    assert!(req(Verb::Call, "/device/share", Some(json!({"text": "hi"}))).is_err());
+    assert!(req(
+        Verb::Read,
+        "/device/share",
+        Some(json!({"op": "share", "text": "hi"}))
+    )
+    .is_err());
+    // Verbs per root.
+    assert!(req(Verb::Call, "/fs/files/a.md", None).is_err());
+    assert!(req(Verb::Write, "/net/https/example.a/", None).is_err());
+    assert!(req(Verb::Read, "/mcp/s/t", None).is_err());
+    assert!(req(Verb::Read, "/model/anthropic", None).is_err());
+    assert!(req(Verb::Read, "/ui/surfaces", None).is_err());
+    // The wire type: no other field, args an object.
+    assert!(convert(r#"{"verb":"read","path":"/fs/files/a.md","extra":true}"#).is_err());
+    assert!(convert(r#"{"verb":"call","path":"/mcp/s/t","args":3}"#).is_err());
+    assert!(convert(r#"{"verb":"delete","path":"/fs/files/a.md"}"#).is_err());
+}
+
+/// P3: every root but `mcp` stores its arguments canonically (keys sorted, compact); `mcp` keeps
+/// the source text, compacted, and refuses a repeated key.
+#[test]
+fn args_text_canonical() {
+    let d = convert(
+        r#"{"verb":"call","path":"/device/notify","args":{"title":"T","op":"post","text":"x"}}"#,
+    )
+    .unwrap();
+    assert_eq!(d.args_text(), r#"{"op":"post","text":"x","title":"T"}"#);
+    let n = req(
+        Verb::Read,
+        "/net/https/example.a/x",
+        Some(json!({"url": "https://a.example/x", "method": "get"})),
+    )
+    .unwrap();
+    assert_eq!(
+        n.args_text(),
+        r#"{"method":"GET","url":"https://a.example/x"}"#
+    );
+    assert_eq!(
+        req(Verb::Read, "/fs/files/a", None).unwrap().args_text(),
+        "{}"
+    );
+
+    let raw = |s: &str| RawValue::from_string(s.to_owned()).unwrap();
+    let m = Request::mcp("docs", "echo", &raw(r#"{ "b": 1, "a": 2 }"#)).unwrap();
+    assert_eq!(m.args_text(), r#"{"b":1,"a":2}"#);
+    assert_eq!(m.to_string(), "call /mcp/docs/echo");
+    assert!(Request::mcp("docs", "echo", &raw(r#"{"a":1,"a":2}"#)).is_err());
+    assert!(Request::mcp("docs", "echo", &raw("[1]")).is_err());
+    // Built from a value (the gate's declaration), the arguments serialize as given.
+    let w = convert(r#"{"verb":"call","path":"/mcp/docs/echo","args":{"q":"x"}}"#).unwrap();
+    assert_eq!(w.args_text(), r#"{"q":"x"}"#);
+}
+
+/// Values "Default modes": by family root and verb.
+#[test]
+fn default_modes_by_family_root() {
+    use Mode::*;
+    let d = defaults();
+    let mode = |verb: Verb, path: &str, args: Option<Value>| {
+        default_mode(&req(verb, path, args).unwrap(), &d)
     };
-    let r =
-        req(r#"{"kind":"fs","mount":"/workspace","op":"read","path":"/workspace//a/./b/../c"}"#);
-    assert_eq!(*r.capability(), fs(Mount::Workspace, FsOp::Read));
-    assert_eq!(
-        *r.params(),
-        pidroid_core::broker::capability::Params::Fs {
-            path: "/workspace/a/c".into()
-        }
-    );
-    let r = req(
-        r#"{"kind":"net","origin":"HTTPS://A.Example:443","method":"post","url":"https://a.example/v1?q=1"}"#,
-    );
-    assert_eq!(
-        *r.capability(),
-        Capability::Net {
-            origin: "https://a.example".into()
-        }
-    );
-    assert_eq!(
-        *r.params(),
-        pidroid_core::broker::capability::Params::Net {
-            method: "POST".into(),
-            url: "https://a.example/v1?q=1".into()
-        }
-    );
-    let r = req(r#"{"kind":"device","op":"intents.open","args":{"url":"tel:1"}}"#);
-    assert_eq!(
-        *r.capability(),
-        Capability::Device {
-            op: DeviceOp::IntentsOpen
-        }
-    );
-}
-
-fn one_of_each() -> Vec<Capability> {
-    vec![
-        fs(Mount::Files, FsOp::Write),
-        fs(Mount::Workspace, FsOp::Read),
-        Capability::Net {
-            origin: "https://a.example".into(),
-        },
-        Capability::Net {
-            origin: "http://localhost:8080".into(),
-        },
-        Capability::Secret {
-            name: "anthropic".into(),
-        },
-        Capability::Surface,
-        Capability::Device {
-            op: DeviceOp::IntentsOpen,
-        },
-        Capability::Model {
-            provider: "anthropic".into(),
-        },
-        Capability::Mcp {
-            server: "srv".into(),
-            tool: "tool".into(),
-        },
-    ]
-}
-
-#[test]
-fn display_parse_roundtrip() {
-    let shown: Vec<String> = one_of_each().iter().map(|c| c.to_string()).collect();
-    assert_eq!(
-        shown,
-        [
-            "fs:/files:write",
-            "fs:/workspace:read",
-            "net:https://a.example",
-            "net:http://localhost:8080",
-            "secret:anthropic:inject",
-            "surface:write",
-            "device:intents.open",
-            "model:anthropic",
-            "mcp:srv/tool",
-        ]
-    );
-    for c in one_of_each() {
-        match parse_capability(&c.to_string()) {
-            Ok(ParsedCapability::Capability(p)) => assert_eq!(p, c),
-            other => panic!("{c}: {other:?}"),
-        }
+    let fs = [
+        ("/fs/workspace/a", Allow, Allow),
+        ("/fs/files/a", Allow, Ask),
+        ("/fs/inbox/a", Allow, Deny),
+        ("/fs/resources/a", Allow, Deny),
+        ("/fs/shared/docs/a", Ask, Ask),
+        ("/fs/extensions/x/1.0.0/a", Allow, Deny),
+    ];
+    for (path, read, write) in fs {
+        assert_eq!(mode(Verb::Read, path, None), read, "read {path}");
+        assert_eq!(mode(Verb::Write, path, None), write, "write {path}");
     }
-    assert!(matches!(
-        parse_capability("core:grants"),
-        Ok(ParsedCapability::CoreOnly(s)) if s == "core:grants"
-    ));
-    for bad in [
-        "",
-        "core:",
-        "fs:/sdcard:read",
-        "fs:/files:delete",
-        "net:ftp://a.example",
-        "net:https://a.example/path",
-        "secret:anthropic",
-        "secret::inject",
-        "db:notes",
-        "surface:read",
-        "device:vibrate",
-        "mcp:srv",
-        "mcp:/tool",
-        "camera:front",
-    ] {
-        assert!(parse_capability(bad).is_err(), "{bad:?} parsed");
-    }
-}
-
-#[test]
-fn card_text() {
-    let w: wire::CapabilityRequest =
-        serde_json::from_str(r#"{"kind":"fs","mount":"/files","op":"write","path":"/files/a.md"}"#)
-            .unwrap();
-    let req = CapabilityRequest::try_from(w).unwrap();
-    assert_eq!(card_description(&req), "Write files at /files/a.md");
-}
-
-proptest! {
-    #[test]
-    fn prop_display_parse(
-        https in any::<bool>(),
-        labels in prop::collection::vec("[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?", 1..4),
-        port in prop::option::of(1u16..),
-        name in "[A-Za-z0-9._-]{1,64}",
-    ) {
-        let scheme = if https { "https" } else { "http" };
-        let default_port = if https { 443 } else { 80 };
-        let host = format!("{}.example", labels.join("."));
-        let origin = match port {
-            Some(p) if p != default_port => format!("{scheme}://{host}:{p}"),
-            _ => format!("{scheme}://{host}"),
-        };
-        for c in [Capability::Net { origin }, Capability::Model { provider: name }] {
-            match parse_capability(&c.to_string()) {
-                Ok(ParsedCapability::Capability(p)) => prop_assert_eq!(p, c),
-                other => prop_assert!(false, "{}: {:?}", c, other),
-            }
-        }
-    }
-}
-
-fn convert(json: &str) -> Result<CapabilityRequest, String> {
-    let w: wire::CapabilityRequest = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    CapabilityRequest::try_from(w).map_err(|e| e.to_string())
-}
-
-/// Spec §7.3 step 4: a `net` request without a URL declares no parameters, so it is decided
-/// at origin scope, never as a `GET /`.
-#[test]
-fn net_without_url_is_origin_scope() {
-    use pidroid_core::broker::capability::Params;
-    let r = convert(r#"{"kind":"net","origin":"https://a.example"}"#).unwrap();
-    assert_eq!(*r.params(), Params::None);
-    let r = convert(r#"{"kind":"net","origin":"https://a.example","url":"https://a.example/"}"#)
-        .unwrap();
+    // A mount root decides as the mount.
+    assert_eq!(mode(Verb::Write, "/fs/inbox", None), Deny);
+    assert_eq!(mode(Verb::Read, "/fs/shared", None), Ask);
+    // net: ask for read and call.
+    assert_eq!(mode(Verb::Read, "/net/https/example.a/", None), Ask);
     assert_eq!(
-        *r.params(),
-        Params::Net {
-            method: "GET".into(),
-            url: "https://a.example/".into()
-        }
+        mode(
+            Verb::Call,
+            "/net/https/example.a/x",
+            Some(json!({"method": "POST", "url": "https://a.example/x"}))
+        ),
+        Ask
     );
-    // The card shows exactly what an allow grants: this method and URL.
+    // model: allow with a route, else deny.
+    assert_eq!(mode(Verb::Call, "/model/anthropic", None), Allow);
+    assert_eq!(mode(Verb::Call, "/model/openai", None), Deny);
+    // mcp: ask, unless the server annotates the tool read-only (and the user did not opt out).
+    assert_eq!(mode(Verb::Call, "/mcp/github/create_issue", None), Ask);
+    assert_eq!(mode(Verb::Call, "/mcp/github/search_issues", None), Allow);
+    // ui: allow.
+    assert_eq!(mode(Verb::Write, "/ui/surfaces", None), Allow);
+    // device: the source's declared default.
+    let device =
+        |path: &str, args: Value| default_mode(&req(Verb::Call, path, Some(args)).unwrap(), &d);
     assert_eq!(
-        card_description(&r),
-        "Make a GET request to https://a.example/"
+        device(
+            "/device/notify",
+            json!({"op": "post", "title": "T", "text": "x"})
+        ),
+        Allow
     );
-    let r = convert(r#"{"kind":"net","origin":"https://a.example"}"#).unwrap();
-    assert_eq!(card_description(&r), "Connect to https://a.example");
-    // A method needs a URL to apply to.
-    assert!(convert(r#"{"kind":"net","origin":"https://a.example","method":"POST"}"#).is_err());
+    assert_eq!(
+        device("/device/share", json!({"op": "share", "text": "x"})),
+        Ask
+    );
+    assert_eq!(
+        device(
+            "/device/open",
+            json!({"op": "open", "url": "https://a.example/"})
+        ),
+        Ask
+    );
 }
 
+/// Values "Card copy": the line after "`<tool>` wants to", the tool's range, the bold part's
+/// range, and the detail fields.
 #[test]
-fn origins_canonicalize_on_conversion_but_parse_only_canonical() {
-    for o in [
-        "https://a.example/",
-        "HTTPS://A.Example:443",
-        "https://a.example/.",
-    ] {
-        let r = convert(&format!(r#"{{"kind":"net","origin":"{o}"}}"#)).unwrap();
+fn card_lines() {
+    let what = |r: &Request| card_what("t", r, None);
+    let check = |r: Request, line: &str, bold: Option<&str>, details: &[(&str, &str)]| {
+        let w = what(&r);
+        assert_eq!(w.text, format!("t wants to {line}"));
+        assert_eq!(&w.text[w.tool.clone()], "t");
         assert_eq!(
-            *r.capability(),
-            Capability::Net {
-                origin: "https://a.example".into()
-            },
-            "{o}"
+            w.host.map(|h| w.text[h].to_owned()).as_deref(),
+            bold,
+            "{line}"
         );
-    }
-    for bad in [
-        "net:https://a.example/",
-        "net:HTTPS://a.example",
-        "net:https://A.example",
-        "net:https://a.example:443",
-        "net:https://a.example.",
-    ] {
-        assert!(parse_capability(bad).is_err(), "{bad:?} parsed");
-    }
-}
-
-#[test]
-fn conversion_refuses_trailing_dot_userinfo_and_control_chars() {
-    for json in [
-        r#"{"kind":"net","origin":"https://a.example."}"#,
-        r#"{"kind":"net","origin":"https://a.example","url":"https://u:p@a.example/x"}"#,
-        r#"{"kind":"net","origin":"https://a.example","url":"https://a.example/x\ty"}"#,
-        r#"{"kind":"net","origin":"https://a.exa\nmple"}"#,
-        r#"{"kind":"fs","mount":"/files","op":"read","path":"/files/a\u001b[2Jb"}"#,
-        r#"{"kind":"fs","mount":"/files","op":"read","path":"/files/a\u0000b"}"#,
-    ] {
-        assert!(convert(json).is_err(), "{json} was accepted");
-    }
-}
-
-/// Known leniency: typify makes `surface` a unit variant, and serde ignores extra fields on
-/// it although the schema forbids them. Harmless: `surface` carries no parameters.
-#[test]
-fn surface_extra_fields_are_ignored() {
-    let r = convert(r#"{"kind":"surface","extra":true}"#).unwrap();
-    assert_eq!(*r.capability(), Capability::Surface);
-}
-
-/// `/shared` (plan 1b Task 4): both fs capabilities parse, round-trip and default to ask.
-#[test]
-fn shared_capabilities_parse_and_ask() {
-    for (name, op) in [
-        ("fs:/shared:read", FsOp::Read),
-        ("fs:/shared:write", FsOp::Write),
-    ] {
-        let cap = fs(Mount::Shared, op);
-        assert_eq!(
-            parse_capability(name).unwrap(),
-            ParsedCapability::Capability(cap.clone())
-        );
-        assert_eq!(cap.to_string(), name);
-        assert_eq!(default_mode(&cap, &defaults()), Mode::Ask);
-    }
-    let r =
-        convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/shared/docs/a"}"#).unwrap();
-    assert_eq!(*r.capability(), fs(Mount::Shared, FsOp::Read));
-    assert!(convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/files/a"}"#).is_err());
-}
-
-/// Plan 2e decision 2: an `mcp` request carries the call's arguments, an object; without them
-/// it is decided at capability scope.
-#[test]
-fn mcp_params_args_roundtrip() {
-    use pidroid_core::broker::capability::Params;
-    let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":{"q":"x"}}"#).unwrap();
-    assert_eq!(
-        *r.capability(),
-        Capability::Mcp {
-            server: "docs".into(),
-            tool: "search".into()
-        }
-    );
-    assert_eq!(*r.params(), Params::mcp(serde_json::json!({"q": "x"})));
-    assert!(convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":3}"#).is_err());
-    // Absent arguments are `{}`, never capability scope.
-    let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
-    assert_eq!(*r.params(), Params::mcp(serde_json::json!({})));
-    // Built directly, the arguments must be an object too.
-    let cap = Capability::Mcp {
-        server: "docs".into(),
-        tool: "search".into(),
+        let got = card_details(&r, None);
+        let want: Vec<(String, String)> = details
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        assert_eq!(got, want, "{line}");
     };
-    assert!(CapabilityRequest::new(cap.clone(), Params::mcp(serde_json::json!([1]))).is_err());
-    assert!(CapabilityRequest::new(cap, Params::mcp(serde_json::json!({}))).is_ok());
+    check(
+        req(Verb::Read, "/fs/files/notes/a.md", None).unwrap(),
+        "read /files/notes/a.md",
+        Some("/files/notes/a.md"),
+        &[],
+    );
+    check(
+        req(Verb::Write, "/fs/workspace/b", None).unwrap(),
+        "change files at /workspace/b",
+        Some("/workspace/b"),
+        &[],
+    );
+    check(
+        Request::net("GET", "https://www.example.com/a?q=1").unwrap(),
+        "open a page on www.example.com",
+        Some("www.example.com"),
+        &[("url", "https://www.example.com/a?q=1")],
+    );
+    check(
+        Request::net("post", "https://api.example.com:8443/v1").unwrap(),
+        "send requests that can change things at api.example.com:8443",
+        Some("api.example.com:8443"),
+        &[
+            ("method", "POST"),
+            ("url", "https://api.example.com:8443/v1"),
+        ],
+    );
+    check(
+        convert(r#"{"verb":"call","path":"/mcp/docs/search","args":{"q":"x"}}"#).unwrap(),
+        "call the tool search on the MCP server docs",
+        None,
+        &[("arguments", r#"{"q":"x"}"#)],
+    );
+    check(
+        Request::model("anthropic").unwrap(),
+        "send requests to the model provider anthropic, which may cost money",
+        None,
+        &[],
+    );
+    check(Request::surface(), "update its surface", None, &[]);
+    check(
+        Request::device(
+            "/device/share",
+            json!({"op": "share", "path": "/files/a.pdf"}),
+        )
+        .unwrap(),
+        "share a file or text with another app",
+        None,
+        &[("path", "/files/a.pdf")],
+    );
+    check(
+        Request::device(
+            "/device/share",
+            json!({"op": "share", "title": "T", "text": "hi"}),
+        )
+        .unwrap(),
+        "share a file or text with another app",
+        None,
+        &[("title", "T"), ("text", "hi")],
+    );
+    check(
+        Request::device(
+            "/device/notify",
+            json!({"op": "post", "title": "Done", "text": "x"}),
+        )
+        .unwrap(),
+        "post a notification",
+        None,
+        &[("title", "Done"), ("text", "x")],
+    );
+    check(
+        Request::device("/device/open", json!({"op": "open", "url": "tel:123"})).unwrap(),
+        "open a link in another app",
+        None,
+        &[("url", "tel:123")],
+    );
+    // A tool named like the host: the bold range is Rust's, after the tool's.
+    let r = Request::net("GET", "https://a.example/").unwrap();
+    let w = card_what("a.example", &r, None);
+    assert_eq!(w.text, "a.example wants to open a page on a.example");
+    assert_eq!(w.host, Some(34..43));
+    // Copy: a hop pinned to a device on the local network names it with its address.
+    let ip: std::net::IpAddr = "192.168.1.5".parse().unwrap();
+    let r = Request::net("GET", "http://router.local/admin").unwrap();
+    let w = card_what("t", &r, Some(ip));
+    assert_eq!(
+        w.text,
+        "t wants to open a page on a device on your local network: router.local (192.168.1.5)"
+    );
+    assert_eq!(&w.text[w.host.unwrap()], "router.local (192.168.1.5)");
+    assert_eq!(
+        card_details(&r, Some(ip)),
+        vec![(
+            "url".to_owned(),
+            "http://router.local/admin (192.168.1.5)".to_owned()
+        )]
+    );
+    let r = Request::net("PUT", "http://router.local/admin").unwrap();
+    assert_eq!(
+        card_what("t", &r, Some(ip)).text,
+        "t wants to send requests that can change things at a device on your local network: router.local (192.168.1.5)"
+    );
+    // The notification's sentence: the line, capitalized.
+    assert_eq!(
+        card_description(&req(Verb::Write, "/fs/files/a.md", None).unwrap(), None),
+        "Change files at /files/a.md"
+    );
 }
 
-/// The card's `arguments`: compact JSON, cut at 2000 characters with `… (<n> characters)`,
+/// The card's MCP `arguments`: compact, cut at 2000 characters with `… (<n> characters)`,
 /// card-unsafe characters replaced.
 #[test]
 fn card_shows_arguments_cut() {
-    use pidroid_core::broker::capability::{card_fields, Params};
-    let req = |args: serde_json::Value| {
-        CapabilityRequest::new(
-            Capability::Mcp {
-                server: "docs".into(),
-                tool: "search".into(),
-            },
-            Params::mcp(args),
-        )
-        .unwrap()
+    let args = |v: Value| {
+        let r = Request::new(Verb::Call, p("/mcp/docs/search"), Some(v)).unwrap();
+        let f = card_details(&r, None);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].0, "arguments");
+        f[0].1.clone()
     };
-    let field = |r: &CapabilityRequest| {
-        let f = card_fields(r);
-        assert_eq!(f[0], ("server", "docs".to_owned()));
-        assert_eq!(f[1], ("tool", "search".to_owned()));
-        assert_eq!(f[2].0, "arguments");
-        assert_eq!(f.len(), 3);
-        f[2].1.clone()
-    };
-    let short = req(serde_json::json!({"q": "x", "n": 1}));
-    assert_eq!(field(&short), r#"{"n":1,"q":"x"}"#);
-    assert_eq!(
-        card_description(&short),
-        "Call the tool search on the MCP server docs"
-    );
-    // Cut at 2000 characters, saying so (W3 C4): `… (<n> characters)`.
-    let long = field(&req(serde_json::json!({ "q": "a".repeat(5000) })));
+    let long = args(json!({ "q": "a".repeat(5000) }));
     assert!(long.ends_with("… (5008 characters)"), "{long}");
     assert_eq!(
         long.chars().count(),
         2000 + "… (5008 characters)".chars().count()
     );
-    assert!(long.starts_with(r#"{"q":"aaa"#));
-    let bidi = field(&req(serde_json::json!({ "q": "a\u{202E}b" })));
-    assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
-    assert_eq!(bidi, "{\"q\":\"a\u{FFFD}b\"}");
-    // No arguments: shown as `{}`.
-    let bare = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
-    assert_eq!(field(&bare), "{}");
+    assert_eq!(args(json!({ "q": "a\u{202E}b" })), "{\"q\":\"a\u{FFFD}b\"}");
+    assert_eq!(args(json!({})), "{}");
 }
 
-/// Phase 6 Task 1: `device:calendar.read` parses, displays and converts from the wire.
+fn grant(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) -> Grant {
+    Grant {
+        id: 1,
+        verb,
+        path: p(path),
+        matching,
+        args_pin: None,
+        mode,
+        scope,
+        conversation: None,
+        label: None,
+        created_ms: 0,
+        expires_ms: None,
+        consumed: false,
+        approval: None,
+    }
+}
+
+/// Values "Settings": a grant's sentence (the design's examples and each root's rows) and its
+/// status line.
 #[test]
-fn calendar_read_round_trips() {
-    let cap = Capability::Device {
-        op: DeviceOp::CalendarRead,
+fn grant_sentences() {
+    use GrantScope::Always;
+    use Match::{Exact, Prefix};
+    use Mode::Allow;
+    let s = |verb, path, m| grant_sentence(&grant(verb, path, m, Allow, Always));
+    // The design's examples.
+    assert_eq!(
+        s(Verb::Read, "/fs/files/notes", Prefix),
+        "Read files in /files/notes and below"
+    );
+    assert_eq!(
+        s(Verb::Read, "/net/https/com.example.www/", Prefix),
+        "Open pages on www.example.com"
+    );
+    assert_eq!(
+        s(Verb::Read, "/net/https/com.example", Prefix),
+        "Open pages on example.com and its subdomains"
+    );
+    // fs.
+    assert_eq!(
+        s(Verb::Read, "/fs/files/notes/a.md", Exact),
+        "Read /files/notes/a.md"
+    );
+    assert_eq!(s(Verb::Read, "/fs/files", Prefix), "Read all of /files");
+    assert_eq!(
+        s(Verb::Read, "/fs/shared/docs", Prefix),
+        "Read all of /shared/docs"
+    );
+    assert_eq!(
+        s(Verb::Write, "/fs/files/a.md", Exact),
+        "Change /files/a.md"
+    );
+    assert_eq!(
+        s(Verb::Write, "/fs/files/notes", Prefix),
+        "Change files in /files/notes and below"
+    );
+    // net.
+    assert_eq!(
+        s(Verb::Read, "/net/https/com.example/a", Exact),
+        "Open the page https://example.com/a"
+    );
+    assert_eq!(
+        s(Verb::Call, "/net/https:8443/com.example.api/v1", Exact),
+        "Send requests that can change things at https://api.example.com:8443/v1"
+    );
+    assert_eq!(
+        s(Verb::Call, "/net/https/com.example.api/", Prefix),
+        "Send requests that can change things at api.example.com"
+    );
+    // mcp, model, ui.
+    assert_eq!(
+        s(Verb::Call, "/mcp/docs/search", Prefix),
+        "Call the tool search on the MCP server docs"
+    );
+    assert_eq!(
+        s(Verb::Call, "/model/anthropic", Prefix),
+        "Send requests to the model provider anthropic, which may cost money"
+    );
+    assert_eq!(s(Verb::Write, "/ui/surfaces", Prefix), "Update its surface");
+    // device.
+    assert_eq!(
+        s(Verb::Call, "/device/notify", Prefix),
+        "Post notifications"
+    );
+    assert_eq!(
+        s(Verb::Call, "/device/open/https/com.example/", Prefix),
+        "Open links on example.com in other apps"
+    );
+    assert_eq!(
+        s(Verb::Call, "/device/open/tel/123", Exact),
+        "Open the link tel:123 in another app"
+    );
+
+    // Status: mode and scope; 1 hour with its local end time.
+    let status = |mode, scope, expires: Option<u64>| {
+        let mut g = grant(Verb::Read, "/fs/files", Prefix, mode, scope);
+        g.expires_ms = expires;
+        grant_status(&g, 1_000, 3600)
     };
+    assert_eq!(status(Allow, Always, None), "Allow · Always");
     assert_eq!(
-        parse_capability("device:calendar.read").unwrap(),
-        ParsedCapability::Capability(cap.clone())
+        status(Mode::Deny, GrantScope::Conversation, None),
+        "Deny · This conversation"
     );
-    assert_eq!(cap.to_string(), "device:calendar.read");
-    let r = convert(r#"{"kind":"device","op":"calendar.read","args":{"tool":"list"}}"#).unwrap();
-    assert_eq!(*r.capability(), cap);
-    // The arguments are checked on conversion too.
-    assert!(convert(r#"{"kind":"device","op":"calendar.read","args":{"tool":"write"}}"#).is_err());
-}
-
-/// D3: a calendar read asks by default.
-#[test]
-fn calendar_default_ask() {
-    let cap = Capability::Device {
-        op: DeviceOp::CalendarRead,
-    };
-    assert_eq!(default_mode(&cap, &defaults()), Mode::Ask);
-}
-
-/// P14, R23: the card line comes from the device template's first alternative, which a
-/// calendar request's `tool` field selects; other device cards keep the second.
-#[test]
-fn calendar_card_line() {
-    use pidroid_core::broker::capability::{card_details, card_what};
-    let req = convert(
-        r#"{"kind":"device","op":"calendar.read","args":{"tool":"events","from":"2026-12-10","to":"2026-12-11"}}"#,
-    )
-    .unwrap();
+    assert_eq!(status(Mode::Ask, GrantScope::Once, None), "Ask · Once");
+    // 13:05 UTC is 14:05 at +1 hour.
+    let at = (13 * 3600 + 5 * 60) * 1000;
     assert_eq!(
-        card_what("calendar_events", &req, None).text,
-        "calendar_events wants to read your calendar (events)"
+        status(Allow, GrantScope::OneHour, Some(at)),
+        "Allow · 1 hour · until 14:05"
     );
     assert_eq!(
-        card_details(&req, None),
-        vec![
-            ("tool", "events".to_owned()),
-            ("range", "2026-12-10 to 2026-12-11".to_owned())
-        ]
-    );
-    let share = convert(r#"{"kind":"device","op":"share","args":{"text":"hi"}}"#).unwrap();
-    assert_eq!(
-        card_what("share", &share, None).text,
-        "share wants to use the device action share"
+        status(Allow, GrantScope::OneHour, Some(500)),
+        "Allow · 1 hour · expired"
     );
 }

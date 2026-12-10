@@ -3,7 +3,7 @@
 // but pi-mcp sends every request with its transport's own signal (`streamable-http.js` L344–346; `client.js` L544), so
 // a `tools/call` would name no call. This wrapper adds the calling tool's signal to the `tools/call` request whose tool
 // and arguments match a call in progress. It only names the call to Rust: Rust parses the body itself and checks the
-// `tools/call` as `mcp:<server>/<tool>` with its real arguments (Task 4), whatever this names. pi-coding-agent has no
+// `tools/call` as `call /mcp/<server>/<tool>` with its real arguments (Task 4), whatever this names. pi-coding-agent has no
 // equivalent: its permission checks run in-process.
 import type { McpFetch } from "@earendil-works/pi-mcp";
 

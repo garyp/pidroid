@@ -507,6 +507,20 @@ impl ResourcePath {
         Some(unreverse(&self.0[start..end]))
     }
 
+    /// The origin of a `net` path as a URL writes it, `<scheme>://<host>[:<port>]`
+    /// (`https://www.example.com`): what egress, saved keys and media refusals name.
+    pub fn display_origin(&self) -> Option<String> {
+        if self.root() != Root::Net {
+            return None;
+        }
+        let host = self.display_host()?;
+        let scheme = &self.0[self.segment_end(1) + 1..self.segment_end(2)];
+        Some(match scheme.split_once(':') {
+            Some((scheme, port)) => format!("{scheme}://{host}:{port}"),
+            None => format!("{scheme}://{host}"),
+        })
+    }
+
     /// Whether the last segment is a DNS host segment with no trailing `/`: the "site and
     /// subdomains" form.
     pub fn is_domain_form(&self) -> bool {

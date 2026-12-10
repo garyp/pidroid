@@ -39,23 +39,44 @@ pub enum AuditKind {
         host: String,
         ip: String,
     },
+    /// A request was refused for want of a grant: its verb and path (a `net` path never holds
+    /// the query), and the conversation and thread of its host call when known.
     CapabilityRequired {
-        capability: String,
+        verb: String,
+        path: String,
+        conversation: Option<String>,
+        thread: Option<String>,
     },
+    /// A request was denied (a deny grant, the default, or the user's answer).
     CapabilityDenied {
-        capability: String,
+        verb: String,
+        path: String,
+        conversation: Option<String>,
+        thread: Option<String>,
     },
+    /// A grant was stored; `conversation` is the thread root id of a `conversation` grant.
     GrantSet {
-        capability: String,
+        verb: String,
+        path: String,
+        r#match: String,
         mode: String,
         scope: String,
+        conversation: Option<String>,
     },
     GrantRevoked {
-        capability: String,
+        verb: String,
+        path: String,
+        r#match: String,
+        mode: String,
+        scope: String,
+        conversation: Option<String>,
     },
     ApprovalRequested {
         id: String,
-        capability: String,
+        verb: String,
+        path: String,
+        conversation: Option<String>,
+        thread: Option<String>,
     },
     ApprovalAnswered {
         id: String,
@@ -65,6 +86,8 @@ pub enum AuditKind {
         /// (site and subdomains), `"once"` (Allow once on a local-network card), `"allow"`
         /// (Allow on any other card) or `"deny"`.
         answer: String,
+        /// How many items a picker answer allowed; `None` on any other card.
+        picked: Option<usize>,
     },
     Budget {
         metric: String,
@@ -127,17 +150,6 @@ pub enum AuditKind {
         issuer_host: String,
     },
     Export,
-    /// A calendar read reached Kotlin (Phase 6 P21): the tool, the agent's own range (`from`,
-    /// `to` as given), how many calendars it read (`0` for `list`), how many rows the answer
-    /// holds and whether rows were left out. Never event text or the search query.
-    CalendarRead {
-        tool: String,
-        from: Option<String>,
-        to: Option<String>,
-        calendars: usize,
-        rows: usize,
-        truncated: bool,
-    },
     /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the
     /// version that last opened it (empty when its stamp was missing or unreadable), `to` the
     /// bundled version about to open it, `bytes` the copy's size.

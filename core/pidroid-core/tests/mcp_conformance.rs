@@ -5,8 +5,8 @@ mod common;
 
 use common::test_config;
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::mcp::{McpServer, McpStore};
 use serde_json::{json, Value};
 use test_support::{McpTestConfig, McpTestServer};
@@ -59,13 +59,13 @@ async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
     agent
         .grants()
         .set(GrantSpec {
-            capability: Capability::Mcp {
-                server: "s".into(),
-                tool: "echo".into(),
-            },
-            target: Target::Any,
+            verb: pidroid_core::broker::path::Verb::Call,
+            path: pidroid_core::broker::path::mcp("s", "echo").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Allow,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .unwrap();
     let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {

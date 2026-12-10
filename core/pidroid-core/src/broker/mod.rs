@@ -17,9 +17,11 @@
 
 mod approvals;
 pub mod capability;
+pub mod card;
 mod clock;
 mod grants;
 pub mod path;
+pub mod request;
 pub mod site;
 pub mod wire;
 
@@ -37,15 +39,16 @@ pub use approvals::{
     PendingApproval, DOMAIN_FOR_HOUR, REQUEST_GRANT, SITE_FOR_HOUR,
 };
 pub(crate) use approvals::{Deliver, Filed};
-use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
+use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
 pub(crate) use grants::{mode_str, validate_spec};
-use grants::{request_from_json, request_json, Leases};
-pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
+use grants::Leases;
+pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
+use path::{Match, Root};
+pub use request::{Request, RequestError};
 
-use crate::calendar::CalendarChoice;
 use crate::egress::EgressError;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
@@ -58,7 +61,7 @@ pub struct Authorized {
 
 #[derive(Debug, thiserror::Error)]
 pub enum CapabilityError {
-    /// `"<capability> <params>"`: the capability asks, and no grant allows this use.
+    /// `"<verb> <path>"`: the request asks, and no grant allows this use.
     #[error("CapabilityRequired: {0}")]
     Required(String),
     #[error("CapabilityDenied: {0}")]
@@ -104,13 +107,9 @@ const MAX_ABORT_ID: usize = 64;
 pub const MAX_CAPABILITY_NOTICES: usize = 50;
 
 /// What a card shows besides its request, stored with it when it is filed
-/// ([`Broker::file_approval`]).
+/// ([`Broker::file_approval`]). Nothing yet: a source's picker comes with its card (Task 7).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CardExtras {
-    /// A calendar card's picker (P1): the calendars Rust's own `list` call found. Empty on every
-    /// other card.
-    pub calendars: Vec<CalendarChoice>,
-}
+pub(crate) struct CardExtras {}
 
 /// What [`Broker::grant_from_notice`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,7 +311,7 @@ impl Broker {
 
     /// The mode that applies to `req` now, for a host call of the tool call lease token `call`
     /// names, whose live leases count. Consumes nothing; a storage error is `Deny`.
-    pub fn check(&self, req: &CapabilityRequest, call: Option<&str>) -> Mode {
+    pub fn check(&self, req: &Request, call: Option<&str>) -> Mode {
         let task = call.and_then(|t| self.lease_task(t));
         let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
         self.policy
@@ -333,7 +332,7 @@ impl Broker {
     /// to ask on, and gets the refusal back.
     pub fn authorize(
         &self,
-        req: &CapabilityRequest,
+        req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
@@ -353,7 +352,7 @@ impl Broker {
     /// minted; no other grant or lease counts, and a deny still wins.
     fn decide(
         &self,
-        req: &CapabilityRequest,
+        req: &Request,
         task: Option<&str>,
         pin: Option<HopPin>,
     ) -> Result<Authorized, Option<DenyReason>> {
@@ -363,10 +362,10 @@ impl Broker {
             if !local {
                 let leases = task.map_or(Leases::None, Leases::Opened);
                 let (mode, grant) = self.evaluate(tx, req, leases, pinned)?;
-                return Ok((mode, grant.map(|g| g.id)));
+                return Ok((mode, grant.map(|g| (g.id, g.is_lease()))));
             }
             if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None, true)? {
-                return Ok((Mode::Deny, grant.map(|g| g.id)));
+                return Ok((Mode::Deny, grant.map(|g| (g.id, g.is_lease()))));
             }
             let Some(task) = task else {
                 return Ok((Mode::Ask, None));
@@ -378,17 +377,21 @@ impl Broker {
                      AND a.answer = 'allow' AND g.scope = 'once' AND g.consumed = 0 \
                      AND g.expires_ms IS NOT NULL AND g.expires_ms > ?3 \
                      ORDER BY g.id DESC LIMIT 1",
-                    rusqlite::params![task, request_json(req), now],
+                    rusqlite::params![task, req.to_json(), now],
                     |r| r.get(0),
                 )
                 .optional()?;
             Ok(match lease {
-                Some(id) => (Mode::Allow, Some(id)),
+                Some(id) => (Mode::Allow, Some((id, true))),
                 None => (Mode::Ask, None),
             })
         });
         match decided {
-            Ok((Mode::Allow, grant_id)) => Ok(Authorized { grant_id }),
+            Ok((Mode::Allow, grant)) => Ok(Authorized {
+                grant_id: grant.map(|g| g.0),
+            }),
+            // A deny lease is a Deny answer's (P12): the user denied it on the card.
+            Ok((Mode::Deny, Some((_, true)))) => Err(Some(DenyReason::Answer)),
             Ok((Mode::Deny, Some(_))) => Err(Some(DenyReason::Grant)),
             Ok((Mode::Deny, None)) => Err(Some(DenyReason::Default)),
             Ok(_) => Err(None),
@@ -417,7 +420,7 @@ impl Broker {
     /// a new approval stores it. The `policy.db` work runs on the blocking pool.
     pub async fn ask(
         self: &Arc<Self>,
-        req: &CapabilityRequest,
+        req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
@@ -431,7 +434,7 @@ impl Broker {
     /// ([`Broker::abandon`]), so a later answer runs nothing.
     pub(crate) async fn ask_until(
         self: &Arc<Self>,
-        req: &CapabilityRequest,
+        req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
@@ -442,24 +445,6 @@ impl Broker {
             .await
     }
 
-    /// [`Broker::ask_until`] for a calendar read (`device:calendar.read`, P1): a card it files
-    /// carries the picker, `choices` (the calendars Rust's own `list` call found, the ones the
-    /// card shows checked `selected`). Its answer ([`Broker::answer_calendars`], or a plain
-    /// allow of the selected ones) mints a [`Target::Calendars`] grant, a lease for `Once`.
-    pub async fn ask_calendar(
-        self: &Arc<Self>,
-        req: &CapabilityRequest,
-        ext: Option<&str>,
-        call: Option<&str>,
-        abort: Option<&str>,
-        choices: Vec<CalendarChoice>,
-    ) -> Result<Authorized, CapabilityError> {
-        let aborted = self.watch_abort(abort);
-        let extras = CardExtras { calendars: choices };
-        self.ask_watching(req, ext, call, None, aborted, extras)
-            .await
-    }
-
     /// [`Broker::ask`] for a host call that `aborted` aborts (egress: the fetch's
     /// `fetch_abort`, [`Broker::abort_watch`]): when it fires while the host call waits, the
     /// wait ends `CapabilityRequired: `[`ABORTED_BEFORE_ANSWER`] and its card is cancelled
@@ -467,7 +452,7 @@ impl Broker {
     /// files carries `extras`.
     pub(crate) async fn ask_watching(
         self: &Arc<Self>,
-        req: &CapabilityRequest,
+        req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
@@ -506,89 +491,9 @@ impl Broker {
                 Err(AskPass::Wait(id)) => {
                     self.wait_or_abort(&id, &mut aborted).await?;
                     may_file = false;
-                    if !extras.calendars.is_empty() {
-                        let b = self.clone();
-                        let (req, call) = (req.clone(), call.map(str::to_owned));
-                        let picked =
-                            blocking(move || b.picked_calendars(&id, &req, call.as_deref()))
-                                .await
-                                .map_err(CapabilityError::Denied)?;
-                        if let Some(auth) = picked {
-                            return Ok(auth);
-                        }
-                    }
                 }
             }
         }
-    }
-
-    /// After calendar card `id` was answered: the grant its allow minted when the user picked
-    /// fewer calendars than the request names (Task 2 review (c)), so the waiting read runs on
-    /// the picked ones, the grant's intersection with the request (D2), instead of failing.
-    /// `None` when the request is now decided without it (allowed, or denied: a deny still
-    /// wins), or the answer minted no live calendar grant sharing a calendar with the request.
-    fn picked_calendars(
-        &self,
-        id: &ApprovalId,
-        req: &CapabilityRequest,
-        call: Option<&str>,
-    ) -> Option<Authorized> {
-        let task = call.and_then(|t| self.lease_task(t))?;
-        if !matches!(self.decide(req, Some(&task), None), Err(None)) {
-            return None;
-        }
-        let Params::Device { args } = req.params() else {
-            return None;
-        };
-        let requested = crate::calendar::requested_ids(args);
-        let now = self.clock.now_ms();
-        let found = self.policy.with_tx(|tx| {
-            let minted: Vec<i64> = tx
-                .prepare("SELECT id FROM grants WHERE approval = ?1 ORDER BY id DESC")?
-                .query_map([&id.0], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            for gid in minted {
-                let Some(g) = grants::grant_by_id(tx, gid)? else {
-                    continue;
-                };
-                let live = g.mode == Mode::Allow
-                    && !g.consumed
-                    && g.expires_ms.is_none_or(|t| t > now)
-                    && g.capability == *req.capability();
-                if let (true, Target::Calendars(set)) = (live, &g.target) {
-                    if !crate::calendar::effective_ids(set, requested.as_deref()).is_empty() {
-                        return Ok(Some(gid));
-                    }
-                }
-            }
-            Ok(None)
-        });
-        match found {
-            Ok(grant) => grant.map(|id| Authorized { grant_id: Some(id) }),
-            Err(e) => {
-                log::error!(target: "pidroid::broker", "reading a calendar answer failed: {e}");
-                None
-            }
-        }
-    }
-
-    /// P18, R13: Android's calendar permission is off; one `CalendarAccessOff` notice a local
-    /// day.
-    pub(crate) fn notice_calendar_off(&self) {
-        let day = local_day(self.clock.as_ref());
-        if let Err(e) = self.policy.add_notice_once_per_day(
-            NoticeKind::CalendarAccessOff,
-            "calendar",
-            &day,
-            json!({}),
-        ) {
-            log::error!(target: "pidroid::broker", "calendar notice lost: {e}");
-        }
-    }
-
-    /// Records `event` in the audit log (a host call's own row, e.g. `CalendarRead`).
-    pub(crate) fn audit(&self, event: AuditEvent) {
-        self.policy.record(event);
     }
 
     /// One pass of [`Broker::ask`], with no wait: authorized, refused, or the approval to wait
@@ -598,7 +503,7 @@ impl Broker {
     /// A card it files carries `extras`.
     pub(crate) fn ask_pass(
         &self,
-        req: &CapabilityRequest,
+        req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
@@ -638,7 +543,7 @@ impl Broker {
             Ok(Filed::Full) => Err(refused(None, false)),
             Ok(Filed::Pending { id, created }) => {
                 if created {
-                    self.filed(vec![(id.clone(), req.capability().to_string())], ext);
+                    self.filed(vec![(id.clone(), req.clone())], ext);
                 }
                 Err(AskPass::Wait(id))
             }
@@ -920,7 +825,7 @@ impl Broker {
     /// JS gate's words), else `CapabilityRequired: <request>`.
     fn refusal(
         &self,
-        req: &CapabilityRequest,
+        req: &Request,
         deny: Option<DenyReason>,
         ext: Option<&str>,
         notice: bool,
@@ -941,14 +846,14 @@ impl Broker {
     pub(crate) fn stored_hop_pin(
         &self,
         call: &str,
-        req: &CapabilityRequest,
+        req: &Request,
     ) -> Result<Option<HopPin>, EgressError> {
         let Some(task) = self.lease_task(call) else {
             return Ok(None);
         };
         match self
             .policy
-            .with_tx(|tx| stored_pin(tx, &task, &request_json(req)))
+            .with_tx(|tx| stored_pin(tx, &task, &req.to_json()))
         {
             Ok(StoredPin::Public) => Ok(None),
             Ok(StoredPin::Pinned(pin)) => Ok(Some(pin)),
@@ -970,20 +875,20 @@ impl Broker {
         &self,
         c: &Connection,
         task_id: &str,
-        req: &CapabilityRequest,
+        req: &Request,
     ) -> Result<StoredPin, PolicyError> {
-        if !matches!(req.params(), Params::Net { .. }) {
+        if req.path().root() != Root::Net {
             return Ok(StoredPin::Public);
         }
-        stored_pin(c, task_id, &request_json(req))
+        stored_pin(c, task_id, &req.to_json())
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
     /// grant that call used, even if that grant has since expired or ended: a grant of its
-    /// capability, or a `Subdomains` grant of its registrable domain ([`Grant::applies_to`]),
+    /// verb and path, or a domain-form grant of its registrable domain ([`Grant::applies_to`]),
     /// never for a `pinned` hop (one pinned to a device's address). A deny that applies to
     /// `req` still wins.
-    pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest, pinned: bool) -> bool {
+    pub fn covered_by(&self, auth: &Authorized, req: &Request, pinned: bool) -> bool {
         self.policy
             .with_tx(|tx| {
                 let (mode, _) = self.evaluate(tx, req, Leases::None, pinned)?;
@@ -994,7 +899,7 @@ impl Broker {
                     return Ok(false);
                 }
                 Ok(grants::grant_by_id(tx, id)?
-                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req, pinned)))
+                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req, pinned, None)))
             })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "covered_by failed closed: {e}");
@@ -1018,9 +923,9 @@ impl Broker {
     }
 
     /// The mode for `req` and the grant that decided it, counting the lasting grants and the
-    /// leases `leases` selects, of its capability and of its registrable domain's
-    /// ([`grants::request_grants`]). `pinned`: `req` is a redirect hop pinned to a device's
-    /// address; no [`Target::Subdomains`] grant applies to it, nor to a request with a pin
+    /// leases `leases` selects, on a path that may cover its target ([`grants::request_grants`]).
+    /// `pinned`: `req` is a redirect hop pinned to a device's address; no domain-form grant
+    /// ([`path::ResourcePath::is_domain_form`]) applies to it, nor to a request with a pin
     /// stored on the leases' task's approval for it (looked up only when such a grant would
     /// decide). A default `Deny` (anything outside the spec's table) is final: no grant opens
     /// it. A request that does not survive re-validation unchanged is denied (defence in depth:
@@ -1028,30 +933,32 @@ impl Broker {
     fn evaluate(
         &self,
         c: &Connection,
-        req: &CapabilityRequest,
+        req: &Request,
         leases: Leases<'_>,
         pinned: bool,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
-        let revalidated = CapabilityRequest::new(req.capability().clone(), req.params().clone());
+        let revalidated = Request::from_json(&req.to_json());
         if revalidated.ok().as_ref() != Some(req) {
             log::error!(target: "pidroid::broker", "request not normalized; denied");
             return Ok((Mode::Deny, None));
         }
-        let default = default_mode(req.capability(), &self.defaults);
+        let default = default_mode(req, &self.defaults);
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
+        // Thread attribution comes with Task 6: no host call has a thread yet.
+        let thread = None;
         let decided = |pinned: bool| -> Result<Option<Grant>, PolicyError> {
-            let live = grants::request_grants(c, req, self.clock.now_ms(), leases, pinned)?;
-            Ok(grants::decide(&live, req, pinned).cloned())
+            let live = grants::request_grants(c, req, self.clock.now_ms(), leases, thread)?;
+            Ok(grants::decide(&live, req, pinned, thread).cloned())
         };
         let mut grant = decided(pinned)?;
-        // Fail closed: before a `Subdomains` grant allows a request of a task, a pin stored on
+        // Fail closed: before a domain-form grant allows a request of a task, a pin stored on
         // the task's approval for it counts though the caller gave none.
         if !pinned
             && grant
                 .as_ref()
-                .is_some_and(|g| g.target == Target::Subdomains)
+                .is_some_and(|g| g.matching == Match::Prefix && g.path.is_domain_form())
         {
             if let Some(task) = leases.task() {
                 if self.hop_pin(c, task, req)? != StoredPin::Public {
@@ -1070,42 +977,43 @@ impl Broker {
     /// [`MAX_CAPABILITY_NOTICES`] a day. `notice` is for a refusal that has no tool call to
     /// ask on ([`Broker::authorize`] with no live call); the gate never notices.
     /// The notice stores the refused request, which [`Broker::grant_from_notice`] grants. Its
-    /// once-per-local-day key is what that grant covers: `"<capability> <path>"` for `fs`
-    /// (the grant covers that path), the capability alone otherwise (the grant covers every
-    /// use; `net:<origin>` is already origin-wide), so `net` refusals add one notice per
-    /// origin, not one per URL.
-    fn refused(&self, req: &CapabilityRequest, denied: bool, ext: Option<&str>, notice: bool) {
-        let capability = req.capability().to_string();
+    /// once-per-local-day key is what that grant covers ([`notice_grant_path`]):
+    /// `"<verb> <path>"` for `fs` (the grant covers that path), `"<verb> <family root>"`
+    /// otherwise, so `net` refusals add one notice per origin, not one per URL.
+    fn refused(&self, req: &Request, denied: bool, ext: Option<&str>, notice: bool) {
+        let (verb, path) = (req.verb().as_str().to_owned(), req.target().to_string());
         let kind = if denied {
             AuditKind::CapabilityDenied {
-                capability: capability.clone(),
+                verb,
+                path,
+                conversation: None,
+                thread: None,
             }
         } else {
             AuditKind::CapabilityRequired {
-                capability: capability.clone(),
+                verb,
+                path,
+                conversation: None,
+                thread: None,
             }
         };
         self.policy.record(AuditEvent {
             ext: ext.map(str::to_owned),
             kind,
         });
-        // A capability approved only on its card, or only for calendars chosen on its card,
-        // gets no notice: nothing could grant it from there, and the refused call already says
-        // `CapabilityRequired`.
-        if !notice || denied || card_only(&capability) || calendar_scoped(&capability) {
+        // A request approved only on its card gets no notice: nothing could grant it from
+        // there, and the refused call already says `CapabilityRequired`.
+        if !notice || denied || !noticeable(req) {
             return;
         }
-        let key = match req.params() {
-            Params::Fs { .. } => describe(req),
-            _ => capability.clone(),
-        };
+        let key = format!("{} {}", req.verb().as_str(), notice_grant_path(req));
         let request: serde_json::Value =
-            serde_json::from_str(&request_json(req)).expect("request JSON parses");
+            serde_json::from_str(&req.to_json()).expect("request JSON parses");
         if let Err(e) = self.policy.add_capability_notice(
             &key,
             &local_day(self.clock.as_ref()),
             MAX_CAPABILITY_NOTICES,
-            json!({ "capability": capability, "request": request }),
+            json!({ "request": request }),
         ) {
             log::error!(target: "pidroid::broker", "refusal notice lost: {e}");
         }
@@ -1113,11 +1021,11 @@ impl Broker {
 
     /// From the trusted Inbox: in one transaction, reads undismissed `CapabilityRequired`
     /// notice `notice`, mints an allow grant for `scope` of the request it stored, and
-    /// dismisses the notice. The grant covers what the notice card names
-    /// ([`notice_shows`]): for `fs`, the refused path and below (`Target::FsPrefix`); for
-    /// every other capability, every use (`Target::Any`, ruling 1c-R13). Refused when the
-    /// notice is gone, of another kind or stores no valid request, or the capability is denied
-    /// now (by default or by a deny grant). A second call for the same notice is refused, so a
+    /// dismisses the notice. The grant is the request's verb on [`notice_grant_path`], matched
+    /// by prefix: for `fs`, the refused path and below; for every other root, its family root
+    /// (ruling 1c-R13). Refused when the notice is gone, of another kind or stores no valid
+    /// request, the request is approved only on its card ([`noticeable`]), or it is denied now
+    /// (by default or by a deny grant). A second call for the same notice is refused, so a
     /// double tap mints one grant.
     pub(crate) fn grant_from_notice(
         &self,
@@ -1141,40 +1049,34 @@ impl Broker {
             }
             let detail: serde_json::Value = serde_json::from_str(&detail)
                 .map_err(|e| PolicyError::Corrupt(format!("bad notice detail: {e}")))?;
-            // A notice from before the request was stored has none: refused (no migration).
-            let request = detail
-                .get("request")
-                .and_then(|r| request_from_json(&r.to_string()).ok())
-                .filter(|r| {
-                    detail["capability"].as_str() == Some(r.capability().to_string().as_str())
-                });
-            let Some(request) = request else {
+            let Some(request) = notice_shows(&detail) else {
                 return Ok(Err(format!("notice {notice} names no grantable request")));
             };
-            let target = notice_target(&request);
-            let capability = request.into_parts().0;
-            if card_only(&capability.to_string()) {
+            if !noticeable(&request) {
                 return Ok(Err(format!(
-                    "{capability} is approved one at a time on its card"
+                    "{} is approved one at a time on its card",
+                    request.path()
                 )));
             }
-            let denied = default_mode(&capability, &self.defaults) == Mode::Deny
-                || grants::live_grants(tx, &capability, now, Leases::None)?
-                    .iter()
-                    .any(|g| g.mode == Mode::Deny);
+            let live = grants::request_grants(tx, &request, now, Leases::None, None)?;
+            let denied = default_mode(&request, &self.defaults) == Mode::Deny
+                || grants::decide(&live, &request, false, None).is_some_and(|g| g.mode == Mode::Deny);
             if denied {
-                return Ok(Err(format!("{capability} is denied")));
+                return Ok(Err(format!("{request} is denied")));
             }
             let spec = GrantSpec {
-                capability,
-                target,
+                verb: request.verb(),
+                path: notice_grant_path(&request),
+                matching: Match::Prefix,
                 mode: Mode::Allow,
                 scope,
+                conversation: None,
+                label: None,
             };
             if let Err(e) = validate_spec(&spec) {
                 return Ok(Err(e.to_string()));
             }
-            let id = grants::insert_grant(tx, &spec, now, None)?;
+            let id = grants::insert_grant(tx, &spec, None, now, None)?;
             tx.execute("UPDATE notices SET dismissed = 1 WHERE id = ?1", [notice])?;
             Ok(Ok((id, spec)))
         })?;
@@ -1185,16 +1087,11 @@ impl Broker {
         self.policy.notices_changed();
         self.policy.record(AuditEvent {
             ext: None,
-            kind: AuditKind::GrantSet {
-                capability: spec.capability.to_string(),
-                mode: grants::mode_str(spec.mode).into(),
-                scope: spec.scope.as_str().into(),
-            },
+            kind: grants::grant_set_audit(&spec),
         });
         Ok(NoticeGrant::Granted(id))
     }
 }
-
 /// A redirect hop's pin (egress's `follow` loop, or stored on an approval): the address egress
 /// connects to, and whether the hop is a local-network hop (its own card, Once only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1236,70 +1133,46 @@ fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<StoredPin, Poli
     })
 }
 
-/// Whether `capability` is approved one use at a time on its approval card, never granted from
-/// an Inbox notice (whose grant would cover every use, `Target::Any`): `device:intents.open`
-/// (a link of any scheme; G2) and `device:share`. Their refusals add no notice.
-pub(crate) fn card_only(capability: &str) -> bool {
-    matches!(capability, "device:intents.open" | "device:share")
-}
-
-/// Whether `capability` is allowed only for the calendars chosen on its card's picker
-/// (`device:calendar.read`, P4): never capability-wide ([`grants::validate_spec`]), never from
-/// an Inbox notice (its refusals add none), and never from a pickerless card ([`Broker::gate`]
-/// denies what would file one).
-pub(crate) fn calendar_scoped(capability: &str) -> bool {
-    capability == "device:calendar.read"
-}
-
-/// What a grant from the notice of refused `req` covers: an `fs` request's path and below,
-/// any use of every other capability.
-fn notice_target(req: &CapabilityRequest) -> Target {
-    match req.params() {
-        Params::Fs { path } => Target::FsPrefix(path.clone()),
-        _ => Target::Any,
+/// Whether refusals of `req` add an Inbox notice that can grant it: not for a device source
+/// approved one use at a time on its card: a Once-only source (share), a templated one (a link
+/// of any scheme, `open`; P19), or one whose items are picked on its card.
+pub(crate) fn noticeable(req: &Request) -> bool {
+    if req.path().root() != Root::Device {
+        return true;
     }
-}
-
-/// What a `CapabilityRequired` notice's grant would cover, for its card: the capability and,
-/// for `fs`, the text of the [`Target::FsPrefix`] the grant gets ([`prefix_text`], as the
-/// grants screen shows it). `None` for a detail with no valid request.
-pub(crate) fn notice_shows(detail: &serde_json::Value) -> Option<(String, Option<String>)> {
-    let req = request_from_json(&detail.get("request")?.to_string()).ok()?;
-    let covers = match req.params() {
-        Params::Fs { path } => Some(prefix_text(path)),
-        _ => None,
+    let family = req.path().family_root();
+    let Some(src) = crate::device::decl::sources().get(family.as_str()) else {
+        return false;
     };
-    Some((req.capability().to_string(), covers))
+    src.lasting
+        && src.choices.is_none()
+        && !src
+            .ops
+            .values()
+            .any(|op| matches!(op.resource, crate::device::decl::Resource::Path(_)))
 }
 
-/// What a [`Target::FsPrefix`] of `path` covers, as text: `all of <path>` for a mount or a
-/// `/shared` tree root, else `<path> and below`.
-pub(crate) fn prefix_text(path: &str) -> String {
-    let segs = path.split('/').filter(|s| !s.is_empty()).count();
-    let root = segs <= 1 || (path.starts_with("/shared/") && segs == 2);
-    if root {
-        format!("all of {path}")
-    } else {
-        format!("{path} and below")
+/// The path a grant from the notice of refused `req` covers, by prefix: an `fs` request's path,
+/// the family root of every other ([`path::ResourcePath::family_root`]).
+pub(crate) fn notice_grant_path(req: &Request) -> path::ResourcePath {
+    match req.path().root() {
+        Root::Fs => req.target().clone(),
+        _ => req.target().family_root(),
     }
 }
 
-/// `"<capability> <params>"`, or the capability alone when there are no parameters.
-fn describe(req: &CapabilityRequest) -> String {
-    let cap = req.capability().to_string();
-    match req.params() {
-        Params::None => cap,
-        Params::Fs { path } => format!("{cap} {path}"),
-        Params::Net { method, url } => format!("{cap} {method} {url}"),
-        Params::Device { args } => format!("{cap} {args}"),
-        // The arguments are the caller's own and may be long: the tool names the call.
-        Params::Mcp { .. } => cap,
-    }
+/// The request a `CapabilityRequired` notice's detail stores; `None` for a detail with no valid
+/// request.
+pub(crate) fn notice_shows(detail: &serde_json::Value) -> Option<Request> {
+    Request::from_json(&detail.get("request")?.to_string()).ok()
 }
 
+/// `"<verb> <path>"`: the request's verb and target.
+fn describe(req: &Request) -> String {
+    req.to_string()
+}
 #[cfg(test)]
 mod tests {
-    use super::capability::Capability;
     use super::*;
 
     fn broker() -> (tempfile::TempDir, Arc<Broker>) {
@@ -1309,15 +1182,8 @@ mod tests {
         (dir, Broker::new(policy, Defaults::default(), clock))
     }
 
-    fn files_write(path: &str) -> CapabilityRequest {
-        CapabilityRequest::new(
-            Capability::Fs {
-                mount: capability::Mount::Files,
-                op: capability::FsOp::Write,
-            },
-            Params::Fs { path: path.into() },
-        )
-        .unwrap()
+    fn files_write(path: &str) -> Request {
+        Request::fs(path::Verb::Write, path).unwrap()
     }
 
     fn live(b: &Broker, task: &str) -> String {

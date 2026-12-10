@@ -13,8 +13,8 @@ use std::time::Duration;
 use common::test_config;
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiConversation, UiItemKind, UiLive};
 use pidroid_core::ui::conversation::MAX_UI_TEXT;
@@ -97,13 +97,13 @@ async fn tool_row_joined() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     app.grant(GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        target: Target::Any,
+        verb: pidroid_core::broker::path::Verb::Write,
+        path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+        matching: pidroid_core::broker::path::Match::Prefix,
         mode: Mode::Allow,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();

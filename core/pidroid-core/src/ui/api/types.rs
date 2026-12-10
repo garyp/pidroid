@@ -334,26 +334,6 @@ pub struct UiApproval {
     /// Rust's line for [`UiApproval::uses_keys`], shown under the request fields; `None`
     /// without keys.
     pub keys_note: Option<String>,
-    /// A calendar read's picker (Phase 6 P5): the calendars to choose from, in Rust's order,
-    /// the ones `selected` shown checked; answered by `answer_calendar_approval`. Empty for
-    /// every other card.
-    pub calendars: Vec<UiCalendarChoice>,
-}
-
-/// One calendar on a calendar card's picker: Rust's list (Kotlin's `list`, cut and stripped
-/// of control characters before it reaches a card), never the agent's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UiCalendarChoice {
-    /// Android's calendar id, which the answer names.
-    pub id: String,
-    pub name: String,
-    /// The account the calendar belongs to, shown under its name.
-    pub account: String,
-    /// Whether the picker shows it checked.
-    pub selected: bool,
-    /// The device shows only this calendar's free and busy times (an access level below 200);
-    /// the picker says so and starts it unchecked.
-    pub free_busy: bool,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.
@@ -366,14 +346,13 @@ pub struct UiNotice {
     /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
     /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
     /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
-    /// sign in to [`UiNotice::mcp_server`]) or `CalendarAccessOff` (Android's calendar
-    /// permission is off; no action: the user turns it on in Settings → Calendar).
+    /// sign in to [`UiNotice::mcp_server`]).
     pub kind: String,
     pub title: String,
     pub body: String,
-    /// What a `CapabilityRequired` notice can grant: the capability, and for `fs` the path the
-    /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
-    pub capability: Option<String>,
+    /// What a `CapabilityRequired` notice can grant, `<verb> <path>` (`read /fs/shared/Photos`,
+    /// that path and below); `None` when it grants nothing.
+    pub request: Option<String>,
     /// The installed extension an `ExtensionFaulted` notice can turn off (Rust checked it was
     /// installed and active when the notice was added).
     pub extension: Option<String>,
@@ -545,15 +524,27 @@ impl From<UiScope> for GrantScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiGrant {
     pub id: i64,
-    pub capability: String,
-    /// What it covers, as text: `any`, `<path> and below`, or the exact use.
-    pub target: String,
-    /// `allow` or `deny`.
+    /// `read`, `write` or `call`.
+    pub verb: String,
+    /// The resource path, shown in monospace under the sentence.
+    pub path: String,
+    /// `prefix` or `exact`.
+    pub matching: String,
+    /// Rust's sentence for the grant, the row's first line ("Read files in `/files/notes` and
+    /// below").
+    pub sentence: String,
+    /// Rust's status line: `Allow · Always`, `Allow · 1 hour · until 14:05`, …
+    pub status: String,
+    /// `allow`, `ask` or `deny`.
     pub mode: String,
-    /// `once`, `1h` or `always`.
+    /// `once`, `conversation`, `1h` or `always`.
     pub scope: String,
     pub expires_ms: Option<i64>,
-    /// For an allow of `net:<origin>`, the saved keys on the origins it covers (spec C22), from
+    /// A `conversation` grant's thread root id.
+    pub conversation: Option<String>,
+    /// An item grant's display name.
+    pub label: Option<String>,
+    /// For an allow on a `net` path, the saved keys on the origins it covers (spec C22), from
     /// the bindings in force when the list was read: names only, card-safe, sorted,
     /// `provider-*` never listed. Empty otherwise.
     pub uses_keys: Vec<String>,

@@ -9,9 +9,8 @@
 import type { Extension, Registry } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { isExtension } from "./extension-shape.js";
-import { declareCapabilities, fsRequest, undeclareCapabilities, type CapabilityRequestJson } from "./approvals.ts";
+import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { stampTool, toolOwners } from "./builtins/install.ts";
-import { resolveToolPath } from "./tool-paths.ts";
 
 let registry: Registry | undefined;
 let stamp: Extension | undefined;
@@ -149,70 +148,16 @@ export function uninstallExtension(name: string): void {
   installed.delete(name);
 }
 
-/** A whole placeholder value, `{args.<key>}`. */
-const PLACEHOLDER = /^\{args\.([A-Za-z0-9_]{1,64})\}$/;
-
-/** `v` with a placeholder replaced by that top-level string argument; `undefined` when it has none. */
-function fillValue(v: unknown, args: JsonObject): unknown {
-  if (typeof v !== "string") return v;
-  const m = PLACEHOLDER.exec(v);
-  if (m === null) return v;
-  const a = Object.hasOwn(args, m[1]) ? args[m[1]] : undefined;
-  return typeof a === "string" ? a : undefined;
-}
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-/** One template filled (plan 2a "Capability declarations"), or `undefined` when it cannot be (dropped). */
-function fillRequest(t: unknown, args: JsonObject, cwd: string): CapabilityRequestJson | undefined {
-  if (!isObject(t)) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(t)) {
-    if (k === "args" && t.kind === "device" && isObject(v)) {
-      const filled: Record<string, unknown> = {};
-      for (const [ak, av] of Object.entries(v)) {
-        const f = fillValue(av, args);
-        if (f === undefined) return undefined;
-        filled[ak] = f;
-      }
-      out.args = filled;
-      continue;
-    }
-    const f = fillValue(v, args);
-    if (f === undefined) return undefined;
-    out[k] = f;
-  }
-  if (out.kind === "fs") {
-    if (typeof out.path !== "string") return undefined;
-    out.path = resolveToolPath(out.path, cwd);
-    if (out.mount === undefined) {
-      // A path outside every mount derives none: dropped.
-      const [derived] = fsRequest(out.op === "read" ? "read" : "write", out.path as string);
-      if (derived?.kind !== "fs") return undefined;
-      out.mount = derived.mount;
-    }
-  } else if (out.kind === "net" && out.url !== undefined) {
-    if (typeof out.url !== "string" || !URL.canParse(out.url)) return undefined;
-    const url = new URL(out.url);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-    out.url = url.href;
-    if (out.origin === undefined) out.origin = url.origin;
-  }
-  return out as unknown as CapabilityRequestJson;
-}
-
 /**
- * The requests a call with `args`, in a conversation at `cwd`, declares from the templates of its tool: each
- * `{args.<key>}` value replaced by that top-level string argument; an `fs` path resolved like the upstream tools, its
- * mount (unless given) derived from it; a `net` URL normalized, its origin (unless given) taken from it. A template
- * that cannot be filled (a missing or non-string argument, a URL that is not http(s), a path outside every mount) is
- * dropped. Rust's `broker_check` validates every filled request again.
+ * The requests a call with `args`, in a conversation at `cwd`, declares from the templates of its tool
+ * (`resolveTemplate`): each `{args.<key>}` value replaced by that top-level string argument, a `file` resolved like the
+ * upstream tools, a `url` turned into its `/net` path. A template that cannot be filled (a missing or non-string
+ * argument, a URL that is not http(s), a file outside every mount) is dropped. Rust's `broker_check` validates every
+ * filled request again.
  */
-export function fillRequests(templates: unknown[], args: JsonObject, cwd: string): CapabilityRequestJson[] {
+export function fillRequests(templates: unknown[], args: JsonObject, cwd: string): Request[] {
   return templates.flatMap(t => {
-    const r = fillRequest(t, args, cwd);
+    const r = resolveTemplate(t, args, cwd);
     return r === undefined ? [] : [r];
   });
 }

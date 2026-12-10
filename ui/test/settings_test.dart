@@ -33,8 +33,11 @@ Future<void> pumpPage(WidgetTester tester, Widget page) async {
 
 const _grant = UiGrant(
   id: 41,
-  capability: 'fs:/files:write',
-  target: '/files/notes and below',
+  verb: 'write',
+  path: '/fs/files/notes',
+  matching: 'prefix',
+  sentence: 'Change files in /files/notes and below',
+  status: 'Allow · 1 hour · until 01:33',
   mode: 'allow',
   scope: '1h',
   expiresMs: 1764200000000,
@@ -69,14 +72,15 @@ void main() {
   testWidgets('revoke_grant', (tester) async {
     final gateway = FakeGateway()..nextGrants = [_grant];
     await pumpPage(tester, GrantsPage(gateway: gateway, host: FakeHost()));
-    expect(find.text('fs:/files:write'), findsOneWidget);
-    expect(find.textContaining('/files/notes and below'), findsOneWidget);
+    expect(find.text('Change files in /files/notes and below'), findsOneWidget);
+    expect(find.text('write /fs/files/notes'), findsOneWidget);
+    expect(find.text('Allow · 1 hour · until 01:33'), findsOneWidget);
     expect(find.byType(TrustedFrame), findsNothing);
     gateway.nextGrants = [];
     await tester.tap(find.text('Revoke'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('revokeGrant(41)'));
-    expect(find.text('fs:/files:write'), findsNothing);
+    expect(find.text('write /fs/files/notes'), findsNothing);
     expect(find.text('No permissions granted.'), findsOneWidget);
   });
 
@@ -89,8 +93,11 @@ void main() {
         _grant,
         const UiGrant(
           id: 42,
-          capability: 'net:https://svc.test',
-          target: 'any',
+          verb: 'read',
+          path: '/net/https/test.svc/',
+          matching: 'prefix',
+          sentence: 'Open pages on svc.test',
+          status: 'Allow · Always',
           mode: 'allow',
           scope: 'always',
           usesKeys: ['svc-token'],

@@ -36,19 +36,19 @@ const m = await bundleAndImport(
 );
 
 test("fill_requests", () => {
-  const fs1 = [{ kind: "fs", op: "write", path: "{args.path}" }];
-  assert.deepEqual(m.fillRequests(fs1, { path: "a.md" }, "/workspace"), [
-    { kind: "fs", mount: "/workspace", op: "write", path: "/workspace/a.md" },
+  const fs1 = [{ verb: "write", file: "{args.path}" }];
+  assert.deepEqual(m.fillRequests(fs1, { path: "a.md" }, "/workspace"), [{ verb: "write", path: "/fs/workspace/a.md" }]);
+  assert.deepEqual(m.fillRequests([{ verb: "read", file: "{args.p}" }], { p: "/files/x" }, "/workspace"), [
+    { verb: "read", path: "/fs/files/x" },
   ]);
-  // A literal mount is kept (Rust's broker_check validates the path against it).
-  assert.deepEqual(
-    m.fillRequests([{ kind: "fs", mount: "/files", op: "read", path: "{args.p}" }], { p: "/files/x" }, "/workspace"),
-    [{ kind: "fs", mount: "/files", op: "read", path: "/files/x" }],
-  );
 
-  const net = [{ kind: "net", url: "{args.url}" }];
+  const net = [{ verb: "read", url: "{args.url}" }];
   assert.deepEqual(m.fillRequests(net, { url: "HTTPS://Example.com/a b?q=1" }, "/workspace"), [
-    { kind: "net", origin: "https://example.com", url: "https://example.com/a%20b?q=1" },
+    {
+      verb: "read",
+      path: "/net/https/com.example/a%20b",
+      args: { method: "GET", url: "https://example.com/a%20b?q=1" },
+    },
   ]);
 
   // Dropped: a missing argument, a non-string one, a URL that is not http(s), a path outside every mount.
@@ -57,11 +57,12 @@ test("fill_requests", () => {
   assert.deepEqual(m.fillRequests(net, { url: "ftp://example.com/x" }, "/workspace"), []);
   assert.deepEqual(m.fillRequests(fs1, { path: "/elsewhere/x" }, "/workspace"), []);
   // Only the unfillable one of two goes.
-  assert.deepEqual(m.fillRequests([...fs1, { kind: "surface" }], {}, "/workspace"), [{ kind: "surface" }]);
+  const surface = { verb: "write", path: "/ui/surfaces" };
+  assert.deepEqual(m.fillRequests([...fs1, surface], {}, "/workspace"), [surface]);
 
-  const device = [{ kind: "device", op: "share", args: { path: "{args.path}", title: "Shared" } }];
+  const device = [{ verb: "call", path: "/device/share", args: { op: "share", path: "{args.path}", title: "Shared" } }];
   assert.deepEqual(m.fillRequests(device, { path: "/files/a.jpg" }, "/workspace"), [
-    { kind: "device", op: "share", args: { path: "/files/a.jpg", title: "Shared" } },
+    { verb: "call", path: "/device/share", args: { op: "share", path: "/files/a.jpg", title: "Shared" } },
   ]);
   assert.deepEqual(m.fillRequests(device, {}, "/workspace"), []);
 });
@@ -97,15 +98,13 @@ test("install_extension_checks_then_installs_before_stamp", () => {
   const registry = bootRegistry();
   assert.deepEqual(
     m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {
-      greet: [{ kind: "fs", op: "write", path: "{args.path}" }],
+      greet: [{ verb: "write", file: "{args.path}" }],
     }),
     { tools: ["greet"] },
   );
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "stamp"]);
   assert.deepEqual(m.ownerOf("greet"), { ext: "greeter", ver: "1.0.0" });
-  assert.deepEqual(m.declarationOf("greet").declare({ path: "a.md" }, "/workspace", "2"), [
-    { kind: "fs", mount: "/workspace", op: "write", path: "/workspace/a.md" },
-  ]);
+  assert.deepEqual(m.declarationOf("greet").declare({ path: "a.md" }, "/workspace", "2"), [{ verb: "write", path: "/fs/workspace/a.md" }]);
 
   // Refused, each before the registry changes: the installed 1.0.0 stays.
   const refused = [

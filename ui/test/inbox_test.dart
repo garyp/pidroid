@@ -23,9 +23,9 @@ const _required = UiNotice(
   atMs: 1764200000000,
   usesKeys: [],
   kind: 'CapabilityRequired',
-  title: 'PiDroid needs net:https://x.test',
-  body: 'A tool was refused net:https://x.test.',
-  capability: 'net:https://x.test',
+  title: 'Permission needed',
+  body: 'A request for "read /net/https/test.x/" was refused.',
+  request: 'read /net/https/test.x/',
 );
 
 const _cap = UiNotice(
@@ -104,7 +104,6 @@ void main() {
       siteAllowed: false,
       localNetwork: false,
       usesKeys: const [],
-      calendars: const [],
     );
     await pumpInbox(
       tester,

@@ -8,7 +8,6 @@
 //! knows counts: a name under an unknown one (`page.test`, `nas.local`), under `arpa`
 //! (`router.home.arpa`), and an IP literal have none.
 
-use super::capability::Capability;
 
 /// The subdomain-grant origin for `url`: `<scheme>://<registrable domain>[:<explicit port>]`,
 /// or `None`: not `http(s)`, an IP literal, a host with a trailing dot, an unknown suffix
@@ -54,19 +53,6 @@ pub fn domain_of(origin: &str) -> Option<String> {
         return None;
     }
     url.host_str().map(str::to_owned)
-}
-
-/// What a [`Target::Subdomains`](super::Target::Subdomains) grant of `capability` covers, as
-/// Settings shows it: `duckduckgo.com and its subdomains`. Such a grant is only stored on a
-/// registrable domain's `net:` origin; anything else reads as the capability.
-pub fn subdomains_text(capability: &Capability) -> String {
-    match capability {
-        Capability::Net { origin } => match domain_of(origin) {
-            Some(domain) => format!("{domain} and its subdomains"),
-            None => capability.to_string(),
-        },
-        _ => capability.to_string(),
-    }
 }
 
 #[cfg(test)]

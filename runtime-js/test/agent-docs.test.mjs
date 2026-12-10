@@ -199,7 +199,7 @@ test("mcp_doc_listed_and_linked", () => {
   for (const needle of ["tool_search", "mcp__<server>__<tool>", "/workspace/.tmp/mcp/", "The user adds MCP servers in Settings"]) {
     assert.ok(page.includes(needle), needle);
   }
-  assert.ok(doc.includes("{ kind: \"mcp\", server, tool, args? }"), "extensions.md row has args");
+  assert.ok(doc.includes("{ verb: \"call\", path: \"/mcp/<server>/<tool>\", args? }"), "extensions.md row has args");
   assert.ok(doc.includes("Tool names starting `mcp__` are reserved."));
 });
 

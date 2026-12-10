@@ -16,9 +16,9 @@
 //!   `server/discover`, `notifications/initialized`, `notifications/cancelled`,
 //!   `notifications/progress`, and `tools/list`. The answers to `tools/list`, `initialize` and
 //!   `server/discover` requests are observed ([`Observer`]), whatever their params.
-//! - `tools/call` is the capability `mcp:<server>/<params.name>` with
-//!   `Params::Mcp { args: params.arguments }` (`{}` when absent) and `args_text` the body's
-//!   raw text of `params.arguments` (W3 C4: the card shows it, a lease matches on it), asked of
+//! - `tools/call` is the request `call /mcp/<server>/<params.name>` with `args`
+//!   `params.arguments` (`{}` when absent), whose `args_text` is the body's raw text of
+//!   `params.arguments` (W3 C4: the card shows it, a lease's pin matches on it), asked of
 //!   the broker for the fetch's tool call: a lease of exactly that text, a lasting grant or
 //!   the server's own read-only mark allows it; otherwise it asks on the call's card, or is
 //!   refused when the fetch names no call.
@@ -49,7 +49,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 
 use super::EgressError;
-use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
+use crate::broker::capability::is_identifier;
+use crate::broker::Request;
 use crate::mcp::oauth::rules::parse_www_authenticate;
 use crate::mcp::observe::{
     id_match, is_json_rpc_response, json_items, media, IdMatch, Item, SseScanner,
@@ -87,7 +88,7 @@ pub enum McpHop {
     /// was classified (its 401 is recorded under it, [`record_challenge`]).
     Plain(Endpoint, u64),
     /// A `tools/call`, sent once the broker allows the request; the generation as for `Plain`.
-    Call(Endpoint, CapabilityRequest, u64),
+    Call(Endpoint, Request, u64),
     /// A request whose answer is observed: a `tools/list`, or a handshake (`initialize`,
     /// `server/discover`), with JSON-RPC id `id`. `generation`: the server's when the request
     /// was classified ([`McpState::record_page_at`]).
@@ -100,7 +101,7 @@ pub enum McpHop {
     /// Elsewhere on a configured server's origin (another URL, a server that is off, or a
     /// pinned redirect hop): the ordinary rules, and also, for a `tools/call` in a JSON body,
     /// the call's request ([`classify_hop`]).
-    OnOrigin(Option<(Endpoint, CapabilityRequest)>),
+    OnOrigin(Option<(Endpoint, Request)>),
 }
 
 /// Records what an endpoint hop of server `server` answered, as egress read its head (Phase 5
@@ -567,7 +568,7 @@ fn call_request(
     endpoint: &Endpoint,
     msg: &Map<String, Value>,
     text: &[u8],
-) -> Result<CapabilityRequest, EgressError> {
+) -> Result<Request, EgressError> {
     #[derive(Deserialize)]
     struct RawMsg {
         params: Option<RawParams>,
@@ -586,29 +587,21 @@ fn call_request(
                 "a tools/call must name a tool of 1-128 characters of [A-Za-z0-9._-]".into(),
             )
         })?;
-    let args = match params.and_then(|p| p.get("arguments")) {
-        None => Value::Object(Map::new()),
-        Some(a @ Value::Object(_)) => a.clone(),
-        Some(_) => {
-            return Err(EgressError::McpRefused(
-                "tools/call arguments must be an object".into(),
-            ))
-        }
-    };
+    if params
+        .and_then(|p| p.get("arguments"))
+        .is_some_and(|a| !a.is_object())
+    {
+        return Err(EgressError::McpRefused(
+            "tools/call arguments must be an object".into(),
+        ));
+    }
     let raw: RawMsg = serde_json::from_slice(text)
         .map_err(|_| EgressError::McpRefused(NOT_ONE_MESSAGE.into()))?;
     let args_text = match raw.params.and_then(|p| p.arguments) {
         Some(t) => t,
         None => RawValue::from_string("{}".into()).expect("valid JSON"),
     };
-    CapabilityRequest::new(
-        Capability::Mcp {
-            server: endpoint.server.clone(),
-            tool: name.to_owned(),
-        },
-        Params::Mcp { args, args_text },
-    )
-    .map_err(|e| EgressError::McpRefused(e.0))
+    Request::mcp(&endpoint.server, name, &args_text).map_err(|e| EgressError::McpRefused(e.0))
 }
 
 /// `s` cut to [`MAX_SHOWN`] characters.
@@ -1077,7 +1070,7 @@ mod tests {
             else {
                 panic!("{other}")
             };
-            assert_eq!(req.capability().to_string(), "mcp:docs/echo");
+            assert_eq!(req.to_string(), "call /mcp/docs/echo");
             // Without `jsonrpc`, in a batch, after whitespace: still a call.
             let lenient = br#" [{"method":"tools/call","params":{"name":"echo"}}]"#;
             assert!(matches!(
@@ -1165,8 +1158,8 @@ mod tests {
         ) else {
             panic!()
         };
-        assert_eq!(req.capability().to_string(), "mcp:docs/echo");
-        assert_eq!(req.params(), &Params::mcp(json!({})));
+        assert_eq!(req.to_string(), "call /mcp/docs/echo");
+        assert_eq!(req.args_text(), "{}");
         refused(post(
             &s,
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":[1]}}"#,

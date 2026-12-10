@@ -344,7 +344,8 @@ abstract interface class Gateway {
   /// Stages surface media [src] (a PiDroid file path, an `http(s)` URL or a `data:` URL) as a
   /// local file and returns it; Rust reads or fetches it under the user's grants and never
   /// asks. An image is already decoded and encoded again by the isolated converter. Throws
-  /// [UiError]: `refused` (the message is the capability: `net:<origin>`, `fs:<mount>:read`),
+  /// [UiError]: `refused` (the message names what was refused: a `net` request's origin
+  /// `https://host[:port]`, an `fs` request's VFS path),
   /// `limit` (too large), `invalid` (not an allowed type) or `failed`.
   Future<UiMedia> media(String src, UiMediaKind kind);
 

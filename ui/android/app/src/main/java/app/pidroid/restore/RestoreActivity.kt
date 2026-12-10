@@ -137,7 +137,7 @@ class RestoreViewModel : ViewModel() {
         val dbs = o.getJSONArray("databases").let { a -> (0 until a.length()).map { a.getString(it) } }
         val grants = o.getJSONArray("grants").let { a ->
             (0 until a.length()).map { a.getJSONObject(it) }
-                .map { "  ${it.getString("mode")} ${it.getString("capability")} on ${it.getString("target")}" }
+                .map { "  ${it.getString("mode")} ${it.getString("sentence")} (${it.getString("verb")} ${it.getString("path")})" }
         }
         val extensions = o.optJSONArray("extensions").let { a ->
             (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map {

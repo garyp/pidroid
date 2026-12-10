@@ -16,8 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{config_without_key, gate, keyed_row, test_cipher, within, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppStatus, DebugSignIn};
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::mcp::{McpAuthState, McpNeed, McpState};
 use pidroid_core::policy::{NoticeKind, PolicyStore, RecordingSink};
@@ -122,13 +122,13 @@ async fn run(e: &Env) {
     for server in ["s", "t"] {
         e.app
             .grant(GrantSpec {
-                capability: Capability::Mcp {
-                    server: server.into(),
-                    tool: "echo".into(),
-                },
-                target: Target::Any,
+                verb: pidroid_core::broker::path::Verb::Call,
+                path: pidroid_core::broker::path::mcp(server, "echo").unwrap(),
+                matching: pidroid_core::broker::path::Match::Prefix,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
+                conversation: None,
+                label: None,
             })
             .await
             .unwrap();
@@ -328,7 +328,7 @@ async fn init(e: &Env, url: &str, server: &str) -> String {
 /// The lease of a new tool call that runs `server`'s `echo` with `text`.
 async fn lease(e: &Env, server: &str, text: &str) -> String {
     let task = format!("t-{}", now_ms() ^ u64::from(rand_u16()));
-    let request = json!({"kind": "mcp", "server": server, "tool": "echo",
+    let request = json!({"verb": "call", "path": format!("/mcp/{server}/echo"),
                          "args": {"text": text}});
     let v = e
         .app

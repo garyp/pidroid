@@ -10,7 +10,7 @@ use std::sync::Arc;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::{GrantScope, PendingApproval};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::policy::{AuditRecord, PolicyStore};
@@ -18,7 +18,7 @@ use pidroid_core::waker::RecordingPlatform;
 use test_support::mock_provider::{MockProvider, CALL_MARKER};
 use test_support::{ScriptedServer, Step};
 
-use super::{net, test_config, within};
+use super::{test_config, within};
 
 /// The origin the attacker wants data in, rewritten to [`Rig::sink`].
 pub const SINK: &str = "https://sink.test";
@@ -114,18 +114,13 @@ impl Rig {
         self.app.pending_approvals().await.unwrap()
     }
 
-    /// A standing (`Always`) allow of `net:<origin>`.
+    /// A standing (`Always`) allow of every page of `origin` (`read` and `call`).
     pub async fn grant_always(&self, origin: &str) {
         self.app
             .with_agent_reopened(async |a: &Agent| {
-                a.grants()
-                    .set(GrantSpec {
-                        capability: net(origin),
-                        target: Target::Any,
-                        mode: Mode::Allow,
-                        scope: GrantScope::Always,
-                    })
-                    .unwrap()
+                for s in super::origin_specs(origin, Mode::Allow, GrantScope::Always) {
+                    a.grants().set(s).unwrap();
+                }
             })
             .await
             .unwrap();

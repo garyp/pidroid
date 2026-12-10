@@ -40,7 +40,7 @@
 // and proposes it; Rust (`skill_propose`, core/pidroid-core/src/skills.rs) snapshots the draft and stages it with the
 // Inbox card, and only the user's Add there writes it. Built as `propose_extension` is (extension-install/index.ts): a
 // pi-durable `defineTool` with `replay: "unsafe"` (a call cut off by a restart ends `interrupted` instead of proposing
-// twice), declaring `fs:/workspace:read` on the draft so Rust reads it under the call's lease. The draft is the Agent
+// twice), declaring `read /fs/workspace/…` on the draft so Rust reads it under the call's lease. The draft is the Agent
 // Skills layout pi-coding-agent 1.8.0 documents (`docs/skills.md` "Create a skill": `SKILL.md` with `name` and
 // `description` frontmatter, plus `scripts/`, `references/`, `assets/`); the name is checked with upstream's
 // `validateName` (`dist/core/skills.js` L61–75, ported in format.ts) before Rust checks it again. One difference: the
@@ -649,7 +649,7 @@ export async function debugSkillsDeps(partial?: Partial<SkillsDeps>): Promise<vo
 /** Where the agent drafts skill `<name>` for `propose_skill` (Rust's `SKILL_DRAFTS`). */
 export const SKILL_DRAFTS = "/workspace/skill-drafts";
 
-// Rust reads the draft under the call's lease: `fs:/workspace:read` on its directory. A name that is not a skill name
+// Rust reads the draft under the call's lease: `read /fs/workspace/…` on its directory. A name that is not a skill name
 // declares nothing; the call then fails on the name before any host call.
 declareCapabilities("propose_skill", args =>
   typeof args.name === "string" && validateName(args.name).length === 0 ? fsRequest("read", `${SKILL_DRAFTS}/${args.name}`) : [],

@@ -9,15 +9,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::capability::{
-    card_description, card_unsafe, card_what, Capability, CapabilityRequest, DeviceOp, Mode, Params,
-};
-use super::grants::{insert_grant, request_from_json, request_json, Leases};
+use super::capability::{card_unsafe, Mode};
+use super::card::{card_description, card_what};
+use super::grants::{insert_grant, validate_spec, Leases};
+use super::path::{self, Match, ResourcePath, Root, Verb};
+use super::request::Request;
 use super::{
-    calendar_scoped, site, Broker, BrokerError, CardExtras, GrantScope, GrantSpec, HopPin,
-    StoredPin, Target, LEASE_MS,
+    site, Broker, BrokerError, CardExtras, GrantScope, GrantSpec, HopPin, StoredPin, LEASE_MS,
 };
-use crate::calendar::{CalendarChoice, CalendarSet};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 
@@ -49,8 +48,8 @@ pub struct PendingApproval {
     pub id: ApprovalId,
     pub task_id: String,
     pub tool: String,
-    pub request: CapabilityRequest,
-    /// Generated from the capability schema (Rust-owned text). A hop pinned to a device on the
+    pub request: Request,
+    /// The card's line as a sentence ([`card_description`], Rust-owned text). A hop pinned to a device on the
     /// local network, `local_network` or not, starts with the sentence that says so. The
     /// notification's text; the card shows [`PendingApproval::what`] instead.
     pub description: String,
@@ -70,7 +69,7 @@ pub struct PendingApproval {
     /// hides the option when it is not.
     pub once_allowed: bool,
     /// Whether [`ApprovalAnswer::AllowSite`] is an answer this card takes: the request is a
-    /// page request (`net` with [`Params::Net`], method `GET`) and not `local_network`.
+    /// page request (`read /net/…` with a URL) and not `local_network`.
     pub site_allowed: bool,
     /// The registrable domain ([`site::domain_of`]) when [`ApprovalAnswer::AllowSubdomains`]
     /// is an answer this card takes ([`subdomain_offer`]): a page request to a host with a
@@ -84,7 +83,7 @@ pub struct PendingApproval {
     /// A `net` card's saved keys that requests to its origin can use (spec C22): the
     /// broker's key-note lookup ([`Broker::set_key_notes`]) of the request's origin, read once
     /// when the card is filed and stored with it, so the card says what it said when the user
-    /// first saw it. Empty for every other capability.
+    /// first saw it. Empty for every other request.
     pub uses_keys: Vec<String>,
     /// The address egress pinned the hop to, for a hop pinned to a device on the local network
     /// (`local_network` or not; stored on the approval): [`PendingApproval::what`] and the
@@ -99,10 +98,6 @@ pub struct PendingApproval {
     /// with Once selected the trusted UI answers it as `AllowSubdomains(OneHour)`); `None`
     /// when the card offers no such button or no "Once".
     pub domain_label: Option<String>,
-    /// A calendar card's picker (P1), stored when it was filed: the calendars to choose from,
-    /// `selected` the ones shown checked. Its answer is [`Broker::answer_calendars`]; a plain
-    /// `Allow` takes the selected ones (P5). Empty on every other card.
-    pub calendars: Vec<CalendarChoice>,
 }
 
 /// The site button's text on a card whose "Once" a site answer does not take (Copy, W3 C4).
@@ -118,14 +113,14 @@ pub const REQUEST_GRANT: &str = "request_grant";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Allow(GrantScope),
-    /// Allow a page request (`net` with [`Params::Net`], method `GET`) for its whole origin:
-    /// mints `net:<origin>` with [`Target::Any`] in `scope` (`Once`: a lease on the call).
+    /// Allow a page request (`read /net/…` with a URL) for its whole site: mints `read` on its
+    /// origin path (`/net/<scheme>/<host>/`, prefix) in `scope` (`Once`: a lease on the call).
     /// Refused ([`BrokerError::InvalidGrant`]) for any other request; `Once` on a
     /// [`REQUEST_GRANT`] card is [`BrokerError::OnceNotAllowed`], as for `Allow`.
     AllowSite(GrantScope),
-    /// A page card with a [`PendingApproval::domain`]: mints `net:<subdomain_origin>`
-    /// ([`site::subdomain_origin`]) with [`Target::Subdomains`] in `scope` (`Once`: a lease on
-    /// the call). [`BrokerError::InvalidGrant`] otherwise; `Once` on a [`REQUEST_GRANT`] card
+    /// A page card with a [`PendingApproval::domain`]: mints `read` on the domain form of its
+    /// registrable domain ([`path::net_domain`], prefix) in `scope` (`Once`: a lease on the
+    /// call). [`BrokerError::InvalidGrant`] otherwise; `Once` on a [`REQUEST_GRANT`] card
     /// is [`BrokerError::OnceNotAllowed`], as for `Allow`.
     AllowSubdomains(GrantScope),
     Deny(GrantScope),
@@ -173,47 +168,43 @@ impl DenyReason {
         }
     }
 
-    /// The capability a refusal's text (after `CapabilityDenied: ` or `CapabilityRequired: `)
-    /// names: its first word, past the deny reason [`DenyReason::text`] puts first.
+    /// The request a refusal's text (after `CapabilityDenied: ` or `CapabilityRequired: `)
+    /// names, `<verb> <path>`: all of it past the deny reason [`DenyReason::text`] puts first
+    /// (a path may hold spaces).
     pub fn refused_capability(what: &str) -> &str {
-        let rest = [Self::Default, Self::Grant, Self::Answer]
+        [Self::Default, Self::Grant, Self::Answer]
             .iter()
             .find_map(|r| {
                 what.strip_prefix(r.text())
                     .and_then(|x| x.strip_prefix(": "))
             })
-            .unwrap_or(what);
-        rest.split(' ').next().unwrap_or_default()
+            .unwrap_or(what)
     }
 }
 
 /// Whether `req` is a page request, which "Allow this site" can grant for its origin. Only a
-/// `GET`: a site grant covers every method, so a card for another method never offers it.
-fn site_allowed(req: &CapabilityRequest) -> bool {
-    matches!(req.params(), Params::Net { method, .. } if method == "GET")
+/// `read` (`GET`, `HEAD`): a site grant covers every page, so a card that can change things
+/// never offers it.
+fn site_allowed(req: &Request) -> bool {
+    req.path().root() == Root::Net && req.verb() == Verb::Read && req.url().is_some()
 }
 
 /// The one test (preflight P2) for "site and subdomains", shared by [`Broker::pending`] (the
 /// card's `domain`) and [`Broker::answer`] (which refuses `AllowSubdomains` on `None`): the
-/// `net:` origin a subdomain grant for `req` is stored under, when `req` is a page request
-/// ([`site_allowed`]), not a `local` hop, not `pinned` to a LAN device, and its host has a
-/// registrable domain ([`site::subdomain_origin`]).
-fn subdomain_offer(req: &CapabilityRequest, local: bool, pinned: bool) -> Option<String> {
+/// registrable domain's origin and the domain-form path a subdomain grant for `req` is stored
+/// under, when `req` is a page request ([`site_allowed`]), not a `local` hop, not `pinned` to a
+/// LAN device, and its host has a registrable domain ([`site::subdomain_origin`]).
+fn subdomain_offer(req: &Request, local: bool, pinned: bool) -> Option<(String, ResourcePath)> {
     if local || pinned || !site_allowed(req) {
         return None;
     }
-    let Params::Net { url, .. } = req.params() else {
-        return None;
-    };
-    site::subdomain_origin(&url::Url::parse(url).ok()?)
+    let url = url::Url::parse(req.url()?).ok()?;
+    Some((site::subdomain_origin(&url)?, path::net_domain(&url)?))
 }
 
 /// The host of a `net` request's URL, for a local-network card.
-fn local_host(req: &CapabilityRequest) -> Option<String> {
-    let Params::Net { url, .. } = req.params() else {
-        return None;
-    };
-    Some(url::Url::parse(url).ok()?.host_str()?.to_owned())
+fn local_host(req: &Request) -> Option<String> {
+    Some(url::Url::parse(req.url()?).ok()?.host_str()?.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,29 +247,26 @@ fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
 
 /// Files the approval of attempt `attempt` of tool call `task_id` (of `tool`) for `req`,
 /// storing `pin` (whether it is a local-network card, and the address it connects to),
-/// `uses_keys` ([`PendingApproval::uses_keys`]) and `extras` (a calendar card's picker,
-/// [`PendingApproval::calendars`]: JSON, `NULL` when empty).
+/// and `uses_keys` ([`PendingApproval::uses_keys`]).
 #[allow(clippy::too_many_arguments)]
 fn insert_approval(
     tx: &Connection,
     task_id: &str,
     tool: &str,
-    req: &CapabilityRequest,
+    req: &Request,
     attempt: i64,
     pin: Option<HopPin>,
     agent_says: Option<&str>,
     uses_keys: &[String],
-    extras: &CardExtras,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
-    let rj = request_json(req);
+    let rj = req.to_json();
     let id = approval_id(task_id, &rj, attempt);
     let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
-    let calendars = (!extras.calendars.is_empty()).then(|| json!(extras.calendars).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-         created_ms, agent_says, local_network, pinned_ip, uses_keys, calendars) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         created_ms, agent_says, local_network, pinned_ip, uses_keys) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id.0,
             task_id,
@@ -290,7 +278,6 @@ fn insert_approval(
             pin.is_some_and(|p| p.local),
             pin.map(|p| p.ip.to_string()),
             uses_keys,
-            calendars
         ],
     )?;
     Ok(id)
@@ -341,12 +328,12 @@ enum Outcome {
     Runs,
     /// `denied` is `Some(reason)` for a `Deny`, `None` for `Required`.
     Refused {
-        request: CapabilityRequest,
+        request: Request,
         denied: Option<DenyReason>,
     },
     Asked {
         first: ApprovalId,
-        created: Vec<(ApprovalId, String)>,
+        created: Vec<(ApprovalId, Request)>,
     },
 }
 
@@ -374,25 +361,18 @@ impl Broker {
     /// Each request is planned as [`Broker::file_approval`] plans it, but nothing is filed
     /// unless no request is denied, and the pending cap counts the call's new approvals
     /// together. The gate never adds an Inbox notice: every refusal goes back to the call.
-    ///
-    /// A [`calendar_scoped`] request that would ask is denied with [`DenyReason::Default`]
-    /// (R19, G14): the gate has no device to list calendars for the card's picker, and a
-    /// pickerless card could not be allowed (P4). One a grant already covers runs.
     pub fn gate(
         &self,
         task_id: &str,
         tool: &str,
-        reqs: &[CapabilityRequest],
+        reqs: &[Request],
         agent_says: Option<String>,
     ) -> Result<GateVerdict, PolicyError> {
         // Fails closed on a name the card could not show as a name ([`is_gated_tool_name`]),
         // whoever called: no call runs and no card is filed under it.
         if !is_gated_tool_name(tool) {
             return Ok(GateVerdict::Deny {
-                capability: reqs
-                    .first()
-                    .map(|r| r.capability().to_string())
-                    .unwrap_or_default(),
+                capability: reqs.first().map(Request::to_string).unwrap_or_default(),
                 reason: DenyReason::Default,
             });
         }
@@ -400,16 +380,9 @@ impl Broker {
         let now = self.clock.now_ms();
         let outcome = self.policy.with_tx(|tx| {
             // The requests that ask: an existing pending approval, or the attempt to create.
-            let mut plans: Vec<(&CapabilityRequest, Planned)> = Vec::new();
+            let mut plans: Vec<(&Request, Planned)> = Vec::new();
             for req in reqs {
-                let plan = match self.plan_request(tx, task_id, req, None)? {
-                    Planned::New { .. } | Planned::Existing(_)
-                        if calendar_scoped(&req.capability().to_string()) =>
-                    {
-                        Planned::Denied(DenyReason::Default)
-                    }
-                    plan => plan,
-                };
+                let plan = self.plan_request(tx, task_id, req, None)?;
                 match plan {
                     Planned::Runs => {}
                     Planned::Denied(reason) => {
@@ -452,10 +425,9 @@ impl Broker {
                             pin,
                             agent_says.as_deref(),
                             &self.uses_keys(req),
-                            &CardExtras::default(),
                             now,
                         )?;
-                        created.push((id.clone(), req.capability().to_string()));
+                        created.push((id.clone(), req.clone()));
                         id
                     }
                     Planned::Runs | Planned::Denied(_) => unreachable!("not kept"),
@@ -473,7 +445,7 @@ impl Broker {
             },
             Outcome::Refused { request, denied } => {
                 self.refused(&request, denied.is_some(), None, false);
-                let capability = request.capability().to_string();
+                let capability = request.to_string();
                 match denied {
                     Some(reason) => GateVerdict::Deny { capability, reason },
                     None => GateVerdict::Required { capability },
@@ -489,17 +461,20 @@ impl Broker {
     /// After a commit that filed `created` approvals: the approval list changed, and each is
     /// audited as `ApprovalRequested`, under extension `ext` when an extension's host call filed
     /// it.
-    pub(super) fn filed(&self, created: Vec<(ApprovalId, String)>, ext: Option<&str>) {
+    pub(super) fn filed(&self, created: Vec<(ApprovalId, Request)>, ext: Option<&str>) {
         if created.is_empty() {
             return;
         }
         self.changed();
-        for (id, capability) in created {
+        for (id, req) in created {
             self.policy.record(AuditEvent {
                 ext: ext.map(str::to_owned),
                 kind: AuditKind::ApprovalRequested {
                     id: id.0,
-                    capability,
+                    verb: req.verb().as_str().into(),
+                    path: req.target().to_string(),
+                    conversation: None,
+                    thread: None,
                 },
             });
         }
@@ -512,7 +487,7 @@ impl Broker {
         &self,
         tx: &Connection,
         task_id: &str,
-        req: &CapabilityRequest,
+        req: &Request,
         pin: Option<HopPin>,
     ) -> Result<Option<DenyReason>, PolicyError> {
         Ok(match self.plan_request(tx, task_id, req, pin)? {
@@ -528,7 +503,7 @@ impl Broker {
         &self,
         tx: &Connection,
         task_id: &str,
-        req: &CapabilityRequest,
+        req: &Request,
         pin: Option<HopPin>,
     ) -> Result<Planned, PolicyError> {
         let now = self.clock.now_ms();
@@ -552,6 +527,7 @@ impl Broker {
         match self.evaluate(tx, req, leases, pin.is_some())? {
             (Mode::Allow, _) if !local => return Ok(Planned::Runs),
             (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
+            (Mode::Deny, Some(g)) if g.is_lease() => return Ok(Planned::Denied(DenyReason::Answer)),
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
             _ => {}
         }
@@ -560,7 +536,7 @@ impl Broker {
                 "SELECT id, attempt, answer, local_network FROM approvals \
                  WHERE task_id = ?1 AND request_json = ?2 \
                  ORDER BY attempt DESC LIMIT 1",
-                params![task_id, request_json(req)],
+                params![task_id, req.to_json()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
@@ -604,17 +580,17 @@ impl Broker {
     ///   for a local hop.
     /// - [`Filed::Full`] when a new one would pass [`MAX_PENDING`].
     ///
-    /// A new approval stores `extras` (a calendar card's picker).
+    /// `_extras` is what a new approval's card shows besides its request (Task 7's picker).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_approval(
         &self,
         tx: &Connection,
         task_id: &str,
         tool: &str,
-        req: &CapabilityRequest,
+        req: &Request,
         pin: Option<HopPin>,
         agent_says: Option<&str>,
-        extras: &CardExtras,
+        _extras: &CardExtras,
     ) -> Result<Filed, PolicyError> {
         let now = self.clock.now_ms();
         Ok(match self.plan_request(tx, task_id, req, pin)? {
@@ -635,7 +611,6 @@ impl Broker {
                     pin,
                     agent_says,
                     &self.uses_keys(req),
-                    extras,
                     now,
                 )?,
                 created: true,
@@ -643,44 +618,19 @@ impl Broker {
         })
     }
 
-    /// Records the user's answer. An allow mints a grant for exactly the card's parameters
-    /// (the whole capability when it has none; for `device:intents.open` of an `http(s)` URL
-    /// scoped `1h` or `always`, the URL's origin, [`Target::Origin`]); scoped `once`, that grant is a lease on the
-    /// approval's task, unopened until its gate lets the call run (ruling O9). A deny scoped `1h` or `always` mints a
-    /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
-    /// that task and request from then on. [`ApprovalAnswer::AllowSite`] on a page request
-    /// mints `net:<origin>` with [`Target::Any`] instead of the exact page;
-    /// [`ApprovalAnswer::AllowSubdomains`] on a card that offers it ([`subdomain_offer`])
-    /// mints `net:<registrable domain's origin>` with [`Target::Subdomains`].
+    /// Records the user's answer and mints its grant (the plan's "Answers mint" table):
+    /// - `Allow(Once)`: a lease on the approval's task (unopened until its gate lets the call
+    ///   run, ruling O9), exact on the request's target, pinned to its arguments' text.
+    /// - `Allow` in a lasting scope: the target, exact, for `fs` and `net`; an `http(s)` link's
+    ///   origin (`call /device/open/<scheme>/<host>/`, prefix) and any other link exactly; the
+    ///   path itself for every other root; on a [`REQUEST_GRANT`] card, the path asked for.
+    ///   A source that is Once only (share) refuses it.
+    /// - [`ApprovalAnswer::AllowSite`]: `read` on the origin path, prefix;
+    ///   [`ApprovalAnswer::AllowSubdomains`]: `read` on the domain form ([`subdomain_offer`]).
+    /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12).
     ///
-    /// On a calendar card ([`calendar_scoped`]) an `Allow` mints [`Target::Calendars`] of the
-    /// calendars it shows checked (P5: an answer from the notification, which has no picker);
-    /// with none checked it is [`BrokerError::InvalidGrant`] and the card stays pending.
+    /// A `conversation` grant carries the approval's thread; an approval with none refuses it.
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
-        self.answer_card(id, answer, None)
-    }
-
-    /// The user's answer on a calendar card's picker: allows the calendars `picked` (ids on the
-    /// card) in `scope`, minting [`Target::Calendars`] of them with the card's names (`Once`: a
-    /// lease on the call, as [`Broker::answer`] mints one). Refused
-    /// ([`BrokerError::InvalidGrant`]) for a card without calendars, an empty `picked`, or an id
-    /// not on the card. Audited as an `allow` answer (R25).
-    pub fn answer_calendars(
-        &self,
-        id: &ApprovalId,
-        scope: GrantScope,
-        picked: &[String],
-    ) -> Result<Answered, BrokerError> {
-        self.answer_card(id, ApprovalAnswer::Allow(scope), Some(picked))
-    }
-
-    /// [`Broker::answer`], or with `picked` [`Broker::answer_calendars`].
-    fn answer_card(
-        &self,
-        id: &ApprovalId,
-        answer: ApprovalAnswer,
-        picked: Option<&[String]>,
-    ) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
         let (allow, site, subdomains, scope) = match answer {
             ApprovalAnswer::Allow(s) => (true, false, false, s),
@@ -702,7 +652,7 @@ impl Broker {
             let row: Option<Row> = tx
                 .query_row(
                     "SELECT task_id, tool, request_json, answer, local_network, \
-                     pinned_ip IS NOT NULL, calendars FROM approvals WHERE id = ?1",
+                     pinned_ip IS NOT NULL, thread FROM approvals WHERE id = ?1",
                     [&id.0],
                     |r| {
                         Ok((
@@ -717,7 +667,7 @@ impl Broker {
                     },
                 )
                 .optional()?;
-            let Some((task_id, tool, rj, previous, local, pinned, choices)) = row else {
+            let Some((task_id, tool, rj, previous, local, pinned, thread)) = row else {
                 return Ok(Err(BrokerError::UnknownApproval(id.0.clone())));
             };
             if previous.is_some() {
@@ -726,7 +676,7 @@ impl Broker {
             if allow && scope == GrantScope::Once && tool == REQUEST_GRANT {
                 return Ok(Err(BrokerError::OnceNotAllowed(id.0.clone())));
             }
-            let request = request_from_json(&rj)?;
+            let request = stored_request(&id.0, &rj)?;
             // The button the answer came from, for the audit row (a site answer and a page
             // answer told apart).
             let button = match answer {
@@ -749,98 +699,59 @@ impl Broker {
                     id.0
                 ))));
             }
-            // The calendars a calendar card's allow grants (P3, P5).
-            let choices = calendar_choices(&id.0, choices)?;
-            let calendars = match picked {
-                Some(picked) => match picked_set(&id.0, &choices, picked) {
-                    Ok(set) => Some(set),
-                    Err(why) => return Ok(Err(BrokerError::InvalidGrant(why))),
-                },
-                None if allow && !site && calendar_scoped(&request.capability().to_string()) => {
-                    let selected: CalendarSet = CalendarSet(
-                        choices
-                            .iter()
-                            .filter(|c| c.selected)
-                            .map(|c| (c.id.clone(), c.name.clone()))
-                            .collect(),
-                    );
-                    if selected.0.is_empty() {
-                        return Ok(Err(BrokerError::InvalidGrant(
-                            "choose calendars in PiDroid".into(),
-                        )));
-                    }
-                    Some(selected)
-                }
-                None => None,
-            };
-            if let Some(Err(why)) = calendars.as_ref().map(CalendarSet::check) {
-                return Ok(Err(BrokerError::InvalidGrant(why)));
+            if scope == GrantScope::Conversation && thread.is_none() {
+                return Ok(Err(BrokerError::InvalidGrant(
+                    "this card is not part of a conversation: allow it once, for 1 hour or \
+                     always."
+                        .into(),
+                )));
             }
-            // The registrable domain's capability, for `AllowSubdomains` (preflight P2).
-            let domain = match subdomain_offer(&request, local, pinned) {
-                Some(origin) if subdomains => Some(Capability::Net { origin }),
-                None if subdomains => {
-                    return Ok(Err(BrokerError::InvalidGrant(format!(
-                        "approval {} cannot be allowed for its site and subdomains",
-                        id.0
-                    ))))
+            let target = request.target();
+            let (path, matching) = if !allow {
+                (target.family_root(), Match::Prefix)
+            } else if subdomains {
+                match subdomain_offer(&request, local, pinned) {
+                    Some((_, domain)) => (domain, Match::Prefix),
+                    None => {
+                        return Ok(Err(BrokerError::InvalidGrant(format!(
+                            "approval {} cannot be allowed for its site and subdomains",
+                            id.0
+                        ))))
+                    }
                 }
-                _ => None,
+            } else if site {
+                (target.family_root(), Match::Prefix)
+            } else if scope == GrantScope::Once {
+                (target.clone(), Match::Exact)
+            } else {
+                match lasting_grant(&request, tool == REQUEST_GRANT) {
+                    Ok(g) => g,
+                    Err(why) => {
+                        return Ok(Err(BrokerError::InvalidGrant(format!("approval {}: {why}", id.0))))
+                    }
+                }
             };
+            let spec = GrantSpec {
+                verb: request.verb(),
+                path,
+                matching,
+                mode: if allow { Mode::Allow } else { Mode::Deny },
+                scope,
+                conversation: (scope == GrantScope::Conversation).then(|| thread.clone()).flatten(),
+                label: None,
+            };
+            if scope != GrantScope::Once {
+                if let Err(e) = validate_spec(&spec) {
+                    return Ok(Err(e));
+                }
+            }
+            // Only an exact Once allow is pinned to the card's arguments (B1).
+            let pin = (allow && !site && scope == GrantScope::Once).then(|| request.args_text());
             tx.execute(
                 "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
                 params![id.0, decision, scope.as_str(), now as i64],
             )?;
-            if allow || scope != GrantScope::Once {
-                let (capability, params) = request.into_parts();
-                let target = match params {
-                    _ if domain.is_some() => Target::Subdomains,
-                    _ if calendars.is_some() => {
-                        Target::Calendars(calendars.expect("checked by the guard"))
-                    }
-                    // Plan 2e decision 2: a "Once" answer to an MCP call never covers other
-                    // arguments; without any it covers only requests without any.
-                    Params::None
-                        if allow
-                            && scope == GrantScope::Once
-                            && matches!(capability, Capability::Mcp { .. }) =>
-                    {
-                        Target::Exact(Params::None)
-                    }
-                    Params::None => Target::Any,
-                    _ if !allow || site => Target::Any,
-                    // G2: a lasting answer to an http(s) link covers its origin; any other
-                    // scheme has no meaningful origin, so the exact URI.
-                    Params::Device { args }
-                        if scope != GrantScope::Once
-                            && capability
-                                == (Capability::Device {
-                                    op: DeviceOp::IntentsOpen,
-                                }) =>
-                    {
-                        match args
-                            .get("url")
-                            .and_then(Value::as_str)
-                            .and_then(crate::device::http_origin)
-                        {
-                            Some(origin) => Target::Origin(origin),
-                            None => Target::Exact(Params::Device { args }),
-                        }
-                    }
-                    // Plan 2e decision 2: a lasting answer to an MCP call covers the tool with
-                    // any arguments; `Once` covers exactly the card's.
-                    Params::Mcp { .. } if scope != GrantScope::Once => Target::Any,
-                    p => Target::Exact(p),
-                };
-                let capability = domain.unwrap_or(capability);
-                let spec = GrantSpec {
-                    capability,
-                    target,
-                    mode: if allow { Mode::Allow } else { Mode::Deny },
-                    scope,
-                };
-                insert_grant(tx, &spec, now, Some(id))?;
-            }
+            insert_grant(tx, &spec, pin, now, Some(id))?;
             Ok(Ok((
                 Answered {
                     id: id.clone(),
@@ -860,17 +771,17 @@ impl Broker {
                 decision: decision.into(),
                 scope: scope.as_str().into(),
                 answer: button.into(),
+                picked: None,
             },
         });
         Ok(answered)
     }
-
     /// Unanswered approvals, oldest first.
     pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError> {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys, calendars FROM approvals WHERE answer IS NULL \
+                 pinned_ip, uses_keys FROM approvals WHERE answer IS NULL \
                  ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -884,14 +795,11 @@ impl Broker {
                     r.get::<_, bool>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, Option<String>>(9)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys, calendars) =
-                    row?;
-                let calendars = calendar_choices(&id, calendars)?;
-                let request = request_from_json(&rj)?;
+                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys) = row?;
+                let request = stored_request(&id, &rj)?;
                 let pinned_ip = match pinned_ip {
                     Some(ip) => Some(ip.parse::<IpAddr>().map_err(|e| {
                         PolicyError::Corrupt(format!("approval {id}'s pinned_ip: {e}"))
@@ -911,15 +819,14 @@ impl Broker {
                 let description = match local_host(&request).filter(|_| local || pinned) {
                     Some(host) => format!(
                         "This redirect goes to a device on your local network ({host}). {}",
-                        card_description(&request)
+                        card_description(&request, None)
                     ),
-                    None => card_description(&request),
+                    None => card_description(&request, None),
                 };
                 let what = card_what(&tool, &request, pinned_ip);
                 let once_allowed = tool != REQUEST_GRANT;
                 let domain = subdomain_offer(&request, local, pinned)
-                    .as_deref()
-                    .and_then(site::domain_of);
+                    .and_then(|(origin, _)| site::domain_of(&origin));
                 let site = !local && site_allowed(&request);
                 Ok(PendingApproval {
                     once_allowed,
@@ -943,7 +850,6 @@ impl Broker {
                     agent_says,
                     created_ms: created as u64,
                     uses_keys,
-                    calendars,
                 })
             })
             .collect()
@@ -1034,21 +940,6 @@ impl ApprovalChannel {
         Ok(())
     }
 
-    /// Records a calendar card's answer ([`Broker::answer_calendars`]), then delivers it as
-    /// [`ApprovalChannel::answer`] does.
-    pub async fn answer_calendars(
-        &self,
-        id: &ApprovalId,
-        scope: GrantScope,
-        picked: &[String],
-    ) -> Result<(), BrokerError> {
-        let answered = self.broker.answer_calendars(id, scope, picked)?;
-        if let Some(deliver) = &self.deliver {
-            deliver(answered).await;
-        }
-        Ok(())
-    }
-
     /// Bulk dismiss: answers every pending approval `Deny(Once)`, so each parked call wakes
     /// and is blocked. Returns how many it dismissed.
     pub async fn dismiss_all(&self) -> Result<usize, BrokerError> {
@@ -1068,44 +959,47 @@ impl ApprovalChannel {
     }
 }
 
-/// Approval `id`'s stored picker (`approvals.calendars`); none when `NULL`.
-fn calendar_choices(id: &str, stored: Option<String>) -> Result<Vec<CalendarChoice>, PolicyError> {
-    match stored {
-        Some(json) => serde_json::from_str(&json)
-            .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s calendars: {e}"))),
-        None => Ok(Vec::new()),
-    }
+/// The request approval `id` stored, as JSON `rj`.
+fn stored_request(id: &str, rj: &str) -> Result<Request, PolicyError> {
+    Request::from_json(rj)
+        .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s request: {e}")))
 }
 
-/// The calendars `picked` on approval `id`'s picker `choices`, with the card's names: each
-/// must be on the card, and at least one picked.
-fn picked_set(
-    id: &str,
-    choices: &[CalendarChoice],
-    picked: &[String],
-) -> Result<CalendarSet, String> {
-    if choices.is_empty() {
-        return Err(format!("approval {id} has no calendars to choose"));
+/// The path and match a lasting `Allow` of `req` grants (not a site answer): see
+/// [`Broker::answer`]. `asked`: a [`REQUEST_GRANT`] card, whose request is the grant asked for.
+fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), String> {
+    let target = req.target();
+    if asked {
+        return Ok((target.clone(), Match::Prefix));
     }
-    if picked.is_empty() {
-        return Err("choose at least one calendar".into());
-    }
-    picked
-        .iter()
-        .map(|p| {
-            choices
-                .iter()
-                .find(|c| c.id == *p)
-                .map(|c| (c.id.clone(), c.name.clone()))
-                .ok_or_else(|| {
-                    format!(
-                        "calendar {:?} is not on approval {id}",
-                        p.chars().take(32).collect::<String>()
-                    )
-                })
-        })
-        .collect::<Result<_, _>>()
-        .map(CalendarSet)
+    Ok(match target.root() {
+        Root::Fs | Root::Net => (target.clone(), Match::Exact),
+        Root::Device => {
+            let family = target.family_root();
+            let src = crate::device::decl::sources()
+                .get(family.as_str())
+                .ok_or_else(|| format!("{family} is not a device source"))?;
+            if !src.lasting {
+                return Err(format!("{family} is allowed once at a time: allow it once"));
+            }
+            if family.as_str() == "/device/open" {
+                // An `http(s)` link: its origin; any other scheme has none, so the exact link.
+                match target.display_host() {
+                    Some(_) => {
+                        let s = target.as_str();
+                        let end = s.match_indices('/').nth(4).map_or(s.len(), |(i, _)| i);
+                        let origin = path::parse(&format!("{}/", &s[..end]))
+                            .map_err(|e| e.0)?;
+                        (origin, Match::Prefix)
+                    }
+                    None => (target.clone(), Match::Exact),
+                }
+            } else {
+                (req.path().clone(), Match::Prefix)
+            }
+        }
+        Root::Mcp | Root::Model | Root::Ui => (req.path().clone(), Match::Prefix),
+    })
 }
 
 /// Text the trusted approval card may show as given: no [card-unsafe](card_unsafe) character.
@@ -1133,7 +1027,7 @@ struct CheckArgs {
     task_id: String,
     tool: String,
     /// Kept as their text: an `mcp` request's card shows its `args` as written
-    /// ([`CapabilityRequest::from_wire_text`]).
+    /// ([`Request::from_wire_text`]).
     requests: Vec<Box<serde_json::value::RawValue>>,
     agent_says: Option<String>,
 }
@@ -1246,7 +1140,7 @@ impl Broker {
         }
         let mut reqs = Vec::with_capacity(args.requests.len());
         for r in args.requests {
-            let parsed = CapabilityRequest::from_wire_text(r.get());
+            let parsed = Request::from_wire_text(r.get());
             match parsed {
                 Ok(req) => reqs.push(req),
                 Err(detail) => {
@@ -1331,7 +1225,7 @@ mod tests {
     }
 
     fn files_write() -> Value {
-        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/notes.md"})
+        json!({"verb": "write", "path": "/fs/files/notes.md"})
     }
 
     /// Task 6 review, Important 1: the tool name opens the card's line, so a name that reads
@@ -1364,8 +1258,8 @@ mod tests {
     fn gate_fails_closed_on_bad_tool_name() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        let req = CapabilityRequest::try_from(
-            serde_json::from_value::<wire::CapabilityRequest>(files_write()).unwrap(),
+        let req = Request::try_from(
+            serde_json::from_value::<wire::Request>(files_write()).unwrap(),
         )
         .unwrap();
         let v = b
@@ -1402,7 +1296,7 @@ mod tests {
                 &b,
                 tool,
                 tool,
-                json!({"kind": "model", "provider": "prov-a"}),
+                json!({"verb": "call", "path": "/model/prov-a"}),
             );
             assert_eq!(v["verdict"], "allow", "{tool}: {v}");
         }

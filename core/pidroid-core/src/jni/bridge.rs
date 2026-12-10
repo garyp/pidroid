@@ -495,8 +495,8 @@ impl Converter for AndroidBridge {
     }
 }
 
-/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares, posts, opens or
-/// reads the calendar, already validated and authorized by Rust ([`crate::device`]). The reply
+/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares, posts or opens,
+/// already validated and authorized by Rust ([`crate::device`]). The reply
 /// is parsed by [`crate::device::parse_device_reply`].
 impl Device for AndroidBridge {
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {

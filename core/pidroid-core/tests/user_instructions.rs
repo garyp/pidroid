@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use common::test_config;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -230,13 +230,13 @@ async fn agent_cannot_write_instructions() {
 
     // The model writes `/files/instructions.md` under an `Always` write grant.
     app.grant(GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        target: Target::Any,
+        verb: pidroid_core::broker::path::Verb::Write,
+        path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+        matching: pidroid_core::broker::path::Match::Prefix,
         mode: Mode::Allow,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();

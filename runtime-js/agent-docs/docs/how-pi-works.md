@@ -46,25 +46,24 @@ Skills provide on-demand instructions and supporting files. The bundled resource
 
 ## Trust and permissions
 
-The Rust core is the security boundary. The JavaScript engine, Pi Durable, the extensions and your code run inside it with no direct access to the device: files, network, device actions and model requests are host calls that the core checks against the user's grants. Each check is a capability with its concrete parameters, such as `fs:/files:write` on a path or `net:<origin>` for a URL.
+The Rust core is the security boundary. The JavaScript engine, Pi Durable, the extensions and your code run inside it with no direct access to the device: files, network, device actions and model requests are host calls that the core checks against the user's grants. Each check is a request: a verb (`read`, `write` or `call`) on a path, with its concrete parameters, such as `write /fs/files/notes/a.md` for a file or `read /net/https/com.example/page` for a URL.
 
 Defaults:
 
-| Capability | Default |
+| Request | Default |
 |---|---|
-| `fs:/workspace:read`, `fs:/workspace:write` | allow |
-| `fs:/files:read` / `fs:/files:write` | allow / ask |
-| `fs:/inbox:read` | allow |
-| `fs:/resources:read` | allow |
-| `fs:/shared:read`, `fs:/shared:write` | ask |
-| `net:<origin>` | ask, then the user chooses the scope |
-| `surface:write` | allow |
-| `device:share`, `device:intents.open` | ask |
-| `device:notify.post` | allow |
-| `model:<provider>` | allow for the configured provider; other providers denied |
-| `secret:<name>:inject` | allow, toward that secret's own origins only |
-| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
+| `read /fs/workspace/…`, `write /fs/workspace/…` | allow |
+| `read /fs/files/…` / `write /fs/files/…` | allow / ask |
+| `read /fs/inbox/…` | allow |
+| `read /fs/resources/…` | allow |
+| `read /fs/shared/…`, `write /fs/shared/…` | ask |
+| `read /net/…` (GET, HEAD), `call /net/…` (other methods) | ask, then the user chooses the scope |
+| `write /ui/surfaces` | allow |
+| `call /device/share`, `call /device/open` | ask |
+| `call /device/notify` | allow |
+| `call /model/<provider>` | allow for the configured provider; other providers denied |
+| `call /mcp/<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
 
-File access not listed (writing `/inbox` or `/resources`, writing `/extensions`) is denied, and a denial by default is final: no card can grant it. A tool declares the capabilities a call needs; before the call runs, a gate asks the core, and a call that needs the user parks on an approval card showing exactly those parameters. The user's answer creates a grant that holds once, for an hour, or always. The core then checks every host call against the grants, whatever the gate decided.
+File access not listed (writing `/inbox` or `/resources`, writing `/extensions`) is denied, and a denial by default is final: no card can grant it. A tool declares the requests a call makes; before the call runs, a gate asks the core, and a call that needs the user parks on an approval card showing exactly those parameters. The user's answer creates a grant that holds once, for an hour, or always. The core then checks every host call against the grants, whatever the gate decided.
 
 A tool call asks the user on its own card in the chat, and waits for the answer: before it runs for the capabilities it declares, and while it runs for its nested calls (codemode's included) and for each request it makes with the call's signal, one card per redirect. A request without the signal belongs to no call: it gets no card, fails with `CapabilityRequired: <capability>`, and leaves a notice in the Inbox. The `request_grant` tool, which shows the user a card with your reason, is only for hooks and background tasks, which run outside any tool call and so fail with `CapabilityRequired` when a capability is missing; do not use it for a tool call or to retry one. API keys never enter the engine; requests carry placeholders that the core fills in on the way to the key's own origins.

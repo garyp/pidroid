@@ -14,7 +14,7 @@ use std::sync::Arc;
 use common::{gate, test_config};
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::capability::card_fields;
+use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::policy::{NoticeKind, PolicyStore};
@@ -59,8 +59,8 @@ fn opened(device: &RecordingDevice) -> Vec<String> {
         .collect()
 }
 
-fn names(p: &PendingApproval) -> Vec<&'static str> {
-    card_fields(&p.request)
+fn names(p: &PendingApproval) -> Vec<String> {
+    card_details(&p.request, None)
         .into_iter()
         .map(|(n, _)| n)
         .collect()
@@ -91,13 +91,8 @@ async fn ask_then_once_opens_without_lasting_grant() {
     assert_eq!(p[0].task_id.len(), "ui-open:".len() + 16);
     assert_eq!(p[0].tool, "openUrl");
     assert_eq!(
-        card_fields(&p[0].request),
-        vec![
-            ("op", "intents.open".to_string()),
-            ("scheme", "https".to_string()),
-            ("origin", "https://a.example".to_string()),
-            ("url", "https://a.example/x?y=1".to_string()),
-        ]
+        card_details(&p[0].request, None),
+        vec![("url".to_string(), "https://a.example/x?y=1".to_string())]
     );
     assert!(
         opened(&device).is_empty(),
@@ -166,10 +161,9 @@ async fn always_is_per_origin() {
     ask(&app, "http://a.example/y").await;
     let grants = app.grants().await.unwrap();
     assert!(
-        grants
-            .iter()
-            .any(|g| g.capability == "device:intents.open"
-                && g.target == "links on https://a.example"),
+        grants.iter().any(|g| g.verb == "call"
+            && g.path == "/device/open/https/example.a/"
+            && g.matching == "prefix"),
         "{grants:?}"
     );
     stop(app).await;
@@ -257,8 +251,8 @@ async fn all_schemes_ask() {
         let id = ask(&app, url).await;
         let p = pending(&app).await;
         assert_eq!(p.len(), 1);
-        assert_eq!(names(&p[0]), vec!["op", "scheme", "url"], "{url}");
-        assert_eq!(card_fields(&p[0].request)[2].1, url);
+        assert_eq!(names(&p[0]), vec!["url"], "{url}");
+        assert_eq!(card_details(&p[0].request, None)[0].1, url);
         app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::Once))
             .await
             .unwrap();
@@ -319,8 +313,8 @@ async fn tool_open_url_card() {
     let p = pending(&app).await;
     assert_eq!(p.len(), 1);
     assert_eq!(p[0].tool, "open_url");
-    assert_eq!(p[0].request.capability().to_string(), "device:intents.open");
-    assert_eq!(names(&p[0]), vec!["op", "scheme", "origin", "url"]);
+    assert_eq!(p[0].request.path().as_str(), "/device/open");
+    assert_eq!(names(&p[0]), vec!["url"]);
     app.answer_approval(&p[0].id.0, ApprovalAnswer::Allow(GrantScope::Once))
         .await
         .unwrap();
@@ -341,24 +335,23 @@ async fn tool_open_url_card() {
     stop(app).await;
 }
 
-/// `CapabilityRequired` notices for `capability`, and whether the Inbox offers a grant for any.
-async fn notices_for(app: &App, capability: &str) -> (usize, bool) {
+/// `CapabilityRequired` notices for requests on device source `path`, and whether the Inbox
+/// offers a grant for any.
+async fn notices_for(app: &App, path: &str) -> (usize, bool) {
     let notices = app
         .with_agent(async |a: &Agent| a.notices().unwrap())
         .await
         .unwrap();
     let n = notices
         .iter()
-        .filter(|n| {
-            n.kind == NoticeKind::CapabilityRequired && n.detail["capability"] == capability
-        })
+        .filter(|n| n.kind == NoticeKind::CapabilityRequired && n.detail["request"]["path"] == path)
         .count();
     let offered = app
         .watch_inbox()
         .borrow()
         .notices
         .iter()
-        .any(|n| n.capability.as_deref() == Some(capability));
+        .any(|n| n.request.as_deref() == Some(&format!("call {path}")));
     (n, offered)
 }
 
@@ -374,21 +367,19 @@ async fn card_only_never_granted_from_notice() {
     // Notices as an older core might have stored them: neither grants anything.
     let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
     let mut ids = Vec::new();
-    for capability in ["device:intents.open", "device:share"] {
-        let args = match capability {
-            "device:share" => json!({"text": "t"}),
-            _ => json!({"url": "https://a.example/"}),
+    for path in ["/device/open", "/device/share"] {
+        let args = match path {
+            "/device/share" => json!({"op": "share", "text": "t"}),
+            _ => json!({"op": "open", "url": "https://a.example/"}),
         };
-        let request = json!({
-            "capability": capability,
-            "params": {"kind": "device", "args": args},
-        });
+        // The stored form: `args` is the arguments' text, keys sorted.
+        let request = json!({"verb": "call", "path": path, "args": args.to_string()});
         let id = store
             .add_capability_notice(
-                capability,
+                &format!("call {path}"),
                 "2026-11-28",
                 50,
-                json!({ "capability": capability, "request": request }),
+                json!({ "request": request }),
             )
             .unwrap()
             .unwrap();
@@ -407,14 +398,14 @@ async fn card_only_never_granted_from_notice() {
         .await
         .unwrap()
         .iter()
-        .all(|g| !g.capability.starts_with("device:")));
+        .all(|g| !g.path.starts_with("/device/")));
     let id = ask(&app, "https://a.example/").await;
     app.answer_approval(&id, ApprovalAnswer::Deny(GrantScope::Once))
         .await
         .unwrap();
     // At the pending cap, the link is refused with no notice to grant.
     for i in 0..100 {
-        let req = json!([{"kind": "device", "op": "share", "args": {"text": format!("t{i}")}}]);
+        let req = json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "text": format!("t{i}")}}]);
         let verdict = app
             .with_agent(async |a: &Agent| gate(a, &format!("t{i}"), req).await)
             .await
@@ -422,7 +413,8 @@ async fn card_only_never_granted_from_notice() {
         assert_eq!(verdict["verdict"], "ask", "{i}: {verdict}");
     }
     // Over the cap, a share's gate is refused, with no notice.
-    let req = json!([{"kind": "device", "op": "share", "args": {"text": "over"}}]);
+    let req =
+        json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "text": "over"}}]);
     let over = app
         .with_agent(async |a: &Agent| gate(a, "t100", req).await)
         .await
@@ -444,12 +436,8 @@ async fn card_only_never_granted_from_notice() {
         .await
         .unwrap();
     assert!(share.unwrap_err().starts_with("CapabilityRequired"));
-    for capability in ["device:intents.open", "device:share"] {
-        assert_eq!(
-            notices_for(&app, capability).await,
-            (1, false),
-            "{capability}"
-        );
+    for path in ["/device/open", "/device/share"] {
+        assert_eq!(notices_for(&app, path).await, (1, false), "{path}");
     }
     assert!(opened(&device).is_empty());
     stop(app).await;

@@ -10,7 +10,7 @@
 // Rust owns the configuration and every check (plan 2e Tasks 3 and 4): `mcp_config` lists the servers that are on and
 // not waiting for a token or a sign-in, with the token's placeholder in their headers (and `auth: "oauth"` for a server
 // the user signed in to, whose 401s ask `mcp_unauthorized`, Phase 5 Task 11); Rust's egress checks each `tools/call` as
-// `mcp:<server>/<tool>` with the call's own arguments and decides whether it runs without asking from the server's
+// `call /mcp/<server>/<tool>` with the call's own arguments and decides whether it runs without asking from the server's
 // `tools/list` answer as Rust saw it. Each tool also declares that capability, so a direct call asks on its card at the
 // gate. `mcp_status` reports each connection's state for Settings and the Inbox, display only.
 //
@@ -20,7 +20,7 @@
 import { ToolTask, defineExtension, hook, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
-import { declareCapabilities, undeclareCapabilities } from "../../approvals.ts";
+import { declareCapabilities, mcpRequest, undeclareCapabilities } from "../../approvals.ts";
 import { installRuntimeExtension, uninstallRuntimeExtension } from "../../extensions.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
@@ -114,7 +114,7 @@ function forgetTools(s: Server, keep: ReadonlySet<string> = new Set()): void {
 
 /**
  * Installs (or reinstalls in place) server `s`'s extension with its connection's last tool list: each tool stamped
- * `mcp-http` and declaring `mcp:<server>/<tool>` with the call's arguments. Tools it no longer lists are undeclared and
+ * `mcp-http` and declaring `call /mcp/<server>/<tool>` with the call's arguments. Tools it no longer lists are undeclared and
  * gone. Nothing changes when the list and instructions are the ones installed.
  */
 function install(s: Server): void {
@@ -139,7 +139,7 @@ function install(s: Server): void {
   for (const r of registrations) {
     const tool = c.tools.find(t => names.get(t.name) === r.name)!.name;
     toolOwners.set(r.name, { ext: MCP_EXT, ver: pkg.version });
-    declareCapabilities(r.name, args => [{ kind: "mcp", server, tool, args }]);
+    declareCapabilities(r.name, args => [mcpRequest(server, tool, args)]);
   }
   const ext: Extension = {
     name: mcpNamespace(server),

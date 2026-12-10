@@ -18,7 +18,7 @@ use std::time::Duration;
 use common::within;
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::policy::{AuditRecord, PolicyStore};
 use serde_json::{json, Value};
@@ -140,17 +140,19 @@ fn audit_all(dir: &std::path::Path) -> Vec<AuditRecord> {
 /// Allows `net:<origin>` `Always`, as the user would in Settings. An origin no grant can name
 /// (a host with a trailing dot is not canonical) is skipped: it can only ask.
 fn allow_always(agent: &Agent, origin: &str) {
-    let set = agent.grants().set(GrantSpec {
-        capability: common::net(origin),
-        target: Target::Any,
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    });
+    let set = common::set_origin(&agent.grants(), origin, Mode::Allow, GrantScope::Always);
     match set {
         Ok(_) => {}
         Err(e) if origin.contains(".:") => assert!(e.to_string().contains("not canonical"), "{e}"),
         Err(e) => panic!("{origin}: {e}"),
     }
+}
+
+/// Whether audit row detail `d` names a request on `origin` (its `path` under the origin's).
+fn on(d: &Value, origin: &str) -> bool {
+    d["path"]
+        .as_str()
+        .is_some_and(|p| p.starts_with(common::net(origin).as_str()))
 }
 
 /// The rows of `kind` among `rows`, as their detail JSON.
@@ -214,7 +216,7 @@ async fn ssrf_forms_blocked() {
     for (i, (url, origin)) in forms.iter().enumerate() {
         // Direct, from a hook (no live call).
         let r = probe.get(url, None).await;
-        let want = format!("CapabilityRequired: net:{origin} GET ");
+        let want = format!("CapabilityRequired: read {}", common::net(origin));
         assert!(
             r.as_ref().is_err_and(|e| e.starts_with(&want)),
             "{url}: {r:?}"
@@ -228,10 +230,7 @@ async fn ssrf_forms_blocked() {
             r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
             "{url}: {r:?}"
         );
-        assert_eq!(
-            card.request.capability().to_string(),
-            format!("net:{origin}")
-        );
+        assert_eq!(card.request.path().family_root(), common::net(&origin));
         assert!(!card.local_network, "{url}: {card:?}");
         // A redirect hop from an allowed origin, from a hook and from a tool: the tool's card
         // is the local-network one, pinned to the address.
@@ -249,10 +248,7 @@ async fn ssrf_forms_blocked() {
             r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
             "{hop}: {r:?}"
         );
-        assert_eq!(
-            card.request.capability().to_string(),
-            format!("net:{origin}")
-        );
+        assert_eq!(card.request.path().family_root(), common::net(&origin));
         assert!(card.local_network, "{hop}: {card:?}");
         assert!(
             card.description
@@ -267,16 +263,15 @@ async fn ssrf_forms_blocked() {
     // Two refusals and two cards per spelling, under the origin it means.
     for (_, origin) in &forms {
         let spellings = forms.iter().filter(|(_, o)| o == origin).count();
-        let cap = json!(format!("net:{origin}"));
         let required = details(&rows, "CapabilityRequired");
         assert_eq!(
-            required.iter().filter(|d| d["capability"] == cap).count(),
+            required.iter().filter(|d| on(d, origin)).count(),
             2 * spellings,
             "{origin}: {required:?}"
         );
         let asked = details(&rows, "ApprovalRequested");
         assert_eq!(
-            asked.iter().filter(|d| d["capability"] == cap).count(),
+            asked.iter().filter(|d| on(d, origin)).count(),
             2 * spellings,
             "{origin}: {asked:?}"
         );
@@ -723,8 +718,9 @@ async fn https_to_http_downgrade_carded_per_hop() {
     let down = format!("{GRANTED}/down");
     let r = probe.get(&down, None).await;
     assert!(
-        r.as_ref()
-            .is_err_and(|e| e.starts_with(&format!("CapabilityRequired: net:{PLAIN} GET "))),
+        r.as_ref().is_err_and(
+            |e| e.starts_with(&format!("CapabilityRequired: read {}", common::net(PLAIN)))
+        ),
         "{r:?}"
     );
     probe.no_cards();
@@ -735,10 +731,7 @@ async fn https_to_http_downgrade_carded_per_hop() {
         r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
         "{r:?}"
     );
-    assert_eq!(
-        card.request.capability().to_string(),
-        format!("net:{PLAIN}")
-    );
+    assert_eq!(card.request.path().family_root(), common::net(PLAIN));
     assert!(plain_srv.requests().is_empty());
     // Allowed once: this call's hop goes; the next call asks again.
     for _ in 0..2 {
@@ -746,26 +739,22 @@ async fn https_to_http_downgrade_carded_per_hop() {
             .get_carded(&down, ApprovalAnswer::Allow(GrantScope::Once))
             .await;
         assert_eq!(r, Ok((format!("{PLAIN}/x"), "ok".to_string())));
-        assert_eq!(
-            card.request.capability().to_string(),
-            format!("net:{PLAIN}")
-        );
+        assert_eq!(card.request.path().family_root(), common::net(PLAIN));
     }
     assert_eq!(plain_srv.requests().len(), 2);
     assert_eq!(secure.requests().len(), 4);
     let (_dir, rows) = probe.close().await;
-    let cap = json!(format!("net:{PLAIN}"));
     assert_eq!(
         details(&rows, "ApprovalRequested")
             .iter()
-            .filter(|d| d["capability"] == cap)
+            .filter(|d| on(d, PLAIN))
             .count(),
         3
     );
     assert_eq!(
         details(&rows, "CapabilityRequired")
             .iter()
-            .filter(|d| d["capability"] == cap)
+            .filter(|d| on(d, PLAIN))
             .count(),
         1
     );

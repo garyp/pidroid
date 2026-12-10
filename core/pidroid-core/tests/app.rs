@@ -638,60 +638,43 @@ async fn panicking_resume_settles_and_frees_the_flight() {
 /// start.
 #[tokio::test]
 async fn revoke_prefix_covers_the_tree() {
-    use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
-    use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+    use pidroid_core::broker::capability::Mode;
+    use pidroid_core::broker::path::{self, Match, Verb};
+    use pidroid_core::broker::{GrantScope, GrantSpec};
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    let read = Capability::Fs {
-        mount: Mount::Shared,
-        op: FsOp::Read,
+    let grant = |verb: Verb, vfs: &str, matching: Match| GrantSpec {
+        matching,
+        ..common::spec(
+            verb,
+            path::fs(vfs).unwrap(),
+            Mode::Allow,
+            GrantScope::Always,
+        )
     };
-    let write = Capability::Fs {
-        mount: Mount::Shared,
-        op: FsOp::Write,
-    };
-    let grant = |capability: &Capability, target: Target| GrantSpec {
-        capability: capability.clone(),
-        target,
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    };
-    let prefix = |p: &str| Target::FsPrefix(p.into());
     for spec in [
-        grant(&read, prefix("/shared/docs")),
-        grant(&read, prefix("/shared/docs/sub")),
-        grant(
-            &read,
-            Target::Exact(Params::Fs {
-                path: "/shared/docs/a.txt".into(),
-            }),
-        ),
-        grant(&read, prefix("/shared/docsx")),
-        grant(&write, prefix("/shared/docs")),
+        grant(Verb::Read, "/shared/docs", Match::Prefix),
+        grant(Verb::Read, "/shared/docs/sub", Match::Prefix),
+        grant(Verb::Read, "/shared/docs/a.txt", Match::Exact),
+        grant(Verb::Read, "/shared/docsx", Match::Prefix),
+        grant(Verb::Write, "/shared/docs", Match::Prefix),
     ] {
         app.grant(spec).await.unwrap();
     }
-    assert_eq!(app.revoke_prefix(&read, "/shared/docs").await.unwrap(), 3);
-    assert_eq!(app.revoke_prefix(&write, "/shared/docs").await.unwrap(), 1);
+    let docs = path::fs("/shared/docs").unwrap();
+    assert_eq!(app.revoke_prefix(Verb::Read, &docs).await.unwrap(), 3);
+    assert_eq!(app.revoke_prefix(Verb::Write, &docs).await.unwrap(), 1);
     let left = app
         .with_agent(async |a| a.grants().list().unwrap())
         .await
         .unwrap();
     let left: Vec<_> = left
         .iter()
-        .filter(|g| {
-            matches!(
-                g.capability,
-                Capability::Fs {
-                    mount: Mount::Shared,
-                    ..
-                }
-            )
-        })
-        .map(|g| g.target.clone())
+        .filter(|g| g.path.as_str().starts_with("/fs/shared"))
+        .map(|g| (g.path.as_str().to_string(), g.matching))
         .collect();
-    assert_eq!(left, vec![prefix("/shared/docsx")]);
+    assert_eq!(left, vec![("/fs/shared/docsx".to_string(), Match::Prefix)]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -701,57 +684,45 @@ async fn revoke_prefix_covers_the_tree() {
 /// write at or below the tree.
 #[tokio::test]
 async fn shared_tree_grants_follow_registration() {
-    use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-    use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+    use pidroid_core::broker::capability::Mode;
+    use pidroid_core::broker::path::{self, Match, Verb};
+    use pidroid_core::broker::{GrantScope, GrantSpec};
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    let cap = |op| Capability::Fs {
-        mount: Mount::Shared,
-        op,
+    let spec = |verb: Verb, vfs: &str, matching: Match| GrantSpec {
+        matching,
+        ..common::spec(
+            verb,
+            path::fs(vfs).unwrap(),
+            Mode::Allow,
+            GrantScope::Always,
+        )
     };
     let shared_grants = || async {
-        let mut v: Vec<(Capability, Target)> = app
+        let mut v: Vec<(Verb, String, Match)> = app
             .with_agent(async |a| a.grants().list().unwrap())
             .await
             .unwrap()
             .into_iter()
-            .filter(|g| {
-                matches!(
-                    g.capability,
-                    Capability::Fs {
-                        mount: Mount::Shared,
-                        ..
-                    }
-                )
-            })
-            .map(|g| (g.capability, g.target))
+            .filter(|g| g.path.as_str().starts_with("/fs/shared"))
+            .map(|g| (g.verb, g.path.as_str().to_string(), g.matching))
             .collect();
-        v.sort_by_key(|(c, t)| format!("{c} {t:?}"));
+        v.sort_by_key(|(v, p, m)| format!("{v} {p} {m:?}"));
         v
     };
     // Left over from an earlier tree named `docs`.
-    app.grant(GrantSpec {
-        capability: cap(FsOp::Write),
-        target: Target::FsPrefix("/shared/docs/sub".into()),
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    })
-    .await
-    .unwrap();
-    let read = (cap(FsOp::Read), Target::FsPrefix("/shared/docs".into()));
+    app.grant(spec(Verb::Write, "/shared/docs/sub", Match::Prefix))
+        .await
+        .unwrap();
+    let read = (Verb::Read, "/fs/shared/docs".to_string(), Match::Prefix);
     app.add_shared_tree("docs").await.unwrap();
     assert_eq!(shared_grants().await, vec![read.clone()]);
     // A re-pick of the registered tree keeps what the user granted since.
-    let write = (cap(FsOp::Write), Target::FsPrefix("/shared/docs".into()));
-    app.grant(GrantSpec {
-        capability: write.0.clone(),
-        target: write.1.clone(),
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    })
-    .await
-    .unwrap();
+    let write = (Verb::Write, "/fs/shared/docs".to_string(), Match::Prefix);
+    app.grant(spec(Verb::Write, "/shared/docs", Match::Prefix))
+        .await
+        .unwrap();
     let id = app.add_shared_tree("docs").await.unwrap();
     let kept = shared_grants().await;
     assert!(kept.contains(&write), "{kept:?}");
@@ -764,16 +735,9 @@ async fn shared_tree_grants_follow_registration() {
     assert_eq!(shared_grants().await, vec![]);
     // Kotlin registered `docs` again, but the process died before Rust granted it; a write grant
     // inside it was left behind somehow. The next add finds no read grant, so it is fresh.
-    app.grant(GrantSpec {
-        capability: cap(FsOp::Write),
-        target: Target::Exact(pidroid_core::broker::capability::Params::Fs {
-            path: "/shared/docs/a.txt".into(),
-        }),
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
-    })
-    .await
-    .unwrap();
+    app.grant(spec(Verb::Write, "/shared/docs/a.txt", Match::Exact))
+        .await
+        .unwrap();
     app.add_shared_tree("docs").await.unwrap();
     assert_eq!(shared_grants().await, vec![read]);
     within("shutdown", app.shutdown()).await.unwrap();

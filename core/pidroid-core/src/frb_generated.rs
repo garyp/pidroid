@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -757925394;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1838860021;
 
 // Section: executor
 
@@ -153,49 +153,6 @@ fn wire__crate__ui__api__approval__answer_approval_impl(
                     (move || async move {
                         let output_ok = crate::ui::api::approval::answer_approval(
                             api_id, api_allow, api_scope, api_reach,
-                        )
-                        .await?;
-                        std::result::Result::Ok(output_ok)
-                    })()
-                    .await,
-                )
-            }
-        },
-    )
-}
-fn wire__crate__ui__api__approval__answer_calendar_approval_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "answer_calendar_approval",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_id = <String>::sse_decode(&mut deserializer);
-            let api_scope = <crate::ui::api::types::UiScope>::sse_decode(&mut deserializer);
-            let api_calendar_ids = <Vec<String>>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| async move {
-                transform_result_sse::<_, crate::ui::api::UiError>(
-                    (move || async move {
-                        let output_ok = crate::ui::api::approval::answer_calendar_approval(
-                            api_id,
-                            api_scope,
-                            api_calendar_ids,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -3349,20 +3306,6 @@ impl SseDecode for Vec<crate::ui::api::types::UiAuthMethod> {
     }
 }
 
-impl SseDecode for Vec<crate::ui::api::types::UiCalendarChoice> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(<crate::ui::api::types::UiCalendarChoice>::sse_decode(
-                deserializer,
-            ));
-        }
-        return ans_;
-    }
-}
-
 impl SseDecode for Vec<crate::ui::api::types::UiCapabilityChange> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3952,8 +3895,6 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_domainLabel = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
-        let mut var_calendars =
-            <Vec<crate::ui::api::types::UiCalendarChoice>>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
@@ -3974,7 +3915,6 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             domain_label: var_domainLabel,
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
-            calendars: var_calendars,
         };
     }
 }
@@ -4039,24 +3979,6 @@ impl SseDecode for crate::ui::api::types::UiBudget {
             limit_bytes: var_limitBytes,
             budget_line: var_budgetLine,
             usage_json: var_usageJson,
-        };
-    }
-}
-
-impl SseDecode for crate::ui::api::types::UiCalendarChoice {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_id = <String>::sse_decode(deserializer);
-        let mut var_name = <String>::sse_decode(deserializer);
-        let mut var_account = <String>::sse_decode(deserializer);
-        let mut var_selected = <bool>::sse_decode(deserializer);
-        let mut var_freeBusy = <bool>::sse_decode(deserializer);
-        return crate::ui::api::types::UiCalendarChoice {
-            id: var_id,
-            name: var_name,
-            account: var_account,
-            selected: var_selected,
-            free_busy: var_freeBusy,
         };
     }
 }
@@ -4318,20 +4240,30 @@ impl SseDecode for crate::ui::api::types::UiGrant {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <i64>::sse_decode(deserializer);
-        let mut var_capability = <String>::sse_decode(deserializer);
-        let mut var_target = <String>::sse_decode(deserializer);
+        let mut var_verb = <String>::sse_decode(deserializer);
+        let mut var_path = <String>::sse_decode(deserializer);
+        let mut var_matching = <String>::sse_decode(deserializer);
+        let mut var_sentence = <String>::sse_decode(deserializer);
+        let mut var_status = <String>::sse_decode(deserializer);
         let mut var_mode = <String>::sse_decode(deserializer);
         let mut var_scope = <String>::sse_decode(deserializer);
         let mut var_expiresMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_conversation = <Option<String>>::sse_decode(deserializer);
+        let mut var_label = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiGrant {
             id: var_id,
-            capability: var_capability,
-            target: var_target,
+            verb: var_verb,
+            path: var_path,
+            matching: var_matching,
+            sentence: var_sentence,
+            status: var_status,
             mode: var_mode,
             scope: var_scope,
             expires_ms: var_expiresMs,
+            conversation: var_conversation,
+            label: var_label,
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
         };
@@ -4611,7 +4543,7 @@ impl SseDecode for crate::ui::api::types::UiNotice {
         let mut var_kind = <String>::sse_decode(deserializer);
         let mut var_title = <String>::sse_decode(deserializer);
         let mut var_body = <String>::sse_decode(deserializer);
-        let mut var_capability = <Option<String>>::sse_decode(deserializer);
+        let mut var_request = <Option<String>>::sse_decode(deserializer);
         let mut var_extension_ = <Option<String>>::sse_decode(deserializer);
         let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
@@ -4623,7 +4555,7 @@ impl SseDecode for crate::ui::api::types::UiNotice {
             kind: var_kind,
             title: var_title,
             body: var_body,
-            capability: var_capability,
+            request: var_request,
             extension: var_extension_,
             conversation_id: var_conversationId,
             uses_keys: var_usesKeys,
@@ -5162,98 +5094,92 @@ fn pde_ffi_dispatcher_primary_impl(
         3 => {
             wire__crate__ui__api__approval__answer_approval_impl(port, ptr, rust_vec_len, data_len)
         }
-        4 => wire__crate__ui__api__approval__answer_calendar_approval_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        5 => {
+        4 => {
             wire__crate__ui__api__answer_extension_proposal_impl(port, ptr, rust_vec_len, data_len)
         }
-        6 => wire__crate__ui__api__answer_skill_proposal_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__ui__api__anytype_approval_done_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__ui__api__anytype_find_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__ui__api__approve_package_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__ui__api__approve_skill_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__ui__api__budget_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__ui__api__configure_conversation_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__ui__api__default_agent_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__ui__api__delete_custom_provider_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__ui__api__delete_skill_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__ui__api__dismiss_notice_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__ui__api__export_markdown_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__ui__api__extensions_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__ui__api__fetch_provider_models_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__ui__api__finish_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__ui__api__grant_from_notice_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__ui__api__grants_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__ui__api__has_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__ui__api__import_attachment_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__ui__api__import_skill_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__ui__api__instructions_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__ui__api__load_earlier_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__ui__api__mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__ui__api__media_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__ui__api__models_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__ui__api__new_conversation_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__ui__api__open_conversation_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__ui__api__open_link_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__ui__api__pin_surface_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__ui__api__prompt_templates_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__ui__api__providers_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__ui__api__reconnect_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__ui__api__remove_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        41 => {
+        5 => wire__crate__ui__api__answer_skill_proposal_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__ui__api__anytype_approval_done_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__ui__api__anytype_find_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__ui__api__approve_package_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__ui__api__approve_skill_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__ui__api__budget_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__ui__api__configure_conversation_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__ui__api__default_agent_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__ui__api__delete_custom_provider_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__ui__api__delete_skill_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__ui__api__dismiss_notice_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__ui__api__export_markdown_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__ui__api__extensions_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__ui__api__fetch_provider_models_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__ui__api__finish_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__ui__api__grant_from_notice_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__ui__api__grants_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__ui__api__has_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__ui__api__import_attachment_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__ui__api__import_skill_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__ui__api__instructions_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__ui__api__load_earlier_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__ui__api__mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__ui__api__media_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__ui__api__models_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__ui__api__new_conversation_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__ui__api__open_conversation_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__ui__api__open_link_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__ui__api__pin_surface_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__ui__api__prompt_templates_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__ui__api__providers_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__ui__api__reconnect_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__ui__api__remove_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        40 => {
             wire__crate__ui__api__remove_provider_credential_impl(port, ptr, rust_vec_len, data_len)
         }
-        42 => wire__crate__ui__api__remove_secret_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__ui__api__restore_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__ui__api__retry_conversation_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__ui__api__retry_notice_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__ui__api__review_skill_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__ui__api__revoke_grant_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__ui__api__save_anytype_server_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__ui__api__save_custom_provider_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__ui__api__save_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__ui__api__secrets_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__ui__api__set_budget_limits_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__ui__api__set_conversation_meta_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__ui__api__set_default_agent_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__ui__api__set_mcp_read_only_auto_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__ui__api__sign_out_mcp_server_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__ui__api__start_mcp_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__ui__api__stop_turn_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        41 => wire__crate__ui__api__remove_secret_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__ui__api__restore_preupdate_copy_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__ui__api__retry_conversation_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__ui__api__retry_notice_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__ui__api__review_skill_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__ui__api__revoke_grant_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__ui__api__save_anytype_server_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__ui__api__save_custom_provider_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__ui__api__save_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__ui__api__secrets_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__ui__api__set_budget_limits_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__ui__api__set_conversation_meta_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__ui__api__set_default_agent_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__ui__api__set_mcp_read_only_auto_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__ui__api__set_skill_on_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__ui__api__sign_out_mcp_server_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__ui__api__skills_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__ui__api__start_mcp_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__ui__api__start_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__ui__api__stop_turn_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        70 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        82 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__ui__api__watch_mcp_servers_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__ui__api__watch_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__ui__api__watch_skill_problems_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__ui__api__watch_skills_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5266,9 +5192,9 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        12 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__ui__api__cancel_mcp_sign_in_start_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__ui__api__cancel_sign_in_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5367,7 +5293,6 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.domain_label.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
-            self.calendars.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5472,30 +5397,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiBudget>
     for crate::ui::api::types::UiBudget
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiBudget {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiCalendarChoice {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.id.into_into_dart().into_dart(),
-            self.name.into_into_dart().into_dart(),
-            self.account.into_into_dart().into_dart(),
-            self.selected.into_into_dart().into_dart(),
-            self.free_busy.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::ui::api::types::UiCalendarChoice
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiCalendarChoice>
-    for crate::ui::api::types::UiCalendarChoice
-{
-    fn into_into_dart(self) -> crate::ui::api::types::UiCalendarChoice {
         self
     }
 }
@@ -5849,11 +5750,16 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiGrant {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.id.into_into_dart().into_dart(),
-            self.capability.into_into_dart().into_dart(),
-            self.target.into_into_dart().into_dart(),
+            self.verb.into_into_dart().into_dart(),
+            self.path.into_into_dart().into_dart(),
+            self.matching.into_into_dart().into_dart(),
+            self.sentence.into_into_dart().into_dart(),
+            self.status.into_into_dart().into_dart(),
             self.mode.into_into_dart().into_dart(),
             self.scope.into_into_dart().into_dart(),
             self.expires_ms.into_into_dart().into_dart(),
+            self.conversation.into_into_dart().into_dart(),
+            self.label.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
         ]
@@ -6186,7 +6092,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiNotice {
             self.kind.into_into_dart().into_dart(),
             self.title.into_into_dart().into_dart(),
             self.body.into_into_dart().into_dart(),
-            self.capability.into_into_dart().into_dart(),
+            self.request.into_into_dart().into_dart(),
             self.extension.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
@@ -7076,16 +6982,6 @@ impl SseEncode for Vec<crate::ui::api::types::UiAuthMethod> {
     }
 }
 
-impl SseEncode for Vec<crate::ui::api::types::UiCalendarChoice> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::ui::api::types::UiCalendarChoice>::sse_encode(item, serializer);
-        }
-    }
-}
-
 impl SseEncode for Vec<crate::ui::api::types::UiCapabilityChange> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7542,7 +7438,6 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Option<String>>::sse_encode(self.domain_label, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
-        <Vec<crate::ui::api::types::UiCalendarChoice>>::sse_encode(self.calendars, serializer);
     }
 }
 
@@ -7591,17 +7486,6 @@ impl SseEncode for crate::ui::api::types::UiBudget {
         <Option<i64>>::sse_encode(self.limit_bytes, serializer);
         <String>::sse_encode(self.budget_line, serializer);
         <String>::sse_encode(self.usage_json, serializer);
-    }
-}
-
-impl SseEncode for crate::ui::api::types::UiCalendarChoice {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.id, serializer);
-        <String>::sse_encode(self.name, serializer);
-        <String>::sse_encode(self.account, serializer);
-        <bool>::sse_encode(self.selected, serializer);
-        <bool>::sse_encode(self.free_busy, serializer);
     }
 }
 
@@ -7764,11 +7648,16 @@ impl SseEncode for crate::ui::api::types::UiGrant {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i64>::sse_encode(self.id, serializer);
-        <String>::sse_encode(self.capability, serializer);
-        <String>::sse_encode(self.target, serializer);
+        <String>::sse_encode(self.verb, serializer);
+        <String>::sse_encode(self.path, serializer);
+        <String>::sse_encode(self.matching, serializer);
+        <String>::sse_encode(self.sentence, serializer);
+        <String>::sse_encode(self.status, serializer);
         <String>::sse_encode(self.mode, serializer);
         <String>::sse_encode(self.scope, serializer);
         <Option<i64>>::sse_encode(self.expires_ms, serializer);
+        <Option<String>>::sse_encode(self.conversation, serializer);
+        <Option<String>>::sse_encode(self.label, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
     }
@@ -7954,7 +7843,7 @@ impl SseEncode for crate::ui::api::types::UiNotice {
         <String>::sse_encode(self.kind, serializer);
         <String>::sse_encode(self.title, serializer);
         <String>::sse_encode(self.body, serializer);
-        <Option<String>>::sse_encode(self.capability, serializer);
+        <Option<String>>::sse_encode(self.request, serializer);
         <Option<String>>::sse_encode(self.extension, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);

@@ -10,7 +10,7 @@ const schemaPath = path.join(root, "../core/schema/capabilities.schema.json");
 const out = process.argv[2] ?? path.join(root, "src/generated/capabilities.d.ts");
 
 const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
-const ts = await compile(schema, "CapabilityRequest", {
+const ts = await compile(schema, "Request", {
   bannerComment:
     "/* Generated from core/schema/capabilities.schema.json by `npm run gen:types`. Do not edit. */",
   cwd: path.dirname(schemaPath),

@@ -1,0 +1,1 @@
+{"verb": "call", "path": "/net/https/example.a/v1/items", "args": {"method": "post", "url": "https://a.example/v1/items?q=1"}}

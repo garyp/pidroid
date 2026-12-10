@@ -36,15 +36,19 @@ const pkg = JSON.parse(fs.readFileSync("src/builtins/web-fetch/package.json", "u
 
 // The declaration comes from the manifest, as an installed extension's does (`fillRequests`), not from code.
 test("declares_exact_get", () => {
-  assert.deepEqual(pkg.pidroid.capabilities, { web_fetch: [{ kind: "net", method: "GET", url: "{args.url}" }] });
+  assert.deepEqual(pkg.pidroid.capabilities, { web_fetch: [{ verb: "read", url: "{args.url}" }] });
   assert.equal(m.declarationOf("web_fetch"), undefined, "nothing declares it in code");
   m.installBuiltin({ install: () => {} }, "web-fetch", pkg, m.WebFetch);
   const declare = m.declarationOf("web_fetch").declare;
   assert.deepEqual(declare({ url: "https://Example.com:443/a b?q=1#f" }, "/workspace"), [
-    { kind: "net", origin: "https://example.com", method: "GET", url: "https://example.com/a%20b?q=1#f" },
+    {
+      verb: "read",
+      path: "/net/https/com.example/a%20b",
+      args: { method: "GET", url: "https://example.com/a%20b?q=1#f" },
+    },
   ]);
   assert.deepEqual(declare({ url: "http://10.0.0.1:8080/x" }, "/workspace"), [
-    { kind: "net", origin: "http://10.0.0.1:8080", method: "GET", url: "http://10.0.0.1:8080/x" },
+    { verb: "read", path: "/net/http:8080/10.0.0.1/x", args: { method: "GET", url: "http://10.0.0.1:8080/x" } },
   ]);
   // Not a URL, or not http(s): nothing declared, and the tool refuses it.
   assert.deepEqual(declare({ url: "not a url" }, "/workspace"), []);

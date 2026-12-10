@@ -314,7 +314,7 @@ defineTool({
 
 Every side effect of a tool is a host call that the core checks against the user's grants. Declaring what a tool's calls use lets PiDroid ask the user *before* the call runs, on a card that shows the concrete parameters:
 
-1. Each tool declares the capabilities it needs, in the `pidroid.capabilities` field of the extension's `package.json`, with concrete parameters: method and URL for `net`, path and operation for `fs`, operation and arguments for `device`.
+1. Each tool declares the requests its calls make, in the `pidroid.capabilities` field of the extension's `package.json`: a verb (`read`, `write` or `call`) on a path, with concrete parameters (a URL for the network, a file path for files, arguments for a device action or an MCP tool).
 2. The approvals gate (a `beforeTool` hook installed before every extension) asks the core whether these are covered, before `execute()` runs.
 3. If the user must be asked, the call parks on a Durable signal. Only the core delivers it, after the user answers on the trusted approval card.
 4. The answer creates a grant for exactly the parameters on the card, once, for an hour, or always.
@@ -322,45 +322,45 @@ Every side effect of a tool is a host call that the core checks against the user
 6. On wake, Durable runs the hooks again, then `execute()` once.
 7. Requests your tool makes while running need no approval code. Pass the call's signal to them (fetch(url, { signal: context.abortSignal })): a request PiDroid has not allowed then shows the user an approval card, including one per redirect, and waits for the answer. Allow lets it proceed; Deny makes it fail with CapabilityDenied. A request without the signal is not part of any call and fails with CapabilityRequired. While every running tool call waits on a card (its own request's or a nested call's), PiDroid counts the run as idle and may stop in the background until the user answers. If PiDroid stops while a request waits, a tool marked replay: "safe" runs again from the start and its identical request reuses the answer; other tools end interrupted. Declare what you know in advance in pidroid.capabilities: its card comes before your tool runs.
 
-Declarations are lists of capability requests per tool, keyed by the tool's name (one of the extension's own tools):
+Declarations are lists of request templates per tool, keyed by the tool's name (one of the extension's own tools):
 
 ```json
 "pidroid": {
   "capabilities": {
     "save_page": [
-      { "kind": "net", "method": "GET", "url": "{args.url}" },
-      { "kind": "fs", "op": "write", "path": "{args.path}" }
+      { "verb": "read", "url": "{args.url}" },
+      { "verb": "write", "file": "{args.path}" }
     ],
-    "share_file": [{ "kind": "device", "op": "share", "args": { "path": "{args.path}" } }]
+    "share_file": [{ "verb": "call", "path": "/device/share", "args": { "op": "share", "path": "{args.path}" } }]
   }
 }
 ```
 
-Each request has the shape in the table below, with these rules:
+A template is `{ verb, path | file | url, args? }`: a verb and exactly one of `path`, `file` or `url`, with these rules:
 
-- **Placeholders.** A string value that is exactly `"{args.<key>}"` (key: letters, digits and `_`) is replaced by that top-level string argument of the call. A device request's top-level `args` values may be placeholders too. A placeholder must be the whole value (`"/files/{args.name}"` is refused), and `kind`, `mount` and `op` cannot be placeholders.
-- **`fs`:** `path` is resolved like the file tools resolve it (relative to the working directory). `mount` may be left out: it is the mount the path is under.
-- **`net`:** `url` is normalized and must be `http` or `https`. `origin` may be left out: it is the URL's origin. A `method` needs a `url`.
-- **Literal values are checked at install**, the same way the core checks a request: a path must be absolute and inside its mount, a URL on its origin, a name made of letters, digits, `.`, `_` and `-`.
-- **Unfillable requests are dropped.** A missing or non-string argument, a non-http(s) URL or a path outside every mount drops that request. The call then runs without it, and the request asks on the call's card when the tool makes it (step 7).
+- **Placeholders.** A string value that is exactly `"{args.<key>}"` (key: letters, digits and `_`) is replaced by that top-level string argument of the call. The top-level values of `args` may be placeholders too. A placeholder must be the whole value (`"/files/{args.name}"` is refused), and `verb` cannot be one.
+- **`file`:** a file path, resolved like the file tools resolve it (relative to the working directory), then turned into its `/fs/<mount>/…` path. It takes no `args`.
+- **`url`:** an `http` or `https` URL, normalized. It becomes the page's `/net/…` path with `{ method, url }` as its arguments. `method` may be given (default `GET`); a `GET` or `HEAD` is a `read`, any other method a `call`. It takes no `args`.
+- **`path`:** a request path written out: `/mcp/<server>/<tool>`, `/model/<provider>`, `/ui/surfaces`, or a device source such as `/device/share` (its `args` name the action as `op`).
+- **Literal values are checked at install**, the same way the core checks a request: a path must be canonical, a file inside a mount, a URL `http` or `https`, a device action one the source declares.
+- **Unfillable requests are dropped.** A missing or non-string argument, a non-http(s) URL or a file outside every mount drops that request. The call then runs without it, and the request asks on the call's card when the tool makes it (step 7).
 
-The capability requests and their defaults:
+The request paths and their defaults:
 
-| Request | Capability | Default |
+| Request | Example | Default |
 |---|---|---|
-| `{ kind: "fs", mount?, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/extensions` read allow; `/inbox` write, `/resources` write and `/extensions` write denied |
-| `{ kind: "net", origin?, method?, url? }` | `net:<origin>` | ask |
-| `{ kind: "device", op, args? }` | `device:<op>` | `share`, `intents.open` ask; `notify.post` allow |
-| `{ kind: "surface" }` | `surface:write` | allow |
-| `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider; other providers denied |
-| `{ kind: "secret", name }` | `secret:<name>:inject` | allow, toward that secret's own origins only |
-| `{ kind: "mcp", server, tool, args? }` | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
+| `{ verb: "read" \| "write", file }` | `read /fs/files/notes/a.md` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/extensions` read allow; `/inbox` write, `/resources` write and `/extensions` write denied |
+| `{ verb: "read" \| "call", url, method? }` | `read /net/https/com.example/page` | ask |
+| `{ verb: "call", path: "/device/<source>", args: { op, ... } }` | `call /device/share` | `/device/share`, `/device/open` ask; `/device/notify` allow |
+| `{ verb: "write", path: "/ui/surfaces" }` | `write /ui/surfaces` | allow |
+| `{ verb: "call", path: "/model/<provider>" }` | `call /model/anthropic` | allow for the configured provider; other providers denied |
+| `{ verb: "call", path: "/mcp/<server>/<tool>", args? }` | `call /mcp/docs/search` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
 
 A denied call ends `CapabilityDenied: <why>: <capability>`; tell the user, do not retry it. Declarations are intent, not enforcement: they decide when the user is asked, and the core still checks each host call.
 
 ### Model calls
 
-Tools and hooks call models through `api.models` (pi-ai's `Models`). The core applies the `model:<provider>` capability, the user's budget and the API key on every request; the key never enters the engine. Use the conversation's model unless the task needs another:
+Tools and hooks call models through `api.models` (pi-ai's `Models`). The core applies the `call /model/<provider>` request, the user's budget and the API key on every request; the key never enters the engine. Use the conversation's model unless the task needs another:
 
 ```typescript
 execute: async (args, api, context) => {

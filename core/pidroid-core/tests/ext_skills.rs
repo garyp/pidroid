@@ -223,14 +223,19 @@ async fn read_installed_extension_and_write_refused() {
     let mut results = results;
     results.sort();
     let v1_0 = String::from_utf8(index_ts("reader")).unwrap();
-    let denied = "<harness>\n[error] Tool call blocked: CapabilityDenied: Not allowed: fs:/extensions:write\n</harness>";
+    let denied = |file: &str| {
+        format!(
+            "<harness>\n[error] Tool call blocked: CapabilityDenied: Not allowed: write \
+             /fs/extensions/reader/1.1.0/{file}\n</harness>"
+        )
+    };
     let mut want = vec![
         // Both versions read, with no card.
         format!("{v1_0}// 1.1.0\n"),
         v1_0,
         // Writes are denied by default, with no card.
-        denied.to_string(),
-        denied.to_string(),
+        denied("index.ts"),
+        denied("x.md"),
         // `..` cannot climb out of the VFS; a symlink is refused.
         "<harness>\n[error] not inside a mount: \"/policy.db\"\n</harness>".to_string(),
         "<harness>\n[error] not inside a mount: \"/\"\n</harness>".to_string(),

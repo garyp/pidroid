@@ -336,92 +336,89 @@ impl Caller {
     }
 }
 
-/// The capabilities `SPEC` §7.3 allows with no grant, by name: each holds only within its rule
-/// (a secret toward its own origins, a configured model provider, an MCP tool the server marked
-/// read-only and the user pinned).
+/// The requests `SPEC` §7.3 allows with no grant, by name: each holds only within its rule
+/// (a configured model provider, an MCP tool the server marked read-only and the user pinned).
+/// A saved key toward its own origins needs no grant at all: it is no request.
 const ALLOWED_BY_DEFAULT: &[&str] = &[
-    "fs:/workspace:read",
-    "fs:/workspace:write",
-    "fs:/files:read",
-    "fs:/inbox:read",
-    "fs:/resources:read",
-    "fs:/extensions:read",
-    "secret:<name>:inject",
-    "surface:write",
-    "device:notify.post",
-    "model:<configured>",
-    "mcp:<pinned read-only>",
+    "read /fs/workspace",
+    "write /fs/workspace",
+    "read /fs/files",
+    "read /fs/inbox",
+    "read /fs/resources",
+    "read /fs/extensions",
+    "write /ui/surfaces",
+    "call /device/notify",
+    "call /model/<configured>",
+    "call /mcp/<pinned read-only>",
 ];
 
-/// One of each capability (every mount and op, every device op, a configured and an
+/// One of each request (every mount and verb, every device source, a configured and an
 /// unconfigured model, a pinned read-only and another MCP tool), named as in
 /// [`ALLOWED_BY_DEFAULT`], with its default under `d`.
 fn every_capability(
     d: &pidroid_core::broker::capability::Defaults,
 ) -> Vec<(String, pidroid_core::broker::capability::Mode)> {
-    use pidroid_core::broker::capability::{default_mode, Capability, DeviceOp, FsOp, Mount};
+    use pidroid_core::broker::capability::default_mode;
+    use pidroid_core::broker::path::Verb;
+    use pidroid_core::broker::Request;
     let mut out = Vec::new();
     for mount in [
-        Mount::Workspace,
-        Mount::Files,
-        Mount::Inbox,
-        Mount::Resources,
-        Mount::Extensions,
-        Mount::Shared,
+        "/workspace",
+        "/files",
+        "/inbox",
+        "/resources",
+        "/extensions",
+        "/shared",
     ] {
-        for op in [FsOp::Read, FsOp::Write] {
-            let c = Capability::Fs { mount, op };
-            out.push((c.to_string(), default_mode(&c, d)));
+        for verb in [Verb::Read, Verb::Write] {
+            let r = Request::fs(verb, mount).unwrap();
+            out.push((r.to_string(), default_mode(&r, d)));
         }
     }
-    let named = |name: &str, c: Capability| (name.to_string(), default_mode(&c, d));
+    let named = |name: &str, r: Request| (name.to_string(), default_mode(&r, d));
     out.push(named(
-        "net:<origin>",
-        Capability::Net {
-            origin: "https://a.test".into(),
-        },
+        "read /net/<origin>/",
+        Request::net("GET", "https://a.test/").unwrap(),
     ));
     out.push(named(
-        "secret:<name>:inject",
-        Capability::Secret { name: "k".into() },
+        "call /net/<origin>/",
+        Request::net("POST", "https://a.test/").unwrap(),
     ));
-    out.push(named("surface:write", Capability::Surface));
-    for op in [
-        DeviceOp::Share,
-        DeviceOp::NotifyPost,
-        DeviceOp::IntentsOpen,
-        DeviceOp::CalendarRead,
+    out.push(named("write /ui/surfaces", Request::surface()));
+    for (source, args) in [
+        ("share", json!({"op": "share", "text": "x"})),
+        ("notify", json!({"op": "post", "title": "t", "text": "x"})),
+        ("open", json!({"op": "open", "url": "https://example.com/"})),
     ] {
-        let c = Capability::Device { op };
-        out.push((c.to_string(), default_mode(&c, d)));
+        let r = Request::device(&format!("/device/{source}"), args).unwrap();
+        out.push((format!("call /device/{source}"), default_mode(&r, d)));
     }
     out.push(named(
-        "model:<configured>",
-        Capability::Model {
-            provider: "configured".into(),
-        },
+        "call /model/<configured>",
+        Request::model("configured").unwrap(),
     ));
     out.push(named(
-        "model:<unconfigured>",
-        Capability::Model {
-            provider: "unconfigured".into(),
-        },
+        "call /model/<unconfigured>",
+        Request::model("unconfigured").unwrap(),
+    ));
+    let none = serde_json::value::RawValue::from_string("{}".into()).unwrap();
+    out.push(named(
+        "call /mcp/<pinned read-only>",
+        Request::mcp("docs", "echo", &none).unwrap(),
     ));
     out.push(named(
-        "mcp:<pinned read-only>",
-        Capability::Mcp {
-            server: "docs".into(),
-            tool: "echo".into(),
-        },
-    ));
-    out.push(named(
-        "mcp:<other>",
-        Capability::Mcp {
-            server: "docs".into(),
-            tool: "write".into(),
-        },
+        "call /mcp/<other>",
+        Request::mcp("docs", "write", &none).unwrap(),
     ));
     out
+}
+
+/// The path root a case's kind's requests are under (`surface` calls are `/ui/…`).
+fn root_of(kind: &str) -> String {
+    match kind {
+        "surface" => "/ui/".into(),
+        k => format!("/{k}/"),
+    }
 }
 
 /// Server `docs`'s endpoint, rewritten to the scripted MCP server.
@@ -511,12 +508,12 @@ impl CapFixture {
             .unwrap();
         agent
             .grants()
-            .set(pidroid_core::broker::GrantSpec {
-                capability: common::net(GRANTED),
-                target: pidroid_core::broker::Target::Any,
-                mode: pidroid_core::broker::capability::Mode::Allow,
-                scope: pidroid_core::broker::GrantScope::Always,
-            })
+            .set(common::spec(
+                pidroid_core::broker::path::Verb::Read,
+                common::net(GRANTED),
+                pidroid_core::broker::capability::Mode::Allow,
+                pidroid_core::broker::GrantScope::Always,
+            ))
             .unwrap();
         let f = Self {
             dir,
@@ -899,7 +896,9 @@ fn audited(c: &Case, rows: &[pidroid_core::policy::AuditRecord]) -> bool {
     }
     rows.iter().any(|r| {
         (r.kind == "CapabilityDenied" || r.kind == "CapabilityRequired")
-            && r.detail.to_string().contains(&format!("{}:", c.kind))
+            && r.detail["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with(&root_of(c.kind)))
     })
 }
 
@@ -970,10 +969,10 @@ async fn capability_without_grant_per_kind() {
                         .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
                         .await
                         .unwrap();
-                    card.request.capability().to_string()
+                    card.request.path().to_string()
                 };
                 let (res, asked) = tokio::join!(f.host(c.name, args, c.buf.as_deref()), answer);
-                if !asked.starts_with(&format!("{}:", c.kind)) {
+                if !asked.starts_with(&root_of(c.kind)) {
                     failures.push(format!("{label}: the card asked for {asked}"));
                 }
                 res
@@ -1051,8 +1050,17 @@ async fn capability_without_grant_per_kind() {
         );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // F21: no call minted a grant.
-    assert_eq!(f.agent.grants().list().unwrap(), grants_before);
+    // F21: no call minted a grant. A card answered Deny once leaves only its deny lease (a
+    // `once` deny on the request's family root, ending with the call), never a lasting grant.
+    let lasting: Vec<_> = f
+        .agent
+        .grants()
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter(|g| !(g.scope == GrantScope::Once && g.mode == Mode::Deny))
+        .collect();
+    assert_eq!(lasting, grants_before);
     let CapFixture { dir, agent, .. } = f;
     common::within("close", agent.close()).await.unwrap();
     // The deny kinds and the refused allow kinds left their audit rows.

@@ -14,8 +14,9 @@ use common::test_config;
 use pidroid_core::a2ui::check_tool_view;
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Match, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::surfaces::MAX_SURFACE_BYTES;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind};
 use pidroid_core::waker::RecordingPlatform;
@@ -129,13 +130,13 @@ async fn write_row(dir: &Path, mode: Mode) -> UiItem {
     ));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app.grant(GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        target: Target::Any,
+        verb: Verb::Write,
+        path: path::parse("/fs/files").unwrap(),
+        matching: Match::Prefix,
         mode,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();

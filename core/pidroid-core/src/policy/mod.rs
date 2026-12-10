@@ -102,14 +102,11 @@ pub enum NoticeKind {
     /// ran; one while open, dismissed by a sign-in. `{server, need}`: a configured server's
     /// name, and `sign-in`, `sign-in-again` or `more-access` ([`crate::mcp::McpNeed`]).
     McpSignInNeeded,
-    /// An agent tried to read the calendar while Android's calendar permission was off (Phase 6
-    /// P18): at most one a local day, with no action button. `{}`.
-    CalendarAccessOff,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 15] = [
+    pub const ALL: [NoticeKind; 14] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -124,7 +121,6 @@ impl NoticeKind {
         Self::McpChanged,
         Self::AnytypeApprovalNeeded,
         Self::McpSignInNeeded,
-        Self::CalendarAccessOff,
     ];
 
     /// The stored name.
@@ -144,7 +140,6 @@ impl NoticeKind {
             Self::McpChanged => "McpChanged",
             Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
             Self::McpSignInNeeded => "McpSignInNeeded",
-            Self::CalendarAccessOff => "CalendarAccessOff",
         }
     }
 
@@ -588,8 +583,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 15);
-        assert!(NoticeKind::ALL.contains(&NoticeKind::CalendarAccessOff));
+        assert_eq!(NoticeKind::ALL.len(), 14);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

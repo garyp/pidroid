@@ -1338,13 +1338,13 @@ async fn changed_skill_unlisted_next_request() {
     agent
         .grants()
         .set(pidroid_core::broker::GrantSpec {
-            capability: pidroid_core::broker::capability::Capability::Fs {
-                mount: pidroid_core::broker::capability::Mount::Files,
-                op: pidroid_core::broker::capability::FsOp::Write,
-            },
-            target: pidroid_core::broker::Target::Any,
+            verb: pidroid_core::broker::path::Verb::Write,
+            path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: pidroid_core::broker::capability::Mode::Allow,
             scope: pidroid_core::broker::GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .unwrap();
     let out = agent
@@ -1588,10 +1588,7 @@ async fn skill_grants_nothing() {
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "write");
-    assert_eq!(
-        pending[0].request.capability().to_string(),
-        "fs:/files:write"
-    );
+    assert_eq!(pending[0].request.to_string(), "write /fs/files/x.md");
     agent
         .approvals()
         .answer(

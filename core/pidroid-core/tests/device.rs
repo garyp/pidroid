@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use common::{end_task, gate, test_config};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
-use pidroid_core::broker::capability::card_fields;
+use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, ApprovalId, GrantScope, ManualClock};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::runtime::Message;
@@ -137,11 +137,8 @@ async fn share_asks_with_args_on_card() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "share");
     assert_eq!(
-        card_fields(&pending[0].request),
-        vec![
-            ("op", "share".to_string()),
-            ("path", "/files/a.txt".to_string())
-        ]
+        card_details(&pending[0].request, None),
+        vec![("path".to_string(), "/files/a.txt".to_string())]
     );
     agent
         .approvals()
@@ -188,7 +185,7 @@ async fn share_text_card_safe() {
     let verdict = gate(
         &agent,
         "t1",
-        json!([{"kind": "device", "op": "share", "args": bidi}]),
+        json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "text": "hi", "title": "a\u{202E}b"}}]),
     )
     .await;
     assert_eq!(verdict["verdict"], "invalid", "{verdict}");
@@ -197,18 +194,20 @@ async fn share_text_card_safe() {
     let asked = gate(
         &agent,
         "t2",
-        json!([{"kind": "device", "op": "share", "args": {"text": text, "title": "a\nb"}}]),
+        json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "text": text, "title": "a\nb"}}]),
     )
     .await;
     assert_eq!(asked["verdict"], "ask", "{asked}");
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(
-        card_fields(&pending[0].request),
+        card_details(&pending[0].request, None),
         vec![
-            ("op", "share".to_string()),
-            ("title", "a b".to_string()),
-            ("text", format!("{}… (2000 characters)", "x".repeat(500))),
+            ("title".to_string(), "a b".to_string()),
+            (
+                "text".to_string(),
+                format!("{}… (2000 characters)", "x".repeat(500))
+            ),
         ]
     );
     // Over 100 KB of text is refused.
@@ -324,7 +323,8 @@ async fn reask_mints_new_approval_id() {
     let model = ScriptedServer::start(vec![]).await;
     let (cfg, device) = config(dir.path(), &model);
     let agent = start(cfg).await;
-    let req = json!([{"kind": "device", "op": "share", "args": {"text": "hi"}}]);
+    let req =
+        json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "text": "hi"}}]);
     let first = gate(&agent, "t1", req.clone()).await;
     let id1 = first["approvalId"].as_str().unwrap().to_string();
     // Asked again before an answer: the same approval.
@@ -391,8 +391,8 @@ async fn device_share_asks_then_runs() {
     out.unwrap();
     assert_eq!((card.task_id.as_str(), card.tool.as_str()), ("t1", "write"));
     assert_eq!(
-        card_fields(&card.request),
-        vec![("op", "share".to_string()), ("text", "hi".to_string())]
+        card_details(&card.request, None),
+        vec![("text".to_string(), "hi".to_string())]
     );
     let recorded = calls(&device);
     assert_eq!(recorded.len(), 1, "{recorded:?}");

@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::card_fields;
+use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
@@ -334,18 +334,18 @@ async fn answered(app: &App, n: usize) {
     assert!(ok, "{n} answers not seen: {:?}", *conv.borrow());
 }
 
-/// The card fields of `card`, as `(name, value)` strings.
+/// The request of `card` and its card fields, as `(name, value)` strings.
 fn fields(card: &PendingApproval) -> Vec<(String, String)> {
-    card_fields(&card.request)
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect()
+    let mut out = vec![("request".to_string(), card.request.to_string())];
+    out.extend(card_details(&card.request, None));
+    out
 }
 
+/// The card of `call /mcp/docs/<tool>` with `args`: the request, and its one field, the
+/// arguments.
 fn mcp_fields(tool: &str, args: &str) -> Vec<(String, String)> {
     vec![
-        ("server".into(), "docs".into()),
-        ("tool".into(), tool.into()),
+        ("request".into(), format!("call /mcp/docs/{tool}")),
         ("arguments".into(), args.into()),
     ]
 }
@@ -482,7 +482,7 @@ async fn codemode_nested_mcp_call_asks_on_card() {
     assert!(results[0].starts_with("Script completed"), "{}", results[0]);
     assert!(
         results[0].contains(
-            "rejected Tool call blocked: CapabilityDenied: Denied by the user: mcp:docs/note"
+            "rejected Tool call blocked: CapabilityDenied: Denied by the user: call /mcp/docs/note"
         ),
         "{}",
         results[0]

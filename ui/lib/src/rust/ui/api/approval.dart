@@ -30,17 +30,3 @@ Future<void> answerApproval({
   scope: scope,
   reach: reach,
 );
-
-/// Answers calendar card `id`'s picker: allows the calendars `calendar_ids` (ids on the card)
-/// for `scope`, minting one `device:calendar.read` grant of just those (`Once`: for this call).
-/// `invalid` for a card without a picker, no calendar, or one not on the card; a second answer
-/// is `already_answered`. Deny is [`answer_approval`] with `allow` false.
-Future<void> answerCalendarApproval({
-  required String id,
-  required UiScope scope,
-  required List<String> calendarIds,
-}) => RustLib.instance.api.crateUiApiApprovalAnswerCalendarApproval(
-  id: id,
-  scope: scope,
-  calendarIds: calendarIds,
-);

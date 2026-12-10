@@ -1,9 +1,9 @@
 // `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): device actions over the Rust `device_call` host function.
 // `share` hands a VFS file (under /files, /workspace or /inbox, at most 64 MiB) or a text (at most 100 KB) to
 // Android's share sheet; `notify` posts an agent notification ("From the agent"; tapping it opens `conversationId`);
-// `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `device:intents.open` asks by default).
-// Rust validates the arguments, authorizes `device:<op>` with exactly these arguments (`device:share` asks by default;
-// `device:notify.post` is allowed, at most 20 per hour) and, for a file, `fs:<mount>:read` on its path. While the app
+// `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `call /device/open` asks by default).
+// Rust validates the arguments, authorizes `call /device/<source>` with exactly these arguments (`/device/share` asks by default;
+// `/device/notify` is allowed, at most 20 per hour) and, for a file, `read /fs/<mount>/…` on its path. While the app
 // is in the background, Android lets no app start an activity, so a share becomes a notification the user taps:
 // `shown` says which. Each built-in imports its own instance (build-plugin.mjs).
 import type { Context } from "@earendil-works/chord/context";

@@ -7,10 +7,10 @@ use common::within;
 
 use std::sync::Arc;
 
-use common::{key_header, keyed_row, net, test_config};
+use common::{key_header, keyed_row, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{GrantScope, GrantSpec, ManualClock, Target};
+use pidroid_core::broker::{GrantScope, ManualClock};
 use pidroid_core::gateway::{budget_line, BudgetLimits, ModelBudget};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::runtime::Message;
@@ -331,15 +331,7 @@ async fn non_model_origin_not_counted() {
     let o = server.origin();
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(&o),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    common::set_origin(&agent.grants(), &o, Mode::Allow, GrantScope::Always).unwrap();
     let id = fetch(&agent, "GET", &format!("{o}/v1/ping")).await.unwrap();
     assert_eq!(read_all(&agent, id).await, 2);
     let s = agent.budget().status();

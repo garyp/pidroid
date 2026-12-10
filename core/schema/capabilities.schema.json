@@ -1,192 +1,38 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$comment": "Name every enum as a shared definition (as Mount, FsOp and DeviceOp are). typify names an inline enum after its parent and property, so two variants with an inline `op` collide, and it silently gives both the first variant's values.",
-  "description": "A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value; of alternatives separated by \" | \", the first whose fields are all given is used.",
-  "$ref": "#/definitions/CapabilityRequest",
+  "$comment": "Name every enum as a shared definition (as Verb is). typify names an inline enum after its parent and property, and two inline enums of the same name collide.",
+  "description": "A request: what one use of a resource does (verb) and where (path), with the use's own arguments (Phase 6 design \"Requests\"). Rust owns the path grammar and refuses any path its builders would not write.",
+  "$ref": "#/definitions/Request",
   "definitions": {
-    "CapabilityRequest": {
-      "oneOf": [
-        {
-          "title": "FsRequest",
-          "description": "{op} files at {path}",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "fs"
-            },
-            "mount": {
-              "$ref": "#/definitions/Mount"
-            },
-            "op": {
-              "$ref": "#/definitions/FsOp"
-            },
-            "path": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "kind",
-            "mount",
-            "op",
-            "path"
-          ],
-          "additionalProperties": false
+    "Request": {
+      "title": "Request",
+      "type": "object",
+      "properties": {
+        "verb": {
+          "$ref": "#/definitions/Verb"
         },
-        {
-          "title": "NetRequest",
-          "description": "Make a {method} request to {url} | Connect to {origin}",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "net"
-            },
-            "origin": {
-              "type": "string",
-              "minLength": 1
-            },
-            "method": {
-              "type": "string",
-              "minLength": 1
-            },
-            "url": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "kind",
-            "origin"
-          ],
-          "additionalProperties": false
+        "path": {
+          "description": "A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces or /device/<source>.",
+          "type": "string",
+          "minLength": 1
         },
-        {
-          "title": "SecretRequest",
-          "description": "Use the secret {name} in requests to its own origins",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "secret"
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "kind",
-            "name"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "title": "SurfaceRequest",
-          "description": "Update its surface",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "surface"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "title": "DeviceRequest",
-          "description": "Read your calendar ({tool}) | Use the device action {op}",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "device"
-            },
-            "op": {
-              "$ref": "#/definitions/DeviceOp"
-            },
-            "args": {
-              "type": "object"
-            }
-          },
-          "required": [
-            "kind",
-            "op"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "title": "ModelRequest",
-          "description": "Send requests to the model provider {provider}",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "model"
-            },
-            "provider": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "kind",
-            "provider"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "title": "McpRequest",
-          "description": "Call the tool {tool} on the MCP server {server}",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "mcp"
-            },
-            "server": {
-              "type": "string",
-              "minLength": 1
-            },
-            "tool": {
-              "type": "string",
-              "minLength": 1
-            },
-            "args": {
-              "type": "object"
-            }
-          },
-          "required": [
-            "kind",
-            "server",
-            "tool"
-          ],
-          "additionalProperties": false
+        "args": {
+          "description": "The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device.",
+          "type": "object"
         }
-      ]
+      },
+      "required": [
+        "verb",
+        "path"
+      ],
+      "additionalProperties": false
     },
-    "Mount": {
-      "description": "A VFS mount.",
-      "enum": [
-        "/files",
-        "/inbox",
-        "/workspace",
-        "/extensions",
-        "/shared",
-        "/resources"
-      ]
-    },
-    "FsOp": {
-      "description": "A file access.",
+    "Verb": {
+      "description": "What a request does at its path: read looks, write changes data read can see back, call triggers an action. The set is closed; no verb implies another.",
       "enum": [
         "read",
-        "write"
-      ]
-    },
-    "DeviceOp": {
-      "description": "A device action.",
-      "enum": [
-        "share",
-        "intents.open",
-        "notify.post",
-        "calendar.read"
+        "write",
+        "call"
       ]
     }
   }

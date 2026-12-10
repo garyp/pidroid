@@ -21,4 +21,4 @@ pub fn debug_approval_view(p: &crate::broker::PendingApproval) -> api::types::Ui
     inbox::approval_view(p)
 }
 #[cfg(target_os = "android")]
-pub(crate) use inbox::{notification_answer, notification_json, target_text};
+pub(crate) use inbox::{notification_answer, notification_json};

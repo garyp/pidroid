@@ -10,7 +10,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use common::{grant, keyed_row, net, shared_rows};
-use pidroid_core::broker::capability::{CapabilityRequest, Defaults, Mode, Params};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::Request;
 use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, SystemClock};
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
@@ -203,16 +204,16 @@ impl Fixture {
         self.budget.status().requests
     }
 
-    /// Mints and opens a lease on tool call `task` for `net:<origin>` answered `Allow(Once)`;
-    /// returns the call's lease token.
+    /// Mints and opens a lease on tool call `task` for reading every page of `origin` ("Allow
+    /// this site" once); returns the call's lease token.
     fn lease_net_once(&self, task: &str, origin: &str) -> String {
-        let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
+        let req = [Request::net("GET", &format!("{origin}/")).unwrap()];
         let GateVerdict::Ask { approval_id } = self.broker.gate(task, "fetch", &req, None).unwrap()
         else {
             panic!("expected Ask");
         };
         self.broker
-            .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+            .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Once))
             .unwrap();
         match self.broker.gate(task, "fetch", &req, None).unwrap() {
             GateVerdict::Allow { lease } => lease,
@@ -342,7 +343,7 @@ async fn custom_route_prefix_and_methods() {
         let v = f.fetch(method, &url(path), json!([])).await;
         let m = refused(&v, "CapabilityRequired");
         assert!(
-            m.contains("net:https://custom.test"),
+            m.contains("/net/https/test.custom/"),
             "{method} {path}: {m}"
         );
         // With the key's placeholder: refused before any grant is checked.
@@ -1024,7 +1025,7 @@ async fn keyless_hop_checked_as_its_tag() {
                 assert_eq!(passed(&v), 200, "{named} with {providers}");
             } else {
                 let m = refused(&v, "CapabilityDenied");
-                assert!(m.contains(&format!("model:{named}")), "{m}");
+                assert!(m.contains(&format!("call /model/{named}")), "{m}");
             }
         }
     }
@@ -1138,7 +1139,7 @@ async fn keyed_hop_checked_as_its_provider() {
             assert_eq!(passed(&v), 200);
         } else {
             let m = refused(&v, "CapabilityDenied");
-            assert!(m.contains("model:custom-a"), "{m}");
+            assert!(m.contains("call /model/custom-a"), "{m}");
         }
     }
     assert_eq!(
@@ -1362,7 +1363,7 @@ async fn shared_builtin_origin_keys_apart() {
         &f.fetch("POST", &url, json!([y.key_header()])).await,
         "CapabilityDenied",
     );
-    assert!(m.contains(&format!("model:{}", y.id)), "{m}");
+    assert!(m.contains(&format!("call /model/{}", y.id)), "{m}");
     assert!(server.requests().is_empty());
     assert_eq!(
         passed(&f.fetch("POST", &url, json!([x.key_header()])).await),

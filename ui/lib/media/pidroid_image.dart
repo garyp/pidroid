@@ -48,10 +48,11 @@ String trimMediaUrl(String raw) =>
 String mediaPlaceholderText(String src, Object error) {
   if (error is UiError) {
     if (error.code == 'refused') {
-      final capability = error.message;
-      if (capability.startsWith('net:')) {
-        return 'Not allowed to load media from ${capability.substring(4)}. '
-            'Allow it in the Inbox.';
+      // Rust names a refused `net` request by its origin (`https://host[:port]`), an `fs`
+      // one by its VFS path.
+      final named = error.message;
+      if (named.startsWith('http')) {
+        return 'Not allowed to load media from $named. Allow it in the Inbox.';
       }
       return '$src is not readable.';
     }

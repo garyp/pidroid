@@ -168,7 +168,7 @@ export function charsetNote(charset: string): string | undefined {
   return `[decoded as UTF-8; page declares ${charset}]`;
 }
 
-/** The message of a refused or failed fetch, as Rust gave it (`CapabilityRequired: net:…`, `SsrfBlocked: …`). */
+/** The message of a refused or failed fetch, as Rust gave it (`CapabilityRequired: read /net/…`, `SsrfBlocked: …`). */
 function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);

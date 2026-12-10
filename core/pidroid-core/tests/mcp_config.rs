@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::export::{self, RestoreConfirm};
 use pidroid_core::mcp::{self, McpError, McpServer, McpStore};
@@ -397,20 +397,20 @@ async fn mcp_grants(app: &App) -> Vec<String> {
         .await
         .unwrap()
         .into_iter()
-        .map(|g| g.capability)
-        .filter(|c| c.starts_with("mcp:"))
+        .map(|g| format!("{} {}", g.verb, g.path))
+        .filter(|c| c.starts_with("call /mcp/"))
         .collect()
 }
 
 async fn grant_search(app: &App, server: &str) {
     app.grant(GrantSpec {
-        capability: Capability::Mcp {
-            server: server.into(),
-            tool: "search".into(),
-        },
-        target: Target::Any,
+        verb: pidroid_core::broker::path::Verb::Call,
+        path: pidroid_core::broker::path::mcp(server, "search").unwrap(),
+        matching: pidroid_core::broker::path::Match::Prefix,
         mode: Mode::Allow,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();
@@ -438,13 +438,13 @@ async fn delete_or_url_change_revokes_grants_and_token() {
     app.save_mcp_server(edit.clone()).await.unwrap();
     assert_eq!(
         mcp_grants(&app).await,
-        ["mcp:docs/search", "mcp:docs2/search"]
+        ["call /mcp/docs/search", "call /mcp/docs2/search"]
     );
 
     // A URL change revokes them and removes the token: it is needed again.
     edit.url = "https://mcp.example.com/v2/mcp".into();
     app.save_mcp_server(edit.clone()).await.unwrap();
-    assert_eq!(mcp_grants(&app).await, ["mcp:docs2/search"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/docs2/search"]);
     let moved = one(&app, "docs").await;
     assert!(!moved.has_token);
     assert_eq!(moved.state, "token-needed");
@@ -457,7 +457,7 @@ async fn delete_or_url_change_revokes_grants_and_token() {
     grant_search(&app, "docs").await;
     assert_eq!(mcp_secrets(&app).await.len(), 1);
     app.remove_mcp_server("docs").await.unwrap();
-    assert_eq!(mcp_grants(&app).await, ["mcp:docs2/search"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/docs2/search"]);
     assert!(mcp_secrets(&app).await.is_empty());
     let names: Vec<_> = app
         .mcp_servers()
@@ -1029,7 +1029,7 @@ async fn auth_change_clears_read_only_and_grants() {
         .unwrap()
         .clone();
     assert!(s.read_only_auto && s.pins.is_some(), "{s:?}");
-    assert_eq!(mcp_grants(&app).await, ["mcp:docs/search"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/docs/search"]);
     assert_eq!(mcp_secrets(&app).await.len(), 1);
 
     edit.clear_token = true;
@@ -1072,7 +1072,7 @@ async fn sheet_edit_keeps_sign_in() {
     let s = McpStore::open(&config).unwrap().get("s").unwrap().clone();
     assert_eq!(s.auth, signed.auth);
     assert_eq!(s.description, "Other words");
-    assert_eq!(mcp_grants(&app).await, ["mcp:s/search"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/s/search"]);
     let shown = one(&app, "s").await;
     assert_eq!(
         (shown.auth_kind.as_str(), shown.client_id.as_deref()),
@@ -1235,13 +1235,13 @@ async fn granted_anytype(app: &App, config: &Path) {
 
 async fn grant_find(app: &App) {
     app.grant(GrantSpec {
-        capability: Capability::Mcp {
-            server: "anytype".into(),
-            tool: "find".into(),
-        },
-        target: Target::Any,
+        verb: pidroid_core::broker::path::Verb::Call,
+        path: pidroid_core::broker::path::mcp("anytype", "find").unwrap(),
+        matching: pidroid_core::broker::path::Match::Prefix,
         mode: Mode::Allow,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();
@@ -1253,7 +1253,7 @@ async fn tier_or_package_change_is_fresh() {
     let config = dir.path().join("config");
     let app = app(dir.path()).await;
     granted_anytype(&app, &config).await;
-    assert_eq!(mcp_grants(&app).await, ["mcp:anytype/find"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/anytype/find"]);
     let prepared = McpStore::open(&config)
         .unwrap()
         .prepare(
@@ -1321,7 +1321,7 @@ async fn description_edit_keeps_everything() {
     let mut edit = anytype_input(Some("anytype"), "small", "Other words");
     edit.on = false;
     app.save_anytype_server(edit).await.unwrap();
-    assert_eq!(mcp_grants(&app).await, ["mcp:anytype/find"]);
+    assert_eq!(mcp_grants(&app).await, ["call /mcp/anytype/find"]);
     let s = McpStore::open(&config)
         .unwrap()
         .get("anytype")

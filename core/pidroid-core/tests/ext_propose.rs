@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use common::{gate, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{card_fields, Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::card::card_details;
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
 use pidroid_core::ext::{api_stamp, read_draft};
@@ -46,7 +47,7 @@ const NOTIFIER: [(&str, &str); 4] = [
 ];
 const PROPOSED: &str =
     "Proposed greeter 1.0.0. The user reviews it in the Inbox; it is not installed until they approve.";
-const NET: &str = r#"{"kind":"net","origin":"https://api.example.com"}"#;
+const NET: &str = r#"{"verb":"read","url":"https://api.example.com/"}"#;
 
 /// One Anthropic SSE answer that calls each of `calls` (a tool name and its input).
 fn tool_calls_sse(calls: &[(&str, Value)]) -> String {
@@ -116,7 +117,7 @@ async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
 
 /// The greeter's `package.json` at `version`, with `extra` capability requests for `greet`.
 fn package_json(version: &str, extra: &[&str]) -> String {
-    let mut caps = vec![json!({"kind": "fs", "op": "write", "path": "{args.path}"})];
+    let mut caps = vec![json!({"verb": "write", "file": "{args.path}"})];
     caps.extend(
         extra
             .iter()
@@ -294,7 +295,7 @@ async fn proposal_card_shows_the_snapshot() {
         changes(&card),
         vec![(
             "greet".to_string(),
-            "Write files at {args.path}".to_string(),
+            "Change files at {args.path}".to_string(),
             "added".to_string()
         )]
     );
@@ -562,12 +563,12 @@ async fn update_shows_capability_and_source_diff() {
         vec![
             (
                 "greet".to_string(),
-                "Write files at {args.path}".to_string(),
+                "Change files at {args.path}".to_string(),
                 "same".to_string()
             ),
             (
                 "greet".to_string(),
-                "Connect to https://api.example.com".to_string(),
+                "Open a page on api.example.com".to_string(),
                 "added".to_string()
             ),
         ]
@@ -795,12 +796,7 @@ async fn large_diff_is_cut_and_cards_are_cached() {
         .unwrap();
     // An approval appears: the Inbox is recomputed, the cards are not read again.
     app.with_agent(async |a| {
-        let v = gate(
-            a,
-            "t1",
-            json!([{"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"}]),
-        )
-        .await;
+        let v = gate(a, "t1", json!([{"verb": "write", "path": "/fs/files/a"}])).await;
         assert_eq!(v["verdict"], "ask", "{v}");
     })
     .await
@@ -911,13 +907,13 @@ async fn revoked_read_blocks_proposals() {
     app.with_agent(async |a| {
         a.grants()
             .set(GrantSpec {
-                capability: Capability::Fs {
-                    mount: Mount::Workspace,
-                    op: FsOp::Read,
-                },
-                target: Target::Any,
+                verb: pidroid_core::broker::path::Verb::Read,
+                path: pidroid_core::broker::path::parse("/fs/workspace").unwrap(),
+                matching: pidroid_core::broker::path::Match::Prefix,
                 mode: Mode::Deny,
                 scope: GrantScope::Always,
+                conversation: None,
+                label: None,
             })
             .unwrap()
     })
@@ -1242,11 +1238,8 @@ async fn shipped_example_installs_and_shares() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "share_file");
     assert_eq!(
-        card_fields(&pending[0].request),
-        vec![
-            ("op", "share".to_string()),
-            ("path", "/files/a.txt".to_string())
-        ]
+        card_details(&pending[0].request, None),
+        vec![("path".to_string(), "/files/a.txt".to_string())]
     );
     let id = pending[0].id.clone();
     within(

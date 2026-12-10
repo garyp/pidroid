@@ -6,7 +6,8 @@
 //! are never written into a response by egress, but responses are passed to JS as received.
 //!
 //! **Each hop**, in order: the placeholder rule (refused before any grant is checked), then the
-//! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
+//! origin rule. A secret needs no grant of its own: where its value may go is its binding's
+//! origins, checked by the placeholder rule (Phase 6a).
 //!
 //! **The origin rule** (spec §7.3, plan 2g, Phase 2i). A hop names its provider `P` by the key
 //! it carries, else by its tag ([`PROVIDER_TAG`]); it is never attributed by its address, since
@@ -53,8 +54,8 @@
 //! owner answer 8): the signal of a tool call's `Context`, or one `AbortSignal.any` derived from
 //! exactly one call's. A fetch without it names none.
 //!
-//! **Asking** (plan 2c, owner answer 4). Every check of a hop (`net`, `model`,
-//! `secret:<name>:inject`) goes through [`Broker::ask`]: for a fetch that names a live tool
+//! **Asking** (plan 2c, owner answer 4). Every check of a hop (`/net`, `/model`) goes through
+//! [`Broker::ask`]: for a fetch that names a live tool
 //! call, a check that needs the user files the call's approval card for exactly that request and
 //! the hop waits for the answer (Allow proceeds, Deny fails `CapabilityDenied`). `fetch_abort` of
 //! the fetch's `requestId` ends the wait (`Aborted`) and cancels the card, as any aborted host
@@ -67,7 +68,7 @@
 //!   stay in that call, on the Rust side. A hop is first checked with [`Broker::covered_by`]
 //!   against them, so a grant covers every hop of the fetch it authorized even if it expires
 //!   meanwhile; any other hop (a new origin, or a use the grant does not cover) is authorized
-//!   afresh, and asks. A grant whose target is `Exact(Params::Net)` covers only that one URL, so
+//!   afresh, and asks. An exact grant on a page's path covers only that one URL, so
 //!   it never covers a redirect hop to another URL: such a hop asks on its own card.
 //!
 //!   For a fetch that names a live call, a hop from another origin whose host resolves only to
@@ -114,8 +115,8 @@
 //! **MCP endpoints** ([`mcp`], plan 2e decisions 2, 3 and 11). A hop whose URL is exactly a
 //! configured MCP server's ([`EgressConfig::mcp`]), while it is on, skips the origin rule: only
 //! allowlisted JSON-RPC methods are sent, and each `tools/call` is authorized as
-//! `mcp:<server>/<tool>` with its real arguments, for the fetch's tool call as any check is.
-//! The placeholder and `secret:<name>:inject` rules apply as for any hop. A server marked "On
+//! `call /mcp/<server>/<tool>` with its real arguments, for the fetch's tool call as any check
+//! is. The placeholder rule applies as for any hop. A server marked "On
 //! my local network" lifts the SSRF filter for that URL's connect only. Any other hop to a
 //! configured server's origin (another path or query, a server that is off, a pinned redirect
 //! hop) is an ordinary hop whose JSON body is also checked, its `tools/call` asked as on the
@@ -197,8 +198,7 @@ pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::anytype::{AnytypeLink, HopFailure};
 use crate::boundary::Bufs;
-use crate::broker::capability::{Capability, CapabilityRequest, Params};
-use crate::broker::{Authorized, Broker, CapabilityError, CardExtras, HopPin};
+use crate::broker::{Authorized, Broker, CapabilityError, CardExtras, HopPin, Request};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
 use crate::mcp::{Endpoint, EndpointKind, McpState};
@@ -355,7 +355,7 @@ impl From<CapabilityError> for EgressError {
 }
 
 pub struct EgressConfig {
-    /// Decides which origins `fetch` may reach (`net:`, `model:` and `secret:` capabilities).
+    /// Decides which origins `fetch` may reach (`/net` and `/model` requests).
     pub broker: Arc<Broker>,
     /// Secret bindings and their values, shared with whoever changes them (the agent
     /// refreshes it from its `SecretStore`).
@@ -1233,7 +1233,7 @@ impl Inner {
 
     /// Readies the hop to `req.url` (see the module docs): strips substituted secrets not
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
-    /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
+    /// origin rule. `auths`
     /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
     /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs);
     /// `redirected`: the hop is a redirect's. A check that asks waits for the answer until
@@ -1330,16 +1330,6 @@ impl Inner {
         })?;
         self.check_placeholders(req, bindings, &on_route)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        // The secrets whose placeholder is used, read before substitution replaces it.
-        let used: Vec<&str> = bindings
-            .iter()
-            .filter(|(b, _)| {
-                req.headers
-                    .iter()
-                    .any(|h| h.secret_origins.is_none() && b.slot_for(&h.name, &h.value).is_some())
-            })
-            .map(|(b, _)| b.name.as_str())
-            .collect();
         // An expired sign-in (an empty value, C5) is refused as such: its provider has no model
         // route any more, and an MCP server's sign-in needs the user (Phase 5 Task 10, audited).
         let expired = bindings
@@ -1394,17 +1384,6 @@ impl Inner {
                 .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
             req.headers
                 .push(PreparedHeader::new("content-type", "application/json"));
-        }
-        for name in used {
-            let inject = CapabilityRequest::new(
-                Capability::Secret {
-                    name: name.to_string(),
-                },
-                Params::None,
-            )
-            .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
-            self.ask(&inject, who, None, cancelled.as_deref_mut())
-                .await?;
         }
         // The budget is checked here, without counting (the send counts it), so a request it
         // would refuse renews no token.
@@ -1532,7 +1511,7 @@ impl Inner {
     /// no call at all says how a request names its call; one whose call has ended does not.
     async fn ask(
         &self,
-        req: &CapabilityRequest,
+        req: &Request,
         who: Who<'_>,
         pin: Option<HopPin>,
         cancelled: Option<&mut watch::Receiver<bool>>,
@@ -1748,21 +1727,12 @@ impl Inner {
         pin: Option<HopPin>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
-        // A request that cannot be stated as a capability use is refused, never let through.
-        let invalid = |e: crate::broker::capability::CapabilityParseError| {
+        // A request that cannot be stated as a request is refused, never let through.
+        let invalid = |e: crate::broker::RequestError| {
             EgressError::CapabilityDenied(format!("{origin}: {}", e.0))
         };
         if let (Some(p @ HopPin { ip, local: true }), Some(_)) = (pin, who.call) {
-            let net = CapabilityRequest::new(
-                Capability::Net {
-                    origin: origin.clone(),
-                },
-                Params::Net {
-                    method: req.method.clone(),
-                    url: req.url.to_string(),
-                },
-            )
-            .map_err(invalid)?;
+            let net = Request::net(&req.method, req.url.as_str()).map_err(invalid)?;
             let auth = self
                 .ask(&net, who, Some(p), cancelled.as_deref_mut())
                 .await?;
@@ -1772,15 +1742,9 @@ impl Inner {
                 ..HopOrigin::new(origin, metered)
             });
         }
-        // An unpinned hop on its claimed provider's route: `model:<provider>`, never `net:`.
+        // An unpinned hop on its claimed provider's route: `call /model/<provider>`, never `/net`.
         if let Some(route) = route {
-            let model = CapabilityRequest::new(
-                Capability::Model {
-                    provider: route.provider.clone(),
-                },
-                Params::None,
-            )
-            .map_err(invalid)?;
+            let model = Request::model(&route.provider).map_err(invalid)?;
             self.ask(&model, who, None, cancelled.as_deref_mut())
                 .await?;
             return Ok(HopOrigin {
@@ -1788,16 +1752,7 @@ impl Inner {
                 ..HopOrigin::new(origin, metered)
             });
         }
-        let net = CapabilityRequest::new(
-            Capability::Net {
-                origin: origin.clone(),
-            },
-            Params::Net {
-                method: req.method.clone(),
-                url: req.url.to_string(),
-            },
-        )
-        .map_err(invalid)?;
+        let net = Request::net(&req.method, req.url.as_str()).map_err(invalid)?;
         if !auths
             .iter()
             .any(|a| self.broker.covered_by(a, &net, pin.is_some()))
@@ -1871,7 +1826,13 @@ impl Inner {
         self.audit(
             ext,
             AuditKind::CapabilityDenied {
-                capability: format!("net:{origin}"),
+                verb: "read".into(),
+                path: url::Url::parse(origin)
+                    .ok()
+                    .and_then(|u| crate::broker::path::net_origin(&u).ok())
+                    .map_or_else(|| origin.to_owned(), |p| p.to_string()),
+                conversation: None,
+                thread: None,
             },
         );
         e
@@ -2317,15 +2278,7 @@ impl Inner {
         if self.rewrites.contains_key(&origin) {
             return Ok(None);
         }
-        if let Ok(net) = CapabilityRequest::new(
-            Capability::Net {
-                origin: origin.clone(),
-            },
-            Params::Net {
-                method: req.method.clone(),
-                url: req.url.to_string(),
-            },
-        ) {
+        if let Ok(net) = Request::net(&req.method, req.url.as_str()) {
             if let Some(stored) = self.broker.stored_hop_pin(call, &net)? {
                 return Ok(Some(stored));
             }
@@ -2680,7 +2633,8 @@ mod tests {
 
     fn granted(origins: &[&str]) -> Arc<Broker> {
         use crate::broker::capability::{Defaults, Mode};
-        use crate::broker::{GrantScope, GrantSpec, SystemClock, Target};
+        use crate::broker::path::{Match, Verb};
+        use crate::broker::{GrantScope, GrantSpec, SystemClock};
         let dir = tempfile::tempdir().unwrap().keep();
         let policy = crate::policy::PolicyStore::open(&dir.join("policy.db")).unwrap();
         let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
@@ -2688,12 +2642,13 @@ mod tests {
             broker
                 .admin()
                 .set(GrantSpec {
-                    capability: Capability::Net {
-                        origin: o.to_string(),
-                    },
-                    target: Target::Any,
+                    verb: Verb::Read,
+                    path: crate::broker::path::net_origin(&url::Url::parse(o).unwrap()).unwrap(),
+                    matching: Match::Prefix,
                     mode: Mode::Allow,
                     scope: GrantScope::Always,
+                    conversation: None,
+                    label: None,
                 })
                 .unwrap();
         }

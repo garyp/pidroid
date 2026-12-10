@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use common::{config_without_key, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::{BASIC_CATALOG_V1, MAX_SURFACE_BYTES};
 use pidroid_core::ui::api::types::{UiSurface, UiSurfaceInput};
@@ -331,10 +331,13 @@ async fn surface_write_denied() {
     app.with_agent(async |a| {
         a.grants()
             .set(GrantSpec {
-                capability: Capability::Surface,
-                target: Target::Any,
+                verb: pidroid_core::broker::path::Verb::Write,
+                path: pidroid_core::broker::path::surfaces(),
+                matching: pidroid_core::broker::path::Match::Prefix,
                 mode: Mode::Deny,
                 scope: GrantScope::Always,
+                conversation: None,
+                label: None,
             })
             .unwrap();
     })
@@ -479,10 +482,13 @@ async fn surface_apply_denied() {
     app.with_agent(async |a| {
         a.grants()
             .set(GrantSpec {
-                capability: Capability::Surface,
-                target: Target::Any,
+                verb: pidroid_core::broker::path::Verb::Write,
+                path: pidroid_core::broker::path::surfaces(),
+                matching: pidroid_core::broker::path::Match::Prefix,
                 mode: Mode::Deny,
                 scope: GrantScope::Always,
+                conversation: None,
+                label: None,
             })
             .unwrap();
     })

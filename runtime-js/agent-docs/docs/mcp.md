@@ -21,6 +21,6 @@ PiDroid does not read MCP resources or prompts, and does not open the server-to-
 
 ## Permissions
 
-Every MCP tool is its own capability, `mcp:<server>/<tool>`. A tool asks the user on an approval card, which shows `server`, `tool` and `arguments`, unless the server marks the tool read-only. PiDroid takes that mark from the server's own `tools/list` answer, not from anything you say. The user can turn the exemption off per server with "Ask before every tool". "Once" covers those exact arguments; a lasting answer (an hour, always) covers any arguments. Calls from codemode scripts ask on their own cards in the same way.
+Every MCP tool is its own request path, `call /mcp/<server>/<tool>`. A tool asks the user on an approval card, which shows `server`, `tool` and `arguments`, unless the server marks the tool read-only. PiDroid takes that mark from the server's own `tools/list` answer, not from anything you say. The user can turn the exemption off per server with "Ask before every tool". "Once" covers those exact arguments; a lasting answer (an hour, always) covers any arguments. Calls from codemode scripts ask on their own cards in the same way.
 
 A denied call ends `CapabilityDenied`; tell the user, do not retry it. If an MCP server cannot be reached, the user gets an Inbox notice, "MCP server <name> is not reachable. See Settings › MCP servers."; tell them to check Settings.

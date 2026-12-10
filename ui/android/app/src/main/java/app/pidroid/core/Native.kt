@@ -107,7 +107,7 @@ object Native {
     /**
      * Checks [archive] as a restore would, changing nothing (staged under TMPDIR, the cache
      * dir); needs no core.
-     * `{"databases","files","grants":[{"capability","target","mode"}],"digest"}` (`digest`: the
+     * `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}` (`digest`: the
      * archive file's SHA-256, hex) or `{"error","message"}` (`message` is for the user). Blocks.
      */
     @JvmStatic

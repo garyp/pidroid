@@ -3,7 +3,7 @@
 //! never fetches anything itself (owner decision 2026-11-27).
 //!
 //! **Sources.** An absolute VFS path under `/files`, `/inbox`, `/resources`, `/shared` or
-//! `/workspace`, read under the normal `fs:<mount>:read` rules; an `http(s)` URL, fetched
+//! `/workspace`, read under the normal `read /fs/…` rules; an `http(s)` URL, fetched
 //! through the runtime's egress with a body table of its own ([`PrivateFetch`]: the runtime's
 //! `fetch_read` cannot read or abort a media body by id), so the `net:` grant, the SSRF filter
 //! and the per-hop redirect checks all apply, and its audit rows carry `ext: "media"`; or a
@@ -46,7 +46,9 @@ use pidroid_convert_wire::{
 use sha2::{Digest, Sha256};
 
 use crate::agent::Agent;
-use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
+use crate::broker::capability::Mount;
+use crate::broker::path::{self, Root, Verb};
+use crate::broker::Request;
 use crate::broker::{Broker, CapabilityError, DenyReason};
 use crate::convert::Converter;
 use crate::egress::{EgressError, PrivateFetch};
@@ -100,8 +102,8 @@ pub struct StagedMedia {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MediaError {
-    /// No grant allows it (or one denies it): the capability (`net:<origin>`,
-    /// `fs:<mount>:read`).
+    /// No grant allows it (or one denies it): what was refused, a `net` request's origin
+    /// (`https://host[:port]`) or an `fs` request's VFS path (preflight H10).
     #[error("refused: {0}")]
     Refused(String),
     #[error("too large")]
@@ -308,7 +310,7 @@ pub(crate) struct MediaHost {
 
 /// Where a source is.
 enum Source {
-    Vfs { mount: Mount, path: String },
+    Vfs { path: String },
     Http(url::Url),
     Data,
 }
@@ -335,7 +337,7 @@ fn source(src: &str) -> Result<Source, MediaError> {
                 mount.as_str()
             )));
         }
-        return Ok(Source::Vfs { mount, path });
+        return Ok(Source::Vfs { path });
     }
     match url::Url::parse(src) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => Ok(Source::Http(u)),
@@ -345,17 +347,33 @@ fn source(src: &str) -> Result<Source, MediaError> {
     }
 }
 
-/// The capability of a refusal.
-fn refused(e: CapabilityError) -> MediaError {
-    let (CapabilityError::Required(what) | CapabilityError::Denied(what)) = e;
-    MediaError::Refused(DenyReason::refused_capability(&what).to_string())
+/// What a refusal's text (after `CapabilityRequired: ` or `CapabilityDenied: `) names, as
+/// media shows it (preflight H10): a `net` request's origin (`https://host[:port]`), an `fs`
+/// request's VFS path, else the `<verb> <path>` it names.
+fn refused_text(what: &str) -> String {
+    let named = DenyReason::refused_capability(what);
+    let shown = named
+        .split_once(' ')
+        .and_then(|(_, p)| path::parse(p).ok())
+        .and_then(|p| match p.root() {
+            Root::Net => p.display_origin(),
+            Root::Fs => p.vfs_path().map(str::to_owned),
+            _ => None,
+        });
+    shown.unwrap_or_else(|| named.to_owned())
 }
 
-/// A refusal's capability, or another egress failure.
+/// What a refusal names ([`refused_text`]).
+fn refused(e: CapabilityError) -> MediaError {
+    let (CapabilityError::Required(what) | CapabilityError::Denied(what)) = e;
+    MediaError::Refused(refused_text(&what))
+}
+
+/// What a refusal names ([`refused_text`]), or another egress failure.
 fn egress_error(e: EgressError) -> MediaError {
     match e {
         EgressError::CapabilityRequired(what) | EgressError::CapabilityDenied(what) => {
-            MediaError::Refused(DenyReason::refused_capability(&what).to_string())
+            MediaError::Refused(refused_text(&what))
         }
         e => MediaError::Failed(e.to_string()),
     }
@@ -461,27 +479,12 @@ impl MediaHost {
         let source = source(src)?;
         // F8: every call, before the cache.
         match &source {
-            Source::Vfs { mount, path } => {
-                let req = CapabilityRequest::new(
-                    Capability::Fs {
-                        mount: *mount,
-                        op: FsOp::Read,
-                    },
-                    Params::Fs { path: path.clone() },
-                )
-                .map_err(|e| MediaError::Failed(e.0))?;
+            Source::Vfs { path, .. } => {
+                let req = Request::fs(Verb::Read, path).map_err(|e| MediaError::Failed(e.0))?;
                 self.broker.authorize(&req, None, None).map_err(refused)?;
             }
             Source::Http(url) => {
-                let origin = url.origin().ascii_serialization();
-                let req = CapabilityRequest::new(
-                    Capability::Net { origin },
-                    Params::Net {
-                        method: "GET".into(),
-                        url: url.to_string(),
-                    },
-                )
-                .map_err(|e| MediaError::Failed(e.0))?;
+                let req = Request::net("GET", url.as_str()).map_err(|e| MediaError::Failed(e.0))?;
                 self.broker.authorize(&req, None, None).map_err(refused)?;
             }
             Source::Data => {}

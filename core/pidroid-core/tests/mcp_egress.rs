@@ -13,10 +13,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{gate, keyed_row, lease, net, test_config, within};
+use common::{gate, keyed_row, lease, origin_specs, spec, test_config, within};
 use pidroid_core::agent::{Agent, AgentConfig};
-use pidroid_core::broker::capability::{Capability, Mode, Params};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval, Request};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::mcp::oauth::rules::Challenge;
@@ -214,7 +215,12 @@ async fn live_call(agent: &Agent, task: &str) -> String {
 }
 
 fn mcp_request(tool: &str, args: Value) -> Value {
-    json!({"kind": "mcp", "server": "docs", "tool": tool, "args": args})
+    json!({"verb": "call", "path": format!("/mcp/docs/{tool}"), "args": args})
+}
+
+/// `call /mcp/docs/<tool>` with `args`, as a card shows it.
+fn mcp_req(tool: &str, args: Value) -> Request {
+    Request::new(Verb::Call, path::mcp("docs", tool).unwrap(), Some(args)).unwrap()
 }
 
 fn tool(name: &str, read_only: Option<bool>) -> Value {
@@ -245,7 +251,7 @@ async fn endpoint_needs_no_net_card_other_paths_do() {
     )
     .await;
     let m = refused(other, "CapabilityRequired");
-    assert!(m.contains(&format!("net:{ORIGIN}")), "{m}");
+    assert!(m.contains("read /net/https/test.docs/other"), "{m}");
     // Another query is another URL.
     let query = fetch(
         &agent,
@@ -372,7 +378,7 @@ async fn tools_call_without_call_is_refused() {
     let agent = docs_agent(dir.path(), &server, |_| {}).await;
     let r = post(&agent, &call_body(1, "echo", json!({"text": "hi"})), None).await;
     let m = refused(r, "CapabilityRequired");
-    assert!(m.contains("mcp:docs/echo"), "{m}");
+    assert!(m.contains("call /mcp/docs/echo"), "{m}");
     assert!(server.calls().is_empty());
     assert!(server.requests().is_empty());
     agent.close().await.unwrap();
@@ -399,8 +405,8 @@ async fn tools_call_args_bound_to_card() {
             .unwrap();
         card
     });
-    assert_eq!(card.request.capability().to_string(), "mcp:docs/echo");
-    assert_eq!(card.request.params(), &Params::mcp(json!({"text": "b"})));
+    assert_eq!(card.request, mcp_req("echo", json!({"text": "b"})));
+    assert_eq!(card.request.to_string(), "call /mcp/docs/echo");
     assert_eq!(
         message(&res.unwrap().1)["result"]["content"][0]["text"],
         "b"
@@ -432,7 +438,7 @@ async fn declared_args_differ_asks_for_real_args() {
             .unwrap();
         card
     });
-    assert_eq!(card.request.params(), &Params::mcp(json!({"text": "b"})));
+    assert_eq!(card.request, mcp_req("echo", json!({"text": "b"})));
     refused(res, "CapabilityDenied");
     assert!(server.calls().is_empty());
     assert!(server.requests().is_empty());
@@ -639,6 +645,32 @@ async fn auto_allow_needs_opt_in() {
         .unwrap();
     assert!(!echo_runs(&agent).await);
     assert_eq!(stored(dir.path()).pins, None);
+    agent.close().await.unwrap();
+}
+
+/// Phase 6a: the opt-in still allows `call /mcp/<server>/<tool>` while the pins hold, for the
+/// gate's declaration and the host call alike; another tool's path still asks.
+#[tokio::test]
+async fn read_only_opt_in_allows_call_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, agent) = opted_in(
+        dir.path(),
+        vec![tool("echo", Some(true)), tool("note", None)],
+        None,
+    )
+    .await;
+    let v = gate(
+        &agent,
+        "t1",
+        json!([mcp_request("echo", json!({"text": "hi"}))]),
+    )
+    .await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let v = gate(&agent, "t2", json!([mcp_request("note", json!({}))])).await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    // `opted_in` ran it once already.
+    assert!(echo_runs(&agent).await);
+    assert_eq!(server.calls().len(), 2);
     agent.close().await.unwrap();
 }
 
@@ -906,15 +938,7 @@ async fn local_network_flag_opens_private_ranges_for_endpoint_only() {
         cfg.debug_dns_overrides = vec![("lan.test".into(), "127.0.0.1".parse().unwrap())];
     })
     .await;
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(&origin),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    allow_net(&agent, &origin);
     let init = rpc(1, "initialize", json!({}));
     let send = |url: String| {
         let (agent, init) = (&agent, &init);
@@ -987,10 +1011,8 @@ async fn redirect_off_endpoint_strips_token_and_asks() {
         }
     );
     assert_eq!(
-        card.request.capability(),
-        &Capability::Net {
-            origin: "https://other.test".into()
-        }
+        card.request.path().display_origin().as_deref(),
+        Some("https://other.test")
     );
     assert_eq!(res.unwrap(), (200, "ok".to_string()));
     let auth = |reqs: Vec<test_support::Recorded>| -> Vec<String> {
@@ -1018,15 +1040,12 @@ async fn json_rpc_injection_in_tool_name_refused() {
     let agent = docs_agent(dir.path(), &server, |_| {}).await;
     agent
         .grants()
-        .set(GrantSpec {
-            capability: Capability::Mcp {
-                server: "docs".into(),
-                tool: "a".into(),
-            },
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
+        .set(spec(
+            Verb::Call,
+            path::mcp("docs", "a").unwrap(),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
         .unwrap();
     refused(
         post(&agent, &call_body(1, "a/b", json!({})), None).await,
@@ -1052,16 +1071,11 @@ fn endpoint_of(url: &str, local_network: bool) -> Endpoint {
     }
 }
 
+/// Allows every page of `origin` (`read` and `call`), always.
 fn allow_net(agent: &Agent, origin: &str) {
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(origin),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    for g in origin_specs(origin, Mode::Allow, GrantScope::Always) {
+        agent.grants().set(g).unwrap();
+    }
 }
 
 /// Answers the next cards in order, one answer each, and returns them.
@@ -1088,7 +1102,7 @@ async fn tools_call_on_other_path_of_origin_is_checked() {
     for url in [format!("{ENDPOINT}?x=1"), format!("{ENDPOINT}/")] {
         let r = fetch(&agent, "POST", &url, json_headers(), Some(&echo), None).await;
         let m = refused(r, "CapabilityRequired");
-        assert!(m.contains("mcp:docs/echo"), "{url}: {m}");
+        assert!(m.contains("call /mcp/docs/echo"), "{url}: {m}");
     }
     // With a live call it asks on the call's card, for the real arguments.
     let k = live_call(&agent, "t1").await;
@@ -1097,11 +1111,7 @@ async fn tools_call_on_other_path_of_origin_is_checked() {
         fetch(&agent, "POST", &url, json_headers(), Some(&echo), Some(&k)),
         answer_cards(&agent, &[ApprovalAnswer::Deny(GrantScope::Once)])
     );
-    assert_eq!(cards[0].request.capability().to_string(), "mcp:docs/echo");
-    assert_eq!(
-        cards[0].request.params(),
-        &Params::mcp(json!({"text": "x"}))
-    );
+    assert_eq!(cards[0].request, mcp_req("echo", json!({"text": "x"})));
     refused(res, "CapabilityDenied");
     // Other methods, and JSON that does not parse, are refused there too.
     let other = format!("{ORIGIN}/other");
@@ -1276,7 +1286,7 @@ async fn redirect_onto_endpoint_origin_is_classified() {
         )
     );
     assert!(cards[0].local_network, "{:?}", cards[0]);
-    assert_eq!(cards[1].request.capability().to_string(), "mcp:docs/echo");
+    assert_eq!(cards[1].request.to_string(), "call /mcp/docs/echo");
     refused(res, "CapabilityDenied");
     assert!(server.requests().is_empty());
     agent.close().await.unwrap();
@@ -1507,7 +1517,7 @@ async fn put_tools_call_on_origin_checked() {
         let url = format!("{ENDPOINT}?x=1");
         let r = fetch(&agent, method, &url, json_headers(), Some(&echo), None).await;
         let m = refused(r, "CapabilityRequired");
-        assert!(m.contains("mcp:docs/echo"), "{method}: {m}");
+        assert!(m.contains("call /mcp/docs/echo"), "{method}: {m}");
     }
     let r = fetch(&agent, "PUT", ENDPOINT, json_headers(), Some(&echo), None).await;
     refused(r, "McpRefused");

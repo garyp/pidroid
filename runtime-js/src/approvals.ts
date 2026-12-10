@@ -7,11 +7,12 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import { defineSignal } from "@earendil-works/pi-durable";
 import { lit, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import type { CapabilityRequest } from "./generated/capabilities";
+import type { Request, Verb } from "./generated/capabilities";
 import { hostCall } from "./host.ts";
+import { fsPath as fsResourcePath, mcpPath, modelPath, netPath, SURFACES_PATH } from "./paths.ts";
 import { resolveToolPath } from "./tool-paths.ts";
 
-export type CapabilityRequestJson = CapabilityRequest;
+export type { Request, Verb };
 
 /** The user's answer to approval `<key>`; Rust's broker decides, so the value only wakes the parked call. */
 export const ApprovalSignal = defineSignal({
@@ -21,7 +22,7 @@ export const ApprovalSignal = defineSignal({
 });
 
 /** What a call of a tool uses, from its arguments, its conversation's cwd and the conversation's id. */
-type Declare = (args: JsonObject, cwd: string, conversationId: string) => CapabilityRequestJson[];
+type Declare = (args: JsonObject, cwd: string, conversationId: string) => Request[];
 /** The agent's explanation for a call, shown on its approval card marked "the agent says". */
 type AgentSays = (args: JsonObject) => string | undefined;
 export type Declaration = { declare: Declare; agentSays?: AgentSays };
@@ -47,13 +48,132 @@ export function declarationOf(tool: string): Declaration | undefined {
 
 export const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared", "/resources"] as const;
 
-/** `fs:<mount>:<op>` on the absolute VFS `path`; nothing outside every mount (the host call fails on its own). */
-export function fsRequest(op: "read" | "write", path: string): CapabilityRequestJson[] {
-  const mount = MOUNTS.find(m => path === m || path.startsWith(`${m}/`));
-  return mount ? [{ kind: "fs", mount, op, path }] : [];
+/**
+ * `<verb> /fs<vfs>` on the absolute VFS path `vfs`; nothing outside every mount, or for a path Rust would refuse (the
+ * host call fails on its own).
+ */
+export function fsRequest(verb: "read" | "write", vfs: string): Request[] {
+  let path: string | undefined;
+  try {
+    path = fsResourcePath(vfs);
+  } catch {
+    return [];
+  }
+  return path === undefined ? [] : [{ verb, path }];
 }
 
-/** `fs:<mount>:<op>` for the call's `path` argument, resolved as the upstream tool resolves it. */
+/** HTTP methods that only look (Rust `Verb::for_method`): `read`; every other method is `call`. */
+const READ_METHODS = new Set(["GET", "HEAD"]);
+
+/**
+ * A page request: `read` (GET, HEAD) or `call` (any other method) on `url`'s path, with `{method, url}` (the method
+ * uppercased, the URL normalized). Throws on a URL Rust would refuse.
+ */
+export function netRequest(method: string, url: string): Request {
+  const m = method.toUpperCase();
+  const href = new URL(url).href;
+  return { verb: READ_METHODS.has(m) ? "read" : "call", path: netPath(href), args: { method: m, url: href } };
+}
+
+/** `call /mcp/<server>/<tool>` with the call's arguments. */
+export function mcpRequest(server: string, tool: string, args: JsonObject): Request {
+  return { verb: "call", path: mcpPath(server, tool), args };
+}
+
+/** A device source's op: `verb` on the source root `source`, with `{op, ...args}` (keys sorted, as Rust stores them). */
+export function deviceRequest(verb: Verb, source: string, op: string, args: JsonObject): Request {
+  const all: Record<string, unknown> = { ...args, op };
+  const sorted: Record<string, unknown> = {};
+  for (const k of Object.keys(all).sort()) sorted[k] = all[k];
+  return { verb, path: source, args: sorted };
+}
+
+/** `call /model/<provider>`. */
+export function modelRequest(provider: string): Request {
+  return { verb: "call", path: modelPath(provider) };
+}
+
+/** `write /ui/surfaces`. */
+export function surfaceRequest(): Request {
+  return { verb: "write", path: SURFACES_PATH };
+}
+
+/**
+ * A request template (Phase 6 design "Extension manifests"): `{verb, path | file | url, method?, args?}`; a string
+ * value may be exactly `{args.<key>}`.
+ */
+export type Template = {
+  verb: Verb;
+  path?: string;
+  file?: string;
+  url?: string;
+  method?: string;
+  args?: JsonObject;
+};
+
+/** A whole placeholder value, `{args.<key>}`. */
+const PLACEHOLDER = /^\{args\.([A-Za-z0-9_]{1,64})\}$/;
+
+/** `v` with a placeholder replaced by that top-level string argument; `undefined` when it has none. */
+function fillValue(v: unknown, args: JsonObject): unknown {
+  if (typeof v !== "string") return v;
+  const m = PLACEHOLDER.exec(v);
+  if (m === null) return v;
+  const a = Object.hasOwn(args, m[1]) ? args[m[1]] : undefined;
+  return typeof a === "string" ? a : undefined;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Template `t` resolved for a call with `args` in a conversation at `cwd` (shared by manifests' `fillRequests` and
+ * `request_grant`, P14): each `{args.<key>}` value replaced by that top-level string argument; a `file` resolved like the
+ * upstream tools and turned into `/fs/…`; a `url` turned into its `/net` path with `{method, url}` (method `GET` unless
+ * given). `undefined` when it cannot be (not a template, a missing or non-string argument, a URL Rust refuses, a file
+ * outside every mount). Rust's `broker_check` validates the result.
+ */
+export function resolveTemplate(t: unknown, args: JsonObject, cwd: string): Request | undefined {
+  if (!isObject(t)) return undefined;
+  const verb = t.verb;
+  if (verb !== "read" && verb !== "write" && verb !== "call") return undefined;
+  const targets = ["path", "file", "url"].filter(k => t[k] !== undefined);
+  if (targets.length !== 1) return undefined;
+  const value = fillValue(t[targets[0]], args);
+  if (typeof value !== "string") return undefined;
+  let filled: JsonObject | undefined;
+  if (t.args !== undefined) {
+    if (!isObject(t.args)) return undefined;
+    filled = {};
+    for (const [k, v] of Object.entries(t.args)) {
+      const f = fillValue(v, args);
+      if (f === undefined) return undefined;
+      filled[k] = f as JsonObject[string];
+    }
+  }
+  switch (targets[0]) {
+    case "file": {
+      if (filled !== undefined || verb === "call") return undefined;
+      const [r] = fsRequest(verb, resolveToolPath(value, cwd));
+      return r;
+    }
+    case "url": {
+      const method = t.method === undefined ? "GET" : fillValue(t.method, args);
+      if (typeof method !== "string" || filled !== undefined) return undefined;
+      try {
+        const r = netRequest(method, value);
+        return { ...r, verb };
+      } catch {
+        return undefined;
+      }
+    }
+    default:
+      return filled === undefined ? { verb, path: value } : { verb, path: value, args: filled };
+  }
+}
+
+/** `<op> /fs…` for the call's `path` argument, resolved as the upstream tool resolves it. */
 function fsPath(op: "read" | "write"): Declare {
   return (args, cwd) => (typeof args.path === "string" ? fsRequest(op, resolveToolPath(args.path, cwd)) : []);
 }
@@ -73,16 +193,17 @@ declareCapabilities("edit", fsPath("write"));
 declareCapabilities("grep", fsPathOrCwd("read"));
 declareCapabilities("find", fsPathOrCwd("read"));
 declareCapabilities("ls", fsPathOrCwd("read"));
-// `request_grant` declares the capability it asks for, as given: Rust validates it (P5), so a value that is not a
-// capability request is refused there, never dropped here (an empty declaration would let the call run).
+// `request_grant` declares the request its template resolves to (P14), with no placeholders filled. A value that is not
+// a template is passed on as given: Rust refuses it there (P5), never dropped here (an empty declaration would let the
+// call run).
 declareCapabilities(
   "request_grant",
-  args => [args.capability as unknown as CapabilityRequestJson],
+  (args, cwd) => [resolveTemplate(args.capability, {}, cwd) ?? (args.capability as unknown as Request)],
   args => (typeof args.reason === "string" ? args.reason : undefined),
 );
 
-// `render_ui` declares nothing (P8): a deny of `surface:write` must not stop all agent UI. Its update of pinned copies
-// authorizes `surface:write` itself, on the call's card if need be (Rust `surface_apply`), and a refusal reaches its
+// `render_ui` declares nothing (P8): a deny of `write /ui/surfaces` must not stop all agent UI. Its update of pinned copies
+// authorizes `write /ui/surfaces` itself, on the call's card if need be (Rust `surface_apply`), and a refusal reaches its
 // result text.
 
 /**
@@ -210,7 +331,7 @@ export type GateOutcome =
 export async function gateCall(
   taskId: string,
   tool: string,
-  requests: CapabilityRequestJson[],
+  requests: Request[],
   agentSays: string | undefined,
 ): Promise<GateOutcome> {
   const v = await hostCall<Verdict>("broker_check", { taskId, tool, requests, agentSays });

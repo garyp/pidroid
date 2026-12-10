@@ -150,9 +150,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAuthMethod> dco_decode_list_ui_auth_method(dynamic raw);
 
   @protected
-  List<UiCalendarChoice> dco_decode_list_ui_calendar_choice(dynamic raw);
-
-  @protected
   List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw);
 
   @protected
@@ -298,9 +295,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiBudget dco_decode_ui_budget(dynamic raw);
-
-  @protected
-  UiCalendarChoice dco_decode_ui_calendar_choice(dynamic raw);
 
   @protected
   UiCapabilityChange dco_decode_ui_capability_change(dynamic raw);
@@ -624,11 +618,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<UiCalendarChoice> sse_decode_list_ui_calendar_choice(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   List<UiCapabilityChange> sse_decode_list_ui_capability_change(
     SseDeserializer deserializer,
   );
@@ -812,9 +801,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiBudget sse_decode_ui_budget(SseDeserializer deserializer);
-
-  @protected
-  UiCalendarChoice sse_decode_ui_calendar_choice(SseDeserializer deserializer);
 
   @protected
   UiCapabilityChange sse_decode_ui_capability_change(
@@ -1186,12 +1172,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_ui_calendar_choice(
-    List<UiCalendarChoice> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_ui_capability_change(
     List<UiCapabilityChange> self,
     SseSerializer serializer,
@@ -1421,12 +1401,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_budget(UiBudget self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_ui_calendar_choice(
-    UiCalendarChoice self,
-    SseSerializer serializer,
-  );
 
   @protected
   void sse_encode_ui_capability_change(

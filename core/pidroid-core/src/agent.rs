@@ -830,8 +830,6 @@ struct Settings {
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
     notify_window: Arc<HourWindow>,
-    /// The `calendar.read` rate window (D9), kept across runtime restarts.
-    calendar_window: Arc<HourWindow>,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -1338,7 +1336,6 @@ impl Agent {
             },
             device: cfg.device,
             notify_window: Arc::new(HourWindow::notify()),
-            calendar_window: Arc::new(HourWindow::calendar()),
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -3161,7 +3158,7 @@ async fn build_parts(
 /// The broker's `broker_check` (the `beforeTool` gate) with the Anytype rule first
 /// ([`crate::egress::anytype_reach`]): a declared `net` request that would reach the Anytype
 /// link's socket gets the `invalid` verdict with the refusal's text, so the JS gate fails the
-/// call `CapabilityDenied: <text>` and no card is filed; it is audited as a refused `net:` use.
+/// call `CapabilityDenied: <text>` and no card is filed; it is audited as a refused `/net` use.
 /// Egress refuses any hop there anyway; this keeps the user from being asked for it.
 fn anytype_gate_fn(
     check: HostFn,
@@ -3171,13 +3168,16 @@ fn anytype_gate_fn(
 ) -> HostFn {
     Arc::new(
         move |msg: Message| match anytype_refusal(&msg.json, &mcp, &link) {
-            Some((origin, text)) => {
+            Some((verb, path, text)) => {
                 crate::policy::AuditSink::record(
                     &*audit,
                     crate::policy::AuditEvent {
                         ext: None,
                         kind: crate::policy::AuditKind::CapabilityDenied {
-                            capability: format!("net:{origin}"),
+                            verb,
+                            path,
+                            conversation: None,
+                            thread: None,
                         },
                     },
                 );
@@ -3189,21 +3189,33 @@ fn anytype_gate_fn(
     )
 }
 
-/// The origin and the refusal text of the first declared `net` request in `broker_check`
-/// arguments `json` that the Anytype rule refuses, if any.
-fn anytype_refusal(json: &str, mcp: &McpState, link: &AnytypeLink) -> Option<(String, String)> {
+/// The verb, the path and the refusal text of the first declared `/net` request in
+/// `broker_check` arguments `json` that the Anytype rule refuses, if any: its `args.url`, else
+/// its path's origin.
+fn anytype_refusal(
+    json: &str,
+    mcp: &McpState,
+    link: &AnytypeLink,
+) -> Option<(String, String, String)> {
     let args: Value = serde_json::from_str(json).ok()?;
     for r in args.get("requests")?.as_array()? {
-        if r.get("kind").and_then(Value::as_str) != Some("net") {
-            continue;
-        }
-        let Some(target) = ["url", "origin"]
-            .iter()
-            .find_map(|k| r.get(*k).and_then(Value::as_str))
-        else {
+        let Some(path) = r.get("path").and_then(Value::as_str) else {
             continue;
         };
-        let Ok(url) = url::Url::parse(target) else {
+        let Ok(parsed) = crate::broker::path::parse(path) else {
+            continue;
+        };
+        if parsed.root() != crate::broker::path::Root::Net {
+            continue;
+        }
+        let target = match r.pointer("/args/url").and_then(Value::as_str) {
+            Some(u) => u.to_owned(),
+            None => match parsed.display_origin() {
+                Some(o) => format!("{o}/"),
+                None => continue,
+            },
+        };
+        let Ok(url) = url::Url::parse(&target) else {
             continue;
         };
         if let Err(e) = crate::egress::anytype_reach(mcp, link, &url, None, false) {
@@ -3211,7 +3223,8 @@ fn anytype_refusal(json: &str, mcp: &McpState, link: &AnytypeLink) -> Option<(St
                 crate::egress::EgressError::CapabilityDenied(t) => t,
                 e => e.to_string(),
             };
-            return Some((url.origin().ascii_serialization(), text));
+            let verb = r.get("verb").and_then(Value::as_str).unwrap_or("read");
+            return Some((verb.to_owned(), parsed.to_string(), text));
         }
     }
     None
@@ -3332,7 +3345,6 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs: vfs.clone(),
             clock: settings.clock.clone(),
             notify: settings.notify_window.clone(),
-            calendar: settings.calendar_window.clone(),
             known: settings.known.clone(),
         }),
     );
@@ -4477,7 +4489,6 @@ fn surface_update_fn(
         let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
         let known = known.clone();
         async move {
-            use crate::broker::capability::{Capability, CapabilityRequest, Params};
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
             let mut args: SurfaceUpdateArgs = crate::host_args::parse(&v)
@@ -4486,8 +4497,7 @@ fn surface_update_fn(
                 .value
                 .take()
                 .ok_or("invalid: surface_update needs a value")?;
-            let req = CapabilityRequest::new(Capability::Surface, Params::None)
-                .map_err(|e| format!("invalid: {e}"))?;
+            let req = crate::broker::Request::surface();
             let ext = known.check(args.ext.as_deref())?;
             // A live call's request that needs the user asks on its card and waits; an abort
             // (its `abortId`) cancels the card, so the update never runs.
@@ -4547,7 +4557,6 @@ fn surface_apply_fn(
         let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
         let known = known.clone();
         async move {
-            use crate::broker::capability::{Capability, CapabilityRequest, Params};
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
             let args: SurfaceApplyArgs = crate::host_args::parse(&v)
@@ -4564,8 +4573,7 @@ fn surface_apply_fn(
                     "LimitExceeded: {size} bytes of messages; one call carries at most {MAX_APPLY_BYTES}"
                 ));
             }
-            let req = CapabilityRequest::new(Capability::Surface, Params::None)
-                .map_err(|e| format!("invalid: {e}"))?;
+            let req = crate::broker::Request::surface();
             let abort = v.get("abortId").and_then(Value::as_str);
             broker
                 .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)

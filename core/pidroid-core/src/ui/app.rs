@@ -12,7 +12,9 @@ use crate::app::UI_OPEN_PREFIX;
 use crate::app::{model_unavailable, unavailable_model};
 use crate::app::{App, AppError, AppStatus, McpKeys};
 use crate::broker::capability::card_unsafe;
-use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
+use crate::broker::capability::Mode;
+use crate::broker::Request;
+use crate::device::DeviceOp;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
@@ -934,17 +936,18 @@ impl App {
 /// The tool name a surface link's approval card shows.
 const LINK_TOOL: &str = "openUrl";
 
-/// Opens the link of `req` (a validated `device:intents.open` request) on the platform.
-async fn open_on_device(
-    agent: &crate::agent::Agent,
-    req: &CapabilityRequest,
-) -> Result<(), AppError> {
+/// Opens the link of `req` (a validated `call /device/open` request) on the platform.
+async fn open_on_device(agent: &crate::agent::Agent, req: &Request) -> Result<(), AppError> {
     let device = agent
         .device()
         .ok_or_else(|| AppError::Failed("This device cannot open links.".into()))?;
-    let Params::Device { args } = req.params().clone() else {
+    if req.path().as_str() != "/device/open" {
         return Err(AppError::Invalid("not a link".into()));
-    };
+    }
+    // The platform takes the op's arguments without the op.
+    let mut args = req.args().clone();
+    args.remove("op");
+    let args = serde_json::Value::Object(args);
     tokio::task::spawn_blocking(move || device.call(DeviceOp::IntentsOpen, &args))
         .await
         .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?
@@ -1188,32 +1191,6 @@ impl App {
         res
     }
 
-    /// Answers calendar card `id`'s picker ([`ApprovalChannel::answer_calendars`]): allows the
-    /// calendars `ids` for `scope`, then delivers the answer to the parked read. Reopens and
-    /// resumes a closed agent as [`App::answer_approval`] does.
-    pub async fn answer_calendar_approval(
-        &self,
-        id: &str,
-        scope: GrantScope,
-        ids: Vec<String>,
-    ) -> Result<(), AppError> {
-        let (slot, reopened) = self.slot_reopened().await;
-        let res = match self.running(&slot) {
-            Ok(agent) => Ok(agent
-                .approvals()
-                .answer_calendars(&ApprovalId(id.to_owned()), scope, &ids)
-                .await?),
-            Err(e) => Err(e),
-        };
-        drop(slot);
-        if reopened {
-            if let Some(app) = self.me.upgrade() {
-                app.wake();
-            }
-        }
-        res
-    }
-
     async fn answer_approval_in(
         &self,
         slot: &Option<Agent>,
@@ -1281,20 +1258,13 @@ impl App {
     }
 
     /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
-    /// `openUrl`, through `device:intents.open` with no lease: `opened` when a grant allows it
+    /// `openUrl`, through `call /device/open` with no lease: `opened` when a grant allows it
     /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
     /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
     /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
-        let req = CapabilityRequest::new(
-            Capability::Device {
-                op: DeviceOp::IntentsOpen,
-            },
-            Params::Device {
-                args: serde_json::json!({ "url": url }),
-            },
-        )
-        .map_err(|e| AppError::Invalid(e.0))?;
+        let req = Request::device("/device/open", serde_json::json!({ "op": "open", "url": url }))
+            .map_err(|e| AppError::Invalid(e.0))?;
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let broker = agent.broker();
@@ -1345,10 +1315,11 @@ impl App {
 
     /// Grants a `CapabilityRequired` notice's request (read from the stored notice) for
     /// `scope` and dismisses the notice, in one transaction: for `fs`, the refused path and
-    /// below; otherwise every use (`Target::Any`, ruling 1c-R13). Returns the grant's id. `Invalid`: `Once` (only an approval mints a lease),
-    /// a notice that is gone (answered already) or of another kind, or a capability denied now.
+    /// below; otherwise its family root (ruling 1c-R13). Returns the grant's id. `Invalid`:
+    /// `Once` (only an approval mints a lease) or `conversation` (a notice is of no thread), a
+    /// notice that is gone (answered already) or of another kind, or a request denied now.
     pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
-        if scope == GrantScope::Once {
+        if matches!(scope, GrantScope::Once | GrantScope::Conversation) {
             return Err(AppError::Invalid(
                 "a notice grant lasts 1 hour or always".into(),
             ));
@@ -1365,6 +1336,7 @@ impl App {
     /// names the saved keys on the origins it covers, from the bindings in force now (C22).
     pub async fn grants(&self) -> Result<Vec<UiGrant>, AppError> {
         let now = self.cfg.agent.clock.now_ms();
+        let offset = self.cfg.agent.clock.local_offset_secs(now);
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let grants = agent.grants().list()?;
@@ -1372,7 +1344,7 @@ impl App {
         Ok(grants
             .iter()
             .filter(|g| !g.consumed && g.expires_ms.is_none_or(|e| e > now))
-            .map(|g| grant_view(g, &bindings))
+            .map(|g| grant_view(g, &bindings, now, offset))
             .collect())
     }
 

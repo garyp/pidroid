@@ -661,7 +661,7 @@ fn export_error_json(e: &ExportError) -> String {
     json!({ "error": e.to_string(), "message": e.user_message() }).to_string()
 }
 
-/// `{"databases","files","grants":[{"capability","target","mode"}],"digest"}`: what a restore
+/// `{"databases","files","grants":[{"verb","path","sentence","mode"}],"digest"}`: what a restore
 /// brings back (the trusted card's data) and the archive's SHA-256 (hex), which the restore
 /// must be confirmed with.
 fn restore_json(s: &RestoreSummary) -> String {
@@ -670,8 +670,9 @@ fn restore_json(s: &RestoreSummary) -> String {
         .iter()
         .map(|g| {
             json!({
-                "capability": g.capability.to_string(),
-                "target": crate::ui::target_text(g),
+                "verb": g.verb.as_str(),
+                "path": g.path.to_string(),
+                "sentence": crate::broker::card::grant_sentence(g),
                 "mode": format!("{:?}", g.mode).to_lowercase(),
             })
         })

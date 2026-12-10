@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::{inline, install, test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
-use pidroid_core::broker::capability::card_fields;
+use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
@@ -643,11 +643,8 @@ async fn declared_capability_parks_then_runs() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "share_file");
     assert_eq!(
-        card_fields(&pending[0].request),
-        vec![
-            ("op", "share".to_string()),
-            ("path", "/files/a.txt".to_string())
-        ]
+        card_details(&pending[0].request, None),
+        vec![("path".to_string(), "/files/a.txt".to_string())]
     );
     agent
         .approvals()

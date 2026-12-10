@@ -1,6 +1,6 @@
 // The `docs` extension: the `docs` system-prompt section, pointing the model at the read-only `/resources` mount
 // (plan 1d Task 4). It follows pi-coding-agent 1.6.1's `promptSections.docs` (`dist/core/system-prompt.js`), adapted
-// to PiDroid's paths. The model reads the files with the ordinary `read` tool (`fs:/resources:read` is allowed by
+// to PiDroid's paths. The model reads the files with the ordinary `read` tool (`read /fs/resources` is allowed by
 // default). The `skills` section moved to the `skills` built-in (plan 2d Task 3).
 import { defineExtension, section } from "@earendil-works/pi-durable";
 

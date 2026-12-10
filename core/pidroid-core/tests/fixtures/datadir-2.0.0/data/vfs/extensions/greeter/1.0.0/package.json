@@ -7,7 +7,7 @@
     "extensions": ["./index.ts"],
     "test": "./test.ts",
     "capabilities": {
-      "greet": [{ "kind": "fs", "op": "write", "path": "{args.path}" }]
+      "greet": [{ "verb": "write", "file": "{args.path}" }]
     },
     "toolViews": {
       "greet": { "displayName": "Greet", "icon": "tool", "summary": "{args.name}" }

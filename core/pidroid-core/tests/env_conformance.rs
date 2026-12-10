@@ -214,7 +214,7 @@ async fn lease_covers_a_large_write() {
     let k = lease(
         &agent,
         "t1",
-        serde_json::json!({"kind": "fs", "mount": "/files", "op": "write", "path": path}),
+        serde_json::json!({"verb": "write", "path": format!("/fs{path}")}),
     )
     .await;
     let size = 8 << 20;

@@ -1,19 +1,20 @@
-//! The capability broker: grants, scopes, checks and approvals (Phase 1a Task 8, spec §7.3).
+//! The broker: grants, scopes, checks and approvals (Phase 1a Task 8, spec §7.3), in verbs and
+//! paths (Phase 6 design "Requests", "Grants", "Answers mint", "Inbox notices").
 
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 
-use pidroid_core::broker::capability::{
-    card_fields, Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
-};
-use pidroid_core::broker::site::{domain_of, subdomain_origin, subdomains_text};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::{self, Match, ResourcePath, Verb};
+use pidroid_core::broker::site::{domain_of, subdomain_origin};
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
-    Target, ENDED_BEFORE_ANSWER, MAX_CAPABILITY_NOTICES,
+    Request, ENDED_BEFORE_ANSWER, MAX_CAPABILITY_NOTICES,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
+use serde_json::json;
 
 /// 2026-11-25T12:00:00Z.
 const NOON: u64 = 1_795_608_000_000;
@@ -44,43 +45,51 @@ fn fixture() -> Fixture {
     }
 }
 
-fn fs(mount: Mount, op: FsOp, path: &str) -> CapabilityRequest {
-    CapabilityRequest::new(
-        Capability::Fs { mount, op },
-        Params::Fs { path: path.into() },
-    )
-    .unwrap()
+fn p(s: &str) -> ResourcePath {
+    path::parse(s).unwrap_or_else(|e| panic!("{s}: {e:?}"))
 }
 
-fn files_write(path: &str) -> CapabilityRequest {
-    fs(Mount::Files, FsOp::Write, path)
+/// `verb` on the VFS path `vfs`.
+fn fs(verb: Verb, vfs: &str) -> Request {
+    Request::fs(verb, vfs).unwrap()
 }
 
-fn net_origin(origin: &str) -> CapabilityRequest {
-    CapabilityRequest::new(
-        Capability::Net {
-            origin: origin.into(),
-        },
-        Params::None,
-    )
-    .unwrap()
+fn files_write(vfs: &str) -> Request {
+    fs(Verb::Write, vfs)
 }
 
-fn net_url(origin: &str, url: &str) -> CapabilityRequest {
-    CapabilityRequest::new(
-        Capability::Net {
-            origin: origin.into(),
-        },
-        Params::Net {
-            method: "GET".into(),
-            url: url.into(),
-        },
-    )
-    .unwrap()
+/// `read` on the origin path of `origin` (origin scope, as `request_grant` asks for it).
+fn net_origin(origin: &str) -> Request {
+    Request::net_origin(Verb::Read, origin).unwrap()
+}
+
+/// A `GET` of `url`.
+fn page(url: &str) -> Request {
+    Request::net("GET", url).unwrap()
+}
+
+/// A grant spec with no conversation or label.
+fn spec(verb: Verb, path: &str, matching: Match, mode: Mode, scope: GrantScope) -> GrantSpec {
+    GrantSpec {
+        verb,
+        path: p(path),
+        matching,
+        mode,
+        scope,
+        conversation: None,
+        label: None,
+    }
+}
+
+/// Stores an `Always` grant of `verb` on `path` (prefix) in `mode`.
+fn grant(b: &Arc<Broker>, verb: Verb, path: &str, mode: Mode) -> i64 {
+    b.admin()
+        .set(spec(verb, path, Match::Prefix, mode, GrantScope::Always))
+        .unwrap()
 }
 
 /// Gates `req` for `task` and answers the approval it creates.
-fn approve(b: &Broker, task: &str, req: &CapabilityRequest, answer: ApprovalAnswer) -> ApprovalId {
+fn approve(b: &Broker, task: &str, req: &Request, answer: ApprovalAnswer) -> ApprovalId {
     let GateVerdict::Ask { approval_id } = b
         .gate(task, "write", std::slice::from_ref(req), None)
         .unwrap()
@@ -104,14 +113,8 @@ fn capability_notices(store: &PolicyStore) -> usize {
 fn defaults_apply_without_grants() {
     let f = fixture();
     let b = &f.broker;
-    assert_eq!(
-        b.check(&fs(Mount::Workspace, FsOp::Write, "/workspace/a"), None),
-        Mode::Allow
-    );
-    assert_eq!(
-        b.check(&fs(Mount::Files, FsOp::Read, "/files/a"), None),
-        Mode::Allow
-    );
+    assert_eq!(b.check(&fs(Verb::Write, "/workspace/a"), None), Mode::Allow);
+    assert_eq!(b.check(&fs(Verb::Read, "/files/a"), None), Mode::Allow);
     assert_eq!(b.check(&files_write("/files/a"), None), Mode::Ask);
     assert_eq!(b.check(&net_origin("https://a.example"), None), Mode::Ask);
 }
@@ -126,7 +129,7 @@ fn allowed(v: GateVerdict) -> String {
 
 /// Answers `Allow(Once)` on `task`'s approval for `req`, then opens the lease with a second
 /// gate for `task`: the tool call runs. Returns the approval and the call's lease token.
-fn lease_with_id(b: &Broker, task: &str, req: &CapabilityRequest) -> (ApprovalId, String) {
+fn lease_with_id(b: &Broker, task: &str, req: &Request) -> (ApprovalId, String) {
     let id = approve(b, task, req, ApprovalAnswer::Allow(GrantScope::Once));
     let token = allowed(
         b.gate(task, "write", std::slice::from_ref(req), None)
@@ -136,7 +139,7 @@ fn lease_with_id(b: &Broker, task: &str, req: &CapabilityRequest) -> (ApprovalId
 }
 
 /// [`lease_with_id`]'s lease token.
-fn lease(b: &Broker, task: &str, req: &CapabilityRequest) -> String {
+fn lease(b: &Broker, task: &str, req: &Request) -> String {
     lease_with_id(b, task, req).1
 }
 
@@ -281,20 +284,14 @@ fn lease_expires_after_ten_minutes() {
     assert!(required(b.authorize(&req, None, Some(&k))));
 }
 
+/// A deny at the family root wins over a lease.
 #[test]
-fn capability_wide_deny_beats_lease() {
+fn family_root_deny_beats_lease() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
     let k = lease(b, "t1", &req);
-    b.admin()
-        .set(GrantSpec {
-            capability: req.capability().clone(),
-            target: Target::Any,
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    grant(b, Verb::Write, "/fs/files", Mode::Deny);
     assert!(matches!(
         b.authorize(&req, None, Some(&k)),
         Err(CapabilityError::Denied(_))
@@ -307,37 +304,40 @@ fn admin_once_refused() {
     let admin = f.broker.admin();
     for mode in [Mode::Allow, Mode::Deny, Mode::Ask] {
         assert!(matches!(
-            admin.set(GrantSpec {
-                capability: Capability::Fs {
-                    mount: Mount::Files,
-                    op: FsOp::Write,
-                },
-                target: Target::Any,
+            admin.set(spec(
+                Verb::Write,
+                "/fs/files",
+                Match::Prefix,
                 mode,
-                scope: GrantScope::Once,
-            }),
+                GrantScope::Once
+            )),
             Err(BrokerError::InvalidGrant(_))
         ));
     }
     assert!(admin.list().unwrap().is_empty());
 }
 
-/// A lease on an origin covers every hop of every fetch of its tool call.
+/// A Once lease covers its card's exact request only: a redirect hop to another page asks on
+/// its own card. "Allow this site" once is a lease on the origin, which covers the hops.
 #[test]
 fn lease_covers_redirect_hops() {
     let f = fixture();
     let b = &f.broker;
-    let origin = "https://a.example";
-    let k = lease(b, "t1", &net_origin(origin));
-    let first = net_url(origin, "https://a.example/start");
+    let first = page("https://a.example/start");
+    let hop = page("https://a.example/next");
+    let k = lease(b, "t1", &first);
     let auth = b.authorize(&first, None, Some(&k)).unwrap();
-    let hop = net_url(origin, "https://a.example/next");
+    assert!(!b.covered_by(&auth, &hop, false));
+    assert!(required(b.authorize(&hop, None, Some(&k))));
+
+    approve(b, "t2", &first, ApprovalAnswer::AllowSite(GrantScope::Once));
+    let k = allowed(
+        b.gate("t2", "write", std::slice::from_ref(&first), None)
+            .unwrap(),
+    );
+    let auth = b.authorize(&first, None, Some(&k)).unwrap();
     assert!(b.covered_by(&auth, &hop, false));
-    assert!(!b.covered_by(
-        &auth,
-        &net_url("https://b.example", "https://b.example/x"),
-        false
-    ));
+    assert!(!b.covered_by(&auth, &page("https://b.example/x"), false));
     b.authorize(&hop, None, Some(&k)).unwrap();
     assert!(required(b.authorize(&hop, None, None)));
 }
@@ -381,62 +381,49 @@ fn exact_grant_does_not_widen() {
     let f = fixture();
     let b = &f.broker;
     let admin = b.admin();
-    let cap = Capability::Fs {
-        mount: Mount::Files,
-        op: FsOp::Write,
-    };
     admin
-        .set(GrantSpec {
-            capability: cap.clone(),
-            target: Target::Exact(Params::Fs {
-                path: "/files/a.md".into(),
-            }),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
+        .set(spec(
+            Verb::Write,
+            "/fs/files/a.md",
+            Match::Exact,
+            Mode::Allow,
+            GrantScope::Always,
+        ))
         .unwrap();
     assert_eq!(b.check(&files_write("/files/a.md"), None), Mode::Allow);
+    assert_eq!(b.check(&files_write("/files/a.md/x"), None), Mode::Ask);
     assert_eq!(b.check(&files_write("/files/b.md"), None), Mode::Ask);
     admin
-        .set(GrantSpec {
-            capability: cap,
-            target: Target::FsPrefix("/files/a".into()),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
+        .set(spec(
+            Verb::Write,
+            "/fs/files/a",
+            Match::Prefix,
+            Mode::Allow,
+            GrantScope::Always,
+        ))
         .unwrap();
     assert_eq!(b.check(&files_write("/files/a"), None), Mode::Allow);
     assert_eq!(b.check(&files_write("/files/a/x"), None), Mode::Allow);
     assert_eq!(b.check(&files_write("/files/ab"), None), Mode::Ask);
+    // Another verb is another grant.
+    assert_eq!(b.check(&fs(Verb::Read, "/files/a/x"), None), Mode::Allow);
+    assert_eq!(b.check(&fs(Verb::Read, "/shared/a/x"), None), Mode::Ask);
 }
 
 #[test]
-fn capability_wide_deny_beats_exact_allow() {
+fn family_root_deny_beats_exact_allow() {
     let f = fixture();
     let b = &f.broker;
-    let cap = Capability::Fs {
-        mount: Mount::Files,
-        op: FsOp::Write,
-    };
-    let admin = b.admin();
-    admin
-        .set(GrantSpec {
-            capability: cap.clone(),
-            target: Target::Exact(Params::Fs {
-                path: "/files/a.md".into(),
-            }),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
+    b.admin()
+        .set(spec(
+            Verb::Write,
+            "/fs/files/a.md",
+            Match::Exact,
+            Mode::Allow,
+            GrantScope::Always,
+        ))
         .unwrap();
-    admin
-        .set(GrantSpec {
-            capability: cap,
-            target: Target::Any,
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    grant(b, Verb::Write, "/fs/files", Mode::Deny);
     assert_eq!(b.check(&files_write("/files/a.md"), None), Mode::Deny);
     assert!(matches!(
         b.authorize(&files_write("/files/a.md"), None, None),
@@ -448,17 +435,7 @@ fn capability_wide_deny_beats_exact_allow() {
 fn folder_allow_covers_subtree() {
     let f = fixture();
     let b = &f.broker;
-    b.admin()
-        .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            target: Target::FsPrefix("/files/proj".into()),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    grant(b, Verb::Write, "/fs/files/proj", Mode::Allow);
     assert_eq!(
         b.check(&files_write("/files/proj/a/b.md"), None),
         Mode::Allow
@@ -466,66 +443,44 @@ fn folder_allow_covers_subtree() {
     assert_eq!(b.check(&files_write("/files/projx"), None), Mode::Ask);
 }
 
-/// A capability whose default is `Deny` stays denied even under a capability-wide `Always`
-/// allow: the default short-circuits before any grant is consulted.
+/// A use whose default is `Deny` is never allowed: no grant of it can be set, and it stays
+/// denied.
 #[test]
 fn always_allow_cannot_open_default_deny_capabilities() {
     let f = fixture();
     let b = &f.broker;
-    for (mount, op, path) in [
-        (Mount::Inbox, FsOp::Write, "/inbox/a.md"),
-        (
-            Mount::Extensions,
-            FsOp::Write,
-            "/extensions/x/manifest.json",
-        ),
+    for (root, vfs) in [
+        ("/fs/inbox", "/inbox/a.md"),
+        ("/fs/extensions", "/extensions/x/manifest.json"),
+        ("/fs/resources", "/resources/a"),
     ] {
-        b.admin()
-            .set(GrantSpec {
-                capability: Capability::Fs { mount, op },
-                target: Target::Any,
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            })
-            .unwrap();
-        let req = fs(mount, op, path);
-        assert_eq!(b.check(&req, None), Mode::Deny, "{path}");
-        assert!(
-            matches!(
-                b.authorize(&req, None, None),
-                Err(CapabilityError::Denied(_))
-            ),
-            "{path}"
-        );
+        assert!(matches!(
+            b.admin().set(spec(
+                Verb::Write,
+                root,
+                Match::Prefix,
+                Mode::Allow,
+                GrantScope::Always
+            )),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+        let req = files_write(vfs);
+        assert_eq!(b.check(&req, None), Mode::Deny, "{vfs}");
+        assert!(matches!(
+            b.authorize(&req, None, None),
+            Err(CapabilityError::Denied(_))
+        ));
     }
+    assert!(b.admin().list().unwrap().is_empty());
 }
 
 #[test]
-fn allow_beats_capability_wide_ask() {
+fn allow_beats_family_root_ask() {
     let f = fixture();
     let b = &f.broker;
-    let admin = b.admin();
-    let cap = Capability::Fs {
-        mount: Mount::Workspace,
-        op: FsOp::Write,
-    };
-    admin
-        .set(GrantSpec {
-            capability: cap.clone(),
-            target: Target::Any,
-            mode: Mode::Ask,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
-    admin
-        .set(GrantSpec {
-            capability: cap,
-            target: Target::FsPrefix("/workspace/ok".into()),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
-    let ws = |p: &str| fs(Mount::Workspace, FsOp::Write, p);
+    grant(b, Verb::Write, "/fs/workspace", Mode::Ask);
+    grant(b, Verb::Write, "/fs/workspace/ok", Mode::Allow);
+    let ws = |v: &str| fs(Verb::Write, v);
     assert_eq!(b.check(&ws("/workspace/ok/x"), None), Mode::Allow);
     assert_eq!(b.check(&ws("/workspace/other"), None), Mode::Ask);
 }
@@ -536,15 +491,7 @@ fn lasting_allow_used_before_once() {
     let b = &f.broker;
     let req = files_write("/files/a.md");
     let k = lease(b, "t1", &req);
-    let lasting = b
-        .admin()
-        .set(GrantSpec {
-            capability: req.capability().clone(),
-            target: Target::FsPrefix("/files".into()),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    let lasting = grant(b, Verb::Write, "/fs/files", Mode::Allow);
     let auth = b.authorize(&req, None, Some(&k)).unwrap();
     assert_eq!(auth.grant_id, Some(lasting));
 }
@@ -584,7 +531,7 @@ fn gate_creates_one_approval_per_unallowed_request() {
     let f = fixture();
     let b = &f.broker;
     let reqs = [
-        fs(Mount::Workspace, FsOp::Write, "/workspace/x"),
+        fs(Verb::Write, "/workspace/x"),
         files_write("/files/a.md"),
         files_write("/files/b.md"),
     ];
@@ -609,12 +556,18 @@ fn deny_once_blocks_without_reask() {
     let b = &f.broker;
     let req = files_write("/files/a.md");
     approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Once));
-    assert!(b.admin().list().unwrap().is_empty());
+    // A deny lease of the call, at the family root: no lasting grant.
+    assert!(b
+        .admin()
+        .list()
+        .unwrap()
+        .iter()
+        .all(|g| g.scope == GrantScope::Once));
     let reqs = std::slice::from_ref(&req);
     assert_eq!(
         b.gate("t1", "write", reqs, None).unwrap(),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into(),
+            capability: "write /fs/files/a.md".into(),
             reason: DenyReason::Answer,
         }
     );
@@ -634,7 +587,8 @@ fn deny_always_mints_deny_grant() {
     let grants = b.admin().list().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].mode, Mode::Deny);
-    assert_eq!(grants[0].target, Target::Any);
+    assert_eq!(grants[0].path, p("/fs/files"));
+    assert_eq!(grants[0].matching, Match::Prefix);
     assert_eq!(b.check(&req, None), Mode::Deny);
     assert_eq!(b.check(&files_write("/files/b.md"), None), Mode::Deny);
 }
@@ -811,12 +765,13 @@ async fn waiter_released_on_stop_abort_and_close() {
 fn authorize_refusal_in_call_adds_no_notice() {
     let f = fixture();
     let b = &f.broker;
-    let surface = CapabilityRequest::new(Capability::Surface, Params::None).unwrap();
-    let GateVerdict::Allow { lease } = b.gate("t1", "render_ui", &[surface], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b
+        .gate("t1", "render_ui", &[Request::surface()], None)
+        .unwrap()
+    else {
         panic!("expected Allow");
     };
-    let o = "https://a.example";
-    let req = net_url(o, "https://a.example/x");
+    let req = page("https://a.example/x");
     assert!(matches!(
         b.authorize(&req, None, Some(&lease)),
         Err(CapabilityError::Required(_))
@@ -830,7 +785,7 @@ fn authorize_refusal_in_call_adds_no_notice() {
 fn authorize_refusal_notices() {
     let f = fixture();
     let b = &f.broker;
-    let req = net_url("https://a.example", "https://a.example/x");
+    let req = page("https://a.example/x");
     for _ in 0..2 {
         assert!(matches!(
             b.authorize(&req, Some("demo"), None),
@@ -844,18 +799,18 @@ fn authorize_refusal_notices() {
     assert_eq!(capability_notices(&f.store), 2);
 }
 
-/// The capability a refusal names, past the deny reason (Task 5 M2; `media.rs` reads it).
+/// The request a refusal names, past the deny reason (Task 5 M2; `media.rs` reads it).
 #[test]
 fn refused_capability_skips_the_deny_reason() {
     for what in [
-        "net:http://a.test GET http://a.test/x",
-        "Denied by the user: net:http://a.test GET http://a.test/x",
-        "Blocked by a permission setting: net:http://a.test GET http://a.test/x",
-        "Not allowed: net:http://a.test GET http://a.test/x",
+        "read /net/http/test.a/x",
+        "Denied by the user: read /net/http/test.a/x",
+        "Blocked by a permission setting: read /net/http/test.a/x",
+        "Not allowed: read /net/http/test.a/x",
     ] {
         assert_eq!(
             DenyReason::refused_capability(what),
-            "net:http://a.test",
+            "read /net/http/test.a/x",
             "{what}"
         );
     }
@@ -864,13 +819,12 @@ fn refused_capability_skips_the_deny_reason() {
 #[test]
 fn unknown_denied() {
     let f = fixture();
-    let req = fs(Mount::Extensions, FsOp::Write, "/extensions/x");
+    let req = files_write("/extensions/x");
     let err = f.broker.authorize(&req, None, None).unwrap_err();
     assert!(matches!(err, CapabilityError::Denied(_)));
-    assert!(
-        err.to_string()
-            .starts_with("CapabilityDenied: Not allowed: fs:/extensions:write"),
-        "{err}"
+    assert_eq!(
+        err.to_string(),
+        "CapabilityDenied: Not allowed: write /fs/extensions/x"
     );
 }
 
@@ -886,7 +840,7 @@ fn pending_capped() {
     assert_eq!(
         b.gate("t100", "write", &reqs, None).unwrap(),
         GateVerdict::Required {
-            capability: "fs:/files:write".into()
+            capability: "write /fs/files/a.md".into()
         }
     );
     assert_eq!(b.pending().unwrap().len(), 100);
@@ -905,7 +859,7 @@ fn agent_says_is_cut() {
     assert_eq!(p.tool, "write");
     assert_eq!(p.task_id, "t1");
     assert_eq!(p.created_ms, NOON);
-    assert_eq!(p.description, "Write files at /files/a.md");
+    assert_eq!(p.description, "Change files at /files/a.md");
 }
 
 #[test]
@@ -959,25 +913,21 @@ fn revoke_removes_grant() {
     let f = fixture();
     let b = &f.broker;
     let admin = b.admin();
-    let id = admin
-        .set(GrantSpec {
-            capability: Capability::Net {
-                origin: "https://a.example".into(),
-            },
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    let id = grant(b, Verb::Read, "/net/https/example.a/", Mode::Allow);
     assert_eq!(b.check(&net_origin("https://a.example"), None), Mode::Allow);
+    assert_eq!(b.check(&page("https://a.example/x"), None), Mode::Allow);
     admin.revoke(id).unwrap();
     assert_eq!(b.check(&net_origin("https://a.example"), None), Mode::Ask);
-    assert!(f
+    let revoked = f
         .store
         .audit_tail(10)
         .unwrap()
-        .iter()
-        .any(|r| r.kind == "GrantRevoked"));
+        .into_iter()
+        .find(|r| r.kind == "GrantRevoked")
+        .unwrap();
+    assert_eq!(revoked.detail["verb"], "read");
+    assert_eq!(revoked.detail["path"], "/net/https/example.a/");
+    assert_eq!(revoked.detail["match"], "prefix");
 }
 
 #[test]
@@ -992,12 +942,13 @@ fn audit_written() {
     );
     let _ = b.authorize(&net_origin("https://a.example"), None, None);
     b.admin()
-        .set(GrantSpec {
-            capability: Capability::Surface,
-            target: Target::Any,
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
+        .set(spec(
+            Verb::Write,
+            "/ui/surfaces",
+            Match::Prefix,
+            Mode::Deny,
+            GrantScope::Always,
+        ))
         .unwrap();
     let kinds: Vec<String> = f
         .store
@@ -1042,80 +993,44 @@ fn system_clock_is_sane() {
 
 #[test]
 fn non_normalized_requests_are_refused() {
-    let fs_write = |mount, path: &str| {
-        CapabilityRequest::new(
-            Capability::Fs {
-                mount,
-                op: FsOp::Write,
-            },
-            Params::Fs { path: path.into() },
-        )
-    };
-    // A traversal that would slip past FsPrefix("/files/a").
-    assert!(fs_write(Mount::Files, "/files/a/../../workspace/x").is_err());
-    // A path outside the capability's own mount (would get /workspace's default Allow).
-    assert!(fs_write(Mount::Workspace, "/files/secret").is_err());
-    // A URL on another origin than the capability's (would ride an Any grant on A).
-    assert!(CapabilityRequest::new(
-        Capability::Net {
-            origin: "https://a.example".into()
-        },
-        Params::Net {
-            method: "GET".into(),
-            url: "https://b.example/x".into()
-        }
-    )
-    .is_err());
-    // A non-canonical capability, and parameters of the wrong kind.
-    assert!(CapabilityRequest::new(
-        Capability::Net {
-            origin: "HTTPS://A.example".into()
-        },
-        Params::None
-    )
-    .is_err());
-    assert!(CapabilityRequest::new(
-        Capability::Surface,
-        Params::Fs {
-            path: "/files".into()
-        }
-    )
-    .is_err());
-    assert!(fs_write(Mount::Files, "relative").is_err());
-    assert!(CapabilityRequest::new(
-        Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write
-        },
-        Params::None
+    // A relative path, an unknown mount. A traversal is resolved before the mount is read, so
+    // the request names the mount it ends in.
+    assert_eq!(
+        Request::fs(Verb::Write, "/files/a/../../workspace/x")
+            .unwrap()
+            .path(),
+        &p("/fs/workspace/x")
+    );
+    assert!(Request::fs(Verb::Write, "relative").is_err());
+    assert!(Request::fs(Verb::Write, "/sdcard/a").is_err());
+    // A non-canonical path given whole.
+    for bad in [
+        "/fs/files//a",
+        "/fs/files/./a",
+        "/fs/files/a/",
+        "/net/https/A.example/",
+    ] {
+        assert!(path::parse(bad).is_err(), "{bad}");
+    }
+    // A URL whose path is not the request's.
+    assert!(Request::new(
+        Verb::Read,
+        p("/net/https/example.a/x"),
+        Some(json!({"method": "GET", "url": "https://b.example/x"}))
     )
     .is_err());
     // In-mount paths are normalized, net URLs and methods too.
     assert_eq!(
-        fs_write(Mount::Files, "/files//a/./b/../c")
+        Request::fs(Verb::Write, "/files//a/./b/../c")
             .unwrap()
-            .params(),
-        &Params::Fs {
-            path: "/files/a/c".into()
-        }
+            .path(),
+        &p("/fs/files/a/c")
     );
-    let r = CapabilityRequest::new(
-        Capability::Net {
-            origin: "https://a.example".into(),
-        },
-        Params::Net {
-            method: "post".into(),
-            url: "HTTPS://A.EXAMPLE/x/../y".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        r.params(),
-        &Params::Net {
-            method: "POST".into(),
-            url: "https://a.example/y".into()
-        }
-    );
+    let r = Request::net("post", "HTTPS://A.EXAMPLE/x/../y").unwrap();
+    assert_eq!(r.path(), &p("/net/https/example.a/y"));
+    assert_eq!(r.method(), Some("POST"));
+    assert_eq!(r.url(), Some("https://a.example/y"));
+    assert_eq!(r.verb(), Verb::Call);
 }
 
 #[test]
@@ -1128,7 +1043,7 @@ fn nested_gate_honours_deny_once() {
         b.gate("t1", "write", std::slice::from_ref(&req), None)
             .unwrap(),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into(),
+            capability: "write /fs/files/a.md".into(),
             reason: DenyReason::Answer,
         }
     );
@@ -1140,14 +1055,14 @@ fn nested_gate_honours_deny_once() {
 fn deny_reasons() {
     let f = fixture();
     let b = &f.broker;
-    let gate = |task: &str, req: CapabilityRequest| {
+    let gate = |task: &str, req: Request| {
         b.gate(task, "write", std::slice::from_ref(&req), None)
             .unwrap()
     };
     assert_eq!(
-        gate("t1", fs(Mount::Extensions, FsOp::Write, "/extensions/a")),
+        gate("t1", files_write("/extensions/a")),
         GateVerdict::Deny {
-            capability: "fs:/extensions:write".into(),
+            capability: "write /fs/extensions/a".into(),
             reason: DenyReason::Default,
         }
     );
@@ -1160,26 +1075,16 @@ fn deny_reasons() {
     assert_eq!(
         gate("t2", req),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into(),
+            capability: "write /fs/files/b.md".into(),
             reason: DenyReason::Answer,
         }
     );
 
-    b.admin()
-        .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            target: Target::Any,
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    grant(b, Verb::Write, "/fs/files", Mode::Deny);
     assert_eq!(
         gate("t1", files_write("/files/a")),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into(),
+            capability: "write /fs/files/a".into(),
             reason: DenyReason::Grant,
         }
     );
@@ -1231,138 +1136,24 @@ fn mark_delivered_refuses_unknown_and_unanswered() {
     assert!(b.undelivered().unwrap().is_empty());
 }
 
-#[test]
-fn admin_set_refuses_bad_specs() {
-    let f = fixture();
-    let admin = f.broker.admin();
-    let files = Capability::Fs {
-        mount: Mount::Files,
-        op: FsOp::Write,
-    };
-    assert!(admin
-        .set(GrantSpec {
-            capability: Capability::Net {
-                origin: "HTTPS://A.example".into()
-            },
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .is_err());
-    assert!(admin
-        .set(GrantSpec {
-            capability: files.clone(),
-            target: Target::Exact(Params::Fs {
-                path: "/workspace/x".into()
-            }),
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .is_err());
-    let narrow = [
-        (
-            files.clone(),
-            Target::FsPrefix("/files/a".into()),
-            Mode::Deny,
-        ),
-        (
-            files.clone(),
-            Target::Exact(Params::Fs {
-                path: "/files/a.md".into(),
-            }),
-            Mode::Ask,
-        ),
-        (
-            Capability::Net {
-                origin: "https://a.example".into(),
-            },
-            Target::Exact(Params::Net {
-                method: "GET".into(),
-                url: "https://a.example/x".into(),
-            }),
-            Mode::Deny,
-        ),
-    ];
-    for (capability, target, mode) in narrow {
-        assert!(matches!(
-            admin.set(GrantSpec {
-                capability,
-                target,
-                mode,
-                scope: GrantScope::Always,
-            }),
-            Err(BrokerError::InvalidGrant(_))
-        ));
-    }
-    assert!(admin.list().unwrap().is_empty());
-}
-
 proptest! {
     #[test]
     fn prop_prefix_never_covers_sibling(s in "[a-zA-Z0-9._-]{1,20}", t in "[^/\u{0}][^\u{0}]{0,20}") {
-        let target = Target::FsPrefix(format!("/files/{s}"));
-        let cap = Capability::Fs { mount: Mount::Files, op: FsOp::Read };
+        let grant = format!("/fs/files/{s}");
         // A request's path is normalized: only paths that already are say anything here.
-        let request = |path: String| {
-            CapabilityRequest::new(cap.clone(), Params::Fs { path: path.clone() })
+        let request = |vfs: String| {
+            Request::fs(Verb::Read, &vfs)
                 .ok()
-                .filter(|r| *r.params() == Params::Fs { path })
+                .filter(|r| r.path().vfs_path() == Some(vfs.as_str()))
         };
         let sibling = request(format!("/files/{s}{t}"));
         let child = request(format!("/files/{s}/{t}"));
         prop_assume!(sibling.is_some() && child.is_some());
         let (sibling, child) = (sibling.unwrap(), child.unwrap());
-        prop_assert!(!target.covers(&sibling, &cap), "covers sibling {:?}", sibling);
-        prop_assert!(target.covers(&child, &cap), "misses child {:?}", child);
+        let Ok(grant) = path::parse(&grant) else { return Ok(()) };
+        prop_assert!(!path::covers(&grant, Match::Prefix, sibling.path()), "covers sibling {:?}", sibling);
+        prop_assert!(path::covers(&grant, Match::Prefix, child.path()), "misses child {:?}", child);
     }
-}
-
-fn fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
-    card_fields(req)
-}
-
-#[test]
-fn card_fields_net_origin_first() {
-    let req = CapabilityRequest::new(
-        Capability::Net {
-            origin: "https://api.example.com".into(),
-        },
-        Params::Net {
-            method: "POST".into(),
-            url: "https://api.example.com/v1/x?q=1".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        fields(&req),
-        [
-            ("origin", "https://api.example.com".to_string()),
-            ("method", "POST".to_string()),
-            ("url", "https://api.example.com/v1/x?q=1".to_string()),
-        ]
-    );
-}
-
-#[test]
-fn card_fields_fs() {
-    let req = CapabilityRequest::new(
-        Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        Params::Fs {
-            path: "/files/notes.md".into(),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        fields(&req),
-        [
-            ("path", "/files/notes.md".to_string()),
-            ("op", "write".to_string()),
-            ("mount", "/files".to_string()),
-        ]
-    );
 }
 
 /// Creating, answering and cancelling approvals each bump the broker's change counter.
@@ -1371,16 +1162,7 @@ fn subscribe_bumps_on_approval_changes() {
     let f = fixture();
     let mut rx = f.broker.subscribe();
     rx.borrow_and_update();
-    let req = CapabilityRequest::new(
-        Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        Params::Fs {
-            path: "/files/a".into(),
-        },
-    )
-    .unwrap();
+    let req = files_write("/files/a");
     let GateVerdict::Ask { approval_id } = f
         .broker
         .gate("t1", "write", std::slice::from_ref(&req), None)
@@ -1411,41 +1193,29 @@ fn subscribe_bumps_on_approval_changes() {
 fn denials_add_no_notice() {
     let f = fixture();
     let b = &f.broker;
-    let model = CapabilityRequest::new(
-        Capability::Model {
-            provider: "other".into(),
-        },
-        Params::None,
-    )
-    .unwrap();
     assert!(matches!(
-        b.authorize(&model, None, None),
+        b.authorize(&Request::model("other").unwrap(), None, None),
         Err(CapabilityError::Denied(_))
     ));
-    b.admin()
-        .set(GrantSpec {
-            capability: Capability::Net {
-                origin: "https://a.example".into(),
-            },
-            target: Target::Any,
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
-    let req = net_url("https://a.example", "https://a.example/x");
+    grant(b, Verb::Read, "/net/https/example.a/", Mode::Deny);
     assert!(matches!(
-        b.authorize(&req, None, None),
+        b.authorize(&page("https://a.example/x"), None, None),
         Err(CapabilityError::Denied(_))
     ));
     assert!(f.store.notices().unwrap().is_empty());
-    let denied = f
+    let denied: Vec<_> = f
         .store
         .audit_tail(10)
         .unwrap()
-        .iter()
+        .into_iter()
         .filter(|r| r.kind == "CapabilityDenied")
-        .count();
-    assert_eq!(denied, 2);
+        .collect();
+    assert_eq!(denied.len(), 2);
+    // The audit names the verb and the target path (no query), newest first.
+    assert_eq!(denied[0].detail["verb"], "read");
+    assert_eq!(denied[0].detail["path"], "/net/https/example.a/x");
+    assert_eq!(denied[1].detail["verb"], "call");
+    assert_eq!(denied[1].detail["path"], "/model/other");
 }
 
 /// At most `MAX_CAPABILITY_NOTICES` capability notices a day, then one overflow notice; the
@@ -1456,7 +1226,7 @@ fn capability_notices_capped_per_day() {
     let b = &f.broker;
     let refuse = |i: usize| {
         let o = format!("https://a{i}.example");
-        let req = net_url(&o, &format!("{o}/x"));
+        let req = page(&format!("{o}/x"));
         assert!(matches!(
             b.authorize(&req, None, None),
             Err(CapabilityError::Required(_))
@@ -1483,65 +1253,33 @@ fn capability_notices_capped_per_day() {
     assert_eq!(capability_notices(&f.store), MAX_CAPABILITY_NOTICES + 1);
 }
 
-/// A card-only capability (`device:intents.open`, `device:share`) is approved one use at a
-/// time: no capability-wide allow (the CLI's `grants set` goes through `GrantAdmin::set`);
-/// a capability-wide deny or ask, and an origin allow for links, are fine.
-#[test]
-fn card_only_never_allowed_capability_wide() {
-    use pidroid_core::broker::capability::DeviceOp;
-    let f = fixture();
-    let admin = f.broker.admin();
-    let spec = |op, target, mode| GrantSpec {
-        capability: Capability::Device { op },
-        target,
-        mode,
-        scope: GrantScope::Always,
-    };
-    for op in [DeviceOp::IntentsOpen, DeviceOp::Share] {
-        assert!(matches!(
-            admin.set(spec(op, Target::Any, Mode::Allow)),
-            Err(BrokerError::InvalidGrant(_))
-        ));
-    }
-    assert!(admin.list().unwrap().is_empty());
-    for op in [DeviceOp::IntentsOpen, DeviceOp::Share] {
-        for mode in [Mode::Deny, Mode::Ask] {
-            admin.set(spec(op, Target::Any, mode)).unwrap();
-        }
-    }
-    let origin = Target::Origin("https://a.example".into());
-    admin
-        .set(spec(DeviceOp::IntentsOpen, origin, Mode::Allow))
-        .unwrap();
-    admin
-        .set(spec(DeviceOp::NotifyPost, Target::Any, Mode::Allow))
-        .unwrap();
-}
-
-/// "Allow this site": a page request's answer grants `net:<origin>` for the whole origin, so
-/// another task's request for another page of it is allowed with no card.
+/// "Allow this site": a page request's answer grants `read` on its origin path, so another
+/// task's request for another page of it is allowed with no card.
 #[test]
 fn allow_site_mints_origin_grant() {
     let f = fixture();
     let b = &f.broker;
-    let o = "https://a.example";
     approve(
         b,
         "t1",
-        &net_url(o, "https://a.example/a"),
+        &page("https://a.example/a"),
         ApprovalAnswer::AllowSite(GrantScope::OneHour),
     );
     assert!(matches!(
-        b.gate("t2", "write", &[net_url(o, "https://a.example/b")], None,)
+        b.gate("t2", "write", &[page("https://a.example/b")], None)
             .unwrap(),
         GateVerdict::Allow { .. }
     ));
     let grants = b.admin().list().unwrap();
     assert_eq!(grants.len(), 1, "{grants:?}");
-    assert_eq!(grants[0].capability.to_string(), format!("net:{o}"));
-    assert_eq!(grants[0].target, Target::Any);
+    assert_eq!(grants[0].verb, Verb::Read);
+    assert_eq!(grants[0].path, p("/net/https/example.a/"));
+    assert_eq!(grants[0].matching, Match::Prefix);
     assert_eq!(grants[0].mode, Mode::Allow);
     assert_eq!(grants[0].scope, GrantScope::OneHour);
+    // A read grant: a POST to the site still asks.
+    let post = Request::net("POST", "https://a.example/b").unwrap();
+    assert_eq!(b.check(&post, None), Mode::Ask);
 }
 
 /// `AllowSite(Once)` is a lease on the call for the whole origin; other tasks still ask.
@@ -1549,44 +1287,33 @@ fn allow_site_mints_origin_grant() {
 fn allow_site_once_lease_covers_origin() {
     let f = fixture();
     let b = &f.broker;
-    let o = "https://a.example";
-    let a = net_url(o, "https://a.example/a");
+    let a = page("https://a.example/a");
     approve(b, "t1", &a, ApprovalAnswer::AllowSite(GrantScope::Once));
     let k = allowed(
         b.gate("t1", "write", std::slice::from_ref(&a), None)
             .unwrap(),
     );
-    let other_page = net_url(o, "https://a.example/b");
+    let other_page = page("https://a.example/b");
     assert!(b.authorize(&other_page, None, Some(&k)).is_ok());
     assert!(required(b.authorize(&other_page, None, None)));
     // No wider than the origin.
     assert!(required(b.authorize(
-        &net_url("https://b.example", "https://b.example/a"),
+        &page("https://b.example/a"),
         None,
         Some(&k)
     )));
 }
 
-/// Only a page request (`net` with a URL, GET) can be allowed for its site; anything else is
-/// refused before anything is written, and the card stays pending.
+/// Only a page request (`read /net/…` with a URL) can be allowed for its site; anything else
+/// is refused before anything is written, and the card stays pending.
 #[test]
 fn allow_site_refused_for_non_page_request() {
     let f = fixture();
     let b = &f.broker;
-    let post = CapabilityRequest::new(
-        Capability::Net {
-            origin: "https://a.example".into(),
-        },
-        Params::Net {
-            method: "POST".into(),
-            url: "https://a.example/a".into(),
-        },
-    )
-    .unwrap();
     let reqs = [
         files_write("/files/a.md"),
         net_origin("https://a.example"),
-        post,
+        Request::net("POST", "https://a.example/a").unwrap(),
     ];
     for (i, req) in reqs.iter().enumerate() {
         let task = format!("t{i}");
@@ -1617,7 +1344,7 @@ fn allow_site_refused_for_non_page_request() {
 fn allow_site_once_refused_on_request_grant() {
     let f = fixture();
     let b = &f.broker;
-    let req = net_url("https://a.example", "https://a.example/a");
+    let req = page("https://a.example/a");
     let GateVerdict::Ask { approval_id } = b
         .gate("t1", "request_grant", std::slice::from_ref(&req), None)
         .unwrap()
@@ -1638,7 +1365,7 @@ fn pending_marks_page_requests() {
     let b = &f.broker;
     let o = "https://a.example";
     let reqs = [
-        net_url(o, "https://a.example/a"),
+        page("https://a.example/a"),
         net_origin(o),
         files_write("/files/a.md"),
     ];
@@ -1659,21 +1386,17 @@ fn pending_marks_page_requests() {
 // subdomain of it, bounded by the Public Suffix List ----
 
 const DDG: &str = "https://duckduckgo.com";
+/// The domain form of `duckduckgo.com`: the site and its subdomains.
+const DDG_DOMAIN: &str = "/net/https/com.duckduckgo";
 
 /// The verdict of a fresh task `task` that declares `req`.
-fn verdict(b: &Broker, task: &str, req: &CapabilityRequest) -> GateVerdict {
+fn verdict(b: &Broker, task: &str, req: &Request) -> GateVerdict {
     b.gate(task, "write", std::slice::from_ref(req), None)
         .unwrap()
 }
 
 fn asks(v: GateVerdict) -> bool {
     matches!(v, GateVerdict::Ask { .. })
-}
-
-/// `https://<host>/...`'s page request.
-fn page(url: &str) -> CapabilityRequest {
-    let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
-    net_url(&origin, url)
 }
 
 #[test]
@@ -1703,8 +1426,8 @@ fn subdomain_origin_cases() {
     }
 }
 
-/// `AllowSubdomains` on a page card grants `net:<registrable domain>` with
-/// `Target::Subdomains`: every subdomain's page, and the domain's own, is allowed with no card.
+/// `AllowSubdomains` on a page card grants `read` on the registrable domain's domain form
+/// (prefix): every subdomain's page, and the domain's own, is allowed with no card.
 #[test]
 fn allow_subdomains_covers_registrable_domain() {
     let f = fixture();
@@ -1733,11 +1456,18 @@ fn allow_subdomains_covers_registrable_domain() {
     }
     let grants = b.admin().list().unwrap();
     assert_eq!(grants.len(), 1, "{grants:?}");
-    assert_eq!(grants[0].capability.to_string(), format!("net:{DDG}"));
-    assert_eq!(grants[0].target, Target::Subdomains);
+    assert_eq!(grants[0].verb, Verb::Read);
+    assert_eq!(grants[0].path, p(DDG_DOMAIN));
+    assert_eq!(grants[0].matching, Match::Prefix);
     assert_eq!(grants[0].mode, Mode::Allow);
     assert_eq!(grants[0].scope, GrantScope::OneHour);
     assert_eq!(grants[0].scope.as_str(), "1h");
+    // Never a sibling name that only starts the same.
+    assert!(asks(verdict(
+        b,
+        "t9",
+        &page("https://duckduckgo.community/")
+    )));
 }
 
 /// A grant never spans a public suffix: `alice.github.io` is its own registrable domain.
@@ -1752,10 +1482,7 @@ fn subdomain_grant_never_covers_public_suffix() {
         ApprovalAnswer::AllowSubdomains(GrantScope::Always),
     );
     let grants = b.admin().list().unwrap();
-    assert_eq!(
-        grants[0].capability.to_string(),
-        "net:https://alice.github.io"
-    );
+    assert_eq!(grants[0].path, p("/net/https/io.github.alice"));
     assert!(asks(verdict(b, "t2", &page("https://bob.github.io/"))));
     assert!(asks(verdict(b, "t3", &page("https://github.io/"))));
 }
@@ -1782,7 +1509,7 @@ fn subdomain_grant_scheme_and_port_must_match() {
     ));
 }
 
-/// A capability-wide deny on the subdomain's own origin wins over the subdomain grant.
+/// A deny at the subdomain's own origin wins over the domain grant.
 #[test]
 fn deny_beats_subdomain_grant() {
     let f = fixture();
@@ -1793,14 +1520,7 @@ fn deny_beats_subdomain_grant() {
         &page("https://duckduckgo.com/"),
         ApprovalAnswer::AllowSubdomains(GrantScope::Always),
     );
-    grant(
-        b,
-        Capability::Net {
-            origin: "https://html.duckduckgo.com".into(),
-        },
-        Target::Any,
-        Mode::Deny,
-    );
+    grant(b, Verb::Read, "/net/https/com.duckduckgo.html/", Mode::Deny);
     assert!(matches!(
         verdict(b, "t2", &page("https://html.duckduckgo.com/x")),
         GateVerdict::Deny {
@@ -1814,8 +1534,8 @@ fn deny_beats_subdomain_grant() {
     );
 }
 
-/// Preflight P1: only a `Subdomains` grant of the registrable domain's capability reaches a
-/// subdomain. "Allow this site" and a deny on `duckduckgo.com` stay on that exact origin.
+/// Preflight P1: only a domain-form grant reaches a subdomain. "Allow this site" and a deny on
+/// `duckduckgo.com` stay on that exact origin.
 #[test]
 fn registrable_origin_grants_stay_on_their_origin() {
     let f = fixture();
@@ -1831,7 +1551,7 @@ fn registrable_origin_grants_stay_on_their_origin() {
         "t2",
         &page("https://html.duckduckgo.com/x")
     )));
-    grant(b, net(DDG), Target::Any, Mode::Deny);
+    grant(b, Verb::Read, "/net/https/com.duckduckgo/", Mode::Deny);
     assert!(matches!(
         verdict(b, "t3", &page("https://duckduckgo.com/x")),
         GateVerdict::Deny { .. }
@@ -1873,30 +1593,12 @@ fn allow_subdomains_once_is_lease() {
     assert!(asks(verdict(b, "t2", &html)));
 }
 
-fn net(origin: &str) -> Capability {
-    Capability::Net {
-        origin: origin.into(),
-    }
-}
-
-/// Stores a capability-wide (or `target`) grant in `mode`, always.
-fn grant(b: &Arc<Broker>, capability: Capability, target: Target, mode: Mode) {
-    b.admin()
-        .set(GrantSpec {
-            capability,
-            target,
-            mode,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
-}
-
 /// A live call `task` whose host call `req` asks on a card pinned to `ip` (`local`: a
 /// local-network hop), as egress's redirect loop files it; returns once the card is pending.
 async fn pinned_card(
     b: &Arc<Broker>,
     task: &str,
-    req: &CapabilityRequest,
+    req: &Request,
     local: bool,
 ) -> tokio::task::JoinHandle<Result<Authorized, CapabilityError>> {
     let GateVerdict::Allow { lease } = b.gate(task, "write", &[], None).unwrap() else {
@@ -1924,14 +1626,7 @@ async fn pinned_card(
 async fn no_domain_cards(
     b: &Arc<Broker>,
 ) -> Vec<tokio::task::JoinHandle<Result<Authorized, CapabilityError>>> {
-    let post = CapabilityRequest::new(
-        net(DDG),
-        Params::Net {
-            method: "POST".into(),
-            url: "https://duckduckgo.com/a".into(),
-        },
-    )
-    .unwrap();
+    let post = Request::net("POST", "https://duckduckgo.com/a").unwrap();
     assert!(asks(verdict(b, "post", &post)));
     let lan = page("https://lan.duckduckgo.com/x");
     let local = pinned_card(b, "local", &lan, true).await;
@@ -2010,61 +1705,13 @@ fn subdomain_grant_text() {
         ApprovalAnswer::AllowSubdomains(GrantScope::Always),
     );
     let grants = b.admin().list().unwrap();
-    assert_eq!(grants[0].capability.to_string(), format!("net:{DDG}"));
+    assert_eq!(grants[0].path, p(DDG_DOMAIN));
     assert_eq!(
-        subdomains_text(&grants[0].capability),
-        "duckduckgo.com and its subdomains"
+        pidroid_core::broker::card::grant_sentence(&grants[0]),
+        "Open pages on duckduckgo.com and its subdomains"
     );
     assert_eq!(domain_of(DDG).as_deref(), Some("duckduckgo.com"));
     assert_eq!(domain_of("https://html.duckduckgo.com"), None);
-}
-
-/// A Settings or restored grant cannot put `Subdomains` on anything but a registrable
-/// domain's `net:` origin.
-#[test]
-fn subdomains_target_only_on_registrable_origin() {
-    let f = fixture();
-    let admin = f.broker.admin();
-    let spec = |capability: Capability, mode: Mode| GrantSpec {
-        capability,
-        target: Target::Subdomains,
-        mode,
-        scope: GrantScope::Always,
-    };
-    for origin in [
-        "https://github.io",
-        "https://co.uk",
-        "https://html.duckduckgo.com",
-        "http://page.test",
-        "http://127.0.0.1",
-    ] {
-        assert!(
-            matches!(
-                admin.set(spec(net(origin), Mode::Allow)),
-                Err(BrokerError::InvalidGrant(_))
-            ),
-            "{origin}"
-        );
-    }
-    assert!(matches!(
-        admin.set(spec(net(DDG), Mode::Deny)),
-        Err(BrokerError::InvalidGrant(_))
-    ));
-    assert!(matches!(
-        admin.set(spec(
-            Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write
-            },
-            Mode::Allow
-        )),
-        Err(BrokerError::InvalidGrant(_))
-    ));
-    assert!(admin.list().unwrap().is_empty());
-    admin.set(spec(net(DDG), Mode::Allow)).unwrap();
-    admin
-        .set(spec(net("https://example.com:8443"), Mode::Allow))
-        .unwrap();
 }
 
 /// Task 5 review, Important 1: a `Subdomains` grant never applies to a hop pinned to a
@@ -2074,7 +1721,7 @@ fn subdomains_target_only_on_registrable_origin() {
 async fn subdomain_grant_never_applies_to_pinned_hop() {
     let f = fixture();
     let b = &f.broker;
-    grant(b, net(DDG), Target::Subdomains, Mode::Allow);
+    grant(b, Verb::Read, DDG_DOMAIN, Mode::Allow);
     let lan = page("https://lan.duckduckgo.com/x");
     let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
         panic!("expected Allow");
@@ -2107,15 +1754,8 @@ async fn subdomain_grant_never_applies_to_pinned_hop() {
     );
 }
 
-fn mcp(args: serde_json::Value) -> CapabilityRequest {
-    CapabilityRequest::new(
-        Capability::Mcp {
-            server: "docs".into(),
-            tool: "search".into(),
-        },
-        Params::mcp(args),
-    )
-    .unwrap()
+fn mcp(args: serde_json::Value) -> Request {
+    Request::new(Verb::Call, p("/mcp/docs/search"), Some(args)).unwrap()
 }
 
 /// Plan 2e decision 2: "Once" covers exactly the card's arguments (as text; built from a `Value`, key order aside); "Always"
@@ -2146,7 +1786,9 @@ fn once_exact_args_lasting_any() {
         .filter(|g| g.scope == GrantScope::Always)
         .collect();
     assert_eq!(lasting.len(), 1);
-    assert_eq!(lasting[0].target, Target::Any);
+    assert_eq!(lasting[0].path, p("/mcp/docs/search"));
+    assert_eq!(lasting[0].matching, Match::Prefix);
+    assert_eq!(lasting[0].args_pin, None);
 }
 
 /// The read-only defaults are set at run time: a tool the server marks read-only is allowed
@@ -2168,29 +1810,18 @@ fn read_only_defaults_dynamic() {
     assert_eq!(b.check(&req, None), Mode::Ask);
 }
 
-/// Fix round 1: a "Once" answer to an MCP request with no arguments (`{}`, or capability scope
-/// built by Rust) never covers a call with other arguments.
+/// Fix round 1: a "Once" answer to an MCP request with no arguments (`{}`) never covers a call
+/// with other arguments.
 #[test]
 fn once_without_args_binds_exactly() {
     let f = fixture();
     let b = &f.broker;
     let x = mcp(serde_json::json!({"q": "x"}));
-    let empty = mcp(serde_json::json!({}));
+    let empty = Request::new(Verb::Call, p("/mcp/docs/search"), None).unwrap();
+    assert_eq!(empty, mcp(serde_json::json!({})));
     let k = lease(b, "t1", &empty);
     assert_eq!(b.check(&empty, Some(&k)), Mode::Allow);
     assert!(required(b.authorize(&x, None, Some(&k))));
-    let scope = CapabilityRequest::new(
-        Capability::Mcp {
-            server: "docs".into(),
-            tool: "search".into(),
-        },
-        Params::None,
-    )
-    .unwrap();
-    let k = lease(b, "t2", &scope);
-    assert_eq!(b.check(&scope, Some(&k)), Mode::Allow);
-    assert!(required(b.authorize(&x, None, Some(&k))));
-    assert!(required(b.authorize(&empty, None, Some(&k))));
 }
 
 /// C19: the broker's provider list is swapped whole; a concurrent reader never sees half an
@@ -2222,15 +1853,7 @@ fn model_providers_swap_atomic() {
     while !reading.load(std::sync::atomic::Ordering::Relaxed) {
         std::thread::yield_now();
     }
-    let model = |p: &str| {
-        CapabilityRequest::new(
-            Capability::Model {
-                provider: p.to_string(),
-            },
-            Params::None,
-        )
-        .unwrap()
-    };
+    let model = |p: &str| Request::model(p).unwrap();
     for i in 0..10_000 {
         let list = if i % 2 == 0 { &cd } else { &ab };
         f.broker.set_model_providers(list.clone());
@@ -2247,4 +1870,558 @@ fn model_providers_swap_atomic() {
     }
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(reader.join().unwrap() > 0);
+}
+
+// ---- Phase 6a: grants in verbs and paths ----
+
+/// Design "Precedence": a deny that applies wins; else an allow, lasting before a lease,
+/// newest first; else an ask grant; else the default.
+#[test]
+fn precedence() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/p/a.md");
+    // Default: ask.
+    assert_eq!(b.check(&req, None), Mode::Ask);
+    // An ask grant at the root of a default-allow use asks.
+    let ws = fs(Verb::Write, "/workspace/a");
+    assert_eq!(b.check(&ws, None), Mode::Allow);
+    grant(b, Verb::Write, "/fs/workspace", Mode::Ask);
+    assert_eq!(b.check(&ws, None), Mode::Ask);
+    // Allows: newest first, lasting before a lease.
+    let k = lease(b, "t1", &req);
+    let older = grant(b, Verb::Write, "/fs/files/p", Mode::Allow);
+    let newer = grant(b, Verb::Write, "/fs/files", Mode::Allow);
+    assert_eq!(
+        b.authorize(&req, None, Some(&k)).unwrap().grant_id,
+        Some(newer)
+    );
+    assert_eq!(b.authorize(&req, None, None).unwrap().grant_id, Some(newer));
+    b.admin().revoke(newer).unwrap();
+    assert_eq!(
+        b.authorize(&req, None, Some(&k)).unwrap().grant_id,
+        Some(older)
+    );
+    // A deny wins over every allow.
+    grant(b, Verb::Write, "/fs/files", Mode::Deny);
+    assert_eq!(b.check(&req, Some(&k)), Mode::Deny);
+    // Another verb is untouched.
+    assert_eq!(b.check(&fs(Verb::Read, "/files/p/a.md"), None), Mode::Allow);
+}
+
+/// `validate_spec` (design "Rules `validate_spec` keeps or gains", B5, B35, P19), through
+/// `GrantAdmin::set`.
+#[test]
+fn validate_spec_paths() {
+    let f = fixture();
+    let admin = f.broker.admin();
+    let set = |s: GrantSpec| admin.set(s);
+    let refused = |s: GrantSpec| {
+        let what = format!("{:?}", (s.verb, s.path.as_str(), s.mode, s.scope));
+        assert!(
+            matches!(set(s), Err(BrokerError::InvalidGrant(_))),
+            "{what} was accepted"
+        );
+    };
+    let always = |verb, path: &str, m, mode| spec(verb, path, m, mode, GrantScope::Always);
+    use Match::{Exact, Prefix};
+    use Mode::{Allow, Ask, Deny};
+    // Only an approval mints a lease.
+    refused(spec(
+        Verb::Read,
+        "/fs/files",
+        Prefix,
+        Allow,
+        GrantScope::Once,
+    ));
+    // Deny and ask only at a family root, by prefix.
+    refused(always(Verb::Write, "/fs/files/a", Prefix, Deny));
+    refused(always(Verb::Write, "/fs/files", Exact, Deny));
+    refused(always(Verb::Read, "/net/https/example.a/x", Prefix, Ask));
+    refused(always(
+        Verb::Read,
+        "/net/https/com.duckduckgo",
+        Prefix,
+        Deny,
+    ));
+    // A conversation deny at a root is fine; a conversation grant names its conversation, and
+    // only it does.
+    let mut conv = spec(
+        Verb::Write,
+        "/fs/files",
+        Prefix,
+        Deny,
+        GrantScope::Conversation,
+    );
+    conv.conversation = Some("7".into());
+    set(conv.clone()).unwrap();
+    conv.conversation = None;
+    refused(conv.clone());
+    let mut hour = spec(Verb::Write, "/fs/files", Prefix, Allow, GrantScope::OneHour);
+    hour.conversation = Some("7".into());
+    refused(hour);
+    // The domain form only on a registrable domain's DNS name: no path names another.
+    for p in [
+        "/net/https/io.github",
+        "/net/https/uk.co",
+        "/net/https/com.duckduckgo.html",
+        "/net/http/192.168.1.1",
+        "/net/http/localhost",
+        "/net/http/test.page",
+    ] {
+        // Not canonical: the domain form is only ever a registrable domain's.
+        assert!(path::parse(p).is_err(), "{p}");
+    }
+    refused(always(
+        Verb::Read,
+        "/net/https/com.duckduckgo",
+        Exact,
+        Allow,
+    ));
+    set(always(
+        Verb::Read,
+        "/net/https/com.duckduckgo",
+        Prefix,
+        Allow,
+    ))
+    .unwrap();
+    set(always(
+        Verb::Read,
+        "/net/https:8443/com.example",
+        Prefix,
+        Allow,
+    ))
+    .unwrap();
+    set(always(Verb::Read, "/net/http/192.168.1.1/", Prefix, Allow)).unwrap();
+    // Device sources: share is never lasting; open only below its root; a choices source
+    // exactly on an item (B35); notify at its root.
+    refused(always(Verb::Call, "/device/share", Prefix, Allow));
+    refused(always(Verb::Call, "/device/open", Prefix, Allow));
+    set(always(
+        Verb::Call,
+        "/device/open/https/example.a/",
+        Prefix,
+        Allow,
+    ))
+    .unwrap();
+    set(always(Verb::Call, "/device/open/tel/123", Exact, Allow)).unwrap();
+    refused(always(Verb::Read, "/device/test-items", Prefix, Allow));
+    refused(always(
+        Verb::Read,
+        "/device/test-items/2/entries/7",
+        Exact,
+        Allow,
+    ));
+    set(always(Verb::Read, "/device/test-items/2", Exact, Allow)).unwrap();
+    set(always(Verb::Call, "/device/notify", Prefix, Allow)).unwrap();
+    refused(always(Verb::Call, "/device/camera", Prefix, Allow));
+    // Deny and ask at a device root are fine, share's included.
+    set(always(Verb::Call, "/device/share", Prefix, Deny)).unwrap();
+    set(always(Verb::Call, "/device/open", Prefix, Ask)).unwrap();
+    // No allow where the default is a final deny; a verb that does not fit the root.
+    refused(always(Verb::Write, "/fs/inbox", Prefix, Allow));
+    refused(always(Verb::Call, "/fs/files", Prefix, Allow));
+    refused(always(Verb::Read, "/mcp/s/t", Prefix, Allow));
+    // A label is card-safe.
+    let mut labelled = always(Verb::Read, "/device/test-items/3", Exact, Allow);
+    labelled.label = Some("a\u{202E}b".into());
+    refused(labelled);
+}
+
+/// The grant an answer stores (Values "Answers mint").
+fn minted(
+    b: &Arc<Broker>,
+    task: &str,
+    tool: &str,
+    req: &Request,
+    answer: ApprovalAnswer,
+) -> pidroid_core::broker::Grant {
+    let before = b.admin().list().unwrap().len();
+    let GateVerdict::Ask { approval_id } =
+        b.gate(task, tool, std::slice::from_ref(req), None).unwrap()
+    else {
+        panic!("{req} does not ask");
+    };
+    b.answer(&approval_id, answer).unwrap();
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), before + 1, "{req}");
+    grants.into_iter().last().unwrap()
+}
+
+#[test]
+fn answers_mint() {
+    let f = fixture();
+    let b = &f.broker;
+    let allow = ApprovalAnswer::Allow;
+    let check = |g: pidroid_core::broker::Grant,
+                 verb: Verb,
+                 path: &str,
+                 m: Match,
+                 pin: Option<&str>,
+                 scope: GrantScope| {
+        assert_eq!(
+            (
+                g.verb,
+                g.path.as_str(),
+                g.matching,
+                g.args_pin.as_deref(),
+                g.scope
+            ),
+            (verb, path, m, pin, scope)
+        );
+    };
+    use GrantScope::{Always, Once, OneHour};
+    use Match::{Exact, Prefix};
+    // fs.
+    let r = files_write("/files/a.md");
+    check(
+        minted(b, "a1", "write", &r, allow(Once)),
+        Verb::Write,
+        "/fs/files/a.md",
+        Exact,
+        Some("{}"),
+        Once,
+    );
+    let r = files_write("/files/b.md");
+    check(
+        minted(b, "a2", "write", &r, allow(Always)),
+        Verb::Write,
+        "/fs/files/b.md",
+        Exact,
+        None,
+        Always,
+    );
+    // A page.
+    let r = page("https://a.example/x?q=1");
+    let pin = r#"{"method":"GET","url":"https://a.example/x?q=1"}"#;
+    check(
+        minted(b, "b1", "web_fetch", &r, allow(Once)),
+        Verb::Read,
+        "/net/https/example.a/x",
+        Exact,
+        Some(pin),
+        Once,
+    );
+    check(
+        minted(
+            b,
+            "b2",
+            "web_fetch",
+            &page("https://b.example/x"),
+            allow(OneHour),
+        ),
+        Verb::Read,
+        "/net/https/example.b/x",
+        Exact,
+        None,
+        OneHour,
+    );
+    // Site, and site and subdomains.
+    check(
+        minted(
+            b,
+            "c1",
+            "web_fetch",
+            &page("https://c.example/x"),
+            ApprovalAnswer::AllowSite(OneHour),
+        ),
+        Verb::Read,
+        "/net/https/example.c/",
+        Prefix,
+        None,
+        OneHour,
+    );
+    check(
+        minted(
+            b,
+            "c2",
+            "web_fetch",
+            &page("https://www.duckduckgo.com/x"),
+            ApprovalAnswer::AllowSubdomains(Always),
+        ),
+        Verb::Read,
+        DDG_DOMAIN,
+        Prefix,
+        None,
+        Always,
+    );
+    // call /net.
+    let post = Request::net("POST", "https://api.example/v1?x=1").unwrap();
+    let pin = r#"{"method":"POST","url":"https://api.example/v1?x=1"}"#;
+    check(
+        minted(b, "d1", "t", &post, allow(Once)),
+        Verb::Call,
+        "/net/https/example.api/v1",
+        Exact,
+        Some(pin),
+        Once,
+    );
+    check(
+        minted(b, "d2", "t", &post, allow(Always)),
+        Verb::Call,
+        "/net/https/example.api/v1",
+        Exact,
+        None,
+        Always,
+    );
+    // request_grant: the path, by prefix.
+    check(
+        minted(
+            b,
+            "e1",
+            "request_grant",
+            &net_origin("https://e.example"),
+            allow(Always),
+        ),
+        Verb::Read,
+        "/net/https/example.e/",
+        Prefix,
+        None,
+        Always,
+    );
+    check(
+        minted(
+            b,
+            "e2",
+            "request_grant",
+            &files_write("/files/dir"),
+            allow(OneHour),
+        ),
+        Verb::Write,
+        "/fs/files/dir",
+        Prefix,
+        None,
+        OneHour,
+    );
+    // mcp.
+    let m = mcp(json!({"q": "x"}));
+    check(
+        minted(b, "f1", "docs_search", &m, allow(Once)),
+        Verb::Call,
+        "/mcp/docs/search",
+        Exact,
+        Some(r#"{"q":"x"}"#),
+        Once,
+    );
+    check(
+        minted(b, "f2", "docs_search", &m, allow(Always)),
+        Verb::Call,
+        "/mcp/docs/search",
+        Prefix,
+        None,
+        Always,
+    );
+    // model: a provider with no route is denied by default, so nothing asks; open, notify.
+    let open = Request::device(
+        "/device/open",
+        json!({"op": "open", "url": "https://o.example/a?b=1"}),
+    )
+    .unwrap();
+    let pin = r#"{"op":"open","url":"https://o.example/a?b=1"}"#;
+    check(
+        minted(b, "g1", "open_url", &open, allow(Once)),
+        Verb::Call,
+        "/device/open/https/example.o/a",
+        Exact,
+        Some(pin),
+        Once,
+    );
+    check(
+        minted(b, "g2", "open_url", &open, allow(Always)),
+        Verb::Call,
+        "/device/open/https/example.o/",
+        Prefix,
+        None,
+        Always,
+    );
+    let tel = Request::device("/device/open", json!({"op": "open", "url": "tel:123"})).unwrap();
+    check(
+        minted(b, "g3", "open_url", &tel, allow(Always)),
+        Verb::Call,
+        "/device/open/tel/123",
+        Exact,
+        None,
+        Always,
+    );
+    // share: once only.
+    let share = Request::device("/device/share", json!({"op": "share", "text": "hi"})).unwrap();
+    check(
+        minted(b, "h1", "share", &share, allow(Once)),
+        Verb::Call,
+        "/device/share",
+        Exact,
+        Some(r#"{"op":"share","text":"hi"}"#),
+        Once,
+    );
+    let GateVerdict::Ask { approval_id } = b.gate("h2", "share", &[share], None).unwrap() else {
+        panic!("share asks");
+    };
+    assert!(matches!(
+        b.answer(&approval_id, allow(Always)),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+    // This conversation: refused on a card with no thread.
+    let r = files_write("/files/c.md");
+    let GateVerdict::Ask { approval_id } = b.gate("i1", "write", &[r], None).unwrap() else {
+        panic!("asks");
+    };
+    let err = b
+        .answer(&approval_id, allow(GrantScope::Conversation))
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "invalid grant: this card is not part of a conversation: allow it once, for 1 hour or always."
+    );
+    // Deny: at the family root; Once is a deny lease.
+    check(
+        minted(
+            b,
+            "j1",
+            "web_fetch",
+            &page("https://j.example/x"),
+            ApprovalAnswer::Deny(Once),
+        ),
+        Verb::Read,
+        "/net/https/example.j/",
+        Prefix,
+        None,
+        Once,
+    );
+    check(
+        minted(
+            b,
+            "j2",
+            "web_fetch",
+            &page("https://j.example/x"),
+            ApprovalAnswer::Deny(Always),
+        ),
+        Verb::Read,
+        "/net/https/example.j/",
+        Prefix,
+        None,
+        Always,
+    );
+    let other = Request::new(Verb::Call, p("/mcp/docs/other"), None).unwrap();
+    check(
+        minted(b, "j3", "docs_other", &other, ApprovalAnswer::Deny(OneHour)),
+        Verb::Call,
+        "/mcp/docs/other",
+        Prefix,
+        None,
+        OneHour,
+    );
+}
+
+/// B4: a lasting `call /net` grant covers every method but `GET`/`HEAD` at its path, with any
+/// query; a Once lease only the exact method and URL.
+#[test]
+fn net_call_grants() {
+    let f = fixture();
+    let b = &f.broker;
+    let call = |m: &str, url: &str| Request::net(m, url).unwrap();
+    let post = call("POST", "https://api.example/v1/items?a=1");
+    let k = lease(b, "t1", &post);
+    assert_eq!(b.check(&post, Some(&k)), Mode::Allow);
+    assert_eq!(
+        b.check(&call("POST", "https://api.example/v1/items?a=2"), Some(&k)),
+        Mode::Ask
+    );
+    assert_eq!(
+        b.check(&call("PUT", "https://api.example/v1/items?a=1"), Some(&k)),
+        Mode::Ask
+    );
+
+    approve(b, "t2", &post, ApprovalAnswer::Allow(GrantScope::Always));
+    for m in ["POST", "PUT", "PATCH", "DELETE"] {
+        assert_eq!(
+            b.check(&call(m, "https://api.example/v1/items?z=9"), None),
+            Mode::Allow,
+            "{m}"
+        );
+        assert_eq!(
+            b.check(&call(m, "https://api.example/v1/items"), None),
+            Mode::Allow,
+            "{m}"
+        );
+    }
+    assert_eq!(
+        b.check(&call("GET", "https://api.example/v1/items"), None),
+        Mode::Ask
+    );
+    assert_eq!(
+        b.check(&call("POST", "https://api.example/v1/items/2"), None),
+        Mode::Ask
+    );
+    assert_eq!(
+        b.check(&call("POST", "https://api.example/v1/itemsx"), None),
+        Mode::Ask
+    );
+    assert_eq!(
+        b.check(&call("POST", "https://api.example/v1"), None),
+        Mode::Ask
+    );
+}
+
+/// Design "Inbox notices": a refusal with no call notices once per local day per verb and
+/// family root (per path for `fs`), never for a once-only source, a source with templated
+/// paths or a choices source.
+#[test]
+fn notice_rules() {
+    let f = fixture();
+    let b = &f.broker;
+    let refuse = |r: &Request| {
+        assert!(
+            matches!(
+                b.authorize(r, None, None),
+                Err(CapabilityError::Required(_))
+            ),
+            "{r}"
+        );
+    };
+    // net: one per origin and verb.
+    refuse(&page("https://a.example/x"));
+    refuse(&page("https://a.example/y"));
+    assert_eq!(capability_notices(&f.store), 1);
+    refuse(&Request::net("POST", "https://a.example/x").unwrap());
+    assert_eq!(capability_notices(&f.store), 2);
+    // fs: one per path.
+    refuse(&files_write("/files/a.md"));
+    refuse(&files_write("/files/b.md"));
+    refuse(&files_write("/files/a.md"));
+    assert_eq!(capability_notices(&f.store), 4);
+    // What the notice shows: the refused request.
+    let notices = f.store.notices().unwrap();
+    let shown: Vec<String> = notices
+        .iter()
+        .filter(|n| n.kind == NoticeKind::CapabilityRequired)
+        .map(|n| {
+            format!(
+                "{} {}",
+                n.detail["request"]["verb"].as_str().unwrap(),
+                n.detail["request"]["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    // Newest first.
+    assert_eq!(
+        shown,
+        [
+            "write /fs/files/b.md",
+            "write /fs/files/a.md",
+            "call /net/https/example.a/x",
+            "read /net/https/example.a/x",
+        ]
+    );
+    // Nothing could grant these from a notice: no notice.
+    refuse(&Request::device("/device/share", json!({"op": "share", "text": "x"})).unwrap());
+    refuse(&Request::device("/device/open", json!({"op": "open", "url": "tel:1"})).unwrap());
+    refuse(&Request::device("/device/test-items", json!({"op": "list"})).unwrap());
+    refuse(
+        &Request::device(
+            "/device/test-items",
+            json!({"op": "entry", "item": "2", "entry": "7"}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(capability_notices(&f.store), 4);
 }

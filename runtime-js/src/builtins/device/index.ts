@@ -16,7 +16,7 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { notify, open, share } from "pidroid:device";
-import { declareCapabilities } from "../../approvals.ts";
+import { declareCapabilities, deviceRequest } from "../../approvals.ts";
 import { resolveToolPath } from "../../tool-paths.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
@@ -44,10 +44,10 @@ export function notifyArgs(args: JsonObject, conversationId: string): { title: s
 
 declareCapabilities("share", (args, cwd) => {
   const a = shareArgs(args, cwd);
-  return a === undefined ? [] : [{ kind: "device", op: "share", args: a }];
+  return a === undefined ? [] : [deviceRequest("call", "/device/share", "share", a)];
 });
 declareCapabilities("notify", (args, _cwd, conversationId) => [
-  { kind: "device", op: "notify.post", args: notifyArgs(args, conversationId) },
+  deviceRequest("call", "/device/notify", "post", notifyArgs(args, conversationId)),
 ]);
 
 /** The `intents.open` host call's arguments: the tool's `url`, as given (the card shows it exactly). */
@@ -57,7 +57,7 @@ export function openArgs(args: JsonObject): { url: string } | undefined {
 
 declareCapabilities("open_url", args => {
   const a = openArgs(args);
-  return a === undefined ? [] : [{ kind: "device", op: "intents.open", args: a }];
+  return a === undefined ? [] : [deviceRequest("call", "/device/open", "open", a)];
 });
 
 function failure(text: string) {

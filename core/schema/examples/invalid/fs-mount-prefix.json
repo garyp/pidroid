@@ -1,1 +1,0 @@
-{ "kind": "fs", "mount": "/files", "op": "read", "path": "/filesystem/a.md" }

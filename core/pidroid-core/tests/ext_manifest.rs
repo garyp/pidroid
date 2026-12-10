@@ -41,7 +41,7 @@ fn parses_the_greeter() {
     assert_eq!(m.capabilities.len(), 1);
     assert_eq!(
         m.capabilities["greet"],
-        [json!({"kind": "fs", "op": "write", "path": "{args.path}"})]
+        [json!({"verb": "write", "file": "{args.path}"})]
     );
     assert_eq!(m.tool_views["greet"]["icon"], "tool");
 }
@@ -121,32 +121,40 @@ fn refuses_bad_manifests() {
             refused(|v| v["pidroid"]["toolViews"]["greet"]["icon"] = json!("rocket")),
             "pidroid.toolViews.greet.icon:",
         ),
-        (with_requests(json!([{"kind": "{args.k}"}])).unwrap_err(), "[0].kind:"),
-        (with_requests(json!([{"kind": "fs", "op": "{args.op}", "path": "/files"}])).unwrap_err(), "[0].op:"),
-        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/elsewhere/x"}])).unwrap_err(), "[0].path:"),
-        (with_requests(json!([{"kind": "fs", "op": "write", "path": "notes.md"}])).unwrap_err(), "[0].path:"),
+        (with_requests(json!([{"verb": "{args.k}", "path": "/fs/files"}])).unwrap_err(), "[0].verb:"),
+        (with_requests(json!([{"verb": "delete", "path": "/fs/files"}])).unwrap_err(), "[0].verb:"),
+        (with_requests(json!([{"path": "/fs/files"}])).unwrap_err(), "[0].verb: missing"),
+        (with_requests(json!([{"kind": "fs", "verb": "write", "path": "/fs/files"}])).unwrap_err(), "[0].kind:"),
+        (with_requests(json!([{"verb": "write", "path": "/elsewhere/x"}])).unwrap_err(), "[0].path:"),
+        (with_requests(json!([{"verb": "write", "file": "/elsewhere/x"}])).unwrap_err(), "[0].file:"),
+        (with_requests(json!([{"verb": "write", "file": "notes.md"}])).unwrap_err(), "[0].file:"),
+        (with_requests(json!([{"verb": "write", "file": "/files/{args.name}"}])).unwrap_err(), "[0].file:"),
+        (with_requests(json!([{"verb": "write"}])).unwrap_err(), "[0].path: missing"),
         (
-            with_requests(json!([{"kind": "fs", "mount": "/files", "op": "write", "path": "/workspace/x"}])).unwrap_err(),
-            "[0].path:",
+            with_requests(json!([{"verb": "write", "file": "/files/a", "path": "/fs/files/a"}])).unwrap_err(),
+            "[0]: give one of",
         ),
-        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/files/{args.name}"}])).unwrap_err(), "[0].path:"),
-        (with_requests(json!([{"kind": "fs", "op": "write"}])).unwrap_err(), "[0].path: missing"),
-        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/files/a", "x": 1}])).unwrap_err(), "[0].x:"),
-        (with_requests(json!([{"kind": "net"}])).unwrap_err(), "[0].origin:"),
-        (with_requests(json!([{"kind": "net", "origin": "ftp://example.com"}])).unwrap_err(), "[0].origin:"),
-        (with_requests(json!([{"kind": "net", "url": "file:///etc"}])).unwrap_err(), "[0].url:"),
+        (with_requests(json!([{"verb": "write", "file": "/files/a", "x": 1}])).unwrap_err(), "[0].x:"),
+        (with_requests(json!([{"verb": "read", "url": "ftp://example.com/"}])).unwrap_err(), "[0].url:"),
+        (with_requests(json!([{"verb": "read", "url": "file:///etc"}])).unwrap_err(), "[0].url:"),
+        (with_requests(json!([{"verb": "write", "url": "https://a.example/x"}])).unwrap_err(), "[0].verb:"),
         (
-            with_requests(json!([{"kind": "net", "origin": "https://a.example", "url": "https://b.example/x"}])).unwrap_err(),
-            "[0].url:",
+            with_requests(json!([{"verb": "read", "url": "https://a.example/x", "method": "POST"}])).unwrap_err(),
+            "[0].verb:",
         ),
-        (with_requests(json!([{"kind": "net", "origin": "https://a.example", "method": "GET"}])).unwrap_err(), "[0].method:"),
-        (with_requests(json!([{"kind": "device", "op": "camera"}])).unwrap_err(), "[0].op:"),
+        (with_requests(json!([{"verb": "read", "path": "/net/https/example.a/", "method": "GET"}])).unwrap_err(), "[0].method:"),
+        (with_requests(json!([{"verb": "write", "file": "/files/a", "args": {}}])).unwrap_err(), "[0].args:"),
+        (with_requests(json!([{"verb": "call", "path": "/device/camera"}])).unwrap_err(), "[0].path:"),
         (
-            with_requests(json!([{"kind": "device", "op": "share", "args": {"x": {"y": "{args.p}"}}}])).unwrap_err(),
+            with_requests(json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "x": {"y": "{args.p}"}}}])).unwrap_err(),
             "[0].args.x:",
         ),
-        (with_requests(json!([{"kind": "secret", "name": "a b"}])).unwrap_err(), "[0].name:"),
-        (with_requests(json!([{"kind": "mcp", "server": "s"}])).unwrap_err(), "[0].tool: missing"),
+        (
+            with_requests(json!([{"verb": "call", "path": "/device/share", "args": {"op": "post", "text": "{args.t}"}}])).unwrap_err(),
+            "[0].args.op:",
+        ),
+        (with_requests(json!([{"verb": "read", "path": "/mcp/s/t"}])).unwrap_err(), "[0].verb:"),
+        (with_requests(json!([{"verb": "call", "path": "/fs/files", "args": {"a": 1}}])).unwrap_err(), "[0].args:"),
         (with_requests(json!([])).unwrap_err(), "pidroid.capabilities.greet:"),
     ];
     for (e, field) in cases {
@@ -168,15 +176,18 @@ fn refuses_bad_manifests() {
 #[test]
 fn accepts_request_templates() {
     for requests in [
-        json!([{"kind": "fs", "op": "read", "path": "/files/notes.md"}]),
-        json!([{"kind": "fs", "mount": "/workspace", "op": "write", "path": "{args.path}"}]),
-        json!([{"kind": "net", "url": "{args.url}"}]),
-        json!([{"kind": "net", "origin": "https://Example.com:443", "method": "post", "url": "https://example.com/a"}]),
-        json!([{"kind": "net", "origin": "{args.origin}"}]),
-        json!([{"kind": "device", "op": "share", "args": {"path": "{args.path}"}}]),
-        json!([{"kind": "device", "op": "notify.post", "args": {"title": "Done", "text": "{args.text}"}}]),
-        json!([{"kind": "surface"}, {"kind": "model", "provider": "anthropic"}]),
-        json!([{"kind": "secret", "name": "{args.secret}"}, {"kind": "mcp", "server": "s", "tool": "t"}]),
+        json!([{"verb": "read", "file": "/files/notes.md"}]),
+        json!([{"verb": "write", "file": "{args.path}"}]),
+        json!([{"verb": "read", "path": "/fs/workspace"}]),
+        json!([{"verb": "read", "url": "{args.url}"}]),
+        json!([{"verb": "call", "url": "https://Example.com:443/a", "method": "post"}]),
+        json!([{"verb": "call", "url": "{args.url}", "method": "{args.method}"}]),
+        json!([{"verb": "read", "path": "/net/https/com.example/"}]),
+        json!([{"verb": "read", "path": "{args.path}"}]),
+        json!([{"verb": "call", "path": "/device/share", "args": {"op": "share", "path": "{args.path}"}}]),
+        json!([{"verb": "call", "path": "/device/notify", "args": {"op": "post", "title": "Done", "text": "{args.text}"}}]),
+        json!([{"verb": "write", "path": "/ui/surfaces"}, {"verb": "call", "path": "/model/anthropic"}]),
+        json!([{"verb": "call", "path": "/mcp/s/t"}]),
     ] {
         with_requests(requests.clone()).unwrap_or_else(|e| panic!("{requests}: {e}"));
     }

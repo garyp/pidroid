@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -184,11 +184,6 @@ class UiApproval {
   /// without keys.
   final String? keysNote;
 
-  /// A calendar read's picker (Phase 6 P5): the calendars to choose from, in Rust's order,
-  /// the ones `selected` shown checked; answered by `answer_calendar_approval`. Empty for
-  /// every other card.
-  final List<UiCalendarChoice> calendars;
-
   const UiApproval({
     required this.id,
     required this.taskId,
@@ -209,7 +204,6 @@ class UiApproval {
     this.domainLabel,
     required this.usesKeys,
     this.keysNote,
-    required this.calendars,
   });
 
   @override
@@ -232,8 +226,7 @@ class UiApproval {
       siteLabel.hashCode ^
       domainLabel.hashCode ^
       usesKeys.hashCode ^
-      keysNote.hashCode ^
-      calendars.hashCode;
+      keysNote.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -258,8 +251,7 @@ class UiApproval {
           siteLabel == other.siteLabel &&
           domainLabel == other.domainLabel &&
           usesKeys == other.usesKeys &&
-          keysNote == other.keysNote &&
-          calendars == other.calendars;
+          keysNote == other.keysNote;
 }
 
 /// One audit row, for Settings → Activity.
@@ -373,51 +365,6 @@ class UiBudget {
           limitBytes == other.limitBytes &&
           budgetLine == other.budgetLine &&
           usageJson == other.usageJson;
-}
-
-/// One calendar on a calendar card's picker: Rust's list (Kotlin's `list`, cut and stripped
-/// of control characters before it reaches a card), never the agent's.
-class UiCalendarChoice {
-  /// Android's calendar id, which the answer names.
-  final String id;
-  final String name;
-
-  /// The account the calendar belongs to, shown under its name.
-  final String account;
-
-  /// Whether the picker shows it checked.
-  final bool selected;
-
-  /// The device shows only this calendar's free and busy times (an access level below 200);
-  /// the picker says so and starts it unchecked.
-  final bool freeBusy;
-
-  const UiCalendarChoice({
-    required this.id,
-    required this.name,
-    required this.account,
-    required this.selected,
-    required this.freeBusy,
-  });
-
-  @override
-  int get hashCode =>
-      id.hashCode ^
-      name.hashCode ^
-      account.hashCode ^
-      selected.hashCode ^
-      freeBusy.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is UiCalendarChoice &&
-          runtimeType == other.runtimeType &&
-          id == other.id &&
-          name == other.name &&
-          account == other.account &&
-          selected == other.selected &&
-          freeBusy == other.freeBusy;
 }
 
 /// One capability declaration on an install card.
@@ -952,19 +899,37 @@ class UiField {
 /// A stored grant, for Settings → Permissions.
 class UiGrant {
   final PlatformInt64 id;
-  final String capability;
 
-  /// What it covers, as text: `any`, `<path> and below`, or the exact use.
-  final String target;
+  /// `read`, `write` or `call`.
+  final String verb;
 
-  /// `allow` or `deny`.
+  /// The resource path, shown in monospace under the sentence.
+  final String path;
+
+  /// `prefix` or `exact`.
+  final String matching;
+
+  /// Rust's sentence for the grant, the row's first line ("Read files in `/files/notes` and
+  /// below").
+  final String sentence;
+
+  /// Rust's status line: `Allow · Always`, `Allow · 1 hour · until 14:05`, …
+  final String status;
+
+  /// `allow`, `ask` or `deny`.
   final String mode;
 
-  /// `once`, `1h` or `always`.
+  /// `once`, `conversation`, `1h` or `always`.
   final String scope;
   final PlatformInt64? expiresMs;
 
-  /// For an allow of `net:<origin>`, the saved keys on the origins it covers (spec C22), from
+  /// A `conversation` grant's thread root id.
+  final String? conversation;
+
+  /// An item grant's display name.
+  final String? label;
+
+  /// For an allow on a `net` path, the saved keys on the origins it covers (spec C22), from
   /// the bindings in force when the list was read: names only, card-safe, sorted,
   /// `provider-*` never listed. Empty otherwise.
   final List<String> usesKeys;
@@ -975,11 +940,16 @@ class UiGrant {
 
   const UiGrant({
     required this.id,
-    required this.capability,
-    required this.target,
+    required this.verb,
+    required this.path,
+    required this.matching,
+    required this.sentence,
+    required this.status,
     required this.mode,
     required this.scope,
     this.expiresMs,
+    this.conversation,
+    this.label,
     required this.usesKeys,
     this.keysNote,
   });
@@ -987,11 +957,16 @@ class UiGrant {
   @override
   int get hashCode =>
       id.hashCode ^
-      capability.hashCode ^
-      target.hashCode ^
+      verb.hashCode ^
+      path.hashCode ^
+      matching.hashCode ^
+      sentence.hashCode ^
+      status.hashCode ^
       mode.hashCode ^
       scope.hashCode ^
       expiresMs.hashCode ^
+      conversation.hashCode ^
+      label.hashCode ^
       usesKeys.hashCode ^
       keysNote.hashCode;
 
@@ -1001,11 +976,16 @@ class UiGrant {
       other is UiGrant &&
           runtimeType == other.runtimeType &&
           id == other.id &&
-          capability == other.capability &&
-          target == other.target &&
+          verb == other.verb &&
+          path == other.path &&
+          matching == other.matching &&
+          sentence == other.sentence &&
+          status == other.status &&
           mode == other.mode &&
           scope == other.scope &&
           expiresMs == other.expiresMs &&
+          conversation == other.conversation &&
+          label == other.label &&
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote;
 }
@@ -1635,15 +1615,14 @@ class UiNotice {
   /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
   /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
   /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
-  /// sign in to [`UiNotice::mcp_server`]) or `CalendarAccessOff` (Android's calendar
-  /// permission is off; no action: the user turns it on in Settings → Calendar).
+  /// sign in to [`UiNotice::mcp_server`]).
   final String kind;
   final String title;
   final String body;
 
-  /// What a `CapabilityRequired` notice can grant: the capability, and for `fs` the path the
-  /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
-  final String? capability;
+  /// What a `CapabilityRequired` notice can grant, `<verb> <path>` (`read /fs/shared/Photos`,
+  /// that path and below); `None` when it grants nothing.
+  final String? request;
 
   /// The installed extension an `ExtensionFaulted` notice can turn off (Rust checked it was
   /// installed and active when the notice was added).
@@ -1671,7 +1650,7 @@ class UiNotice {
     required this.kind,
     required this.title,
     required this.body,
-    this.capability,
+    this.request,
     this.extension_,
     this.conversationId,
     required this.usesKeys,
@@ -1686,7 +1665,7 @@ class UiNotice {
       kind.hashCode ^
       title.hashCode ^
       body.hashCode ^
-      capability.hashCode ^
+      request.hashCode ^
       extension_.hashCode ^
       conversationId.hashCode ^
       usesKeys.hashCode ^
@@ -1703,7 +1682,7 @@ class UiNotice {
           kind == other.kind &&
           title == other.title &&
           body == other.body &&
-          capability == other.capability &&
+          request == other.request &&
           extension_ == other.extension_ &&
           conversationId == other.conversationId &&
           usesKeys == other.usesKeys &&

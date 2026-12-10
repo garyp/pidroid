@@ -30,7 +30,7 @@
 //! files and directories under the allowed roots, opens every database read-only in defensive
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
 //! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
-//! within the pin limits), keeps only `always` grants (but no `fs:/shared`
+//! within the pin limits), keeps only `always` grants (but none under `/fs/shared`
 //! grant: the trees are install state) and drops pending or
 //! undelivered approvals and pending extension proposals (installed versions keep their pins,
 //! checked against the restored files at each load). Only then does it swap the directories in
@@ -109,7 +109,7 @@ pub struct ExportSummary {
 pub struct RestoreSummary {
     pub databases: Vec<String>,
     pub files: u64,
-    /// The `always` grants the restore brings back, `fs:/shared` ones excluded; every other
+    /// The `always` grants the restore brings back (none under `/fs/shared`); every other
     /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
     pub grants_restored: Vec<Grant>,
@@ -865,7 +865,7 @@ fn stage(
             // install state, not in the archive: a restored grant would attach to whatever
             // tree has that name on this device. The user picks trees again.
             tx.execute(
-                "DELETE FROM grants WHERE capability LIKE 'fs:/shared:%'",
+                "DELETE FROM grants WHERE path = '/fs/shared' OR path LIKE '/fs/shared/%'",
                 [],
             )?;
             tx.execute(
@@ -926,11 +926,19 @@ fn stage(
     let broker = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock));
     let grants_restored = broker.admin().list().map_err(corrupt)?;
     for g in &grants_restored {
+        // A lease is checked as the lasting grant of the same path would be.
+        let scope = match g.scope {
+            GrantScope::Once => GrantScope::Always,
+            s => s,
+        };
         validate_spec(&GrantSpec {
-            capability: g.capability.clone(),
-            target: g.target.clone(),
+            verb: g.verb,
+            path: g.path.clone(),
+            matching: g.matching,
             mode: g.mode,
-            scope: GrantScope::Always,
+            scope,
+            conversation: g.conversation.clone(),
+            label: g.label.clone(),
         })
         .map_err(|e| corrupt(format!("grant {}: {e}", g.id)))?;
     }

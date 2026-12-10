@@ -11,7 +11,7 @@
 // `fetch` name the call by that token in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
 import { ApprovalSignal, bindCall, declarationOf, forgetLease, gateCall, gateParked, holdLease } from "../../approvals.ts";
-import type { CapabilityRequestJson } from "../../approvals.ts";
+import type { Request } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
@@ -21,7 +21,7 @@ export const Approvals = defineExtension({
     hook(ToolTask, {
       beforeTool: async (call, api, context) => {
         const declaration = declarationOf(call.name);
-        let requests: CapabilityRequestJson[] = [];
+        let requests: Request[] = [];
         if (declaration) {
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
           requests = declaration.declare(call.arguments, cwd, String(api.conversationId));

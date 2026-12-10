@@ -116,9 +116,10 @@ use tokio::sync::{watch, RwLock};
 use crate::agent::{Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
 use crate::anytype::{AnytypeServer, AnytypeState};
 use crate::broker::capability::Defaults;
-use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
+use crate::broker::capability::Mode;
+use crate::broker::path::{self, Match, ResourcePath, Verb};
 use crate::broker::{Broker, GrantAdmin, SystemClock};
-use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
+use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval};
 use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::export::{ExportError, ExportSummary};
@@ -1002,28 +1003,15 @@ impl App {
         Ok(self.running(&slot)?.grants().set(spec)?)
     }
 
-    /// Revokes every grant of `capability` whose target lies at or below `prefix` (segment-wise:
-    /// an `FsPrefix` or `Exact` fs path equal to `prefix` or under it), and returns how many there
-    /// were. Forgetting a `/shared` tree uses it, so no grant outlives its tree.
-    pub async fn revoke_prefix(
-        &self,
-        capability: &Capability,
-        prefix: &str,
-    ) -> Result<usize, AppError> {
+    /// Revokes every grant of `verb` whose path lies at or below `prefix` (segment-wise, as a
+    /// prefix grant covers), and returns how many there were. Forgetting a `/shared` tree uses
+    /// it, so no grant outlives its tree.
+    pub async fn revoke_prefix(&self, verb: Verb, prefix: &ResourcePath) -> Result<usize, AppError> {
         let slot = self.slot().await;
         let admin = self.running(&slot)?.grants();
         let mut n = 0;
-        let under = |p: &str| {
-            p == prefix
-                || p.strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        };
         for g in admin.list()? {
-            let inside = match &g.target {
-                Target::FsPrefix(p) | Target::Exact(Params::Fs { path: p }) => under(p),
-                _ => false,
-            };
-            if g.capability == *capability && inside {
+            if g.verb == verb && path::covers(prefix, Match::Prefix, &g.path) {
                 admin.revoke(g.id)?;
                 n += 1;
             }
@@ -1031,47 +1019,53 @@ impl App {
         Ok(n)
     }
 
-    /// The user picked `/shared` tree `name`: an `always` allow grant of `fs:/shared:read` on
-    /// `FsPrefix("/shared/<name>")`. Rust decides freshness: if that read grant already exists
+    /// The user picked `/shared` tree `name`: an `always` allow grant of `read
+    /// /fs/shared/<name>`, prefix. Rust decides freshness: if that read grant already exists
     /// (a re-pick of a registered tree), every grant is kept and its id returned. Otherwise every
     /// `/shared` grant (read and write) at or below the tree is revoked first, so a name reused
     /// after a forget, or registered by Kotlin but never granted (a crash in between), never
     /// inherits an old tree's grants. Returns the read grant's id.
     pub async fn add_shared_tree(&self, name: &str) -> Result<i64, AppError> {
         let prefix = tree_prefix(name)?;
-        let read = shared_cap(FsOp::Read);
-        let target = Target::FsPrefix(prefix.clone());
         let existing = {
             let slot = self.slot().await;
             self.running(&slot)?
                 .grants()
                 .list()?
                 .into_iter()
-                .find(|g| g.capability == read && g.target == target && g.mode == Mode::Allow)
+                .find(|g| {
+                    g.verb == Verb::Read
+                        && g.path == prefix
+                        && g.matching == Match::Prefix
+                        && g.mode == Mode::Allow
+                })
                 .map(|g| g.id)
         };
         if let Some(id) = existing {
             return Ok(id);
         }
-        for op in [FsOp::Read, FsOp::Write] {
-            self.revoke_prefix(&shared_cap(op), &prefix).await?;
+        for verb in [Verb::Read, Verb::Write] {
+            self.revoke_prefix(verb, &prefix).await?;
         }
         self.grant(GrantSpec {
-            capability: read,
-            target,
+            verb: Verb::Read,
+            path: prefix,
+            matching: Match::Prefix,
             mode: Mode::Allow,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .await
     }
 
-    /// Forgetting `/shared` tree `name`: revokes every `fs:/shared` grant (read and write) at or
-    /// below it; returns how many there were.
+    /// Forgetting `/shared` tree `name`: revokes every grant (read and write) at or below
+    /// `/fs/shared/<name>`; returns how many there were.
     pub async fn forget_shared_tree(&self, name: &str) -> Result<usize, AppError> {
         let prefix = tree_prefix(name)?;
         let mut n = 0;
-        for op in [FsOp::Read, FsOp::Write] {
-            n += self.revoke_prefix(&shared_cap(op), &prefix).await?;
+        for verb in [Verb::Read, Verb::Write] {
+            n += self.revoke_prefix(verb, &prefix).await?;
         }
         Ok(n)
     }
@@ -1843,17 +1837,10 @@ impl App {
     }
 }
 
-fn shared_cap(op: FsOp) -> Capability {
-    Capability::Fs {
-        mount: Mount::Shared,
-        op,
-    }
-}
-
-/// `/shared/<name>`, if `name` can be one VFS path segment.
-fn tree_prefix(name: &str) -> Result<String, AppError> {
+/// `/fs/shared/<name>`, if `name` can be one VFS path segment.
+fn tree_prefix(name: &str) -> Result<ResourcePath, AppError> {
     if crate::vfs::valid_tree_name(name) {
-        Ok(format!("/shared/{name}"))
+        path::fs(&format!("/shared/{name}")).map_err(|_| AppError::BadTreeName(name.to_owned()))
     } else {
         Err(AppError::BadTreeName(name.to_owned()))
     }
@@ -2721,11 +2708,12 @@ impl<'a> McpKeys<'a> {
         Ok(())
     }
 
-    /// Revokes every `mcp:<server>/*` grant.
+    /// Revokes every grant under `/mcp/<server>/`.
     fn revoke_grants(&self, server: &str) -> Result<(), AppError> {
+        let under = format!("/mcp/{server}/");
         let revoke = |admin: &GrantAdmin| -> Result<(), AppError> {
             for g in admin.list()? {
-                if matches!(&g.capability, Capability::Mcp { server: s, .. } if s == server) {
+                if g.path.as_str().starts_with(&under) {
                     admin.revoke(g.id)?;
                 }
             }

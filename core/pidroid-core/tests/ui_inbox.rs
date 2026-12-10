@@ -13,9 +13,8 @@ use std::time::Duration;
 use common::{config_without_key, keyed_row, test_config, TEST_KEY};
 use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec, Target};
-use pidroid_core::device::RecordingDevice;
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec};
 use pidroid_core::mcp::{McpAuthState, McpNeed};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::providers::{builtin, builtin_binding, secret_name};
@@ -117,8 +116,7 @@ async fn inbox_shows_pending_then_clears() {
     let a = &inbox.approvals[0];
     assert_eq!(a.tool, "write");
     // One line says it all: no detail fields for a file write.
-    assert_eq!(a.what, "write wants to write files at /files/notes.md");
-    assert_eq!(a.what_host, None);
+    assert_eq!(a.what, "write wants to change files at /files/notes.md");
     assert!(a.fields.is_empty());
     assert!(a.once_allowed);
     assert!(a.id.starts_with("apr_"));
@@ -242,14 +240,11 @@ async fn notice_grant() {
     assert_eq!(n.kind, "CapabilityRequired");
     assert_eq!(n.title, "Permission needed");
     // The card names what Always would grant: that path (Task 2, P7).
-    assert_eq!(
-        n.capability.as_deref(),
-        Some("fs:/files:write /files/x and below")
-    );
+    assert_eq!(n.request.as_deref(), Some("write /fs/files/x"));
     assert_eq!(
         n.body,
-        "A request for \"fs:/files:write\" was refused because it could not be asked in a \
-         chat. Allow it here for /files/x and below, or dismiss."
+        "A request for \"write /fs/files/x\" was refused because it could not be asked in a \
+         chat. Allow it here, or dismiss. Allowing it grants: Change files in /files/x and below."
     );
 
     let res = app.grant_from_notice(n.id, GrantScope::Once).await;
@@ -276,8 +271,9 @@ async fn notice_grant() {
     let grants = app.grants().await.unwrap();
     assert_eq!(grants.len(), before + 1);
     let g = grants.iter().find(|g| g.id == gid).unwrap();
-    assert_eq!(g.capability, "fs:/files:write");
-    assert_eq!(g.target, "/files/x and below");
+    assert_eq!((g.verb.as_str(), g.path.as_str()), ("write", "/fs/files/x"));
+    assert_eq!(g.matching, "prefix");
+    assert_eq!(g.sentence, "Change files in /files/x and below");
     assert_eq!(g.mode, "allow");
     assert_eq!(g.scope, "1h");
     let exp = g.expires_ms.unwrap();
@@ -320,19 +316,22 @@ async fn settings_roundtrip() {
     let (app, _p) = running(dir.path(), &server).await;
     let gid = app
         .grant(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Workspace,
-                op: FsOp::Write,
-            },
-            target: Target::Any,
+            verb: pidroid_core::broker::path::Verb::Write,
+            path: pidroid_core::broker::path::parse("/fs/workspace").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Allow,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .await
         .unwrap();
     let grants = app.grants().await.unwrap();
     let g = grants.iter().find(|g| g.id == gid).expect("listed");
-    assert_eq!(g.capability, "fs:/workspace:write");
+    assert_eq!(
+        (g.verb.as_str(), g.path.as_str()),
+        ("write", "/fs/workspace")
+    );
     assert_eq!((g.mode.as_str(), g.scope.as_str()), ("allow", "always"));
     assert_eq!(g.expires_ms, None);
     app.revoke_grant(gid).await.unwrap();
@@ -414,7 +413,7 @@ async fn shared_listing_asks() {
     cfg.shared = Some(fs);
     let (app, _p) = running_with(cfg).await;
     app.add_shared_tree("t").await.unwrap();
-    let req = json!({"kind": "fs", "mount": "/shared", "op": "read", "path": "/shared"});
+    let req = json!({"verb": "read", "path": "/fs/shared"});
     let verdict = app
         .with_agent(async |a| common::gate(a, "t1", json!([req])).await)
         .await
@@ -423,7 +422,7 @@ async fn shared_listing_asks() {
     let inbox = one_approval(&app).await;
     let a = &inbox.approvals[0];
     assert_eq!(a.task_id, "t1");
-    assert_eq!(a.what, format!("{} wants to read files at /shared", a.tool));
+    assert_eq!(a.what, format!("{} wants to read /shared", a.tool));
     assert!(a.fields.is_empty());
     assert_eq!(a.id, verdict["approvalId"].as_str().unwrap());
     within("shutdown", app.shutdown()).await.unwrap();
@@ -466,13 +465,13 @@ async fn notice_grant_refused_when_denied() {
     .await;
     let id = inbox.notices[0].id;
     app.grant(GrantSpec {
-        capability: Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
-        },
-        target: Target::Any,
+        verb: pidroid_core::broker::path::Verb::Write,
+        path: pidroid_core::broker::path::parse("/fs/files").unwrap(),
+        matching: pidroid_core::broker::path::Match::Prefix,
         mode: Mode::Deny,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     })
     .await
     .unwrap();
@@ -541,35 +540,22 @@ async fn fs_notice_grant_covers_only_the_refused_path() {
     })
     .await;
     let n = &inbox.notices[0];
-    assert_eq!(
-        n.capability.as_deref(),
-        Some("fs:/shared:read /shared/Photos/a.jpg and below")
-    );
-    // The same wording as the grants screen shows for the grant Always mints.
-    assert!(
-        n.body
-            .contains("Allow it here for /shared/Photos/a.jpg and below, or dismiss."),
-        "{}",
-        n.body
-    );
+    assert_eq!(n.request.as_deref(), Some("read /fs/shared/Photos/a.jpg"));
     let gid = app
         .grant_from_notice(n.id, GrantScope::Always)
         .await
         .unwrap();
     let grants = app.grants().await.unwrap();
     let g = grants.iter().find(|g| g.id == gid).unwrap();
-    assert_eq!(g.capability, "fs:/shared:read");
-    // The grants screen says what the notice card said.
-    assert_eq!(g.target, "/shared/Photos/a.jpg and below");
-    assert!(n.capability.as_deref().unwrap().ends_with(&g.target));
-    let stored = app
-        .with_agent(async |a| a.grants().list().unwrap())
-        .await
-        .unwrap();
-    let stored = stored.iter().find(|g| g.id == gid).unwrap();
-    assert_eq!(
-        stored.target,
-        Target::FsPrefix("/shared/Photos/a.jpg".into())
+    assert_eq!(n.request, Some(format!("{} {}", g.verb, g.path)));
+    assert_eq!(g.matching, "prefix");
+    // The same wording as the grants screen shows for the grant Always mints.
+    assert_eq!(g.sentence, "Read files in /shared/Photos/a.jpg and below");
+    assert!(
+        n.body
+            .ends_with(&format!("Allowing it grants: {}.", g.sentence)),
+        "{}",
+        n.body
     );
     assert_eq!(info_error(&app, "/shared/Photos/a.jpg").await, None);
     let m = info_error(&app, "/shared/Photos/b.jpg").await.unwrap();
@@ -599,14 +585,14 @@ async fn notices_dedupe_per_path() {
     .await;
     let mut shown: Vec<String> = capability_notices(&app)
         .into_iter()
-        .map(|n| n.capability.unwrap())
+        .map(|n| n.request.unwrap())
         .collect();
     shown.sort();
     assert_eq!(
         shown,
         [
-            "fs:/shared:read /shared/Photos/a.jpg and below",
-            "fs:/shared:read /shared/Photos/b.jpg and below"
+            "read /fs/shared/Photos/a.jpg",
+            "read /fs/shared/Photos/b.jpg"
         ]
     );
     within("shutdown", app.shutdown()).await.unwrap();
@@ -798,16 +784,15 @@ async fn notice_texts() {
             ),
         ]
     );
-    assert!(cards.iter().all(|c| c.capability.is_none()));
+    assert!(cards.iter().all(|c| c.request.is_none()));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13; 15 with `CalendarAccessOff`,
-/// Phase 6 G1) lists the kind, so it is stored and read back by name.
+/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13) lists the kind, so it is
+/// stored and read back by name.
 #[tokio::test]
 async fn notice_kinds_all() {
-    assert_eq!(NoticeKind::ALL.len(), 15);
-    assert!(NoticeKind::ALL.contains(&NoticeKind::CalendarAccessOff));
+    assert_eq!(NoticeKind::ALL.len(), 14);
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
     assert_eq!(NoticeKind::McpSignInNeeded.as_str(), "McpSignInNeeded");
     let dir = tempfile::tempdir().unwrap();
@@ -898,212 +883,5 @@ async fn sign_in_notice_goes_with_its_need() {
         v
     };
     assert_eq!(open, [0, 0, 0, 1], "{names:?}");
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// Calendars 2 `Work`, 3 `Personal` and 4 `Shared` (free/busy, so unchecked).
-fn calendar_device() -> Arc<RecordingDevice> {
-    let calendar = |id: &str, name: &str, access: i64| {
-        json!({
-            "id": id, "name": name, "account": "me@example.org", "accountType": "LOCAL",
-            "color": -13_408_564, "primary": id == "2", "accessLevel": access, "visible": true,
-        })
-    };
-    Arc::new(RecordingDevice::with_calendar(move |args| {
-        Ok(match args["tool"].as_str() {
-            Some("list") => json!({
-                "calendars": [calendar("2", "Work", 700), calendar("3", "Personal", 700),
-                              calendar("4", "Shared", 100)],
-                "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin",
-            }),
-            _ => json!({
-                "events": [], "truncated": false, "missing": [],
-                "now": "2027-01-07T09:00:00+01:00", "timeZone": "Europe/Berlin",
-            }),
-        })
-    }))
-}
-
-/// A running app whose device has a calendar.
-async fn calendar_app(dir: &Path, server: &ScriptedServer) -> Arc<App> {
-    let mut cfg = test_config(dir, &server.origin());
-    cfg.device = Some(calendar_device());
-    running_with(cfg).await.0
-}
-
-/// A calendar read of task `t1`: it files a card and waits on it. The read's result.
-async fn calendar_read(app: &App) -> Result<Value, String> {
-    app.with_agent(async |a| {
-        let gate = json!({"taskId": "t1", "tool": "calendar_events", "requests": []});
-        let live = a
-            .debug_host_call("broker_check", Message::json(gate.to_string()))
-            .await
-            .unwrap();
-        let live: Value = serde_json::from_str(&live.json).unwrap();
-        assert_eq!(live["verdict"], "allow", "{live}");
-        let call = json!({
-            "ext": "device", "op": "calendar.read", "call": live["lease"],
-            "args": {"tool": "events", "from": "2027-01-07", "to": "2027-01-14"},
-        });
-        a.debug_host_call("device_call", Message::json(call.to_string()))
-            .await
-            .map(|m| serde_json::from_str(&m.json).unwrap())
-    })
-    .await
-    .unwrap()
-}
-
-/// P14: the calendar card's line, its `range` field and its picker in the card's order.
-#[tokio::test]
-async fn calendar_card_fields() {
-    let server = server(HELLO).await;
-    let dir = tempfile::tempdir().unwrap();
-    let app = calendar_app(dir.path(), &server).await;
-    let seen = async {
-        let card = one_approval(&app).await.approvals[0].clone();
-        app.answer_calendar_approval(&card.id, GrantScope::Once, vec!["2".into()])
-            .await
-            .unwrap();
-        card
-    };
-    let (_, card) = tokio::join!(
-        within("the read", calendar_read(&app)),
-        within("card", seen)
-    );
-    assert_eq!(
-        card.what,
-        "calendar_events wants to read your calendar (events)"
-    );
-    let fields: Vec<(&str, &str)> = card
-        .fields
-        .iter()
-        .map(|f| (f.name.as_str(), f.value.as_str()))
-        .collect();
-    assert!(fields.iter().any(|(n, _)| *n == "range"), "{fields:?}");
-    let picker: Vec<(&str, &str, &str, bool, bool)> = card
-        .calendars
-        .iter()
-        .map(|c| {
-            (
-                c.id.as_str(),
-                c.name.as_str(),
-                c.account.as_str(),
-                c.selected,
-                c.free_busy,
-            )
-        })
-        .collect();
-    assert_eq!(
-        picker,
-        [
-            ("2", "Work", "me@example.org", true, false),
-            ("3", "Personal", "me@example.org", true, false),
-            ("4", "Shared", "me@example.org", false, true),
-        ]
-    );
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// Every other card has no picker.
-#[tokio::test]
-async fn other_cards_have_no_calendars() {
-    let server = server(TOOL_WRITE).await;
-    let dir = tempfile::tempdir().unwrap();
-    let (app, _) = running(dir.path(), &server).await;
-    park(&app).await;
-    let inbox = one_approval(&app).await;
-    assert!(inbox.approvals[0].calendars.is_empty());
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// P5: the picker's answer grants the picked calendars only, in the answer's scope, and the
-/// parked read goes on; a second answer is refused.
-#[tokio::test]
-async fn answer_calendar_approval_grants_picked() {
-    let server = server(HELLO).await;
-    let dir = tempfile::tempdir().unwrap();
-    let app = calendar_app(dir.path(), &server).await;
-    let answered = async {
-        let card = one_approval(&app).await.approvals[0].clone();
-        within(
-            "answer",
-            app.answer_calendar_approval(&card.id, GrantScope::OneHour, vec!["2".into()]),
-        )
-        .await
-        .unwrap();
-        card
-    };
-    let (read, card) = tokio::join!(within("the read", calendar_read(&app)), answered);
-    read.unwrap();
-    let grants = app.grants().await.unwrap();
-    let calendar: Vec<(&str, &str, &str)> = grants
-        .iter()
-        .filter(|g| g.capability == "device:calendar.read")
-        .map(|g| (g.target.as_str(), g.mode.as_str(), g.scope.as_str()))
-        .collect();
-    assert_eq!(calendar, [("Calendar: Work", "allow", "1h")]);
-    let again = app
-        .answer_calendar_approval(&card.id, GrantScope::OneHour, vec!["2".into()])
-        .await;
-    assert!(again.is_err(), "{again:?}");
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// A pick with no calendar, or one that is not on the card, grants nothing and leaves the card.
-#[tokio::test]
-async fn answer_calendar_approval_refuses_bad_picks() {
-    let server = server(HELLO).await;
-    let dir = tempfile::tempdir().unwrap();
-    let app = calendar_app(dir.path(), &server).await;
-    let refused = async {
-        let card = one_approval(&app).await.approvals[0].clone();
-        for ids in [vec![], vec!["9".to_owned()]] {
-            let res = app
-                .answer_calendar_approval(&card.id, GrantScope::OneHour, ids)
-                .await;
-            assert!(res.is_err(), "{res:?}");
-        }
-        assert_eq!(app.watch_inbox().borrow().approvals.len(), 1);
-        assert!(app.grants().await.unwrap().is_empty());
-        // Deny, so the parked read ends.
-        app.answer_approval(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
-            .await
-            .unwrap();
-    };
-    let (read, ()) = tokio::join!(
-        within("the read", calendar_read(&app)),
-        within("refused", refused)
-    );
-    assert!(read.unwrap_err().starts_with("CapabilityDenied"));
-    within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// P18, Copy: the `CalendarAccessOff` notice's text, with no action.
-#[tokio::test]
-async fn calendar_access_off_notice_text() {
-    let server = server(HELLO).await;
-    let dir = tempfile::tempdir().unwrap();
-    let (app, _) = running(dir.path(), &server).await;
-    let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
-    store
-        .add_notice(NoticeKind::CalendarAccessOff, json!({}))
-        .unwrap();
-    drop(store);
-    let mut inbox = app.watch_inbox();
-    let inbox = until("the notice", &mut inbox, |i: &Arc<UiInbox>| {
-        i.notices.iter().any(|n| n.kind == "CalendarAccessOff")
-    })
-    .await;
-    let n = inbox
-        .notices
-        .iter()
-        .find(|n| n.kind == "CalendarAccessOff")
-        .unwrap();
-    assert_eq!(n.title, "Calendar access is off");
-    assert_eq!(
-        n.body,
-        "The agent tried to read your calendar. Turn it on in Settings → Calendar."
-    );
-    assert!(n.capability.is_none() && n.extension.is_none() && n.mcp_server.is_none());
     within("shutdown", app.shutdown()).await.unwrap();
 }

@@ -12,11 +12,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
-use common::{net, test_config};
+use common::test_config;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::GrantScope;
 use pidroid_core::media::{stage, MediaError, MediaKind};
 use pidroid_core::policy::NoticeKind;
 use test_support::{ScriptedServer, Step};
@@ -46,15 +46,7 @@ async fn start(cfg: AgentConfig) -> Agent {
 }
 
 fn allow_always(agent: &Agent, origin: &str) -> i64 {
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: net(origin),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap()
+    common::set_origin(&agent.grants(), origin, Mode::Allow, GrantScope::Always).unwrap()
 }
 
 /// A `w`×`h` PNG, red on the left half.
@@ -148,7 +140,7 @@ async fn ungranted_origin_no_egress() {
     let err = stage(&agent, "http://media.test/a.png?u=me", MediaKind::Image)
         .await
         .unwrap_err();
-    assert_eq!(err, MediaError::Refused("net:http://media.test".into()));
+    assert_eq!(err, MediaError::Refused("http://media.test".into()));
     assert!(media.requests().is_empty());
     assert!(agent.approvals().pending().unwrap().is_empty());
     assert_eq!(capability_notices(&agent), 1);
@@ -170,7 +162,7 @@ async fn revoked_grant_not_served_from_cache() {
     let err = stage(&agent, "http://media.test/a.png", MediaKind::Image)
         .await
         .unwrap_err();
-    assert_eq!(err, MediaError::Refused("net:http://media.test".into()));
+    assert_eq!(err, MediaError::Refused("http://media.test".into()));
     within("close", agent.close()).await.unwrap();
 }
 
@@ -190,7 +182,7 @@ async fn vfs_path_staged_with_fs_grants() {
     let err = stage(&agent, "/shared/t/x.png", MediaKind::Image)
         .await
         .unwrap_err();
-    assert_eq!(err, MediaError::Refused("fs:/shared:read".into()));
+    assert_eq!(err, MediaError::Refused("/shared/t/x.png".into()));
     // Not a media folder.
     assert!(matches!(
         stage(&agent, "/extensions/x.png", MediaKind::Image).await,

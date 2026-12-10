@@ -4,11 +4,13 @@
 //! the runtime reports about a parked call (its slot's task id) may position a card in the
 //! UI, never fill it.
 
-use crate::broker::capability::{card_details, Capability, CapabilityRequest, Mode, Params};
-use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Target};
+use crate::broker::capability::Mode;
+use crate::broker::card::{card_details, grant_sentence, grant_status};
+use crate::broker::path::{Match, Root};
+use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
-use crate::ui::api::types::{UiApproval, UiCalendarChoice, UiField, UiGrant, UiNotice};
+use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -18,24 +20,18 @@ fn to_i64(n: u64) -> i64 {
 pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     match n.kind {
         NoticeKind::CapabilityRequired => {
-            let shown = crate::broker::notice_shows(&n.detail);
-            let capability = match &shown {
-                Some((c, _)) => c.clone(),
-                None => n.detail["capability"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-            };
-            let body = match shown.and_then(|(_, covers)| covers) {
-                // Exactly what Always would grant (the grants screen's wording).
-                Some(covers) => format!(
-                    "A request for \"{capability}\" was refused because it could not be asked \
-                     in a chat. Allow it here for {covers}, or dismiss."
+            let body = match crate::broker::notice_shows(&n.detail) {
+                // Exactly what the grant would allow (the grants screen's sentence).
+                Some(req) if crate::broker::noticeable(&req) => format!(
+                    "A request for \"{req}\" was refused because it could not be asked in a \
+                     chat. Allow it here, or dismiss. Allowing it grants: {}.",
+                    grant_sentence(&notice_grant(&req))
                 ),
-                None => format!(
-                    "A request for \"{capability}\" was refused because it could not be asked \
-                     in a chat. Allow it here, or dismiss."
+                Some(req) => format!(
+                    "A request for \"{req}\" was refused because it could not be asked in a \
+                     chat."
                 ),
+                None => "A request was refused because it could not be asked in a chat.".into(),
             };
             ("Permission needed".into(), body)
         }
@@ -165,11 +161,6 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             };
             ("MCP server needs you to sign in".into(), body)
         }
-        // Only the Copy text (P18): the notice stores nothing.
-        NoticeKind::CalendarAccessOff => (
-            "Calendar access is off".into(),
-            "The agent tried to read your calendar. Turn it on in Settings → Calendar.".into(),
-        ),
         // Only the Copy text: the server is the one Anytype server, named in Settings.
         NoticeKind::AnytypeApprovalNeeded => (
             "Anytype needs approval".into(),
@@ -192,58 +183,75 @@ pub(crate) fn notice_conversation(n: &Notice) -> Option<&str> {
     }
 }
 
+/// The allow grant a `CapabilityRequired` notice of `req` would mint (shown only: the broker
+/// mints it, [`crate::broker::Broker::grant_from_notice`]).
+fn notice_grant(req: &Request) -> Grant {
+    Grant {
+        id: 0,
+        verb: req.verb(),
+        path: crate::broker::notice_grant_path(req),
+        matching: Match::Prefix,
+        args_pin: None,
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+        conversation: None,
+        label: None,
+        created_ms: 0,
+        expires_ms: None,
+        consumed: false,
+        approval: None,
+    }
+}
+
 /// What a `CapabilityRequired` notice's grant would cover, from the request the broker stored
-/// ([`crate::broker::notice_shows`]): `fs:/shared:read /shared/Photos/a.jpg and below` for
-/// `fs` (the grants screen's wording), the capability alone otherwise. `None` for a notice that
-/// stores no request (it grants nothing).
-pub(crate) fn notice_capability(n: &Notice) -> Option<String> {
+/// ([`crate::broker::notice_shows`]): `<verb> <path>` of the grant (`read /fs/shared/Photos`).
+/// `None` for a notice that stores no request, or one approved only on its card (it grants
+/// nothing).
+pub(crate) fn notice_request(n: &Notice) -> Option<String> {
     match n.kind {
-        NoticeKind::CapabilityRequired => {
-            crate::broker::notice_shows(&n.detail).map(|(c, covers)| match covers {
-                Some(covers) => format!("{c} {covers}"),
-                None => c,
-            })
-        }
+        NoticeKind::CapabilityRequired => crate::broker::notice_shows(&n.detail)
+            .filter(crate::broker::noticeable)
+            .map(|req| {
+                format!(
+                    "{} {}",
+                    req.verb().as_str(),
+                    crate::broker::notice_grant_path(&req)
+                )
+            }),
         _ => None,
     }
 }
 
 /// The saved keys a `CapabilityRequired` notice's grant would let requests use (spec C22):
-/// for a notice that offers a grant of `net:<origin>` (which mints every use of the origin,
-/// [`crate::broker::Broker::grant_from_notice`]), the non-provider `bindings` on that origin.
+/// for a notice that offers a grant on a `net` origin, the non-provider `bindings` on that
+/// origin.
 fn notice_keys(n: &Notice, offers_grant: bool, bindings: &[SecretBinding]) -> Vec<String> {
     if !offers_grant || n.kind != NoticeKind::CapabilityRequired {
         return Vec::new();
     }
-    let Some((capability, _)) = crate::broker::notice_shows(&n.detail) else {
+    let Some(req) = crate::broker::notice_shows(&n.detail) else {
         return Vec::new();
     };
-    match crate::broker::capability::parse_capability(&capability) {
-        Ok(crate::broker::capability::ParsedCapability::Capability(Capability::Net { origin })) => {
-            key_note_names(bindings, |o| o == origin)
-        }
-        _ => Vec::new(),
+    match req.path().display_origin() {
+        Some(origin) => key_note_names(bindings, |o| o == origin),
+        None => Vec::new(),
     }
 }
 
-/// Notice `n`'s Inbox view; a `net:` notice's key note is read from `bindings` (the ones in
+/// Notice `n`'s Inbox view; a `net` notice's key note is read from `bindings` (the ones in
 /// force now).
 pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
     let (title, body) = notice_text(n);
-    // A capability approved only on its card is never offered for a grant (dismiss only).
-    let capability = notice_capability(n).filter(|_| {
-        !n.detail["capability"]
-            .as_str()
-            .is_some_and(crate::broker::card_only)
-    });
-    let uses_keys = notice_keys(n, capability.is_some(), bindings);
+    // A request approved only on its card is never offered for a grant (dismiss only).
+    let request = notice_request(n);
+    let uses_keys = notice_keys(n, request.is_some(), bindings);
     UiNotice {
         id: n.id,
         at_ms: to_i64(n.at_ms),
         kind: n.kind.as_str().into(),
         title,
         body,
-        capability,
+        request,
         keys_note: keys_note(&uses_keys),
         uses_keys,
         extension: match n.kind {
@@ -281,10 +289,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         what_host_at,
         fields: card_details(&p.request, p.pinned_ip)
             .into_iter()
-            .map(|(name, value)| UiField {
-                name: name.into(),
-                value,
-            })
+            .map(|(name, value)| UiField { name, value })
             .collect(),
         agent_says: p.agent_says.clone(),
         created_ms: to_i64(p.created_ms),
@@ -296,17 +301,6 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
-        calendars: p
-            .calendars
-            .iter()
-            .map(|c| UiCalendarChoice {
-                id: c.id.clone(),
-                name: c.name.clone(),
-                account: c.account.clone(),
-                selected: c.selected,
-                free_busy: c.free_busy,
-            })
-            .collect(),
     }
 }
 
@@ -358,80 +352,52 @@ pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAn
     })
 }
 
-/// What grant `g`'s target covers, as text: the Settings → Permissions line and the restore
-/// card's (G2).
-pub(crate) fn target_text(g: &Grant) -> String {
-    match &g.target {
-        Target::Calendars(set) => format!(
-            "Calendar: {}",
-            set.0
-                .values()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Target::Any => "any".into(),
-        Target::Subdomains => crate::broker::site::subdomains_text(&g.capability),
-        Target::FsPrefix(p) => crate::broker::prefix_text(p),
-        Target::Origin(origin) => format!("links on {origin}"),
-        Target::Exact(Params::None) => "any".into(),
-        Target::Exact(Params::Fs { path }) => path.clone(),
-        Target::Exact(Params::Net { method, url }) => format!("{method} {url}"),
-        // As the approval card shows them: card-safe, `text` cut (F4).
-        Target::Exact(Params::Device { args }) => crate::device::card_fields(args)
-            .into_iter()
-            .map(|(k, v)| format!("{k}: {v}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-        // As the approval card shows them: compact, card-safe, cut.
-        Target::Exact(Params::Mcp { args_text, .. }) => {
-            crate::broker::capability::card_arguments(args_text)
-        }
-    }
-}
-
-/// The saved keys requests that grant `g` allows can use (spec C22): for an allow of
-/// `net:<origin>`, the non-provider `bindings` on an origin it covers, by the broker's own
-/// matching ([`Grant::applies_to`] of a page request to the binding's origin; a page grant
-/// covers its own origin). None for a deny or any other capability.
+/// The saved keys requests that grant `g` allows can use (spec C22): for an allow on a `net`
+/// path, the non-provider `bindings` on an origin it covers, by the broker's own matching
+/// ([`Grant::applies_to`] of a page request to the binding's origin; a page grant covers its
+/// own origin). None for a deny or any other root.
 fn grant_keys(g: &Grant, bindings: &[SecretBinding]) -> Vec<String> {
-    if g.mode != Mode::Allow || !matches!(g.capability, Capability::Net { .. }) {
+    if g.mode != Mode::Allow || g.path.root() != Root::Net {
         return Vec::new();
     }
     key_note_names(bindings, |origin| {
-        let net = Capability::Net {
-            origin: origin.to_owned(),
-        };
-        if matches!(g.target, Target::Exact(_)) {
-            return g.capability == net;
+        if g.matching == Match::Exact {
+            return g.path.display_origin().as_deref() == Some(origin);
         }
-        let page = Params::Net {
-            method: "GET".into(),
-            url: format!("{origin}/"),
-        };
-        CapabilityRequest::new(net, page).is_ok_and(|req| g.applies_to(&req, false))
+        Request::net("GET", &format!("{origin}/"))
+            .is_ok_and(|req| g.applies_to(&req, false, g.conversation.as_deref()))
     })
 }
 
-/// Grant `g`'s Settings row, its key note read from `bindings` (the ones in force now).
-pub(crate) fn grant_view(g: &Grant, bindings: &[SecretBinding]) -> UiGrant {
+/// Grant `g`'s Settings row, its key note read from `bindings` (the ones in force now), its
+/// status's time at `offset_secs` from UTC.
+pub(crate) fn grant_view(
+    g: &Grant,
+    bindings: &[SecretBinding],
+    now_ms: u64,
+    offset_secs: i32,
+) -> UiGrant {
     let uses_keys = grant_keys(g, bindings);
     UiGrant {
         id: g.id,
-        capability: g.capability.to_string(),
-        target: target_text(g),
+        verb: g.verb.as_str().into(),
+        path: g.path.to_string(),
+        matching: g.matching.as_str().into(),
+        sentence: grant_sentence(g),
+        status: grant_status(g, now_ms, offset_secs),
         mode: crate::broker::mode_str(g.mode).into(),
         scope: g.scope.as_str().into(),
         expires_ms: g.expires_ms.map(to_i64),
+        conversation: g.conversation.clone(),
+        label: g.label.clone(),
         keys_note: keys_note(&uses_keys),
         uses_keys,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::capability::{FsOp, Mount};
+    use crate::broker::path::{self, Verb};
     use crate::broker::ApprovalId;
     use serde_json::{json, Value};
 
@@ -440,18 +406,9 @@ mod tests {
             id: ApprovalId(id.into()),
             task_id: "t1".into(),
             tool: tool.into(),
-            request: CapabilityRequest::new(
-                Capability::Fs {
-                    mount: Mount::Files,
-                    op: FsOp::Write,
-                },
-                Params::Fs {
-                    path: "/files/notes.md".into(),
-                },
-            )
-            .unwrap(),
-            description: "Write files at /files/notes.md".into(),
-            what: "write wants to write files at /files/notes.md".into(),
+            request: Request::fs(Verb::Write, "/files/notes.md").unwrap(),
+            description: "Change files at /files/notes.md".into(),
+            what: "write wants to change files at /files/notes.md".into(),
             what_tool: 0..5,
             what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
@@ -464,7 +421,6 @@ mod tests {
             pinned_ip: None,
             site_label: None,
             domain_label: None,
-            calendars: Vec::new(),
         }
     }
 
@@ -472,17 +428,8 @@ mod tests {
     /// shifts it by two code units per character, not by its four UTF-8 bytes.
     #[test]
     fn approval_view_places_host_in_utf16() {
-        let request = CapabilityRequest::new(
-            Capability::Net {
-                origin: "https://www.google.com".into(),
-            },
-            Params::Net {
-                method: "GET".into(),
-                url: "https://www.google.com/search?q=x".into(),
-            },
-        )
-        .unwrap();
-        let w = crate::broker::capability::card_what("\u{1F4E6}fetch", &request, None);
+        let request = Request::net("GET", "https://www.google.com/search?q=x").unwrap();
+        let w = crate::broker::card::card_what("\u{1F4E6}fetch", &request, None);
         let v = approval_view(&PendingApproval {
             request,
             what: w.text,
@@ -525,10 +472,10 @@ mod tests {
             v,
             json!({"approvals": [
                 {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
-                 "text": "Write files at /files/notes.md", "onceAllowed": true,
+                 "text": "Change files at /files/notes.md", "onceAllowed": true,
                  "siteAllowed": false},
                 {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
-                 "text": "Write files at /files/notes.md", "onceAllowed": false,
+                 "text": "Change files at /files/notes.md", "onceAllowed": false,
                  "siteAllowed": false},
             ], "more": 0})
         );
@@ -590,26 +537,29 @@ mod tests {
         assert_eq!(v["more"], 7);
     }
 
-    /// [`target_text`] of an always-allow grant of `capability` with `target`.
-    fn text_of(capability: &str, target: Target) -> String {
-        let Ok(crate::broker::capability::ParsedCapability::Capability(capability)) =
-            crate::broker::capability::parse_capability(capability)
-        else {
-            panic!("bad capability {capability}");
-        };
-        target_text(&Grant {
+    /// An always grant of `verb` on `path`, matched `matching`, in `mode`.
+    fn grant_of(verb: Verb, p: &str, matching: Match, mode: Mode) -> Grant {
+        Grant {
             id: 1,
-            capability,
-            target,
-            mode: crate::broker::capability::Mode::Allow,
+            verb,
+            path: path::parse(p).unwrap(),
+            matching,
+            args_pin: None,
+            mode,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
             created_ms: 0,
             expires_ms: None,
             consumed: false,
             approval: None,
-        })
+        }
     }
 
+    /// The stored form of `req`, as a notice's detail keeps it.
+    fn stored(req: &Request) -> Value {
+        serde_json::from_str(&req.to_json()).unwrap()
+    }
     /// C22: the card carries the names Rust fixed when it was filed, and Rust's line for them.
     #[test]
     fn approval_view_carries_keys_note() {
@@ -639,9 +589,9 @@ mod tests {
         }
     }
 
-    /// C22: a `net:` allow row names the non-provider keys on the origins it covers, by the
-    /// broker's own matching (a subdomain grant covers a subdomain's key); a deny, or a grant
-    /// of another capability, names none.
+    /// C22: a `/net` allow row names the non-provider keys on the origins it covers, by the
+    /// broker's own matching (a domain-form grant covers a subdomain's key); a deny, or a grant
+    /// on another root, names none.
     #[test]
     fn grant_view_carries_keys_note() {
         let bindings = [
@@ -650,52 +600,34 @@ mod tests {
             binding("provider-openai", "https://svc.example.com"),
             binding("other", "https://other.test"),
         ];
-        let grant = |capability: &str, target: Target, mode: Mode| {
-            let Ok(crate::broker::capability::ParsedCapability::Capability(capability)) =
-                crate::broker::capability::parse_capability(capability)
-            else {
-                panic!("bad capability {capability}");
-            };
-            grant_view(
-                &Grant {
-                    id: 1,
-                    capability,
-                    target,
-                    mode,
-                    scope: GrantScope::Always,
-                    created_ms: 0,
-                    expires_ms: None,
-                    consumed: false,
-                    approval: None,
-                },
-                &bindings,
-            )
+        let grant = |p: &str, matching: Match, mode: Mode| {
+            grant_view(&grant_of(Verb::Read, p, matching, mode), &bindings, 0, 0)
         };
-        let any = grant("net:https://svc.example.com", Target::Any, Mode::Allow);
+        let any = grant("/net/https/com.example.svc/", Match::Prefix, Mode::Allow);
         assert_eq!(any.uses_keys, ["svc-token"]);
         assert_eq!(
             any.keys_note.as_deref(),
             Some("Requests here can use your saved key svc-token.")
         );
-        let page = grant(
-            "net:https://svc.example.com",
-            Target::Exact(Params::Net {
-                method: "GET".into(),
-                url: "https://svc.example.com/a".into(),
-            }),
-            Mode::Allow,
-        );
+        assert_eq!(any.sentence, "Open pages on svc.example.com");
+        assert_eq!(any.status, "Allow · Always");
+        assert_eq!((any.verb.as_str(), any.matching.as_str()), ("read", "prefix"));
+        let page = grant("/net/https/com.example.svc/a", Match::Exact, Mode::Allow);
         assert_eq!(page.uses_keys, ["svc-token"]);
-        let subdomains = grant("net:https://example.com", Target::Subdomains, Mode::Allow);
+        let subdomains = grant("/net/https/com.example", Match::Prefix, Mode::Allow);
         assert_eq!(subdomains.uses_keys, ["api-token", "svc-token"]);
-        let deny = grant("net:https://svc.example.com", Target::Any, Mode::Deny);
+        let deny = grant("/net/https/com.example.svc/", Match::Prefix, Mode::Deny);
         assert!(deny.uses_keys.is_empty());
         assert_eq!(deny.keys_note, None);
-        let surface = grant("surface:write", Target::Any, Mode::Allow);
+        let surface = grant_view(
+            &grant_of(Verb::Write, "/ui/surfaces", Match::Prefix, Mode::Allow),
+            &bindings,
+            0,
+            0,
+        );
         assert_eq!(surface.keys_note, None);
     }
-
-    /// C22: a `net:` notice that offers a grant names the non-provider keys on its origin (an
+    /// C22: a `/net` notice that offers a grant names the non-provider keys on its origin (an
     /// origin stored with its default port still matches); any other notice names none.
     #[test]
     fn notice_view_carries_keys_note() {
@@ -704,35 +636,28 @@ mod tests {
             binding("provider-openai", "https://svc.example.com"),
             binding("other", "https://other.test"),
         ];
-        let params = serde_json::to_value(Params::Net {
-            method: "GET".into(),
-            url: "https://svc.example.com/a".into(),
-        })
-        .unwrap();
-        let capability = "net:https://svc.example.com";
+        let page = Request::net("GET", "https://svc.example.com/a").unwrap();
         let net = notice(
             NoticeKind::CapabilityRequired,
-            json!({"capability": capability,
-                   "request": {"capability": capability, "params": params}}),
+            json!({"request": stored(&page)}),
         );
         let v = notice_view(&net, &bindings);
-        assert!(v.capability.is_some(), "{v:?}");
+        assert_eq!(
+            v.request.as_deref(),
+            Some("read /net/https/com.example.svc/"),
+            "{v:?}"
+        );
         assert_eq!(v.uses_keys, ["svc-token"]);
         assert_eq!(
             v.keys_note.as_deref(),
             Some("Requests here can use your saved key svc-token.")
         );
         // No stored request: no grant offered, no note.
-        let old = notice(
-            NoticeKind::CapabilityRequired,
-            json!({"capability": capability}),
-        );
+        let old = notice(NoticeKind::CapabilityRequired, json!({}));
         assert_eq!(notice_view(&old, &bindings).keys_note, None);
         let fs = notice(
             NoticeKind::CapabilityRequired,
-            json!({"capability": "fs:/files:write", "request": {
-                "capability": "fs:/files:write",
-                "params": {"kind": "fs", "path": "/files/a.md"}}}),
+            json!({"request": stored(&Request::fs(Verb::Write, "/files/a.md").unwrap())}),
         );
         let v = notice_view(&fs, &bindings);
         assert!(v.uses_keys.is_empty());
@@ -741,29 +666,19 @@ mod tests {
         assert_eq!(cap.keys_note, None);
     }
 
-    /// Settings names a subdomain grant by its registrable domain.
+    /// Settings names a domain-form grant by its registrable domain.
     #[test]
-    fn subdomain_target_text() {
+    fn subdomain_sentence() {
+        let sentence = |p: &str| grant_sentence(&grant_of(Verb::Read, p, Match::Prefix, Mode::Allow));
         assert_eq!(
-            text_of("net:https://duckduckgo.com", Target::Subdomains),
-            "duckduckgo.com and its subdomains"
+            sentence("/net/https/com.duckduckgo"),
+            "Open pages on duckduckgo.com and its subdomains"
         );
         assert_eq!(
-            text_of("net:https://example.com:8443", Target::Subdomains),
-            "example.com and its subdomains"
+            sentence("/net/https:8443/com.example"),
+            "Open pages on example.com:8443 and its subdomains"
         );
     }
-
-    /// F4: a device grant's target reads as its card did: card-safe, `text` cut.
-    #[test]
-    fn device_target_is_card_safe() {
-        let args = json!({"text": format!("a\u{202E}\n{}", "x".repeat(600)), "title": "t"});
-        let shown = text_of("device:share", Target::Exact(Params::Device { args }));
-        assert!(shown.starts_with("title: t, text: a\u{FFFD} x"), "{shown}");
-        assert!(shown.ends_with("… (603 characters)"), "{shown}");
-        assert!(!shown.chars().any(crate::broker::capability::card_unsafe));
-    }
-
     fn notice(kind: NoticeKind, detail: Value) -> Notice {
         Notice {
             id: 1,
@@ -797,60 +712,41 @@ mod tests {
 
     #[test]
     fn notice_copy() {
-        let request = json!({
-            "capability": "fs:/files:write",
-            "params": {"kind": "fs", "path": "/files/a.md"},
-        });
-        let n = notice(
-            NoticeKind::CapabilityRequired,
-            json!({"capability": "fs:/files:write", "request": request}),
-        );
+        let request = stored(&Request::fs(Verb::Write, "/files/a.md").unwrap());
+        let n = notice(NoticeKind::CapabilityRequired, json!({"request": request}));
         let v = notice_view(&n, &[]);
         assert_eq!(v.title, "Permission needed");
         assert_eq!(
             v.body,
-            "A request for \"fs:/files:write\" was refused because it could not be asked in a \
-             chat. Allow it here for /files/a.md and below, or dismiss."
+            "A request for \"write /fs/files/a.md\" was refused because it could not be asked \
+             in a chat. Allow it here, or dismiss. Allowing it grants: Change files in \
+             /files/a.md and below."
         );
-        // The card names what Always would grant, in the grants screen's words.
-        assert_eq!(
-            v.capability.as_deref(),
-            Some("fs:/files:write /files/a.md and below")
-        );
-        for (path, covers) in [
-            ("/files", "all of /files"),
-            ("/shared", "all of /shared"),
-            ("/shared/Photos", "all of /shared/Photos"),
-            ("/shared/Photos/a.jpg", "/shared/Photos/a.jpg and below"),
+        // The card names what the grant covers.
+        assert_eq!(v.request.as_deref(), Some("write /fs/files/a.md"));
+        for (p, covers) in [
+            ("/files", "Read all of /files"),
+            ("/shared", "Read all of /shared"),
+            ("/shared/Photos", "Read all of /shared/Photos"),
+            ("/shared/Photos/a.jpg", "Read files in /shared/Photos/a.jpg and below"),
         ] {
-            let mount = if path.starts_with("/shared") {
-                "/shared"
-            } else {
-                "/files"
-            };
-            let capability = format!("fs:{mount}:read");
-            let request = json!({
-                "capability": capability,
-                "params": {"kind": "fs", "path": path},
-            });
-            let n = notice(
-                NoticeKind::CapabilityRequired,
-                json!({"capability": capability, "request": request}),
-            );
+            let request = stored(&Request::fs(Verb::Read, p).unwrap());
+            let n = notice(NoticeKind::CapabilityRequired, json!({"request": request}));
             let v = notice_view(&n, &[]);
-            assert_eq!(v.capability, Some(format!("{capability} {covers}")));
-            assert!(v.body.contains(&format!("for {covers}, or")), "{}", v.body);
-            assert_eq!(text_of(&capability, Target::FsPrefix(path.into())), covers);
+            assert_eq!(v.request, Some(format!("read /fs{p}")));
+            assert!(v.body.contains(&format!("grants: {covers}.")), "{}", v.body);
+            let g = grant_of(Verb::Read, &format!("/fs{p}"), Match::Prefix, Mode::Allow);
+            assert_eq!(grant_sentence(&g), covers);
         }
         assert_eq!(v.kind, "CapabilityRequired");
         // A notice with no stored request offers no grant.
-        let old = notice(
-            NoticeKind::CapabilityRequired,
-            json!({"capability": "fs:/files:write"}),
-        );
+        let old = notice(NoticeKind::CapabilityRequired, json!({}));
         let v = notice_view(&old, &[]);
-        assert_eq!(v.capability, None);
-        assert!(v.body.contains("\"fs:/files:write\""), "{}", v.body);
+        assert_eq!(v.request, None);
+        assert_eq!(
+            v.body,
+            "A request was refused because it could not be asked in a chat."
+        );
         let cap = notice_text(&notice(NoticeKind::BudgetCap, json!({})));
         assert_eq!(cap.0, "Today's model limit is reached");
         assert_eq!(
@@ -925,7 +821,7 @@ mod tests {
         assert_eq!(paused.0, "Background work paused");
         assert!(paused.1.contains("Keep going"), "{}", paused.1);
         assert_eq!(
-            notice_view(&notice(NoticeKind::BudgetCap, json!({})), &[]).capability,
+            notice_view(&notice(NoticeKind::BudgetCap, json!({})), &[]).request,
             None
         );
     }
@@ -979,7 +875,7 @@ mod tests {
             )
         );
         assert_eq!(notice_view(&n, &[]).kind, "AnytypeApprovalNeeded");
-        assert_eq!(notice_view(&n, &[]).capability, None);
+        assert_eq!(notice_view(&n, &[]).request, None);
     }
 
     #[test]
@@ -1007,7 +903,7 @@ mod tests {
                 ("MCP server needs you to sign in", body, Some("docs"))
             );
             assert_eq!(v.kind, "McpSignInNeeded");
-            assert_eq!(v.capability, None);
+            assert_eq!(v.request, None);
         }
         let other = notice(NoticeKind::McpUnreachable, json!({"server": "docs"}));
         assert_eq!(notice_view(&other, &[]).mcp_server, None);

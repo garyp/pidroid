@@ -1589,7 +1589,7 @@ object SelfTest {
     /** Under an Always write grant (Q8): mkdir, write, read back, list, remove recursively. */
     private fun safRoundtrip(ctx: Ctx) {
         val base = addTestTree(ctx)
-        call("grantAlways", JSONObject().put("capability", "fs:/shared:write").put("path", "/shared/$TREE"))
+        call("grantAlways", JSONObject().put("verb", "write").put("path", "/fs/shared/$TREE"))
         vfs("vfs_mkdir", path("/shared/$TREE/d").put("recursive", false))
         vfs("vfs_write", path("/shared/$TREE/d/a.txt").put("data", JSONObject().put("\$buf", 0)).put("append", false), "hi")
         check(File(base, "d/a.txt").readText() == "hi") { "on disk: ${File(base, "d/a.txt").takeIf { it.exists() }?.readText()}" }
@@ -2738,7 +2738,7 @@ object SelfTest {
     private fun exportInspectRestore(ctx: Ctx) {
         storeTestKey()
         val cache = ctx.context.cacheDir
-        call("grantAlways", JSONObject().put("capability", "fs:/files:write").put("path", MARKER))
+        call("grantAlways", JSONObject().put("verb", "write").put("path", "/fs$MARKER"))
         writeMarker("before")
         val archive = File(cache, "x.age").apply { delete() }
         val exported = native("exportTo", Native.exportTo(archive.path, BACKUP_PASS))
@@ -2755,7 +2755,7 @@ object SelfTest {
         check(dbs.containsAll(listOf("db/harness.db", "policy/policy.db"))) { "databases $dbs" }
         val grants = inspected.getJSONArray("grants")
         check((0 until grants.length()).map { grants.getJSONObject(it) }.any {
-            it.getString("capability") == "fs:/files:write" && it.getString("target") == MARKER
+            it.getString("verb") == "write" && it.getString("path") == "/fs$MARKER"
         }) { "the marker's write grant is not restored: $grants" }
         // The digest RestoreActivity passes to Native.restore: the archive file's SHA-256.
         val sha = java.security.MessageDigest.getInstance("SHA-256").digest(archive.readBytes())

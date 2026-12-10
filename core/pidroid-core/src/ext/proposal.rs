@@ -21,7 +21,9 @@ use super::manifest::is_name;
 use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
-use crate::broker::capability::{card_unsafe, fill_card_template, FsOp};
+use crate::broker::capability::{card_unsafe, FsOp};
+use crate::broker::card::template_line;
+use crate::ext::manifest::Template;
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
 
@@ -271,36 +273,20 @@ fn capability_changes(
     out
 }
 
-/// A request template as the approval card would describe the request: its kind's card
-/// template filled with the template's fields, placeholders as written.
+/// A request template as the install card describes it: the card's line for the request
+/// ([`template_line`]), capitalized, placeholders as written.
 fn describe(t: &Value) -> String {
-    let kind = t["kind"].as_str().unwrap_or_default();
-    let mut fields: Vec<(String, String)> = t
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| k.as_str() != "kind")
-        .map(|(k, v)| {
-            let v = match v {
-                Value::String(s) => s.clone(),
-                v => v.to_string(),
-            };
-            (k.clone(), v)
-        })
-        .collect();
-    // A `net` template may give only its URL; the runtime derives the origin from it.
-    if kind == "net" && t.get("origin").is_none() {
-        if let Some(url) = t["url"].as_str() {
-            fields.push(("origin".into(), url.into()));
-        }
-    }
-    let borrowed: Vec<(&str, &str)> = fields
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    clean(&fill_card_template(kind, &borrowed).unwrap_or_else(|| t.to_string()))
+    let line = match Template::parse("template", t) {
+        Ok(t) => template_line(&t),
+        Err(_) => t.to_string(),
+    };
+    let mut chars = line.chars();
+    let line: String = match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => line,
+    };
+    clean(&line)
 }
-
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
 /// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters and
 /// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out. A file that is
@@ -676,27 +662,27 @@ mod tests {
     #[test]
     fn describes_templates_like_the_card() {
         assert_eq!(
-            describe(&json!({"kind": "fs", "op": "write", "path": "{args.path}"})),
-            "Write files at {args.path}"
+            describe(&json!({"verb": "write", "file": "{args.path}"})),
+            "Change files at {args.path}"
         );
         assert_eq!(
-            describe(&json!({"kind": "net", "origin": "https://a.example"})),
-            "Connect to https://a.example"
+            describe(&json!({"verb": "read", "path": "/net/https/example.a/"})),
+            "Open a page on a.example"
         );
         assert_eq!(
-            describe(&json!({"kind": "net", "method": "GET", "url": "{args.url}"})),
-            "Make a GET request to {args.url}"
+            describe(&json!({"verb": "read", "url": "{args.url}"})),
+            "Open a page on {args.url}"
         );
         assert_eq!(
-            describe(&json!({"kind": "device", "op": "share"})),
-            "Use the device action share"
+            describe(&json!({"verb": "call", "path": "/device/share"})),
+            "Share a file or text with another app"
         );
     }
 
     #[test]
     fn capability_changes_per_tool() {
-        let fs = json!({"kind": "fs", "op": "read", "path": "{args.p}"});
-        let net = json!({"kind": "net", "origin": "https://a.example"});
+        let fs = json!({"verb": "read", "file": "{args.p}"});
+        let net = json!({"verb": "read", "path": "/net/https/example.a/"});
         let old = BTreeMap::from([
             ("a".to_string(), vec![fs.clone(), net.clone()]),
             ("gone".to_string(), vec![fs.clone()]),

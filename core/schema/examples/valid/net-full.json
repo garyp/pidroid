@@ -1,1 +1,0 @@
-{ "kind": "net", "origin": "HTTPS://A.Example:443", "method": "post", "url": "https://a.example/v1/items?q=1" }

@@ -12,11 +12,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use common::{gate, net, test_config, within};
+use common::{gate, test_config, within};
 use pidroid_core::agent::Agent;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::runtime::Message;
@@ -128,18 +128,11 @@ async fn card(app: &Arc<App>, url: &str) -> UiApproval {
     with_card(app, url, async |c| c).await
 }
 
-async fn grant(app: &App, origin: &str, target: Target, mode: Mode) -> i64 {
-    app.with_agent(async |a| {
-        a.grants().set(GrantSpec {
-            capability: net(origin),
-            target,
-            mode,
-            scope: GrantScope::Always,
-        })
-    })
-    .await
-    .unwrap()
-    .unwrap()
+async fn grant(app: &App, origin: &str, mode: Mode) -> i64 {
+    app.with_agent(async |a| common::set_origin(&a.grants(), origin, mode, GrantScope::Always))
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 async fn grant_row(app: &App, id: i64) -> UiGrant {
@@ -273,7 +266,7 @@ async fn grant_row_follows_bindings() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path()).await;
     save_secret(&app, "svc-token", ORIGIN).await;
-    let id = grant(&app, ORIGIN, Target::Any, Mode::Allow).await;
+    let id = grant(&app, ORIGIN, Mode::Allow).await;
     let row = grant_row(&app, id).await;
     assert_eq!(row.uses_keys, ["svc-token"]);
     assert_eq!(row.keys_note.as_deref(), Some(ONE_KEY));
@@ -300,7 +293,7 @@ async fn grant_any_lists_every_non_provider_key() {
     save_secret(&app, "svc-token", ORIGIN).await;
     save_secret(&app, "mcp-docs", ORIGIN).await;
     save_secret(&app, "other-token", OTHER).await;
-    let any = grant(&app, ORIGIN, Target::Any, Mode::Allow).await;
+    let any = grant(&app, ORIGIN, Mode::Allow).await;
     let row = grant_row(&app, any).await;
     assert_eq!(row.uses_keys, ["mcp-docs", "svc-token"]);
     assert_eq!(
@@ -308,7 +301,7 @@ async fn grant_any_lists_every_non_provider_key() {
         Some("Requests here can use your saved keys mcp-docs, svc-token.")
     );
     // A deny lets no request use a key.
-    let deny = grant(&app, OTHER, Target::Any, Mode::Deny).await;
+    let deny = grant(&app, OTHER, Mode::Deny).await;
     let row = grant_row(&app, deny).await;
     assert!(row.uses_keys.is_empty(), "{:?}", row.uses_keys);
     assert_eq!(row.keys_note, None);
@@ -316,10 +309,13 @@ async fn grant_any_lists_every_non_provider_key() {
     let fs = app
         .with_agent(async |a| {
             a.grants().set(GrantSpec {
-                capability: pidroid_core::broker::capability::Capability::Surface,
-                target: Target::Any,
+                verb: pidroid_core::broker::path::Verb::Write,
+                path: pidroid_core::broker::path::surfaces(),
+                matching: pidroid_core::broker::path::Match::Prefix,
                 mode: Mode::Allow,
                 scope: GrantScope::Always,
+                conversation: None,
+                label: None,
             })
         })
         .await
@@ -338,7 +334,7 @@ async fn non_net_cards_have_no_note() {
             gate(
                 a,
                 "t1",
-                json!([{"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a.md"}]),
+                json!([{"verb": "write", "path": "/fs/files/a.md"}]),
             )
             .await
         })
@@ -404,9 +400,9 @@ async fn net_notice_names_keys_and_follows_bindings() {
     assert!(m.starts_with("CapabilityRequired:"), "{m}");
     let n = inbox_notice(&app, true).await;
     assert!(
-        n.capability
+        n.request
             .as_deref()
-            .is_some_and(|c| c.starts_with("net:")),
+            .is_some_and(|c| c.starts_with("read /net/")),
         "{n:?}"
     );
     assert_eq!(n.uses_keys, ["svc-token"]);

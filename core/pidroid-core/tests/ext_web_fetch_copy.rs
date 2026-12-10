@@ -16,8 +16,9 @@ use std::time::Duration;
 use common::{test_config, tool_details};
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::{card_fields, Capability, Mode};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::card::card_details;
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -94,20 +95,13 @@ fn write_draft(dir: &Path) {
 
 /// What is compared of a card: the tool (the copy's renamed), the capability, the request's
 /// fields (its URL), `local_network`, `site_allowed` and `once_allowed`.
-type CardShape = (
-    String,
-    String,
-    Vec<(&'static str, String)>,
-    bool,
-    bool,
-    bool,
-);
+type CardShape = (String, String, Vec<(String, String)>, bool, bool, bool);
 
 fn shape(card: &PendingApproval) -> CardShape {
     (
         card.tool.replace(COPY_TOOL, TOOL),
-        card.request.capability().to_string(),
-        card_fields(&card.request),
+        card.request.to_string(),
+        card_details(&card.request, None),
         card.local_network,
         card.site_allowed,
         card.once_allowed,
@@ -252,16 +246,8 @@ async fn run(
 }
 
 async fn grant_site(app: &App, origin: &str) {
-    let origin = origin.to_string();
     app.with_agent(async |a| {
-        a.grants()
-            .set(GrantSpec {
-                capability: Capability::Net { origin },
-                target: Target::Any,
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            })
-            .unwrap()
+        common::set_origin(&a.grants(), origin, Mode::Allow, GrantScope::Always).unwrap()
     })
     .await
     .unwrap();
@@ -413,18 +399,13 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
     }
 
     // What the built-in did, scenario by scenario.
-    let page = |origin: &str, url: &str| -> Vec<(&'static str, String)> {
-        vec![
-            ("origin", origin.to_string()),
-            ("method", "GET".to_string()),
-            ("url", url.to_string()),
-        ]
-    };
     let card = |origin: &str, url: &str, local: bool| -> CardShape {
+        let target = pidroid_core::broker::path::net(&url::Url::parse(url).unwrap()).unwrap();
+        assert!(url.starts_with(origin), "{url}");
         (
             TOOL.to_string(),
-            format!("net:{origin}"),
-            page(origin, url),
+            format!("read {target}"),
+            vec![("url".to_string(), url.to_string())],
             local,
             !local,
             true,
@@ -501,7 +482,7 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
     // The gate's refusal, as the harness reports a blocked call.
     assert!(
         r.result.contains(
-            "Tool call blocked: CapabilityDenied: Denied by the user: net:http://p6.test"
+            "Tool call blocked: CapabilityDenied: Denied by the user: read /net/http/test.p6/a"
         ),
         "{}",
         r.result

@@ -18,11 +18,11 @@
 //! recheck never asks. A host call whose JS caller aborts (its `abortId`, `broker_abort`)
 //! stops waiting, its card is cancelled, and the operation is not run again.
 //!
-//! | Function | Capability |
+//! | Function | Request |
 //! |---|---|
-//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
-//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
-//! | `vfs_temp` | `fs:/workspace:write` |
+//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `read /fs/…` |
+//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `write /fs/…` |
+//! | `vfs_temp` | `write /fs/workspace/…` |
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
@@ -48,7 +48,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
-use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
+use crate::broker::capability::{FsOp, Mount};
+use crate::broker::Request;
 use crate::broker::{ApprovalId, AskPass, Broker, CardExtras, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
 use crate::host_args::{self, lenient, safe_uint};
@@ -341,7 +342,7 @@ impl Vfs {
         Ok(Resolved { mount, vfs, at })
     }
 
-    /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`], for tool call
+    /// `<op> /fs<path>` for the path of `r`, through [`Broker::authorize`], for tool call
     /// `call`, whose leases count. Inside [`asking`] (a host call) it asks instead
     /// ([`Broker::ask_pass`]): a request of a live call that needs the user files its card and
     /// fails with [`FsError::ask`] set.
@@ -351,14 +352,8 @@ impl Vfs {
         op: FsOp,
         call: Option<&str>,
     ) -> Result<(), FsError> {
-        let req = CapabilityRequest::new(
-            Capability::Fs { mount: r.mount, op },
-            Params::Fs {
-                path: r.vfs.clone(),
-            },
-        )
-        .map_err(|e| FsError::invalid(e.to_string()))?;
-        let key = format!("CapabilityRequired: {} {}", req.capability(), r.vfs);
+        let req = Request::fs(op.verb(), &r.vfs).map_err(|e| FsError::invalid(e.to_string()))?;
+        let key = format!("CapabilityRequired: {req}");
         // Asking, and whether this host call already waited on `req` (it files no second card).
         let asking = ASKING.with_borrow(|a| a.as_ref().map(|asked| !asked.contains(&key)));
         let Some(may_file) = asking else {

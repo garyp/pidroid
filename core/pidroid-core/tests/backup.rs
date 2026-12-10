@@ -18,8 +18,9 @@ use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::backup::{
     self, backup_before_upgrade, BackupError, BackupOutcome, OpenedBy, RESTORED_MARKER, STAMP,
 };
-use pidroid_core::broker::capability::{Capability, DeviceOp, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm};
 use pidroid_core::mcp::{AnytypeTier, McpAuth, McpServer, McpStore, ANYTYPE_DEFAULT_PACKAGE};
@@ -48,8 +49,9 @@ const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
 /// What the capture puts in the fixture, and `release_fixture_opens` finds there.
 const FIXTURE_PROMPT: &str = "Read the PiDroid README.";
 const FIXTURE_GRANT_ORIGIN: &str = "https://fixture.example.org";
-/// The fixture's calendar grant (Phase 6, R2): one `Target::Calendars` of these calendars.
-const FIXTURE_CALENDARS: [(&str, &str); 2] = [("2", "Fixture Work"), ("3", "Fixture Home")];
+/// The path of the fixture's `conversation` grant (`write`, prefix), granted in its one
+/// conversation so a later build reads every lasting scope back.
+const FIXTURE_CONVERSATION_PATH: &str = "/fs/files/notes";
 const FIXTURE_MCP: &str = "fixture-docs";
 const FIXTURE_ANYTYPE: &str = "anytype";
 const FIXTURE_SIGN_IN: &str = "fixture-signin";
@@ -787,7 +789,7 @@ fn fixture_holds_no_key_but_test_wrapper() {
 
 /// A later build opens the 2.0.0 fixture: the agent starts (with no backup, since the
 /// fixture's stamp is this build's Durable until Durable changes, and with one after), and the
-/// conversation, grants (the calendar one too), servers, skill, extension, custom provider,
+/// conversation, grants (the `conversation` one too), servers, skill, extension, custom provider,
 /// surface and budget limits are all there.
 #[tokio::test]
 async fn release_fixture_opens() {
@@ -820,16 +822,21 @@ async fn release_fixture_opens() {
     assert!(transcript.len() >= 2, "{transcript:?}");
     let grants = app.grants().await.unwrap();
     assert!(
-        grants
-            .iter()
-            .any(|g| g.capability == format!("net:{FIXTURE_GRANT_ORIGIN}") && g.scope == "always"),
+        grants.iter().any(|g| g.verb == "read"
+            && g.path == common::net(FIXTURE_GRANT_ORIGIN).as_str()
+            && g.scope == "always"),
         "{grants:?}"
     );
+    let conversations = app.watch_conversations().borrow().clone();
     assert!(
-        grants.iter().any(|g| g.capability == "device:calendar.read"
+        grants.iter().any(|g| g.verb == "write"
+            && g.path == FIXTURE_CONVERSATION_PATH
             && g.mode == "allow"
-            && g.target == "Calendar: Fixture Work, Fixture Home"),
-        "the calendar grant: {grants:?}; {RECAPTURE}"
+            && g.scope == "conversation"
+            && g.conversation
+                .as_ref()
+                .is_some_and(|c| conversations.iter().any(|v| &v.id == c))),
+        "the conversation grant: {grants:?}; {RECAPTURE}"
     );
     let shown = app.mcp_servers().await.unwrap();
     let signed_in = shown.iter().find(|s| s.name == FIXTURE_SIGN_IN);
@@ -891,10 +898,10 @@ async fn export_archive_2_0_0_restores() {
     let root = tmp.path().join("data");
     let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
     assert!(
-        summary.grants_restored.iter().any(|g| g.capability
-            == Capability::Net {
-                origin: FIXTURE_GRANT_ORIGIN.into()
-            }),
+        summary
+            .grants_restored
+            .iter()
+            .any(|g| g.verb == Verb::Read && g.path == common::net(FIXTURE_GRANT_ORIGIN)),
         "{:?}",
         summary.grants_restored
     );
@@ -988,7 +995,7 @@ fn format_versions_pinned() {
 }
 
 /// Captures the release fixture (F15, G22): drives an `App` on the mock model through one
-/// conversation with a tool call, then adds two grants (one of them a calendar grant), one MCP
+/// conversation with a tool call, then adds three grants (one of them a `conversation` grant), one MCP
 /// server and an Anytype entry,
 /// one skill, one installed extension, a custom provider with a key, a sign-in credential, a
 /// pinned surface and saved budget limits, and exports it. Run by
@@ -1126,30 +1133,31 @@ async fn capture_release_fixture() {
     assert_eq!(outcome, SubmitOutcome::Answered);
     let t = transcript(&app).await;
     assert!(t.len() >= 2, "{t:?}");
-    app.grant(GrantSpec {
-        capability: Capability::Net {
-            origin: FIXTURE_GRANT_ORIGIN.into(),
-        },
-        target: Target::Any,
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
+    app.with_agent(async |a| {
+        common::set_origin(
+            &a.grants(),
+            FIXTURE_GRANT_ORIGIN,
+            Mode::Allow,
+            GrantScope::Always,
+        )
     })
     .await
+    .unwrap()
     .unwrap();
-    app.grant(GrantSpec {
-        capability: Capability::Device {
-            op: DeviceOp::CalendarRead,
-        },
-        target: Target::Calendars(pidroid_core::calendar::CalendarSet(
-            FIXTURE_CALENDARS
-                .iter()
-                .map(|(id, name)| (id.to_string(), name.to_string()))
-                .collect(),
-        )),
-        mode: Mode::Allow,
-        scope: GrantScope::Always,
+    let conversation = app.watch_conversations().borrow()[0].id.clone();
+    app.with_agent(async |a| {
+        a.grants().set(GrantSpec {
+            conversation: Some(conversation),
+            ..common::spec(
+                Verb::Write,
+                path::parse(FIXTURE_CONVERSATION_PATH).unwrap(),
+                Mode::Allow,
+                GrantScope::Conversation,
+            )
+        })
     })
     .await
+    .unwrap()
     .unwrap();
     app.debug_approve_skill(&format!("user/{FIXTURE_SKILL}"))
         .await

@@ -16,8 +16,9 @@ use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::app::AppError;
 use crate::broker::capability::Defaults;
-use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
-use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock, Target};
+use crate::broker::capability::Mode;
+use crate::broker::path::{self, Match, Verb};
+use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock};
 use crate::conformance;
 use crate::convert::{ConvertError, ImageLimits};
 use crate::html_text::CONVERT_TIMEOUT;
@@ -191,7 +192,7 @@ struct ClockArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrantArgs {
-    capability: String,
+    verb: String,
     path: String,
 }
 
@@ -1082,8 +1083,8 @@ const SEED_SECRET: &str = "update-check";
 const SEED_SECRET_VALUE: &str = "update-check-not-a-real-key";
 const SEED_SECRET_ORIGIN: &str = "https://update-check.example";
 /// The update test's grant: `fs:/files:read` on this prefix, scope `Always`.
-const SEED_GRANT_CAPABILITY: &str = "fs:/files:read";
-const SEED_GRANT_PATH: &str = "/files/update-check";
+const SEED_GRANT_VERB: &str = "read";
+const SEED_GRANT_PATH: &str = "/fs/files/update-check";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1093,7 +1094,7 @@ struct SeedArgs {
 
 /// `mockSeedConversation {title}` (the update test, G17): a new conversation on the keyed row's
 /// model (as [`ensure_conversation`] picks it) titled `title`, the sealed secret
-/// [`SEED_SECRET`] and an `Always` grant of [`SEED_GRANT_CAPABILITY`] on [`SEED_GRANT_PATH`].
+/// [`SEED_SECRET`] and an `Always` grant of [`SEED_GRANT_VERB`] on [`SEED_GRANT_PATH`].
 /// Needs the running agent (the self-test stores the test key first). Returns
 /// `{conversationId, grantId}`.
 fn seed_conversation(core: &Core, a: SeedArgs) -> Result<Value, String> {
@@ -1141,7 +1142,7 @@ fn seed_conversation(core: &Core, a: SeedArgs) -> Result<Value, String> {
     let grant = grant_always(
         core,
         GrantArgs {
-            capability: SEED_GRANT_CAPABILITY.into(),
+            verb: SEED_GRANT_VERB.into(),
             path: SEED_GRANT_PATH.into(),
         },
     )?;
@@ -1174,7 +1175,7 @@ fn seed_read_back(core: &Core, a: SeedArgs) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     let grant = grants
         .iter()
-        .any(|g| g.target.contains(SEED_GRANT_PATH) && g.scope == "always" && g.mode == "allow");
+        .any(|g| g.path == SEED_GRANT_PATH && g.scope == "always" && g.mode == "allow");
     Ok(json!({
         "conversation": titles.iter().any(|t| *t == a.title),
         "titles": titles,
@@ -1198,18 +1199,18 @@ fn transcript(core: &Core) -> Result<Value, String> {
     Ok(json!({ "transcript": transcript }))
 }
 
-/// An allow grant of `capability` with scope `Always` and target `FsPrefix(path)` (Q8).
+/// An allow grant of `verb` on resource path `path`, prefix, scope `Always` (Q8).
 fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
-    let capability = match parse_capability(&a.capability) {
-        Ok(ParsedCapability::Capability(c)) => c,
-        Ok(ParsedCapability::CoreOnly(c)) => return Err(format!("{c} is not grantable")),
-        Err(e) => return Err(e.to_string()),
-    };
+    let verb = Verb::parse(&a.verb).ok_or_else(|| format!("unknown verb {:?}", a.verb))?;
+    let path = path::parse(&a.path).map_err(|e| e.0)?;
     let spec = GrantSpec {
-        capability,
-        target: Target::FsPrefix(a.path),
+        verb,
+        path,
+        matching: Match::Prefix,
         mode: Mode::Allow,
         scope: GrantScope::Always,
+        conversation: None,
+        label: None,
     };
     let id = core
         .rt

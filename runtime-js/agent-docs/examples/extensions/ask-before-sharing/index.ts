@@ -2,7 +2,7 @@
 //
 // What only PiDroid has:
 // - `pidroid:device`, the host module for device actions (share, notify), imported like a package;
-// - a declared capability: `share_file` uses `device:share` on the file it names, so PiDroid asks the user on an
+// - a declared capability: `share_file` makes `call /device/share` on the file it names, so PiDroid asks the user on an
 //   approval card showing that path *before* `execute()` runs, and the call parks (holding no process) until they
 //   answer. If they deny it, the call ends `CapabilityDenied` and `execute()` never runs;
 // - a tool view: how the app shows a `share_file` row.
@@ -12,7 +12,7 @@
 //
 // The core checks the share again when it happens, against the grant the user's answer created, whatever the gate
 // decided: a declaration only decides when the user is asked. Sharing a path the declaration did not name fails with
-// `CapabilityRequired: device:share`.
+// `CapabilityRequired: call /device/share`.
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { share } from "pidroid:device";

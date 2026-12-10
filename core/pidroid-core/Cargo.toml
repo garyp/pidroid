@@ -487,13 +487,5 @@ name = "adversarial_persist"
 required-features = ["test-hooks"]
 
 [[test]]
-name = "calendar_grants"
-required-features = ["test-hooks"]
-
-[[test]]
-name = "calendar"
-required-features = ["test-hooks"]
-
-[[test]]
 name = "device_decl"
 required-features = ["test-hooks"]

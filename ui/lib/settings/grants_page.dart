@@ -9,8 +9,8 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/shield.dart';
 import 'settings_page.dart';
 
-/// Settings → Permissions: each grant in force (capability, target, mode, scope, expiry)
-/// with **Revoke**. Targets can name agent-chosen paths: plain text only. Holds the overlay
+/// Settings → Permissions: each grant in force (Rust's sentence, its verb and path, and Rust's
+/// status line) with **Revoke**. Paths can be agent-chosen: plain text only. Holds the overlay
 /// shield ([CardShield]) on [host] while open (Decision 15, amended).
 class GrantsPage extends StatefulWidget {
   const GrantsPage({super.key, required this.gateway, required this.host});
@@ -96,22 +96,17 @@ class _GrantsPageState extends State<GrantsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    // Rust's sentence, the grant itself in monospace, then Rust's status line.
+                    Text(g.sentence),
+                    const SizedBox(height: 4),
                     Text(
-                      g.capability,
-                      style: theme.textTheme.bodyMedium?.copyWith(
+                      '${g.verb} ${g.path}',
+                      style: theme.textTheme.bodySmall?.copyWith(
                         fontFamily: 'monospace',
                       ),
                     ),
                     const SizedBox(height: 4),
-                    Text('Target: ${g.target}'),
-                    Text(
-                      [
-                        g.mode == 'deny' ? 'Deny' : 'Allow',
-                        _scope(g.scope),
-                        if (g.expiresMs case final ms?)
-                          'until ${formatTime(ms)}',
-                      ].join(' · '),
-                    ),
+                    Text(g.status),
                     // Rust's line naming the saved keys this grant lets requests use (C22).
                     if (g.keysNote case final note?)
                       Text(note, key: ValueKey('keys-note-${g.id}')),
@@ -132,11 +127,4 @@ class _GrantsPageState extends State<GrantsPage> {
       ),
     );
   }
-
-  static String _scope(String scope) => switch (scope) {
-    'once' => 'Once',
-    '1h' => '1 hour',
-    'always' => 'Always',
-    _ => scope,
-  };
 }

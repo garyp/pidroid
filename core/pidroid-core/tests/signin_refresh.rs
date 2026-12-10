@@ -10,10 +10,10 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{config_without_key, net, row_models, test_cipher, within};
+use common::{config_without_key, row_models, test_cipher, within};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus, DebugSignIn};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{Clock, GrantScope, GrantSpec, ManualClock, Target};
+use pidroid_core::broker::{Clock, GrantScope, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::egress::{check_and_substitute, PreparedHeader, PreparedRequest};
 use pidroid_core::models::AgentChoice;
@@ -542,14 +542,13 @@ async fn oauth_placeholder_only_in_slot() {
     expire_in(&e, FOUR_MIN_MS);
     e.app
         .with_agent(async |a| {
-            a.grants()
-                .set(GrantSpec {
-                    capability: net("https://example.com"),
-                    target: Target::Any,
-                    mode: Mode::Allow,
-                    scope: GrantScope::Always,
-                })
-                .unwrap()
+            common::set_origin(
+                &a.grants(),
+                "https://example.com",
+                Mode::Allow,
+                GrantScope::Always,
+            )
+            .unwrap()
         })
         .await
         .unwrap();

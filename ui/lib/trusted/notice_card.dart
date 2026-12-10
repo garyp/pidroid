@@ -56,7 +56,7 @@ class _NoticeCardState extends State<NoticeCard> {
   UiNotice get _notice => widget.notice;
 
   bool get _grants =>
-      _notice.kind == 'CapabilityRequired' && _notice.capability != null;
+      _notice.kind == 'CapabilityRequired' && _notice.request != null;
 
   bool get _retries => _notice.kind == 'RunFailed';
 
@@ -130,7 +130,7 @@ class _NoticeCardState extends State<NoticeCard> {
               if (_grants) ...[
                 const SizedBox(height: 4),
                 Text(
-                  _notice.capability!,
+                  _notice.request!,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontFamily: 'monospace',
                   ),

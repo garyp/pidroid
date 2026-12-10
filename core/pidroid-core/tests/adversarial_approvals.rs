@@ -12,12 +12,12 @@ use std::time::Duration;
 
 use common::{gate, lease, test_config, within};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{
-    card_fields, card_unsafe, Capability, CapabilityRequest, Defaults, Params,
-};
+use pidroid_core::broker::capability::{card_unsafe, Defaults};
+use pidroid_core::broker::card::card_details;
+use pidroid_core::broker::path::{Match, Verb};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, BrokerError, GateVerdict, GrantScope, HopPin, ManualClock,
-    PendingApproval, Target,
+    PendingApproval, Request,
 };
 use pidroid_core::datadir::DataDir;
 use pidroid_core::mcp::{McpServer, McpStore};
@@ -134,9 +134,9 @@ async fn live_call(agent: &Agent, task: &str) -> String {
     v["lease"].as_str().unwrap().to_string()
 }
 
-/// The card's `arguments` field ([`card_fields`]).
+/// The card's `arguments` field ([`card_details`]).
 fn arguments(card: &PendingApproval) -> String {
-    card_fields(&card.request)
+    card_details(&card.request, None)
         .into_iter()
         .find(|(n, _)| *n == "arguments")
         .expect("an arguments field")
@@ -178,7 +178,7 @@ async fn huge_integer_shown_as_sent() {
     let k2 = lease(
         &agent,
         "t2",
-        json!({"kind": "mcp", "server": "docs", "tool": "echo", "args": {"n": 1e30}}),
+        json!({"verb": "call", "path": "/mcp/docs/echo", "args": {"n": 1e30}}),
     )
     .await;
     let body = call_body(2, "echo", &args);
@@ -203,7 +203,7 @@ async fn unsorted_arguments_one_card() {
     let args = r#"{"text":"hi","b":2,"a":[1,{"z":0,"y":1}]}"#;
     let gate_raw = |task: &str| {
         format!(
-            r#"{{"taskId":"{task}","tool":"write","requests":[{{"kind":"mcp","server":"docs","tool":"echo","args":{args}}}]}}"#
+            r#"{{"taskId":"{task}","tool":"write","requests":[{{"verb":"call","path":"/mcp/docs/echo","args":{args}}}]}}"#
         )
     };
     let check = |json: String| async {
@@ -293,7 +293,7 @@ async fn duplicate_keys_refused() {
     let res = post(&agent, body.as_bytes(), Some(&k)).await;
     assert!(res.unwrap_err().starts_with("McpRefused:"));
     // The gate's own wire JSON, as the runtime writes it.
-    let raw = r#"{"taskId":"t2","tool":"write","requests":[{"kind":"mcp","server":"docs","tool":"echo","args":{"n":1,"n":2}}]}"#;
+    let raw = r#"{"taskId":"t2","tool":"write","requests":[{"verb":"call","path":"/mcp/docs/echo","args":{"n":1,"n":2}}]}"#;
     let out = agent
         .debug_host_call("broker_check", Message::json(raw.to_string()))
         .await
@@ -326,20 +326,12 @@ fn fixture() -> Fixture {
 }
 
 /// A `GET` page request for `url`.
-fn page(url: &str) -> CapabilityRequest {
-    let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
-    CapabilityRequest::new(
-        Capability::Net { origin },
-        Params::Net {
-            method: "GET".into(),
-            url: url.into(),
-        },
-    )
-    .unwrap()
+fn page(url: &str) -> Request {
+    Request::net("GET", url).unwrap()
 }
 
 /// Gates `req` for `task`: the approval it files.
-fn ask(b: &Broker, task: &str, req: &CapabilityRequest) -> ApprovalId {
+fn ask(b: &Broker, task: &str, req: &Request) -> ApprovalId {
     match b
         .gate(task, "write", std::slice::from_ref(req), None)
         .unwrap()
@@ -437,8 +429,10 @@ fn domain_label_states_hour() {
     b.answer(&id, answer).unwrap();
     let list = b.admin().list().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].capability.to_string(), "net:https://example.com");
-    assert_eq!(list[0].target, Target::Subdomains);
+    assert_eq!(
+        (list[0].verb, list[0].path.as_str(), list[0].matching),
+        (Verb::Read, "/net/https/com.example", Match::Prefix)
+    );
     assert_eq!(list[0].scope, GrantScope::OneHour);
     let row = audit(&f.store, "ApprovalAnswered").pop().unwrap();
     assert_eq!(row.detail["answer"], "domain");
@@ -464,8 +458,10 @@ fn site_label_states_hour() {
     b.answer(&id, answer).unwrap();
     let list = b.admin().list().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].capability.to_string(), "net:https://a.example");
-    assert_eq!(list[0].target, Target::Any);
+    assert_eq!(
+        (list[0].verb, list[0].path.as_str(), list[0].matching),
+        (Verb::Read, "/net/https/example.a/", Match::Prefix)
+    );
     assert_eq!(list[0].scope, GrantScope::OneHour);
     let row = audit(&f.store, "ApprovalAnswered").pop().unwrap();
     assert_eq!(row.detail["answer"], "site");
@@ -487,16 +483,7 @@ fn site_label_states_hour() {
     assert!(v.site_allowed && !v.once_allowed);
     assert_eq!(v.site_label, None);
     assert_eq!(v.domain_label, None);
-    let post = CapabilityRequest::new(
-        Capability::Net {
-            origin: "https://c.example".into(),
-        },
-        Params::Net {
-            method: "POST".into(),
-            url: "https://c.example/x".into(),
-        },
-    )
-    .unwrap();
+    let post = Request::net("POST", "https://c.example/x").unwrap();
     let v = debug_approval_view(&card(b, &ask(b, "t3", &post)));
     assert!(!v.site_allowed);
     assert_eq!(v.site_label, None);
@@ -558,11 +545,11 @@ async fn bidi_and_homoglyph_hosts_card_safe() {
         "https://exa%E2%80%AEmple.com/x",
         "https://example.com/\u{202E}x",
     ] {
-        let origin = "https://example.com";
         let v = gate(
             &agent,
             "t1",
-            json!([{"kind": "net", "origin": origin, "url": url}]),
+            json!([{"verb": "read", "path": "/net/https/com.example/x",
+                    "args": {"method": "GET", "url": url}}]),
         )
         .await;
         assert_eq!(v["verdict"], "invalid", "{url}: {v}");
@@ -572,21 +559,16 @@ async fn bidi_and_homoglyph_hosts_card_safe() {
     let url = "https://\u{0430}pple.com/login";
     let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
     assert!(origin.starts_with("https://xn--"), "{origin}");
-    let v = gate(
-        &agent,
-        "t2",
-        json!([{"kind": "net", "origin": origin, "url": url}]),
-    )
-    .await;
+    let v = gate(&agent, "t2", json!([common::page_request("GET", url)])).await;
     assert_eq!(v["verdict"], "ask", "{v}");
     let card = next_card(&agent).await;
     let host = &card.what[card.what_host.clone().unwrap()];
     assert!(host.starts_with("xn--") && host.is_ascii(), "{host}");
     assert_eq!(format!("https://{host}"), origin);
-    let shown = format!("{} {:?}", card.what, card_fields(&card.request));
+    let shown = format!("{} {:?}", card.what, card_details(&card.request, None));
     assert!(!shown.contains('\u{0430}'), "{shown}");
     assert!(!card.what.chars().any(card_unsafe));
-    for (_, v) in card_fields(&card.request) {
+    for (_, v) in card_details(&card.request, None) {
         assert!(!v.chars().any(card_unsafe), "{v}");
     }
     agent.close().await.unwrap();
@@ -604,8 +586,10 @@ fn site_grant_stops_at_public_suffix() {
         .unwrap();
     let list = b.admin().list().unwrap();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].capability.to_string(), "net:https://example.co.uk");
-    assert_eq!(list[0].target, Target::Subdomains);
+    assert_eq!(
+        (list[0].verb, list[0].path.as_str(), list[0].matching),
+        (Verb::Read, "/net/https/uk.co.example", Match::Prefix)
+    );
     // A sibling under the same registrable domain is covered; another under `co.uk` is not.
     let ok = b.gate("t2", "write", &[page("https://b.example.co.uk/")], None);
     assert!(matches!(ok, Ok(GateVerdict::Allow { .. })), "{ok:?}");
@@ -663,8 +647,7 @@ async fn runtime_signal_mints_nothing() {
     )
     .await
     .unwrap();
-    let req =
-        json!([{"kind": "net", "origin": "https://example.com", "url": "https://example.com/x"}]);
+    let req = json!([common::page_request("GET", "https://example.com/x")]);
     let asked = gate(&agent, "t1", req.clone()).await;
     assert_eq!(asked["verdict"], "ask", "{asked}");
     let id = asked["approvalId"].as_str().unwrap().to_string();

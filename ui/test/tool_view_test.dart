@@ -341,13 +341,13 @@ void main() {
         callId: 'g1',
         name: 'request_grant',
         argsJson:
-            '{"capability":{"kind":"net","origin":"https://a.example",'
-            '"url":"https://a.example/x"},"reason":"read the docs"}',
+            '{"capability":{"verb":"read","url":"https://a.example/x"},'
+            '"reason":"read the docs"}',
         done: true,
         isError: false,
         detailsJson:
-            '{"capability":"net:https://a.example",'
-            '"asked":"Asked for net:https://a.example",'
+            '{"capability":"read /net/https/example.a/x",'
+            '"asked":"Asked for read /net/https/example.a/x",'
             '"_pidroid":{"ext":"request-grant","ver":"1.0.0"}}',
         ext: 'request-grant',
         ver: '1.0.0',
@@ -359,7 +359,7 @@ void main() {
     expect(find.text('Permission request'), findsOneWidget);
     expect(find.text('read the docs'), findsOneWidget);
     expect(find.byIcon(Icons.vpn_key_outlined), findsOneWidget);
-    final cap = find.text('Asked for net:https://a.example');
+    final cap = find.text('Asked for read /net/https/example.a/x');
     expect(cap, findsOneWidget);
     // Agent-chosen text, shown as plain text inside the row's agent-content frame.
     expect(

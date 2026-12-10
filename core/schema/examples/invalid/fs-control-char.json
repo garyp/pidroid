@@ -1,1 +1,1 @@
-{ "kind": "fs", "mount": "/files", "op": "read", "path": "/files/a\u001bb.md" }
+{"verb": "read", "path": "/fs/files/a\u001bb.md"}

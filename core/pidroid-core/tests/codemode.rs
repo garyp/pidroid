@@ -20,10 +20,10 @@ use std::time::{Duration, Instant};
 use common::{test_config, tool_details, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::capability::{card_fields, Defaults, Mode};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::card::card_details;
 use pidroid_core::broker::{
-    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
-    Target,
+    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, PendingApproval, SystemClock,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::waker::{RecordingPlatform, WakePlan};
@@ -1001,24 +1001,12 @@ fn capability_notices(agent: &Agent) -> usize {
 
 /// Grants `net:<origin>` always, as the user's "Always" would.
 fn allow_always(agent: &Agent, origin: &str) {
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: common::net(origin),
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
+    common::set_origin(&agent.grants(), origin, Mode::Allow, GrantScope::Always).unwrap();
 }
 
 /// The card fields of a GET of `url` on `origin`.
-fn get_fields(origin: &str, url: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("origin", origin.to_string()),
-        ("method", "GET".to_string()),
-        ("url", url.to_string()),
-    ]
+fn get_fields(url: &str) -> Vec<(String, String)> {
+    vec![("url".to_string(), url.to_string())]
 }
 
 /// Submits `r1` and expects it to park; returns the pending cards.
@@ -1054,7 +1042,7 @@ async fn nested_call_parks_on_card_then_runs() {
     assert_eq!(cards.len(), 1, "{cards:?}");
     let card = &cards[0];
     assert_eq!(card.tool, "web_fetch");
-    assert_eq!(card_fields(&card.request), get_fields(PAGE, &url));
+    assert_eq!(card_details(&card.request, None), get_fields(&url));
     assert_eq!(task_status(&agent, &card.task_id).await, "sleeping");
     assert!(pages.requests().is_empty(), "fetched before the answer");
     agent
@@ -1103,7 +1091,8 @@ async fn nested_deny_rejects_in_script() {
     // Upstream's text for a call its `beforeTool` gate blocked, with the gate's reason.
     assert!(
         text.contains(&format!(
-            "rejected Tool call blocked: CapabilityDenied: Denied by the user: net:{PAGE}"
+            "rejected Tool call blocked: CapabilityDenied: Denied by the user: read {}",
+            common::net(PAGE)
         )),
         "{text}"
     );
@@ -1140,7 +1129,7 @@ async fn fan_out_nested_calls_each_park() {
     assert_eq!(cards.len(), 3, "{cards:?}");
     let mut asked: Vec<String> = cards
         .iter()
-        .map(|c| card_fields(&c.request)[2].1.clone())
+        .map(|c| c.request.url().unwrap().to_string())
         .collect();
     asked.sort();
     assert_eq!(asked, urls);
@@ -1193,8 +1182,8 @@ async fn nested_redirect_hop_asks_under_codemode_row() {
     let hop = &cards[0];
     assert_eq!(hop.tool, "web_fetch");
     assert_eq!(
-        card_fields(&hop.request),
-        get_fields(OTHER, &format!("{OTHER}/x"))
+        card_details(&hop.request, None),
+        get_fields(&format!("{OTHER}/x"))
     );
     // The host call waits on the card: the nested call is running, not parked.
     assert_eq!(task_status(&agent, &hop.task_id).await, "running");
@@ -1245,7 +1234,7 @@ async fn nested_call_adds_no_notice() {
     // The gate's card.
     let cards = submit_parks(&agent).await;
     assert_eq!(cards.len(), 1, "{cards:?}");
-    assert_eq!(card_fields(&cards[0].request), get_fields(PAGE, &url));
+    assert_eq!(card_details(&cards[0].request, None), get_fields(&url));
     agent
         .approvals()
         .answer(&cards[0].id, ApprovalAnswer::Allow(GrantScope::Once))
@@ -1260,8 +1249,8 @@ async fn nested_call_adds_no_notice() {
         assert_eq!(hop.len(), 1, "{hop:?}");
         let hop = &hop[0];
         assert_eq!(
-            card_fields(&hop.request),
-            get_fields(OTHER, &format!("{OTHER}/x"))
+            card_details(&hop.request, None),
+            get_fields(&format!("{OTHER}/x"))
         );
         agent
             .approvals()
@@ -1888,7 +1877,7 @@ async fn kill_while_parked_replays_after_answer() {
     assert_eq!(cards.len(), 1, "{cards:?}");
     let card = cards[0].clone();
     assert_eq!(card.tool, "write");
-    assert_eq!(card.request.capability().to_string(), "fs:/files:write");
+    assert_eq!(card.request.to_string(), "write /fs/files/r.md");
     assert_eq!(task_status(&agent, &card.task_id).await, "sleeping");
     assert_eq!(count_lines(dir.path()), 1);
     // Killed while parked.

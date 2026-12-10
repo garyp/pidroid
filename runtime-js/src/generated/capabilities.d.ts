@@ -1,78 +1,22 @@
 /* Generated from core/schema/capabilities.schema.json by `npm run gen:types`. Do not edit. */
 
 /**
- * A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value; of alternatives separated by " | ", the first whose fields are all given is used.
+ * What a request does at its path: read looks, write changes data read can see back, call triggers an action. The set is closed; no verb implies another.
  */
-export type CapabilityRequest =
-  FsRequest | NetRequest | SecretRequest | SurfaceRequest | DeviceRequest | ModelRequest | McpRequest;
-/**
- * A VFS mount.
- */
-export type Mount = "/files" | "/inbox" | "/workspace" | "/extensions" | "/shared" | "/resources";
-/**
- * A file access.
- */
-export type FsOp = "read" | "write";
-/**
- * A device action.
- */
-export type DeviceOp = "share" | "intents.open" | "notify.post" | "calendar.read";
+export type Verb = "read" | "write" | "call";
 
 /**
- * {op} files at {path}
+ * A request: what one use of a resource does (verb) and where (path), with the use's own arguments (Phase 6 design "Requests"). Rust owns the path grammar and refuses any path its builders would not write.
  */
-export interface FsRequest {
-  kind: "fs";
-  mount: Mount;
-  op: FsOp;
+export interface Request {
+  verb: Verb;
+  /**
+   * A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces or /device/<source>.
+   */
   path: string;
-}
-/**
- * Make a {method} request to {url} | Connect to {origin}
- */
-export interface NetRequest {
-  kind: "net";
-  origin: string;
-  method?: string;
-  url?: string;
-}
-/**
- * Use the secret {name} in requests to its own origins
- */
-export interface SecretRequest {
-  kind: "secret";
-  name: string;
-}
-/**
- * Update its surface
- */
-export interface SurfaceRequest {
-  kind: "surface";
-}
-/**
- * Read your calendar ({tool}) | Use the device action {op}
- */
-export interface DeviceRequest {
-  kind: "device";
-  op: DeviceOp;
-  args?: {
-    [k: string]: unknown;
-  };
-}
-/**
- * Send requests to the model provider {provider}
- */
-export interface ModelRequest {
-  kind: "model";
-  provider: string;
-}
-/**
- * Call the tool {tool} on the MCP server {server}
- */
-export interface McpRequest {
-  kind: "mcp";
-  server: string;
-  tool: string;
+  /**
+   * The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device.
+   */
   args?: {
     [k: string]: unknown;
   };

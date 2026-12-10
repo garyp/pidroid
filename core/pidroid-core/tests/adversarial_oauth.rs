@@ -22,10 +22,10 @@ use std::io::Read as _;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{config_without_key, net, row_models, test_cipher, within};
+use common::{config_without_key, row_models, test_cipher, within};
 use pidroid_core::app::{App, AppConfig, AppStatus, DebugSignIn};
 use pidroid_core::broker::capability::Mode;
-use pidroid_core::broker::{GrantScope, GrantSpec, ManualClock, Target};
+use pidroid_core::broker::{GrantScope, ManualClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::{PolicyStore, RecordingSink};
@@ -138,14 +138,7 @@ async fn env() -> Env {
     assert_eq!(e.app.status(), AppStatus::Running);
     e.app
         .with_agent(async |a| {
-            a.grants()
-                .set(GrantSpec {
-                    capability: net(ELSEWHERE),
-                    target: Target::Any,
-                    mode: Mode::Allow,
-                    scope: GrantScope::Always,
-                })
-                .unwrap()
+            common::set_origin(&a.grants(), ELSEWHERE, Mode::Allow, GrantScope::Always).unwrap()
         })
         .await
         .unwrap();
@@ -753,14 +746,7 @@ async fn mcp_env() -> McpEnv {
         .unwrap();
     assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
     app.with_agent(async |a| {
-        a.grants()
-            .set(GrantSpec {
-                capability: net(ELSEWHERE),
-                target: Target::Any,
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            })
-            .unwrap()
+        common::set_origin(&a.grants(), ELSEWHERE, Mode::Allow, GrantScope::Always).unwrap()
     })
     .await
     .unwrap();
@@ -949,14 +935,7 @@ async fn mcp_sign_in_listener_unreachable() {
         .with_agent(async |a| {
             for u in &spellings {
                 let origin = url::Url::parse(u).unwrap().origin().ascii_serialization();
-                a.grants()
-                    .set(GrantSpec {
-                        capability: net(&origin),
-                        target: Target::Any,
-                        mode: Mode::Allow,
-                        scope: GrantScope::Always,
-                    })
-                    .unwrap();
+                common::set_origin(&a.grants(), &origin, Mode::Allow, GrantScope::Always).unwrap();
             }
         })
         .await

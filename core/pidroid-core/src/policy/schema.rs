@@ -20,9 +20,11 @@ use super::PolicyError;
 /// stored-format changes with it: the `agent.default` setting names its provider
 /// (`{provider, modelId, thinkingLevel}`, Task 7). 8 (Phase 4 Task 6): an `mcp` request's
 /// stored params carry `args_text`, the arguments' source text (approvals and grants). 9 (Phase 6
-/// Task 2): `approvals.calendars`, a calendar card's picker, and the `calendars` grant target
-/// (`Target::Calendars`, P6/P7).
-pub(crate) const VERSION: i64 = 9;
+/// Task 2): a card's picker and its grant target (P6/P7). 10 (Phase 6a, permissions as paths): every request, grant,
+/// approval and notice in the `{verb, path, args}` shape; `grants` keyed by verb and path with
+/// `match_kind`, `args_pin`, `conversation` and `label`; `approvals.conversation`, `thread`,
+/// `choices` and `covered` in place of version 9's picker.
+pub(crate) const VERSION: i64 = 10;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -54,19 +56,26 @@ const SCHEMA: &str = r#"
         value_json TEXT NOT NULL
     );
 
-    -- The broker's grants and approvals. Deny and ask grants are capability-wide (ruling O3).
+    -- The broker's grants and approvals. A grant is a verb and a path, matched by prefix or
+    -- exactly (`match_kind`: MATCH is an SQLite keyword); deny and ask grants are only at a
+    -- family root (B5). `args_pin`: a Once lease's card arguments. `conversation`: the thread
+    -- root id of a `conversation` grant. `label`: an item grant's display name.
     CREATE TABLE grants (
         id INTEGER PRIMARY KEY,
-        capability TEXT NOT NULL,
-        target_json TEXT NOT NULL,
+        verb TEXT NOT NULL,
+        path TEXT NOT NULL,
+        match_kind TEXT NOT NULL,
+        args_pin TEXT,
         mode TEXT NOT NULL,
         scope TEXT NOT NULL,
+        conversation TEXT,
+        label TEXT,
         created_ms INTEGER NOT NULL,
         expires_ms INTEGER,
         consumed INTEGER NOT NULL DEFAULT 0,
         approval TEXT
     );
-    CREATE INDEX grants_capability ON grants(capability);
+    CREATE INDEX grants_verb_path ON grants(verb, path);
 
     CREATE TABLE approvals (
         id TEXT PRIMARY KEY,
@@ -86,8 +95,13 @@ const SCHEMA: &str = r#"
         pinned_ip TEXT,
         -- A `net` card's saved key names (JSON array), read once when it was filed (C22).
         uses_keys TEXT,
-        -- A calendar card's picker (JSON array of CalendarChoice), from Rust's own list call (P1).
-        calendars TEXT
+        -- The conversation the call ran in and its thread root id (Phase 6 attribution).
+        conversation TEXT,
+        thread TEXT,
+        -- A picker card's choices: an MCP elicitation request schema (JSON), Rust-built.
+        choices TEXT,
+        -- The items a picker card shows as already allowed: JSON [{id, title, scope}].
+        covered TEXT
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;

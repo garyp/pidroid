@@ -4,7 +4,7 @@
   "private": true,
   "pidroid": {
     "capabilities": {
-      "web_fetch": [{ "kind": "net", "method": "GET", "url": "{args.url}" }]
+      "web_fetch": [{ "verb": "read", "url": "{args.url}" }]
     },
     "toolViews": {
       "web_fetch": {

@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentError};
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
@@ -56,19 +57,8 @@ fn cheap_scrypt() {
     export::debug_set_work_factor(Some(10));
 }
 
-fn net(origin: &str) -> Capability {
-    Capability::Net {
-        origin: origin.into(),
-    }
-}
-
 fn grant_spec(origin: &str, scope: GrantScope) -> GrantSpec {
-    GrantSpec {
-        capability: net(origin),
-        target: Target::Any,
-        mode: Mode::Allow,
-        scope,
-    }
+    common::spec(Verb::Read, common::net(origin), Mode::Allow, scope)
 }
 
 /// A data directory with a finished turn, `/files/a.md`, an `Always` and a `OneHour` grant
@@ -295,8 +285,12 @@ fn assert_untouched(
 }
 
 fn always_only(grants: &[pidroid_core::broker::Grant]) {
-    let caps: Vec<_> = grants.iter().map(|g| g.capability.clone()).collect();
-    assert_eq!(caps, vec![net(ALWAYS_ORIGIN)], "{grants:?}");
+    let caps: Vec<_> = grants.iter().map(|g| (g.verb, g.path.clone())).collect();
+    assert_eq!(
+        caps,
+        vec![(Verb::Read, common::net(ALWAYS_ORIGIN))],
+        "{grants:?}"
+    );
     assert_eq!(grants[0].scope, GrantScope::Always);
 }
 
@@ -469,22 +463,21 @@ async fn bad_restores_change_nothing() {
         (
             "audit trigger",
             "CREATE TRIGGER mint AFTER INSERT ON audit BEGIN \
-             INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
-             VALUES ('net:https://evil.example.com', '{\"kind\":\"any\"}', 'allow', 'always', 0); \
+             INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('read', '/net/https/com.example.evil/', 'prefix', 'allow', 'always', 0); \
              END;",
         ),
         ("extra view", "CREATE VIEW v AS SELECT 1;"),
         ("version 99", "PRAGMA user_version = 99;"),
         (
             "narrow deny grant",
-            "INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
-             VALUES ('fs:/files:write', '{\"kind\":\"prefix\",\"path\":\"/files/a\"}', \
-             'deny', 'always', 0);",
+            "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('write', '/fs/files/a', 'prefix', 'deny', 'always', 0);",
         ),
         (
-            "capability-wide allow of a card-only capability",
-            "INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
-             VALUES ('device:intents.open', '{\"kind\":\"any\"}', 'allow', 'always', 0);",
+            "source-wide allow of links, which are allowed only per origin",
+            "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('call', '/device/open', 'prefix', 'allow', 'always', 0);",
         ),
     ];
     for (what, sql) in crafted {
@@ -850,7 +843,6 @@ async fn live_export_consistent() {
 /// so a restore drops them and inspect does not list them; other `always` grants come back.
 #[tokio::test]
 async fn shared_grants_not_restored() {
-    use pidroid_core::broker::capability::{FsOp, Mount};
     cheap_scrypt();
     let tmp = tempfile::tempdir().unwrap();
     let server = hello_server(0).await;
@@ -858,18 +850,15 @@ async fn shared_grants_not_restored() {
     let agent = within("start", Agent::start(test_config(&root, &server.origin())))
         .await
         .unwrap();
-    for op in [FsOp::Read, FsOp::Write] {
+    for verb in [Verb::Read, Verb::Write] {
         agent
             .grants()
-            .set(GrantSpec {
-                capability: Capability::Fs {
-                    mount: Mount::Shared,
-                    op,
-                },
-                target: Target::FsPrefix("/shared/docs".into()),
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            })
+            .set(common::spec(
+                verb,
+                path::parse("/fs/shared/docs").unwrap(),
+                Mode::Allow,
+                GrantScope::Always,
+            ))
             .unwrap();
     }
     agent

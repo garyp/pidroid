@@ -238,7 +238,7 @@ const renderUi = defineTool({
     const details = { messages: compiled.messages, surfaceIds: compiled.surfaceIds, updatedIds: compiled.updatedIds };
     const bytes = utf8Length(JSON.stringify(details));
     if (bytes > MAX_RENDER_DETAILS) return failure(`UI too large: ${bytes} bytes (at most ${MAX_RENDER_DETAILS}).`);
-    // The user's pinned copies, scoped to this conversation's pins (F12). A refusal (a `surface:write` deny, a pin
+    // The user's pinned copies, scoped to this conversation's pins (F12). A refusal (a `write /ui/surfaces` deny, a pin
     // over its cap) goes into the text: the UI in the chat is shown either way (P8).
     const forPins = messagesForPins(compiled.messages);
     const removed = removedIdsOf(compiled.messages);

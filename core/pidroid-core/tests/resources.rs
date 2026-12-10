@@ -152,7 +152,7 @@ async fn resources_are_read_only() {
     assert_eq!(err.0, "permission_denied");
     assert!(
         err.1
-            .starts_with("CapabilityDenied: Not allowed: fs:/resources:write"),
+            .starts_with("CapabilityDenied: Not allowed: write /fs/resources/x.md"),
         "{err:?}"
     );
     assert!(!dir.path().join("vfs/resources/x.md").exists());
@@ -166,7 +166,7 @@ async fn resources_are_read_only() {
     assert_eq!(results.len(), 1, "{results:?}");
     // Blocked by the gate, with no card: the default is a final deny.
     assert!(
-        results[0].contains("CapabilityDenied: Not allowed: fs:/resources:write"),
+        results[0].contains("CapabilityDenied: Not allowed: write /fs/resources/"),
         "{}",
         results[0]
     );

@@ -1,1 +1,1 @@
-{ "kind": "net", "origin": "https://api.anthropic.com" }
+{"verb": "read", "path": "/net/https/com.anthropic.api/"}

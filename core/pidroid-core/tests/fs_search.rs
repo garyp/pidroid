@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use common::{test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec};
 use pidroid_core::vfs::DirSharedFs;
 use serde_json::{json, Value};
 use test_support::ScriptedServer;
@@ -158,13 +158,13 @@ async fn shared_listing_asks() {
     agent
         .grants()
         .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Shared,
-                op: FsOp::Read,
-            },
-            target: Target::FsPrefix("/shared/t".into()),
+            verb: pidroid_core::broker::path::Verb::Read,
+            path: pidroid_core::broker::path::parse("/fs/shared/t").unwrap(),
+            matching: pidroid_core::broker::path::Match::Prefix,
             mode: Mode::Allow,
             scope: GrantScope::Always,
+            conversation: None,
+            label: None,
         })
         .unwrap();
     let outcome = within("submit", agent.submit("search shared", "r1", None))
@@ -174,10 +174,7 @@ async fn shared_listing_asks() {
     let pending = agent.approvals().pending().unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
     assert_eq!(pending[0].tool, "grep");
-    assert_eq!(
-        pending[0].request.capability().to_string(),
-        "fs:/shared:read"
-    );
+    assert_eq!(pending[0].request.to_string(), "read /fs/shared");
     assert!(
         pending[0].description.contains("/shared"),
         "{:?}",

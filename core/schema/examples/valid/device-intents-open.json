@@ -1,1 +1,0 @@
-{ "kind": "device", "op": "intents.open", "args": { "url": "https://example.com/page" } }
