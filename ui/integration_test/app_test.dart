@@ -64,7 +64,7 @@ import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 40;
+const _expected = 41;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -408,7 +408,7 @@ Future<Finder> cardWith(WidgetTester tester, String text) async {
 }
 
 /// Taps [label] (`Allow`, `Allow once`, `Allow page`, `Allow site`, `Allow site and
-/// subdomains`, `Deny`) on [card], after choosing [scope] (`Once`, `1 hour`, `Always`) when
+/// subdomains`, `Deny`) on [card], after choosing [scope] (`Once`, `This conversation`, `1 hour`, `Always`) when
 /// given: the card's one duration applies to whichever Allow is tapped, so it is picked first.
 /// The Allow buttons are [FilledButton]s (`FilledButton.tonal` too), Deny an [OutlinedButton].
 Future<void> answerCard(
@@ -3791,6 +3791,73 @@ void journeys() {
     await settledBack(tester); // Settings: the MCP servers list has no drawer
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
+  });
+
+  pidroidTest('allow_for_this_conversation', (tester) async {
+    // J50: `This conversation` on a write card allows the same write again in that conversation
+    // only: no card for the second write there, a card in another conversation; Settings →
+    // Permissions holds the grant in that conversation's block, `Revoke all` there removes it,
+    // and the first conversation asks again.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final first = _conv!.conversationId;
+    const path = '/files/j50.md';
+    const wrote = 'Tool result: Successfully wrote to $path';
+    final firstArgs = {'path': path, 'content': 'one'};
+    final firstTitle = 'pidroid-call:write ${jsonEncode(firstArgs)}'; // titled by its first message
+    var before = await callTool(tester, 'write', firstArgs);
+    final card = await cardWith(tester, path);
+    await waitArmed(tester, card);
+    await answerCard(tester, card, 'Allow', scope: 'This conversation');
+    await waitAnswer(tester, before, wrote);
+
+    // The same write again in this conversation: allowed without a card.
+    before = await callTool(tester, 'write', {'path': path, 'content': 'two'});
+    await answerWithoutCard(tester, before, wrote);
+
+    // Another conversation: the grant does not reach it; Deny (Once).
+    await openNewConversation(tester);
+    before = await callTool(tester, 'write', {
+      'path': path,
+      'content': 'three',
+    });
+    await answerCard(tester, await cardWith(tester, path), 'Deny');
+    await waitToolFailed(tester, before);
+
+    // Settings → Permissions: the grant sits in the first conversation's block.
+    await openSettings(tester, 'Permissions');
+    final block = find.byKey(ValueKey('thread-$first'));
+    await waitFor(tester, block, timeout: const Duration(seconds: 5));
+    final row = find.descendant(
+      of: block,
+      matching: find.ancestor(
+        of: anyText('j50.md'),
+        matching: find.byType(Card),
+      ),
+    );
+    await waitFor(tester, row, timeout: const Duration(seconds: 5));
+    await waitFor(
+      tester,
+      find.descendant(of: row, matching: anyText('This conversation')),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(
+      tester,
+      find.descendant(of: block, matching: find.text('Revoke all')),
+    );
+    await waitUntil(
+      tester,
+      () => find.byKey(ValueKey('thread-$first')).evaluate().isEmpty,
+      'the first conversation\'s grants revoked',
+      timeout: const Duration(seconds: 10),
+    );
+    await settledBack(tester); // Settings
+
+    // Back in the first conversation the same write asks again; Deny.
+    await openConversationById(tester, first, firstTitle);
+    before = await callTool(tester, 'write', {'path': path, 'content': 'four'});
+    await answerCard(tester, await cardWith(tester, path), 'Deny');
+    await waitToolFailed(tester, before);
   });
 
   pidroidTest('budget_limit_and_count', (tester) async {

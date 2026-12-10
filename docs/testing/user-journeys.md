@@ -866,6 +866,19 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `SignInReturnActivity`) → Chrome → mock; then JS (pi-mcp with the `AuthProvider`) → egress (token substituted) → mock
   `/mcp-oauth`.
 
+### J50. Allow for this conversation
+
+- **Preconditions:** J49's data dir; no grant for `/files/j50.md`.
+- **Steps:** A new conversation: `pidroid-call:write {"path":"/files/j50.md","content":"one"}`; on its card choose `This conversation`
+  (armed), `Allow`. The same write with `"two"`. A second new conversation: the write with `"three"`; `Deny` (Once).
+  Settings → Permissions; Back. Open the first conversation again from the drawer: the write with `"four"`; `Deny`.
+  (Between those, in Permissions: tap `Revoke all` on the first conversation's block.)
+- **Expected:** the first write answers `Tool result: Successfully wrote to /files/j50.md`; the second answers the same with no card; the
+  second conversation asks (a card), and `Deny` fails the call; Settings → Permissions holds a block headed `In “…”` (or `In a conversation`), keyed by the first conversation, with a row for `j50.md` whose status says `This conversation`; after `Revoke all` the block is gone;
+  in the first conversation the write asks again (a card) and `Deny` fails the call.
+- **Crosses:** UI (`ApprovalCard` scope chips, `GrantsPage` thread blocks) → frb `answer_approval`, `grants`, `revoke_thread_grants` →
+  core (conversation-scoped grants, the thread key) → JS runtime (the write tool's approval).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -1063,6 +1076,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J47 Anytype through the in-APK fake bridge | not (new in the Anytype phase; desktop `anytype.rs`, `mcp_egress.rs`, widget tests in `anytype_test.dart`) | `ui:anytype_fake`; the real Anytype app: phase-end agent-driven run |
 | J48 Sign in to an MCP server, and renew the token | not (new in Phase 5; desktop `signin_mcp_*.rs`, `adversarial_oauth.rs`, widget tests `mcp_servers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_sign_in_and_renew` |
 | J49 An MCP server that needs a sign-in, from the Inbox | not (new in Phase 5; desktop `ui_inbox.rs`, widget tests `notice_card_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_needs_sign_in_from_inbox` |
+| J50 Allow for this conversation | not (new in Phase 6a; desktop grant tests, widget tests `approval_card_test.dart`, `grants_page_test.dart`) | `ui:allow_for_this_conversation` |
 
 ### Run notes
 
