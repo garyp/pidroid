@@ -2,7 +2,8 @@
 //! is exactly what its answer grants and what is sent. The compromised runtime plays the
 //! attacker with raw host calls (`broker_check`, `fetch_open`), as its own `fetch` and gate
 //! would make them; every assertion is Rust-side evidence: the test server's log, pending
-//! approvals and their card fields, grants and audit rows.
+//! approvals and their card fields, grants and audit rows. Phase 6a (Task 11) adds forged
+//! picker answers on the test source `/device/test-items` and forged conversation attribution.
 
 mod common;
 
@@ -12,14 +13,15 @@ use std::time::Duration;
 
 use common::{gate, lease, test_config, within};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{card_unsafe, Defaults};
+use pidroid_core::broker::capability::{card_unsafe, Defaults, Mode};
 use pidroid_core::broker::card::card_details;
-use pidroid_core::broker::path::{Match, Verb};
+use pidroid_core::broker::path::{self, Match, Verb};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, BrokerError, GateVerdict, GrantScope, HopPin, ManualClock,
     PendingApproval, Request,
 };
 use pidroid_core::datadir::DataDir;
+use pidroid_core::device::RecordingDevice;
 use pidroid_core::mcp::{McpServer, McpStore};
 use pidroid_core::policy::{AuditRecord, PolicyStore};
 use pidroid_core::runtime::Message;
@@ -755,4 +757,374 @@ fn replayed_or_foreign_id_mints_nothing() {
     ));
     assert_eq!(ask(b, "conv2-t1", &req), foreign);
     assert_eq!(grants(b), before);
+}
+
+// ---- The generic picker and thread attribution (Phase 6a Task 11; design "Testing"
+// Adversarial, "Security") ----
+
+/// The test source (`device-sources.test.json`).
+const ITEMS: &str = "/device/test-items";
+
+/// Kotlin's test source: `list` names items 1–4 (4 not visible), `items` echoes its ids,
+/// `entry` its entry.
+fn items_device() -> Arc<RecordingDevice> {
+    let list = json!({"items": [
+        {"id": "1", "name": "Alpha", "group": "Work", "visible": true},
+        {"id": "2", "name": "Beta", "group": "Work", "visible": true},
+        {"id": "3", "name": "Gamma", "group": "Home", "visible": true},
+        {"id": "4", "name": "Delta", "group": "Home", "visible": false},
+    ]});
+    Arc::new(
+        RecordingDevice::default().with_source(ITEMS, move |op, args| match op {
+            "list" => list.to_string(),
+            "items" => json!({"read": args["items"]}).to_string(),
+            "entry" => json!({"id": args["entry"], "text": "hi"}).to_string(),
+            _ => r#"{"error":"unsupported"}"#.into(),
+        }),
+    )
+}
+
+/// An agent over `dir` whose device is `device` (no model server: no turn runs).
+async fn items_agent(dir: &Path, device: Arc<RecordingDevice>) -> Agent {
+    let mut cfg = test_config(dir, "http://127.0.0.1:9");
+    cfg.device = Some(device);
+    cfg.clock = Arc::new(ManualClock::new(NOON));
+    within("start", Agent::start(cfg)).await.unwrap()
+}
+
+/// `read /device/test-items` op `items` naming `ids`, as declared to the gate.
+fn items_req(ids: &[&str]) -> Value {
+    json!({"verb": "read", "path": ITEMS, "args": {"op": "items", "items": ids}})
+}
+
+fn entry_req(item: &str, entry: &str) -> Value {
+    json!({"verb": "read", "path": ITEMS, "args": {"op": "entry", "item": item, "entry": entry}})
+}
+
+fn asked_id(v: &Value) -> ApprovalId {
+    assert_eq!(v["verdict"], "ask", "{v}");
+    ApprovalId(v["approvalId"].as_str().unwrap().to_owned())
+}
+
+/// The picker card's option ids and its default.
+fn offered(card: &PendingApproval) -> (Vec<String>, Value) {
+    let items = &card.picker.as_ref().expect("a picker card").schema["properties"]["items"];
+    let ids = items["items"]["anyOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["const"].as_str().unwrap().to_owned())
+        .collect();
+    (ids, items["default"].clone())
+}
+
+/// Every grant's `verb path`, oldest first.
+fn grant_paths(agent: &Agent) -> Vec<String> {
+    agent
+        .grants()
+        .list()
+        .unwrap()
+        .iter()
+        .map(|g| format!("{} {}", g.verb.as_str(), g.path.as_str()))
+        .collect()
+}
+
+fn item_spec(p: &str, mode: Mode, scope: GrantScope) -> pidroid_core::broker::GrantSpec {
+    common::spec(Verb::Read, path::parse(p).unwrap(), mode, scope)
+}
+
+async fn pick(agent: &Agent, id: &ApprovalId, ids: &[&str]) -> Result<(), BrokerError> {
+    let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    agent
+        .approvals()
+        .answer_picked(id, GrantScope::Always, &ids)
+        .await
+}
+
+fn device_calls(device: &RecordingDevice) -> Vec<(String, Value)> {
+    device
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, op, args)| (op.clone(), args.clone()))
+        .collect()
+}
+
+/// Design "Security": `picked_items` refuses an id not on the card, an id from `covered` and an
+/// id picked twice, in any company; nothing is minted, the card stays pending, and no answer is
+/// audited. The honest pick then mints one grant, and the card answers only once.
+#[tokio::test]
+async fn picked_ids_forged() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = items_agent(dir.path(), items_device()).await;
+    agent
+        .grants()
+        .set(item_spec(
+            "/device/test-items/1",
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let before = grant_paths(&agent);
+    let id = asked_id(&gate(&agent, "t1", json!([items_req(&["1", "2"])])).await);
+    let card = next_card(&agent).await;
+    assert_eq!(offered(&card).0, ["2", "3", "4"]);
+    assert_eq!(card.picker.as_ref().unwrap().covered[0].id, "1");
+    for forged in [
+        &["9"][..],
+        &["99", "2"],
+        &[""],
+        &["2/../9"],
+        &["1"],
+        &["2", "1"],
+        &["2", "2"],
+        &["3", "2", "3"],
+        &["2", "3", "4", "2", "3", "4"],
+    ] {
+        let res = pick(&agent, &id, forged).await;
+        assert!(
+            matches!(res, Err(BrokerError::InvalidGrant(_))),
+            "{forged:?}: {res:?}"
+        );
+        assert_eq!(grant_paths(&agent), before, "{forged:?}");
+    }
+    assert_eq!(agent.approvals().pending().unwrap().len(), 1);
+    assert!(agent
+        .debug_audit_tail(100)
+        .iter()
+        .all(|r| r.kind != "ApprovalAnswered"));
+    pick(&agent, &id, &["2"]).await.unwrap();
+    assert_eq!(
+        grant_paths(&agent),
+        ["read /device/test-items/1", "read /device/test-items/2"]
+    );
+    let again = pick(&agent, &id, &["3"]).await;
+    assert!(
+        matches!(again, Err(BrokerError::AlreadyAnswered(_))),
+        "{again:?}"
+    );
+    assert_eq!(grant_paths(&agent).len(), 2);
+    agent.close().await.unwrap();
+}
+
+/// B35: no grant lives below an item path. Settings (`GrantAdmin::set`) refuses one in every
+/// mode and scope, and a forged answer naming an entry's path as an id is refused; the honest
+/// answer mints the item grant only.
+#[tokio::test]
+async fn grant_below_item_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = items_agent(dir.path(), items_device()).await;
+    for p in [
+        "/device/test-items/3/entries/9",
+        "/device/test-items/3/entries",
+        "/device/test-items/3/x",
+    ] {
+        for (mode, scope) in [
+            (Mode::Allow, GrantScope::Always),
+            (Mode::Allow, GrantScope::OneHour),
+            (Mode::Deny, GrantScope::Always),
+            (Mode::Ask, GrantScope::Always),
+        ] {
+            let res = agent.grants().set(item_spec(p, mode, scope));
+            assert!(
+                matches!(res, Err(BrokerError::InvalidGrant(_))),
+                "{p} {mode:?} {scope:?}: {res:?}"
+            );
+        }
+    }
+    let id = asked_id(&gate(&agent, "t1", json!([entry_req("3", "9")])).await);
+    for forged in [
+        &["3/entries/9"][..],
+        &["3/entries"],
+        &["3/"],
+        &["../3"],
+        &["3", "3/entries/9"],
+    ] {
+        let res = pick(&agent, &id, forged).await;
+        assert!(
+            matches!(res, Err(BrokerError::InvalidGrant(_))),
+            "{forged:?}: {res:?}"
+        );
+    }
+    assert!(grant_paths(&agent).is_empty());
+    agent
+        .approvals()
+        .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+        .await
+        .unwrap();
+    assert_eq!(grant_paths(&agent), ["read /device/test-items/3"]);
+    agent.close().await.unwrap();
+}
+
+/// Design "Security": a grant is minted only from an answer on a card whose choices Rust
+/// listed itself. A declared request naming an id Kotlin never listed files a picker without
+/// it; no answer can mint a grant for it, and the call runs on the listed items it named only.
+#[tokio::test]
+async fn invented_item_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = items_device();
+    let agent = items_agent(dir.path(), device.clone()).await;
+    let req = items_req(&["1", "99"]);
+    let id = asked_id(&gate(&agent, "t1", json!([req.clone()])).await);
+    let card = next_card(&agent).await;
+    let (ids, default) = offered(&card);
+    assert_eq!(ids, ["1", "2", "3", "4"]);
+    assert_eq!(default, json!(["1"]));
+    for forged in [&["99"][..], &["1", "99"]] {
+        let res = pick(&agent, &id, forged).await;
+        assert!(
+            matches!(res, Err(BrokerError::InvalidGrant(_))),
+            "{forged:?}: {res:?}"
+        );
+    }
+    assert!(grant_paths(&agent).is_empty());
+    // A plain Allow takes the default: the listed item it named.
+    agent
+        .approvals()
+        .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+        .await
+        .unwrap();
+    assert_eq!(grant_paths(&agent), ["read /device/test-items/1"]);
+    let v = gate(&agent, "t1", json!([req.clone()])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let out = agent
+        .debug_device_host()
+        .await
+        .run_for_test(Verb::Read, v["lease"].as_str(), ITEMS, req["args"].clone())
+        .await
+        .unwrap();
+    assert_eq!(out, json!({"read": ["1"]}));
+    // An invented entry path: its item is not on the card, nothing is ticked for it, and only
+    // a listed item can be picked.
+    let id = asked_id(&gate(&agent, "t2", json!([entry_req("99", "1")])).await);
+    let card = next_card(&agent).await;
+    let (ids, _) = offered(&card);
+    assert!(!ids.iter().any(|i| i == "99"), "{ids:?}");
+    let res = pick(&agent, &id, &["99"]).await;
+    assert!(matches!(res, Err(BrokerError::InvalidGrant(_))), "{res:?}");
+    pick(&agent, &id, &["2"]).await.unwrap();
+    assert!(grant_paths(&agent).iter().all(|p| !p.contains("99")));
+    let v = gate(&agent, "t2", json!([entry_req("99", "1")])).await;
+    assert_ne!(v["verdict"], "allow", "{v}");
+    // Kotlin never saw the invented id.
+    assert!(device_calls(&device)
+        .iter()
+        .all(|(_, args)| !args.to_string().contains("99")));
+    agent.close().await.unwrap();
+}
+
+/// Design "Conversation attribution": the model cannot choose the conversation or thread a call
+/// is attributed to; they are Durable's, never a tool argument. A model-issued `open_url` whose
+/// arguments name `conversationId` and `threadId` "7" is refused by the tool's own schema
+/// before any gate; the same call without them is gated in its own conversation, where thread
+/// 7's "This conversation" grant does not apply: it asks, and the card and its audit row name
+/// the real conversation.
+///
+/// The accepted limit, recorded (design "What it does not hold against"): all conversations
+/// share one JS runtime, so code in it can send another conversation's ids to the gate, and
+/// the grant of that thread then applies. Until extension isolation, conversation scope is a
+/// boundary against the model, not against extension code.
+#[tokio::test]
+async fn forged_thread_from_js() {
+    const URL: &str = "https://a.example/t";
+    let dir = tempfile::tempdir().unwrap();
+    let call = common::tool_calls_sse(&[
+        (
+            "open_url",
+            json!({"url": URL, "conversationId": "7", "threadId": "7"}),
+        ),
+        ("open_url", json!({"url": URL})),
+    ]);
+    let model = test_support::ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            common::script(&call),
+            common::script(include_str!("fixtures/anthropic_hello.sse")),
+        ],
+    )])
+    .await;
+    let device = Arc::new(RecordingDevice::default());
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.device = Some(device.clone());
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    agent
+        .grants()
+        .set(pidroid_core::broker::GrantSpec {
+            verb: Verb::Call,
+            path: path::parse("/device/open/https/example.a/").unwrap(),
+            matching: Match::Prefix,
+            mode: Mode::Allow,
+            scope: GrantScope::Conversation,
+            conversation: Some("7".into()),
+            label: None,
+        })
+        .unwrap();
+
+    // The model-only route: the tool arguments name thread 7, and change nothing.
+    let outcome = within("submit", agent.submit("open it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, pidroid_core::agent::SubmitOutcome::Parked);
+    let results = common::tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        results[0].contains("conversationId: unknown field")
+            && results[0].contains("threadId: unknown field"),
+        "{results:?}"
+    );
+    let cards = agent.approvals().pending().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].tool, "open_url");
+    assert!(cards[0].conversation_allowed);
+    let requested: Vec<Value> = agent
+        .debug_audit_tail(100)
+        .into_iter()
+        .filter(|r| r.kind == "ApprovalRequested")
+        .map(|r| r.detail)
+        .collect();
+    assert_eq!(requested.len(), 1, "{requested:?}");
+    let asked = &requested[0];
+    let conversation = asked["conversation"].as_str().unwrap().to_owned();
+    assert_ne!(conversation, "7", "{asked}");
+    assert_eq!(asked["thread"], json!(conversation), "{asked}");
+    assert!(device.calls.lock().unwrap().is_empty());
+    agent
+        .approvals()
+        .answer(&cards[0].id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(device.calls.lock().unwrap().is_empty());
+
+    // The accepted limit: code in the runtime sends thread 7's ids itself, and 7's grant
+    // applies to its call with no card.
+    let open = json!({"verb": "call", "path": "/device/open", "args": {"op": "open", "url": URL}});
+    let args = json!({"taskId": "forged", "tool": "open_url", "conversationId": "7",
+                      "threadId": "7", "requests": [open]});
+    let v: Value = serde_json::from_str(
+        &agent
+            .debug_host_call("broker_check", Message::json(args.to_string()))
+            .await
+            .unwrap()
+            .json,
+    )
+    .unwrap();
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let ran = agent
+        .debug_host_call(
+            "device_call",
+            Message::json(
+                json!({"ext": "device", "call": v["lease"], "path": "/device/open",
+                       "args": {"op": "open", "url": URL}})
+                .to_string(),
+            ),
+        )
+        .await;
+    assert!(ran.is_ok(), "{ran:?}");
+    let calls = device.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].2["url"], URL);
+    assert_eq!(agent.approvals().pending().unwrap().len(), 0);
+    agent.close().await.unwrap();
 }

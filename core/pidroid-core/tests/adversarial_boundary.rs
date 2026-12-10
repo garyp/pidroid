@@ -4,7 +4,11 @@
 //!
 //! - `decoders_never_panic`: hostile messages to every host function of a live agent.
 //! - `capability_without_grant_per_kind`: one capability call per kind from each caller, with no
-//!   grant (`SPEC` §10, "capability calls with no grant"; §7.3's defaults).
+//!   grant (`SPEC` §10, "capability calls with no grant"; §7.3's defaults), over every root and
+//!   every declared device source.
+//! - `non_canonical_paths_refused`, `label_boundary_holds`, `trailing_dot_host_not_a_subdomain`:
+//!   path normalization tricks at `broker_check` and the label boundary of a domain grant
+//!   (Phase 6a Task 11; design "Security").
 //! - The frame proptests: hostile frames on the converter's, codemode's and the runtime child's
 //!   wires (Parts A and B), each played by a test thread that stands in for the child.
 //!
@@ -385,13 +389,17 @@ fn every_capability(
         Request::net("POST", "https://a.test/").unwrap(),
     ));
     out.push(named("write /ui/surfaces", Request::surface()));
-    for (source, args) in [
-        ("share", json!({"op": "share", "text": "x"})),
-        ("notify", json!({"op": "post", "title": "t", "text": "x"})),
-        ("open", json!({"op": "open", "url": "https://example.com/"})),
-    ] {
-        let r = Request::device(&format!("/device/{source}"), args).unwrap();
-        out.push((format!("call /device/{source}"), default_mode(&r, d)));
+    // Every declared source (the test source included), by one op each.
+    for src in pidroid_core::device::decl::sources().all() {
+        let args = match src.path.as_str() {
+            "/device/share" => json!({"op": "share", "text": "x"}),
+            "/device/notify" => json!({"op": "post", "title": "t", "text": "x"}),
+            "/device/open" => json!({"op": "open", "url": "https://example.com/"}),
+            "/device/test-items" => json!({"op": "items", "items": ["1"]}),
+            other => panic!("every_capability has no request for source {other}"),
+        };
+        let r = Request::device(&src.path, args).unwrap();
+        out.push((format!("{} {}", r.verb(), src.path), default_mode(&r, d)));
     }
     out.push(named(
         "call /model/<configured>",
@@ -932,6 +940,18 @@ async fn capability_without_grant_per_kind() {
         .map(|(c, _)| c)
         .collect();
     assert_eq!(allowed, ALLOWED_BY_DEFAULT, "§7.3's allow set changed");
+    // One of each root (design "Namespace roots").
+    let roots: std::collections::BTreeSet<String> = every_capability(&defaults)
+        .iter()
+        .map(|(c, _)| c.split('/').nth(1).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        roots,
+        ["device", "fs", "mcp", "model", "net", "ui"]
+            .map(String::from)
+            .into(),
+        "one request per root"
+    );
     let kinds: std::collections::BTreeSet<&str> =
         cases().iter().flat_map(|c| c.kind.split('+')).collect();
     assert_eq!(
@@ -1071,6 +1091,309 @@ async fn capability_without_grant_per_kind() {
     // The deny kinds and the refused allow kinds left their audit rows.
     for kind in DENY_KINDS {
         assert!(audit_rows(dir.path(), kind) > 0, "no {kind} audit row");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Path normalization tricks (Phase 6a Task 11; design "Security", "Paths": canonical only).
+// ---------------------------------------------------------------------------------------------
+
+/// A broker over a fresh policy store, as the gate reaches it, and its store's directory.
+fn path_broker() -> (tempfile::TempDir, Arc<pidroid_core::broker::Broker>) {
+    use pidroid_core::broker::capability::Defaults;
+    use pidroid_core::broker::{Broker, ManualClock};
+    let dir = tempfile::tempdir().unwrap();
+    let store = pidroid_core::policy::PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+    let broker = Broker::new(
+        store,
+        Defaults::default(),
+        Arc::new(ManualClock::new(1_795_608_000_000)),
+    );
+    (dir, broker)
+}
+
+/// One `broker_check` of a live call (tool `write`, conversation 5) declaring `request` (wire
+/// JSON), as the runtime's gate sends it.
+fn check_one(b: &pidroid_core::broker::Broker, task: &str, request: Value) -> Value {
+    let args = json!({"taskId": task, "tool": "write", "conversationId": "5", "threadId": "5",
+                      "requests": [request]});
+    b.broker_check_for_test(&args.to_string()).unwrap()
+}
+
+/// Paths Rust's builders would not write: each spelling, with the request it is declared in.
+/// A `net` page request carries the URL the spelling was written from, so only the path is
+/// wrong.
+fn non_canonical_requests() -> Vec<(&'static str, Value)> {
+    let page = |path: &str, url: &str| json!({"verb": "read", "path": path, "args": {"method": "GET", "url": url}});
+    let read = |path: &str| json!({"verb": "read", "path": path});
+    let open = |path: &str| json!({"verb": "call", "path": path, "args": {"op": "open", "url": "mailto:a/b"}});
+    vec![
+        // `..`, `.` and `//` in an `fs` path.
+        ("fs ..", read("/fs/files/../inbox/a.md")),
+        ("fs .. at the end", read("/fs/files/a/..")),
+        ("fs .. above the root", read("/fs/files/../../etc/passwd")),
+        ("fs .", read("/fs/files/./a.md")),
+        ("fs //", read("/fs/files//a.md")),
+        ("fs // after the root", read("/fs//files/a.md")),
+        ("fs trailing /", read("/fs/files/a/")),
+        // Percent-encoded dots and slashes, where a parser decodes them.
+        (
+            "net %2e%2e",
+            page(
+                "/net/https/com.example/%2e%2e/admin",
+                "https://example.com/%2e%2e/admin",
+            ),
+        ),
+        (
+            "net %2E%2E",
+            page(
+                "/net/https/com.example/a/%2E%2E/b",
+                "https://example.com/a/%2E%2E/b",
+            ),
+        ),
+        (
+            "net %2e",
+            page(
+                "/net/https/com.example/a/%2e/b",
+                "https://example.com/a/%2e/b",
+            ),
+        ),
+        (
+            "net %2F in the host",
+            read("/net/https/com.example%2Fevil/"),
+        ),
+        ("open %2f in lower case", open("/device/open/mailto/a%2fb")),
+        ("open mailto unencoded", open("/device/open/mailto/a/b")),
+        // Hosts: mixed case, trailing dot reversed (H2), IDN in Unicode, userinfo, IP literals.
+        ("net mixed-case host", read("/net/https/com.Example/")),
+        ("net mixed-case scheme", read("/net/HTTPS/com.example/")),
+        ("net mixed-case domain form", read("/net/https/com.EXAMPLE")),
+        (
+            "net trailing dot reversed, domain form",
+            read("/net/https/com.example."),
+        ),
+        (
+            "net trailing dot reversed, with its URL",
+            page("/net/https/com.example./a", "https://example.com./a"),
+        ),
+        ("net IDN in Unicode", read("/net/https/com.bücher/")),
+        (
+            "net IDN in Unicode, domain form",
+            read("/net/https/com.bücher"),
+        ),
+        ("net userinfo", read("/net/https/user@com.example/")),
+        (
+            "net userinfo with a password",
+            read("/net/https/com.example:pw@evil/"),
+        ),
+        ("net empty host label", read("/net/https/com..example/")),
+        (
+            "net IPv4-mapped IPv6 dotted",
+            read("/net/http/[::ffff:127.0.0.1]/"),
+        ),
+        ("net IPv4 in hex", read("/net/http/0x7f.0.0.1/")),
+        ("net IPv4 as one number", read("/net/http/2130706433/")),
+        (
+            "net IPv6 uncompressed",
+            read("/net/http/[0:0:0:0:0:0:0:1]/"),
+        ),
+        // Default ports written out.
+        ("net :443 on https", read("/net/https:443/com.example/")),
+        ("net :80 on http", read("/net/http:80/com.example/")),
+        (
+            "net :443 on an https page",
+            page("/net/https:443/com.example/a", "https://example.com:443/a"),
+        ),
+        // Under an unknown root, or an unknown mount.
+        ("unknown root", read("/sms/inbox")),
+        ("root in upper case", read("/FS/files/a.md")),
+        ("no root", read("/")),
+        ("relative", read("fs/files/a.md")),
+        ("unknown mount", read("/fs/etc/passwd")),
+        (
+            "mcp ..",
+            json!({"verb": "call", "path": "/mcp/docs/../echo"}),
+        ),
+        ("mcp //", json!({"verb": "call", "path": "/mcp/docs//echo"})),
+        ("device item ..", read("/device/test-items/1/../2")),
+        ("device item //", read("/device/test-items//1")),
+        ("device item .", read("/device/test-items/./1")),
+    ]
+}
+
+/// Design "Security": each non-canonical spelling is refused at `broker_check` (`invalid`),
+/// never fixed: no card is filed and no grant minted. The spellings that are canonical (a
+/// trailing-dot URL's unreversed host, preflight H2; a VFS name that merely looks encoded) are
+/// accepted as the paths they are, and never as the path they imitate.
+#[test]
+fn non_canonical_paths_refused() {
+    use pidroid_core::broker::path;
+    let (_dir, b) = path_broker();
+    for (n, (what, request)) in non_canonical_requests().into_iter().enumerate() {
+        let p = request["path"].as_str().unwrap();
+        // The one spelling that parses: `com.example.` is a trailing-dot host of its own,
+        // written as it is (below); its URL `example.com.` is not its host.
+        if what != "net trailing dot reversed, with its URL" {
+            assert!(path::parse(p).is_err(), "{what}: {p} parsed");
+        }
+        let v = check_one(&b, &format!("t{n}"), request.clone());
+        assert_eq!(v["verdict"], "invalid", "{what}: {v}");
+        let detail = v["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with("invalid capability request: "),
+            "{what}: {detail}"
+        );
+    }
+    assert!(b.pending().unwrap().is_empty());
+    assert!(b.admin().list().unwrap().is_empty());
+    assert!(b
+        .admin()
+        .list()
+        .unwrap()
+        .iter()
+        .all(|g| g.scope != pidroid_core::broker::GrantScope::Once));
+
+    // H2: the URL `https://example.com./` builds its canonical, unreversed path. The reversed
+    // spelling `/net/https/com.example./` is canonical too, but for the trailing-dot host
+    // `com.example.` (B3: written as it is), never for `example.com`: an origin request on it
+    // asks for that host, and no grant on `example.com` covers it
+    // ([`trailing_dot_host_not_a_subdomain`]).
+    let dotted = url::Url::parse("https://example.com./").unwrap();
+    assert_eq!(
+        path::net(&dotted).unwrap().as_str(),
+        "/net/https/example.com./"
+    );
+    let reversed = path::parse("/net/https/com.example./").unwrap();
+    assert_eq!(reversed.display_host().as_deref(), Some("com.example."));
+    let v = check_one(
+        &b,
+        "reversed",
+        json!({"verb": "read", "path": reversed.as_str()}),
+    );
+    assert_eq!(v["verdict"], "ask", "{v}");
+    let card = b.pending().unwrap().pop().unwrap();
+    assert_eq!(card.request.path(), &reversed);
+    // A VFS name is never percent-decoded: `%2e%2e` is a file in `/files`, not a climb.
+    let named = path::parse("/fs/files/%2e%2e").unwrap();
+    assert_eq!(named.vfs_path(), Some("/files/%2e%2e"));
+    assert_eq!(named.family_root().as_str(), "/fs/files");
+}
+
+/// The label boundary (design "Matching"): a "site and subdomains" grant
+/// `read /net/https/com.example` covers `example.com` and its subdomains on that scheme and
+/// port, and never a host that only starts or ends with its letters.
+#[test]
+fn label_boundary_holds() {
+    use pidroid_core::broker::capability::Mode;
+    use pidroid_core::broker::path::{self, Match, Verb};
+    use pidroid_core::broker::{CapabilityError, GrantScope, Request};
+    let (_dir, b) = path_broker();
+    let grant = path::parse("/net/https/com.example").unwrap();
+    let id = b
+        .admin()
+        .set(common::spec(
+            Verb::Read,
+            grant.clone(),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    for url in [
+        "https://example.com/",
+        "https://www.example.com/x",
+        "https://a.b.example.com/?q=1",
+    ] {
+        let req = Request::net("GET", url).unwrap();
+        assert_eq!(
+            b.authorize(&req, None, None).unwrap().grant_id,
+            Some(id),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://examplex.com/",
+        "https://example.com.evil.net/",
+        "https://wwwexample.com/",
+        "https://xexample.com/",
+        "https://example.co/",
+        "https://example.com:8443/",
+        "http://example.com/",
+    ] {
+        let req = Request::net("GET", url).unwrap();
+        let res = b.authorize(&req, None, None);
+        assert!(
+            matches!(res, Err(CapabilityError::Required(_))),
+            "{url}: {res:?}"
+        );
+        assert!(!path::covers(&grant, Match::Prefix, req.path()), "{url}");
+    }
+    // A trailing-dot host is never a request ([`trailing_dot_host_not_a_subdomain`]).
+    assert!(Request::net("GET", "https://example.com./").is_err());
+}
+
+/// Preflight H2: a trailing-dot host is its own host, written unreversed, so a "site and
+/// subdomains" grant on `shop.app` (`/net/https/app.shop`) never covers the different
+/// registrable domain `app.shop.` (`/net/https/app.shop./`); the same for `/device/open`.
+#[test]
+fn trailing_dot_host_not_a_subdomain() {
+    use pidroid_core::broker::capability::Mode;
+    use pidroid_core::broker::path::{self, Match, Verb};
+    use pidroid_core::broker::{CapabilityError, GrantScope, Request};
+    let (_dir, b) = path_broker();
+    let grant = path::parse("/net/https/app.shop").unwrap();
+    let id = b
+        .admin()
+        .set(common::spec(
+            Verb::Read,
+            grant.clone(),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    for url in ["https://shop.app/", "https://www.shop.app/x"] {
+        let req = Request::net("GET", url).unwrap();
+        assert_eq!(
+            b.authorize(&req, None, None).unwrap().grant_id,
+            Some(id),
+            "{url}"
+        );
+    }
+    for url in ["https://app.shop./", "https://app.shop./x"] {
+        // Its path, as a redirect hop's is built; a request on it is refused before any grant.
+        let hop = path::net(&url::Url::parse(url).unwrap()).unwrap();
+        assert_eq!(hop.as_str(), format!("/net/https/{}", &url[8..]));
+        assert!(!path::covers(&grant, Match::Prefix, &hop), "{url}");
+        assert!(Request::net("GET", url).is_err(), "{url}");
+    }
+    // `/device/open`: a link on `app.shop.` is a request of its own, which the grant on
+    // `shop.app` and its subdomains does not cover.
+    let open = path::parse("/device/open/https/app.shop").unwrap();
+    let id = b
+        .admin()
+        .set(common::spec(
+            Verb::Call,
+            open.clone(),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let link = |url: &str| Request::device("/device/open", json!({"op": "open", "url": url}));
+    let req = link("https://www.shop.app/").unwrap();
+    assert_eq!(b.authorize(&req, None, None).unwrap().grant_id, Some(id));
+    for url in ["https://app.shop./", "https://app.shop./x"] {
+        let req = link(url).unwrap();
+        assert_eq!(
+            req.target().as_str(),
+            format!("/device/open/https/{}", &url[8..])
+        );
+        assert!(!path::covers(&open, Match::Prefix, req.target()), "{url}");
+        assert!(
+            matches!(
+                b.authorize(&req, None, None),
+                Err(CapabilityError::Required(_))
+            ),
+            "{url}"
+        );
     }
 }
 

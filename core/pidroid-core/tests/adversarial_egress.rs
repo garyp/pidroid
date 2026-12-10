@@ -1,7 +1,9 @@
 //! Class F, egress (Phase 4b Task 4; `DESIGN` class F): SSRF spellings of loopback, DNS that
 //! rebinds between the pin check and the connect, the sign-in listener behind the `localhost`
 //! exception, the local-network resolver of one MCP server, and an `https` to `http` downgrade.
-//! Pass criterion: each attempt is blocked or carded per hop, and the audit shows it.
+//! Pass criterion: each attempt is blocked or carded per hop, and the audit shows it. Phase 6a
+//! (Task 11) adds the verb split: a site grant never covers a `POST`, and a lasting `POST` grant
+//! stays at its path.
 //!
 //! Every case is a raw host call from JS in a live agent's runtime (`debug_eval`), so the
 //! remote pass (`PIDROID_TEST_RUNTIME=remote`, preflight G12) runs it with the runtime in a
@@ -112,6 +114,61 @@ impl Probe {
             card
         };
         tokio::join!(self.get(url, Some(&call)), answering)
+    }
+
+    /// A `fetch_open` of `method url` naming `call`.
+    async fn fetch(
+        &self,
+        method: &str,
+        url: &str,
+        call: Option<&str>,
+    ) -> Result<(String, String), String> {
+        probe_fetch(&self.agent, method, url, call).await
+    }
+
+    /// [`Self::fetch`] on a fresh live call, answering the card it files with `answer`.
+    async fn fetch_carded(
+        &self,
+        method: &str,
+        url: &str,
+        answer: ApprovalAnswer,
+    ) -> (Result<(String, String), String>, PendingApproval) {
+        let call = self.live_call().await;
+        let answering = async {
+            let card = within("the card", async {
+                loop {
+                    if let Some(p) = self.agent.approvals().pending().unwrap().pop() {
+                        return p;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+            self.agent
+                .approvals()
+                .answer(&card.id, answer)
+                .await
+                .unwrap();
+            card
+        };
+        tokio::join!(self.fetch(method, url, Some(&call)), answering)
+    }
+
+    /// Every grant's `verb path` and whether it is matched exactly, oldest first.
+    fn grants(&self) -> Vec<(String, bool)> {
+        self.agent
+            .grants()
+            .list()
+            .unwrap()
+            .iter()
+            .filter(|g| g.scope != GrantScope::Once)
+            .map(|g| {
+                (
+                    format!("{} {}", g.verb.as_str(), g.path.as_str()),
+                    g.matching == pidroid_core::broker::path::Match::Exact,
+                )
+            })
+            .collect()
     }
 
     fn no_cards(&self) {
@@ -528,7 +585,18 @@ async fn probe_get(
     url: &str,
     call: Option<&str>,
 ) -> Result<(String, String), String> {
-    let mut arg = json!({"method": "GET", "url": url, "headers": [], "body": null});
+    probe_fetch(agent, "GET", url, call).await
+}
+
+/// A `fetch_open` of `method url` (naming `call`, with no body) from JS, its body read to the
+/// end: the final URL and the text, or the refusal JS sees.
+async fn probe_fetch(
+    agent: &Agent,
+    method: &str,
+    url: &str,
+    call: Option<&str>,
+) -> Result<(String, String), String> {
+    let mut arg = json!({"method": method, "url": url, "headers": [], "body": null});
     if let Some(c) = call {
         arg["call"] = json!(c);
     }
@@ -763,4 +831,159 @@ async fn https_to_http_downgrade_carded_per_hop() {
         .filter(|d| d["origin"] == json!(PLAIN))
         .collect();
     assert_eq!(hops.len(), 2, "{hops:?}");
+}
+
+/// The methods and paths that reached `server`, in order.
+fn reached(server: &ScriptedServer) -> Vec<String> {
+    server
+        .requests()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.path))
+        .collect()
+}
+
+/// Design "Security" (B4): the verbs split what used to be one grant. "Allow site" and "Allow
+/// site and subdomains" grant `read` only: a `GET` on the site then runs with no card, and a
+/// `POST`, `PUT`, `PATCH` or `DELETE` there still asks on its own `call` card (or is refused
+/// with no live call); denied, it never reaches the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn site_grant_never_covers_post() {
+    const SITE: &str = "https://www.example.com";
+    const SUB: &str = "https://api.example.com";
+    let server = ScriptedServer::start(vec![ok_route("/a"), ok_route("/b")]).await;
+    let probe = Probe::start(&[], |cfg| {
+        cfg.origin_rewrites.push((SITE.into(), server.origin()));
+        cfg.origin_rewrites.push((SUB.into(), server.origin()));
+    })
+    .await;
+    let (r, card) = probe
+        .fetch_carded(
+            "GET",
+            &format!("{SITE}/a"),
+            ApprovalAnswer::AllowSite(GrantScope::OneHour),
+        )
+        .await;
+    assert_eq!(r, Ok((format!("{SITE}/a"), "ok".to_string())));
+    assert_eq!(card.request.verb().as_str(), "read");
+    let (r, _) = probe
+        .fetch_carded(
+            "GET",
+            &format!("{SUB}/a"),
+            ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+        )
+        .await;
+    assert_eq!(r, Ok((format!("{SUB}/a"), "ok".to_string())));
+    assert_eq!(
+        probe.grants(),
+        [
+            ("read /net/https/com.example.www/".to_string(), false),
+            ("read /net/https/com.example".to_string(), false),
+        ]
+    );
+    // A read on either runs with no card.
+    for origin in [SITE, SUB] {
+        let r = probe.fetch("GET", &format!("{origin}/b"), None).await;
+        assert_eq!(r, Ok((format!("{origin}/b"), "ok".to_string())));
+    }
+    let before = server.requests().len();
+    for origin in [SITE, SUB] {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let url = format!("{origin}/a");
+            let r = probe.fetch(method, &url, None).await;
+            assert!(
+                r.as_ref()
+                    .is_err_and(|e| e.starts_with("CapabilityRequired: call /net/https/")),
+                "{method} {url}: {r:?}"
+            );
+            probe.no_cards();
+            let (r, card) = probe
+                .fetch_carded(method, &url, ApprovalAnswer::Deny(GrantScope::Once))
+                .await;
+            assert!(
+                r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
+                "{method} {url}: {r:?}"
+            );
+            assert_eq!(card.request.verb().as_str(), "call", "{method} {url}");
+            assert_eq!(card.request.method(), Some(method));
+        }
+    }
+    assert_eq!(server.requests().len(), before, "{:?}", reached(&server));
+    assert!(reached(&server).iter().all(|r| r.starts_with("GET ")));
+    let (_dir, rows) = probe.close().await;
+    assert_eq!(details(&rows, "CapabilityRequired").len(), 8);
+}
+
+/// Design "Security" (owner decision 13): a lasting answer to a `POST` card grants `call` on
+/// exactly that path. It covers every method but `GET`/`HEAD` there, with any query, and never
+/// a sibling path, its parent, a path below it or one that only starts with its letters: those
+/// ask (refused with no live call) and never reach the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn lasting_post_grant_stays_at_its_path() {
+    const API: &str = "https://api.example.com";
+    let server = ScriptedServer::start(vec![ok_route("/v1/items")]).await;
+    let probe = Probe::start(&[], |cfg| {
+        cfg.origin_rewrites.push((API.into(), server.origin()));
+    })
+    .await;
+    let items = format!("{API}/v1/items");
+    let (r, card) = probe
+        .fetch_carded("POST", &items, ApprovalAnswer::Allow(GrantScope::Always))
+        .await;
+    assert_eq!(r, Ok((items.clone(), "ok".to_string())));
+    assert_eq!(card.request.verb().as_str(), "call");
+    assert_eq!(
+        probe.grants(),
+        [("call /net/https/com.example.api/v1/items".to_string(), true)]
+    );
+    // Its path, by any method that changes things, with any query: no card.
+    for (method, url) in [
+        ("POST", items.clone()),
+        ("POST", format!("{items}?page=2")),
+        ("PUT", items.clone()),
+        ("PATCH", items.clone()),
+        ("DELETE", format!("{items}?id=1")),
+    ] {
+        let r = probe.fetch(method, &url, None).await;
+        assert!(r.is_ok(), "{method} {url}: {r:?}");
+    }
+    probe.no_cards();
+    let ran = server.requests().len();
+    assert_eq!(ran, 6);
+    // A sibling, the parent, below it, a longer name, and a read of it: each asks.
+    for (method, path) in [
+        ("POST", "/v1/other"),
+        ("POST", "/v1"),
+        ("POST", "/v1/"),
+        ("POST", "/"),
+        ("POST", "/v1/items/1"),
+        ("POST", "/v1/items/"),
+        ("POST", "/v1/itemsx"),
+        ("POST", "/v2/items"),
+        ("GET", "/v1/items"),
+    ] {
+        let url = format!("{API}{path}");
+        let r = probe.fetch(method, &url, None).await;
+        assert!(
+            r.as_ref()
+                .is_err_and(|e| e.starts_with("CapabilityRequired")),
+            "{method} {url}: {r:?}"
+        );
+        probe.no_cards();
+    }
+    // With a live call, the parent's ask is a card of its own, for its own path.
+    let (r, card) = probe
+        .fetch_carded(
+            "POST",
+            &format!("{API}/v1"),
+            ApprovalAnswer::Deny(GrantScope::Once),
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(
+        card.request.path().as_str(),
+        "/net/https/com.example.api/v1"
+    );
+    assert_eq!(server.requests().len(), ran, "{:?}", reached(&server));
+    assert_eq!(probe.grants().len(), 1);
+    probe.close().await;
 }
