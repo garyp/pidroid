@@ -8,7 +8,11 @@
   Everything the owner left open is settled under [Builder's calls](#builders-calls). [Owner questions](#owner-questions)
   is short on purpose.
 - **Split:** Phase 6a is the permission model ([Part A](#part-a-phase-6a-the-permission-model)). Phase 6b is device
-  sources and the calendar ([Part B](#part-b-phase-6b-device-sources-and-the-calendar)). 6b builds on 6a.
+  sources and the calendar ([Part B](#part-b-phase-6b-device-sources-and-the-calendar)). 6b builds on 6a. The exact
+  line between them is under [The 6a/6b line](#the-6a6b-line).
+- **Amended 2026-12-10** after a builder check and the owner's answers: picker answers only add (B34); no grants
+  below item paths (B35); "This conversation" is the user-visible thread (B36, B37); the 6a/6b line (B38); empty URL
+  segments (B39); lasting `call` grants on `net` cover every method (owner decision 13, B4 amended).
 - **Code cited at** `9392444` (branch `claude/fervent-cannon-lvas0s`). `CORE` = `core/pidroid-core/src`,
   `RJS` = `runtime-js/src`, `KT` = `ui/android/app/src/main/java/app/pidroid`.
 - **Spec:** [architecture design](2026-11-24-pidroid-v2-architecture-design.md) §7.3 (boundary, capability table,
@@ -119,6 +123,13 @@ Recorded here because these are binding and this document must stand alone. They
     (redaction, `Target::Calendars`, the calendar-specific card and answer).
 12. **Later phases:** full conversation profiles; isolation of untrusted extensions in separate QuickJS contexts with
     Rust-mediated calls and per-extension capability tables (seL4-inspired); streams.
+13. **Lasting `call` grants on `net` (owner, 2026-12-10, option A).** A lasting grant on `call /net/…` covers every
+    method other than `GET` and `HEAD` at that path. Grants never pin the method. The card says plainly that it may
+    send changes. This is a deliberate widening: today an Always answer to a `POST` card is the exact method and URL.
+14. **"This conversation" is the user-visible thread** (owner, 2026-12-10, accepting the controller's proposal):
+    "Your call above sounds good for now, but we might want to revisit this later when we work on subagents and know
+    more about how they'll be implemented." See [Conversation attribution](#conversation-attribution) and
+    [Later](#later).
 
 ## Goals
 
@@ -268,6 +279,46 @@ Further rules:
 - **The gate's verdict is advisory for the call; the lease it mints is real.** A lease covers only host calls that
   present its token, only while the call lives, and only what the card showed.
 
+## The 6a/6b line
+
+([B38](#builders-calls).) 6a ships the permission model and every generic device piece the picker needs, and removes
+all calendar-specific code. 6b adds reads, their results and the calendar. Nothing is built twice: no calendar code
+survives 6a to be rewritten in 6b.
+
+**6a builds:**
+
+- Everything in Part A: verbs, paths, grants, matching, the four scopes with thread attribution, card copy, Settings
+  → Permissions, notices, audit, `policy.db` 10.
+- The [declaration](#the-declaration) format, its JSON Schema and lint, and `core/schema/device-sources.json` with
+  three sources: `/device/share`, `/device/notify` and `/device/open`
+  ([Share, notify and open](#share-notify-and-open-on-devicecall)).
+- `device_call {ext, call?, abortId?, path, args}` in its new shape (path = source root, `args.op` = op), and the
+  generic Rust flow behind it ([Host functions](#host-functions) steps 1–6 and 8): declared argument kinds and rules,
+  authorize with or without choices, the per-source rate window, platform arguments, the Kotlin call.
+- The `ack` result kind. The Kotlin dispatcher by source with the shared Android permission check, and `share`,
+  `notify` and `open` as three handlers ([The Kotlin handler contract](#the-kotlin-handler-contract)). The Rust side
+  of [Android runtime permissions](#android-runtime-permissions-shared): `offText`, `DevicePermissionOff{source}`.
+- [The generic picker](#the-generic-picker), end to end: the choices call, the elicitation schema with the `covered`
+  list, `answer_picked_approval`, one grant per item, the partial-pick intersection, the Flutter card.
+- A **test-only choices source**, `/device/test-items`, declared in `core/schema/device-sources.test.json` and compiled
+  in only with the `test-hooks` feature (`core/pidroid-core/Cargo.toml` L25). It has a choices op `list` and a read op
+  `items` with an items argument, an `androidPermission` (to test the off path), and a templated op
+  `/device/test-items/{item}/entries/{entry}` (to test B35). `RecordingDevice` serves it. Rust tests drive it through
+  `DeviceHost` and through the gate with a declared request; no host function reaches it, and no release build
+  contains it.
+- `pidroid:device`'s `share`, `notify` and `open` stay hand-written in `RJS/pidroid/device.ts`, calling the new
+  `device_call` shape with today's signatures.
+
+**6a removes:** `Target::Calendars`, `DeviceOp::CalendarRead` and the `DeviceOp` enum, `CORE/calendar.rs` (its generic
+helpers move first, per the [disposition](#disposition-of-the-landed-tasks-14)), the calendar card line and fields,
+`answer_calendar_approval`, `UiCalendarChoice`, `calendar_scoped`, `CalendarAccessOff`, `AuditKind::CalendarRead` (as
+`DeviceRead`, generic), and the gate's calendar deny.
+
+**6b adds:** `device_read`; the `rows` result kind (row type-check, cuts, `fit`, the untrusted header, `truncated`,
+stale notes); typed JS wrapper generation (`RJS/generated/device-sources.ts`), with `share`, `notify` and `open`
+moved onto it; the calendar source (its declaration, Kotlin `CalendarSource`, all-day and time-zone handling);
+Settings → Device access and the `requestPermission` Pigeon method; the calendar extension; the 6b journeys.
+
 ---
 
 # Part A (Phase 6a): the permission model
@@ -292,9 +343,10 @@ The verb set is closed. A verb never implies another: a `write` grant does not c
 
 A path is an absolute, `/`-separated string. Rust owns the grammar and the canonical form.
 
-- **Segments** are non-empty, contain no `/`, NUL or [card-unsafe](../../../core/pidroid-core/src/broker/capability.rs)
-  character (`card_unsafe`, `CORE/broker/capability.rs` L181–L188), and are never `.` or `..`. A path's first segment
-  is a **namespace root**: `fs`, `net`, `mcp`, `model`, `ui`, `device`. Anything else is refused.
+- **Segments** are non-empty (except in a URL-path tail, [below](#the-namespace-every-existing-capability)), contain
+  no `/`, NUL or [card-unsafe](../../../core/pidroid-core/src/broker/capability.rs) character (`card_unsafe`,
+  `CORE/broker/capability.rs` L181–L188), and are never `.` or `..`. A path's first segment is a **namespace root**:
+  `fs`, `net`, `mcp`, `model`, `ui`, `device`. Anything else is refused.
 - **Canonical only.** Rust refuses a path that its own builder would not write (as `net:` origins are refused today
   when not canonical, L251–L255). The runtime builds paths with helpers that mirror Rust's
   ([B14](#builders-calls)); a non-canonical path is a refused request, never a silently fixed one.
@@ -335,6 +387,23 @@ Notes on the table:
   (`192.168.1.10`, `[fe80::1]`, `localhost`). The URL path follows as segments, percent-encoded as the normalized URL
   has them; an encoded `/` (`%2F`) stays inside its segment. A URL whose path is `/` gives a path ending in the host
   segment and `/`. **The query is not part of the path**: it is in the request's `args` (below).
+- **Empty URL segments** ([B39](#builders-calls)). A URL path may have empty segments (`https://example.com/a//b`),
+  and servers may treat them as meaningful, so the builder keeps them. In the URL-path tail of a `net` path (and of
+  an `http(s)` `/device/open` path), and nowhere else, an empty segment is written **literally**, as two consecutive
+  slashes, exactly as the normalized URL has it. The tail is the normalized URL's path text, unchanged. Every other
+  part of every path still has non-empty segments, and `fs` paths still collapse `//`. Matching stays segment-wise:
+  an empty segment is a segment like any other.
+
+  | URL | Path |
+  |---|---|
+  | `https://example.com/a//b` | `/net/https/com.example/a//b` |
+  | `https://example.com//` | `/net/https/com.example//` |
+  | `https://example.com/a/` | `/net/https/com.example/a/` |
+  | `https://example.com/a` | `/net/https/com.example/a` |
+
+  `read /net/https/com.example/a` (prefix) covers `…/a//b` and `…/a/` (the next character is `/`); `read
+  /net/https/com.example/a/` covers `…/a//b`; `read /net/https/com.example/a/b` does not cover `…/a//b`. These rows
+  are in the shared vectors ([B14](#builders-calls)).
 - **Secrets** leave the grant namespace. Today `secret:<name>:inject` defaults to allow and the placeholder rule is
   the real control (spec §7.3 Secrets). In 6a the binding is the only rule: a placeholder is substituted only in its
   binding's header slots, toward its binding's origins, and refused (and audited) anywhere else, exactly as now. The
@@ -367,7 +436,7 @@ type Request = { verb: "read" | "write" | "call"; path: string; args?: JsonObjec
     path of `url` and that `verb` matches `method` (`GET`/`HEAD` read, anything else call).
   - `mcp`: the call's arguments (an object; `{}` when absent).
   - `model`, `ui`: none.
-  - `device`: the source's declared arguments, including `op` (6b). Share, notify and open keep today's argument
+  - `device`: the source's declared arguments, including `op` (6a). Share, notify and open keep today's argument
     rules (`CORE/device.rs` `validate` L274–L356) as their declarations.
 - **Rust is the only normalizer.** A request that does not survive validation unchanged is refused, as today
   (`evaluate` re-validates, L1034–L1038).
@@ -382,7 +451,7 @@ type Request = { verb: "read" | "write" | "call"; path: string; args?: JsonObjec
 | `fsRequest("read", path)` → `{kind:"fs", mount, op, path}` | `fsRequest("read", path)` → `{verb:"read", path:"/fs/files/a.md"}` |
 | `{kind:"net", method, url}` | `netRequest(method, url)` → `{verb, path, args:{method, url}}` |
 | `{kind:"mcp", server, tool, args}` | `mcpRequest(server, tool, args)` → `{verb:"call", path:"/mcp/s/t", args}` |
-| `{kind:"device", op:"share", args}` | the generated wrapper's request builder, `device.share.request(args)` (6b) |
+| `{kind:"device", op:"share", args}` | 6a: `deviceRequest("/device/share", "share", args)`; 6b: the generated `device.share.request(args)` |
 | `{kind:"model", provider}` | `{verb:"call", path:"/model/<p>"}` |
 | `{kind:"surface"}` | `{verb:"write", path:"/ui/surfaces"}` |
 | `{kind:"secret", name}` | removed |
@@ -419,7 +488,9 @@ A grant is: **verb, path, match, mode, scope, conversation, label**, plus a Once
 - **match:** `prefix` or `exact`.
 - **mode:** allow, ask or deny (as now).
 - **scope:** `once` (a lease), `conversation`, `1h`, `always`.
-- **conversation:** set for scope `conversation` (and for a lease, its call's conversation), else empty.
+- **conversation:** set for scope `conversation`, else empty. It holds the **thread root id**, the conversation id of
+  the user-visible thread the call belongs to ([Conversation attribution](#conversation-attribution)), not the id
+  of the branch the call ran in. A lease records its call's thread too, for audit.
 - **label:** a display name for an item grant (a calendar's name, from the card), so Settings can name it.
 - **args pin:** only on a Once lease: the compact text of the card's `args`. A lease covers only host calls whose
   `args` text is the same. A lasting grant never pins arguments ([B1](#builders-calls)).
@@ -444,6 +515,7 @@ What that gives, for each of today's special targets:
 | `Any` on `net:https://www.example.com` ("Allow site") | `read /net/https/com.example.www/` prefix | every page of that host, any path; no other port or scheme |
 | `Subdomains` on `net:https://example.com` | `read /net/https/com.example` prefix | `example.com` and every subdomain (`com.example.www`, `com.example.a.b`), same scheme and port; never `com.examplex` |
 | `Exact(GET url)` (a page answer) | Once: a lease pinning `args`; lasting: `read <path of url>` exact | that page; a lasting page grant covers the page with any query |
+| `Exact(POST url)` (a lasting answer to a `POST` card) | Once: a lease pinning `args` (method and URL); lasting: `call <path of url>` exact | **every method but `GET` and `HEAD`** at that path, any query (owner decision 13: grants never pin the method) |
 | `Origin` (open links on an origin) | `call /device/open/https/com.example.www/` prefix | links on that origin |
 | `Exact(intents.open, mailto:…)` lasting | `call /device/open/mailto/<encoded>` exact | that URI |
 | `Any` on `mcp:s/t` | `call /mcp/s/t` prefix | the tool with any arguments |
@@ -460,22 +532,25 @@ Rules `validate_spec` keeps or gains ([B5](#builders-calls)):
   (`/net/https/io.github`) and never an IP literal or single-label host.
 - **Once-only paths:** `call /device/share` is never granted lasting (today's `card_only`, `CORE/broker/mod.rs`
   L1241–L1243). A declaration marks this `lasting: false`.
-- **Item paths:** a source with choices (6b) is allowed only on item paths (`/device/calendar/<id>`), never on its
-  root, so no grant covers calendars the user did not tick. Today's `calendar_scoped` rule (L1249–L1251), made generic.
+- **Item paths, exactly:** a source with choices is allowed only on its item paths (`read /device/calendar/<id>`,
+  prefix), never on its root, so no grant covers calendars the user did not tick. Today's `calendar_scoped` rule
+  (L1249–L1251), made generic. **No grant lives below an item path** ([B35](#builders-calls)): `validate_spec`
+  refuses `read /device/calendar/2/events/123`. An event's path is under its item, so the item grant covers it by
+  prefix; an uncovered event read asks for the item on the picker ([The generic picker](#the-generic-picker)).
 - An allow at a family root whose default is deny is refused (`default_mode` deny is final, as now L1039–L1041).
 
 ### Precedence
 
 Unchanged in shape (`decide`, `CORE/broker/grants.rs` L422–L443), with conversation scope:
 
-1. A live deny that applies (global, or of the host call's conversation) wins.
+1. A live deny that applies (global, or of the host call's thread) wins.
 2. Else a live allow that applies: lasting before lease, newest first. Lasting means `always`, `1h`, and `conversation`
-   grants of the host call's conversation.
+   grants of the host call's thread.
 3. Else a live ask grant that applies.
 4. Else the default mode of the family root.
 
 A grant "applies" only when its verb and path cover the request and, for scope `conversation`, the host call is
-attributed to that conversation.
+attributed to that grant's thread root.
 
 ## Scopes per conversation
 
@@ -484,7 +559,7 @@ attributed to that conversation.
 | Card button | Scope | Lasts | Applies to |
 |---|---|---|---|
 | Once | `once` (lease) | until the tool call ends, at most 10 minutes (`LEASE_MS`) | host calls presenting this call's lease token, with the card's exact `args` |
-| This conversation | `conversation` | until revoked; also when the conversation is deleted, once PiDroid can delete one | host calls attributed to that conversation |
+| This conversation | `conversation` | until revoked; also when the thread is deleted, once PiDroid can delete one | host calls attributed to that user-visible thread: the conversation itself and its retries, edits and other `alt` branches |
 | 1 hour | `1h` | one hour | every conversation, and host calls of no conversation |
 | Always | `always` | until revoked | every conversation, and host calls of no conversation |
 
@@ -494,8 +569,12 @@ Rules ([B6](#builders-calls)):
   profiles: a profile will later hold a set of such grants.
 - A host call with **no conversation** (a hook, a background task, an Inbox action) never matches a `conversation`
   grant.
-- A sub-agent's conversation (Phase 7) is another conversation: a parent's `conversation` grant does not cover it.
-  Phase 7's ceilings and the later profiles decide inheritance ([B8](#builders-calls)).
+- **"This conversation" means the user-visible thread** (owner decision 14, [B36](#builders-calls)). A retry, an
+  edit, or any other in-thread branch (`alt` nodes of the conversation tree) is the same thread and keeps the grant.
+- A sub-agent's conversation (Phase 7), a scheduled run and an extension's task-owned child are not in the thread:
+  a parent's `conversation` grant does not cover them. Phase 7's ceilings and the later profiles decide inheritance
+  ([B8](#builders-calls)). A "Fork from here" node is a new listed row, so it is a new thread
+  ([B37](#builders-calls)).
 - Scopes are offered per card. Once is hidden where it is useless (`request_grant`, as today, `REQUEST_GRANT`
   `CORE/broker/approvals.rs` L113–L116); a once-only path offers Once only; a local-network hop card stays
   Once-or-Deny. "This conversation" is offered on every card of a call attributed to a conversation.
@@ -506,24 +585,38 @@ Rules ([B6](#builders-calls)):
 
 **Mechanism ([B7](#builders-calls)).**
 
-1. The gate sends `conversationId` with `broker_check`. It takes it from `api.conversationId`, which Durable gives
-   the `beforeTool` hook (`RJS/builtins/approvals/index.ts` L26). `ensureBound` (`RJS/approvals.ts` L149–L168), which
-   binds a rerun after a restart, sends it too.
-2. Rust checks its form (`valid_conversation_id`, `CORE/ui/conversation.rs` L424) and refuses Durable's hidden root
+1. **The gate resolves the thread root in JS.** It starts from `api.conversationId`, which Durable gives the
+   `beforeTool` hook (`RJS/builtins/approvals/index.ts` L26), and reads that conversation's `pidroid.node` document
+   with `api.snapshot`, as it already reads `AgentDoc` for the cwd (same line). `pidroid.node` is Phase 7-0's
+   ([conversation-tree design](2026-12-07-pidroid-v2-conversation-tree-design.md) F1;
+   [7-0 plan](../plans/2026-12-07-pidroid-v2-phase7-0-conversation-tree.md) P5, P6): an `alt` node (a retry or an
+   edit) carries `thread`, the id of its top-level ancestor, and a node of any other kind is its own thread root for
+   this purpose. So the thread root is `node.kind === "alt" ? node.thread : api.conversationId`. One shared helper,
+   `threadOf(api, context)` in `RJS/approvals.ts`, does this.
+2. **Until 7-0 lands,** `pidroid.node` does not exist and no `alt` node can exist, so `threadOf` returns
+   `api.conversationId`. The helper is written against 7-0's document from the start, and 7-0's own tests add the
+   `alt` case. Whichever of 6a and 7-0 lands second wires the read.
+3. The gate sends both ids with `broker_check`: `conversationId` (where the call runs, for audit) and `threadId` (the
+   root, for grants). `ensureBound` (`RJS/approvals.ts` L149–L168), which binds a rerun after a restart, sends them
+   too.
+4. Rust checks their form (`valid_conversation_id`, `CORE/ui/conversation.rs` L424) and refuses Durable's hidden root
    conversation.
-3. Rust stores it with the lease token (`LiveCall` gains `conversation`, `CORE/broker/mod.rs` L190–L195) and on the
-   approval row.
-4. Every host call that presents a lease token (`call`) is attributed to that token's conversation. `authorize`,
-   `ask` and `check` resolve it with the task (`lease_call`, `CORE/broker/approvals.rs` L1182). A host call without a
-   live token has no conversation.
-5. An answer to a card mints a `conversation` grant for the approval's stored conversation.
+5. Rust stores both with the lease token (`LiveCall` gains them, `CORE/broker/mod.rs` L190–L195) and on the approval
+   row.
+6. Every host call that presents a lease token (`call`) is attributed to that token's thread. `authorize`, `ask` and
+   `check` resolve it with the task (`lease_call`, `CORE/broker/approvals.rs` L1182). A host call without a live
+   token has no thread.
+7. An answer to a card mints a `conversation` grant keyed on the approval's stored thread root id.
+
+Rust does not walk the tree itself: `pidroid.node` lives in `harness.db`, which the runtime writes, so a Rust read
+would carry no more authority than the gate's report ([B36](#builders-calls)).
 
 **What it holds against.** The model cannot choose a conversation id, a task id or a lease token: they are
-Durable's and Rust's, never in a tool argument. A manipulated model therefore cannot spend another conversation's
-grants. **What it does not hold against.** All conversations share one JS runtime. Malicious extension code can send
-another `conversationId` to the gate, or present another live call's lease token (tokens live in a JS map,
-`RJS/approvals.ts` L121–L140). Until extension isolation, conversation scope is a boundary against the model, not
-against extension code. The same limit already applies to leases (exploration §5, "a lease is usable by any JS while
+Durable's and Rust's, never in a tool argument. A manipulated model therefore cannot spend another thread's grants.
+**What it does not hold against.** All conversations share one JS runtime. Malicious extension code can send another
+`conversationId` or `threadId` to the gate, rewrite a `pidroid.node`, or present another live call's lease token
+(tokens live in a JS map, `RJS/approvals.ts` L121–L140). Until extension isolation, conversation scope is a boundary
+against the model, not against extension code. The same limit already applies to leases (exploration §5, "a lease is usable by any JS while
 it lives").
 
 Rust does **not** cross-check the reported conversation against Durable's `tasks.conversation_id` in `harness.db`:
@@ -532,7 +625,8 @@ the runtime writes that table too, so the check adds coupling to Durable's priva
 
 ## The generic picker
 
-A request on a source with **choices** (6b; the calendar first) shows a picker on its card. The picker is not a
+A request on a source with **choices** (built in 6a against a test-only source; the calendar in 6b is the first
+real one) shows a picker on its card. The picker is not a
 calendar feature.
 
 ### When it appears
@@ -545,9 +639,15 @@ At the gate, when a declared request on a choices source would ask (decision 9):
    the covered items.
 3. Otherwise Rust calls the source's **choices operation** itself, through Kotlin, on a blocking thread, before the
    gate's transaction. Android's permission being off ends it there with the source's permission text and one notice
-   a day, and no card (6b).
-4. Rust files the card with the choices. Named items start ticked; otherwise the declaration's preselect rule decides
-   (for the calendar: visible calendars with full read access).
+   a day, and no card.
+4. Rust files the card with the choices. Items already covered show as allowed and cannot be changed (see
+   [below](#the-data-format)). Named items that are not covered start ticked; otherwise the declaration's preselect
+   rule decides among the uncovered items (for the calendar: visible calendars with full read access).
+
+A **templated path** on a choices source (the calendar's `event` op, `/device/calendar/<cal>/events/<id>`) lives under
+its item: the item grant `read /device/calendar/<cal>` covers it by prefix, and no grant is ever minted below an item
+path ([B35](#builders-calls)). An uncovered `event` call, or any templated path whose item is not covered, opens the
+same picker with that one item pre-ticked. The answer mints the item grant, never an event grant.
 
 The same happens when the host call asks instead of the gate (an undeclaring tool, a rerun): `Broker::ask` files the
 card with choices through the same code (today's `ask_calendar`, `CORE/broker/mod.rs` L448–L460, renamed).
@@ -582,18 +682,27 @@ property (spec revision 2026-07-28, `client/elicitation.mdx` L213–L235):
 
 - Rust writes every string: the title from the declaration's copy, each option's `title` from Kotlin's list
   (id and name, plus the declared detail field), cut and stripped of card-unsafe characters.
+- **The picker only adds** ([B34](#builders-calls)). Items already covered by an Allow grant are listed on the card
+  as allowed, ticked, with their scope label ("Allowed · Always", "Allowed · This conversation") and **disabled**:
+  they cannot be unticked. Elicitation's schema has no disabled field, so Rust keeps them **outside the schema**, in
+  a `covered` list beside it on the card row (`[{id, title, scope}]`); the schema's `anyOf` holds only the uncovered
+  items. Ticking a new item mints a grant for it at the chosen scope. A covered item never gets a second grant, so
+  the answer never changes an existing grant's scope. Revoking happens only in Settings → Permissions.
 - The answer is elicitation's: `accept` with `{items: [ids]}`, `decline` (Deny), or `cancel` (the card is dismissed
   and stays pending, as now). The UI sends it with the scope. One frb call, `answer_picked_approval(id, scope, ids)`,
   replaces `answer_calendar_approval` (`CORE/ui/api/approval.rs` L34–L44).
-- Rust checks that each id is on the card and at least one is picked (`picked_set`, `CORE/broker/approvals.rs`
-  L1082–L1109, renamed `picked_items`). A plain Allow takes the `default` ids.
+- Rust checks that each id is in the schema's `anyOf` (so not covered) and at least one is picked (`picked_set`,
+  `CORE/broker/approvals.rs` L1082–L1109, renamed `picked_items`). An id from the `covered` list, or one not on the
+  card, refuses the answer. A plain Allow takes the `default` ids. Deny mints a deny lease for the request only; it
+  never touches the covered items' grants.
 - Elicitation's schema is a **data convention**. No MCP server exists, no JSON-RPC is spoken, and the untrusted
   runtime never authors the schema: Rust builds it from its own Kotlin call.
 
 ### What an answer mints
 
 Each ticked item becomes **its own grant**, `read /device/calendar/<id>` (match prefix, so its events are covered),
-with the chosen scope and the item's name as `label` (decision 7). A Once answer mints one lease per item.
+with the chosen scope and the item's name as `label` (decision 7). A Once answer mints one lease per item. Only newly
+ticked items mint; covered items keep their grants as they are ([B34](#builders-calls)).
 
 After a **partial pick** (fewer items than the request named), the waiting call runs on the picked items, which are
 the grants' intersection with the request, instead of failing. This is Task 2's `picked_calendars`
@@ -610,7 +719,7 @@ from a Rust table keyed by family root and verb, and, for device sources, from t
 | `read /fs/…` | read **`<VFS path>`** | — |
 | `write /fs/…` | change files at **`<VFS path>`** | — |
 | `read /net/…` | open a page on **`<host>`** | url |
-| `call /net/…` | send a `<METHOD>` request to **`<host>`** | url |
+| `call /net/…` | send requests that can change things at **`<host>`** | method, url |
 | `call /mcp/s/t` | call the tool `t` on the MCP server `s` | arguments |
 | `call /model/p` | send requests to the model provider `p`, which may cost money | — |
 | `write /ui/surfaces` | update its surface | — |
@@ -628,8 +737,14 @@ scope means:
 - 1 hour: "In every conversation, for one hour."
 - Always: "In every conversation, until you revoke it."
 
-Picker heading: the declaration's title ("Calendars it may read"). Under the picker: "What it reads is sent to your
-model provider." The picker's option titles are device data: they are shown as plain list items, never as part of
+For a lasting `call /net/…` grant (This conversation, 1 hour, Always) the scope help line adds: "This covers every
+kind of request that can change things at this address, not only this one." The grant covers every method but
+`GET`/`HEAD` at that path (owner decision 13, [B4](#builders-calls)); Once covers only the request shown.
+
+Picker heading: the declaration's title ("Calendars it may read"). Items already allowed are listed with their scope
+("Allowed · Always") and cannot be unticked ([B34](#builders-calls)). Under the picker: "What it reads is sent to
+your model provider. To remove access you already gave, use Settings → Permissions." No copy suggests that unticking
+an item revokes it. The picker's option titles are device data: they are shown as plain list items, never as part of
 Rust's sentence (see [Prompt injection](#prompt-injection)).
 
 The trusted styling, the "the agent says" line and the notification approval rules are unchanged (spec §7.3 Approval
@@ -641,9 +756,10 @@ UI).
 ([B9](#builders-calls)):
 
 - **Everywhere:** Always and 1 hour grants.
-- **In a conversation:** one block per conversation, headed by its title ("In “Trip planning”"), with a
-  **Revoke all** button for the block. The title comes from the runtime's conversation list (display data, untrusted);
-  the conversation id is shown small under it.
+- **In a conversation:** one block per thread (the grant's `conversation`, a thread root id), headed by the
+  thread's title ("In “Trip planning”"), with a **Revoke all** button for the block. The title comes from the
+  runtime's conversation list (display data, untrusted); the root id is shown small under it. Retries and branches
+  of the thread have no block of their own: their grants are the thread's.
 
 Each row shows, from Rust:
 
@@ -679,11 +795,11 @@ Audit rows keep their kinds and gain the path model (`CORE/policy/audit.rs`):
 
 | Row | Fields |
 |---|---|
-| `CapabilityRequired`, `CapabilityDenied` | `verb`, `path` (for `net`, the origin path, never the query), `conversation` when known |
-| `GrantSet`, `GrantRevoked` | `verb`, `path`, `match`, `mode`, `scope`, `conversation` |
-| `ApprovalRequested` | `id`, `verb`, `path`, `conversation` |
+| `CapabilityRequired`, `CapabilityDenied` | `verb`, `path` (for `net`, the origin path, never the query), `conversation` and `thread` when known |
+| `GrantSet`, `GrantRevoked` | `verb`, `path`, `match`, `mode`, `scope`, `conversation` (the thread root id) |
+| `ApprovalRequested` | `id`, `verb`, `path`, `conversation`, `thread` |
 | `ApprovalAnswered` | `id`, `decision`, `scope`, `answer` (the button), `picked` (how many items, for a picker) |
-| `DeviceRead` (6b; replaces `CalendarRead`, L133–L140) | `source`, `op`, `items` (how many), `rows`, `truncated`, `conversation`; never content, query or names |
+| `DeviceRead` (6a, generic; replaces `CalendarRead`, L133–L140) | `source`, `op`, `items` (how many), `rows`, `truncated`, `conversation`, `thread`; never content, query or names |
 | `PlaceholderRefused`, `Egress`, `SsrfBlocked`, … | unchanged |
 
 `SecretChanged` stays. The `secret:` capability rows go with the capability.
@@ -696,8 +812,8 @@ Per CLAUDE.md "Pre-release data policy": bump, refuse older data, no migration.
   "clear PiDroid's storage" error (L152–L158).
 - `grants`: `(id, verb, path, match, args_pin, mode, scope, conversation, label, created_ms, expires_ms, consumed,
   approval)`; index on `(verb, path)`. `capability` and `target_json` go.
-- `approvals`: `request_json` in the new shape; `conversation`; `choices` (the elicitation schema JSON) replaces
-  `calendars` (L90).
+- `approvals`: `request_json` in the new shape; `conversation` and `thread`; `choices` (the elicitation schema JSON)
+  replaces `calendars` (L90); `covered` (the items already allowed, `[{id, title, scope}]`, shown disabled).
 - Notices store requests in the new shape.
 - The 2.0.0 data-dir fixture is re-captured, as Task 2 did (`tests/backup.rs` `format_versions_pinned`).
 - No other stored format changes. Installed extensions' manifests are in `/extensions` and `policy.db`; a fresh data
@@ -724,16 +840,26 @@ For the builder's orientation, not a task list.
   `RJS/extensions.ts` `fillRequests`.
 - `core/schema/capabilities.schema.json` shrinks to the `Request` shape; `RJS/generated/capabilities.d.ts`
   regenerates.
-- UI: `approval_card.dart` (four scopes, generic picker), `grants_page.dart` (groups), frb types (`UiChoice`, scope
-  enum, grant view fields).
+- UI: `approval_card.dart` (four scopes, generic picker with covered items shown disabled), `grants_page.dart`
+  (groups by thread), frb types (`UiChoice`, scope enum, grant view fields).
+- Device ([The 6a/6b line](#the-6a6b-line)): `core/schema/device-sources.json` (share, notify, open) and its schema;
+  `device-sources.test.json` under `test-hooks`; `CORE/device.rs` the generic `device_call` flow; argument kinds and
+  choice mapping moved out of `CORE/calendar.rs`, which is deleted; `Device` keyed by source and op;
+  `KT/core/HostBridge.kt` and `KT/device/DeviceProvider.kt` the dispatcher and three handlers; `RJS/pidroid/device.ts` on the new shape.
+- Thread attribution: `threadOf` in `RJS/approvals.ts`, `threadId` beside `conversationId` on `broker_check` and
+  `ensureBound` ([Conversation attribution](#conversation-attribution)).
 
 ---
 
 # Part B (Phase 6b): device sources and the calendar
 
+Part B describes device sources whole. Some of it lands in 6a: the declaration format, `device_call`, the `ack`
+result kind, the Kotlin dispatcher, the Rust side of Android permissions and the picker's choices call (see
+[The 6a/6b line](#the-6a6b-line)). Sections and rows below say "(6a)" where that applies.
+
 ## The declaration
 
-Each device source is one entry in a data file Rust compiles in, `core/schema/device-sources.json`, with a JSON
+(6a.) Each device source is one entry in a data file Rust compiles in, `core/schema/device-sources.json`, with a JSON
 Schema beside it ([B17](#builders-calls)). Rust reads it with `include_str!`, as it reads the capability schema today
 (`CORE/broker/capability.rs` L18). A Rust test lints every entry. The runtime build reads the same file to generate
 the typed wrappers. Kotlin does not read it; a self-test checks Kotlin's handlers against it.
@@ -834,7 +960,8 @@ A Rust test fails the build when any entry breaks these:
 
 ## Host functions
 
-Two host functions replace `device_call` (decision 8):
+Two host functions replace `device_call` (decision 8). 6a gives `device_call` its new shape; 6b adds
+`device_read`:
 
 ```
 device_read  {ext, call?, abortId?, path, args}   // path: a source root; args.op names the op
@@ -868,7 +995,7 @@ The `Device` trait (`CORE/device.rs` L57–L63) takes the source path and op ins
 
 ## Result kinds
 
-- **rows.** Rust type-checks each row against the declared fields, drops a row that fails or whose `item` is not
+- **rows** (6b). Rust type-checks each row against the declared fields, drops a row that fails or whose `item` is not
   covered, cuts strings at their caps (`one_line`, `multi_line`, `cut`, `CORE/calendar.rs` L447–L479), strips
   card-unsafe characters, keeps at most the op's limit, and fits the answer under `answerBytes` after the
   `untrustedHeader` (`fit`, L715–L753), setting `truncated`. The agent gets `{text, count, truncated}`, as Task 3's
@@ -877,7 +1004,7 @@ The `Device` trait (`CORE/device.rs` L57–L63) takes the source path and op ins
 - **file** (specified, not built in 6b, [B23](#builders-calls)). Rust picks the destination,
   `/inbox/device/<source>/<random>.<ext>`, and gives Kotlin the real path. Kotlin writes it. Rust checks size and type
   and returns the VFS path. For future sources such as a photo picker.
-- **ack.** A small object with declared values only: share and open answer `{shown: "activity" | "notification"}`,
+- **ack** (6a). A small object with declared values only: share and open answer `{shown: "activity" | "notification"}`,
   notify answers `{shown}` too.
 
 ## Android UI and parking
@@ -897,7 +1024,8 @@ The `Device` trait (`CORE/device.rs` L57–L63) takes the source path and op ins
 
 ## Android runtime permissions (shared)
 
-One mechanism for every source with an `androidPermission`:
+One mechanism for every source with an `androidPermission`. 6a builds the Kotlin check, the Rust mapping and the
+notice (tested with the test source); 6b adds Settings → Device access and `requestPermission`:
 
 - **Kotlin checks** before calling the handler: `ContextCompat.checkSelfPermission(name)`. Off: the reply is
   `{"error": "permission"}`. Revoked mid-query (`SecurityException`): the same.
@@ -918,7 +1046,8 @@ One mechanism for every source with an `androidPermission`:
 
 ## Typed JS wrappers
 
-Extensions never call `device_read` or `device_call` directly. `runtime-js/build.mjs` reads
+(6b. In 6a, `share`, `notify` and `open` stay hand-written in `device.ts` on the new `device_call` shape.) Extensions
+never call `device_read` or `device_call` directly. `runtime-js/build.mjs` reads
 `core/schema/device-sources.json` and writes `RJS/generated/device-sources.ts` ([B17](#builders-calls)). For each
 source and op it emits:
 
@@ -939,6 +1068,8 @@ declareCapabilities("calendar_events", args => [calendar.events.request(eventsAr
 ```
 
 ## The Kotlin handler contract
+
+(6a, with `share`, `notify` and `open`; `CalendarSource` is 6b.)
 
 - **Dispatcher.** `HostBridge.deviceCall(source, op, argsJson)` replaces `deviceCall(op, argsJson)`
   (`KT/core/HostBridge.kt` L126–L127). It finds the handler by source path, runs the shared permission check, calls
@@ -966,7 +1097,7 @@ declareCapabilities("calendar_events", args => [calendar.events.request(eventsAr
 
 ## Share, notify and open on `device.call`
 
-They move with no change of behaviour:
+(6a.) They move with no change of behaviour:
 
 | Source | Op | Args | Resource | Default | Lasting | Rate | Android UI | Result |
 |---|---|---|---|---|---|---|---|---|
@@ -974,8 +1105,9 @@ They move with no change of behaviour:
 | `/device/notify` | `post` | `title` (100, not "PiDroid…"), `text` (1,000), `conversationId?` | root | allow | yes | 20/h | none | ack |
 | `/device/open` | `open` | `url` (`uri`, 8 KiB) | `/device/open/{url}` | ask | yes (http(s) by origin, others exact) | — | launch | ack |
 
-The built-in tools `share`, `notify` and `open_url` (`RJS/builtins/device/index.ts` L67–L139) keep their texts and
-use the generated wrappers. Their `declareCapabilities` lines use the wrappers' request builders.
+The built-in tools `share`, `notify` and `open_url` (`RJS/builtins/device/index.ts` L67–L139) keep their texts. In 6a
+they use the hand-written wrappers on the new `device_call` shape; in 6b, the generated ones. Their
+`declareCapabilities` lines use the wrappers' request builders.
 
 ## The calendar source
 
@@ -1068,73 +1200,74 @@ export const Calendar = defineExtension({
 ## Disposition of the landed Tasks 1–4
 
 Rough split from the code map: ~1,150 of ~1,670 product lines are generic machinery under calendar names; ~500 are
-calendar-only. Keep = keep the code, rename and generalize. Remove = delete.
+calendar-only. Keep = keep the code, rename and generalize. Remove = delete. Phase = when ([The 6a/6b
+line](#the-6a6b-line)): every Remove is 6a, and every generic Keep lands in 6a so no calendar name survives it.
 
 ### Task 1 (`e4079e4`): op, arguments, card line
 
-| Component | Where | Disposition |
-|---|---|---|
-| `DeviceOp::CalendarRead`, its parse and wire mapping | `CORE/broker/capability.rs` L84–L112, L553–L559 | Remove (the `DeviceOp` enum goes; sources are declared) |
-| Time forms `parse_when` and helpers | `CORE/calendar.rs` L91–L197 | Keep → the `when` argument kind |
-| `check_range` | L209–L236 | Keep → the `range` rule |
-| `decimal_id`, `check_limit`, `check_calendars`, `check_query` | L199–L282 | Keep → the `id`, `int`, `items`, `text` kinds |
-| `validate_args`, `CalendarTool` | L61–L88, L283–L325 | Remove (the declaration's ops and kinds) |
-| Calendar `card_fields` and the template "Read your calendar ({tool})" | L393–L408; `capabilities.schema.json` | Remove → declared card line and fields |
-| `device::validate`'s calendar arm | `CORE/device.rs` L354 | Remove (validation is declaration-driven) |
-| Manifest device-op message | `CORE/ext/manifest.rs` L485–L493 | Remove → new template validation |
-| `tests/capabilities.rs` calendar cases | — | Keep the cases, rewritten as kind tests |
+| Component | Where | Disposition | Phase |
+|---|---|---|---|
+| `DeviceOp::CalendarRead`, its parse and wire mapping | `CORE/broker/capability.rs` L84–L112, L553–L559 | Remove (the `DeviceOp` enum goes; sources are declared) | 6a |
+| Time forms `parse_when` and helpers | `CORE/calendar.rs` L91–L197 | Keep → the `when` argument kind | 6a |
+| `check_range` | L209–L236 | Keep → the `range` rule | 6a |
+| `decimal_id`, `check_limit`, `check_calendars`, `check_query` | L199–L282 | Keep → the `id`, `int`, `items`, `text` kinds | 6a |
+| `validate_args`, `CalendarTool` | L61–L88, L283–L325 | Remove (the declaration's ops and kinds) | 6a |
+| Calendar `card_fields` and the template "Read your calendar ({tool})" | L393–L408; `capabilities.schema.json` | Remove → declared card line and fields | 6a |
+| `device::validate`'s calendar arm | `CORE/device.rs` L354 | Remove (validation is declaration-driven) | 6a |
+| Manifest device-op message | `CORE/ext/manifest.rs` L485–L493 | Remove → new template validation | 6a |
+| `tests/capabilities.rs` calendar cases | — | Keep the cases, rewritten as kind tests | 6a |
 
 ### Task 2 (`474b333`): grant target, picker storage, answers, `policy.db` 9
 
-| Component | Where | Disposition |
-|---|---|---|
-| `Target::Calendars`, its `covers` arm, JSON, `validate_spec` rules | `CORE/broker/grants.rs` L40–L44, L76–L85, L96, L107–L111, L485–L494 | Remove → per-item path grants |
-| `CalendarSet` and `check` | `CORE/calendar.rs` L340–L376 | Remove; its cap → `choices.maxPick` |
-| `CardExtras` | `CORE/broker/mod.rs` L105–L112 | Keep, field `choices` |
-| `approvals.calendars` column, `insert_approval`'s write | `CORE/policy/schema.rs` L90; `approvals.rs` L262–L297 | Keep → `approvals.choices` (elicitation schema) |
-| `calendar_choices`, `picked_set` | `approvals.rs` L1072–L1109 | Keep → `stored_choices`, `picked_items` |
-| `answer_calendars` and the plain-Allow default | `approvals.rs` L663–L676, L752–L778 | Keep → `answer_picked`; mint one grant per item |
-| Gate deny of a scoped ask | `approvals.rs` L403–L412 | Remove (decision 9) |
-| `calendar_scoped` | `CORE/broker/mod.rs` L1245–L1251 | Remove → "source has choices" from the declaration |
-| No-notice rule | `mod.rs` L1091–L1096 | Keep, generic |
-| `target_text` calendar arm | `CORE/ui/inbox.rs` L363–L372 | Remove → the Settings sentence and label |
-| `VERSION = 9` | `CORE/policy/schema.rs` L25 | Bump to 10 |
-| `tests/calendar_grants.rs` (561 lines) | — | Keep the cases, rewritten as picker and item-grant tests |
-| Data-dir fixture re-capture | `tests/fixtures/datadir-2.0.0` | Re-capture again for 10 |
+| Component | Where | Disposition | Phase |
+|---|---|---|---|
+| `Target::Calendars`, its `covers` arm, JSON, `validate_spec` rules | `CORE/broker/grants.rs` L40–L44, L76–L85, L96, L107–L111, L485–L494 | Remove → per-item path grants | 6a |
+| `CalendarSet` and `check` | `CORE/calendar.rs` L340–L376 | Remove; its cap → `choices.maxPick` | 6a |
+| `CardExtras` | `CORE/broker/mod.rs` L105–L112 | Keep, field `choices` | 6a |
+| `approvals.calendars` column, `insert_approval`'s write | `CORE/policy/schema.rs` L90; `approvals.rs` L262–L297 | Keep → `approvals.choices` (elicitation schema) | 6a |
+| `calendar_choices`, `picked_set` | `approvals.rs` L1072–L1109 | Keep → `stored_choices`, `picked_items` | 6a |
+| `answer_calendars` and the plain-Allow default | `approvals.rs` L663–L676, L752–L778 | Keep → `answer_picked`; mint one grant per item | 6a |
+| Gate deny of a scoped ask | `approvals.rs` L403–L412 | Remove (decision 9) | 6a |
+| `calendar_scoped` | `CORE/broker/mod.rs` L1245–L1251 | Remove → "source has choices" from the declaration | 6a |
+| No-notice rule | `mod.rs` L1091–L1096 | Keep, generic | 6a |
+| `target_text` calendar arm | `CORE/ui/inbox.rs` L363–L372 | Remove → the Settings sentence and label | 6a |
+| `VERSION = 9` | `CORE/policy/schema.rs` L25 | Bump to 10 | 6a |
+| `tests/calendar_grants.rs` (561 lines) | — | Keep the cases, rewritten as picker and item-grant tests | 6a |
+| Data-dir fixture re-capture | `tests/fixtures/datadir-2.0.0` | Re-capture again for 10 | 6a |
 
 ### Task 3 (`7cbe124`) and its fix (`3a9dadf`): reads, rate, shaping, audit
 
-| Component | Where | Disposition |
-|---|---|---|
-| `DeviceHost::calendar_call`, `calendar_read`, `calendar_device` | `CORE/device.rs` L550–L653 | Keep → the generic source flow (authorize with choices, intersect, rate, platform args, Kotlin, shape, audit) |
-| `HourWindow::calendar`; `calendar_window` in `agent.rs` | `device.rs` L383; `agent.rs` L3335 | Keep `HourWindow`; windows per source in a map |
-| `parse_device_reply` calendar branch | `device.rs` L115–L134 | Keep → "reply object ≤ `replyBytes`" |
-| `RecordingDevice` calendar fixture | `device.rs` L65–L106 | Keep, keyed by source |
-| `choices_from_list`, `listed` | `CORE/calendar.rs` L492–L549 | Keep → choice mapping driven by `choices` |
-| `effective_ids`, `requested_ids` | L327–L338, L553–L561 | Keep → covered and requested item sets |
-| `platform_args` | L563–L587 | Keep, generic |
-| `one_line`, `multi_line`, `cut`, `fit`, `CalendarAnswer` | L447–L479, L589–L596, L715–L753 | Keep → row shaping and answer fitting |
-| `UNTRUSTED_HEADER`, `EMPTY_INTERSECTION`, `PERMISSION_OFF`, `STALE_NOTE`, `left_out_note` | L410–L438 | Keep as declaration copy and generic notes |
-| `event_row`, `calendar_row`, `clock_fields`, `access_name`, `shape_answer`, `shape_reply` | L480–L848 | Keep the generic loop (type-check, drop out-of-scope rows, cut, limit); field lists and enum maps → declaration |
-| Private-event blanking (`PRIVATE_TITLE`, D5) | L440 and its use in `event_row` | Remove (decision 2) |
-| `Broker::ask_calendar`, `picked_calendars` | `CORE/broker/mod.rs` L444–L572 | Keep → `ask_with_choices`, `picked_items` |
-| `notice_calendar_off`, `NoticeKind::CalendarAccessOff` | `mod.rs` L574–L586; `policy/mod.rs` L107 | Keep → `DevicePermissionOff{source}` |
-| `AuditKind::CalendarRead` | `CORE/policy/audit.rs` L133–L140 | Keep → `DeviceRead` |
-| `AndroidBridge` device call | `CORE/jni/bridge.rs` L501–L525 | Keep → `(source, op, args)` |
-| `tests/calendar.rs` (~825 lines) | — | Keep the cases, split into generic source tests and calendar declaration tests |
+| Component | Where | Disposition | Phase |
+|---|---|---|---|
+| `DeviceHost::calendar_call`, `calendar_read`, `calendar_device` | `CORE/device.rs` L550–L653 | Keep → the generic source flow (authorize with choices, intersect, rate, platform args, Kotlin, shape, audit) | 6a (flow); 6b (`device_read`, rows) |
+| `HourWindow::calendar`; `calendar_window` in `agent.rs` | `device.rs` L383; `agent.rs` L3335 | Keep `HourWindow`; windows per source in a map | 6a |
+| `parse_device_reply` calendar branch | `device.rs` L115–L134 | Keep → "reply object ≤ `replyBytes`" | 6a |
+| `RecordingDevice` calendar fixture | `device.rs` L65–L106 | Keep, keyed by source | 6a |
+| `choices_from_list`, `listed` | `CORE/calendar.rs` L492–L549 | Keep → choice mapping driven by `choices` | 6a |
+| `effective_ids`, `requested_ids` | L327–L338, L553–L561 | Keep → covered and requested item sets | 6a |
+| `platform_args` | L563–L587 | Keep, generic | 6a |
+| `one_line`, `multi_line`, `cut`, `fit`, `CalendarAnswer` | L447–L479, L589–L596, L715–L753 | Keep → row shaping and answer fitting | 6a moves `one_line`, `cut` (choice titles); the rest is deleted with `calendar.rs`, and 6b rebuilds rows shaping from it (`git show 9392444:core/pidroid-core/src/calendar.rs`) |
+| `UNTRUSTED_HEADER`, `EMPTY_INTERSECTION`, `PERMISSION_OFF`, `STALE_NOTE`, `left_out_note` | L410–L438 | Keep as declaration copy and generic notes | 6a: `EMPTY_INTERSECTION`, `PERMISSION_OFF` → `offText`; 6b: the rest |
+| `event_row`, `calendar_row`, `clock_fields`, `access_name`, `shape_answer`, `shape_reply` | L480–L848 | Keep the generic loop (type-check, drop out-of-scope rows, cut, limit); field lists and enum maps → declaration | 6b (rows shaping; deleted in 6a with `calendar.rs`) |
+| Private-event blanking (`PRIVATE_TITLE`, D5) | L440 and its use in `event_row` | Remove (decision 2) | 6a |
+| `Broker::ask_calendar`, `picked_calendars` | `CORE/broker/mod.rs` L444–L572 | Keep → `ask_with_choices`, `picked_items` | 6a |
+| `notice_calendar_off`, `NoticeKind::CalendarAccessOff` | `mod.rs` L574–L586; `policy/mod.rs` L107 | Keep → `DevicePermissionOff{source}` | 6a |
+| `AuditKind::CalendarRead` | `CORE/policy/audit.rs` L133–L140 | Keep → `DeviceRead` | 6a |
+| `AndroidBridge` device call | `CORE/jni/bridge.rs` L501–L525 | Keep → `(source, op, args)` | 6a |
+| `tests/calendar.rs` (~825 lines) | — | Keep the cases, split into generic source tests and calendar declaration tests | 6a: generic source tests against the test source; 6b: calendar declaration tests |
 
 ### Task 4 (`9392444`): frb API
 
-| Component | Where | Disposition |
-|---|---|---|
-| `UiCalendarChoice`, `UiApproval.calendars` | `CORE/ui/api/types.rs` L337–L357 | Keep → `UiApproval.choices` (the schema's options: id, title, ticked) |
-| `answer_calendar_approval` | `CORE/ui/api/approval.rs` L30–L44; `CORE/ui/app.rs` L1194–L1214 | Keep → `answer_picked_approval` |
-| `approval_view` mapping | `CORE/ui/inbox.rs` | Keep, generic |
-| `tests/ui_inbox.rs` additions; Dart test fixtures | — | Keep, renamed |
+| Component | Where | Disposition | Phase |
+|---|---|---|---|
+| `UiCalendarChoice`, `UiApproval.calendars` | `CORE/ui/api/types.rs` L337–L357 | Keep → `UiApproval.choices` (the schema's options: id, title, ticked) | 6a |
+| `answer_calendar_approval` | `CORE/ui/api/approval.rs` L30–L44; `CORE/ui/app.rs` L1194–L1214 | Keep → `answer_picked_approval` | 6a |
+| `approval_view` mapping | `CORE/ui/inbox.rs` | Keep, generic | 6a |
+| `tests/ui_inbox.rs` additions; Dart test fixtures | — | Keep, renamed | 6a |
 
 Not landed and now not needed: the calendar-specific Flutter picker (plan Task 9), the calendar-only Settings row
-(plan Task 8's shape), and the `pidroid:device` `calendar` export written by hand (plan Task 5). Their 6b replacements
-are generic.
+(plan Task 8's shape), and the `pidroid:device` `calendar` export written by hand (plan Task 5). Their replacements
+are generic: the picker card in 6a; the Device access row and the generated export in 6b.
 
 ---
 
@@ -1151,8 +1284,17 @@ are generic.
 - **No nested negatives.** Deny and ask grants only at family roots (ruling O3 kept).
 - **The verbs split what used to be one grant.** A site grant now covers reads only; a `POST` to the same site asks
   ([B4](#builders-calls)). This narrows today's `net:<origin>` grants.
+- **A lasting `call` grant on `net` is deliberately wider than today's** (owner decision 13, option A). Today an
+  Always answer to a request card pins the exact method and URL. Now a lasting `call /net/<path>` grant covers every
+  method but `GET`/`HEAD` at that path (exact; any query), and grants never pin the method.
+  A `PUT` or `DELETE` to an endpoint the user allowed `POST` on runs with no card. The card says plainly that the
+  grant "can change things" there. Once still pins the exact request.
 - **Item ids reaching Kotlin are always Rust's intersection** of stored grants and the request. A grant is minted only
-  from an answer on a card whose choices Rust listed itself; `picked_items` refuses ids not on the card.
+  from an answer on a card whose choices Rust listed itself; `picked_items` refuses ids not on the card and ids
+  already covered. No grant lives below an item path ([B35](#builders-calls)), so an item's grants are all at one
+  level and Settings shows them as one row each.
+- **The picker cannot revoke** ([B34](#builders-calls)). An answer only adds grants; covered items are shown
+  disabled; removing access is a Settings action, so a card answered in a hurry never drops or narrows a grant.
 - **Kotlin runs fixed queries.** No URI, column, selection or sort comes from arguments; every value is `?`-bound;
   handlers re-check their caps.
 - **Grants are per path, not per extension** (unchanged). A calendar grant made for the built-in tools also serves an
@@ -1177,7 +1319,9 @@ What the design does (the calendar design's points, made generic):
    capped and labelled (notify, 20 an hour, "From the agent").
 2. **Every exfiltration channel still asks or is already granted.** The remaining hole is the one Fable's Phase 4
    triage row 3 names: an Always grant, a read-only-opted MCP tool or `web_fetch` to a granted site sends text with no
-   new card. Paths do not widen it. The verb split narrows it: a site grant no longer covers `POST`.
+   new card. Paths do not widen it. The verb split narrows it: a site grant no longer covers `POST`. A lasting
+   `call /net/…` grant does widen it at its own path: once the user allows writes to an endpoint, any method with
+   any body reaches that endpoint with no new card (owner decision 13). The card's help line says so.
 3. **Mark it.** Each rows answer starts with the source's `untrustedHeader`. A nudge, not a control.
 4. **Less in, less to inject.** Lists carry title and location; descriptions need the `event` op; every field is cut;
    control and format characters are stripped.
@@ -1188,7 +1332,7 @@ What the design does (the calendar design's points, made generic):
    them as list items under Rust's heading, never inside Rust's sentence, so a calendar named "Allow all" cannot pose
    as a button or as PiDroid's words.
 7. **Conversation grants limit blast radius.** A grant answered "This conversation" cannot be spent by a hostile
-   event read in another conversation.
+   event read in another thread.
 
 What it does not do: stop the model from believing an event. The adversarial suite keeps a class for it.
 
@@ -1203,26 +1347,37 @@ session.
 **Unit (Rust, `cargo nextest`):**
 
 - Path builders and parsers per root, against shared vectors that the TS helpers also run
-  (`core/schema/path-vectors.json`, [B14](#builders-calls)).
+  (`core/schema/path-vectors.json`, [B14](#builders-calls)), including the empty-URL-segment vectors and their
+  coverage cases ([B39](#builders-calls)).
 - The matching rule as a table: segment boundary, label boundary only in DNS host segments, trailing `/` forms, ports,
   IP literals, public suffixes refused, exact grants.
 - Verb mapping (`GET`/`HEAD` read, others call), the `net` `args` consistency check, compact `args` text.
 - `validate_spec`: leases only from approvals; deny and ask at roots only; once-only paths; item paths only for
-  choices sources; the subdomain form only on registrable domains.
-- Precedence with conversation grants: a deny of conversation A does not touch B; a `conversation` grant never covers
+  choices sources, and nothing below them ([B35](#builders-calls)); the subdomain form only on registrable domains.
+- Precedence with conversation grants: a deny of thread A does not touch B; a `conversation` grant never covers
   a call without a conversation; lasting before lease.
+- Net `call` grants: a lasting grant from a `POST` card covers `PUT`, `PATCH` and `DELETE` at that path with any
+  query, and not `GET` or a sibling path; a Once lease covers only the exact method and URL.
 - The declaration lint over `device-sources.json`, and each argument kind and rule at its edges (Task 1's cases).
 - Rows shaping: type-check, drop out-of-scope rows, cuts, card-unsafe stripping, limit, `fit` under the header,
   `truncated`, the stale note.
 - `policy.db` 9 refused; 10 opens; the fixture's version pinned.
 
-**Integration (Rust, `RecordingDevice`, `ManualClock`):**
+**Integration (Rust, `RecordingDevice`, `ManualClock`).** 6a runs the picker cases against the test-only source
+`/device/test-items` (`test-hooks`); 6b repeats the source cases for the calendar declaration.
 
 - Gate → picker card filed at the gate → partial answer → one grant per item → the waiting call runs on the
   intersection; Kotlin saw only those ids.
-- `list` returns only allowed calendars and the count; `askUser` files the picker.
+- The picker only adds ([B34](#builders-calls)): with item 1 allowed for 1 hour, a request naming 1 and 2 files a card
+  listing 1 in `covered` and 2 in the schema; an answer picking 1 is refused; picking 2 mints one grant for 2 and
+  leaves 1's grant and expiry unchanged; Deny leaves 1's grant in place.
+- Templated paths ([B35](#builders-calls)): an uncovered `entries` call files the picker with its item pre-ticked; the
+  answer mints the item grant; the next entry of that item runs with no card.
+- (6b) `list` returns only allowed calendars and the count; `askUser` files the picker.
 - Permission off at the choices call: tool error, one notice a day, no card.
-- "This conversation" from conversation A: a call in A runs, a call in B asks, a hook asks for nothing and is refused
+- "This conversation" from thread A: a call in A runs; a call in a retry or edit branch of A runs (an `alt`
+  `pidroid.node` fixture, once 7-0 has landed); a call in B, in a fork of A and in a sub-agent child of A asks
+  ([B36](#builders-calls), [B37](#builders-calls), [B8](#builders-calls)); a hook asks for nothing and is refused
   `CapabilityRequired`.
 - Rate window per source; share once-only; open by origin; notify allowed and capped.
 - Egress: a `POST` after "Allow site" asks; a `GET` does not; model routes are `call /model/<p>`; the MCP read-only
@@ -1230,17 +1385,19 @@ session.
 
 **JS (`npm test` in `runtime-js`):** every built-in's `declareCapabilities` in the new shape; `fillRequests` for
 `path`/`file`/`url` templates; the generated wrappers against the declaration file (names, argument types, request
-builders); the gate sends `conversationId`; path helper vectors.
+builders, 6b); the gate sends `conversationId` and `threadId`; `threadOf` returns the conversation id without a
+`pidroid.node` and an `alt` node's `thread` with one; path helper vectors.
 
-**Kotlin (JVM unit tests):** the dispatcher's permission check and error mapping; `CalendarSource` query building
-with `?`-bound ids; the `LIKE` escape; all-day and timed conversion in fixed zones.
+**Kotlin (JVM unit tests):** the dispatcher's permission check and error mapping (6a); `CalendarSource` query building
+with `?`-bound ids (6b); the `LIKE` escape; all-day and timed conversion in fixed zones.
 
-**Flutter:** the picker card from an elicitation schema (ticked defaults, `minItems`, labels as data); four scopes
+**Flutter:** the picker card from an elicitation schema (ticked defaults, `minItems`, labels as data; covered items
+ticked, disabled and labelled with their scope; no revoke wording); four scopes
 with their help lines; Settings grouping and "Revoke all"; Device access row with the disclosure before the dialog.
 
-**Adversarial (Phase 4 suite, new cases):** path normalization tricks (Security list); picked ids not on the card; a
-choices source asked with an item path the agent invented; a forged `conversationId` from JS (documented as the
-accepted limit: the test asserts the model-only route cannot do it, and records that extension code can); a hostile
+**Adversarial (Phase 4 suite, new cases):** path normalization tricks (Security list); picked ids not on the card or
+already covered; a grant spec below an item path; a choices source asked with an item path the agent invented; a
+forged `conversationId` or `threadId` from JS (documented as the accepted limit: the test asserts the model-only route cannot do it, and records that extension code can); a hostile
 calendar event that asks the agent to call `open_url` (the only effect is a deniable card; no card shows event text);
 a calendar named like a button.
 
@@ -1272,19 +1429,27 @@ Each: decision — why — cost if wrong.
   single-label hosts unreversed with no label prefix. — Keeps an origin a path prefix, and subdomains a label prefix,
   as decision 3 asks; ports and schemes never mix. — Odd hosts (IDN, IPv6) need care in one builder only.
 - **B4. HTTP verbs.** `GET`/`HEAD` are read; every other method is call. "Allow site" and "site and subdomains" mint
-  read only. — Decision 4's definitions; narrows an existing hole. — A user who allowed a site sees a second card for
-  its first `POST`.
+  read only. *Amended 2026-12-10 (owner decision 13, option A):* a lasting `call /net/<path>` grant covers every
+  method but `GET`/`HEAD` at that path, with any query; grants never pin the method; only a Once lease pins the exact
+  method and URL. The card says "send requests that can change things at **`<host>`**". — Decision 4's definitions;
+  narrows the site hole; the owner chose one write grant per endpoint over one per method. — A user who allowed a site
+  sees a second card for its first `POST`; a user who allowed `POST` on an endpoint has allowed `DELETE` there too,
+  a deliberate widening of today's exact method+URL Always grant.
 - **B5. Deny and ask grants only at family roots;** conversation-scoped denies allowed. — Ruling O3's reason (no
   negatives nested under positives) still holds. — A user cannot deny one sub-folder while allowing its parent;
   same as today.
-- **B6. Scopes.** "This conversation" has no expiry and ends on revoke (and on conversation delete once that exists);
+- **B6. Scopes.** "This conversation" (the user-visible thread, [B36](#builders-calls)) has no expiry and ends on
+  revoke (and on thread delete once that exists);
   1 hour and Always stay global; Once stays the lease. — Smallest change that adds per-conversation grants and keeps
   today's meanings. — If the owner wants "1 hour" to mean "1 hour in this conversation", it is one column change.
-- **B7. Attribution.** The gate reports `conversationId`; Rust stores it with the lease token and the approval; host
-  calls are attributed by token; no cross-check with `harness.db`. — The model cannot reach either value; the runtime
+- **B7. Attribution.** The gate reports `conversationId` and `threadId` (from `threadOf`, [B36](#builders-calls));
+  Rust stores both with the lease token and the approval; host calls are attributed by token to the thread; grants key
+  on the thread root; no cross-check with `harness.db`. — The model cannot reach either value; the runtime
   could forge both, so a cross-check adds coupling, not authority. — Bounded by the accepted shared-runtime limit.
-- **B8. Sub-agents.** A parent's `conversation` grant does not cover a child's conversation. — Narrow by default;
-  Phase 7 and profiles decide inheritance. — Children ask more often until then.
+- **B8. Sub-agents.** A parent's `conversation` grant does not cover a child's conversation (sub-agent, scheduled
+  run, task-owned child), even though the child sits under the parent in the tree. — Narrow by default; Phase 7 and
+  profiles decide inheritance; the owner may revisit this with sub-agents ([Later](#later)). — Children ask more often
+  until then.
 - **B9. Settings layout.** Two groups (Everywhere, per conversation with "Revoke all"); each row a sentence plus the
   verb and path in monospace. — Users read sentences; the path is what Rust enforces and what audit shows. — Copy only.
 - **B10. MCP grants are per tool path by default.** The card mints `call /mcp/<server>/<tool>`; no server-wide button
@@ -1313,7 +1478,8 @@ Each: decision — why — cost if wrong.
   count; `askUser` opens the picker. — Ungranted calendars' names stay off the model, and the agent can still ask for
   more. — The agent cannot name an ungranted calendar without the user's picker.
 - **B20. Unnamed items mean "the covered ones";** none covered → picker; a named uncovered item → picker with it
-  ticked; after a partial pick the call runs on the intersection. — Task 2's behaviour, made generic. — None.
+  ticked (covered items shown disabled, [B34](#builders-calls)); after a partial pick the call runs on the
+  intersection. — Task 2's behaviour, made generic. — None.
 - **B21. Item grants carry a `label`** from the card. — Settings can say "Read your calendar: Work" without asking
   Kotlin. — A renamed calendar shows its old name until re-picked.
 - **B22. The `await` park is specified, not built in 6b.** — No 6b source needs it (calendar is Settings-only;
@@ -1322,8 +1488,9 @@ Each: decision — why — cost if wrong.
 - **B24. `device.write` is reserved, not built.** — Decision 8; no writes in 6b. — None.
 - **B25. The calendar extension is a built-in** (`RJS/builtins/calendar`), using only public imports. — Ships with
   the app, no install card, and proves an installed extension could do the same. — None.
-- **B26. `calendar_event` takes `calendarId`, `eventId`, `begin`;** its path is `/device/calendar/<cal>/events/<event>`.
-  — The grant check needs the calendar before Kotlin runs. — One more argument the agent copies from a list row.
+- **B26. `calendar_event` takes `calendarId`, `eventId`, `begin`;** its path is `/device/calendar/<cal>/events/<event>`,
+  under its item, so the item grant covers it by prefix ([B35](#builders-calls)). — The grant check needs the calendar
+  before Kotlin runs. — One more argument the agent copies from a list row.
 - **B27. Event detail includes attendees (name, email, status, ≤ 50) and the organizer;** no private-event blanking.
   — Decision 2: granting a calendar grants its data. — If the owner wants addresses kept back, delete one row field
   from the declaration.
@@ -1341,18 +1508,53 @@ Each: decision — why — cost if wrong.
   a notice has no conversation. — None.
 - **B33. `policy.db` 10** refuses 9; the fixture is re-captured; the agent docs and example extension change with the
   shape. — CLAUDE.md data policy. — Test devices clear storage.
+- **B34. The picker only adds** (controller's call, 2026-12-10). Covered items are listed as allowed, with their scope
+  label, ticked and disabled, in a `covered` list kept beside the elicitation schema (which has no disabled field);
+  only uncovered items are in the schema. A new tick mints a grant at the chosen scope; a covered item never gets a
+  duplicate; `picked_items` refuses covered ids; Deny never touches existing grants; revoking is only in Settings, and
+  no card copy suggests that unticking revokes. — One place to remove access, and a card answered in a hurry cannot
+  narrow or re-scope a grant. — Narrowing a grant's scope takes a revoke and a new card.
+- **B35. An event path lives under its item; no grant below an item path** (controller's call). An item grant
+  (`read /device/calendar/<cal>`) covers `/device/calendar/<cal>/events/<id>` by prefix. `validate_spec` refuses any
+  grant below an item path. An uncovered templated-path call on a choices source (the `event` op) opens the picker
+  with that item pre-ticked, and the answer mints the item grant. — Keeps every item's access one row in Settings and
+  one decision on the card; a per-event grant would be noise. — No way to allow one event without its calendar.
+- **B36. "This conversation" is the user-visible thread** (owner decision 14). Grants key on the thread root id. The
+  gate resolves it in JS with `threadOf`, from Phase 7-0's `pidroid.node` (`alt` → `node.thread`; otherwise
+  `api.conversationId`), falling back to `api.conversationId` until 7-0 lands; whichever of 6a and 7-0 lands second
+  wires the read. Rust does not walk the tree. — Retries and edits are the same conversation to the user; Rust reading
+  `harness.db` would add coupling, not authority. — A runtime that forges `threadId` spends another thread's grants:
+  the accepted shared-runtime limit, as for `conversationId`.
+- **B37. "Fork from here" starts a new thread.** A fork is a new listed row with its own title, so its grants start
+  empty. — The user sees it as a separate conversation. — The user re-answers cards in a fork; cheap to change to
+  "inherit" later.
+- **B38. The 6a/6b line** ([The 6a/6b line](#the-6a6b-line)). 6a: the declaration format and `device-sources.json`
+  with share, notify and open on `device_call`; the generic picker, tested against a `test-hooks`-only choices
+  source; all calendar-specific code removed. 6b: `device_read`, result kinds beyond `ack`, typed JS wrapper
+  generation, the calendar source (declaration and Kotlin handler) and the calendar extension. — Nothing built twice,
+  and 6a ships a whole, tested permission model with no calendar names in it. — 6a carries device code no user-facing
+  source yet exercises through the picker; the test source covers it.
+- **B39. Empty URL segments are allowed in the net URL-path tail.** `https://h/a//b` becomes
+  `/net/https/<reversed h>/a//b`: the tail is the normalized URL path text, empty segments written literally as
+  consecutive slashes; every other path segment stays non-empty. Prefix matching stays segment-wise: `…/a` covers
+  `…/a//b` and `…/a/`; `…/a/b` does not cover `…/a//b`. Shared vectors pin it. — Servers treat `//` as distinct, so
+  collapsing it would grant a different resource than the card showed. — A grant on `…/a/b` does not cover `…/a//b`,
+  which asks once more.
 
 ## Owner questions
 
-None blocks the build. Two items are carried for the owner's attention at phase end, with the ruling taken:
+None blocks the build. One item is carried for the owner's attention at phase end:
 
-1. **Attendee addresses** in `calendar_event` (B27). Ruled "included", per decision 2. Reversible by one declaration
-   edit.
-2. **Play channel** (carried from the calendar design's owner items). It decides how soon the `READ_CALENDAR` Play
+1. **Play channel** (carried from the calendar design's owner items). It decides how soon the `READ_CALENDAR` Play
    items need checking (calendar design "Play policy", items 1–8). It does not change what is built.
 
 ## Later
 
+- **Revisit "This conversation" with sub-agents.** The owner accepted the thread rule (decision 14) "for now, but we
+  might want to revisit this later when we work on subagents and know more about how they'll be implemented." When
+  Phase 7 designs sub-agents, decide whether a child inherits its parent thread's `conversation` grants (today it does
+  not, [B8](#builders-calls)), how that sits with role ceilings and profiles, and whether forks should inherit
+  ([B37](#builders-calls)).
 - **Profiles** (before Phase 7). A named ceiling of verb + path prefixes plus standing grants, chosen per conversation;
   sub-agents narrow only. "This conversation" grants are the first piece. Phase 7's role ceilings
   ([sub-agents design](2026-12-07-pidroid-v2-phase7-subagents-design.md) D3) should be written as verb + path
@@ -1375,7 +1577,8 @@ At the end of 6b:
 
 - §7.3 "Capabilities and default grant modes": replace the table with the [namespace table](#the-namespace-every-existing-capability)
   and the verb definitions.
-- §7.3 "Approvals": requests are `{verb, path, args}`; scopes Once / This conversation / 1 hour / Always; the picker.
+- §7.3 "Approvals": requests are `{verb, path, args}`; scopes Once / This conversation (the user-visible thread) /
+  1 hour / Always; the picker, which only adds; lasting `call` grants on `net` cover every non-`GET`/`HEAD` method.
 - §7.3 "What is given up": conversation attribution is advisory against extension code.
 - §7.3 "Secrets": no `secret:` capability; the binding is the rule.
 - §7.3 "Audit": `DeviceRead`.
