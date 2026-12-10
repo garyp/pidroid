@@ -574,8 +574,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   first (the server marks it read-only)` (every tool asks by default, Phase 4 W3 C1); after the
   toggle it shows `echo` as `Runs without asking (the server marks it read-only)` and `add_note` as
   `Asks first`. The echo is answered
-  with no card, `Tool result: J32-ECHO`; the note's card shows `mocktest`, `add_note` and
-  `{"text":"J32-NOTE"}`, and after Allow once `Tool result: Noted: J32-NOTE`; the token shows on no
+  with no card, `Tool result:`, the untrusted-content frame, then `J32-ECHO` (every MCP result is framed, Phase 6a
+  Task 8); the note's card shows `mocktest`, `add_note` and `{"text":"J32-NOTE"}`, and after Allow once the frame, then
+  `Noted: J32-NOTE`; the token shows on no
   screen; the Inbox stays empty. That each call reached the server once and the token never
   reaches the model is desktop `mcp_http.rs` `token_reaches_server_never_js` since the journey audit of 2026-12-07.
 - **Crosses:** UI (Settings → MCP servers) → frb `save_mcp_server` (the token sealed) → JS
@@ -840,7 +841,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   Settings → MCP servers → `signin` → `Sign out` → the dialog's `Sign out`, then **Delete** (confirm).
 - **Expected:** the confirm sheet shows `Sign in to signin at as.test?`; `Signed in to signin.`; the server view and the
   row show `Signed in at as.test` and `Connected · 2 tools`; `echo` reads `Runs without asking (the server marks it
-  read-only)` once the opt-in is on; `Tool result: J48-ECHO` with no card, no sign-in sheet and no `MCP server needs you
+  read-only)` once the opt-in is on; `Tool result:`, the untrusted-content frame, then `J48-ECHO` with no card, no sign-in sheet and no `MCP server needs you
   to sign in` notice; `mockMcpOAuthCounts.refreshes` grew by at least 1 since the first step (Rust renewed the token
   inside egress); `Signed out of signin.`; after Delete the row is gone.
 - **Crosses:** UI (`McpServerView`, the confirm and waiting sheets) → frb `start_mcp_sign_in` → core (discovery,
@@ -858,7 +859,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `pidroid-call:tool_search {"query":"later echo"}`, then `pidroid-call:mcp__later__echo {"text":"J49-ECHO"}`.
   Settings → MCP servers → `later` → **Delete** (confirm); open the Inbox.
 - **Expected:** the card's body is `later needs you to sign in.`; the tile showed `Sign in needed` before the sign-in;
-  after it, `Signed in to later.`, the card is gone, and `Tool result: J49-ECHO` with no card; after Delete, the Inbox
+  after it, `Signed in to later.`, the card is gone, and `Tool result:`, the untrusted-content frame, then `J49-ECHO` with no card; after Delete, the Inbox
   reads `Nothing needs you.`.
 - **Crosses:** UI (`NoticeCard`, `startMcpSignIn`) → frb `start_mcp_sign_in` → core (the notice, discovery,
   `AuthHttp::discovered`, the session, listener, `iss`, exchange) → Android (`SignInService`, Custom Tab,
