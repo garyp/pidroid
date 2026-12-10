@@ -23,7 +23,7 @@ flake was seen.
   core without test hooks 1 + 227 passed; workspace with test hooks **2102 passed**, 6 skipped; the remote-runtime pass
   **148 passed**, 2 skipped; Flutter format and analyze clean, **524 tests passed**; frb and Pigeon output fresh;
   Android unit tests and both x86_64 APKs built; `gen-notices --check` current (the new known-limits text in both
-  copies); release-check and its certificate cases passed.
+  copies); release-check and its certificate cases passed. The output was not pristine: the Flutter `tap()` hit-test warning from `ui/test/catalog_test.dart:69` (pre-6a, since `afdbd3d`; the test passes), Gradle's "Deprecated Gradle features were used in this build" notice and npm's `node-domexception@1.0.0` deprecation warning (backlog below).
 - **Emulator `ui`** (run.cloud API 36, emulator `b7a1241d`): `SELFTEST DONE passed=41 failed=0 expected=41` in 17m13s
   with the build (from 21:54:43 UTC), all 22 drives OK, no DRIVE-FAIL, longest gap between test lines 37 s. Among the
   passes: J3 (`approval_always_and_revoke`), J8/J8b/J23 (`web_fetch_html`), J32 (`mcp_server_add_and_call`), J47
@@ -148,6 +148,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
   rework in the owning task, caught by review.
 - **Path vectors keep the `/device/calendar` rows** → they test the path grammar for the 6b namespace, not calendar
   code → none.
+- **Owner, 2026-12-10: keep JSCalendar (not ICS)** for 6b's calendar data; an `.ics` export tool is a possible later
+  "file" result → none in 6a.
 - **Gradle and Flutter results of Tasks 3–8 accepted from implementer reports** → the Task 9 and 13 runs reproduce
   them → a late catch.
 - **From Task 10 on, implementers run `cargo check --workspace` before committing** → `pidroid-cli` went uncompiled
@@ -167,6 +169,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
 - Carried to Tasks 2–4: `/device/open` opens exactly the parsed URL text the path was built from; `net` methods
   classified case-insensitively, non-token methods refused → a grant naming a different target than executed.
 - Deferred minors: `grantRefused` rows' `covers` value unchecked; a TS test name wrong about a Rust refusal.
+- Minor carried to Task 2: the JS paths test left a temp dir behind (the `/tmp` leak class) → cleaned in Task 2
+  (closed).
 
 ### Task 2: declarations, argument kinds, the result contract, the lint
 
@@ -183,6 +187,9 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
   paths, no argument named `op`, sane `int` ranges, rules name declared arguments, `itemPath` is `<root>/{id}`,
   template placeholders are required ids) → none.
 - A Kotlin reply with any top-level `error` key is an error; a non-string `error` is `device_error` → none.
+- Carried to Task 4 (done there): `device_call` runs `validate_args` before `templated_path`; the old `validate`, the
+  `mod.rs` PiDroid-prefix and `check_title` copies deleted; the "agent notifications" rate text kept through
+  `RateWindows`/`deviceErrorText`.
 - Deferred minors: `templated_path` does not itself check URL normal form; `decl.rs` is 1,201 lines (the lint could
   split out); the byte-for-byte test covers only sorted keys; code written before tests; two small cleanups.
 
@@ -222,6 +229,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
 - Notify with notifications off reaches Rust as `device_error` "PiDroid's notifications are turned off", not
   `permission_off` (H16: notify declares no permission) → not a typed code.
 - No host test for the JNI debug op (`jni` is Android-only); the self-test covers it → none (passed in Task 9).
+- Cannot-verify (controller): the self-test run went to Task 9; the Rust side of the `{"error":"permission"}`
+  mapping is Task 4 code, reviewed → a late catch (none: `handlers_match_declarations` passed in Tasks 9 and 13).
 - Fix round 1: `SelfTest` read the declaration's JSON `null` permission as `"null"` (fixed `4cc92a3`).
 - Deferred minors: the P28 warning "start records could not be read" also fires on a legitimately empty list;
   `DeviceRoutingTest`'s `assertFalse(h.ran)` is vacuous.
@@ -246,6 +255,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
   MCP's elicitation schema (see minor).
 - After a pick, the run set is the named items covered now → none.
 - `Covered.scope` is stored as display text ("Allowed · 1 hour"; "Allowed · Once" is new copy) → copy only.
+- Cannot-verify (controller): the Dart picker widget is Task 10's; the frb regeneration was checked by Task 9's full
+  run → a late catch (none: frb fresh in Tasks 9 and 13).
 - **Deferred minor, MUST FIX BEFORE 6b:** `maxPick` is applied before covered items are removed, so a source whose
   first `maxPick` entries are covered offers nothing more. The calendar (6b) is the first real choices source.
 - Deferred minors: `items_pass` lists through Kotlin before learning an equivalent card is pending (one wasted list
@@ -315,6 +326,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
 
 - The Settings block is found by `ValueKey('thread-<id>')`; the row's `This conversation` status was assumed from
   `broker/mod.rs` → confirmed by Task 13's emulator run (below).
+- Cannot-verify (controller): the card chip text `This conversation` is confirmed by Task 13's emulator run → a late
+  catch (confirmed: J50 passed).
 - Deferred minors: long lines in `app_test.dart` (`scripts/test.sh` formats `lib`, `test` and `pigeons`, not
   `integration_test`); the J50 block heading text is not asserted; the J50 doc's step order.
 
@@ -332,6 +345,11 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
   Approvals with the four scopes, the picker and attribution, What is given up, Secrets, Audit), §7.7 (the trait and
   the frame), §7.9 (device sources), §9 (rows P6-1 to P6-3), §10, §12.
 
+- Review (fix round 1, docs only): the architecture spec said Rust "refuses Durable's hidden root conversation";
+  the code (`call_ids`, `broker/approvals.rs`) records no conversation and no thread for it (P10, design defect 5),
+  so §7.3 and §9 P6-1 now say that. Also: stale capability strings in the glossary, §7.4 and a historical §9 row;
+  the allow rule restated as `check_spec` has it (refused anywhere under an `fs` mount whose default is deny for the
+  verb); ledger items added here; the runs' non-pristine output recorded.
 - **No failure, no flake** in any of the four runs, so no `fix(...)` commit. J50's Settings status text
   (`This conversation`) and the card chip were confirmed on the device (Task 12's cannot-verify ruling closed); the
   regenerated goldens (Task 10's cannot-verify ruling) were not separately inspected, but the `ui` journeys that tap
@@ -381,4 +399,6 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
 - **`dart format --set-exit-if-changed lib test`** trips on the generated `host_api.g.dart` (Task 10): exclude
   generated files in ad hoc commands; `scripts/test.sh` already does.
 - **Task 7 minor: `maxPick` before covered — MUST FIX BEFORE 6b.**
+- **Non-pristine test output** (Task 13 run): the Flutter `tap()` hit-test warning from `ui/test/catalog_test.dart:69` (pre-6a, since `afdbd3d`; the test passes), Gradle's "Deprecated Gradle features were used in this build" notice and npm's `node-domexception@1.0.0` deprecation warning. None fails a run; the first is a test that taps an
+  offset its widget does not hit (fix the test's tap target); the other two need upstream or build-script updates.
 - **Task 3 minor: `grant_sentence` "Open pages on `<host>`" for a non-root `/net` prefix grant — MUST TRIAGE.**
