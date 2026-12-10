@@ -420,3 +420,15 @@ found one Important and seven Minor issues; the controller ruled on each and all
   offset its widget does not hit (fix the test's tap target); the other two need upstream or build-script updates.
 - ~~**Task 3 minor: `grant_sentence` "Open pages on `<host>`" for a non-root `/net` prefix grant — MUST TRIAGE.**~~
   Fixed in the final review fix wave (M1).
+- **Restore drops "This conversation" grants** with 1 hour ones (`export.rs` keeps only `always`); the final review
+  left it to the controller. Ruling: accepted, as a restore is a fresh start; the owner may want conversation grants
+  kept since conversations are. Cost if wrong: the user re-allows per conversation after a restore.
+- **Flake: anytype `tier_change_while_ready_moves_endpoint`** (load only; final fix wave run). Passes alone and in
+  two full reruns.
+- **`/device/open` grant sentence below a site root** ("Open links on `<host>` in other apps") overstates the grant
+  the same way M1 did for `/net`. Deferred to 6b, which gives open links typed wrappers. Cost: broader Settings
+  wording than the grant until then.
+- **Picker notifications posted by an older build** could still send "Allow once" (default ticks, now capped). No
+  older builds exist (pre-release policy), so no Rust refusal was added.
+- Re-review minors (deferred): `maxPick` 0 would disable every picker row (fails safe; declarations always carry a
+  limit); `HostBridge.kt:56` doc comment omits `siteAllowed`.
