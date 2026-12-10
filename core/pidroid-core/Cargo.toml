@@ -339,6 +339,10 @@ name = "device_sources"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "picker"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "conversations"
 required-features = ["test-hooks"]
 

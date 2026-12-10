@@ -10,7 +10,7 @@ use crate::broker::path::{Match, Root};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
-use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
+use crate::ui::api::types::{UiApproval, UiChoice, UiCovered, UiField, UiGrant, UiNotice};
 
 fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
@@ -316,6 +316,31 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
+        choices_title: p.picker.as_ref().map(|k| k.title.clone()),
+        choices: p.picker.as_ref().map_or_else(Vec::new, |k| {
+            let ticked = k.ticked();
+            k.offered()
+                .into_iter()
+                .filter_map(|id| {
+                    let (title, _) = k.option(id)?;
+                    Some(UiChoice {
+                        id: id.to_owned(),
+                        title,
+                        ticked: ticked.contains(&id),
+                    })
+                })
+                .collect()
+        }),
+        covered: p.picker.as_ref().map_or_else(Vec::new, |k| {
+            k.covered
+                .iter()
+                .map(|c| UiCovered {
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    scope: c.scope.clone(),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -437,6 +462,7 @@ mod tests {
             pinned_ip: None,
             site_label: None,
             domain_label: None,
+            picker: None,
         }
     }
 

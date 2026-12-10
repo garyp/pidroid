@@ -9,11 +9,14 @@
 //!    host function's (P8: `device_call` runs `call` ops), validate the arguments
 //!    ([`decl::validate_args`], before the resource template is filled) and build the
 //!    [`Request`].
-//! 2. **Authorize** with [`Broker::ask_until`] (the call's card if needed). A choices source asks
-//!    on no card until the picker exists (preflight H30): uncovered is `capability_required`.
+//! 2. **Authorize** with [`Broker::ask_until`] (the call's card if needed). A request on a source
+//!    with choices is authorized by [`Broker::authorize_items`]: covered, it runs on the covered
+//!    items; otherwise Rust lists the choices ([`choices::DeviceChoices`]) and asks on a picker
+//!    card, then runs on the items covered after the answer (none: `none_allowed`).
 //! 3. A `vfsFile` argument runs `read /fs/<path>` through the VFS and resolves the real file.
 //! 4. **Rate**: the source's hour window ([`RateWindows`], P26).
-//! 5. **Platform arguments**: only the validated ones, a file as `{realPath, mime, name}`.
+//! 5. **Platform arguments**: only the validated ones, a file as `{realPath, mime, name}`, and an
+//!    items argument holding Rust's item ids, never the request's.
 //! 6. **Kotlin**: [`Device::call`] with the source, the op and those arguments; its raw reply.
 //! 7. **Check** the reply ([`result::check_reply`]); Android's permission off files the source's
 //!    `DevicePermissionOff` notice once a local day (P24).
@@ -22,6 +25,7 @@
 //! Every refusal and failure on the way is a typed [`DeviceError`] (B46), which crosses the host
 //! boundary as `DeviceError ` and its JSON (P29); `device_call` writes no other text.
 
+pub mod choices;
 pub mod decl;
 pub mod kinds;
 pub mod result;
@@ -33,7 +37,7 @@ use serde_json::{json, Map, Value};
 
 use crate::broker::capability::FsOp;
 use crate::broker::path::{self, Verb};
-use crate::broker::{AskPass, Broker, CapabilityError, CardExtras, Clock, Request};
+use crate::broker::{Broker, CapabilityError, Clock, ItemsAuth, Request};
 use crate::policy::{AuditEvent, AuditKind};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::{FsError, Vfs};
@@ -192,6 +196,9 @@ struct Prepared {
     /// The host call's `abortId` ([`Broker::abort_host_call`]).
     abort: Option<String>,
     device: Arc<dyn Device>,
+    /// The items it runs on, Rust's ids ([`Broker::authorize_items`]), for an items op of a
+    /// source with choices; `None` for every other request.
+    items: Option<Vec<String>>,
 }
 
 /// `invalid_args {arg, rule}`.
@@ -282,12 +289,13 @@ impl DeviceHost {
             call,
             abort,
             device,
+            items: None,
         })
     }
 
     /// Steps 2–8 of a prepared call.
-    async fn run(&self, p: Prepared) -> Result<Value, DeviceError> {
-        self.authorize(&p).await?;
+    async fn run(&self, mut p: Prepared) -> Result<Value, DeviceError> {
+        p.items = self.authorize(&p).await?;
         let host = self.clone();
         // A shared file's `read /fs/<path>` may ask too: the step runs again once answered.
         let finish = move |p: &mut Prepared| host.finish(p);
@@ -303,12 +311,14 @@ impl DeviceHost {
         }
     }
 
-    /// Step 2: the request authorized, asking on the call's card if needed; a choices source
-    /// asks on no card (H30: its picker is Task 7's).
-    async fn authorize(&self, p: &Prepared) -> Result<(), DeviceError> {
+    /// Step 2: the request authorized, asking on the call's card if needed. On a source with
+    /// choices, the picker's flow ([`Broker::authorize_items`]); its items op runs on the items
+    /// it returns (`Some`), which step 5 gives Kotlin.
+    async fn authorize(&self, p: &Prepared) -> Result<Option<Vec<String>>, DeviceError> {
         let refused = |e: CapabilityError| capability_error(&p.req, &e);
         if p.src.choices.is_none() {
-            self.broker
+            return self
+                .broker
                 .ask_until(
                     &p.req,
                     p.ext.as_deref(),
@@ -317,35 +327,29 @@ impl DeviceHost {
                     p.abort.as_deref(),
                 )
                 .await
-                .map(|_| ())
-                .map_err(refused)
-        } else {
-            let (broker, req, ext, call) = (
-                self.broker.clone(),
-                p.req.clone(),
-                p.ext.clone(),
-                p.call.clone(),
-            );
-            let pass = tokio::task::spawn_blocking(move || {
-                broker.ask_pass(
-                    &req,
-                    ext.as_deref(),
-                    call.as_deref(),
-                    None,
-                    false,
-                    &CardExtras::default(),
-                )
-            })
-            .await
-            .map_err(|e| DeviceError::failed(&format!("the authorization task failed: {e}")))?;
-            match pass {
-                Ok(_) => Ok(()),
-                Err(AskPass::Refused(e)) => Err(refused(e)),
-                Err(AskPass::Wait(_)) => Err(DeviceError::CapabilityRequired {
-                    verb: p.req.verb().as_str().to_owned(),
-                    path: p.req.target().to_string(),
-                }),
+                .map(|_| None)
+                .map_err(refused);
+        }
+        let auth = self
+            .broker
+            .authorize_items(
+                &p.req,
+                p.ext.as_deref(),
+                p.call.as_deref(),
+                p.abort.as_deref(),
+            )
+            .await;
+        match auth {
+            ItemsAuth::Runs(ids) => {
+                let takes_items = matches!(p.op.resource, decl::Resource::Items)
+                    && p.src
+                        .choices
+                        .as_ref()
+                        .is_some_and(|c| p.op.args.contains_key(&c.items_arg));
+                Ok(takes_items.then_some(ids))
             }
+            ItemsAuth::Refused(e) => Err(refused(e)),
+            ItemsAuth::Failed(e) => Err(e),
         }
     }
 
@@ -355,6 +359,9 @@ impl DeviceHost {
     fn finish(&self, p: &mut Prepared) -> Result<Result<Value, DeviceError>, FsError> {
         let mut platform: Map<String, Value> = p.req.args().clone();
         platform.remove("op");
+        if let (Some(ids), Some(choices)) = (&p.items, &p.src.choices) {
+            platform.insert(choices.items_arg.clone(), json!(ids));
+        }
         for (arg, kind) in &p.op.args {
             let decl::ArgKind::VfsFile {
                 mounts, max_bytes, ..

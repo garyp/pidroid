@@ -232,6 +232,9 @@ void main() {
       localNetwork: false,
       domain: good.domain,
       usesKeys: good.usesKeys,
+      choicesTitle: good.choicesTitle,
+      choices: good.choices,
+      covered: good.covered,
     );
     await pumpCard(tester, at(tool: 3, host: 999));
     expect(whatSpans(tester, googleWhat), [(googleWhat, Look.plain)]);
@@ -536,6 +539,8 @@ void main() {
         siteAllowed: false,
         localNetwork: false,
         usesKeys: [],
+        choices: [],
+        covered: [],
       ),
     );
     for (final label in ['scheme', 'origin', 'url']) {

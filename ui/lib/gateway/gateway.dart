@@ -243,6 +243,16 @@ abstract interface class Gateway {
     required UiScope scope,
     UiReach reach = UiReach.page,
   });
+
+  /// Answers picker card [id] with the user's pick: allows the items [ids] (ids the card's
+  /// `choices` offer) for [scope], each its own grant. Throws [UiError] (`invalid`: not a
+  /// picker card, no item, more than the card allows, an id it does not offer). Deny is
+  /// [answerApproval] with `allow` false.
+  Future<void> answerPickedApproval(
+    String id, {
+    required UiScope scope,
+    required List<String> ids,
+  });
   Future<void> dismissNotice(int id);
 
   /// Retries the conversation of `RunFailed` notice [id], then dismisses the notice. Throws

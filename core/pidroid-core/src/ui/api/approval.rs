@@ -27,6 +27,20 @@ pub async fn answer_approval(
     .await
 }
 
+/// Answers picker card `id` with the user's pick: allows the items `ids` (ids the card's
+/// `choices` offer) for `scope`, each its own grant (`Once`: for this call only). `invalid` for
+/// a card without a picker, no item, more than the card allows, or an id it does not offer (a
+/// covered item included); a second answer is `already_answered`. A plain Allow on the card
+/// takes its ticked items ([`answer_approval`]); Deny is [`answer_approval`] with `allow`
+/// false.
+pub async fn answer_picked_approval(
+    id: String,
+    scope: UiScope,
+    ids: Vec<String>,
+) -> Result<(), UiError> {
+    run(|app| async move { app.answer_picked_approval(&id, scope.into(), ids).await }).await
+}
+
 /// The broker's answer for a card's button. The site and site-and-subdomains buttons never
 /// answer Once (W3 C4): with Once selected they answer for 1 hour, which the card states with
 /// its `site_label` and `domain_label` ([`crate::broker::SITE_FOR_HOUR`],

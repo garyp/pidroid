@@ -15,8 +15,8 @@ use super::grants::{insert_grant, validate_spec, Leases};
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use super::{
-    site, Attribution, Broker, BrokerError, CardExtras, GrantScope, GrantSpec, HopPin, LiveCall,
-    StoredPin, LEASE_MS,
+    item_path, items_request, site, Attribution, Broker, BrokerError, CardExtras, Covered,
+    GrantScope, GrantSpec, HopPin, LiveCall, Picker, StoredPin, LEASE_MS,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
@@ -94,6 +94,10 @@ pub struct PendingApproval {
     /// when the card is filed and stored with it, so the card says what it said when the user
     /// first saw it. Empty for every other request.
     pub uses_keys: Vec<String>,
+    /// A request on a source with choices: the picker its card carries, stored when it was
+    /// filed (design "The generic picker"), answered with [`Broker::answer_picked`] (or a plain
+    /// Allow of its ticked items). `None` on every other card.
+    pub picker: Option<Picker>,
     /// The address egress pinned the hop to, for a hop pinned to a device on the local network
     /// (`local_network` or not; stored on the approval): [`PendingApproval::what`] and the
     /// card's `url` name the host as `<host> (<pinned IP>)` (W3 C4). `None` otherwise.
@@ -256,8 +260,9 @@ fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
 
 /// Files the approval of attempt `attempt` of tool call `task_id` (of `tool`) for `req`,
 /// storing `pin` (whether it is a local-network card, and the address it connects to),
-/// `uses_keys` ([`PendingApproval::uses_keys`]), and the conversation and thread `at` the call
-/// is attributed to (an answer "This conversation" mints for that thread).
+/// `uses_keys` ([`PendingApproval::uses_keys`]), the conversation and thread `at` the call
+/// is attributed to (an answer "This conversation" mints for that thread), and a picker card's
+/// `picker` (`approvals.choices`, its elicitation schema, and `approvals.covered`).
 #[allow(clippy::too_many_arguments)]
 fn insert_approval(
     tx: &Connection,
@@ -269,15 +274,19 @@ fn insert_approval(
     agent_says: Option<&str>,
     uses_keys: &[String],
     at: &Attribution,
+    picker: Option<&Picker>,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
     let rj = req.to_json();
     let id = approval_id(task_id, &rj, attempt);
     let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
+    let choices = picker.map(|p| p.schema.to_string());
+    let covered = picker.map(|p| json!(p.covered).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-         created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread, \
+         choices, covered) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             id.0,
             task_id,
@@ -291,6 +300,8 @@ fn insert_approval(
             uses_keys,
             at.conversation,
             at.thread,
+            choices,
+            covered,
         ],
     )?;
     Ok(id)
@@ -316,6 +327,9 @@ enum Planned {
         attempt: i64,
         pin: Option<HopPin>,
     },
+    /// A request on a source with choices still asks after this call's picker card for it was
+    /// answered allow, and none of the items it names is covered: `none_allowed` with them.
+    NoneAllowed(Vec<String>),
 }
 
 /// What [`Broker::file_approval`] did for one request of a live tool call.
@@ -390,6 +404,25 @@ impl Broker {
         reqs: &[Request],
         agent_says: Option<String>,
     ) -> Result<GateVerdict, PolicyError> {
+        self.gate_with(task_id, conversation, thread, tool, reqs, agent_says, &[])
+    }
+
+    /// [`Broker::gate`] with the pickers `broker_check` listed for its requests
+    /// ([`Broker::gate_pickers`]): `pickers[i]` is the card picker of `reqs[i]`. A request on a
+    /// source with choices that would ask with no picker is refused `Required` (a card without
+    /// its picker could not be answered), and one whose earlier pick left none of its items
+    /// is denied by default.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gate_with(
+        &self,
+        task_id: &str,
+        conversation: Option<&str>,
+        thread: Option<&str>,
+        tool: &str,
+        reqs: &[Request],
+        agent_says: Option<String>,
+        pickers: &[Option<Picker>],
+    ) -> Result<GateVerdict, PolicyError> {
         let at = Attribution {
             conversation: conversation.map(str::to_owned),
             thread: thread.map(str::to_owned),
@@ -406,9 +439,10 @@ impl Broker {
         let now = self.clock.now_ms();
         let outcome = self.policy.with_tx(|tx| {
             // The requests that ask: an existing pending approval, or the attempt to create.
-            let mut plans: Vec<(&Request, Planned)> = Vec::new();
-            for req in reqs {
+            let mut plans: Vec<(&Request, Planned, Option<&Picker>)> = Vec::new();
+            for (i, req) in reqs.iter().enumerate() {
                 let plan = self.plan_request(tx, task_id, req, None, thread)?;
+                let picker = pickers.get(i).and_then(Option::as_ref);
                 match plan {
                     Planned::Runs => {}
                     Planned::Denied(reason) => {
@@ -417,7 +451,19 @@ impl Broker {
                             denied: Some(reason),
                         })
                     }
-                    plan => plans.push((req, plan)),
+                    Planned::NoneAllowed(_) => {
+                        return Ok(Outcome::Refused {
+                            request: req.clone(),
+                            denied: Some(DenyReason::Default),
+                        })
+                    }
+                    Planned::New { .. } if picker.is_none() && items_request(req).is_some() => {
+                        return Ok(Outcome::Refused {
+                            request: req.clone(),
+                            denied: None,
+                        })
+                    }
+                    plan => plans.push((req, plan, picker)),
                 }
             }
             let Some(first) = plans.first().map(|p| p.0.clone()) else {
@@ -438,7 +484,7 @@ impl Broker {
             }
             let mut ids = Vec::new();
             let mut created = Vec::new();
-            for (req, plan) in plans {
+            for (req, plan, picker) in plans {
                 let id = match plan {
                     Planned::Existing(id) => id,
                     Planned::New { attempt, pin } => {
@@ -452,12 +498,15 @@ impl Broker {
                             agent_says.as_deref(),
                             &self.uses_keys(req),
                             &at,
+                            picker,
                             now,
                         )?;
                         created.push((id.clone(), req.clone()));
                         id
                     }
-                    Planned::Runs | Planned::Denied(_) => unreachable!("not kept"),
+                    Planned::Runs | Planned::Denied(_) | Planned::NoneAllowed(_) => {
+                        unreachable!("not kept")
+                    }
                 };
                 ids.push(id);
             }
@@ -568,21 +617,32 @@ impl Broker {
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
             _ => {}
         }
-        let newest: Option<(String, i64, Option<String>, bool)> = tx
+        let newest: Option<(String, i64, Option<String>, bool, bool)> = tx
             .query_row(
-                "SELECT id, attempt, answer, local_network FROM approvals \
+                "SELECT id, attempt, answer, local_network, choices IS NOT NULL FROM approvals \
                  WHERE task_id = ?1 AND request_json = ?2 \
                  ORDER BY attempt DESC LIMIT 1",
                 params![task_id, req.to_json()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
         // A deny answer to this task's approval holds for nested calls too.
-        if matches!(&newest, Some((_, _, Some(a), _)) if a == "deny") {
+        if matches!(&newest, Some((_, _, Some(a), _, _)) if a == "deny") {
             return Ok(Planned::Denied(DenyReason::Answer));
         }
+        // After a pick on this call's picker card for it, a request that still asks (it names
+        // an item the pick left out) runs on the items it names that are covered now, never
+        // on a second card (design "What an answer mints": a partial pick).
+        if matches!(&newest, Some((_, _, Some(a), _, true)) if a == "allow") {
+            let covered = self.covered_in(tx, req, leases, thread)?;
+            return Ok(if covered.is_empty() {
+                Planned::NoneAllowed(items_request(req).and_then(|i| i.named).unwrap_or_default())
+            } else {
+                Planned::Runs
+            });
+        }
         // A local hop runs on its own card's `Allow(Once)` while that lease lives.
-        if let Some((id, _, Some(_), true)) = &newest {
+        if let Some((id, _, Some(_), true, _)) = &newest {
             let live: bool = local
                 && tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM grants WHERE approval = ?1 \
@@ -597,8 +657,8 @@ impl Broker {
         }
         Ok(match newest {
             None => Planned::New { attempt: 0, pin },
-            Some((id, _, None, _)) => Planned::Existing(ApprovalId(id)),
-            Some((_, attempt, Some(_), _)) => Planned::New {
+            Some((id, _, None, _, _)) => Planned::Existing(ApprovalId(id)),
+            Some((_, attempt, Some(_), _, _)) => Planned::New {
                 attempt: attempt + 1,
                 pin,
             },
@@ -617,7 +677,9 @@ impl Broker {
     ///   for a local hop) and the call's conversation and thread.
     /// - [`Filed::Full`] when a new one would pass [`MAX_PENDING`].
     ///
-    /// `_extras` is what a new approval's card shows besides its request (Task 7's picker).
+    /// `extras` is what a new approval's card shows besides its request (a picker). A request
+    /// whose earlier pick left none of its items is [`Filed::Denied`] by default
+    /// ([`Broker::authorize_items`] finds that case first).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_approval(
         &self,
@@ -626,7 +688,7 @@ impl Broker {
         req: &Request,
         pin: Option<HopPin>,
         agent_says: Option<&str>,
-        _extras: &CardExtras,
+        extras: &CardExtras,
     ) -> Result<Filed, PolicyError> {
         let now = self.clock.now_ms();
         let task_id = call.task.as_str();
@@ -637,6 +699,7 @@ impl Broker {
                     Filed::Runs
                 }
                 Planned::Denied(reason) => Filed::Denied(reason),
+                Planned::NoneAllowed(_) => Filed::Denied(DenyReason::Default),
                 Planned::Existing(id) => Filed::Pending { id, created: false },
                 Planned::New { .. } if pending_count(tx)? + 1 > MAX_PENDING => Filed::Full,
                 Planned::New { attempt, pin } => Filed::Pending {
@@ -650,6 +713,7 @@ impl Broker {
                         agent_says,
                         &self.uses_keys(req),
                         &call.attribution(),
+                        extras.choices.as_ref(),
                         now,
                     )?,
                     created: true,
@@ -670,7 +734,37 @@ impl Broker {
     /// - `Deny`: a deny at the target's family root in that scope (`Once`: a lease, P12).
     ///
     /// A `conversation` grant carries the approval's thread; an approval with none refuses it.
+    ///
+    /// On a picker card (design "What an answer mints", P27, B34, preflight H20) an `Allow`
+    /// takes the schema's ticked items, as [`Broker::answer_picked`] does with the user's pick;
+    /// a site answer is refused; a `Deny` in any scope is a deny lease at the family root for
+    /// the call, so it never removes an item's grant (revoking is Settings' alone).
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
+        self.answer_card(id, answer, None)
+    }
+
+    /// The user's pick on picker card `id`: allows items `ids` in `scope`, each its own grant
+    /// `read <itemPath>` by prefix with the item's label (`Once`: a lease per item on the call,
+    /// with no arguments pin, P27). Refused ([`BrokerError::InvalidGrant`]) on a card without a
+    /// picker, for no item or more than the schema's `maxItems`, and for an id the schema does
+    /// not offer, a covered one included (B34: a covered item never gets a second grant).
+    /// Audited with the number of items picked.
+    pub fn answer_picked(
+        &self,
+        id: &ApprovalId,
+        scope: GrantScope,
+        ids: &[String],
+    ) -> Result<Answered, BrokerError> {
+        self.answer_card(id, ApprovalAnswer::Allow(scope), Some(ids))
+    }
+
+    /// [`Broker::answer`], or with `picked` [`Broker::answer_picked`].
+    fn answer_card(
+        &self,
+        id: &ApprovalId,
+        answer: ApprovalAnswer,
+        picked: Option<&[String]>,
+    ) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
         let (allow, site, subdomains, scope) = match answer {
             ApprovalAnswer::Allow(s) => (true, false, false, s),
@@ -688,11 +782,13 @@ impl Broker {
                 bool,
                 bool,
                 Option<String>,
+                Option<String>,
+                Option<String>,
             );
             let row: Option<Row> = tx
                 .query_row(
                     "SELECT task_id, tool, request_json, answer, local_network, \
-                     pinned_ip IS NOT NULL, thread FROM approvals WHERE id = ?1",
+                     pinned_ip IS NOT NULL, thread, choices, covered FROM approvals WHERE id = ?1",
                     [&id.0],
                     |r| {
                         Ok((
@@ -703,12 +799,29 @@ impl Broker {
                             r.get(4)?,
                             r.get(5)?,
                             r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((task_id, tool, rj, previous, local, pinned, thread)) = row else {
+            let Some((task_id, tool, rj, previous, local, pinned, thread, choices, covered)) = row
+            else {
                 return Ok(Err(BrokerError::UnknownApproval(id.0.clone())));
+            };
+            let picker = stored_picker(&id.0, choices, covered)?;
+            if picked.is_some() && picker.is_none() {
+                return Ok(Err(BrokerError::InvalidGrant(format!(
+                    "approval {} has no items to choose",
+                    id.0
+                ))));
+            }
+            // H20: a picker's Deny is a deny lease for the call whatever the scope, so one
+            // hurried Deny never removes the items the user allowed.
+            let scope = if picker.is_some() && !allow {
+                GrantScope::Once
+            } else {
+                scope
             };
             if previous.is_some() {
                 return Ok(Err(BrokerError::AlreadyAnswered(id.0.clone())));
@@ -752,6 +865,39 @@ impl Broker {
                     "{} is allowed once at a time: allow it once",
                     request.target().family_root()
                 ))));
+            }
+            if let (Some(picker), true) = (&picker, allow) {
+                if subdomains {
+                    return Ok(Err(BrokerError::InvalidGrant(format!(
+                        "approval {} cannot be allowed for its site and subdomains",
+                        id.0
+                    ))));
+                }
+                let ids: Vec<String> = match picked {
+                    Some(ids) => ids.to_vec(),
+                    None => picker.ticked().into_iter().map(str::to_owned).collect(),
+                };
+                let specs = match picked_specs(&id.0, &request, picker, &ids, scope, &thread) {
+                    Ok(specs) => specs,
+                    Err(e) => return Ok(Err(e)),
+                };
+                tx.execute(
+                    "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
+                    params![id.0, decision, scope.as_str(), now as i64],
+                )?;
+                for spec in &specs {
+                    insert_grant(tx, spec, None, now, Some(id))?;
+                }
+                return Ok(Ok((
+                    Answered {
+                        id: id.clone(),
+                        task_id,
+                        allow,
+                    },
+                    "allow",
+                    scope,
+                    Some(specs.len()),
+                )));
             }
             let target = request.target();
             let (path, matching) = if !allow {
@@ -811,9 +957,11 @@ impl Broker {
                     allow,
                 },
                 button,
+                scope,
+                None,
             )))
         })??;
-        let (answered, button) = answered;
+        let (answered, button, scope, picked) = answered;
         self.changed();
         self.answered(id);
         self.policy.record(AuditEvent {
@@ -823,7 +971,7 @@ impl Broker {
                 decision: decision.into(),
                 scope: scope.as_str().into(),
                 answer: button.into(),
-                picked: None,
+                picked,
             },
         });
         Ok(answered)
@@ -833,8 +981,8 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys, thread IS NOT NULL FROM approvals WHERE answer IS NULL \
-                 ORDER BY created_ms, rowid",
+                 pinned_ip, uses_keys, thread IS NOT NULL, choices, covered FROM approvals \
+                 WHERE answer IS NULL ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -848,12 +996,27 @@ impl Broker {
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, bool>(9)?,
+                    r.get::<_, Option<String>>(10)?,
+                    r.get::<_, Option<String>>(11)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys, threaded) =
-                    row?;
+                let (
+                    id,
+                    task_id,
+                    tool,
+                    rj,
+                    agent_says,
+                    created,
+                    local,
+                    pinned_ip,
+                    keys,
+                    threaded,
+                    choices,
+                    covered,
+                ) = row?;
                 let request = stored_request(&id, &rj)?;
+                let picker = stored_picker(&id, choices, covered)?;
                 let pinned_ip = match pinned_ip {
                     Some(ip) => Some(ip.parse::<IpAddr>().map_err(|e| {
                         PolicyError::Corrupt(format!("approval {id}'s pinned_ip: {e}"))
@@ -905,6 +1068,7 @@ impl Broker {
                     agent_says,
                     created_ms: created as u64,
                     uses_keys,
+                    picker,
                 })
             })
             .collect()
@@ -995,6 +1159,21 @@ impl ApprovalChannel {
         Ok(())
     }
 
+    /// Records a picker card's pick ([`Broker::answer_picked`]), then delivers it as
+    /// [`ApprovalChannel::answer`] does.
+    pub async fn answer_picked(
+        &self,
+        id: &ApprovalId,
+        scope: GrantScope,
+        ids: &[String],
+    ) -> Result<(), BrokerError> {
+        let answered = self.broker.answer_picked(id, scope, ids)?;
+        if let Some(deliver) = &self.deliver {
+            deliver(answered).await;
+        }
+        Ok(())
+    }
+
     /// Bulk dismiss: answers every pending approval `Deny(Once)`, so each parked call wakes
     /// and is blocked. Returns how many it dismissed.
     pub async fn dismiss_all(&self) -> Result<usize, BrokerError> {
@@ -1018,6 +1197,93 @@ impl ApprovalChannel {
 fn stored_request(id: &str, rj: &str) -> Result<Request, PolicyError> {
     Request::from_json(rj)
         .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s request: {e}")))
+}
+
+/// Approval `id`'s stored picker (`approvals.choices`, the elicitation schema, and
+/// `approvals.covered`); `None` for a card without one.
+fn stored_picker(
+    id: &str,
+    choices: Option<String>,
+    covered: Option<String>,
+) -> Result<Option<Picker>, PolicyError> {
+    let Some(choices) = choices else {
+        return Ok(None);
+    };
+    let corrupt = |what: &str, e: serde_json::Error| {
+        PolicyError::Corrupt(format!("approval {id}'s {what}: {e}"))
+    };
+    let schema: Value = serde_json::from_str(&choices).map_err(|e| corrupt("choices", e))?;
+    let covered: Vec<Covered> = match covered {
+        Some(c) => serde_json::from_str(&c).map_err(|e| corrupt("covered", e))?,
+        None => Vec::new(),
+    };
+    let title = schema
+        .pointer("/properties/items/title")
+        .and_then(Value::as_str)
+        .ok_or_else(|| PolicyError::Corrupt(format!("approval {id}'s choices have no title")))?
+        .to_owned();
+    Ok(Some(Picker {
+        title,
+        schema,
+        covered,
+    }))
+}
+
+/// The grants a pick of `ids` on approval `id`'s `picker` mints for `req`, one per item: `read
+/// <itemPath>` by prefix, allowed in `scope` (a `conversation` grant of `thread`), labelled with
+/// the item's label (B21). Each id must be offered by the schema (so not covered, B34), at
+/// least one and at most `maxItems`, none twice.
+fn picked_specs(
+    id: &str,
+    req: &Request,
+    picker: &Picker,
+    ids: &[String],
+    scope: GrantScope,
+    thread: &Option<String>,
+) -> Result<Vec<GrantSpec>, BrokerError> {
+    let invalid = |why: String| BrokerError::InvalidGrant(why);
+    if ids.is_empty() {
+        return Err(invalid("choose at least one item".into()));
+    }
+    let max = picker.max_pick();
+    if ids.len() > max {
+        return Err(invalid(format!("choose at most {max} items")));
+    }
+    let src = items_request(req)
+        .map(|i| i.src)
+        .ok_or_else(|| invalid(format!("approval {id} is not for items of a source")))?;
+    let mut specs = Vec::with_capacity(ids.len());
+    for (n, item) in ids.iter().enumerate() {
+        let shown = item.chars().take(32).collect::<String>();
+        if ids[..n].contains(item) {
+            return Err(invalid(format!("item {shown:?} is picked twice")));
+        }
+        if picker.covered.iter().any(|c| c.id == *item) {
+            return Err(invalid(format!(
+                "item {shown:?} is already allowed; to change its access, use Settings → \
+                 Permissions"
+            )));
+        }
+        let (Some((_, label)), Some(path)) = (picker.option(item), item_path(src, item)) else {
+            return Err(invalid(format!("item {shown:?} is not on approval {id}")));
+        };
+        let spec = GrantSpec {
+            verb: req.verb(),
+            path,
+            matching: Match::Prefix,
+            mode: Mode::Allow,
+            scope,
+            conversation: (scope == GrantScope::Conversation)
+                .then(|| thread.clone())
+                .flatten(),
+            label: Some(label),
+        };
+        if scope != GrantScope::Once {
+            validate_spec(&spec)?;
+        }
+        specs.push(spec);
+    }
+    Ok(specs)
 }
 
 /// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
@@ -1269,14 +1535,24 @@ impl Broker {
                 }
             }
         }
+        let pickers = self
+            .gate_pickers(&args.task_id, thread.as_deref(), &reqs)
+            .map_err(|e| format!("CapabilityDenied: {e}"))?;
+        let pickers = match pickers {
+            Ok(p) => p,
+            // The call ends here (design "When it appears" step 3), with the typed error as
+            // the refusal's text: no card.
+            Err(e) => return Ok(json!({ "verdict": "invalid", "detail": e.to_host_error() })),
+        };
         let verdict = self
-            .gate(
+            .gate_with(
                 &args.task_id,
                 conversation.as_deref(),
                 thread.as_deref(),
                 &args.tool,
                 &reqs,
                 args.agent_says,
+                &pickers,
             )
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
@@ -1293,6 +1569,43 @@ impl Broker {
         })
     }
 
+    /// The card pickers of a gate's requests (P9; design "When it appears"): for each request on
+    /// a source with choices that would file a new card, its picker ([`Broker::picker_for`],
+    /// the choices call to Kotlin), made before the gate's transaction; `None` for every other
+    /// request. The inner `Err` is the typed error that ends the call with no card: Android's
+    /// permission off, an empty or broken list, or (after this call's pick left out every item
+    /// a request names) `none_allowed`. Blocks: `broker_check` runs on the blocking pool.
+    fn gate_pickers(
+        &self,
+        task_id: &str,
+        thread: Option<&str>,
+        reqs: &[Request],
+    ) -> Result<Result<Vec<Option<Picker>>, crate::device::DeviceError>, PolicyError> {
+        let mut out = Vec::with_capacity(reqs.len());
+        for req in reqs {
+            if items_request(req).is_none() {
+                out.push(None);
+                continue;
+            }
+            let plan = self
+                .policy
+                .with_tx(|tx| self.plan_request(tx, task_id, req, None, thread))?;
+            match plan {
+                Planned::New { .. } => {
+                    match self.picker_for(req, Leases::OfCall(task_id), thread) {
+                        Ok(p) => out.push(Some(p)),
+                        Err(e) => return Ok(Err(e)),
+                    }
+                }
+                Planned::NoneAllowed(items) => {
+                    return Ok(Err(crate::device::DeviceError::NoneAllowed { items }))
+                }
+                _ => out.push(None),
+            }
+        }
+        Ok(Ok(out))
+    }
+
     /// Test-only: one `broker_check` host call with arguments `json`, as the runtime's gate
     /// sends it.
     #[cfg(feature = "test-hooks")]
@@ -1307,8 +1620,13 @@ impl Broker {
         let mut t = HostTable::new();
         let b = self.clone();
         let check: HostFn = json_host_fn(move |json: String| {
-            let res = b.check_json(&json).map(|v| v.to_string());
-            async move { res }
+            let b = b.clone();
+            // On the blocking pool: a picker's choices call reaches Kotlin (P9).
+            async move {
+                tokio::task::spawn_blocking(move || b.check_json(&json).map(|v| v.to_string()))
+                    .await
+                    .map_err(|e| format!("CapabilityDenied: the gate task failed: {e}"))?
+            }
         });
         t.insert("broker_check".into(), check);
         let b = self.clone();

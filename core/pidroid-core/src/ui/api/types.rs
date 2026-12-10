@@ -338,6 +338,36 @@ pub struct UiApproval {
     /// Rust's line for [`UiApproval::uses_keys`], shown under the request fields; `None`
     /// without keys.
     pub keys_note: Option<String>,
+    /// A picker card's heading (design "The generic picker"); `None` on every other card.
+    pub choices_title: Option<String>,
+    /// A picker card's items to choose from, in Rust's order, the ones `ticked` shown checked;
+    /// answered by `answer_picked_approval`. Empty on every other card.
+    pub choices: Vec<UiChoice>,
+    /// A picker card's items already allowed: shown ticked and disabled with their scope
+    /// (B34: the card only adds; access is removed in Settings → Permissions). Empty on every
+    /// other card.
+    pub covered: Vec<UiCovered>,
+}
+
+/// One item on a picker card: Rust's own list of the source's items (one line, cut and
+/// stripped of control characters before it reaches a card), never the agent's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiChoice {
+    /// The item's id, which an answer names.
+    pub id: String,
+    pub title: String,
+    /// Whether the card shows it checked at first (a plain Allow takes these).
+    pub ticked: bool,
+}
+
+/// An item a grant already covers, on a picker card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCovered {
+    pub id: String,
+    pub title: String,
+    /// Rust's text for the covering grant: `Allowed · Always`, `Allowed · 1 hour`, `Allowed ·
+    /// This conversation`.
+    pub scope: String,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.

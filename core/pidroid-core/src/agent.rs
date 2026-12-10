@@ -3534,8 +3534,17 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     Ok(parts)
 }
 
-/// What a runtime's `device_call` works with, over its VFS `vfs`.
+/// What a runtime's `device_call` works with, over its VFS `vfs`. The broker lists a choices
+/// source's items for its picker through the same device (P9).
 fn device_host(settings: &Settings, vfs: &Arc<Vfs>) -> DeviceHost {
+    if let Some(device) = &settings.device {
+        settings
+            .broker
+            .set_choices(Arc::new(crate::device::choices::DeviceChoices {
+                device: device.clone(),
+                sources: crate::device::decl::sources(),
+            }));
+    }
     DeviceHost {
         device: settings.device.clone(),
         broker: settings.broker.clone(),

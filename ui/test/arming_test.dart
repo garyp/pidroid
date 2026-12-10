@@ -71,6 +71,9 @@ UiApproval resent(UiApproval a, {String? what}) => UiApproval(
   domainLabel: a.domainLabel,
   usesKeys: [...a.usesKeys],
   keysNote: a.keysNote,
+  choicesTitle: a.choicesTitle,
+  choices: [...a.choices],
+  covered: [...a.covered],
 );
 
 void main() {

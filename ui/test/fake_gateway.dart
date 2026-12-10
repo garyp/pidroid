@@ -517,6 +517,16 @@ class FakeGateway implements Gateway {
   );
 
   @override
+  Future<void> answerPickedApproval(
+    String id, {
+    required UiScope scope,
+    required List<String> ids,
+  }) => _call(
+    'answerPickedApproval($id, scope: ${scope.name}, ids: ${ids.join(',')})',
+    null,
+  );
+
+  @override
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
 
   @override

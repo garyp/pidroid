@@ -1205,6 +1205,34 @@ impl App {
         res
     }
 
+    /// Answers picker card `id` with the user's pick ([`ApprovalChannel::answer_picked`]):
+    /// allows items `ids` for `scope`, one grant each, then delivers the answer to the parked
+    /// call. Reopens and resumes a closed agent as [`App::answer_approval`] does.
+    ///
+    /// [`ApprovalChannel::answer_picked`]: crate::broker::ApprovalChannel::answer_picked
+    pub async fn answer_picked_approval(
+        &self,
+        id: &str,
+        scope: GrantScope,
+        ids: Vec<String>,
+    ) -> Result<(), AppError> {
+        let (slot, reopened) = self.slot_reopened().await;
+        let res = match self.running(&slot) {
+            Ok(agent) => Ok(agent
+                .approvals()
+                .answer_picked(&ApprovalId(id.to_owned()), scope, &ids)
+                .await?),
+            Err(e) => Err(e),
+        };
+        drop(slot);
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        res
+    }
+
     async fn answer_approval_in(
         &self,
         slot: &Option<Agent>,

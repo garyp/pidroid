@@ -952,3 +952,72 @@ async fn sign_in_notice_goes_with_its_need() {
     assert_eq!(open, [0, 0, 0, 1], "{names:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Task 7: a picker card's view: the picker's title, its uncovered items with the ticked ones,
+/// and the covered ones with their scope text; every other card has none.
+#[tokio::test]
+async fn approval_view_has_picker() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.device = Some(Arc::new(RecordingDevice::default().with_source(
+        "/device/test-items",
+        |_, _| {
+            json!({"items": [
+                {"id": "1", "name": "Alpha", "group": "Work", "visible": true},
+                {"id": "2", "name": "Beta", "visible": true},
+                {"id": "3", "name": "Gamma", "visible": false},
+            ]})
+            .to_string()
+        },
+    )));
+    let (app, _) = running_with(cfg).await;
+    app.with_agent(async |a| {
+        a.grants()
+            .set(GrantSpec {
+                verb: Verb::Read,
+                path: path::parse("/device/test-items/1").unwrap(),
+                matching: Match::Prefix,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                label: None,
+            })
+            .unwrap();
+        let req = json!({"verb": "read", "path": "/device/test-items",
+                         "args": {"op": "items", "items": ["1", "2"]}});
+        let v = common::gate(a, "t1", json!([req])).await;
+        assert_eq!(v["verdict"], "ask", "{v}");
+    })
+    .await
+    .unwrap();
+    let card = one_approval(&app).await.approvals[0].clone();
+    assert_eq!(card.choices_title.as_deref(), Some("Items it may read"));
+    let choices: Vec<(&str, &str, bool)> = card
+        .choices
+        .iter()
+        .map(|c| (c.id.as_str(), c.title.as_str(), c.ticked))
+        .collect();
+    assert_eq!(choices, [("2", "Beta", true), ("3", "Gamma", false)]);
+    let covered: Vec<(&str, &str, &str)> = card
+        .covered
+        .iter()
+        .map(|c| (c.id.as_str(), c.title.as_str(), c.scope.as_str()))
+        .collect();
+    assert_eq!(covered, [("1", "Alpha · Work", "Allowed · Always")]);
+    within(
+        "answer",
+        app.answer_picked_approval(&card.id, GrantScope::Always, vec!["3".into()]),
+    )
+    .await
+    .unwrap();
+    let labels: Vec<Option<String>> = app
+        .grants()
+        .await
+        .unwrap()
+        .iter()
+        .map(|g| g.label.clone())
+        .collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

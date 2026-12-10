@@ -30,3 +30,19 @@ Future<void> answerApproval({
   scope: scope,
   reach: reach,
 );
+
+/// Answers picker card `id` with the user's pick: allows the items `ids` (ids the card's
+/// `choices` offer) for `scope`, each its own grant (`Once`: for this call only). `invalid` for
+/// a card without a picker, no item, more than the card allows, or an id it does not offer (a
+/// covered item included); a second answer is `already_answered`. A plain Allow on the card
+/// takes its ticked items ([`answer_approval`]); Deny is [`answer_approval`] with `allow`
+/// false.
+Future<void> answerPickedApproval({
+  required String id,
+  required UiScope scope,
+  required List<String> ids,
+}) => RustLib.instance.api.crateUiApiApprovalAnswerPickedApproval(
+  id: id,
+  scope: scope,
+  ids: ids,
+);

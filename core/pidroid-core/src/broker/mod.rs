@@ -49,6 +49,7 @@ pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
 use path::{Match, Root};
 pub use request::{Request, RequestError};
 
+use crate::device::decl;
 use crate::egress::EgressError;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
@@ -107,9 +108,110 @@ const MAX_ABORT_ID: usize = 64;
 pub const MAX_CAPABILITY_NOTICES: usize = 50;
 
 /// What a card shows besides its request, stored with it when it is filed
-/// ([`Broker::file_approval`]). Nothing yet: a source's picker comes with its card (Task 7).
+/// ([`Broker::file_approval`]).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CardExtras {}
+pub(crate) struct CardExtras {
+    /// The picker of a request on a source with choices (design "The generic picker"); `None`
+    /// on every other card.
+    pub choices: Option<Picker>,
+}
+
+/// One item a source with choices lists for its picker, as Rust's own call to the source's
+/// choices op found it (design "The generic picker"; [`ChoiceSource`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// The item's id (a decimal id), which its grant path names.
+    pub id: String,
+    /// The option's title on the card: `<label> · <detail>` or `<label>`, or the id when both
+    /// are empty (Values "Option title"); one line, cut, card-safe.
+    pub title: String,
+    /// The label part alone, which an item grant carries as its `label` (B21); the id when it
+    /// is empty.
+    pub label: String,
+    /// Whether the declaration's `preselect` rule ticks it by default.
+    pub preselected: bool,
+}
+
+/// Lists the items of a source with choices by calling its choices op on the device
+/// ([`crate::device::choices::DeviceChoices`]). Blocks; called on a blocking thread.
+pub trait ChoiceSource: Send + Sync {
+    /// The items of source `source` (its root, `/device/<name>`). `Err` holds the failure as a
+    /// device error's host text ([`crate::device::DeviceError::to_host_error`]).
+    fn list(&self, source: &str) -> Result<Vec<Choice>, String>;
+}
+
+/// A picker card's choices (design "The data format"): an MCP form-elicitation request schema
+/// with one multi-select property `items` of the uncovered items (B13), and the covered items
+/// beside it, which the card shows ticked and disabled (B34). Rust writes every string.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Picker {
+    /// The picker's heading (the declaration's `choices.title`), also the schema's
+    /// `items.title`.
+    pub title: String,
+    /// The elicitation schema ([`crate::device::choices::elicitation_schema`]).
+    pub schema: serde_json::Value,
+    pub covered: Vec<Covered>,
+}
+
+/// An item an allow grant already covers, listed on a picker card beside its schema.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Covered {
+    pub id: String,
+    /// The option's title, as in the schema.
+    pub title: String,
+    /// The covering grant's scope as the card says it: `Allowed · Always`, `Allowed · 1 hour`,
+    /// `Allowed · This conversation` (Copy), or `Allowed · Once` for this call's own lease.
+    pub scope: String,
+}
+
+impl Picker {
+    /// The ids the schema offers (its `items.anyOf` consts), in order.
+    pub fn offered(&self) -> Vec<&str> {
+        self.schema
+            .pointer("/properties/items/items/anyOf")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| o.get("const").and_then(serde_json::Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The ids the schema ticks by default (its `items.default`).
+    pub fn ticked(&self) -> Vec<&str> {
+        self.schema
+            .pointer("/properties/items/default")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// The most items one answer may pick (the schema's `items.maxItems`).
+    pub fn max_pick(&self) -> usize {
+        self.schema
+            .pointer("/properties/items/maxItems")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
+    }
+
+    /// Offered item `id`'s option title and grant label, when the schema offers it.
+    pub fn option(&self, id: &str) -> Option<(String, String)> {
+        let opts = self
+            .schema
+            .pointer("/properties/items/items/anyOf")?
+            .as_array()?;
+        let o = opts
+            .iter()
+            .find(|o| o.get("const").and_then(serde_json::Value::as_str) == Some(id))?;
+        let title = o.get("title")?.as_str()?.to_owned();
+        let label = o
+            .get(crate::device::choices::LABEL_KEY)
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(|| title.clone(), str::to_owned);
+        Some((title, label))
+    }
+}
 
 /// What [`Broker::grant_from_notice`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +239,8 @@ pub struct Broker {
     aborts: Mutex<Aborts>,
     /// The runtime is closing ([`Broker::set_closing`]): an aborted wait keeps its card.
     closing: AtomicBool,
+    /// What lists a choices source's items for its picker ([`Broker::set_choices`], P9).
+    choices: std::sync::RwLock<Option<Arc<dyn ChoiceSource>>>,
 }
 
 /// Abort id → switch, and the ids aborted before their host call registered.
@@ -282,7 +386,14 @@ impl Broker {
             waiting: watch::Sender::new(Vec::new()),
             aborts: Mutex::default(),
             closing: AtomicBool::new(false),
+            choices: std::sync::RwLock::default(),
         })
+    }
+
+    /// Sets what lists a choices source's items (P9): the agent's device, set when it builds
+    /// the device host. Until it is set, a request that needs a picker fails `unsupported`.
+    pub fn set_choices(&self, source: Arc<dyn ChoiceSource>) {
+        *self.choices.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// Sets the tools of MCP server `server` that its last `tools/list` answer marked
@@ -523,8 +634,162 @@ impl Broker {
                 Err(AskPass::Wait(id)) => {
                     self.wait_or_abort(&id, &mut aborted).await?;
                     may_file = false;
+                    if extras.choices.is_some() {
+                        let b = self.clone();
+                        let (req, call) = (req.clone(), call.map(str::to_owned));
+                        let picked = blocking(move || b.picked_items(&id, &req, call.as_deref()))
+                            .await
+                            .map_err(CapabilityError::Denied)?;
+                        if picked.is_some() {
+                            return Ok(Authorized { grant_id: None });
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// [`Broker::ask_until`] for a request on a source with choices (design "The generic
+    /// picker"): a card it files carries `picker` ([`Broker::picker_for`]). Its answer
+    /// ([`Broker::answer_picked`], or a plain Allow of the ticked items) mints one grant per
+    /// item. After a pick the request may still ask (a partial pick): it is authorized then,
+    /// and runs on the items it names that are covered now ([`Broker::covered_items`], which
+    /// the caller reads; none is `none_allowed`).
+    pub async fn ask_with_choices(
+        self: &Arc<Self>,
+        req: &Request,
+        ext: Option<&str>,
+        call: Option<&str>,
+        abort: Option<&str>,
+        picker: Picker,
+    ) -> Result<Authorized, CapabilityError> {
+        let aborted = self.watch_abort(abort);
+        let extras = CardExtras {
+            choices: Some(picker),
+        };
+        self.ask_watching(req, ext, call, None, aborted, extras)
+            .await
+    }
+
+    /// After picker card `id` was answered: when request `req` of call `call` still asks (a
+    /// partial pick, or a pick of other items) and the answer was an allow, the items it names
+    /// that are covered now (the answer's item grants intersected with the request, and any
+    /// named item covered before), which may be none. `None` when the request is decided
+    /// without it (allowed, or denied: a deny still wins), or the card was not answered allow.
+    fn picked_items(
+        &self,
+        id: &ApprovalId,
+        req: &Request,
+        call: Option<&str>,
+    ) -> Option<Vec<String>> {
+        let live = call.and_then(|t| self.lease_call(t))?;
+        if !matches!(self.decide(req, Some(&live), None), Err(None)) {
+            return None;
+        }
+        let picked = self.policy.with_tx(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT answer = 'allow' AND choices IS NOT NULL FROM approvals WHERE id = ?1",
+                    [&id.0],
+                    |r| r.get::<_, Option<bool>>(0),
+                )
+                .optional()?
+                .flatten())
+        });
+        match picked {
+            Ok(Some(true)) => self.covered_items(req, Some(&live)).ok(),
+            Ok(_) => None,
+            Err(e) => {
+                log::error!(target: "pidroid::broker", "reading a picker answer failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Step 2 of the device flow for request `req` on a source with choices, of the call `call`
+    /// names (design "Host functions" 2, "When it appears"): allowed, it runs on the items
+    /// covered now; a deny is refused; with no live call it is `CapabilityRequired` (and no
+    /// notice: the picker is the only way to grant it, P19); a picker this call answered allow
+    /// for exactly `req` (at its gate) runs it on what is covered now; otherwise Rust lists the
+    /// choices, asks on a picker card ([`Broker::ask_with_choices`]) and runs on the items
+    /// covered after the answer. No item left is `none_allowed` with the named items.
+    pub(crate) async fn authorize_items(
+        self: &Arc<Self>,
+        req: &Request,
+        ext: Option<&str>,
+        call: Option<&str>,
+        abort: Option<&str>,
+    ) -> ItemsAuth {
+        use crate::device::DeviceError;
+        let pass = {
+            let b = self.clone();
+            let (req, ext, call) = (req.clone(), ext.map(str::to_owned), call.map(str::to_owned));
+            blocking(move || b.items_pass(&req, ext.as_deref(), call.as_deref())).await
+        };
+        let picker = match pass {
+            Err(e) => return ItemsAuth::Failed(DeviceError::failed(&e)),
+            Ok(Err(done)) => return done,
+            Ok(Ok(picker)) => picker,
+        };
+        if let Err(e) = self.ask_with_choices(req, ext, call, abort, picker).await {
+            return ItemsAuth::Refused(e);
+        }
+        let b = self.clone();
+        let (req, call) = (req.clone(), call.map(str::to_owned));
+        blocking(move || {
+            let live = call.as_deref().and_then(|t| b.lease_call(t));
+            b.items_now(&req, live.as_ref())
+        })
+        .await
+        .unwrap_or_else(|e| ItemsAuth::Failed(DeviceError::failed(&e)))
+    }
+
+    /// The first, blocking part of [`Broker::authorize_items`]: `Ok` with the picker to ask on,
+    /// or `Err` with the outcome.
+    fn items_pass(
+        &self,
+        req: &Request,
+        ext: Option<&str>,
+        call: Option<&str>,
+    ) -> Result<Picker, ItemsAuth> {
+        let live = call.and_then(|t| self.lease_call(t));
+        match self.decide(req, live.as_ref(), None) {
+            Ok(_) => return Err(self.items_now(req, live.as_ref())),
+            Err(Some(reason)) => {
+                return Err(ItemsAuth::Refused(self.refusal(
+                    req,
+                    Some(reason),
+                    ext,
+                    live.as_ref(),
+                )))
+            }
+            Err(None) => {}
+        }
+        let Some(live) = live else {
+            return Err(ItemsAuth::Refused(self.refusal(req, None, ext, None)));
+        };
+        match self
+            .policy
+            .with_tx(|tx| answered_picker(tx, &live.task, req))
+        {
+            Ok(true) => return Err(self.items_now(req, Some(&live))),
+            Ok(false) => {}
+            Err(e) => return Err(ItemsAuth::Failed(crate::device::DeviceError::failed(&e.to_string()))),
+        }
+        self.picker_for(req, Leases::Opened(&live.task), live.thread.as_deref())
+            .map_err(ItemsAuth::Failed)
+    }
+
+    /// The items `req` of `call` runs on now ([`Broker::covered_items`]); none is
+    /// `none_allowed` with the items it names.
+    fn items_now(&self, req: &Request, call: Option<&LiveCall>) -> ItemsAuth {
+        use crate::device::DeviceError;
+        match self.covered_items(req, call) {
+            Ok(ids) if ids.is_empty() => ItemsAuth::Failed(DeviceError::NoneAllowed {
+                items: items_request(req).and_then(|i| i.named).unwrap_or_default(),
+            }),
+            Ok(ids) => ItemsAuth::Runs(ids),
+            Err(e) => ItemsAuth::Failed(DeviceError::failed(&e.to_string())),
         }
     }
 
@@ -994,6 +1259,9 @@ impl Broker {
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
+        if let Some(items) = items_request(req).filter(|i| i.items_op) {
+            return self.evaluate_items(c, req, &items, leases, thread, pinned, default);
+        }
         let decided = |pinned: bool| -> Result<Option<Grant>, PolicyError> {
             let live = grants::request_grants(c, req, self.clock.now_ms(), leases, thread)?;
             Ok(grants::decide(&live, req, pinned, thread).cloned())
@@ -1015,6 +1283,258 @@ impl Broker {
         Ok(match grant {
             Some(g) => (g.mode, Some(g)),
             None => (default, None),
+        })
+    }
+
+    /// [`Broker::evaluate`] for a request on an items op of a source with choices (design "The
+    /// generic picker"; B19, B20): naming items, it is allowed when every item's path is
+    /// (`read <itemPath>`), denied when one is; naming none (a directory read), a deny or allow
+    /// at the source root decides, else it is allowed when at least one item of the source is
+    /// covered. Otherwise an ask grant or `default` decides.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_items(
+        &self,
+        c: &Connection,
+        req: &Request,
+        items: &ItemsRequest,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+        pinned: bool,
+        default: Mode,
+    ) -> Result<(Mode, Option<Grant>), PolicyError> {
+        let at = |target: &path::ResourcePath| self.decide_item(c, req, target, leases, thread, pinned);
+        let Some(named) = &items.named else {
+            let root = at(req.target())?;
+            if root.as_ref().is_some_and(|g| g.mode != Mode::Ask) {
+                let g = root.expect("checked");
+                return Ok((g.mode, Some(g)));
+            }
+            let covered = self.covered_below(c, req, items.src, leases, thread, pinned)?;
+            if let Some((_, g)) = covered.into_iter().next() {
+                return Ok((Mode::Allow, Some(g)));
+            }
+            return Ok(match root {
+                Some(g) => (Mode::Ask, Some(g)),
+                None => (default, None),
+            });
+        };
+        let mut decided = Vec::with_capacity(named.len());
+        for id in named {
+            let Some(p) = item_path(items.src, id) else {
+                return Ok((Mode::Deny, None));
+            };
+            decided.push(at(&p)?);
+        }
+        if let Some(g) = decided.iter().flatten().find(|g| g.mode == Mode::Deny) {
+            return Ok((Mode::Deny, Some(g.clone())));
+        }
+        if decided
+            .iter()
+            .all(|g| g.as_ref().is_some_and(|g| g.mode == Mode::Allow))
+        {
+            return Ok((Mode::Allow, decided.into_iter().next().flatten()));
+        }
+        Ok(
+            match decided.into_iter().flatten().find(|g| g.mode == Mode::Ask) {
+                Some(g) => (Mode::Ask, Some(g)),
+                None => (default, None),
+            },
+        )
+    }
+
+    /// The grant that decides `req` at `target` (an item path, or the source root), counting
+    /// the lasting grants of `thread` and the leases `leases` selects.
+    fn decide_item(
+        &self,
+        c: &Connection,
+        req: &Request,
+        target: &path::ResourcePath,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+        pinned: bool,
+    ) -> Result<Option<Grant>, PolicyError> {
+        let live = grants::live_grants(
+            c,
+            req.verb(),
+            &target.candidate_prefixes(),
+            self.clock.now_ms(),
+            leases,
+            thread,
+        )?;
+        Ok(grants::decide_at(&live, req, target, pinned, thread).cloned())
+    }
+
+    /// The items of `src` an allow grant covers for `req` (a grant of an item path itself, live
+    /// for `thread` and `leases`), each once with the newest-first grant that covers it, in id
+    /// order (ids are decimal: shorter first). A deny at the source root is the caller's to
+    /// check.
+    fn covered_below(
+        &self,
+        c: &Connection,
+        req: &Request,
+        src: &decl::Source,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+        pinned: bool,
+    ) -> Result<Vec<(String, Grant)>, PolicyError> {
+        let live =
+            grants::live_grants_below(c, req.verb(), req.path(), self.clock.now_ms(), leases, thread)?;
+        let mut out: Vec<(String, Grant)> = Vec::new();
+        for g in live.into_iter().rev() {
+            if g.mode != Mode::Allow || !g.applies_at(req, &g.path, pinned, thread) {
+                continue;
+            }
+            let Some(id) = decl::item_of(src, &g.path) else {
+                continue;
+            };
+            if item_path(src, &id).as_ref() != Some(&g.path) || out.iter().any(|(i, _)| *i == id) {
+                continue;
+            }
+            out.push((id, g));
+        }
+        out.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+        Ok(out)
+    }
+
+    /// The items request `req` of the call `call` runs on now (design "Host functions" step 5,
+    /// B20): the ids it names that an allow grant covers, in its order, each once; or, naming
+    /// none, every covered item of its source. Empty for a request on no source with choices.
+    pub(crate) fn covered_items(
+        &self,
+        req: &Request,
+        call: Option<&LiveCall>,
+    ) -> Result<Vec<String>, PolicyError> {
+        let leases = call.map_or(Leases::None, |c| Leases::Opened(&c.task));
+        let thread = call.and_then(|c| c.thread.as_deref());
+        self.policy
+            .with_tx(|tx| self.covered_in(tx, req, leases, thread))
+    }
+
+    /// [`Broker::covered_items`] in `c`, for the leases `leases` selects.
+    fn covered_in(
+        &self,
+        c: &Connection,
+        req: &Request,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+    ) -> Result<Vec<String>, PolicyError> {
+        let Some(items) = items_request(req) else {
+            return Ok(Vec::new());
+        };
+        let Some(named) = &items.named else {
+            let root = self.decide_item(c, req, req.path(), leases, thread, false)?;
+            if root.is_some_and(|g| g.mode == Mode::Deny) {
+                return Ok(Vec::new());
+            }
+            let covered = self.covered_below(c, req, items.src, leases, thread, false)?;
+            return Ok(covered.into_iter().map(|(id, _)| id).collect());
+        };
+        let mut out: Vec<String> = Vec::new();
+        for id in named {
+            if out.contains(id) {
+                continue;
+            }
+            let Some(p) = item_path(items.src, id) else {
+                continue;
+            };
+            let g = self.decide_item(c, req, &p, leases, thread, false)?;
+            if g.is_some_and(|g| g.mode == Mode::Allow) {
+                out.push(id.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The picker card of request `req` on a source with choices, for the call whose leases
+    /// `leases` selects, attributed to `thread` (design "The generic picker", "When it
+    /// appears"): the source's items from Rust's own call to its choices op ([`ChoiceSource`],
+    /// on the caller's blocking thread), those an allow covers listed beside the schema with
+    /// their scope (B34), the rest in the schema; the named uncovered items ticked, or with none
+    /// named the preselected ones. The choices call is neither rate-counted nor audited
+    /// (preflight H19). Fails with the source's typed error: Android's permission off
+    /// (`permission_off`, which files its notice once a local day), `unsupported` without a
+    /// device or for an empty list (P31), `device_error` for a reply that breaks its contract,
+    /// and `none_allowed` with the named items when nothing on the list is left to pick.
+    pub(crate) fn picker_for(
+        &self,
+        req: &Request,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+    ) -> Result<Picker, crate::device::DeviceError> {
+        use crate::device::DeviceError;
+        let items = items_request(req).ok_or_else(|| DeviceError::Unsupported {
+            source: req.path().to_string(),
+        })?;
+        let src = items.src;
+        let choices = src.choices.as_ref().expect("a source with choices");
+        let lister = self
+            .choices
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let unsupported = || DeviceError::Unsupported {
+            source: src.path.clone(),
+        };
+        let listed = lister.ok_or_else(unsupported)?.list(&src.path).map_err(|text| {
+            let e = DeviceError::from_host_error(&text).unwrap_or_else(|| DeviceError::failed(&text));
+            if matches!(e, DeviceError::PermissionOff { .. }) {
+                self.notice_permission_off(src);
+            }
+            e
+        })?;
+        if listed.is_empty() {
+            return Err(unsupported());
+        }
+        let decided = self.policy.with_tx(|tx| {
+            listed
+                .iter()
+                .map(|ch| {
+                    Ok(match item_path(src, &ch.id) {
+                        Some(p) => self
+                            .decide_item(tx, req, &p, leases, thread, false)?
+                            .filter(|g| g.mode == Mode::Allow),
+                        None => None,
+                    })
+                })
+                .collect::<Result<Vec<Option<Grant>>, PolicyError>>()
+        });
+        let decided = decided.map_err(|e| DeviceError::failed(&e.to_string()))?;
+        let mut covered = Vec::new();
+        let mut uncovered = Vec::new();
+        for (ch, grant) in listed.into_iter().zip(decided) {
+            match grant {
+                Some(g) => covered.push(Covered {
+                    id: ch.id,
+                    title: ch.title,
+                    scope: covered_scope(g.scope).to_owned(),
+                }),
+                None => uncovered.push(ch),
+            }
+        }
+        let named = items.named.unwrap_or_default();
+        if uncovered.is_empty() {
+            return Err(DeviceError::NoneAllowed { items: named });
+        }
+        let default: Vec<String> = uncovered
+            .iter()
+            .filter(|ch| {
+                if named.is_empty() {
+                    ch.preselected
+                } else {
+                    named.contains(&ch.id)
+                }
+            })
+            .map(|ch| ch.id.clone())
+            .collect();
+        Ok(Picker {
+            title: choices.title.clone(),
+            schema: crate::device::choices::elicitation_schema(
+                &choices.title,
+                &uncovered,
+                &default,
+                choices.max_pick,
+            ),
+            covered,
         })
     }
 
@@ -1229,6 +1749,86 @@ pub(crate) fn noticeable(req: &Request) -> bool {
             .ops
             .values()
             .any(|op| matches!(op.resource, crate::device::decl::Resource::Path(_)))
+}
+
+/// What [`Broker::authorize_items`] decided.
+#[derive(Debug)]
+pub(crate) enum ItemsAuth {
+    /// Authorized: run on these items (Rust's ids, which replace the request's).
+    Runs(Vec<String>),
+    /// Refused by the broker.
+    Refused(CapabilityError),
+    /// The choices call failed, or no item is left (`none_allowed`).
+    Failed(crate::device::DeviceError),
+}
+
+/// Whether the newest approval of task `task_id` for exactly `req` is a picker card answered
+/// allow.
+pub(crate) fn answered_picker(
+    c: &Connection,
+    task_id: &str,
+    req: &Request,
+) -> Result<bool, PolicyError> {
+    Ok(c
+        .query_row(
+            "SELECT answer = 'allow' AND choices IS NOT NULL FROM approvals \
+             WHERE task_id = ?1 AND request_json = ?2 ORDER BY attempt DESC LIMIT 1",
+            rusqlite::params![task_id, req.to_json()],
+            |r| r.get::<_, Option<bool>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or(false))
+}
+
+/// A request on an op of a source with choices whose use is an item (design "The generic
+/// picker"): an items op (`items_op`), decided item by item, or a templated one, whose path is
+/// below its item (B35).
+pub(crate) struct ItemsRequest {
+    pub src: &'static decl::Source,
+    pub items_op: bool,
+    /// The item ids it names: its items argument, or its template's item; `None` when it names
+    /// none (B20: the covered items are meant).
+    pub named: Option<Vec<String>>,
+}
+
+/// [`ItemsRequest`] of `req`; `None` for any other request.
+pub(crate) fn items_request(req: &Request) -> Option<ItemsRequest> {
+    if req.path().root() != Root::Device {
+        return None;
+    }
+    let src = decl::sources().get(req.path().as_str())?;
+    src.choices.as_ref()?;
+    let args = serde_json::Value::Object(req.args().clone());
+    let op = src.ops.get(args.get("op")?.as_str()?)?;
+    let items_op = match op.resource {
+        decl::Resource::Items => true,
+        decl::Resource::Path(_) => false,
+        decl::Resource::Root => return None,
+    };
+    let named = decl::named_items(src, op, &args).filter(|n| !n.is_empty());
+    Some(ItemsRequest {
+        src,
+        items_op,
+        named,
+    })
+}
+
+/// The path of item `id` of `src` (its choices' `itemPath`); `None` for a source without
+/// choices or an id that makes no valid path.
+pub(crate) fn item_path(src: &decl::Source, id: &str) -> Option<path::ResourcePath> {
+    let p = path::parse(&src.choices.as_ref()?.item_path.replace("{id}", id)).ok()?;
+    (decl::item_of(src, &p).as_deref() == Some(id)).then_some(p)
+}
+
+/// How a picker card names the scope of the grant that covers an item (Copy, "Covered item").
+fn covered_scope(scope: GrantScope) -> &'static str {
+    match scope {
+        GrantScope::Always => "Allowed · Always",
+        GrantScope::OneHour => "Allowed · 1 hour",
+        GrantScope::Conversation => "Allowed · This conversation",
+        GrantScope::Once => "Allowed · Once",
+    }
 }
 
 /// The path a grant from the notice of refused `req` covers, by prefix: an `fs` request's path,

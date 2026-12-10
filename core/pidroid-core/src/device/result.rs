@@ -184,6 +184,12 @@ impl DeviceError {
         }
     }
 
+    /// The error a host-call error text ([`DeviceError::to_host_error`]) holds; `None` for any
+    /// other text.
+    pub fn from_host_error(text: &str) -> Option<Self> {
+        serde_json::from_str(text.strip_prefix("DeviceError ")?).ok()
+    }
+
     /// The host-call error text (P29): `DeviceError ` followed by the JSON `{code, …}`.
     pub fn to_host_error(&self) -> String {
         format!(

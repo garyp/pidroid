@@ -135,29 +135,60 @@ async fn entry_runs_under_item_grant() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Preflight H30: until the picker (Task 7), an uncovered request on a choices source fails
-/// `capability_required` with no card and no notice, with or without a live call.
+/// An uncovered request on a choices source never gets a plain card (H30, Task 7): with no
+/// live call it fails `capability_required` with no card, no notice and no Kotlin call; with
+/// one, Rust lists the items and asks on a picker card (here denied, so `capability_denied`).
 #[tokio::test]
 async fn uncovered_item_needs_picker() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedServer::start(vec![]).await;
-    let (cfg, device, _) = config(dir.path(), &model, entry_reply);
+    let (cfg, device, _) = config(dir.path(), &model, |op, args| match op {
+        "list" => r#"{"items":[{"id":"3","name":"Three","visible":true}]}"#.into(),
+        _ => entry_reply(op, args),
+    });
     let agent = granted(cfg).await;
-    let live = gate(&agent, "t1", json!([])).await;
-    let lease = live["lease"].as_str().unwrap().to_owned();
-    for call in [None, Some(lease.as_str())] {
-        let err = read(&agent, call, entry("3")).await.unwrap_err();
-        assert_eq!(
-            err,
-            DeviceError::CapabilityRequired {
-                verb: "read".into(),
-                path: "/device/test-items/3/entries/7".into()
-            }
-        );
-    }
+    let err = read(&agent, None, entry("3")).await.unwrap_err();
+    assert_eq!(
+        err,
+        DeviceError::CapabilityRequired {
+            verb: "read".into(),
+            path: "/device/test-items/3/entries/7".into()
+        }
+    );
     assert!(agent.approvals().pending().unwrap().is_empty());
     assert!(notices(&agent, NoticeKind::CapabilityRequired).is_empty());
     assert!(calls(&device).is_empty());
+    let live = gate(&agent, "t1", json!([])).await;
+    let lease = live["lease"].as_str().unwrap().to_owned();
+    let deny = async {
+        let card = within("the picker card", async {
+            loop {
+                if let Some(c) = agent.approvals().pending().unwrap().pop() {
+                    return c;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(card.picker.is_some(), "{card:?}");
+        agent
+            .approvals()
+            .answer(
+                &card.id,
+                pidroid_core::broker::ApprovalAnswer::Deny(GrantScope::Once),
+            )
+            .await
+            .unwrap();
+    };
+    let (res, ()) = tokio::join!(read(&agent, Some(&lease), entry("3")), deny);
+    assert_eq!(
+        res.unwrap_err(),
+        DeviceError::CapabilityDenied {
+            verb: "read".into(),
+            path: "/device/test-items/3/entries/7".into()
+        }
+    );
+    assert_eq!(calls(&device).len(), 1, "the list only");
     within("close", agent.close()).await.unwrap();
 }
 

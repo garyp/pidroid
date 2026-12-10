@@ -105,6 +105,8 @@ void main() {
       siteAllowed: false,
       localNetwork: false,
       usesKeys: const [],
+      choices: const [],
+      covered: const [],
     );
     await pumpInbox(
       tester,

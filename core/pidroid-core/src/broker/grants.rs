@@ -90,6 +90,18 @@ impl Grant {
     /// host call is attributed to; a `conversation` grant applies only to its own. An args pin
     /// applies only to a request with exactly that text.
     pub(crate) fn applies_to(&self, req: &Request, pinned: bool, thread: Option<&str>) -> bool {
+        self.applies_at(req, req.target(), pinned, thread)
+    }
+
+    /// [`Grant::applies_to`] with `target` in place of `req`'s target: an item path of a
+    /// request on a choices source's items op, which decides it item by item.
+    pub(crate) fn applies_at(
+        &self,
+        req: &Request,
+        target: &ResourcePath,
+        pinned: bool,
+        thread: Option<&str>,
+    ) -> bool {
         if self.verb != req.verb() {
             return false;
         }
@@ -108,7 +120,7 @@ impl Grant {
         {
             return false;
         }
-        path::covers(&self.path, self.matching, req.target())
+        path::covers(&self.path, self.matching, target)
     }
 
     /// Whether this is a lease: a `once` grant (an approval minted it).
@@ -257,20 +269,65 @@ pub(crate) fn live_grants(
     leases: Leases<'_>,
     thread: Option<&str>,
 ) -> Result<Vec<Grant>, PolicyError> {
+    let paths = serde_json::to_string(paths).expect("strings serialize");
+    live_where(
+        c,
+        "path IN (SELECT value FROM json_each(?2))",
+        verb,
+        paths,
+        now_ms,
+        leases,
+        thread,
+    )
+}
+
+/// [`live_grants`] of `verb` on a path strictly below `root` (`<root>/…`): the item grants of
+/// a choices source, oldest first.
+pub(crate) fn live_grants_below(
+    c: &Connection,
+    verb: Verb,
+    root: &ResourcePath,
+    now_ms: u64,
+    leases: Leases<'_>,
+    thread: Option<&str>,
+) -> Result<Vec<Grant>, PolicyError> {
+    let prefix = format!("{root}/");
+    live_where(
+        c,
+        "substr(path, 1, length(?2)) = ?2",
+        verb,
+        prefix,
+        now_ms,
+        leases,
+        thread,
+    )
+}
+
+/// The live grants of `verb` whose path passes `path_filter` (on `?2`, `path_arg`).
+fn live_where(
+    c: &Connection,
+    path_filter: &str,
+    verb: Verb,
+    path_arg: String,
+    now_ms: u64,
+    leases: Leases<'_>,
+    thread: Option<&str>,
+) -> Result<Vec<Grant>, PolicyError> {
     let (call, unopened) = match leases {
         Leases::None => (None, false),
         Leases::Opened(call) => (Some(call), false),
         Leases::OfCall(call) => (Some(call), true),
     };
-    let paths = serde_json::to_string(paths).expect("strings serialize");
     query_grants(
         c,
-        "WHERE verb = ?1 AND path IN (SELECT value FROM json_each(?2)) AND consumed = 0 \
-         AND (expires_ms IS NULL OR expires_ms > ?3) \
-         AND (scope <> 'conversation' OR conversation = ?6) \
-         AND (scope <> 'once' OR ((?5 OR expires_ms IS NOT NULL) \
-              AND approval IN (SELECT id FROM approvals WHERE task_id = ?4)))",
-        params![verb.as_str(), paths, now_ms as i64, call, unopened, thread],
+        &format!(
+            "WHERE verb = ?1 AND {path_filter} AND consumed = 0 \
+             AND (expires_ms IS NULL OR expires_ms > ?3) \
+             AND (scope <> 'conversation' OR conversation = ?6) \
+             AND (scope <> 'once' OR ((?5 OR expires_ms IS NOT NULL) \
+                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?4))) ORDER BY id"
+        ),
+        params![verb.as_str(), path_arg, now_ms as i64, call, unopened, thread],
     )
 }
 
@@ -307,10 +364,21 @@ pub(crate) fn decide<'a>(
     pinned: bool,
     thread: Option<&str>,
 ) -> Option<&'a Grant> {
+    decide_at(grants, req, req.target(), pinned, thread)
+}
+
+/// [`decide`] for `req` at `target` (an item path, [`Grant::applies_at`]).
+pub(crate) fn decide_at<'a>(
+    grants: &'a [Grant],
+    req: &Request,
+    target: &ResourcePath,
+    pinned: bool,
+    thread: Option<&str>,
+) -> Option<&'a Grant> {
     let applicable = |mode: Mode| {
         grants
             .iter()
-            .filter(move |g| g.mode == mode && g.applies_to(req, pinned, thread))
+            .filter(move |g| g.mode == mode && g.applies_at(req, target, pinned, thread))
     };
     applicable(Mode::Deny)
         .next()

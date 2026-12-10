@@ -155,7 +155,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw);
 
   @protected
+  List<UiChoice> dco_decode_list_ui_choice(dynamic raw);
+
+  @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
+
+  @protected
+  List<UiCovered> dco_decode_list_ui_covered(dynamic raw);
 
   @protected
   List<UiCustomModel> dco_decode_list_ui_custom_model(dynamic raw);
@@ -305,10 +311,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw);
 
   @protected
+  UiChoice dco_decode_ui_choice(dynamic raw);
+
+  @protected
   UiConversation dco_decode_ui_conversation(dynamic raw);
 
   @protected
   UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw);
+
+  @protected
+  UiCovered dco_decode_ui_covered(dynamic raw);
 
   @protected
   UiCustomModel dco_decode_ui_custom_model(dynamic raw);
@@ -625,9 +637,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiChoice> sse_decode_list_ui_choice(SseDeserializer deserializer);
+
+  @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<UiCovered> sse_decode_list_ui_covered(SseDeserializer deserializer);
 
   @protected
   List<UiCustomModel> sse_decode_list_ui_custom_model(
@@ -813,12 +831,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer);
 
   @protected
+  UiChoice sse_decode_ui_choice(SseDeserializer deserializer);
+
+  @protected
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
 
   @protected
   UiConversationMeta sse_decode_ui_conversation_meta(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiCovered sse_decode_ui_covered(SseDeserializer deserializer);
 
   @protected
   UiCustomModel sse_decode_ui_custom_model(SseDeserializer deserializer);
@@ -1180,8 +1204,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_choice(List<UiChoice> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_ui_conversation_meta(
     List<UiConversationMeta> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_covered(
+    List<UiCovered> self,
     SseSerializer serializer,
   );
 
@@ -1414,6 +1447,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ui_choice(UiChoice self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_conversation(
     UiConversation self,
     SseSerializer serializer,
@@ -1424,6 +1460,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiConversationMeta self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_covered(UiCovered self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_custom_model(UiCustomModel self, SseSerializer serializer);
