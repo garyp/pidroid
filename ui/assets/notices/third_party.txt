@@ -18100,7 +18100,7 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% p-retry 4.6.2 (npm, MIT)	212
 %%PIDROID-PACKAGE%% p256 0.14.0 (crate, Apache-2.0 OR MIT)	25,105
 %%PIDROID-PACKAGE%% p384 0.14.0 (crate, Apache-2.0 OR MIT)	25,213
-%%PIDROID-PACKAGE%% p521 0.14.0 (crate, Apache-2.0 OR MIT)	25,105
+%%PIDROID-PACKAGE%% p521 0.14.1 (crate, Apache-2.0 OR MIT)	25,105
 %%PIDROID-PACKAGE%% parking_lot 0.12.5 (crate, MIT OR Apache-2.0)	20,43
 %%PIDROID-PACKAGE%% parking_lot_core 0.9.12 (crate, MIT OR Apache-2.0)	20,43
 %%PIDROID-PACKAGE%% partial-json 0.1.7 (npm, MIT)	214
@@ -18185,9 +18185,9 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% self_cell 1.3.0 (crate, Apache-2.0 OR GPL-2.0-only)	35,262
 %%PIDROID-PACKAGE%% semver 1.0.28 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% seq-macro 0.3.6 (crate, MIT OR Apache-2.0)	36,24
-%%PIDROID-PACKAGE%% serde 1.0.229 (crate, MIT OR Apache-2.0)	36,24
-%%PIDROID-PACKAGE%% serde_core 1.0.229 (crate, MIT OR Apache-2.0)	36,24
-%%PIDROID-PACKAGE%% serde_derive 1.0.229 (crate, MIT OR Apache-2.0)	36,24
+%%PIDROID-PACKAGE%% serde 1.0.230 (crate, MIT OR Apache-2.0)	36,24
+%%PIDROID-PACKAGE%% serde_core 1.0.230 (crate, MIT OR Apache-2.0)	36,24
+%%PIDROID-PACKAGE%% serde_derive 1.0.230 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% serde_derive_internals 0.29.1 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% serde_json 1.0.157 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% sha2 0.11.1 (crate, MIT OR Apache-2.0)	25,263
