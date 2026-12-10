@@ -1173,8 +1173,12 @@ fn non_canonical_requests() -> Vec<(&'static str, Value)> {
             read("/net/https/com.example."),
         ),
         (
-            "net trailing dot reversed, with its URL",
-            page("/net/https/com.example./a", "https://example.com./a"),
+            "net trailing dot reversed, with the URL it spells",
+            page("/net/https/com.example./a", "https://example.com/a"),
+        ),
+        (
+            "net trailing-dot URL",
+            page("/net/https/example.com./a", "https://example.com./a"),
         ),
         ("net IDN in Unicode", read("/net/https/com.bücher/")),
         (
@@ -1231,9 +1235,15 @@ fn non_canonical_paths_refused() {
     let (_dir, b) = path_broker();
     for (n, (what, request)) in non_canonical_requests().into_iter().enumerate() {
         let p = request["path"].as_str().unwrap();
-        // The one spelling that parses: `com.example.` is a trailing-dot host of its own,
-        // written as it is (below); its URL `example.com.` is not its host.
-        if what != "net trailing dot reversed, with its URL" {
+        // Two spellings parse: `com.example.` and `example.com.` are trailing-dot hosts of their
+        // own, written as they are (below). The first is refused as not the path of the URL it
+        // spells; the second because no request takes a trailing-dot URL (`parse_http_url`).
+        let expect = match what {
+            "net trailing dot reversed, with the URL it spells" => Some("is not the path of"),
+            "net trailing-dot URL" => Some("trailing-dot host"),
+            _ => None,
+        };
+        if expect.is_none() {
             assert!(path::parse(p).is_err(), "{what}: {p} parsed");
         }
         let v = check_one(&b, &format!("t{n}"), request.clone());
@@ -1243,17 +1253,15 @@ fn non_canonical_paths_refused() {
             detail.starts_with("invalid capability request: "),
             "{what}: {detail}"
         );
+        if let Some(why) = expect {
+            assert!(detail.contains(why), "{what}: {detail}");
+        }
     }
     assert!(b.pending().unwrap().is_empty());
     assert!(b.admin().list().unwrap().is_empty());
-    assert!(b
-        .admin()
-        .list()
-        .unwrap()
-        .iter()
-        .all(|g| g.scope != pidroid_core::broker::GrantScope::Once));
 
-    // H2: the URL `https://example.com./` builds its canonical, unreversed path. The reversed
+    // H2: the path builder writes `https://example.com./` (a redirect hop's URL) unreversed,
+    // though no request takes a trailing-dot URL (the case above). The reversed
     // spelling `/net/https/com.example./` is canonical too, but for the trailing-dot host
     // `com.example.` (B3: written as it is), never for `example.com`: an origin request on it
     // asks for that host, and no grant on `example.com` covers it

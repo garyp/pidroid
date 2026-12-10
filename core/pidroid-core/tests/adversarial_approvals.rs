@@ -1005,8 +1005,14 @@ async fn invented_item_path() {
     assert!(matches!(res, Err(BrokerError::InvalidGrant(_))), "{res:?}");
     pick(&agent, &id, &["2"]).await.unwrap();
     assert!(grant_paths(&agent).iter().all(|p| !p.contains("99")));
+    // The call's pick left out the item it named: it ends `none_allowed`, with no new card.
     let v = gate(&agent, "t2", json!([entry_req("99", "1")])).await;
-    assert_ne!(v["verdict"], "allow", "{v}");
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    assert_eq!(
+        v["detail"],
+        r#"DeviceError {"code":"none_allowed","items":["99"]}"#
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
     // Kotlin never saw the invented id.
     assert!(device_calls(&device)
         .iter()

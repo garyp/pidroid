@@ -95,25 +95,7 @@ impl Probe {
         url: &str,
         answer: ApprovalAnswer,
     ) -> (Result<(String, String), String>, PendingApproval) {
-        let call = self.live_call().await;
-        let answering = async {
-            let card = within("the card", async {
-                loop {
-                    if let Some(p) = self.agent.approvals().pending().unwrap().pop() {
-                        return p;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await;
-            self.agent
-                .approvals()
-                .answer(&card.id, answer)
-                .await
-                .unwrap();
-            card
-        };
-        tokio::join!(self.get(url, Some(&call)), answering)
+        self.fetch_carded("GET", url, answer).await
     }
 
     /// A `fetch_open` of `method url` naming `call`.
@@ -287,7 +269,7 @@ async fn ssrf_forms_blocked() {
             r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
             "{url}: {r:?}"
         );
-        assert_eq!(card.request.path().family_root(), common::net(&origin));
+        assert_eq!(card.request.path().family_root(), common::net(origin));
         assert!(!card.local_network, "{url}: {card:?}");
         // A redirect hop from an allowed origin, from a hook and from a tool: the tool's card
         // is the local-network one, pinned to the address.
@@ -305,7 +287,7 @@ async fn ssrf_forms_blocked() {
             r.as_ref().is_err_and(|e| e.starts_with("CapabilityDenied")),
             "{hop}: {r:?}"
         );
-        assert_eq!(card.request.path().family_root(), common::net(&origin));
+        assert_eq!(card.request.path().family_root(), common::net(origin));
         assert!(card.local_network, "{hop}: {card:?}");
         assert!(
             card.description
