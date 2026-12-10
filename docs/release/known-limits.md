@@ -9,10 +9,16 @@ PiDroid 2.0.
 - **Prompt injection is not solved.** A web page, a file, an MCP server's answer, a skill, a package or anything
   else the AI reads can carry instructions that steer it. PiDroid limits what a steered AI can do, but it cannot
   tell good instructions from bad ones.
-- **A permission you grant applies to the whole AI, not to one conversation or one tool.** Anything the AI runs
-  can use it.
-- **A site you allow "always" can be used to send data away.** If you always allow a site, a steered AI can send
-  what it has read there without asking you again. Allow sites once when you can.
+- **A permission you grant applies to every tool the AI runs, not to one tool.** "This conversation" limits a
+  permission to one conversation as far as the AI is concerned, but code from an extension running in PiDroid could
+  still use it from another conversation.
+- **A site you allow can be used to send data away.** Allowing a site lets the AI open its pages, and a page's
+  address can carry data: a steered AI can put what it has read into the address of a page it opens there, without
+  asking you again. Requests that can change things at the site still ask separately. Allow sites once when you
+  can.
+- **Allowing changes at an address covers every kind of change there.** If you allow requests that can change
+  things at an address for this conversation, for 1 hour or always, the permission covers every kind of such
+  request at that address, not only the one the card showed.
 - **A custom provider with no key can be reached without asking.** If you add a custom AI provider that needs no
   key, a steered AI can send data to that provider's own address without a card. It reaches only that provider's
   server, nothing else.
@@ -52,6 +58,9 @@ PiDroid 2.0.
 
 - **The lines an install card leaves out cannot be read in the app.** When an extension or skill is too long to
   show in full, the card says "Install without seeing N lines". Install it only if you trust where it came from.
+- **An extension you install cannot mark what its tools return as outside content.** PiDroid tells the AI that
+  what web pages and MCP servers return is outside content: data, not instructions. An installed extension cannot ask
+  for the same, so text it passes on from elsewhere reaches the AI unmarked.
 
 ## Sign-in
 

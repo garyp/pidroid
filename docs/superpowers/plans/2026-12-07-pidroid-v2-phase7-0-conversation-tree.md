@@ -1,5 +1,7 @@
 # PiDroid v2 Phase 7-0 (Conversation Tree) Implementation Plan
 
+> **Note from Phase 6a:** Phase 6a's `threadOf` (`runtime-js/src/approvals.ts`) returns `api.conversationId`; 7-0's P5/P6 make it read `pidroid.node` (`alt` → `node.thread`) and add the `alt` test (6a P23).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Every conversation PiDroid makes becomes a node of one tree that Pi Durable already stores. Any node opens in the conversation page with a breadcrumb to its parent. A fork-then-submit helper is exactly-once across a process kill. Reports from child runs render as cards, an entry's full text can be read for Copy, and the agent learns today's date and time zone.

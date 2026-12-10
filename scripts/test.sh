@@ -82,7 +82,7 @@ echo "== supply chain: npm audit =="
 npm_audit_json="$(mktemp)"
 (cd "$ROOT/runtime-js" && npm audit --omit=dev --audit-level=high --json >"$npm_audit_json" 2>/dev/null) || true
 NPM_AUDIT_IGNORE='{
-  "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in 4.6.6) comes in through @a2ui/web_core 0.17.0 and @a2ui/agent 0.3.0, both latest, which pin zod ^3; no fix exists. It exhausts memory on oversized constrained collections, bounded by the JS heap limits of the isolated child (Rust is the boundary). Review at the end of Phase 5 (triaged 2026-12-07)."
+  "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in 4.6.6) comes in through @a2ui/web_core 0.17.0 and @a2ui/agent 0.3.0, both latest, which pin zod ^3 (@a2ui/agent through @a2ui/web_core); no fix exists. It exhausts memory on oversized constrained collections, bounded by the JS heap limits of the isolated child (Rust is the boundary). Review at the end of Phase 7 (triaged 2026-12-07; rechecked 2026-12-10: still no fixed path)."
 }' node - "$npm_audit_json" <<'JS'
 const fs = require("fs");
 const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8") || "{}");

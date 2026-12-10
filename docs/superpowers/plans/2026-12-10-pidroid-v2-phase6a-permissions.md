@@ -601,8 +601,8 @@ This task changes the request shape on the wire, so Rust, the runtime and the ma
 
 ## Entry record
 
-- Mid-phase run (Task 9): *to be filled.*
-- Phase end (Task 13): *to be filled.*
+- Mid-phase run (Task 9): 2026-12-10, run.cloud API 36, at `cd87be0` (record `c116e97`). `ui` 40 of 40 (failed=0, expected=40) in 17m01s with the build, all 22 drives OK, longest gap 36 s, J3, J8b, J23, J32, J48 and J49 among the passes on the path model (J32, J48 and J49 expecting the untrusted-content frame, `8abc827`), cards 19 shown and 19 answered, J17 `Requests: 109 of 500`. `all` 49 of 49 (failed=0) in 4m16s, `handlers_match_declarations` on its first device run, `kill_resume_via_alarm` kill to answered 18,926 ms. `PIDROID_REQUIRE_AUDIT=1 scripts/test.sh` passed in 27m42s with the Flutter and Android steps: runtime-js 342, no-hooks lib 227, workspace 2091 passed (6 skipped), remote-runtime 139 passed (2 skipped), Flutter 509. Fixes first: notices for jsonschema (`0c773a5`), serde 1.0.230 and p521 0.14.1 (`b151829`), rustfmt of `frb_hidden` modules (`8eb5c91`), the journeys' frame (`8abc827`), `pidroid-cli` on verbs and paths (`cd87be0`); two load-only flakes recorded, not fixed.
+- Phase end (Task 13): 2026-12-10, run.cloud API 36, at `9f2fb07` plus Task 13's Step 0 edits (no code). `PIDROID_REQUIRE_AUDIT=1 scripts/test.sh` passed in 23m10s with the Flutter and Android steps: runtime-js 342, no-hooks lib 227, workspace 2102 passed (6 skipped), remote-runtime 148 passed (2 skipped), Flutter 524, audits checked, `gen-notices --check` current. `ui` 41 of 41 (failed=0, expected=41) in 17m13s with the build, all 22 drives OK, longest gap 37 s, J3, J8b, J23, J32, J47, J48, J49 and J50 (`allow_for_this_conversation`, first device run) among the passes, cards 22 shown and 22 answered, J17 `Requests: 117 of 500`. `all` 49 of 49 (failed=0) in 4m19s, `handlers_match_declarations` and `kill_resume_via_alarm` (kill to answered 18,947 ms) among them. `perf` 6 of 6, `bootMs` medians: source 1,053.5, bytecode 868.0, preinstalled 506.2 ms (Phase 5: 1,078.9, 879.1, 513.8). No failure or flake; `runcloud android list --json` `[]`. Records: the [rulings file](2026-12-10-pidroid-v2-phase6a-permissions-rulings.md).
 
 ## Known gaps after Phase 6a
 
@@ -614,6 +614,7 @@ The design's limits, plus:
 - **Two `device`/`net` requests that differ only in argument key order are one request** (P3).
 - **The untrusted frame is a nudge, declared by the tool's own code** (design "Prompt injection" 3): an extension can leave the trait off.
 - **`share`, `notify` and `open_url` still answer in text** until 6b's generated wrappers (P30).
+- **Installed extensions cannot declare `untrustedContent`, nor use `declareCapabilities`** (Task 8 ruling): `declareToolTraits` and `declareCapabilities` live in `runtime-js/src/approvals.ts`, which only built-ins import, so an installed extension relaying third-party text is unframed and declares its requests only through `pidroid.capabilities` (Known limits, "Extensions and skills"). Revisit with extension isolation.
 
 ## Self-review
 
@@ -665,3 +666,7 @@ The design's limits, plus:
   9. An empty choices list has no defined outcome (P31).
   10. The frame's hook runs before `fit-images`, `image-budget` and `stamp`, which may change `output` after it (P33).
   11. The design's typed errors name no transport over the host-call boundary (P29).
+  12. The `.` label boundary let a domain grant cover a trailing-dot host, a different registrable name (H2, as corrected in Task 11).
+  13. A lasting picker Deny (P12) would be a deny grant at the family root, revoking covered items, against B34 (H20).
+  14. P32's closed `shown.json` contradicts "the result schema describes, it does not filter" (H6).
+  15. "The 6a/6b line" lists flow steps "1–6 and 8", while "The result contract" (step 7) is 6a (H26).
