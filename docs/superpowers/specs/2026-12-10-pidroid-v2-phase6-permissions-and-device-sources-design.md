@@ -13,7 +13,7 @@
 - **Amended 2026-12-10** after a builder check and the owner's answers: picker answers only add (B34); no grants
   below item paths (B35); "This conversation" is the user-visible thread (B36, B37); the 6a/6b line (B38); empty URL
   segments (B39); lasting `call` grants on `net` cover every method (owner decision 13, B4 amended); calendar data
-  passes through in full (owner decision 15, B27 and B29 amended, B40).
+  passes through in full except sync-adapter plumbing (owner decision 15, B27 and B29 amended, B40 amended).
 - **Code cited at** `9392444` (branch `claude/fervent-cannon-lvas0s`). `CORE` = `core/pidroid-core/src`,
   `RJS` = `runtime-js/src`, `KT` = `ui/android/app/src/main/java/app/pidroid`.
 - **Spec:** [architecture design](2026-11-24-pidroid-v2-architecture-design.md) §7.3 (boundary, capability table,
@@ -889,6 +889,7 @@ type Source = {
     noticeText: string;              // the Inbox notice, once a day
   };
   ratePerHour?: number;              // a rolling-hour window per source (HourWindow)
+  excludeColumns?: string[];         // row fields never passed: exact names, or prefixes ending in "*" (B40)
   choices?: {                        // the generic picker
     op: string;                      // the read op that lists items, e.g. "list"
     itemsArg: string;                // the argument naming chosen items, e.g. "calendars"
@@ -943,7 +944,10 @@ type FieldKind =                                                 // every kind m
 types and meanings (for the generated wrapper's types and docs) and which one is the `item`. Rust type-checks the
 declared fields; a field Kotlin sends that the schema does not declare **passes through** with its JSON type
 (string, number, boolean, null, or a list or object of those), so a column Android adds later reaches the agent
-without a declaration change. Row strings have no length caps and no rewriting (no `one_line`/`multi_line`): nothing
+without a declaration change. The one exception is the source's `excludeColumns` ([B40](#builders-calls)): Kotlin's
+no-projection mapping leaves those columns out of every row (nested lists included), and Rust drops any that still
+arrive, before type checks and the fit. Row strings have no length caps and no rewriting (no `one_line`/`multi_line`):
+nothing
 is cut per field and no card-unsafe characters are stripped; text goes to the model JSON-escaped, as Android stored
 it. The only limits are generic and per op: `maxRows`, `replyBytes` and `answerBytes` (with `truncated`), and the
 source's `ratePerHour`. Caps stay on **arguments** (`text` args keep `max`) and on **card text**: cutting and
@@ -1152,7 +1156,7 @@ Ops:
 
 | Op | Args | Rules | Resource | Rows |
 |---|---|---|---|---|
-| `list` | `askUser?` (bool) | — | items (directory read) | `calendars`: every `Calendars` column ([B40](#builders-calls)); described: `id` item, `name`, `account`, `color`, `primary`, `access` enum (owner, editor, reader, free_busy), `visible`, `timeZone`; plus `notAllowed` (a count) |
+| `list` | `askUser?` (bool) | — | items (directory read) | `calendars`: every `Calendars` column but `excludeColumns` ([B40](#builders-calls)); described: `id` item, `name`, `account`, `color`, `primary`, `access` enum (owner, editor, reader, free_busy), `visible`, `timeZone`; plus `notAllowed` (a count) |
 | `events` | `from` when, `to` when, `calendars?` items ≤ 50, `limit?` int 1–200 (50) | range(from, to, 366 days) | items | `events`: per occurrence, every `Instances` column and every `Events` column of its event; described: `eventId` id, `calendarId` item, `begin`/`end` when or `start`/`endExclusive` date, `allDay`, `title`, `description`, `location`, `availability` enum, `accessLevel` enum, `status` enum, `organizer`, `timeZone`, `endTimeZone`, `rrule`, `rdate`, `exrule`, `exdate`, `customAppUri` |
 | `search` | `query` text 1–200 card-safe, `from?`, `to?` (default now to +90 days), `calendars?`, `limit?` | range when both given | items | as `events` |
 | `event` | `calendarId` id, `eventId` id, `begin` when | — | `/device/calendar/{calendarId}/events/{eventId}` | one row: as `events`, plus `attendees` (every `Attendees` row and column: name, email, relationship, type, status, identity, id namespace), `reminders` (every `Reminders` row: minutes, method) and `extendedProperties` (every `ExtendedProperties` row: name, value); no length caps |
@@ -1166,13 +1170,18 @@ Decisions in this table:
 - **`event` names its calendar** ([B26](#builders-calls)). Rows from `events` and `search` carry `calendarId`, so
   the agent has it. Kotlin queries by event id **and** calendar id; Rust drops a row whose calendar differs.
 - **Full pass-through** (decisions 2 and 15, [B27](#builders-calls)). Kotlin queries with no projection (`null`, so
-  every column the provider returns) and sends each column with its cursor type (null, integer, float, string; a
+  every column the provider returns, minus the declaration's `excludeColumns`) and sends each column with its cursor
+  type (null, integer, float, string; a
   blob as base64). The column lists in the table are what the declaration **describes**, from `CalendarContract`'s
   column docs (`EventsColumns`, `Instances`, `AttendeesColumns`, `RemindersColumns`, `ExtendedPropertiesColumns`);
   they do not filter. That includes the description, location, all attendees (no 50 cap), the organizer, reminders,
   availability, status, URLs (`customAppUri`, `customAppPackage`, and any in the text), the recurrence rule and
-  dates, the event and end time zones, guest flags, colors, `uid2445`, the original-event columns of an exception,
-  and the sync-adapter columns (`sync_data1`–`10`). Android has no conference column: conference links arrive in the
+  dates, the event and end time zones, guest flags, colors, `uid2445` and the original-event columns of an exception.
+  Left out, through `excludeColumns` ([B40](#builders-calls)): sync-adapter plumbing, which is not calendar content
+  and may carry server URLs and sync tokens: `cal_sync*`, `sync_data*`, `_sync_id`, `dirty`, `mutators`, `deleted`,
+  `lastSynced`, `original_sync_id` and `canPartiallyUpdate` (the `SyncColumns`, `CalendarSyncColumns` and
+  sync-adapter-only `EventsColumns` of the `CalendarContract` reference). Account name and type are not plumbing and
+  stay ([B28](#builders-calls)). Android has no conference column: conference links arrive in the
   description, the location, `customAppUri` or an extended property, and pass through with them. Private events come
   back like any other; Task 3's private-event blanking (`PRIVATE_TITLE`, `CORE/calendar.rs` L440) goes.
 - **Recurrence:** `events` and `search` query `Instances`, never `Events`, so a weekly event shows each occurrence in
@@ -1403,6 +1412,8 @@ session.
   unchanged (no field cut, no `one_line`/`multi_line` rewriting, no card-unsafe stripping, control and bidi
   characters JSON-escaped), limit, `fit` under the header (whole rows first, then one oversized row cut as answer
   text), `truncated`, the stale note.
+- `excludeColumns`: an exact name and a `*` prefix are both removed from top-level rows and nested lists, by Rust even
+  when the reply still carries them; a column that merely contains the prefix elsewhere in its name passes.
 - Card text: picker option titles and grant labels are cut and stripped of card-unsafe characters; the same calendar
   name in a rows answer is not.
 - `policy.db` 9 refused; 10 opens; the fixture's version pinned.
@@ -1596,10 +1607,14 @@ Each: decision — why — cost if wrong.
   `…/a//b` and `…/a/`; `…/a/b` does not cover `…/a//b`. Shared vectors pin it. — Servers treat `//` as distinct, so
   collapsing it would grant a different resource than the card showed. — A grant on `…/a/b` does not cover `…/a//b`,
   which asks once more.
-- **B40. `calendar_list` passes every `Calendars` column through too,** sync-adapter columns (`cal_sync1`–`10`)
-  included. — Owner decision 15 says no calendar field allowlist; the list op is the same source. — A sync adapter's
-  private values (e.g. a server URL) reach the model provider; one declaration flag can exclude columns if the owner
-  later wants that.
+- **B40. Sync-adapter columns are left out** (amended 2026-12-10, controller's ruling, reversing the earlier "pass
+  them too"). One generic declaration field, `excludeColumns` (exact names, or prefixes ending in `*`), lists them for
+  the calendar: Calendars `cal_sync*`, Events `sync_data*`, `_sync_id`, `dirty`, `mutators`, `deleted`, `lastSynced`,
+  `original_sync_id`, `canPartiallyUpdate`, and any other column the `CalendarContract` reference marks as for sync
+  adapters or internal. Kotlin's no-projection mapping skips them in `list`, `events`, `search` and `event` rows
+  (attendees, reminders and extended properties included); Rust drops them again if they arrive. Everything else
+  passes through in full (decision 15). — They are internal plumbing, not the user's calendar data, and their
+  values can include server URLs and sync tokens. — If wrong, the agent lacks sync internals it never needs.
 
 ## Owner questions
 
