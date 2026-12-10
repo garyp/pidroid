@@ -1,5 +1,7 @@
 # PiDroid v2 Phase 6: A read-only calendar provider (design)
 
+> **Superseded (2026-12-10).** The [2026-12-10 design](../specs/2026-12-10-pidroid-v2-phase6-permissions-and-device-sources-design.md) and the [Phase 6a plan](../plans/2026-12-10-pidroid-v2-phase6a-permissions.md) replace this document; a Phase 6b plan (the calendar as a declared device source) follows. Tasks 1–4 of the calendar plan landed (`e4079e4`, `474b333`, `7cbe124`, `3a9dadf`, `9392444`) and are reworked by 6a. Kept for history.
+
 - **Date:** 2026-12-07. Drafted without owner review (`CLAUDE.md`, "Autonomy between phases"). Every open question
   has a recommended ruling under [Decisions](#decisions); items that need the owner are under
   [Owner items](#owner-items).

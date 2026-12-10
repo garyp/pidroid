@@ -1,5 +1,7 @@
 # PiDroid v2 Phase 6 (Read-only Calendar) Implementation Plan
 
+> **Superseded (2026-12-10).** The [2026-12-10 design](../specs/2026-12-10-pidroid-v2-phase6-permissions-and-device-sources-design.md) and the [Phase 6a plan](../plans/2026-12-10-pidroid-v2-phase6a-permissions.md) replace this document; a Phase 6b plan (the calendar as a declared device source) follows. Tasks 1–4 of the calendar plan landed (`e4079e4`, `474b333`, `7cbe124`, `3a9dadf`, `9392444`) and are reworked by 6a. Kept for history.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The agent answers "what is on Thursday?" from the phone's calendar through four read-only tools. The user decides on a Rust-owned card whether the agent may read and which calendars, on top of Android's `READ_CALENDAR`. Everything read comes back cut, redacted and marked as untrusted.
