@@ -8,6 +8,7 @@ import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'arming.dart';
+import 'choice_picker.dart';
 import 'keys_note.dart';
 import 'trusted_frame.dart';
 
@@ -17,9 +18,10 @@ import 'trusted_frame.dart';
 /// "The agent says". Draw it outside every agent-content box.
 ///
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
-/// page's URL, once), the agent's words, one small duration choice, the site hint on a page
-/// card, and the buttons. The duration applies to whichever Allow is tapped; Deny is Once
-/// unless the user picked a duration on this card (ruling Final I1).
+/// page's URL, once), the agent's words, a picker card's items ([ChoicePicker]), the scope
+/// chips (P15) with the selected scope's line and Rust's lasting note, the site hint on a page
+/// card, and the buttons. The scope applies to whichever Allow is tapped; Deny is Once unless
+/// the user picked a scope on this card (ruling Final I1).
 ///
 /// Its buttons are armed ([ArmedButtons]): disabled until the card has been fully on screen
 /// for [Arming.delay], and again after Rust changes what it shows. While it is on stage (its tab
@@ -29,6 +31,7 @@ class ApprovalCard extends StatefulWidget {
     super.key,
     required this.approval,
     required this.onAnswer,
+    required this.onPick,
     required this.host,
   });
 
@@ -44,38 +47,14 @@ class ApprovalCard extends StatefulWidget {
   final Future<void> Function(bool allow, UiScope scope, UiReach reach)
   onAnswer;
 
-  @override
-  State<ApprovalCard> createState() => _ApprovalCardState();
-}
-
-class _ApprovalCardState extends State<ApprovalCard> {
-  /// The duration every Allow on this card gives.
-  late UiScope _scope;
-
-  /// The user picked a duration on this card: Deny gives [_scope] too. Until then Deny is
-  /// Once, so one tap never blocks a site or capability for longer than this request (the
-  /// 1-hour preselect, D1, is for Allow only).
-  bool _picked = false;
-
-  /// An answer is in flight or has been given; every button stays disabled.
-  bool _busy = false;
-  String? _error;
-
-  /// A page card: "Allow page" and "Allow site" (Rust's `siteAllowed`, never on a
-  /// local-network hop).
-  static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
-
-  /// A local-network hop (Rust's `localNetwork`) is allowed once or denied: Rust refuses any
-  /// other answer. A page card starts at 1 hour (owner, D1); any other card at Once when it
-  /// takes Once.
-  static UiScope _defaultScope(UiApproval a) {
-    if (a.localNetwork) return UiScope.once;
-    if (_page(a)) return UiScope.oneHour;
-    return a.onceAllowed ? UiScope.once : UiScope.oneHour;
-  }
+  /// Allow on a picker card (`approval.choicesTitle` set): allows the ticked items [ids] (ids
+  /// of `approval.choices`, never a covered one) for [scope] (`answerPickedApproval`). Deny
+  /// on a picker card is [onAnswer]. Errors as [onAnswer].
+  final Future<void> Function(UiScope scope, List<String> ids) onPick;
 
   /// What the card shows, as Rust sent it ([ArmedButtons.contentKey]): every field the card
-  /// draws or answers by, JSON-encoded so that lists compare by value. Never a local choice.
+  /// draws or answers by, JSON-encoded so that lists compare by value. Never a local choice
+  /// (a picked scope or a tick).
   static String contentKey(UiApproval a) => jsonEncode([
     a.id,
     a.tool,
@@ -97,12 +76,77 @@ class _ApprovalCardState extends State<ApprovalCard> {
     a.domainLabel,
     a.usesKeys,
     a.keysNote,
+    a.lastingNote,
+    a.choicesTitle,
+    [
+      for (final c in a.choices) [c.id, c.title, c.ticked],
+    ],
+    [
+      for (final c in a.covered) [c.id, c.title, c.scope],
+    ],
   ]);
+
+  @override
+  State<ApprovalCard> createState() => _ApprovalCardState();
+}
+
+/// The scope chips in the design's order, with their keys (P15) and labels.
+const _scopes = [
+  (UiScope.once, 'scope-once', 'Once'),
+  (UiScope.thisConversation, 'scope-conversation', 'This conversation'),
+  (UiScope.oneHour, 'scope-1h', '1 hour'),
+  (UiScope.always, 'scope-always', 'Always'),
+];
+
+/// The line under the chips: what the selected scope means (design "Card copy", word for
+/// word).
+String _scopeHelp(UiScope scope) => switch (scope) {
+  UiScope.once => 'Only for this request.',
+  UiScope.thisConversation => 'For this conversation, until you revoke it.',
+  UiScope.oneHour => 'In every conversation, for one hour.',
+  UiScope.always => 'In every conversation, until you revoke it.',
+};
+
+class _ApprovalCardState extends State<ApprovalCard> {
+  /// The duration every Allow on this card gives.
+  late UiScope _scope;
+
+  /// The user picked a duration on this card: Deny gives [_scope] too. Until then Deny is
+  /// Once, so one tap never blocks a site or capability for longer than this request (the
+  /// 1-hour preselect, D1, is for Allow only).
+  bool _picked = false;
+
+  /// A picker card's ticked items (ids of `approval.choices`): Rust's preselected ones until
+  /// the user changes them. Local only: it never re-arms the card.
+  late Set<String> _ticked;
+
+  /// An answer is in flight or has been given; every button stays disabled.
+  bool _busy = false;
+  String? _error;
+
+  static Set<String> _defaultTicks(UiApproval a) => {
+    for (final c in a.choices)
+      if (c.ticked) c.id,
+  };
+
+  /// A page card: "Allow page" and "Allow site" (Rust's `siteAllowed`, never on a
+  /// local-network hop).
+  static bool _page(UiApproval a) => a.siteAllowed && !a.localNetwork;
+
+  /// A local-network hop (Rust's `localNetwork`) is allowed once or denied: Rust refuses any
+  /// other answer. A page card starts at 1 hour (owner, D1); any other card at Once when it
+  /// takes Once.
+  static UiScope _defaultScope(UiApproval a) {
+    if (a.localNetwork) return UiScope.once;
+    if (_page(a)) return UiScope.oneHour;
+    return a.onceAllowed ? UiScope.once : UiScope.oneHour;
+  }
 
   @override
   void initState() {
     super.initState();
     _scope = _defaultScope(widget.approval);
+    _ticked = _defaultTicks(widget.approval);
   }
 
   @override
@@ -110,6 +154,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     super.didUpdateWidget(old);
     if (old.approval.id != widget.approval.id) {
       _scope = _defaultScope(widget.approval);
+      _ticked = _defaultTicks(widget.approval);
       _picked = false;
       _busy = false;
       _error = null;
@@ -121,17 +166,45 @@ class _ApprovalCardState extends State<ApprovalCard> {
         _scope == UiScope.thisConversation) {
       _scope = _defaultScope(widget.approval);
     }
+    // Rust changed the picker's items (same card): start again from its preselection.
+    if (old.approval.id == widget.approval.id &&
+        _pickerKey(old.approval) != _pickerKey(widget.approval)) {
+      _ticked = _defaultTicks(widget.approval);
+    }
   }
 
-  Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) async {
+  /// What the picker shows: when Rust changes it, the picker starts afresh.
+  static String _pickerKey(UiApproval a) => jsonEncode([
+    a.choicesTitle,
+    [
+      for (final c in a.choices) [c.id, c.title, c.ticked],
+    ],
+    [
+      for (final c in a.covered) [c.id, c.title, c.scope],
+    ],
+  ]);
+
+  Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) => _send(() {
+    final scope = allow || _picked ? _scope : UiScope.once;
+    return widget.onAnswer(allow, scope, reach);
+  });
+
+  /// Allow on a picker card: the ticked items, in Rust's order.
+  Future<void> _pick() => _send(
+    () => widget.onPick(_scope, [
+      for (final c in widget.approval.choices)
+        if (_ticked.contains(c.id)) c.id,
+    ]),
+  );
+
+  Future<void> _send(Future<void> Function() send) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final scope = allow || _picked ? _scope : UiScope.once;
-      await widget.onAnswer(allow, scope, reach);
+      await send();
       // Answered: the card leaves when the approval leaves the pending list.
     } on UiError catch (e) {
       if (e.code == 'already_answered' || !mounted) return;
@@ -204,7 +277,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
         (once ? a.domainLabel : null) ?? 'Allow site and subdomains';
     return ArmedButtons(
       shieldHost: widget.host,
-      contentKey: contentKey(a),
+      contentKey: ApprovalCard.contentKey(a),
       builder: (context, armed) =>
           _card(context, a, page, armed, siteLabel, domainLabel),
     );
@@ -294,47 +367,65 @@ class _ApprovalCardState extends State<ApprovalCard> {
               ],
             ),
           ),
+          if (a.choicesTitle case final title?) ...[
+            const SizedBox(height: 12),
+            ChoicePicker(
+              // A new card, or new items from Rust: the picker starts afresh, as [_ticked].
+              key: ValueKey((a.id, _pickerKey(a))),
+              title: title,
+              choices: a.choices,
+              covered: a.covered,
+              enabled: open,
+              onChanged: (ids) => setState(() => _ticked = ids),
+            ),
+          ],
           if (!a.localNetwork) ...[
             const SizedBox(height: 16),
             // One small choice, for whichever Allow is tapped (owner), and for Deny once
-            // picked.
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: SegmentedButton<UiScope>(
-                style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                segments: [
-                  if (a.onceAllowed)
-                    const ButtonSegment(
-                      value: UiScope.once,
-                      label: Text('Once'),
+            // picked. Chips wrap on a narrow phone (P15).
+            Wrap(
+              key: const ValueKey('scopes'),
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final (scope, key, text) in _scopes)
+                  // Once where the card takes it; This conversation where Rust's
+                  // `conversationAllowed` offers it (the call belongs to a thread).
+                  if ((scope != UiScope.once || a.onceAllowed) &&
+                      (scope != UiScope.thisConversation ||
+                          a.conversationAllowed))
+                    ChoiceChip(
+                      key: ValueKey(key),
+                      label: Text(text),
+                      visualDensity: VisualDensity.compact,
+                      showCheckmark: false,
+                      selected: _scope == scope,
+                      onSelected: !open
+                          ? null
+                          : (_) => setState(() {
+                              _scope = scope;
+                              _picked = true;
+                            }),
                     ),
-                  // Rust's `conversationAllowed`: the call belongs to a conversation's
-                  // thread and the card takes a lasting scope (Phase 6a; Task 10 lays the
-                  // four scopes out as chips).
-                  if (a.conversationAllowed)
-                    const ButtonSegment(
-                      value: UiScope.thisConversation,
-                      label: Text('This conversation'),
-                    ),
-                  const ButtonSegment(
-                    value: UiScope.oneHour,
-                    label: Text('1 hour'),
-                  ),
-                  const ButtonSegment(
-                    value: UiScope.always,
-                    label: Text('Always'),
-                  ),
-                ],
-                selected: {_scope},
-                showSelectedIcon: false,
-                onSelectionChanged: !open
-                    ? null
-                    : (s) => setState(() {
-                        _scope = s.single;
-                        _picked = true;
-                      }),
-              ),
+              ],
             ),
+            const SizedBox(height: 4),
+            Text(
+              _scopeHelp(_scope),
+              key: const ValueKey('scope-help'),
+              textAlign: TextAlign.end,
+              style: label,
+            ),
+            // Rust's note for a lasting `call /net` grant: it covers every request that can
+            // change things there, not only this one.
+            if (a.lastingNote case final note? when _scope != UiScope.once)
+              Text(
+                note,
+                key: const ValueKey('lasting-note'),
+                textAlign: TextAlign.end,
+                style: label,
+              ),
           ],
           if (_error case final error?) ...[
             const SizedBox(height: 8),
@@ -382,7 +473,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
                         : null,
                     child: Text(domainLabel),
                   ),
-              ] else
+              ] else if (a.choicesTitle != null)
+                // A picker card allows only with at least one new tick.
+                FilledButton(
+                  onPressed: open && _ticked.isNotEmpty ? _pick : null,
+                  child: const Text('Allow'),
+                )
+              else
                 FilledButton(
                   onPressed: open ? () => _answer(true) : null,
                   child: const Text('Allow'),

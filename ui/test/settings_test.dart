@@ -47,6 +47,7 @@ const _grant = UiGrant(
 const _secret = UiSecret(
   name: 'weather',
   origins: ['https://api.weather.test'],
+  originPaths: ['/net/https/test.weather.api/'],
   header: 'X-Api-Key',
   provider: null,
 );
@@ -230,7 +231,7 @@ void main() {
     final gateway = FakeGateway()..nextSecrets = [_secret];
     await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
     expect(find.text('weather'), findsOneWidget);
-    expect(find.textContaining('https://api.weather.test'), findsOneWidget);
+    expect(find.text('Sent only to api.weather.test'), findsOneWidget);
     await tester.tap(find.text('Remove'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
@@ -243,6 +244,42 @@ void main() {
     expect(gateway.calls, contains('removeSecret(weather)'));
   });
 
+  // P16 (design "Settings → Keys"): one line per origin, its host and, in monospace, its path.
+  testWidgets('secrets_show_origin_paths', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSecrets = [
+        const UiSecret(
+          name: 'weather',
+          origins: ['https://api.example.com', 'http://127.0.0.1:8080'],
+          originPaths: [
+            '/net/https/com.example.api/',
+            '/net/http:8080/127.0.0.1/',
+          ],
+          header: 'X-Api-Key',
+        ),
+      ];
+    await pumpPage(tester, SecretsPage(gateway: gateway, host: FakeHost()));
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    var above = y(find.text('weather'));
+    for (final (host, path) in [
+      ('api.example.com', '/net/https/com.example.api/'),
+      ('127.0.0.1:8080', '/net/http:8080/127.0.0.1/'),
+    ]) {
+      final line = find.text('Sent only to $host');
+      expect(line, findsOneWidget, reason: host);
+      expect(find.text(path), findsOneWidget, reason: path);
+      expect(
+        tester.widget<Text>(find.text(path)).style?.fontFamily,
+        'monospace',
+      );
+      expect(y(line), greaterThan(above));
+      expect(y(find.text(path)), greaterThan(y(line)));
+      above = y(find.text(path));
+    }
+    expect(find.textContaining('Sent to:'), findsNothing);
+    expect(find.textContaining('https://'), findsNothing);
+  });
+
   testWidgets('secrets_page_provider_row_text', (tester) async {
     const refusal =
         'This is the Alpha AI provider key; remove it in Settings → Providers';
@@ -251,6 +288,7 @@ void main() {
         const UiSecret(
           name: 'provider-prov-a',
           origins: [],
+          originPaths: [],
           header: 'x-api-key',
           provider: 'Alpha AI',
         ),
@@ -277,6 +315,7 @@ void main() {
         const UiSecret(
           name: 'provider-prov-a',
           origins: [],
+          originPaths: [],
           header: 'x-api-key',
           provider: 'Alpha AI',
         ),

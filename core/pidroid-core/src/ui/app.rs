@@ -1538,6 +1538,17 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", "),
                 name: b.name,
+                origin_paths: b
+                    .origins
+                    .iter()
+                    .map(|o| {
+                        url::Url::parse(o)
+                            .ok()
+                            .and_then(|u| crate::broker::path::net_origin(&u).ok())
+                            .map(|p| p.as_str().to_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
                 origins: b.origins,
             })
             .collect())

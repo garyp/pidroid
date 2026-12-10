@@ -9,8 +9,9 @@ import '../src/rust/ui/api/types.dart';
 import 'providers_page.dart';
 import 'settings_page.dart';
 
-/// Settings → Secrets: each sealed secret's name, the origins it is sent to and its header
-/// (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
+/// Settings → Secrets (the design's "Settings → Keys", P16): each sealed secret's name, each
+/// origin it is sent to (`Sent only to <host>`, with Rust's `net` path for it in monospace) and
+/// its header (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 class SecretsPage extends StatefulWidget {
@@ -96,6 +97,13 @@ class _SecretsPageState extends State<SecretsPage> {
     if (mounted) await _load();
   }
 
+  /// An origin's `host[:port]` as Rust wrote it (`https://api.example.com` →
+  /// `api.example.com`).
+  static String _host(String origin) {
+    final at = origin.indexOf('://');
+    return at < 0 ? origin : origin.substring(at + 3);
+  }
+
   @override
   Widget build(BuildContext context) {
     final secrets = _secrets;
@@ -130,11 +138,17 @@ class _SecretsPageState extends State<SecretsPage> {
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                     const SizedBox(height: 4),
-                    Text(
-                      s.origins.isEmpty
-                          ? 'Sent to: no origin'
-                          : 'Sent to: ${s.origins.join(', ')}',
-                    ),
+                    if (s.origins.isEmpty) const Text('Sent to: no origin'),
+                    for (final (i, origin) in s.origins.indexed) ...[
+                      Text('Sent only to ${_host(origin)}'),
+                      if (i < s.originPaths.length &&
+                          s.originPaths[i].isNotEmpty)
+                        Text(
+                          s.originPaths[i],
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(fontFamily: 'monospace'),
+                        ),
+                    ],
                     Text('Header: ${s.header}'),
                     Align(
                       alignment: AlignmentDirectional.centerEnd,

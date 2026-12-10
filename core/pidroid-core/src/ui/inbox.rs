@@ -6,7 +6,7 @@
 
 use crate::broker::capability::Mode;
 use crate::broker::card::{card_details, grant_sentence, grant_status};
-use crate::broker::path::{Match, Root};
+use crate::broker::path::{Match, Root, Verb};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Request};
 use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
@@ -283,6 +283,11 @@ pub(crate) fn notice_view(n: &Notice, bindings: &[SecretBinding]) -> UiNotice {
     }
 }
 
+/// The line under a `call /net/…` card's scope help while a lasting scope is picked (design
+/// "Card copy"): its grant covers every method but `GET`/`HEAD` at that path (B4).
+const LASTING_NET_CALL_NOTE: &str =
+    "This covers every kind of request that can change things at this address, not only this one.";
+
 /// The trusted card for `p`.
 pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     // Rust places the tool and the bold host, in Dart's units (UTF-16), so the UI never
@@ -316,6 +321,10 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         domain_label: p.domain_label.clone(),
         uses_keys: p.uses_keys.clone(),
         keys_note: keys_note(&p.uses_keys),
+        lasting_note: (p.request.verb() == Verb::Call
+            && p.request.path().root() == Root::Net
+            && !p.local_network)
+            .then(|| LASTING_NET_CALL_NOTE.to_owned()),
         choices_title: p.picker.as_ref().map(|k| k.title.clone()),
         choices: p.picker.as_ref().map_or_else(Vec::new, |k| {
             let ticked = k.ticked();

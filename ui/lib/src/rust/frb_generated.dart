@@ -3469,8 +3469,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 23)
-      throw Exception('unexpected arr length: expect 23 but see ${arr.length}');
+    if (arr.length != 24)
+      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -3492,9 +3492,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       domainLabel: dco_decode_opt_String(arr[17]),
       usesKeys: dco_decode_list_String(arr[18]),
       keysNote: dco_decode_opt_String(arr[19]),
-      choicesTitle: dco_decode_opt_String(arr[20]),
-      choices: dco_decode_list_ui_choice(arr[21]),
-      covered: dco_decode_list_ui_covered(arr[22]),
+      lastingNote: dco_decode_opt_String(arr[20]),
+      choicesTitle: dco_decode_opt_String(arr[21]),
+      choices: dco_decode_list_ui_choice(arr[22]),
+      covered: dco_decode_list_ui_covered(arr[23]),
     );
   }
 
@@ -4140,13 +4141,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSecret dco_decode_ui_secret(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return UiSecret(
       name: dco_decode_String(arr[0]),
       origins: dco_decode_list_String(arr[1]),
-      header: dco_decode_String(arr[2]),
-      provider: dco_decode_opt_String(arr[3]),
+      originPaths: dco_decode_list_String(arr[2]),
+      header: dco_decode_String(arr[3]),
+      provider: dco_decode_opt_String(arr[4]),
     );
   }
 
@@ -5292,6 +5294,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_domainLabel = sse_decode_opt_String(deserializer);
     var var_usesKeys = sse_decode_list_String(deserializer);
     var var_keysNote = sse_decode_opt_String(deserializer);
+    var var_lastingNote = sse_decode_opt_String(deserializer);
     var var_choicesTitle = sse_decode_opt_String(deserializer);
     var var_choices = sse_decode_list_ui_choice(deserializer);
     var var_covered = sse_decode_list_ui_covered(deserializer);
@@ -5316,6 +5319,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       domainLabel: var_domainLabel,
       usesKeys: var_usesKeys,
       keysNote: var_keysNote,
+      lastingNote: var_lastingNote,
       choicesTitle: var_choicesTitle,
       choices: var_choices,
       covered: var_covered,
@@ -6054,11 +6058,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_name = sse_decode_String(deserializer);
     var var_origins = sse_decode_list_String(deserializer);
+    var var_originPaths = sse_decode_list_String(deserializer);
     var var_header = sse_decode_String(deserializer);
     var var_provider = sse_decode_opt_String(deserializer);
     return UiSecret(
       name: var_name,
       origins: var_origins,
+      originPaths: var_originPaths,
       header: var_header,
       provider: var_provider,
     );
@@ -7293,6 +7299,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.domainLabel, serializer);
     sse_encode_list_String(self.usesKeys, serializer);
     sse_encode_opt_String(self.keysNote, serializer);
+    sse_encode_opt_String(self.lastingNote, serializer);
     sse_encode_opt_String(self.choicesTitle, serializer);
     sse_encode_list_ui_choice(self.choices, serializer);
     sse_encode_list_ui_covered(self.covered, serializer);
@@ -7802,6 +7809,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.name, serializer);
     sse_encode_list_String(self.origins, serializer);
+    sse_encode_list_String(self.originPaths, serializer);
     sse_encode_String(self.header, serializer);
     sse_encode_opt_String(self.provider, serializer);
   }

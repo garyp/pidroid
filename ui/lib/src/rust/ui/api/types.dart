@@ -189,6 +189,11 @@ class UiApproval {
   /// without keys.
   final String? keysNote;
 
+  /// Rust's line the card adds under the scope help line while a lasting scope (This
+  /// conversation, 1 hour, Always) is picked: a lasting `call /net/…` grant covers every
+  /// method but `GET`/`HEAD` at its path (design "Card copy", B4). `None` on every other card.
+  final String? lastingNote;
+
   /// A picker card's heading (design "The generic picker"); `None` on every other card.
   final String? choicesTitle;
 
@@ -222,6 +227,7 @@ class UiApproval {
     this.domainLabel,
     required this.usesKeys,
     this.keysNote,
+    this.lastingNote,
     this.choicesTitle,
     required this.choices,
     required this.covered,
@@ -249,6 +255,7 @@ class UiApproval {
       domainLabel.hashCode ^
       usesKeys.hashCode ^
       keysNote.hashCode ^
+      lastingNote.hashCode ^
       choicesTitle.hashCode ^
       choices.hashCode ^
       covered.hashCode;
@@ -278,6 +285,7 @@ class UiApproval {
           domainLabel == other.domainLabel &&
           usesKeys == other.usesKeys &&
           keysNote == other.keysNote &&
+          lastingNote == other.lastingNote &&
           choicesTitle == other.choicesTitle &&
           choices == other.choices &&
           covered == other.covered;
@@ -2096,6 +2104,11 @@ enum UiScope {
 class UiSecret {
   final String name;
   final List<String> origins;
+
+  /// Each of [`UiSecret::origins`]' `net` origin path (`/net/https/com.example.api/`), in the
+  /// same order, shown in monospace under "Sent only to `<host>`" (P16). Empty text for an
+  /// origin Rust cannot write as a path (never for a stored binding).
+  final List<String> originPaths;
   final String header;
 
   /// Set for a provider's key (`provider-<id>`): the provider's display name, from the
@@ -2105,13 +2118,18 @@ class UiSecret {
   const UiSecret({
     required this.name,
     required this.origins,
+    required this.originPaths,
     required this.header,
     this.provider,
   });
 
   @override
   int get hashCode =>
-      name.hashCode ^ origins.hashCode ^ header.hashCode ^ provider.hashCode;
+      name.hashCode ^
+      origins.hashCode ^
+      originPaths.hashCode ^
+      header.hashCode ^
+      provider.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2120,6 +2138,7 @@ class UiSecret {
           runtimeType == other.runtimeType &&
           name == other.name &&
           origins == other.origins &&
+          originPaths == other.originPaths &&
           header == other.header &&
           provider == other.provider;
 }

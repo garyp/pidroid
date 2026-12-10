@@ -41,6 +41,7 @@ Future<void> pumpLive(
               approval: a,
               host: host,
               onAnswer: (allow, scope, reach) async => answers?.add(allow),
+              onPick: (_, _) async {},
             ),
           ),
         ),
@@ -71,6 +72,7 @@ UiApproval resent(UiApproval a, {String? what}) => UiApproval(
   domainLabel: a.domainLabel,
   usesKeys: [...a.usesKeys],
   keysNote: a.keysNote,
+  lastingNote: a.lastingNote,
   choicesTitle: a.choicesTitle,
   choices: [...a.choices],
   covered: [...a.covered],
@@ -179,6 +181,7 @@ void main() {
                   approval: fsApproval(),
                   host: FakeHost(),
                   onAnswer: (_, _, _) async {},
+                  onPick: (_, _) async {},
                 ),
                 const SizedBox(height: 500),
               ],
@@ -215,6 +218,7 @@ void main() {
                     approval: fsApproval(),
                     host: FakeHost(),
                     onAnswer: (_, _, _) async {},
+                    onPick: (_, _) async {},
                   ),
                 ),
               ],
@@ -250,6 +254,7 @@ void main() {
       approval: fsApproval(id: id),
       host: host,
       onAnswer: (_, _, _) async {},
+      onPick: (_, _) async {},
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -379,6 +384,7 @@ void main() {
                     approval: fsApproval(),
                     host: host,
                     onAnswer: (_, _, _) async {},
+                    onPick: (_, _) async {},
                   ),
                 ),
               ],
@@ -445,6 +451,7 @@ void main() {
                 approval: fsApproval(),
                 host: FakeHost(),
                 onAnswer: (_, _, _) async {},
+                onPick: (_, _) async {},
               ),
             ),
           ),
@@ -486,17 +493,16 @@ void main() {
   // Ruling (review M6): the duration choice is closed until the card arms too.
   testWidgets('duration_selector_disabled_before_arming', (tester) async {
     await pumpLive(tester, ValueNotifier(fsApproval()), host: FakeHost());
-    SegmentedButton<UiScope> durations() =>
-        tester.widget<SegmentedButton<UiScope>>(
-          find.byType(SegmentedButton<UiScope>),
-        );
-    expect(durations().onSelectionChanged, isNull);
+    ChoiceChip chip(String key) =>
+        tester.widget<ChoiceChip>(find.byKey(ValueKey(key)));
+    expect(chip('scope-always').onSelected, isNull);
     await tester.tap(find.text('Always'), warnIfMissed: false);
     await tester.pump();
-    expect(durations().selected, {UiScope.once});
+    expect(chip('scope-once').selected, isTrue);
+    expect(chip('scope-always').selected, isFalse);
     await tester.pump(Arming.delay);
     await tester.pump();
-    expect(durations().onSelectionChanged, isNotNull);
+    expect(chip('scope-always').onSelected, isNotNull);
   });
 
   // Ruling (review M6): a card taller than its scroll area arms once it fills it.
@@ -517,6 +523,7 @@ void main() {
                   approval: fsApproval(),
                   host: FakeHost(),
                   onAnswer: (_, _, _) async {},
+                  onPick: (_, _) async {},
                 ),
               ],
             ),

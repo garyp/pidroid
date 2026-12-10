@@ -255,6 +255,11 @@ class _ConversationPageState extends State<ConversationPage> {
               host: widget.host,
               onAnswer: (allow, scope, reach) =>
                   _answer(approval.id, allow, scope, reach),
+              onPick: (scope, ids) => _gateway.answerPickedApproval(
+                approval.id,
+                scope: scope,
+                ids: ids,
+              ),
             ),
           ),
       ],

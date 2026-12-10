@@ -740,6 +740,15 @@ class _LinkApprovalState extends State<_LinkApproval> {
     _close();
   }
 
+  Future<void> _pick(UiScope scope, List<String> ids) async {
+    await widget.gateway.answerPickedApproval(
+      widget.id,
+      scope: scope,
+      ids: ids,
+    );
+    _close();
+  }
+
   @override
   Widget build(BuildContext context) {
     final approval = _approval;
@@ -755,6 +764,7 @@ class _LinkApprovalState extends State<_LinkApproval> {
                 approval: approval,
                 host: widget.host,
                 onAnswer: _answer,
+                onPick: _pick,
               ),
       ),
     );

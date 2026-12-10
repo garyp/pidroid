@@ -3997,6 +3997,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_domainLabel = <Option<String>>::sse_decode(deserializer);
         let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
         let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
+        let mut var_lastingNote = <Option<String>>::sse_decode(deserializer);
         let mut var_choicesTitle = <Option<String>>::sse_decode(deserializer);
         let mut var_choices = <Vec<crate::ui::api::types::UiChoice>>::sse_decode(deserializer);
         let mut var_covered = <Vec<crate::ui::api::types::UiCovered>>::sse_decode(deserializer);
@@ -4021,6 +4022,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             domain_label: var_domainLabel,
             uses_keys: var_usesKeys,
             keys_note: var_keysNote,
+            lasting_note: var_lastingNote,
             choices_title: var_choicesTitle,
             choices: var_choices,
             covered: var_covered,
@@ -4873,11 +4875,13 @@ impl SseDecode for crate::ui::api::types::UiSecret {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_origins = <Vec<String>>::sse_decode(deserializer);
+        let mut var_originPaths = <Vec<String>>::sse_decode(deserializer);
         let mut var_header = <String>::sse_decode(deserializer);
         let mut var_provider = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSecret {
             name: var_name,
             origins: var_origins,
+            origin_paths: var_originPaths,
             header: var_header,
             provider: var_provider,
         };
@@ -5439,6 +5443,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.domain_label.into_into_dart().into_dart(),
             self.uses_keys.into_into_dart().into_dart(),
             self.keys_note.into_into_dart().into_dart(),
+            self.lasting_note.into_into_dart().into_dart(),
             self.choices_title.into_into_dart().into_dart(),
             self.choices.into_into_dart().into_dart(),
             self.covered.into_into_dart().into_dart(),
@@ -6533,6 +6538,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSecret {
         [
             self.name.into_into_dart().into_dart(),
             self.origins.into_into_dart().into_dart(),
+            self.origin_paths.into_into_dart().into_dart(),
             self.header.into_into_dart().into_dart(),
             self.provider.into_into_dart().into_dart(),
         ]
@@ -7653,6 +7659,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Option<String>>::sse_encode(self.domain_label, serializer);
         <Vec<String>>::sse_encode(self.uses_keys, serializer);
         <Option<String>>::sse_encode(self.keys_note, serializer);
+        <Option<String>>::sse_encode(self.lasting_note, serializer);
         <Option<String>>::sse_encode(self.choices_title, serializer);
         <Vec<crate::ui::api::types::UiChoice>>::sse_encode(self.choices, serializer);
         <Vec<crate::ui::api::types::UiCovered>>::sse_encode(self.covered, serializer);
@@ -8221,6 +8228,7 @@ impl SseEncode for crate::ui::api::types::UiSecret {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.name, serializer);
         <Vec<String>>::sse_encode(self.origins, serializer);
+        <Vec<String>>::sse_encode(self.origin_paths, serializer);
         <String>::sse_encode(self.header, serializer);
         <Option<String>>::sse_encode(self.provider, serializer);
     }

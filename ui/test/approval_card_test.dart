@@ -7,6 +7,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/choice_picker.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
@@ -18,10 +19,13 @@ typedef Answer = Future<void> Function(
   UiReach reach,
 );
 
+typedef Pick = Future<void> Function(UiScope scope, List<String> ids);
+
 Future<void> pumpCard(
   WidgetTester tester,
   UiApproval approval, {
   Answer? onAnswer,
+  Pick? onPick,
   Size size = const Size(400, 700),
   FakeHost? host,
   bool arm = true,
@@ -39,6 +43,7 @@ Future<void> pumpCard(
             approval: approval,
             host: host ?? FakeHost(),
             onAnswer: onAnswer ?? (_, _, _) async {},
+            onPick: onPick ?? (_, _) async {},
           ),
         ),
       ),
@@ -64,9 +69,110 @@ FilledButton allowButton(WidgetTester tester) =>
 OutlinedButton denyButton(WidgetTester tester) =>
     tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Deny'));
 
-/// The card's duration choice.
-SegmentedButton<UiScope> durations(WidgetTester tester) => tester
-    .widget<SegmentedButton<UiScope>>(find.byType(SegmentedButton<UiScope>));
+/// The scope chips' keys (P15), by scope.
+const scopeKeys = {
+  UiScope.once: 'scope-once',
+  UiScope.thisConversation: 'scope-conversation',
+  UiScope.oneHour: 'scope-1h',
+  UiScope.always: 'scope-always',
+};
+
+/// The card's scope chip for [scope].
+ChoiceChip scopeChip(WidgetTester tester, UiScope scope) =>
+    tester.widget<ChoiceChip>(find.byKey(ValueKey(scopeKeys[scope]!)));
+
+/// The scopes whose chips show selected.
+Set<UiScope> selectedScopes(WidgetTester tester) => {
+  for (final MapEntry(key: scope, value: key) in scopeKeys.entries)
+    if (find.byKey(ValueKey(key)).evaluate().isNotEmpty &&
+        scopeChip(tester, scope).selected)
+      scope,
+};
+
+/// The design's scope help lines ("Card copy"), word for word.
+const scopeHelp = {
+  UiScope.once: 'Only for this request.',
+  UiScope.thisConversation: 'For this conversation, until you revoke it.',
+  UiScope.oneHour: 'In every conversation, for one hour.',
+  UiScope.always: 'In every conversation, until you revoke it.',
+};
+
+const lastingNote =
+    'This covers every kind of request that can change things at this address, '
+    'not only this one.';
+
+const pickerFooter =
+    'What it reads is sent to your model provider. To remove access you already '
+    'gave, use Settings → Permissions.';
+
+/// [a] as Rust sends it with [lastingNote] set.
+UiApproval withLastingNote(UiApproval a, String? note) => UiApproval(
+  id: a.id,
+  taskId: a.taskId,
+  tool: a.tool,
+  what: a.what,
+  whatTool: a.whatTool,
+  whatToolAt: a.whatToolAt,
+  whatHost: a.whatHost,
+  whatHostAt: a.whatHostAt,
+  fields: a.fields,
+  agentSays: a.agentSays,
+  createdMs: a.createdMs,
+  onceAllowed: a.onceAllowed,
+  conversationAllowed: a.conversationAllowed,
+  siteAllowed: a.siteAllowed,
+  localNetwork: a.localNetwork,
+  domain: a.domain,
+  siteLabel: a.siteLabel,
+  domainLabel: a.domainLabel,
+  usesKeys: a.usesKeys,
+  keysNote: a.keysNote,
+  lastingNote: note,
+  choicesTitle: a.choicesTitle,
+  choices: a.choices,
+  covered: a.covered,
+);
+
+/// A picker card (Phase 6a Task 7's test source), as Rust sends it: item 1 already allowed,
+/// item 2 preselected, and an item whose device-written title reads like a button.
+UiApproval pickerApproval({
+  String id = 'apr_pick',
+  String? title = 'Items it may read',
+  List<UiChoice> choices = const [
+    UiChoice(id: '2', title: 'Beta', ticked: true),
+    UiChoice(id: '3', title: 'Allow all', ticked: false),
+  ],
+  List<UiCovered> covered = const [
+    UiCovered(id: '1', title: 'Alpha · Work', scope: 'Allowed · Always'),
+  ],
+}) => UiApproval(
+  id: id,
+  taskId: 'task_pick',
+  tool: 'items',
+  what: 'items wants to read test items',
+  whatTool: 'items',
+  whatToolAt: 0,
+  whatHostAt: 0,
+  fields: const [],
+  createdMs: 1764200000000,
+  onceAllowed: true,
+  conversationAllowed: true,
+  siteAllowed: false,
+  localNetwork: false,
+  usesKeys: const [],
+  choicesTitle: title,
+  choices: choices,
+  covered: covered,
+);
+
+/// The picker's row for [title].
+CheckboxListTile pickerRow(WidgetTester tester, String title) =>
+    tester.widget<CheckboxListTile>(
+      find.ancestor(
+        of: find.text(title),
+        matching: find.byType(CheckboxListTile),
+      ),
+    );
 
 /// How a span of the card's line is set: plain, the tool as code, or the host bold.
 enum Look { plain, code, bold }
@@ -258,6 +364,7 @@ void main() {
                 approval: netApproval(),
                 host: FakeHost(),
                 onAnswer: (_, _, _) async {},
+                onPick: (_, _) async {},
               ),
             ),
           ),
@@ -340,7 +447,9 @@ void main() {
       (true, UiScope.always, UiReach.site),
     ]);
     // The choice is small.
-    expect(durations(tester).style?.visualDensity, VisualDensity.compact);
+    for (final scope in [UiScope.once, UiScope.oneHour, UiScope.always]) {
+      expect(scopeChip(tester, scope).visualDensity, VisualDensity.compact);
+    }
   });
 
   // D1 (owner): a web page card starts at 1 hour, for every Allow; Deny stays Once unless the
@@ -360,7 +469,7 @@ void main() {
         onAnswer: (a, s, r) async => answers.add((a, s, r)),
         size: const Size(400, 1200),
       );
-      expect(durations(tester).selected, {UiScope.oneHour}, reason: label);
+      expect(selectedScopes(tester), {UiScope.oneHour}, reason: label);
       await tester.tap(inCard(find.text(label)));
       await tester.pumpAndSettle();
       expect(answers, [
@@ -417,7 +526,7 @@ void main() {
     expect(inCard(find.text('Once')), findsNothing);
     expect(inCard(find.text('1 hour')), findsOneWidget);
     expect(inCard(find.text('Always')), findsOneWidget);
-    expect(durations(tester).selected, {UiScope.oneHour});
+    expect(selectedScopes(tester), {UiScope.oneHour});
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(answered, UiScope.oneHour);
@@ -437,7 +546,7 @@ void main() {
           answers.add((allow, scope, reach)),
     );
     expect(inCard(find.text('This conversation')), findsOneWidget);
-    expect(durations(tester).selected, {UiScope.once});
+    expect(selectedScopes(tester), {UiScope.once});
     await tester.tap(inCard(find.text('This conversation')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Allow'));
@@ -455,7 +564,7 @@ void main() {
     expect(inCard(find.text(localWhat)), findsOneWidget);
     expect(whatSpans(tester, localWhat).last, ('192.168.1.10', Look.bold));
     // No durations and no site: only "Allow once" and "Deny".
-    expect(find.byType(SegmentedButton<UiScope>), findsNothing);
+    expect(find.byType(ChoiceChip), findsNothing);
     expect(inCard(find.textContaining('Allow site')), findsNothing);
     expect(inCard(find.text('Allow page')), findsNothing);
     expect(inCard(find.textContaining('Site options')), findsNothing);
@@ -487,8 +596,8 @@ void main() {
     expect(inCard(find.text('Allow page')), findsOneWidget);
     expect(inCard(find.text('Allow site')), findsOneWidget);
     expect(inCard(find.textContaining('subdomains')), findsNothing);
-    expect(find.byType(SegmentedButton<UiScope>), findsOneWidget);
-    expect(durations(tester).selected, {UiScope.oneHour});
+    expect(find.byType(ChoiceChip), findsNWidgets(3));
+    expect(selectedScopes(tester), {UiScope.oneHour});
     expect(find.text('Allow once'), findsNothing);
   });
 
@@ -510,7 +619,7 @@ void main() {
     expect(inCard(find.textContaining('Allow site')), findsNothing);
     expect(inCard(find.textContaining('Site options')), findsNothing);
     // Not a page card: today's default (Once when allowed).
-    expect(durations(tester).selected, {UiScope.once});
+    expect(selectedScopes(tester), {UiScope.once});
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(answers, [(true, UiScope.once, UiReach.page)]);
@@ -566,7 +675,7 @@ void main() {
       fsApproval(),
       onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
     );
-    expect(durations(tester).selected, {UiScope.once});
+    expect(selectedScopes(tester), {UiScope.once});
     await tester.tap(find.text('Always'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Deny'));
@@ -770,5 +879,285 @@ void main() {
       find.byType(ApprovalCard),
       matchesGoldenFile('goldens/card_site_hour.png'),
     );
+  });
+
+  // P15 and design "Card copy": four chips, labels unchanged, and the selected scope's line.
+  testWidgets('four_scopes_with_help', (tester) async {
+    await pumpCard(tester, fsApproval(conversationAllowed: true));
+    for (final (scope, label) in [
+      (UiScope.once, 'Once'),
+      (UiScope.thisConversation, 'This conversation'),
+      (UiScope.oneHour, '1 hour'),
+      (UiScope.always, 'Always'),
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey(scopeKeys[scope]!)),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+    // Once is selected first; one help line, the selected scope's.
+    expect(selectedScopes(tester), {UiScope.once});
+    expect(inCard(find.text(scopeHelp[UiScope.once]!)), findsOneWidget);
+    for (final scope in [
+      UiScope.thisConversation,
+      UiScope.oneHour,
+      UiScope.always,
+      UiScope.once,
+    ]) {
+      await tester.tap(find.byKey(ValueKey(scopeKeys[scope]!)));
+      await tester.pumpAndSettle();
+      expect(selectedScopes(tester), {scope});
+      for (final MapEntry(key: other, value: help) in scopeHelp.entries) {
+        expect(
+          inCard(find.text(help)),
+          other == scope ? findsOneWidget : findsNothing,
+          reason: '$scope: $help',
+        );
+      }
+    }
+    // The help line sits under the chips, above the buttons.
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    final help = find.text(scopeHelp[UiScope.once]!);
+    expect(y(help), greaterThan(y(find.byKey(const ValueKey('scope-once')))));
+    expect(y(help), lessThan(y(find.text('Deny'))));
+  });
+
+  testWidgets('conversation_hidden_without_thread', (tester) async {
+    await pumpCard(tester, fsApproval());
+    expect(find.byKey(const ValueKey('scope-conversation')), findsNothing);
+    expect(inCard(find.text('This conversation')), findsNothing);
+    for (final key in ['scope-once', 'scope-1h', 'scope-always']) {
+      expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
+    }
+  });
+
+  // Design "Card copy": a lasting `call /net` grant covers every changing request at that
+  // address, so the card says so while a lasting scope is picked.
+  testWidgets('net_call_lasting_note', (tester) async {
+    await pumpCard(
+      tester,
+      withLastingNote(postApproval(), lastingNote),
+      size: const Size(400, 900),
+    );
+    expect(selectedScopes(tester), {UiScope.once});
+    expect(inCard(find.text(lastingNote)), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('scope-1h')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text(lastingNote)), findsOneWidget);
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(
+      y(find.text(lastingNote)),
+      greaterThan(y(find.text(scopeHelp[UiScope.oneHour]!))),
+    );
+    await tester.tap(find.byKey(const ValueKey('scope-always')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text(lastingNote)), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('scope-once')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text(lastingNote)), findsNothing);
+    // A card without Rust's note never shows it.
+    await pumpCard(tester, fsApproval(id: 'apr_fs_2'));
+    await tester.tap(find.byKey(const ValueKey('scope-always')));
+    await tester.pumpAndSettle();
+    expect(inCard(find.text(lastingNote)), findsNothing);
+  });
+
+  // P15: four chips on a 360 dp phone wrap; nothing overflows or leaves the card.
+  testWidgets('scope_chips_fit_360', (tester) async {
+    await pumpCard(
+      tester,
+      withLastingNote(fsApproval(conversationAllowed: true), lastingNote),
+      size: const Size(360, 640),
+    );
+    expect(tester.takeException(), isNull);
+    final card = tester.getRect(find.byType(ApprovalCard));
+    for (final key in scopeKeys.values) {
+      final chip = tester.getRect(find.byKey(ValueKey(key)));
+      expect(chip.left, greaterThanOrEqualTo(card.left), reason: key);
+      expect(chip.right, lessThanOrEqualTo(card.right), reason: key);
+    }
+    await tester.tap(find.byKey(const ValueKey('scope-conversation')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  // Design "The generic picker": Rust's heading, the preselected items ticked, and Allow only
+  // with at least one new tick; an option's device-written title is list text, never a button.
+  testWidgets('picker_from_schema', (tester) async {
+    await pumpCard(tester, pickerApproval(), size: const Size(400, 1200));
+    expect(inCard(find.text('Items it may read')), findsOneWidget);
+    expect(pickerRow(tester, 'Beta').value, isTrue);
+    expect(pickerRow(tester, 'Allow all').value, isFalse);
+    expect(allowButton(tester).onPressed, isNotNull);
+    expect(
+      find.ancestor(
+        of: find.text('Allow all'),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      ),
+      findsNothing,
+    );
+    // Unticking the default leaves nothing new: Allow is off; Deny stays.
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    expect(pickerRow(tester, 'Beta').value, isFalse);
+    expect(allowButton(tester).onPressed, isNull);
+    expect(denyButton(tester).onPressed, isNotNull);
+    await tester.tap(find.text('Allow all'));
+    await tester.pumpAndSettle();
+    expect(allowButton(tester).onPressed, isNotNull);
+
+    // No default: Allow starts off.
+    await pumpCard(
+      tester,
+      pickerApproval(
+        id: 'apr_pick_2',
+        choices: const [UiChoice(id: '3', title: 'Gamma', ticked: false)],
+      ),
+      size: const Size(400, 1200),
+    );
+    expect(allowButton(tester).onPressed, isNull);
+  });
+
+  // B34: covered items show ticked, with their scope, and cannot be unticked.
+  testWidgets('covered_disabled_with_scope', (tester) async {
+    await pumpCard(tester, pickerApproval(), size: const Size(400, 1200));
+    final row = pickerRow(tester, 'Alpha · Work');
+    expect(row.value, isTrue);
+    expect(row.onChanged, isNull);
+    expect(
+      find.descendant(
+        of: find.ancestor(
+          of: find.text('Alpha · Work'),
+          matching: find.byType(CheckboxListTile),
+        ),
+        matching: find.text('Allowed · Always'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Alpha · Work'));
+    await tester.pumpAndSettle();
+    expect(pickerRow(tester, 'Alpha · Work').value, isTrue);
+  });
+
+  // B34: no card copy suggests that unticking removes access; the footer's pointer to
+  // Settings is the one place that names it (the design's help lines name revoking a grant).
+  testWidgets('no_revoke_wording', (tester) async {
+    await pumpCard(tester, pickerApproval(), size: const Size(400, 1200));
+    expect(inCard(find.text(pickerFooter)), findsOneWidget);
+    bool names(String t) =>
+        t.toLowerCase().contains('remove') ||
+        t.toLowerCase().contains('revoke');
+    List<String> texts(Finder of) => [
+      for (final t in tester.widgetList<Text>(
+        find.descendant(of: of, matching: find.byType(Text)),
+      ))
+        t.data ?? t.textSpan!.toPlainText(),
+    ];
+    expect(texts(find.byType(ChoicePicker)).where(names), [pickerFooter]);
+    for (final scope in scopeKeys.keys) {
+      await tester.tap(find.byKey(ValueKey(scopeKeys[scope]!)));
+      await tester.pumpAndSettle();
+      for (final t in texts(find.byType(ApprovalCard)).where(names)) {
+        expect(
+          t == pickerFooter ||
+              t == scopeHelp[UiScope.thisConversation] ||
+              t == scopeHelp[UiScope.always],
+          isTrue,
+          reason: t,
+        );
+      }
+    }
+  });
+
+  testWidgets('picker_answer_sends_ids_and_scope', (tester) async {
+    final picks = <(UiScope, String)>[];
+    final answers = <(bool, UiScope, UiReach)>[];
+    await pumpCard(
+      tester,
+      pickerApproval(),
+      size: const Size(400, 1200),
+      onPick: (scope, ids) async => picks.add((scope, ids.join(','))),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+    );
+    await tester.tap(find.text('Allow all'));
+    await tester.tap(find.byKey(const ValueKey('scope-conversation')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
+    await tester.pumpAndSettle();
+    expect(picks, [(UiScope.thisConversation, '2,3')]);
+    expect(answers, isEmpty);
+
+    // A plain Allow takes Rust's default ids; Deny answers the card, never a pick.
+    picks.clear();
+    await pumpCard(
+      tester,
+      pickerApproval(id: 'apr_pick_2'),
+      size: const Size(400, 1200),
+      onPick: (scope, ids) async => picks.add((scope, ids.join(','))),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
+    await tester.pumpAndSettle();
+    expect(picks, [(UiScope.once, '2')]);
+    picks.clear();
+    await pumpCard(
+      tester,
+      pickerApproval(id: 'apr_pick_3'),
+      size: const Size(400, 1200),
+      onPick: (scope, ids) async => picks.add((scope, ids.join(','))),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+    );
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(picks, isEmpty);
+    expect(answers, [(false, UiScope.once, UiReach.page)]);
+  });
+
+  // W3 C2 contentKey: what Rust shows on a picker card re-arms it; a local tick does not.
+  testWidgets('content_key_includes_picker', (tester) async {
+    final base = pickerApproval();
+    final key = ApprovalCard.contentKey(base);
+    for (final (what, other) in [
+      ('lastingNote', withLastingNote(base, lastingNote)),
+      ('choicesTitle', pickerApproval(title: 'Other items')),
+      (
+        'choices',
+        pickerApproval(
+          choices: const [
+            UiChoice(id: '2', title: 'Beta', ticked: false),
+            UiChoice(id: '3', title: 'Allow all', ticked: false),
+          ],
+        ),
+      ),
+      (
+        'covered',
+        pickerApproval(
+          covered: const [
+            UiCovered(
+              id: '1',
+              title: 'Alpha · Work',
+              scope: 'Allowed · 1 hour',
+            ),
+          ],
+        ),
+      ),
+      ('conversationAllowed', fsApproval(conversationAllowed: true)),
+    ]) {
+      final against = what == 'conversationAllowed'
+          ? ApprovalCard.contentKey(fsApproval())
+          : key;
+      expect(ApprovalCard.contentKey(other), isNot(against), reason: what);
+    }
+    expect(ApprovalCard.contentKey(pickerApproval()), key);
+
+    // Ticking on the card keeps it armed.
+    await pumpCard(tester, base, size: const Size(400, 1200));
+    await tester.tap(find.text('Allow all'));
+    await tester.pump();
+    expect(allowButton(tester).onPressed, isNotNull);
   });
 }

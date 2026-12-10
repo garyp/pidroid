@@ -1021,3 +1021,100 @@ async fn approval_view_has_picker() {
     assert_eq!(labels.len(), 2, "{labels:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Task 10 (design "Card copy"): a `call /net/…` card carries Rust's lasting note, which the
+/// card shows under the scope help line when a lasting scope is picked; a page (`read`) card
+/// and an fs card carry none.
+#[tokio::test]
+async fn lasting_note_only_on_net_call() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        for (task, req) in [
+            (
+                "t1",
+                common::page_request("POST", "https://api.example.com/v1/items?x=1"),
+            ),
+            (
+                "t2",
+                common::page_request("GET", "https://www.example.com/a"),
+            ),
+            ("t3", common::fs_request("write", "/files/notes.md")),
+        ] {
+            let v = common::gate(a, task, json!([req])).await;
+            assert_eq!(v["verdict"], "ask", "{task}: {v}");
+        }
+    })
+    .await
+    .unwrap();
+    let mut inbox = app.watch_inbox();
+    let inbox = until("three approvals", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 3
+    })
+    .await;
+    let note = |task: &str| {
+        inbox
+            .approvals
+            .iter()
+            .find(|c| c.task_id == task)
+            .unwrap_or_else(|| panic!("{task}: no card"))
+            .lasting_note
+            .clone()
+    };
+    assert_eq!(
+        note("t1").as_deref(),
+        Some(
+            "This covers every kind of request that can change things at this address, not \
+             only this one."
+        )
+    );
+    assert_eq!(note("t2"), None);
+    assert_eq!(note("t3"), None);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// P16 (design "Settings → Keys"): each origin a secret is sent to has its `net` origin path,
+/// in the same order, which Settings → Secrets shows in monospace.
+#[tokio::test]
+async fn secrets_have_origin_paths() {
+    use pidroid_core::egress::{AuthSlot, SecretBinding};
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        a.secrets()
+            .set(
+                SecretBinding {
+                    name: "weather".into(),
+                    origins: vec![
+                        "https://api.example.com".into(),
+                        "http://127.0.0.1:8080".into(),
+                    ],
+                    auths: vec![AuthSlot {
+                        header: "x-api-key".into(),
+                        prefix: String::new(),
+                    }],
+                    method: "api_key".into(),
+                },
+                "weather-value",
+            )
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let secrets = app.secrets().await.unwrap();
+    let s = secrets
+        .iter()
+        .find(|s| s.name == "weather")
+        .expect("listed");
+    assert_eq!(
+        s.origins,
+        ["https://api.example.com", "http://127.0.0.1:8080"]
+    );
+    assert_eq!(
+        s.origin_paths,
+        ["/net/https/com.example.api/", "/net/http:8080/127.0.0.1/"]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}

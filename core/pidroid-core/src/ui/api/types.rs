@@ -338,6 +338,10 @@ pub struct UiApproval {
     /// Rust's line for [`UiApproval::uses_keys`], shown under the request fields; `None`
     /// without keys.
     pub keys_note: Option<String>,
+    /// Rust's line the card adds under the scope help line while a lasting scope (This
+    /// conversation, 1 hour, Always) is picked: a lasting `call /net/…` grant covers every
+    /// method but `GET`/`HEAD` at its path (design "Card copy", B4). `None` on every other card.
+    pub lasting_note: Option<String>,
     /// A picker card's heading (design "The generic picker"); `None` on every other card.
     pub choices_title: Option<String>,
     /// A picker card's items to choose from, in Rust's order, the ones `ticked` shown checked;
@@ -746,6 +750,10 @@ pub struct UiCustomModel {
 pub struct UiSecret {
     pub name: String,
     pub origins: Vec<String>,
+    /// Each of [`UiSecret::origins`]' `net` origin path (`/net/https/com.example.api/`), in the
+    /// same order, shown in monospace under "Sent only to `<host>`" (P16). Empty text for an
+    /// origin Rust cannot write as a path (never for a stored binding).
+    pub origin_paths: Vec<String>,
     pub header: String,
     /// Set for a provider's key (`provider-<id>`): the provider's display name, from the
     /// registry (trusted Rust text).

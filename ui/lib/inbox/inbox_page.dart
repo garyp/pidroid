@@ -82,6 +82,8 @@ class _InboxPageState extends State<InboxPage> {
                 scope: scope,
                 reach: reach,
               ),
+              onPick: (scope, ids) =>
+                  gateway.answerPickedApproval(a.id, scope: scope, ids: ids),
             ),
           ),
         for (final p in inbox.extensions)
