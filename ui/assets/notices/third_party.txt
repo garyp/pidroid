@@ -18018,10 +18018,14 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% json-bigint 1.0.0 (npm, MIT)	174
 %%PIDROID-PACKAGE%% json-schema-to-ts 3.1.1 (npm, MIT)	175
 %%PIDROID-PACKAGE%% jsonschema 0.61.2 (crate, MIT)	176
+%%PIDROID-PACKAGE%% jsonschema 0.65.0 (crate, MIT)	176
+%%PIDROID-PACKAGE%% jsonschema-graph 0.65.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-macros 0.61.2 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-macros-core 0.61.2 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-regex 0.61.2 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-regex 0.65.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jsonschema-value 0.61.2 (crate, MIT)	11
+%%PIDROID-PACKAGE%% jsonschema-value 0.65.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% jwa 2.0.1 (npm, MIT)	177
 %%PIDROID-PACKAGE%% jws 4.0.1 (npm, MIT)	177
 %%PIDROID-PACKAGE%% keccak 0.2.2 (crate, Apache-2.0 OR MIT)	25,178
@@ -18141,6 +18145,7 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% ref-cast 1.0.27 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% ref-cast-impl 1.0.27 (crate, MIT OR Apache-2.0)	36,24
 %%PIDROID-PACKAGE%% referencing 0.61.2 (crate, MIT)	176
+%%PIDROID-PACKAGE%% referencing 0.65.0 (crate, MIT)	176
 %%PIDROID-PACKAGE%% regex 1.13.2 (crate, MIT OR Apache-2.0)	20,56
 %%PIDROID-PACKAGE%% regex-automata 0.4.19 (crate, MIT OR Apache-2.0)	20,56
 %%PIDROID-PACKAGE%% regex-syntax 0.8.12 (crate, MIT OR Apache-2.0)	20,56
