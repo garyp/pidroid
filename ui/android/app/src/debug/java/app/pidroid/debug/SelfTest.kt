@@ -2096,7 +2096,7 @@ object SelfTest {
     private fun handlersMatchDeclarations(ctx: Ctx) {
         val declared = call("deviceSources").getJSONArray("sources").let { arr ->
             (0 until arr.length()).map { arr.getJSONObject(it) }
-                .map { it.getString("path") to it.optString("permission").ifEmpty { null } }
+                .map { it.getString("path") to (if (it.isNull("permission")) null else it.getString("permission")) }
         }
         val handled = DeviceSources.describe()
         check(declared.toSet() == handled.toSet() && declared.size == handled.size) {
