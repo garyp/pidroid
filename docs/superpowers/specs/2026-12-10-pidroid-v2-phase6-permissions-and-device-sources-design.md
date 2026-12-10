@@ -12,7 +12,8 @@
   line between them is under [The 6a/6b line](#the-6a6b-line).
 - **Amended 2026-12-10** after a builder check and the owner's answers: picker answers only add (B34); no grants
   below item paths (B35); "This conversation" is the user-visible thread (B36, B37); the 6a/6b line (B38); empty URL
-  segments (B39); lasting `call` grants on `net` cover every method (owner decision 13, B4 amended).
+  segments (B39); lasting `call` grants on `net` cover every method (owner decision 13, B4 amended); calendar data
+  passes through in full (owner decision 15, B27 and B29 amended, B40).
 - **Code cited at** `9392444` (branch `claude/fervent-cannon-lvas0s`). `CORE` = `core/pidroid-core/src`,
   `RJS` = `runtime-js/src`, `KT` = `ui/android/app/src/main/java/app/pidroid`.
 - **Spec:** [architecture design](2026-11-24-pidroid-v2-architecture-design.md) §7.3 (boundary, capability table,
@@ -130,6 +131,12 @@ Recorded here because these are binding and this document must stand alone. They
     "Your call above sounds good for now, but we might want to revisit this later when we work on subagents and know
     more about how they'll be implemented." See [Conversation attribution](#conversation-attribution) and
     [Later](#later).
+15. **Calendar data passes through in full** (owner, 2026-12-10): "Why are you doing any kind of filtering on events
+    details? I think it'd be better to just pass them through in full." Every column Android's `CalendarContract`
+    exposes for the event and its instance goes to the agent, with all attendees, reminders and extended properties.
+    No calendar field allowlist and no per-field cap. Only the generic declaration-level limits stay (answer size
+    with `truncated`, the row cap, the rate), because they protect the model's context and the device, not privacy.
+    See [The calendar source](#the-calendar-source) and [B27](#builders-calls).
 
 ## Goals
 
@@ -314,7 +321,7 @@ helpers move first, per the [disposition](#disposition-of-the-landed-tasks-14)),
 `answer_calendar_approval`, `UiCalendarChoice`, `calendar_scoped`, `CalendarAccessOff`, `AuditKind::CalendarRead` (as
 `DeviceRead`, generic), and the gate's calendar deny.
 
-**6b adds:** `device_read`; the `rows` result kind (row type-check, cuts, `fit`, the untrusted header, `truncated`,
+**6b adds:** `device_read`; the `rows` result kind (row type-check, `fit`, the untrusted header, `truncated`,
 stale notes); typed JS wrapper generation (`RJS/generated/device-sources.ts`), with `share`, `notify` and `open`
 moved onto it; the calendar source (its declaration, Kotlin `CalendarSource`, all-day and time-zone handling);
 Settings → Device access and the `requestPermission` Pigeon method; the calendar extension; the 6b journeys.
@@ -616,7 +623,8 @@ Durable's and Rust's, never in a tool argument. A manipulated model therefore ca
 **What it does not hold against.** All conversations share one JS runtime. Malicious extension code can send another
 `conversationId` or `threadId` to the gate, rewrite a `pidroid.node`, or present another live call's lease token
 (tokens live in a JS map, `RJS/approvals.ts` L121–L140). Until extension isolation, conversation scope is a boundary
-against the model, not against extension code. The same limit already applies to leases (exploration §5, "a lease is usable by any JS while
+against the model, not against extension code. The same limit already applies to leases (exploration §5, "a lease is
+usable by any JS while
 it lives").
 
 Rust does **not** cross-check the reported conversation against Durable's `tasks.conversation_id` in `harness.db`:
@@ -845,7 +853,8 @@ For the builder's orientation, not a task list.
 - Device ([The 6a/6b line](#the-6a6b-line)): `core/schema/device-sources.json` (share, notify, open) and its schema;
   `device-sources.test.json` under `test-hooks`; `CORE/device.rs` the generic `device_call` flow; argument kinds and
   choice mapping moved out of `CORE/calendar.rs`, which is deleted; `Device` keyed by source and op;
-  `KT/core/HostBridge.kt` and `KT/device/DeviceProvider.kt` the dispatcher and three handlers; `RJS/pidroid/device.ts` on the new shape.
+  `KT/core/HostBridge.kt` and `KT/device/DeviceProvider.kt` the dispatcher and three handlers; `RJS/pidroid/device.ts`
+  on the new shape.
 - Thread attribution: `threadOf` in `RJS/approvals.ts`, `threadId` beside `conversationId` on `broker_check` and
   `ensureBound` ([Conversation attribution](#conversation-attribution)).
 
@@ -918,17 +927,28 @@ type ArgKind =
 
 type ResultKind =
   | { kind: "rows"; key: string; row: Record<string, FieldKind>; limitArg?: string; maxRows: number;
-      answerBytes: number }
+      answerBytes: number }   // row describes the fields; it does not filter them (below)
   | { kind: "file"; maxBytes: number; mimes: string[] }         // specified; not built in 6b
   | { kind: "ack"; values: string[] };                          // e.g. shown: "activity" | "notification"
 
-type FieldKind =
-  | { kind: "line" | "text"; cut: number; required?: boolean }   // line: line breaks become spaces
+type FieldKind =                                                 // every kind may carry `about`: one line for docs
+  | { kind: "string"; required?: boolean }                        // no cap, no rewriting: the answer cap bounds it
   | { kind: "when" | "date" | "bool" | "int" | "id"; required?: boolean }
   | { kind: "item"; required: true }                              // the row's item id; rows outside the grant are dropped
-  | { kind: "enum"; map: Record<string, string> }
-  | { kind: "list"; max: number; row: Record<string, FieldKind> };   // e.g. attendees
+  | { kind: "enum"; map: Record<string, string> }                 // adds the name beside the raw value
+  | { kind: "list"; row: Record<string, FieldKind> };             // e.g. attendees; no length cap
 ```
+
+**A rows schema describes, it does not filter** (owner decision 15). It names the fields a source returns, their
+types and meanings (for the generated wrapper's types and docs) and which one is the `item`. Rust type-checks the
+declared fields; a field Kotlin sends that the schema does not declare **passes through** with its JSON type
+(string, number, boolean, null, or a list or object of those), so a column Android adds later reaches the agent
+without a declaration change. Row strings have no length caps and no rewriting (no `one_line`/`multi_line`): nothing
+is cut per field and no card-unsafe characters are stripped; text goes to the model JSON-escaped, as Android stored
+it. The only limits are generic and per op: `maxRows`, `replyBytes` and `answerBytes` (with `truncated`), and the
+source's `ratePerHour`. Caps stay on **arguments** (`text` args keep `max`) and on **card text**: cutting and
+card-unsafe stripping apply only to text that goes on a card, which is the picker's option titles (calendar names)
+and the `label` stored with a grant and shown in Settings.
 
 The kinds are a **closed set implemented in Rust**. Task 1's time forms (`parse_when`, `CORE/calendar.rs`
 L160–L197), `check_range` (L209–L236), `decimal_id` (L199–L207), `check_limit`, `check_calendars`, `check_query`
@@ -948,8 +968,8 @@ L160–L197), `check_range` (L209–L236), `decimal_id` (L199–L207), `check_li
 
 A Rust test fails the build when any entry breaks these:
 
-- every `text`, `items`, `uri` and row field has a cap; every rows result has `maxRows`, `answerBytes` and
-  `replyBytes`;
+- every `text`, `items` and `uri` argument has a cap; every rows result has `maxRows`, `answerBytes` and
+  `replyBytes` (row fields have no caps);
 - `choices.itemsArg` exists on each op whose `resource` is `items`, with kind `items`; `choices.op` is a read op;
   `choices.id`, `label`, `detail` are fields of its rows;
 - every rows result of an items source has exactly one `item` field;
@@ -995,10 +1015,14 @@ The `Device` trait (`CORE/device.rs` L57–L63) takes the source path and op ins
 
 ## Result kinds
 
-- **rows** (6b). Rust type-checks each row against the declared fields, drops a row that fails or whose `item` is not
-  covered, cuts strings at their caps (`one_line`, `multi_line`, `cut`, `CORE/calendar.rs` L447–L479), strips
-  card-unsafe characters, keeps at most the op's limit, and fits the answer under `answerBytes` after the
-  `untrustedHeader` (`fit`, L715–L753), setting `truncated`. The agent gets `{text, count, truncated}`, as Task 3's
+- **rows** (6b). Rust type-checks each row's declared fields, drops a row that fails or whose `item` is not covered
+  (authorization, not filtering), passes every other field through unchanged, keeps at most the op's limit, and fits
+  the answer under `answerBytes` after the `untrustedHeader` (`fit`, `CORE/calendar.rs` L715–L753), setting
+  `truncated`. `fit` drops whole rows from the end; when the first row alone is over the cap, the answer text as a
+  whole is cut at `answerBytes` (at a UTF-8 boundary, after the header) with `truncated` set. No individual field is
+  ever cut or rewritten. The answer is the type checks, the row limit, this fit, the untrusted header and JSON
+  escaping, nothing else. Size is the only reason anything is left out. The agent gets `{text, count, truncated}`, as
+  Task 3's
   calendar answer does. A note is added when items the user allowed are gone or hidden (Task 3's `STALE_NOTE`,
   `left_out_note`, L426–L438, generalized).
 - **file** (specified, not built in 6b, [B23](#builders-calls)). Rust picks the destination,
@@ -1089,7 +1113,8 @@ declareCapabilities("calendar_events", args => [calendar.events.request(eventsAr
 - **What a handler may do.** Run its one fixed query shape with Rust's arguments. Never take a URI, column, selection
   or sort order from `args`. Bind every selection value as `?`. Re-check its own caps (limit, range, id count), as
   `DeviceLimits` does (`KT/device/DeviceLimits.kt`). Refuse unknown `args` keys.
-- **Replies:** rows `{"<key>": [...], "truncated": bool}`; ack `{"shown": …}`; errors `{"error": "permission"}` or
+- **Replies:** rows `{"<key>": [...], "truncated": bool}` (a handler stops adding rows before its reply would pass
+  `replyBytes`, and sets `truncated`); ack `{"shown": …}`; errors `{"error": "permission"}` or
   `{"error": "<message>"}` (cut to 500 characters, as now).
 - **Consistency.** An Android self-test lists Kotlin's handlers (path, permission) and checks them against Rust's
   declarations through one debug JNI call. A missing handler makes the source `Unsupported` at run time, never a crash
@@ -1127,10 +1152,10 @@ Ops:
 
 | Op | Args | Rules | Resource | Rows |
 |---|---|---|---|---|
-| `list` | `askUser?` (bool) | — | items (directory read) | `calendars`: `id` item, `name` line 100, `account` line 100, `color?` int, `primary` bool, `access` enum (owner, editor, reader, free_busy), `visible` bool; plus `notAllowed` (a count) |
-| `events` | `from` when, `to` when, `calendars?` items ≤ 50, `limit?` int 1–200 (50) | range(from, to, 366 days) | items | `events`: `eventId` id, `calendarId` item, `begin`/`end` when or `start`/`endExclusive` date, `allDay` bool, `title` line 200, `location` line 200, `recurring` bool, `availability` enum, `accessLevel` enum |
+| `list` | `askUser?` (bool) | — | items (directory read) | `calendars`: every `Calendars` column ([B40](#builders-calls)); described: `id` item, `name`, `account`, `color`, `primary`, `access` enum (owner, editor, reader, free_busy), `visible`, `timeZone`; plus `notAllowed` (a count) |
+| `events` | `from` when, `to` when, `calendars?` items ≤ 50, `limit?` int 1–200 (50) | range(from, to, 366 days) | items | `events`: per occurrence, every `Instances` column and every `Events` column of its event; described: `eventId` id, `calendarId` item, `begin`/`end` when or `start`/`endExclusive` date, `allDay`, `title`, `description`, `location`, `availability` enum, `accessLevel` enum, `status` enum, `organizer`, `timeZone`, `endTimeZone`, `rrule`, `rdate`, `exrule`, `exdate`, `customAppUri` |
 | `search` | `query` text 1–200 card-safe, `from?`, `to?` (default now to +90 days), `calendars?`, `limit?` | range when both given | items | as `events` |
-| `event` | `calendarId` id, `eventId` id, `begin` when | — | `/device/calendar/{calendarId}/events/{eventId}` | one row: the event fields plus `description` text 2,000, `rrule` line 200, `status` enum, `organizer` line 100, `attendees` list ≤ 50 of `{name` line 100, `email` line 200, `status` enum`}` |
+| `event` | `calendarId` id, `eventId` id, `begin` when | — | `/device/calendar/{calendarId}/events/{eventId}` | one row: as `events`, plus `attendees` (every `Attendees` row and column: name, email, relationship, type, status, identity, id namespace), `reminders` (every `Reminders` row: minutes, method) and `extendedProperties` (every `ExtendedProperties` row: name, value); no length caps |
 
 Decisions in this table:
 
@@ -1140,22 +1165,35 @@ Decisions in this table:
   model.
 - **`event` names its calendar** ([B26](#builders-calls)). Rows from `events` and `search` carry `calendarId`, so
   the agent has it. Kotlin queries by event id **and** calendar id; Rust drops a row whose calendar differs.
-- **No redaction** (decision 2): private events come back like any other; the event detail includes the attendees
-  and the organizer ([B27](#builders-calls)). Task 3's private-event blanking (`PRIVATE_TITLE`, `CORE/calendar.rs`
-  L440) goes.
+- **Full pass-through** (decisions 2 and 15, [B27](#builders-calls)). Kotlin queries with no projection (`null`, so
+  every column the provider returns) and sends each column with its cursor type (null, integer, float, string; a
+  blob as base64). The column lists in the table are what the declaration **describes**, from `CalendarContract`'s
+  column docs (`EventsColumns`, `Instances`, `AttendeesColumns`, `RemindersColumns`, `ExtendedPropertiesColumns`);
+  they do not filter. That includes the description, location, all attendees (no 50 cap), the organizer, reminders,
+  availability, status, URLs (`customAppUri`, `customAppPackage`, and any in the text), the recurrence rule and
+  dates, the event and end time zones, guest flags, colors, `uid2445`, the original-event columns of an exception,
+  and the sync-adapter columns (`sync_data1`–`10`). Android has no conference column: conference links arrive in the
+  description, the location, `customAppUri` or an extended property, and pass through with them. Private events come
+  back like any other; Task 3's private-event blanking (`PRIVATE_TITLE`, `CORE/calendar.rs` L440) goes.
 - **Recurrence:** `events` and `search` query `Instances`, never `Events`, so a weekly event shows each occurrence in
   the window with the provider's exceptions applied (calendar design, "Recurring events through Instances").
 - **Search:** `Instances.CONTENT_SEARCH_URI` if the emulator shows it works; otherwise `LIKE` on title and location,
   `?`-bound with `%`/`_` escaped (calendar design D7).
-- **Caps** are the calendar design's (range 366 days, 200 rows, 64 KiB answer, 1 MiB reply, 60 reads an hour,
-  50 named calendars, 200 calendars in a pick), now declaration values.
+- **Limits** ([B29](#builders-calls)) are generic and protect the model's context and the device, not privacy:
+  `maxRows` 200, `answerBytes` 64 KiB with `truncated`, `replyBytes` 1 MiB, 60 reads an hour; plus the argument
+  bounds (range 366 days, 50 named calendars, 200 calendars in a pick). No per-field cap: a long description or a
+  2,000-guest attendee list costs answer space, and `fit` reports `truncated` when it runs out. The agent can ask for
+  fewer rows (`limit`) or one `event`.
 
 ### Kotlin: `CalendarSource`
 
 As the calendar design's "Kotlin: `CalendarProvider.kt`" section, under the handler contract: `ContentResolver`
 only; calendars from `Calendars.CONTENT_URI`; occurrences from `Instances.CONTENT_URI` with the window appended and a
 `Bundle` of `QUERY_ARG_SQL_SELECTION` (`CALENDAR_ID IN (?, …)`, `VISIBLE = 1`), sort `begin ASC`, `QUERY_ARG_LIMIT`
-of limit + 1; the event detail from `Events` and `Attendees` by id with `CALENDAR_ID = ?`; a null cursor is
+of limit + 1, projection `null` (every column), each occurrence joined with its `Events` row (also projection
+`null`); the event detail from `Events` by id with `CALENDAR_ID = ?`, then every `Attendees`, `Reminders` and
+`ExtendedProperties` row of that event, all with projection `null`. Columns become JSON by `Cursor.getType`. The
+handler stops before its reply would pass `replyBytes` and sets `truncated`. A null cursor is
 `{"error": "No calendar provider on this device."}`.
 
 ### All-day events and time zones
@@ -1246,9 +1284,9 @@ line](#the-6a6b-line)): every Remove is 6a, and every generic Keep lands in 6a s
 | `choices_from_list`, `listed` | `CORE/calendar.rs` L492–L549 | Keep → choice mapping driven by `choices` | 6a |
 | `effective_ids`, `requested_ids` | L327–L338, L553–L561 | Keep → covered and requested item sets | 6a |
 | `platform_args` | L563–L587 | Keep, generic | 6a |
-| `one_line`, `multi_line`, `cut`, `fit`, `CalendarAnswer` | L447–L479, L589–L596, L715–L753 | Keep → row shaping and answer fitting | 6a moves `one_line`, `cut` (choice titles); the rest is deleted with `calendar.rs`, and 6b rebuilds rows shaping from it (`git show 9392444:core/pidroid-core/src/calendar.rs`) |
+| `one_line`, `multi_line`, `cut`, `fit`, `CalendarAnswer` | L447–L479, L589–L596, L715–L753 | Keep `one_line`, `cut` for card text only (picker titles, grant labels) and `fit` (whole answer); remove `multi_line`; rows never use `one_line` or `cut` (decision 15) | 6a moves `one_line`, `cut`; the rest is deleted with `calendar.rs`, and 6b rebuilds `fit` from it (`git show 9392444:core/pidroid-core/src/calendar.rs`) |
 | `UNTRUSTED_HEADER`, `EMPTY_INTERSECTION`, `PERMISSION_OFF`, `STALE_NOTE`, `left_out_note` | L410–L438 | Keep as declaration copy and generic notes | 6a: `EMPTY_INTERSECTION`, `PERMISSION_OFF` → `offText`; 6b: the rest |
-| `event_row`, `calendar_row`, `clock_fields`, `access_name`, `shape_answer`, `shape_reply` | L480–L848 | Keep the generic loop (type-check, drop out-of-scope rows, cut, limit); field lists and enum maps → declaration | 6b (rows shaping; deleted in 6a with `calendar.rs`) |
+| `event_row`, `calendar_row`, `clock_fields`, `access_name`, `shape_answer`, `shape_reply` | L480–L848 | Keep the generic loop (type-check, drop out-of-scope rows, limit); enum maps → declaration; field lists and cuts removed (decision 15) | 6b (rows shaping; deleted in 6a with `calendar.rs`) |
 | Private-event blanking (`PRIVATE_TITLE`, D5) | L440 and its use in `event_row` | Remove (decision 2) | 6a |
 | `Broker::ask_calendar`, `picked_calendars` | `CORE/broker/mod.rs` L444–L572 | Keep → `ask_with_choices`, `picked_items` | 6a |
 | `notice_calendar_off`, `NoticeKind::CalendarAccessOff` | `mod.rs` L574–L586; `policy/mod.rs` L107 | Keep → `DevicePermissionOff{source}` | 6a |
@@ -1323,8 +1361,10 @@ What the design does (the calendar design's points, made generic):
    `call /net/…` grant does widen it at its own path: once the user allows writes to an endpoint, any method with
    any body reaches that endpoint with no new card (owner decision 13). The card's help line says so.
 3. **Mark it.** Each rows answer starts with the source's `untrustedHeader`. A nudge, not a control.
-4. **Less in, less to inject.** Lists carry title and location; descriptions need the `event` op; every field is cut;
-   control and format characters are stripped.
+4. **Full data in, by the owner's choice** (decision 15). Calendar rows pass through uncut and unstripped, so
+   descriptions, attendee names and extended properties all reach the model. This gives an injected text more room
+   than the calendar design's cut fields did; points 1–3 and 5–7 are the controls, and the answer cap bounds the
+   volume. (The card still strips and cuts the picker's option titles: that protects the card, point 6.)
 5. **No device text in instructions.** Device data appears only as tool results, never in `instructions`, skills or
    memory.
 6. **The card shows device text only as picker options.** Calendar names and accounts are device data that someone
@@ -1359,8 +1399,12 @@ session.
 - Net `call` grants: a lasting grant from a `POST` card covers `PUT`, `PATCH` and `DELETE` at that path with any
   query, and not `GET` or a sibling path; a Once lease covers only the exact method and URL.
 - The declaration lint over `device-sources.json`, and each argument kind and rule at its edges (Task 1's cases).
-- Rows shaping: type-check, drop out-of-scope rows, cuts, card-unsafe stripping, limit, `fit` under the header,
-  `truncated`, the stale note.
+- Rows shaping: type-check of declared fields, drop out-of-scope rows, undeclared fields passed through, text passed
+  unchanged (no field cut, no `one_line`/`multi_line` rewriting, no card-unsafe stripping, control and bidi
+  characters JSON-escaped), limit, `fit` under the header (whole rows first, then one oversized row cut as answer
+  text), `truncated`, the stale note.
+- Card text: picker option titles and grant labels are cut and stripped of card-unsafe characters; the same calendar
+  name in a rows answer is not.
 - `policy.db` 9 refused; 10 opens; the fixture's version pinned.
 
 **Integration (Rust, `RecordingDevice`, `ManualClock`).** 6a runs the picker cases against the test-only source
@@ -1374,6 +1418,9 @@ session.
 - Templated paths ([B35](#builders-calls)): an uncovered `entries` call files the picker with its item pre-ticked; the
   answer mints the item grant; the next entry of that item runs with no card.
 - (6b) `list` returns only allowed calendars and the count; `askUser` files the picker.
+- (6b) Full pass-through ([B27](#builders-calls)): a `RecordingDevice` event with every `CalendarContract` column,
+  an unknown extra column, a 20,000-character description, 300 attendees, reminders and extended properties comes
+  back with all of them while under `answerBytes`; over it, `truncated` is set and the header stays first.
 - Permission off at the choices call: tool error, one notice a day, no card.
 - "This conversation" from thread A: a call in A runs; a call in a retry or edit branch of A runs (an `alt`
   `pidroid.node` fixture, once 7-0 has landed); a call in B, in a fork of A and in a sub-agent child of A asks
@@ -1389,7 +1436,8 @@ builders, 6b); the gate sends `conversationId` and `threadId`; `threadOf` return
 `pidroid.node` and an `alt` node's `thread` with one; path helper vectors.
 
 **Kotlin (JVM unit tests):** the dispatcher's permission check and error mapping (6a); `CalendarSource` query building
-with `?`-bound ids (6b); the `LIKE` escape; all-day and timed conversion in fixed zones.
+with `?`-bound ids and `null` projections, every cursor type mapped to JSON, and the `replyBytes` stop (6b); the
+`LIKE` escape; all-day and timed conversion in fixed zones.
 
 **Flutter:** the picker card from an elicitation schema (ticked defaults, `minItems`, labels as data; covered items
 ticked, disabled and labelled with their scope; no revoke wording); four scopes
@@ -1397,7 +1445,8 @@ with their help lines; Settings grouping and "Revoke all"; Device access row wit
 
 **Adversarial (Phase 4 suite, new cases):** path normalization tricks (Security list); picked ids not on the card or
 already covered; a grant spec below an item path; a choices source asked with an item path the agent invented; a
-forged `conversationId` or `threadId` from JS (documented as the accepted limit: the test asserts the model-only route cannot do it, and records that extension code can); a hostile
+forged `conversationId` or `threadId` from JS (documented as the accepted limit: the test asserts the model-only route
+cannot do it, and records that extension code can); a hostile
 calendar event that asks the agent to call `open_url` (the only effect is a deniable card; no card shows event text);
 a calendar named like a button.
 
@@ -1491,13 +1540,20 @@ Each: decision — why — cost if wrong.
 - **B26. `calendar_event` takes `calendarId`, `eventId`, `begin`;** its path is `/device/calendar/<cal>/events/<event>`,
   under its item, so the item grant covers it by prefix ([B35](#builders-calls)). — The grant check needs the calendar
   before Kotlin runs. — One more argument the agent copies from a list row.
-- **B27. Event detail includes attendees (name, email, status, ≤ 50) and the organizer;** no private-event blanking.
-  — Decision 2: granting a calendar grants its data. — If the owner wants addresses kept back, delete one row field
-  from the declaration.
+- **B27. Calendar data passes through in full.** *Amended 2026-12-10 (owner decision 15).* Every column
+  `CalendarContract` exposes for the event and its instance (projection `null`), all attendees with no count cap,
+  the organizer, reminders, extended properties, availability, status, URLs, recurrence and time zones; no field
+  allowlist, no per-field cap, no private-event blanking. The rows schema describes fields; Rust type-checks them,
+  passes undeclared ones through, bounds the answer by size and labels it untrusted. — The owner: "Why are you doing
+  any kind of filtering on events details? I think it'd be better to just pass them through in full." — Answers are
+  bigger, so `truncated` comes sooner, and more attacker-written text reaches the model (Prompt injection point 4).
 - **B28. `calendar_list` includes the account name.** — Users tell "Work" from "Work" by account; decision 2. — An
   e-mail address goes to the model provider; the disclosure says data goes there.
-- **B29. Calendar caps and rate are the calendar design's** (366 days, 200 rows, 64 KiB, 1 MiB, 60 an hour). —
-  Measured reasoning already done there. — Heavy planning hits the cap; the error says to wait.
+- **B29. Only generic limits.** *Amended 2026-12-10 (owner decision 15).* `maxRows` 200, `answerBytes` 64 KiB with
+  `truncated`, `replyBytes` 1 MiB, 60 reads an hour, and the argument bounds (366 days, 50 named calendars); the
+  calendar design's per-field caps (title 200, description 2,000, attendees 50, …) go. — They protect the model's
+  context and the device, not privacy; measured reasoning already done in the calendar design. — Heavy planning hits
+  the rate and the error says to wait; a huge event fills the answer and says `truncated`.
 - **B30. Kotlin–Rust consistency** is checked by a self-test, and a missing handler is `Unsupported`, never a crash.
   — Kotlin cannot read the JSON without a new dependency or a build step. — A mismatch is found on the emulator, not
   at compile time.
@@ -1540,6 +1596,10 @@ Each: decision — why — cost if wrong.
   `…/a//b` and `…/a/`; `…/a/b` does not cover `…/a//b`. Shared vectors pin it. — Servers treat `//` as distinct, so
   collapsing it would grant a different resource than the card showed. — A grant on `…/a/b` does not cover `…/a//b`,
   which asks once more.
+- **B40. `calendar_list` passes every `Calendars` column through too,** sync-adapter columns (`cal_sync1`–`10`)
+  included. — Owner decision 15 says no calendar field allowlist; the list op is the same source. — A sync adapter's
+  private values (e.g. a server URL) reach the model provider; one declaration flag can exclude columns if the owner
+  later wants that.
 
 ## Owner questions
 
