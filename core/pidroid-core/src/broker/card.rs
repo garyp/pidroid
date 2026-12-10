@@ -82,7 +82,10 @@ fn open_link(path: &ResourcePath) -> String {
 /// The `/mcp/<server>/<tool>` segments.
 fn mcp_parts(path: &ResourcePath) -> (&str, &str) {
     let mut segs = path.as_str().split('/').skip(2);
-    (segs.next().unwrap_or_default(), segs.next().unwrap_or_default())
+    (
+        segs.next().unwrap_or_default(),
+        segs.next().unwrap_or_default(),
+    )
 }
 
 /// The declared source of a `/device/…` path.
@@ -302,9 +305,7 @@ pub fn grant_sentence(g: &Grant) -> String {
                 ),
                 _ => {
                     let src = source_of(path);
-                    let op = src
-                        .and_then(|s| s.choices.as_ref())
-                        .map(|c| c.op.as_str());
+                    let op = src.and_then(|s| s.choices.as_ref()).map(|c| c.op.as_str());
                     let line = src
                         .and_then(|s| device_line(s, op))
                         .map(|l| capitalize(&l))

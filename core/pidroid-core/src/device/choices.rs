@@ -91,7 +91,11 @@ impl ChoiceSource for DeviceChoices {
                 .all(|(pointer, want)| entry.pointer(pointer) == Some(want));
             out.push(Choice {
                 id: id.to_owned(),
-                label: if label.is_empty() { id.to_owned() } else { label },
+                label: if label.is_empty() {
+                    id.to_owned()
+                } else {
+                    label
+                },
                 title,
                 preselected,
             });

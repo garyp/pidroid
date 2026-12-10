@@ -87,10 +87,11 @@ impl RecordingDevice {
 #[cfg(feature = "test-hooks")]
 impl Device for RecordingDevice {
     fn call(&self, source: &str, op: &str, args: &Value) -> String {
-        self.calls
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((source.to_owned(), op.to_owned(), args.clone()));
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).push((
+            source.to_owned(),
+            op.to_owned(),
+            args.clone(),
+        ));
         match self.fixtures.get(source) {
             Some(f) => f(op, args),
             None => json!({ "shown": "activity" }).to_string(),
@@ -277,9 +278,12 @@ impl DeviceHost {
         }
         // The arguments passed: what is left is the resource template (a link's path).
         let req = Request::device(&src.path, args).map_err(|_| template_error(op))?;
-        let device = self.device.clone().ok_or_else(|| DeviceError::Unsupported {
-            source: src.path.clone(),
-        })?;
+        let device = self
+            .device
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported {
+                source: src.path.clone(),
+            })?;
         Ok(Prepared {
             src,
             name,
@@ -405,7 +409,9 @@ impl DeviceHost {
     ) -> Result<Map<String, Value>, FsError> {
         let r = self.vfs.resolve(path, FsOp::Read, call)?;
         if !mounts.contains(&r.mount) {
-            return Err(FsError::invalid(format!("{path} is not in an allowed mount")));
+            return Err(FsError::invalid(format!(
+                "{path} is not in an allowed mount"
+            )));
         }
         let disk = r.disk()?;
         let meta = std::fs::symlink_metadata(disk)
@@ -569,9 +575,15 @@ mod tests {
             }
         );
         let symlink = FsError::permission_denied("/files/a: symbolic links are refused");
-        assert_eq!(fs_error(&symlink, invalid("path", "vfsFile")), invalid("path", "vfsFile"));
         assert_eq!(
-            fs_error(&FsError::invalid("/files/a is not a file"), invalid("path", "vfsFile")),
+            fs_error(&symlink, invalid("path", "vfsFile")),
+            invalid("path", "vfsFile")
+        );
+        assert_eq!(
+            fs_error(
+                &FsError::invalid("/files/a is not a file"),
+                invalid("path", "vfsFile")
+            ),
             invalid("path", "vfsFile")
         );
     }

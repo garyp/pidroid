@@ -43,8 +43,8 @@ use capability::{default_mode, Defaults, Mode};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
-pub(crate) use grants::{mode_str, validate_spec};
 use grants::Leases;
+pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec};
 use path::{Match, Root};
 pub use request::{Request, RequestError};
@@ -774,7 +774,11 @@ impl Broker {
         {
             Ok(true) => return Err(self.items_now(req, Some(&live))),
             Ok(false) => {}
-            Err(e) => return Err(ItemsAuth::Failed(crate::device::DeviceError::failed(&e.to_string()))),
+            Err(e) => {
+                return Err(ItemsAuth::Failed(crate::device::DeviceError::failed(
+                    &e.to_string(),
+                )))
+            }
         }
         self.picker_for(req, Leases::Opened(&live.task), live.thread.as_deref())
             .map_err(ItemsAuth::Failed)
@@ -1302,7 +1306,8 @@ impl Broker {
         pinned: bool,
         default: Mode,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
-        let at = |target: &path::ResourcePath| self.decide_item(c, req, target, leases, thread, pinned);
+        let at =
+            |target: &path::ResourcePath| self.decide_item(c, req, target, leases, thread, pinned);
         let Some(named) = &items.named else {
             let root = at(req.target())?;
             if root.as_ref().is_some_and(|g| g.mode != Mode::Ask) {
@@ -1377,8 +1382,14 @@ impl Broker {
         thread: Option<&str>,
         pinned: bool,
     ) -> Result<Vec<(String, Grant)>, PolicyError> {
-        let live =
-            grants::live_grants_below(c, req.verb(), req.path(), self.clock.now_ms(), leases, thread)?;
+        let live = grants::live_grants_below(
+            c,
+            req.verb(),
+            req.path(),
+            self.clock.now_ms(),
+            leases,
+            thread,
+        )?;
         let mut out: Vec<(String, Grant)> = Vec::new();
         for g in live.into_iter().rev() {
             if g.mode != Mode::Allow || !g.applies_at(req, &g.path, pinned, thread) {
@@ -1475,13 +1486,17 @@ impl Broker {
         let unsupported = || DeviceError::Unsupported {
             source: src.path.clone(),
         };
-        let listed = lister.ok_or_else(unsupported)?.list(&src.path).map_err(|text| {
-            let e = DeviceError::from_host_error(&text).unwrap_or_else(|| DeviceError::failed(&text));
-            if matches!(e, DeviceError::PermissionOff { .. }) {
-                self.notice_permission_off(src);
-            }
-            e
-        })?;
+        let listed = lister
+            .ok_or_else(unsupported)?
+            .list(&src.path)
+            .map_err(|text| {
+                let e = DeviceError::from_host_error(&text)
+                    .unwrap_or_else(|| DeviceError::failed(&text));
+                if matches!(e, DeviceError::PermissionOff { .. }) {
+                    self.notice_permission_off(src);
+                }
+                e
+            })?;
         if listed.is_empty() {
             return Err(unsupported());
         }
@@ -1769,16 +1784,15 @@ pub(crate) fn answered_picker(
     task_id: &str,
     req: &Request,
 ) -> Result<bool, PolicyError> {
-    Ok(c
-        .query_row(
-            "SELECT answer = 'allow' AND choices IS NOT NULL FROM approvals \
+    Ok(c.query_row(
+        "SELECT answer = 'allow' AND choices IS NOT NULL FROM approvals \
              WHERE task_id = ?1 AND request_json = ?2 ORDER BY attempt DESC LIMIT 1",
-            rusqlite::params![task_id, req.to_json()],
-            |r| r.get::<_, Option<bool>>(0),
-        )
-        .optional()?
-        .flatten()
-        .unwrap_or(false))
+        rusqlite::params![task_id, req.to_json()],
+        |r| r.get::<_, Option<bool>>(0),
+    )
+    .optional()?
+    .flatten()
+    .unwrap_or(false))
 }
 
 /// A request on an op of a source with choices whose use is an item (design "The generic

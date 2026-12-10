@@ -327,7 +327,14 @@ fn live_where(
              AND (scope <> 'once' OR ((?5 OR expires_ms IS NOT NULL) \
                   AND approval IN (SELECT id FROM approvals WHERE task_id = ?4))) ORDER BY id"
         ),
-        params![verb.as_str(), path_arg, now_ms as i64, call, unopened, thread],
+        params![
+            verb.as_str(),
+            path_arg,
+            now_ms as i64,
+            call,
+            unopened,
+            thread
+        ],
     )
 }
 

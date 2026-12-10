@@ -145,7 +145,10 @@ impl Request {
             }
             return Self::plain(verb, path, args, &[Verb::Read, Verb::Call]);
         }
-        if let Some(k) = args.keys().find(|k| !matches!(k.as_str(), "method" | "url")) {
+        if let Some(k) = args
+            .keys()
+            .find(|k| !matches!(k.as_str(), "method" | "url"))
+        {
             return Err(bad(format!(
                 "a net request's args are method and url, not {:?}",
                 k.chars().take(64).collect::<String>()
@@ -228,10 +231,7 @@ impl Request {
         let value = Value::Object(args);
         let (name, op) = decl::validate_args(src, &value).map_err(|e| bad(e.message))?;
         if op.verb != verb {
-            return Err(bad(format!(
-                "{path} op {name} is {}, not {verb}",
-                op.verb
-            )));
+            return Err(bad(format!("{path} op {name} is {}, not {verb}", op.verb)));
         }
         let target = decl::templated_path(src, op, &value)
             .map_err(bad)?
@@ -380,7 +380,8 @@ impl Request {
 
     /// A request from its stored form ([`Request::to_json`]), validated again.
     pub(crate) fn from_json(s: &str) -> Result<Self, RequestError> {
-        let v: Value = serde_json::from_str(s).map_err(|e| bad(format!("bad request JSON: {e}")))?;
+        let v: Value =
+            serde_json::from_str(s).map_err(|e| bad(format!("bad request JSON: {e}")))?;
         let field = |k: &str| {
             v.get(k)
                 .and_then(Value::as_str)

@@ -8,7 +8,6 @@
 //! knows counts: a name under an unknown one (`page.test`, `nas.local`), under `arpa`
 //! (`router.home.arpa`), and an IP literal have none.
 
-
 /// The subdomain-grant origin for `url`: `<scheme>://<registrable domain>[:<explicit port>]`,
 /// or `None`: not `http(s)`, an IP literal, a host with a trailing dot, an unknown suffix
 /// (`psl::suffix(..).is_known()` false), a suffix of `arpa` or under it, or no registrable

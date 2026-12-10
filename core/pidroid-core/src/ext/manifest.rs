@@ -380,7 +380,10 @@ impl Template {
             return Err(format!("{at}: not an object"));
         };
         for k in obj.keys() {
-            if !matches!(k.as_str(), "verb" | "path" | "file" | "url" | "method" | "args") {
+            if !matches!(
+                k.as_str(),
+                "verb" | "path" | "file" | "url" | "method" | "args"
+            ) {
                 return Err(format!(
                     "{at}.{k}: not a field of a request template \
                      (verb, path, file, url, method, args)"
@@ -447,7 +450,10 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
                 return Ok(());
             }
             if !f.starts_with('/') {
-                return Err(bad("file", format!("{f:?} must be absolute (or a placeholder)")));
+                return Err(bad(
+                    "file",
+                    format!("{f:?} must be absolute (or a placeholder)"),
+                ));
             }
             Request::fs(t.verb, f).map_err(|e| bad("file", e.0))?;
         }
@@ -457,7 +463,10 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
                 if !is_placeholder(method) {
                     let fits = Verb::for_method(&method.to_ascii_uppercase()) == t.verb;
                     if !fits {
-                        return Err(bad("method", format!("{method} is not a {} request", t.verb.as_str())));
+                        return Err(bad(
+                            "method",
+                            format!("{method} is not a {} request", t.verb.as_str()),
+                        ));
                     }
                 }
                 if !is_placeholder(u) {
@@ -469,7 +478,11 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
             if req.verb() != t.verb {
                 return Err(bad(
                     "verb",
-                    format!("a {method} request is {}, not {}", req.verb().as_str(), t.verb.as_str()),
+                    format!(
+                        "a {method} request is {}, not {}",
+                        req.verb().as_str(),
+                        t.verb.as_str()
+                    ),
                 ));
             }
         }
@@ -488,7 +501,10 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
                 }
             }
             if t.args.is_some() && !matches!(path.root(), Root::Device | Root::Mcp) {
-                return Err(bad("args", "only device and mcp requests take arguments".into()));
+                return Err(bad(
+                    "args",
+                    "only device and mcp requests take arguments".into(),
+                ));
             }
             if path.root() == Root::Mcp && t.verb != Verb::Call {
                 return Err(bad("verb", "an MCP tool is called (\"call\")".into()));
