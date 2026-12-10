@@ -18,15 +18,15 @@ import androidx.core.content.FileProvider
 import app.pidroid.MainActivity
 import app.pidroid.ResumedActivity
 import app.pidroid.Routes
-import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 
 /**
  * `pidroid:device`'s actions on Android (plan 1d Task 9), called by Rust through
- * `HostBridge.deviceCall` (which maps the declared sources `/device/share`, `/device/notify` and
- * `/device/open` onto these ops) once it has validated and authorized them (`core/.../device/`).
+ * `HostBridge.deviceCall` once it has validated and authorized them (`core/.../device/`); the
+ * handlers in `DeviceSource.kt` ([ShareSource], [NotifySource], [OpenSource]) call these bodies
+ * behind [DeviceSources.call]'s one permission check.
  *
  * - `share` `{realPath, mime, name}` or `{text, title?}`: the Sharesheet, built with
  *   `ShareCompat.IntentBuilder` ("Send simple data", developer.android.com): the builder adds
@@ -35,9 +35,9 @@ import java.security.SecureRandom
  *   `vfs/workspace` and `vfs/inbox`). In the background no app may start an activity
  *   ("Restrictions on starting activities from the background"), so the chooser waits behind a
  *   notification on [CHANNEL]: a tap on a system-sent `PendingIntent` may start it.
- * - `notify.post` `{title, text, conversationId?}`: an agent notification on [CHANNEL] with the
+ * - `notify` `{title, text, conversationId?}`: an agent notification on [CHANNEL] with the
  *   sub-text [SUB_TEXT] (F10); tapping it opens `chat:<conversationId>` (or the Inbox).
- * - `intents.open` `{url}` (Task 15, G2: any scheme, already approved with the exact URI on
+ * - `open` `{url}` (Task 15, G2: any scheme, already approved with the exact URI on
  *   the card): `Intent(ACTION_VIEW, Uri.parse(url))` and only that ([viewIntent]), as the
  *   "Common intents" and "Sending the user to another app" guides build a link: no
  *   `ACTION_CALL`/`ACTION_SENDTO`, no `Intent.parseUri` (an `intent:` URI is data, never
@@ -66,7 +66,6 @@ object DeviceProvider {
     const val OPEN_PREFIX = "open:"
     /** Rust's cap on a link (`MAX_URL_BYTES` in core/pidroid-core/src/device/kinds.rs), checked again. */
     private const val MAX_URL_CHARS = 8 * 1024
-    private const val MAX_ERROR_CHARS = 500
 
     private val random = SecureRandom()
 
@@ -74,33 +73,7 @@ object DeviceProvider {
     fun authority(ctx: Context): String = "${ctx.packageName}.files"
 
     /**
-     * Runs [op] with [args]; [foreground] is whether an activity of the app is resumed
-     * ([ResumedActivity.any], re-checked on the main thread before a start). Returns `{"shown":"activity"|"notification"}`, or
-     * `{"error": message}` for a refusal Android or these checks gave.
-     */
-    fun call(ctx: Context, op: String, args: JSONObject, foreground: Boolean): JSONObject = try {
-        val shown = when (op) {
-            "share" -> share(ctx, args, foreground)
-            "notify.post" -> notify(ctx, args)
-            "intents.open" -> open(ctx, args, foreground)
-            else -> throw IllegalArgumentException("unknown device op")
-        }
-        JSONObject().put("shown", shown)
-    } catch (e: IllegalArgumentException) {
-        error(e)
-    } catch (e: JSONException) {
-        error(e)
-    } catch (e: ActivityNotFoundException) {
-        error(e)
-    } catch (e: SecurityException) {
-        error(e)
-    }
-
-    private fun error(e: Exception): JSONObject =
-        JSONObject().put("error", (e.message ?: e.toString()).take(MAX_ERROR_CHARS))
-
-    /**
-     * The share chooser for [args] (`{realPath, mime, name}` or `{text, title?}`): what [call]
+     * The share chooser for [args] (`{realPath, mime, name}` or `{text, title?}`): what [share]
      * starts or puts behind a notification. Nothing is launched.
      */
     fun buildShareIntent(ctx: Context, args: JSONObject): Intent {
@@ -152,7 +125,7 @@ object DeviceProvider {
     }
 
     /** `intents.open`: from the resumed activity, or behind a notification ([share]'s rule). */
-    private fun open(ctx: Context, args: JSONObject, foreground: Boolean): String {
+    fun open(ctx: Context, args: JSONObject, foreground: Boolean): String {
         val url = args.getString("url")
         require(url.length <= MAX_URL_CHARS) { "url is over 8 KiB" }
         require(Uri.parse(url).scheme != null) { "url is not an absolute URI" }
@@ -171,7 +144,7 @@ object DeviceProvider {
      * the background, maybe under 700 ms ago), the share falls back to its notification, as in
      * the background: the brief's fallback, so a share is never dropped while the tool reports it.
      */
-    private fun share(ctx: Context, args: JSONObject, foreground: Boolean): String {
+    fun share(ctx: Context, args: JSONObject, foreground: Boolean): String {
         if (foreground && ResumedActivity.start(buildShareIntent(ctx, args))) return "activity"
         val chooser = buildShareIntent(ctx, args).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         checkCanPost(ctx)
@@ -182,7 +155,7 @@ object DeviceProvider {
         return "notification"
     }
 
-    private fun notify(ctx: Context, args: JSONObject): String {
+    fun notify(ctx: Context, args: JSONObject): String {
         val title = args.getString("title")
         val text = args.getString("text")
         // F10, as Rust checks: the title cannot pose as PiDroid's own.

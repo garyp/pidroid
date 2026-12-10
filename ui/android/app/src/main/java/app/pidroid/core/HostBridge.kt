@@ -8,7 +8,7 @@ import app.pidroid.anytype.AnytypeReply
 import app.pidroid.anytype.LibraryAnytypePort
 import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeClient
-import app.pidroid.device.DeviceProvider
+import app.pidroid.device.DeviceSources
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
@@ -121,20 +121,12 @@ class HostBridge(context: Context) {
     /**
      * Op [op] of the declared device source [source] (`core/.../device/decl.rs`), which Rust
      * validated and authorized, with [argsJson] (no `op`; a file is `{realPath, mime, name}`).
-     * Until Phase 6a Task 5 moves dispatch into the provider registry, the three sources of
-     * today map onto [DeviceProvider.call]'s ops; a share becomes a notification unless an
-     * activity is resumed ([ResumedActivity]). Returns `{"shown": …}` or `{"error": message}`
-     * (`unsupported` for a source with no provider here).
+     * [DeviceSources.call] checks the source's Android permission and runs its handler; a share
+     * becomes a notification unless an activity is resumed ([ResumedActivity]). Returns the op's
+     * result or `{"error":"permission"}`, `{"error":"unsupported"}` or `{"error": text}`.
      */
-    fun deviceCall(source: String, op: String, argsJson: String): String {
-        val providerOp = when (source to op) {
-            "/device/share" to "share" -> "share"
-            "/device/notify" to "post" -> "notify.post"
-            "/device/open" to "open" -> "intents.open"
-            else -> return JSONObject().put("error", "unsupported").toString()
-        }
-        return DeviceProvider.call(context, providerOp, JSONObject(argsJson), ResumedActivity.any()).toString()
-    }
+    fun deviceCall(source: String, op: String, argsJson: String): String =
+        DeviceSources.call(context, source, op, JSONObject(argsJson), ResumedActivity.any()).toString()
 
     /**
      * The installed Anytype bridge apps for [pinsJson], a JSON array of the certificate pins Rust

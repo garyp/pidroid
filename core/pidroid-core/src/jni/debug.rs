@@ -410,6 +410,20 @@ fn mcp_oauth_arm(a: McpOAuthArmArgs) -> Result<McpOAuthArm, String> {
     })
 }
 
+/// `{sources: [{path, permission}]}` for [`crate::device::decl::sources`]`().release()`.
+fn device_sources_json() -> Value {
+    let sources: Vec<Value> = crate::device::decl::sources()
+        .release()
+        .map(|s| {
+            json!({
+                "path": s.path,
+                "permission": s.android_permission.as_ref().map(|p| p.name.as_str()),
+            })
+        })
+        .collect();
+    json!({ "sources": sources })
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
@@ -426,6 +440,10 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 json!({})
             })
         }
+        // The release device declarations as `{sources: [{path, permission}]}` (`permission` is
+        // the Android permission's name, or null): what `SelfTest`'s `handlers_match_declarations`
+        // compares Kotlin's handlers to. Never the test file's sources (Phase 6a Task 5).
+        "deviceSources" => Ok(device_sources_json()),
         // Ends a stall in progress now (Phase 4 Task 1: the probe's 12-minute turn, in `finally`).
         "mockReleaseStall" => with_mock(|m| {
             m.release_stall();

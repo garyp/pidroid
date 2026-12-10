@@ -31,6 +31,7 @@ import app.pidroid.codemode.ICodemode
 import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
+import app.pidroid.device.DeviceSources
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertNative
 import app.pidroid.convert.ConvertReply
@@ -150,6 +151,7 @@ object SelfTest {
             "notify_opens_conversation" to ::notifyOpensConversation,
             "distinct_pending_intents" to ::distinctPendingIntents,
             "open_builds_view_intent" to ::openBuildsViewIntent,
+            "handlers_match_declarations" to ::handlersMatchDeclarations,
         ),
         // web_fetch's HTML converter in the isolated ConvertService (Task 8b).
         "html" to listOf(
@@ -954,7 +956,10 @@ object SelfTest {
         val before = state.getInt("before")
         val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
         val am = ctx.context.getSystemService(ActivityManager::class.java)
-        val start = am.getHistoricalProcessStartReasons(1).firstOrNull()
+        // Guarded as UserStop guards its read: Android 16 has thrown BadParcelableException from a
+        // start record; a failed read logs and reads as no start reason (P28).
+        val start = UserStop.readOrNull { am.getHistoricalProcessStartReasons(1).firstOrNull() }
+            .also { if (it == null) Log.w(TAG, "kill_resume_via_alarm: the start records could not be read") }
         info("kill_resume_via_alarm", "process started ${startedAt - killedAt} ms after the kill; start reason ${start?.reason}")
         start?.let {
             check(it.reason == ApplicationStartInfo.START_REASON_ALARM) { "process start reason ${it.reason}, not the alarm" }
@@ -1977,10 +1982,10 @@ object SelfTest {
     }
 
     /** Runs [op] in the background path and returns the one agent notification it posted (tag, notification). */
-    private fun postedBy(ctx: Ctx, op: String, args: JSONObject, foreground: Boolean = false): Pair<String, Notification> {
+    private fun postedBy(ctx: Ctx, source: String, op: String, args: JSONObject, foreground: Boolean = false): Pair<String, Notification> {
         val before = agentNotifications(ctx).keys
-        val out = DeviceProvider.call(ctx.context, op, args, foreground)
-        check(out.optString("shown") == "notification") { "$op: $out" }
+        val out = DeviceSources.call(ctx.context, source, op, args, foreground)
+        check(out.optString("shown") == "notification") { "$source $op: $out" }
         var added: Map<String, Notification> = emptyMap()
         waitFor(5_000, "exactly one new notification of $op", { describeAgent(ctx) }) {
             added = agentNotifications(ctx).filterKeys { it !in before }
@@ -2026,7 +2031,7 @@ object SelfTest {
                 .getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
             check(text?.getStringExtra(Intent.EXTRA_TEXT) == "hello") { "text extra ${text?.extras}" }
             val outside = File(ctx.context.filesDir, "pidroid/db/x.db")
-            val refused = DeviceProvider.call(ctx.context, "share", shareArgs(outside), foreground = false)
+            val refused = DeviceSources.call(ctx.context, "/device/share", "share", shareArgs(outside), foreground = false)
             check(refused.has("error")) { "shared a file outside the roots: $refused" }
         } finally {
             file.delete()
@@ -2037,7 +2042,7 @@ object SelfTest {
     private fun backgroundPostsNotification(ctx: Ctx) {
         val file = shareFile(ctx, "b.txt")
         try {
-            val (tag, n) = postedBy(ctx, "share", shareArgs(file))
+            val (tag, n) = postedBy(ctx, "/device/share", "share", shareArgs(file))
             check(tag.startsWith(DeviceProvider.SHARE_PREFIX) && tag.length == 6 + 16) { "tag $tag" }
             check(n.channelId == DeviceProvider.CHANNEL) { "channel ${n.channelId}" }
             val open = n.contentIntent
@@ -2048,7 +2053,7 @@ object SelfTest {
             // "Foreground" by the hint, but no app activity is resumed (the self-test activity is
             // not one of the app's): nothing is started blind; the share falls back to its notification.
             check(!ResumedActivity.any()) { "an app activity is resumed during the self-test" }
-            val (fallback, _) = postedBy(ctx, "share", shareArgs(file), foreground = true)
+            val (fallback, _) = postedBy(ctx, "/device/share", "share", shareArgs(file), foreground = true)
             check(fallback.startsWith(DeviceProvider.SHARE_PREFIX)) { "fallback tag $fallback" }
         } finally {
             clearAgentNotifications(ctx)
@@ -2063,7 +2068,7 @@ object SelfTest {
     private fun notifyOpensConversation(ctx: Ctx) {
         try {
             val args = JSONObject().put("title", "Done").put("text", "All\nset").put("conversationId", "c1")
-            val (_, n) = postedBy(ctx, "notify.post", args)
+            val (_, n) = postedBy(ctx, "/device/notify", "post", args)
             check(n.channelId == "agent_messages") { "channel ${n.channelId}" }
             val channel = ctx.context.getSystemService(NotificationManager::class.java).getNotificationChannel("agent_messages")
             check(channel?.importance == NotificationManager.IMPORTANCE_DEFAULT) { "importance ${channel?.importance}" }
@@ -2076,10 +2081,26 @@ object SelfTest {
                 "the open intent's route"
             }
             // F10 in Kotlin too: a title posing as PiDroid is refused.
-            val posing = DeviceProvider.call(ctx.context, "notify.post", JSONObject().put("title", "PiDroid asks: write").put("text", "x"), false)
+            val posing = DeviceSources.call(ctx.context, "/device/notify", "post", JSONObject().put("title", "PiDroid asks: write").put("text", "x"), false)
             check(posing.has("error")) { "posted a PiDroid title: $posing" }
         } finally {
             clearAgentNotifications(ctx)
+        }
+    }
+
+    /**
+     * Every handler matches a release declaration and the reverse: [DeviceSources.describe]
+     * equals the core's `deviceSources` debug op (Rust's release declarations, never the test
+     * file) as a set. A source added on one side only fails here.
+     */
+    private fun handlersMatchDeclarations(ctx: Ctx) {
+        val declared = call("deviceSources").getJSONArray("sources").let { arr ->
+            (0 until arr.length()).map { arr.getJSONObject(it) }
+                .map { it.getString("path") to it.optString("permission").ifEmpty { null } }
+        }
+        val handled = DeviceSources.describe()
+        check(declared.toSet() == handled.toSet() && declared.size == handled.size) {
+            "declared $declared, handled $handled"
         }
     }
 
@@ -2121,13 +2142,13 @@ object SelfTest {
     private fun distinctPendingIntents(ctx: Ctx) {
         val file = shareFile(ctx, "c.txt")
         try {
-            val (_, n1) = postedBy(ctx, "notify.post", JSONObject().put("title", "One").put("text", "x").put("conversationId", "c1"))
-            val (_, n2) = postedBy(ctx, "notify.post", JSONObject().put("title", "Two").put("text", "x").put("conversationId", "c2"))
+            val (_, n1) = postedBy(ctx, "/device/notify", "post", JSONObject().put("title", "One").put("text", "x").put("conversationId", "c1"))
+            val (_, n2) = postedBy(ctx, "/device/notify", "post", JSONObject().put("title", "Two").put("text", "x").put("conversationId", "c2"))
             check(n1.contentIntent != n2.contentIntent) { "c1 and c2 share a PendingIntent" }
             check(n1.contentIntent == routePending(ctx, "chat:c1")) { "c1's intent does not carry chat:c1" }
             check(n2.contentIntent == routePending(ctx, "chat:c2")) { "c2's intent does not carry chat:c2" }
-            val (t1, s1) = postedBy(ctx, "share", shareArgs(file))
-            val (t2, s2) = postedBy(ctx, "share", shareArgs(file))
+            val (t1, s1) = postedBy(ctx, "/device/share", "share", shareArgs(file))
+            val (t2, s2) = postedBy(ctx, "/device/share", "share", shareArgs(file))
             check(t1 != t2) { "two shares, one tag $t1" }
             check(s1.contentIntent != s2.contentIntent) { "two shares share a PendingIntent" }
             val p1 = chooserPending(ctx, t1)
