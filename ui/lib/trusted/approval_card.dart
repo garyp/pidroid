@@ -89,6 +89,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     ],
     a.agentSays,
     a.onceAllowed,
+    a.conversationAllowed,
     a.siteAllowed,
     a.localNetwork,
     a.domain,
@@ -116,6 +117,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
         !widget.approval.localNetwork &&
         _scope == UiScope.once) {
       _scope = UiScope.oneHour;
+    } else if (!widget.approval.conversationAllowed &&
+        _scope == UiScope.thisConversation) {
+      _scope = _defaultScope(widget.approval);
     }
   }
 
@@ -303,6 +307,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     const ButtonSegment(
                       value: UiScope.once,
                       label: Text('Once'),
+                    ),
+                  // Rust's `conversationAllowed`: the call belongs to a conversation's
+                  // thread and the card takes a lasting scope (Phase 6a; Task 10 lays the
+                  // four scopes out as chips).
+                  if (a.conversationAllowed)
+                    const ButtonSegment(
+                      value: UiScope.thisConversation,
+                      label: Text('This conversation'),
                     ),
                   const ButtonSegment(
                     value: UiScope.oneHour,

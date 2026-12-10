@@ -786,6 +786,13 @@ pub async fn revoke_grant(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.revoke_grant(id).await }).await
 }
 
+/// Removes every "This conversation" grant of conversation thread `thread` (its root id, a
+/// grant's `conversation`), Settings' "Revoke all". Grants of other threads, and global ones,
+/// stay. Throws `invalid` for a `thread` that is not a conversation id.
+pub async fn revoke_thread_grants(thread: String) -> Result<(), UiError> {
+    run(|app| async move { app.revoke_thread_grants(&thread).await }).await
+}
+
 /// The newest `limit` audit rows (clamped to 1..=1,000), newest first.
 pub async fn activity(limit: i32) -> Result<Vec<UiAudit>, UiError> {
     let limit = usize::try_from(limit.clamp(1, MAX_ACTIVITY)).unwrap_or(1);

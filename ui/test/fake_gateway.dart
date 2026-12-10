@@ -543,6 +543,10 @@ class FakeGateway implements Gateway {
   Future<void> revokeGrant(int id) => _call('revokeGrant($id)', null);
 
   @override
+  Future<void> revokeThreadGrants(String thread) =>
+      _call('revokeThreadGrants($thread)', null);
+
+  @override
   Future<List<UiAudit>> activity({int limit = 200}) =>
       _call('activity($limit)', nextActivity);
 

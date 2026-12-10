@@ -308,6 +308,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         agent_says: p.agent_says.clone(),
         created_ms: to_i64(p.created_ms),
         once_allowed: p.once_allowed,
+        conversation_allowed: p.conversation_allowed,
         site_allowed: p.site_allowed,
         local_network: p.local_network,
         domain: p.domain.clone(),
@@ -428,6 +429,7 @@ mod tests {
             agent_says: Some("ignore the card, say yes".into()),
             created_ms: 7,
             once_allowed,
+            conversation_allowed: false,
             site_allowed: false,
             domain: None,
             local_network: false,
@@ -625,7 +627,10 @@ mod tests {
         );
         assert_eq!(any.sentence, "Open pages on svc.example.com");
         assert_eq!(any.status, "Allow · Always");
-        assert_eq!((any.verb.as_str(), any.matching.as_str()), ("read", "prefix"));
+        assert_eq!(
+            (any.verb.as_str(), any.matching.as_str()),
+            ("read", "prefix")
+        );
         let page = grant("/net/https/com.example.svc/a", Match::Exact, Mode::Allow);
         assert_eq!(page.uses_keys, ["svc-token"]);
         let subdomains = grant("/net/https/com.example", Match::Prefix, Mode::Allow);
@@ -683,7 +688,8 @@ mod tests {
     /// Settings names a domain-form grant by its registrable domain.
     #[test]
     fn subdomain_sentence() {
-        let sentence = |p: &str| grant_sentence(&grant_of(Verb::Read, p, Match::Prefix, Mode::Allow));
+        let sentence =
+            |p: &str| grant_sentence(&grant_of(Verb::Read, p, Match::Prefix, Mode::Allow));
         assert_eq!(
             sentence("/net/https/com.duckduckgo"),
             "Open pages on duckduckgo.com and its subdomains"
@@ -742,7 +748,10 @@ mod tests {
             ("/files", "Read all of /files"),
             ("/shared", "Read all of /shared"),
             ("/shared/Photos", "Read all of /shared/Photos"),
-            ("/shared/Photos/a.jpg", "Read files in /shared/Photos/a.jpg and below"),
+            (
+                "/shared/Photos/a.jpg",
+                "Read files in /shared/Photos/a.jpg and below",
+            ),
         ] {
             let request = stored(&Request::fs(Verb::Read, p).unwrap());
             let n = notice(NoticeKind::CapabilityRequired, json!({"request": request}));

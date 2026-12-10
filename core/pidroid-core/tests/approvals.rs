@@ -1289,7 +1289,9 @@ async fn pending_what_and_details() {
     let b = offline_broker(dir.path());
     let net = |url: &str, method: &str| Request::net(method, url).unwrap();
     let ask = |task: &str, tool: &str, req: &Request| {
-        let v = b.gate(task, tool, std::slice::from_ref(req), None).unwrap();
+        let v = b
+            .gate(task, None, None, tool, std::slice::from_ref(req), None)
+            .unwrap();
         assert!(matches!(v, GateVerdict::Ask { .. }), "{v:?}");
     };
     ask(
@@ -1311,7 +1313,9 @@ async fn pending_what_and_details() {
     // and a same-origin hop inside the pinned device.
     let mut askers = Vec::new();
     for (task, local) in [("local", true), ("pinned", false)] {
-        let GateVerdict::Allow { lease } = b.gate(task, "web_fetch", &[], None).unwrap() else {
+        let GateVerdict::Allow { lease } =
+            b.gate(task, None, None, "web_fetch", &[], None).unwrap()
+        else {
             panic!("expected Allow");
         };
         let mut waiting = b.subscribe_waiting();

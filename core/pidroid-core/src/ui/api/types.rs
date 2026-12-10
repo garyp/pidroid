@@ -309,6 +309,10 @@ pub struct UiApproval {
     pub created_ms: i64,
     /// Whether "Once" is a duration this card takes.
     pub once_allowed: bool,
+    /// Whether "This conversation" is a scope this card offers (Rust's one test for it, which
+    /// `answer_approval` applies too): the call is attributed to a conversation's thread, the
+    /// card is not a local-network hop, and its request is not once-only (share).
+    pub conversation_allowed: bool,
     /// Whether the card offers "Allow page" and "Allow site" (a page request: `net` with a URL,
     /// `GET`, not `local_network`).
     pub site_allowed: bool,
@@ -496,6 +500,9 @@ pub struct UiExtensionVersion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiScope {
     Once,
+    /// The conversation thread the card's call belongs to, until revoked (a card's
+    /// `conversation_allowed`; refused on any other card and on a notice).
+    ThisConversation,
     OneHour,
     Always,
 }
@@ -515,6 +522,7 @@ impl From<UiScope> for GrantScope {
     fn from(s: UiScope) -> Self {
         match s {
             UiScope::Once => GrantScope::Once,
+            UiScope::ThisConversation => GrantScope::Conversation,
             UiScope::OneHour => GrantScope::OneHour,
             UiScope::Always => GrantScope::Always,
         }

@@ -2,7 +2,7 @@
 // `beforeTool` gate (builtins/approvals) asks Rust's broker about them, and a call that needs the user parks on
 // `ApprovalSignal` until Rust delivers the answer with `deliverApproval`. Rust is the only security boundary: every host
 // call is authorized again there, and the signal's value only wakes the call.
-import type { Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
+import type { ConversationId, DocumentReader, Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { defineSignal } from "@earendil-works/pi-durable";
 import { lit, obj, union } from "@earendil-works/pi-schema";
@@ -265,15 +265,23 @@ export function leaseOf(taskId: string): string | undefined {
  * `dist/harness/tool.js`, the `execute` recovery phase) and a wake from a tool park run `execute()` without
  * `beforeTool`, so the call gets its token here, from the same gate pass with nothing declared: it opens the call's
  * leases, among them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds
- * on it. Rust still authorizes every host call. A gate that fails or does not let the call run throws (logged).
+ * on it. Rust still authorizes every host call. The pass reports the call's conversation and thread, as the gate does,
+ * so the rerun's host calls are attributed to the same thread and its `conversation` grants cover them (design
+ * "Conversation attribution" step 3). A gate that fails or does not let the call run throws (logged).
  */
-export async function ensureBound(taskId: string, tool: string, context: Context): Promise<void> {
+export async function ensureBound(
+  taskId: string,
+  conversationId: string | undefined,
+  threadId: string | undefined,
+  tool: string,
+  context: Context,
+): Promise<void> {
   if (callOf(context) !== undefined) return;
   // A gate that cannot answer ends the run with that error, logged: running unbound, the call's requests would name no
   // call, and each refusal would add an Inbox notice for a call that is live.
   let gate: GateOutcome;
   try {
-    gate = await gateCall(taskId, tool, [], undefined);
+    gate = await gateCall(taskId, conversationId, threadId, tool, [], undefined);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.error(`pidroid: the approval gate of ${tool} (${taskId}) failed: ${why}`);
@@ -318,9 +326,26 @@ export type GateOutcome =
   | { kind: "refused"; text: string };
 
 /**
+ * The thread root of the conversation a call runs in (design "Conversation attribution", B36): the conversation id of
+ * the user-visible thread, which "This conversation" grants key on. Phase 7-0's `pidroid.node` will make a retry or
+ * an edit (an `alt` node) report its top-level ancestor (`node.thread`), read with `api.snapshot`; until 7-0 lands
+ * (its P5, P6) no such document or node exists, so every conversation is its own thread root and this returns
+ * `api.conversationId` (6a P23). The parameter already takes the document reader 7-0 needs (both `HookApi` and
+ * `ToolExecutionApi` are one), so 7-0 changes only the body.
+ */
+export async function threadOf(
+  api: { conversationId: ConversationId } & Pick<DocumentReader, "snapshot">,
+  _context: Context,
+): Promise<string> {
+  return String(api.conversationId);
+}
+
+/**
  * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), for the `beforeTool` gate
  * (builtins/approvals) and `ensureBound`; internal to the approvals machinery, never a tool's. A nested call (a
- * codemode script's) asks like any call (plan 2c).
+ * codemode script's) asks like any call (plan 2c). `conversationId` is the conversation the call runs in and
+ * `threadId` its thread root (`threadOf`); Rust stores both with the call's lease token and its cards, and attributes
+ * the call's host calls to the thread.
  * - `allow` runs the call under the lease token Rust returned (the caller binds it with `bindCall`);
  * - `ask` parks it on `ApprovalSignal` under the approval's id; every wake asks Rust again, so an answer never runs a
  *   call by itself;
@@ -330,11 +355,13 @@ export type GateOutcome =
  */
 export async function gateCall(
   taskId: string,
+  conversationId: string | undefined,
+  threadId: string | undefined,
   tool: string,
   requests: Request[],
   agentSays: string | undefined,
 ): Promise<GateOutcome> {
-  const v = await hostCall<Verdict>("broker_check", { taskId, tool, requests, agentSays });
+  const v = await hostCall<Verdict>("broker_check", { taskId, conversationId, threadId, tool, requests, agentSays });
   const unknown: GateOutcome = { kind: "refused", text: "CapabilityDenied: unknown gate verdict" };
   switch (v.verdict) {
     case "allow":

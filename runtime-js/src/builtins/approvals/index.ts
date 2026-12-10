@@ -10,7 +10,16 @@
 // the lease token Rust returned with the verdict (`bindCall`), so the call's environment, `pidroid:*` calls and
 // `fetch` name the call by that token in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
-import { ApprovalSignal, bindCall, declarationOf, forgetLease, gateCall, gateParked, holdLease } from "../../approvals.ts";
+import {
+  ApprovalSignal,
+  bindCall,
+  declarationOf,
+  forgetLease,
+  gateCall,
+  gateParked,
+  holdLease,
+  threadOf,
+} from "../../approvals.ts";
 import type { Request } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
@@ -26,7 +35,16 @@ export const Approvals = defineExtension({
           const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
           requests = declaration.declare(call.arguments, cwd, String(api.conversationId));
         }
-        const gate = await gateCall(String(api.taskId), call.name, requests, declaration?.agentSays?.(call.arguments));
+        // The call's conversation and its thread (design "Conversation attribution"): Rust attributes the call's host
+        // calls to the thread, which "This conversation" grants key on.
+        const gate = await gateCall(
+          String(api.taskId),
+          String(api.conversationId),
+          await threadOf(api, context),
+          call.name,
+          requests,
+          declaration?.agentSays?.(call.arguments),
+        );
         switch (gate.kind) {
           case "run":
             // The call's host calls name it by the token, so its leases cover them (ruling O9).

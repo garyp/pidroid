@@ -150,13 +150,15 @@ fn assert_refused(v: &Value, code: &str) {
 /// again lets the call run. Returns the call's lease token as a JS string literal.
 fn lease_net(broker: &Broker, task: &str, origin: &str) -> String {
     let req = [Request::net("GET", &format!("{origin}/")).unwrap()];
-    let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None).unwrap() else {
+    let GateVerdict::Ask { approval_id } =
+        broker.gate(task, None, None, "fetch", &req, None).unwrap()
+    else {
         panic!("expected Ask");
     };
     broker
         .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Once))
         .unwrap();
-    match broker.gate(task, "fetch", &req, None).unwrap() {
+    match broker.gate(task, None, None, "fetch", &req, None).unwrap() {
         GateVerdict::Allow { lease } => json!(lease).to_string(),
         v => panic!("expected Allow, got {v:?}"),
     }
@@ -1136,7 +1138,7 @@ const FOLLOW: &str = r#"const bound = new Map();
 
 /// The lease token of a live tool call `task` that declared nothing, as a JS string literal.
 fn live_call(broker: &Broker, task: &str) -> String {
-    match broker.gate(task, "fetch", &[], None).unwrap() {
+    match broker.gate(task, None, None, "fetch", &[], None).unwrap() {
         GateVerdict::Allow { lease } => json!(lease).to_string(),
         v => panic!("expected Allow, got {v:?}"),
     }
@@ -2308,7 +2310,14 @@ async fn subdomain_grant_does_not_cover_local_hop() {
     let o = page.origin();
     let broker = granted_broker(&[&o]);
     let GateVerdict::Ask { approval_id } = broker
-        .gate("t0", "fetch", &[hop_request("http://example.com/")], None)
+        .gate(
+            "t0",
+            None,
+            None,
+            "fetch",
+            &[hop_request("http://example.com/")],
+            None,
+        )
         .unwrap()
     else {
         panic!("expected Ask");

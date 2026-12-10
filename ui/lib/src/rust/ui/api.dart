@@ -355,6 +355,12 @@ Future<List<UiGrant>> grants() => RustLib.instance.api.crateUiApiGrants();
 Future<void> revokeGrant({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiRevokeGrant(id: id);
 
+/// Removes every "This conversation" grant of conversation thread `thread` (its root id, a
+/// grant's `conversation`), Settings' "Revoke all". Grants of other threads, and global ones,
+/// stay. Throws `invalid` for a `thread` that is not a conversation id.
+Future<void> revokeThreadGrants({required String thread}) =>
+    RustLib.instance.api.crateUiApiRevokeThreadGrants(thread: thread);
+
 /// The newest `limit` audit rows (clamped to 1..=1,000), newest first.
 Future<List<UiAudit>> activity({required int limit}) =>
     RustLib.instance.api.crateUiApiActivity(limit: limit);

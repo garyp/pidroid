@@ -1228,7 +1228,14 @@ impl App {
         let opened = if answered.allow {
             // The gate opens the `Once` lease (ruling O9); the host call is then authorized
             // under it, as for a tool call.
-            match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&link.request), None)? {
+            match broker.gate(
+                &task,
+                None,
+                None,
+                LINK_TOOL,
+                std::slice::from_ref(&link.request),
+                None,
+            )? {
                 GateVerdict::Allow { lease } => {
                     let res = broker
                         .authorize(&link.request, None, Some(&lease))
@@ -1277,8 +1284,11 @@ impl App {
     /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
     /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
     pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
-        let req = Request::device("/device/open", serde_json::json!({ "op": "open", "url": url }))
-            .map_err(|e| AppError::Invalid(e.0))?;
+        let req = Request::device(
+            "/device/open",
+            serde_json::json!({ "op": "open", "url": url }),
+        )
+        .map_err(|e| AppError::Invalid(e.0))?;
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let broker = agent.broker();
@@ -1306,7 +1316,14 @@ impl App {
         if let Some(old) = previous {
             broker.cancel_task(&old)?;
         }
-        match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&req), None)? {
+        match broker.gate(
+            &task,
+            None,
+            None,
+            LINK_TOOL,
+            std::slice::from_ref(&req),
+            None,
+        )? {
             GateVerdict::Ask { approval_id } => Ok(status("ask", Some(approval_id.0))),
             GateVerdict::Deny { .. } => Ok(status("denied", None)),
             GateVerdict::Required { capability } => Err(AppError::LimitExceeded(format!(
@@ -1366,6 +1383,20 @@ impl App {
     pub async fn revoke_grant(&self, id: i64) -> Result<(), AppError> {
         let slot = self.slot().await;
         Ok(self.running(&slot)?.grants().revoke(id)?)
+    }
+
+    /// Removes every `conversation` grant of thread `thread` (P25), each audited; a thread
+    /// with none: nothing happens. `invalid` for a `thread` that is not a conversation id.
+    pub async fn revoke_thread_grants(&self, thread: &str) -> Result<(), AppError> {
+        if !crate::ui::conversation::valid_conversation_id(thread) {
+            return Err(AppError::Invalid(format!(
+                "{:?} is not a conversation id",
+                thread.chars().take(40).collect::<String>()
+            )));
+        }
+        let slot = self.slot().await;
+        self.running(&slot)?.grants().revoke_thread(thread)?;
+        Ok(())
     }
 
     /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first. Their

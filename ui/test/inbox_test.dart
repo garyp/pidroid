@@ -101,6 +101,7 @@ void main() {
       fields: older.fields,
       createdMs: older.createdMs + 1000,
       onceAllowed: true,
+      conversationAllowed: false,
       siteAllowed: false,
       localNetwork: false,
       usesKeys: const [],

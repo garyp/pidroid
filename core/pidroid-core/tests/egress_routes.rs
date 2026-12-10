@@ -208,14 +208,21 @@ impl Fixture {
     /// this site" once); returns the call's lease token.
     fn lease_net_once(&self, task: &str, origin: &str) -> String {
         let req = [Request::net("GET", &format!("{origin}/")).unwrap()];
-        let GateVerdict::Ask { approval_id } = self.broker.gate(task, "fetch", &req, None).unwrap()
+        let GateVerdict::Ask { approval_id } = self
+            .broker
+            .gate(task, None, None, "fetch", &req, None)
+            .unwrap()
         else {
             panic!("expected Ask");
         };
         self.broker
             .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Once))
             .unwrap();
-        match self.broker.gate(task, "fetch", &req, None).unwrap() {
+        match self
+            .broker
+            .gate(task, None, None, "fetch", &req, None)
+            .unwrap()
+        {
             GateVerdict::Allow { lease } => lease,
             v => panic!("expected Allow, got {v:?}"),
         }

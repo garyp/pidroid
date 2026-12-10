@@ -352,7 +352,9 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
     match (spec.scope, &spec.conversation) {
         (GrantScope::Once, _) => return Err("only an approval mints a once lease".into()),
         (GrantScope::Conversation, None) => {
-            return Err(format!("a conversation grant of {what} names no conversation"))
+            return Err(format!(
+                "a conversation grant of {what} names no conversation"
+            ))
         }
         (GrantScope::Conversation, Some(c))
             if !crate::ui::conversation::valid_conversation_id(c) =>
@@ -409,7 +411,10 @@ fn check_spec(spec: &GrantSpec) -> Result<(), String> {
 }
 
 /// The declared source at device family root `family`, whose ops include `verb`.
-fn check_device_family(family: &ResourcePath, verb: Verb) -> Result<Option<&'static decl::Source>, String> {
+fn check_device_family(
+    family: &ResourcePath,
+    verb: Verb,
+) -> Result<Option<&'static decl::Source>, String> {
     if family.root() != Root::Device {
         return Ok(None);
     }
@@ -493,19 +498,47 @@ impl GrantAdmin {
             Ok(g)
         })?;
         if let Some(g) = removed {
-            self.broker.policy.record(AuditEvent {
-                ext: None,
-                kind: AuditKind::GrantRevoked {
-                    verb: g.verb.as_str().into(),
-                    path: g.path.to_string(),
-                    r#match: g.matching.as_str().into(),
-                    mode: mode_str(g.mode).into(),
-                    scope: g.scope.as_str().into(),
-                    conversation: g.conversation,
-                },
-            });
+            self.revoked(g);
         }
         Ok(())
+    }
+
+    /// Removes every `conversation` grant of thread `thread` (Settings' "Revoke all", P25) in
+    /// one transaction, each audited `GrantRevoked`; grants of other threads and every other
+    /// scope stay. Returns how many it removed.
+    pub fn revoke_thread(&self, thread: &str) -> Result<usize, PolicyError> {
+        let removed = self.broker.policy.with_tx(|tx| {
+            let grants = query_grants(
+                tx,
+                "WHERE scope = 'conversation' AND conversation = ?1 ORDER BY id",
+                [thread],
+            )?;
+            tx.execute(
+                "DELETE FROM grants WHERE scope = 'conversation' AND conversation = ?1",
+                [thread],
+            )?;
+            Ok(grants)
+        })?;
+        let n = removed.len();
+        for g in removed {
+            self.revoked(g);
+        }
+        Ok(n)
+    }
+
+    /// Audits the removal of `g`.
+    fn revoked(&self, g: Grant) {
+        self.broker.policy.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::GrantRevoked {
+                verb: g.verb.as_str().into(),
+                path: g.path.to_string(),
+                r#match: g.matching.as_str().into(),
+                mode: mode_str(g.mode).into(),
+                scope: g.scope.as_str().into(),
+                conversation: g.conversation,
+            },
+        });
     }
 }
 

@@ -187,11 +187,34 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         .map_err(|e| format!("broker task failed: {e}"))
 }
 
-/// The tool call a lease token names: its task, and the tool it calls (the card's).
+/// The tool call a lease token names: its task, the tool it calls (the card's), and the
+/// conversation it runs in and that conversation's thread root, as its gate reported them
+/// (design "Conversation attribution"; `None` for no conversation, P10). Every host call
+/// presenting the token is attributed to `thread`.
 #[derive(Debug, Clone)]
 pub(crate) struct LiveCall {
     pub task: String,
     pub tool: String,
+    pub conversation: Option<String>,
+    pub thread: Option<String>,
+}
+
+impl LiveCall {
+    /// The call's conversation and thread, for an audit row or a card.
+    pub(crate) fn attribution(&self) -> Attribution {
+        Attribution {
+            conversation: self.conversation.clone(),
+            thread: self.thread.clone(),
+        }
+    }
+}
+
+/// The conversation a call runs in and its thread root, as stored on its cards and audit rows;
+/// both `None` for a call of no conversation (P10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Attribution {
+    pub conversation: Option<String>,
+    pub thread: Option<String>,
 }
 
 /// Lease token → call, and the reverse index for [`Broker::cancel_task`].
@@ -310,12 +333,16 @@ impl Broker {
     }
 
     /// The mode that applies to `req` now, for a host call of the tool call lease token `call`
-    /// names, whose live leases count. Consumes nothing; a storage error is `Deny`.
+    /// names, whose live leases count, attributed to that call's thread. Consumes nothing; a
+    /// storage error is `Deny`.
     pub fn check(&self, req: &Request, call: Option<&str>) -> Mode {
-        let task = call.and_then(|t| self.lease_task(t));
-        let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
+        let live = call.and_then(|t| self.lease_call(t));
+        let leases = live
+            .as_ref()
+            .map_or(Leases::None, |c| Leases::Opened(&c.task));
+        let thread = live.as_ref().and_then(|c| c.thread.as_deref());
         self.policy
-            .with_tx(|tx| Ok(self.evaluate(tx, req, leases, false)?.0))
+            .with_tx(|tx| Ok(self.evaluate(tx, req, leases, thread, false)?.0))
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "check failed closed: {e}");
                 Mode::Deny
@@ -329,23 +356,26 @@ impl Broker {
     /// while it is live (ruling O9). A refusal is audited. Only a refusal for no live tool
     /// call (`call` names no task) adds a `CapabilityRequired` notice ([`Broker::refused`]:
     /// one per local day per capability, or per path for `fs`): a live call has its own card
-    /// to ask on, and gets the refusal back.
+    /// to ask on, and gets the refusal back. The host call is attributed to the call's thread
+    /// (its `conversation` grants count, and the audit row names it); without a live call it
+    /// has none.
     pub fn authorize(
         &self,
         req: &Request,
         ext: Option<&str>,
         call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
-        let task = call.and_then(|t| self.lease_task(t));
-        match self.decide(req, task.as_deref(), None) {
+        let live = call.and_then(|t| self.lease_call(t));
+        match self.decide(req, live.as_ref(), None) {
             Ok(auth) => Ok(auth),
-            Err(deny) => Err(self.refusal(req, deny, ext, task.is_none())),
+            Err(deny) => Err(self.refusal(req, deny, ext, live.as_ref())),
         }
     }
 
-    /// The decision on host call `req` of task `task` (its opened leases count), with no side
-    /// effect: `Ok` when allowed, else `Err(None)` when it asks, or `Err(Some(reason))` when it
-    /// is denied (a deny grant, or the default; a storage error is the default's deny).
+    /// The decision on host call `req` of tool call `call` (its opened leases count, and the
+    /// `conversation` grants of its thread), with no side effect: `Ok` when allowed, else
+    /// `Err(None)` when it asks, or `Err(Some(reason))` when it is denied (a deny grant, or the
+    /// default; a storage error is the default's deny).
     /// `pin`: `req` is a redirect hop pinned to that address (no `Subdomains` grant applies,
     /// [`Broker::evaluate`]). A local-network hop (`local`) is allowed only by the opened
     /// lease that an `Allow(Once)` answer to this task's local-network card for exactly `req`
@@ -353,18 +383,20 @@ impl Broker {
     fn decide(
         &self,
         req: &Request,
-        task: Option<&str>,
+        call: Option<&LiveCall>,
         pin: Option<HopPin>,
     ) -> Result<Authorized, Option<DenyReason>> {
         let now = self.clock.now_ms() as i64;
         let (local, pinned) = (pin.is_some_and(|p| p.local), pin.is_some());
+        let task = call.map(|c| c.task.as_str());
+        let thread = call.and_then(|c| c.thread.as_deref());
         let decided = self.policy.with_tx(|tx| {
             if !local {
                 let leases = task.map_or(Leases::None, Leases::Opened);
-                let (mode, grant) = self.evaluate(tx, req, leases, pinned)?;
+                let (mode, grant) = self.evaluate(tx, req, leases, thread, pinned)?;
                 return Ok((mode, grant.map(|g| (g.id, g.is_lease()))));
             }
-            if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None, true)? {
+            if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None, thread, true)? {
                 return Ok((Mode::Deny, grant.map(|g| (g.id, g.is_lease()))));
             }
             let Some(task) = task else {
@@ -511,45 +543,41 @@ impl Broker {
         extras: &CardExtras,
     ) -> Result<Authorized, AskPass> {
         let live = call.and_then(|t| self.lease_call(t));
-        let refused = |deny: Option<DenyReason>, notice: bool| {
-            AskPass::Refused(self.refusal(req, deny, ext, notice))
+        let refused = |deny: Option<DenyReason>| {
+            AskPass::Refused(self.refusal(req, deny, ext, live.as_ref()))
         };
-        let task = live.as_ref().map(|c| c.task.as_str());
-        match self.decide(req, task, pin) {
+        match self.decide(req, live.as_ref(), pin) {
             Ok(auth) => return Ok(auth),
-            Err(Some(reason)) => return Err(refused(Some(reason), task.is_none())),
+            Err(Some(reason)) => return Err(refused(Some(reason))),
             Err(None) => {}
         }
-        let Some(live) = live else {
-            return Err(refused(None, true));
+        let Some(call) = live.as_ref() else {
+            return Err(refused(None));
         };
         if !may_file {
             // Decided once more after a wait: a deny answer to the card is `CapabilityDenied`.
             let denied = self
                 .policy
-                .with_tx(|tx| self.denied_now(tx, &live.task, req, pin))
+                .with_tx(|tx| self.denied_now(tx, call, req, pin))
                 .unwrap_or(Some(DenyReason::Default));
-            return Err(refused(denied, false));
+            return Err(refused(denied));
         }
-        let task = Some(live.task.as_str());
         let filed = self
             .policy
-            .with_tx(|tx| self.file_approval(tx, &live.task, &live.tool, req, pin, None, extras));
+            .with_tx(|tx| self.file_approval(tx, call, req, pin, None, extras));
         match filed {
-            Ok(Filed::Runs) => self
-                .decide(req, task, pin)
-                .map_err(|deny| refused(deny, false)),
-            Ok(Filed::Denied(reason)) => Err(refused(Some(reason), false)),
-            Ok(Filed::Full) => Err(refused(None, false)),
+            Ok(Filed::Runs) => self.decide(req, Some(call), pin).map_err(refused),
+            Ok(Filed::Denied(reason)) => Err(refused(Some(reason))),
+            Ok(Filed::Full) => Err(refused(None)),
             Ok(Filed::Pending { id, created }) => {
                 if created {
-                    self.filed(vec![(id.clone(), req.clone())], ext);
+                    self.filed(vec![(id.clone(), req.clone())], ext, call.attribution());
                 }
                 Err(AskPass::Wait(id))
             }
             Err(e) => {
                 log::error!(target: "pidroid::broker", "filing an approval failed closed: {e}");
-                Err(refused(Some(DenyReason::Default), false))
+                Err(refused(Some(DenyReason::Default)))
             }
         }
     }
@@ -820,7 +848,8 @@ impl Broker {
         self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// [`Broker::refused`], and the error for it: `CapabilityDenied: <who decided>: <request>`
+    /// [`Broker::refused`] for a host call of tool call `call` (a refusal for no live call adds
+    /// the notice), and the error for it: `CapabilityDenied: <who decided>: <request>`
     /// for a deny (the one place a host call's deny text is made: [`DenyReason::text`], the
     /// JS gate's words), else `CapabilityRequired: <request>`.
     fn refusal(
@@ -828,9 +857,10 @@ impl Broker {
         req: &Request,
         deny: Option<DenyReason>,
         ext: Option<&str>,
-        notice: bool,
+        call: Option<&LiveCall>,
     ) -> CapabilityError {
-        self.refused(req, deny.is_some(), ext, notice);
+        let at = call.map(LiveCall::attribution).unwrap_or_default();
+        self.refused(req, deny.is_some(), ext, call.is_none(), at);
         let what = describe(req);
         match deny {
             Some(reason) => CapabilityError::Denied(format!("{}: {what}", reason.text())),
@@ -891,7 +921,9 @@ impl Broker {
     pub fn covered_by(&self, auth: &Authorized, req: &Request, pinned: bool) -> bool {
         self.policy
             .with_tx(|tx| {
-                let (mode, _) = self.evaluate(tx, req, Leases::None, pinned)?;
+                // No thread: a hop that only the call's `conversation` grant covers is not
+                // covered here, and asks under the call's token instead, which counts it.
+                let (mode, _) = self.evaluate(tx, req, Leases::None, None, pinned)?;
                 let Some(id) = auth.grant_id else {
                     return Ok(mode == Mode::Allow);
                 };
@@ -922,7 +954,8 @@ impl Broker {
         self.clock.clone()
     }
 
-    /// The mode for `req` and the grant that decided it, counting the lasting grants and the
+    /// The mode for `req` and the grant that decided it, counting the lasting grants (a
+    /// `conversation` grant only of `thread`, the thread the request is attributed to) and the
     /// leases `leases` selects, on a path that may cover its target ([`grants::request_grants`]).
     /// `pinned`: `req` is a redirect hop pinned to a device's address; no domain-form grant
     /// ([`path::ResourcePath::is_domain_form`]) applies to it, nor to a request with a pin
@@ -935,6 +968,7 @@ impl Broker {
         c: &Connection,
         req: &Request,
         leases: Leases<'_>,
+        thread: Option<&str>,
         pinned: bool,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
         let revalidated = Request::from_json(&req.to_json());
@@ -946,8 +980,6 @@ impl Broker {
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
-        // Thread attribution comes with Task 6: no host call has a thread yet.
-        let thread = None;
         let decided = |pinned: bool| -> Result<Option<Grant>, PolicyError> {
             let live = grants::request_grants(c, req, self.clock.now_ms(), leases, thread)?;
             Ok(grants::decide(&live, req, pinned, thread).cloned())
@@ -975,26 +1007,38 @@ impl Broker {
     /// Audits a refusal of `req` and, with `notice` and unless it was denied (a deny the user or
     /// the defaults chose needs no prompt), adds its Inbox notice, at most
     /// [`MAX_CAPABILITY_NOTICES`] a day. `notice` is for a refusal that has no tool call to
-    /// ask on ([`Broker::authorize`] with no live call); the gate never notices.
+    /// ask on ([`Broker::authorize`] with no live call); the gate never notices. The audit row
+    /// names the conversation and thread `at` the refused call is attributed to.
     /// The notice stores the refused request, which [`Broker::grant_from_notice`] grants. Its
     /// once-per-local-day key is what that grant covers ([`notice_grant_path`]):
     /// `"<verb> <path>"` for `fs` (the grant covers that path), `"<verb> <family root>"`
     /// otherwise, so `net` refusals add one notice per origin, not one per URL.
-    fn refused(&self, req: &Request, denied: bool, ext: Option<&str>, notice: bool) {
+    fn refused(
+        &self,
+        req: &Request,
+        denied: bool,
+        ext: Option<&str>,
+        notice: bool,
+        at: Attribution,
+    ) {
         let (verb, path) = (req.verb().as_str().to_owned(), req.target().to_string());
+        let Attribution {
+            conversation,
+            thread,
+        } = at;
         let kind = if denied {
             AuditKind::CapabilityDenied {
                 verb,
                 path,
-                conversation: None,
-                thread: None,
+                conversation,
+                thread,
             }
         } else {
             AuditKind::CapabilityRequired {
                 verb,
                 path,
-                conversation: None,
-                thread: None,
+                conversation,
+                thread,
             }
         };
         self.policy.record(AuditEvent {
@@ -1080,7 +1124,8 @@ impl Broker {
             }
             let live = grants::request_grants(tx, &request, now, Leases::None, None)?;
             let denied = default_mode(&request, &self.defaults) == Mode::Deny
-                || grants::decide(&live, &request, false, None).is_some_and(|g| g.mode == Mode::Deny);
+                || grants::decide(&live, &request, false, None)
+                    .is_some_and(|g| g.mode == Mode::Deny);
             if denied {
                 return Ok(Err(format!("{request} is denied")));
             }
@@ -1207,7 +1252,7 @@ mod tests {
     }
 
     fn live(b: &Broker, task: &str) -> String {
-        match b.gate(task, "write", &[], None).unwrap() {
+        match b.gate(task, None, None, "write", &[], None).unwrap() {
             GateVerdict::Allow { lease } => lease,
             v => panic!("expected Allow, got {v:?}"),
         }

@@ -227,6 +227,10 @@ name = "approvals"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "conversation_grants"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "gateway"
 required-features = ["test-hooks"]
 

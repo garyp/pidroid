@@ -152,6 +152,11 @@ class UiApproval {
   /// Whether "Once" is a duration this card takes.
   final bool onceAllowed;
 
+  /// Whether "This conversation" is a scope this card offers (Rust's one test for it, which
+  /// `answer_approval` applies too): the call is attributed to a conversation's thread, the
+  /// card is not a local-network hop, and its request is not once-only (share).
+  final bool conversationAllowed;
+
   /// Whether the card offers "Allow page" and "Allow site" (a page request: `net` with a URL,
   /// `GET`, not `local_network`).
   final bool siteAllowed;
@@ -197,6 +202,7 @@ class UiApproval {
     this.agentSays,
     required this.createdMs,
     required this.onceAllowed,
+    required this.conversationAllowed,
     required this.siteAllowed,
     required this.localNetwork,
     this.domain,
@@ -220,6 +226,7 @@ class UiApproval {
       agentSays.hashCode ^
       createdMs.hashCode ^
       onceAllowed.hashCode ^
+      conversationAllowed.hashCode ^
       siteAllowed.hashCode ^
       localNetwork.hashCode ^
       domain.hashCode ^
@@ -245,6 +252,7 @@ class UiApproval {
           agentSays == other.agentSays &&
           createdMs == other.createdMs &&
           onceAllowed == other.onceAllowed &&
+          conversationAllowed == other.conversationAllowed &&
           siteAllowed == other.siteAllowed &&
           localNetwork == other.localNetwork &&
           domain == other.domain &&
@@ -2004,7 +2012,15 @@ class UiRendererMessage {
 }
 
 /// How long an answer or a grant lasts.
-enum UiScope { once, oneHour, always }
+enum UiScope {
+  once,
+
+  /// The conversation thread the card's call belongs to, until revoked (a card's
+  /// `conversation_allowed`; refused on any other card and on a notice).
+  thisConversation,
+  oneHour,
+  always,
+}
 
 /// A sealed secret's binding, for Settings → Secrets. Never its value.
 class UiSecret {

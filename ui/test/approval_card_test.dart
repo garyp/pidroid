@@ -227,6 +227,7 @@ void main() {
       fields: good.fields,
       createdMs: good.createdMs,
       onceAllowed: true,
+      conversationAllowed: good.conversationAllowed,
       siteAllowed: true,
       localNetwork: false,
       domain: good.domain,
@@ -419,6 +420,28 @@ void main() {
     expect(answered, UiScope.oneHour);
   });
 
+  // "This conversation" (Phase 6a Task 6): offered only where Rust says the card takes it.
+  testWidgets('this_conversation_only_when_allowed', (tester) async {
+    await pumpCard(tester, fsApproval());
+    expect(inCard(find.text('This conversation')), findsNothing);
+
+    final answers = <(bool, UiScope, UiReach)>[];
+    await pumpCard(
+      tester,
+      fsApproval(id: 'apr_2', conversationAllowed: true),
+      size: const Size(360, 640),
+      onAnswer: (allow, scope, reach) async =>
+          answers.add((allow, scope, reach)),
+    );
+    expect(inCard(find.text('This conversation')), findsOneWidget);
+    expect(durations(tester).selected, {UiScope.once});
+    await tester.tap(inCard(find.text('This conversation')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(answers, [(true, UiScope.thisConversation, UiReach.page)]);
+  });
+
   testWidgets('local_network_once_or_deny', (tester) async {
     final answers = <(bool, UiScope, UiReach)>[];
     await pumpCard(
@@ -509,6 +532,7 @@ void main() {
         ],
         createdMs: 0,
         onceAllowed: true,
+        conversationAllowed: false,
         siteAllowed: false,
         localNetwork: false,
         usesKeys: [],

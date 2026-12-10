@@ -267,6 +267,11 @@ abstract interface class Gateway {
   Future<void> grantFromNotice(int id, UiScope scope);
   Future<List<UiGrant>> grants();
   Future<void> revokeGrant(int id);
+
+  /// Removes every "This conversation" grant of conversation thread [thread] (a grant's
+  /// `conversation`, its root id): Settings' "Revoke all". Throws [UiError] (`invalid`) for an
+  /// id that is not a conversation id.
+  Future<void> revokeThreadGrants(String thread);
   Future<List<UiAudit>> activity({int limit = 200});
   Future<UiBudget> budget();
   Future<void> setBudgetLimits({int? requests, int? bytes});

@@ -91,7 +91,7 @@ fn grant(b: &Arc<Broker>, verb: Verb, path: &str, mode: Mode) -> i64 {
 /// Gates `req` for `task` and answers the approval it creates.
 fn approve(b: &Broker, task: &str, req: &Request, answer: ApprovalAnswer) -> ApprovalId {
     let GateVerdict::Ask { approval_id } = b
-        .gate(task, "write", std::slice::from_ref(req), None)
+        .gate(task, None, None, "write", std::slice::from_ref(req), None)
         .unwrap()
     else {
         panic!("expected Ask");
@@ -132,7 +132,7 @@ fn allowed(v: GateVerdict) -> String {
 fn lease_with_id(b: &Broker, task: &str, req: &Request) -> (ApprovalId, String) {
     let id = approve(b, task, req, ApprovalAnswer::Allow(GrantScope::Once));
     let token = allowed(
-        b.gate(task, "write", std::slice::from_ref(req), None)
+        b.gate(task, None, None, "write", std::slice::from_ref(req), None)
             .unwrap(),
     );
     (id, token)
@@ -190,7 +190,7 @@ fn lease_token_is_unguessable_and_task_ids_match_nothing() {
     assert_eq!(b.check(&req, Some("t1")), Mode::Ask);
     // A later gate of the same call returns the same token; another call gets its own.
     let again = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None)
+        b.gate("t1", None, None, "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     assert_eq!(again, k);
@@ -253,7 +253,7 @@ fn lease_ends_with_its_tool_call() {
     b.cancel_task("t1").unwrap();
     assert!(required(b.authorize(&req, None, Some(&k))));
     let GateVerdict::Ask { approval_id } = b
-        .gate("t1", "write", std::slice::from_ref(&req), None)
+        .gate("t1", None, None, "write", std::slice::from_ref(&req), None)
         .unwrap()
     else {
         panic!("expected a new attempt");
@@ -270,14 +270,14 @@ fn lease_expires_after_ten_minutes() {
     // The ten minutes start when the gate lets the call run, not at the answer.
     f.clock.advance_ms(5 * MIN);
     let k = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None)
+        b.gate("t1", None, None, "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     f.clock.advance_ms(10 * MIN - 1_000);
     b.authorize(&req, None, Some(&k)).unwrap();
     // A later gate for the same call does not extend it.
     allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None)
+        b.gate("t1", None, None, "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     f.clock.advance_ms(2_000);
@@ -332,8 +332,15 @@ fn lease_covers_redirect_hops() {
 
     approve(b, "t2", &first, ApprovalAnswer::AllowSite(GrantScope::Once));
     let k = allowed(
-        b.gate("t2", "write", std::slice::from_ref(&first), None)
-            .unwrap(),
+        b.gate(
+            "t2",
+            None,
+            None,
+            "write",
+            std::slice::from_ref(&first),
+            None,
+        )
+        .unwrap(),
     );
     let auth = b.authorize(&first, None, Some(&k)).unwrap();
     assert!(b.covered_by(&auth, &hop, false));
@@ -502,8 +509,8 @@ fn gate_idempotent_and_attempts() {
     let b = &f.broker;
     let req = files_write("/files/a.md");
     let reqs = std::slice::from_ref(&req);
-    let first = b.gate("t1", "write", reqs, None).unwrap();
-    let again = b.gate("t1", "write", reqs, None).unwrap();
+    let first = b.gate("t1", None, None, "write", reqs, None).unwrap();
+    let again = b.gate("t1", None, None, "write", reqs, None).unwrap();
     let GateVerdict::Ask { approval_id: id1 } = first else {
         panic!("expected Ask, got {first:?}");
     };
@@ -517,10 +524,12 @@ fn gate_idempotent_and_attempts() {
     assert_eq!(b.pending().unwrap().len(), 1);
     b.answer(&id1, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    let k = allowed(b.gate("t1", "write", reqs, None).unwrap());
+    let k = allowed(b.gate("t1", None, None, "write", reqs, None).unwrap());
     b.authorize(&req, None, Some(&k)).unwrap();
     b.cancel_task("t1").unwrap();
-    let GateVerdict::Ask { approval_id: id2 } = b.gate("t1", "write", reqs, None).unwrap() else {
+    let GateVerdict::Ask { approval_id: id2 } =
+        b.gate("t1", None, None, "write", reqs, None).unwrap()
+    else {
         panic!("expected a new Ask");
     };
     assert_ne!(id1, id2);
@@ -535,7 +544,8 @@ fn gate_creates_one_approval_per_unallowed_request() {
         files_write("/files/a.md"),
         files_write("/files/b.md"),
     ];
-    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None).unwrap() else {
+    let GateVerdict::Ask { approval_id } = b.gate("t1", None, None, "write", &reqs, None).unwrap()
+    else {
         panic!("expected Ask");
     };
     let pending = b.pending().unwrap();
@@ -544,7 +554,9 @@ fn gate_creates_one_approval_per_unallowed_request() {
     assert_eq!(pending[0].request, reqs[1]);
     b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    let GateVerdict::Ask { approval_id: next } = b.gate("t1", "write", &reqs, None).unwrap() else {
+    let GateVerdict::Ask { approval_id: next } =
+        b.gate("t1", None, None, "write", &reqs, None).unwrap()
+    else {
         panic!("expected Ask");
     };
     assert_eq!(next, pending[1].id);
@@ -565,7 +577,7 @@ fn deny_once_blocks_without_reask() {
         .all(|g| g.scope == GrantScope::Once));
     let reqs = std::slice::from_ref(&req);
     assert_eq!(
-        b.gate("t1", "write", reqs, None).unwrap(),
+        b.gate("t1", None, None, "write", reqs, None).unwrap(),
         GateVerdict::Deny {
             capability: "write /fs/files/a.md".into(),
             reason: DenyReason::Answer,
@@ -573,7 +585,7 @@ fn deny_once_blocks_without_reask() {
     );
     assert!(b.pending().unwrap().is_empty());
     assert!(matches!(
-        b.gate("t2", "write", reqs, None).unwrap(),
+        b.gate("t2", None, None, "write", reqs, None).unwrap(),
         GateVerdict::Ask { .. }
     ));
 }
@@ -602,7 +614,9 @@ fn nested_call_parks_like_any() {
     let reqs = [files_write("/files/a.md")];
     let mut ids = Vec::new();
     for _ in 0..2 {
-        let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None).unwrap() else {
+        let GateVerdict::Ask { approval_id } =
+            b.gate("t1", None, None, "write", &reqs, None).unwrap()
+        else {
             panic!("expected Ask");
         };
         ids.push(approval_id);
@@ -618,7 +632,7 @@ fn nested_call_parks_like_any() {
 async fn ask_files_card_and_waits() {
     let f = fixture();
     let b = f.broker.clone();
-    let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate("t1", None, None, "write", &[], None).unwrap() else {
         panic!("expected Allow");
     };
     let req = files_write("/files/a.md");
@@ -645,7 +659,7 @@ async fn ask_files_card_and_waits() {
     assert!(b.pending().unwrap().is_empty());
 
     // Another call's card, denied: `CapabilityDenied`, still no notice.
-    let GateVerdict::Allow { lease } = b.gate("t2", "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate("t2", None, None, "write", &[], None).unwrap() else {
         panic!("expected Allow");
     };
     let asker = {
@@ -689,11 +703,19 @@ async fn ask_past_max_pending_is_required() {
     for i in 0..100 {
         let req = files_write(&format!("/files/{i}.md"));
         let v = b
-            .gate(&format!("t{i}"), "write", std::slice::from_ref(&req), None)
+            .gate(
+                &format!("t{i}"),
+                None,
+                None,
+                "write",
+                std::slice::from_ref(&req),
+                None,
+            )
             .unwrap();
         assert!(matches!(v, GateVerdict::Ask { .. }), "{v:?}");
     }
-    let GateVerdict::Allow { lease } = b.gate("live", "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate("live", None, None, "write", &[], None).unwrap()
+    else {
         panic!("expected Allow");
     };
     let err = b
@@ -715,7 +737,8 @@ async fn waiter_released_on_stop_abort_and_close() {
     let b = f.broker.clone();
     let mut waiting = b.subscribe_waiting();
     let start = |task: &str, path: &str| {
-        let GateVerdict::Allow { lease } = b.gate(task, "write", &[], None).unwrap() else {
+        let GateVerdict::Allow { lease } = b.gate(task, None, None, "write", &[], None).unwrap()
+        else {
             panic!("expected Allow");
         };
         let (b, req) = (b.clone(), files_write(path));
@@ -766,7 +789,7 @@ fn authorize_refusal_in_call_adds_no_notice() {
     let f = fixture();
     let b = &f.broker;
     let GateVerdict::Allow { lease } = b
-        .gate("t1", "render_ui", &[Request::surface()], None)
+        .gate("t1", None, None, "render_ui", &[Request::surface()], None)
         .unwrap()
     else {
         panic!("expected Allow");
@@ -834,11 +857,13 @@ fn pending_capped() {
     let b = &f.broker;
     let reqs = [files_write("/files/a.md")];
     for i in 0..100 {
-        let v = b.gate(&format!("t{i}"), "write", &reqs, None).unwrap();
+        let v = b
+            .gate(&format!("t{i}"), None, None, "write", &reqs, None)
+            .unwrap();
         assert!(matches!(v, GateVerdict::Ask { .. }));
     }
     assert_eq!(
-        b.gate("t100", "write", &reqs, None).unwrap(),
+        b.gate("t100", None, None, "write", &reqs, None).unwrap(),
         GateVerdict::Required {
             capability: "write /fs/files/a.md".into()
         }
@@ -852,8 +877,15 @@ fn agent_says_is_cut() {
     let f = fixture();
     let b = &f.broker;
     let says = "é".repeat(600);
-    b.gate("t1", "write", &[files_write("/files/a.md")], Some(says))
-        .unwrap();
+    b.gate(
+        "t1",
+        None,
+        None,
+        "write",
+        &[files_write("/files/a.md")],
+        Some(says),
+    )
+    .unwrap();
     let p = &b.pending().unwrap()[0];
     assert_eq!(p.agent_says.as_ref().unwrap().chars().count(), 500);
     assert_eq!(p.tool, "write");
@@ -867,7 +899,8 @@ fn answers_are_delivered_once_and_not_twice() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &[req], None).unwrap() else {
+    let GateVerdict::Ask { approval_id } = b.gate("t1", None, None, "write", &[req], None).unwrap()
+    else {
         panic!("expected Ask");
     };
     let answered = b
@@ -897,7 +930,7 @@ async fn offline_channel_answers() {
     let channel = ApprovalChannel::offline(f.broker.clone());
     let req = files_write("/files/a.md");
     f.broker
-        .gate("t1", "write", std::slice::from_ref(&req), None)
+        .gate("t1", None, None, "write", std::slice::from_ref(&req), None)
         .unwrap();
     let pending = channel.pending().unwrap();
     assert_eq!(pending.len(), 1);
@@ -1040,7 +1073,7 @@ fn nested_gate_honours_deny_once() {
     let req = files_write("/files/a.md");
     approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Once));
     assert_eq!(
-        b.gate("t1", "write", std::slice::from_ref(&req), None)
+        b.gate("t1", None, None, "write", std::slice::from_ref(&req), None)
             .unwrap(),
         GateVerdict::Deny {
             capability: "write /fs/files/a.md".into(),
@@ -1056,7 +1089,7 @@ fn deny_reasons() {
     let f = fixture();
     let b = &f.broker;
     let gate = |task: &str, req: Request| {
-        b.gate(task, "write", std::slice::from_ref(&req), None)
+        b.gate(task, None, None, "write", std::slice::from_ref(&req), None)
             .unwrap()
     };
     assert_eq!(
@@ -1098,7 +1131,7 @@ fn gate_deny_is_audited_not_noticed() {
     approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Always));
     for task in ["t1", "t2"] {
         assert!(matches!(
-            b.gate(task, "write", std::slice::from_ref(&req), None)
+            b.gate(task, None, None, "write", std::slice::from_ref(&req), None)
                 .unwrap(),
             GateVerdict::Deny { .. }
         ));
@@ -1124,7 +1157,14 @@ fn mark_delivered_refuses_unknown_and_unanswered() {
         ))
         .is_err());
     let GateVerdict::Ask { approval_id } = b
-        .gate("t1", "write", &[files_write("/files/a.md")], None)
+        .gate(
+            "t1",
+            None,
+            None,
+            "write",
+            &[files_write("/files/a.md")],
+            None,
+        )
         .unwrap()
     else {
         panic!("expected Ask");
@@ -1165,7 +1205,7 @@ fn subscribe_bumps_on_approval_changes() {
     let req = files_write("/files/a");
     let GateVerdict::Ask { approval_id } = f
         .broker
-        .gate("t1", "write", std::slice::from_ref(&req), None)
+        .gate("t1", None, None, "write", std::slice::from_ref(&req), None)
         .unwrap()
     else {
         panic!("expected ask")
@@ -1174,7 +1214,7 @@ fn subscribe_bumps_on_approval_changes() {
     rx.borrow_and_update();
     // The same gate again creates nothing.
     f.broker
-        .gate("t1", "write", std::slice::from_ref(&req), None)
+        .gate("t1", None, None, "write", std::slice::from_ref(&req), None)
         .unwrap();
     assert!(!rx.has_changed().unwrap());
     f.broker
@@ -1182,7 +1222,9 @@ fn subscribe_bumps_on_approval_changes() {
         .unwrap();
     assert!(rx.has_changed().unwrap());
     rx.borrow_and_update();
-    f.broker.gate("t2", "write", &[req], None).unwrap();
+    f.broker
+        .gate("t2", None, None, "write", &[req], None)
+        .unwrap();
     rx.borrow_and_update();
     assert_eq!(f.broker.cancel_task("t2").unwrap(), 1);
     assert!(rx.has_changed().unwrap());
@@ -1266,8 +1308,15 @@ fn allow_site_mints_origin_grant() {
         ApprovalAnswer::AllowSite(GrantScope::OneHour),
     );
     assert!(matches!(
-        b.gate("t2", "write", &[page("https://a.example/b")], None)
-            .unwrap(),
+        b.gate(
+            "t2",
+            None,
+            None,
+            "write",
+            &[page("https://a.example/b")],
+            None
+        )
+        .unwrap(),
         GateVerdict::Allow { .. }
     ));
     let grants = b.admin().list().unwrap();
@@ -1290,7 +1339,7 @@ fn allow_site_once_lease_covers_origin() {
     let a = page("https://a.example/a");
     approve(b, "t1", &a, ApprovalAnswer::AllowSite(GrantScope::Once));
     let k = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&a), None)
+        b.gate("t1", None, None, "write", std::slice::from_ref(&a), None)
             .unwrap(),
     );
     let other_page = page("https://a.example/b");
@@ -1318,7 +1367,7 @@ fn allow_site_refused_for_non_page_request() {
     for (i, req) in reqs.iter().enumerate() {
         let task = format!("t{i}");
         let GateVerdict::Ask { approval_id } = b
-            .gate(&task, "write", std::slice::from_ref(req), None)
+            .gate(&task, None, None, "write", std::slice::from_ref(req), None)
             .unwrap()
         else {
             panic!("expected Ask");
@@ -1346,7 +1395,14 @@ fn allow_site_once_refused_on_request_grant() {
     let b = &f.broker;
     let req = page("https://a.example/a");
     let GateVerdict::Ask { approval_id } = b
-        .gate("t1", "request_grant", std::slice::from_ref(&req), None)
+        .gate(
+            "t1",
+            None,
+            None,
+            "request_grant",
+            std::slice::from_ref(&req),
+            None,
+        )
         .unwrap()
     else {
         panic!("expected Ask");
@@ -1370,8 +1426,15 @@ fn pending_marks_page_requests() {
         files_write("/files/a.md"),
     ];
     for (i, req) in reqs.iter().enumerate() {
-        b.gate(&format!("t{i}"), "write", std::slice::from_ref(req), None)
-            .unwrap();
+        b.gate(
+            &format!("t{i}"),
+            None,
+            None,
+            "write",
+            std::slice::from_ref(req),
+            None,
+        )
+        .unwrap();
     }
     let marks: Vec<bool> = b
         .pending()
@@ -1391,7 +1454,7 @@ const DDG_DOMAIN: &str = "/net/https/com.duckduckgo";
 
 /// The verdict of a fresh task `task` that declares `req`.
 fn verdict(b: &Broker, task: &str, req: &Request) -> GateVerdict {
-    b.gate(task, "write", std::slice::from_ref(req), None)
+    b.gate(task, None, None, "write", std::slice::from_ref(req), None)
         .unwrap()
 }
 
@@ -1601,7 +1664,7 @@ async fn pinned_card(
     req: &Request,
     local: bool,
 ) -> tokio::task::JoinHandle<Result<Authorized, CapabilityError>> {
-    let GateVerdict::Allow { lease } = b.gate(task, "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate(task, None, None, "write", &[], None).unwrap() else {
         panic!("expected Allow");
     };
     let mut waiting = b.subscribe_waiting();
@@ -1723,7 +1786,7 @@ async fn subdomain_grant_never_applies_to_pinned_hop() {
     let b = &f.broker;
     grant(b, Verb::Read, DDG_DOMAIN, Mode::Allow);
     let lan = page("https://lan.duckduckgo.com/x");
-    let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate("t1", None, None, "write", &[], None).unwrap() else {
         panic!("expected Allow");
     };
     assert_eq!(
@@ -2037,8 +2100,9 @@ fn minted(
     answer: ApprovalAnswer,
 ) -> pidroid_core::broker::Grant {
     let before = b.admin().list().unwrap().len();
-    let GateVerdict::Ask { approval_id } =
-        b.gate(task, tool, std::slice::from_ref(req), None).unwrap()
+    let GateVerdict::Ask { approval_id } = b
+        .gate(task, None, None, tool, std::slice::from_ref(req), None)
+        .unwrap()
     else {
         panic!("{req} does not ask");
     };
@@ -2253,7 +2317,9 @@ fn answers_mint() {
         Some(r#"{"op":"share","text":"hi"}"#),
         Once,
     );
-    let GateVerdict::Ask { approval_id } = b.gate("h2", "share", &[share], None).unwrap() else {
+    let GateVerdict::Ask { approval_id } =
+        b.gate("h2", None, None, "share", &[share], None).unwrap()
+    else {
         panic!("share asks");
     };
     assert!(matches!(
@@ -2262,7 +2328,8 @@ fn answers_mint() {
     ));
     // This conversation: refused on a card with no thread.
     let r = files_write("/files/c.md");
-    let GateVerdict::Ask { approval_id } = b.gate("i1", "write", &[r], None).unwrap() else {
+    let GateVerdict::Ask { approval_id } = b.gate("i1", None, None, "write", &[r], None).unwrap()
+    else {
         panic!("asks");
     };
     let err = b

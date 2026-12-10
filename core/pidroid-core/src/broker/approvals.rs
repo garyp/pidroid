@@ -15,10 +15,14 @@ use super::grants::{insert_grant, validate_spec, Leases};
 use super::path::{self, Match, ResourcePath, Root, Verb};
 use super::request::Request;
 use super::{
-    site, Broker, BrokerError, CardExtras, GrantScope, GrantSpec, HopPin, StoredPin, LEASE_MS,
+    site, Attribution, Broker, BrokerError, CardExtras, GrantScope, GrantSpec, HopPin, LiveCall,
+    StoredPin, LEASE_MS,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
+use crate::ui::conversation::{
+    valid_conversation_id, visible_conversation_id, ROOT_CONVERSATION_ID,
+};
 
 /// At this many pending approvals, `gate` refuses instead of asking (Global Constraints).
 const MAX_PENDING: i64 = 100;
@@ -68,6 +72,11 @@ pub struct PendingApproval {
     /// Whether `Allow(Once)` is an answer this card takes (false for [`REQUEST_GRANT`]); a UI
     /// hides the option when it is not.
     pub once_allowed: bool,
+    /// Whether "This conversation" ([`GrantScope::Conversation`]) is a scope this card offers:
+    /// its call is attributed to a thread (design "Scopes per conversation"), the card is not
+    /// a local-network hop (Once or Deny only), and its request is not on a once-only source
+    /// (share, preflight H17). [`Broker::answer`] refuses that scope wherever this is false.
+    pub conversation_allowed: bool,
     /// Whether [`ApprovalAnswer::AllowSite`] is an answer this card takes: the request is a
     /// page request (`read /net/…` with a URL) and not `local_network`.
     pub site_allowed: bool,
@@ -247,7 +256,8 @@ fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
 
 /// Files the approval of attempt `attempt` of tool call `task_id` (of `tool`) for `req`,
 /// storing `pin` (whether it is a local-network card, and the address it connects to),
-/// and `uses_keys` ([`PendingApproval::uses_keys`]).
+/// `uses_keys` ([`PendingApproval::uses_keys`]), and the conversation and thread `at` the call
+/// is attributed to (an answer "This conversation" mints for that thread).
 #[allow(clippy::too_many_arguments)]
 fn insert_approval(
     tx: &Connection,
@@ -258,6 +268,7 @@ fn insert_approval(
     pin: Option<HopPin>,
     agent_says: Option<&str>,
     uses_keys: &[String],
+    at: &Attribution,
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
     let rj = req.to_json();
@@ -265,8 +276,8 @@ fn insert_approval(
     let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-         created_ms, agent_says, local_network, pinned_ip, uses_keys) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         created_ms, agent_says, local_network, pinned_ip, uses_keys, conversation, thread) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             id.0,
             task_id,
@@ -278,6 +289,8 @@ fn insert_approval(
             pin.is_some_and(|p| p.local),
             pin.map(|p| p.ip.to_string()),
             uses_keys,
+            at.conversation,
+            at.thread,
         ],
     )?;
     Ok(id)
@@ -361,13 +374,26 @@ impl Broker {
     /// Each request is planned as [`Broker::file_approval`] plans it, but nothing is filed
     /// unless no request is denied, and the pending cap counts the call's new approvals
     /// together. The gate never adds an Inbox notice: every refusal goes back to the call.
+    ///
+    /// `conversation` is the conversation the call runs in and `thread` its thread root, as
+    /// the runtime reported them (design "Conversation attribution"; `None` for no
+    /// conversation, P10, checked by `broker_check`): the call's `conversation` grants are
+    /// those of `thread`, its cards and audit rows store both, and the lease token it returns
+    /// carries both, so every host call presenting it is attributed to `thread`. A token
+    /// already live for the task keeps the ids it was minted with.
     pub fn gate(
         &self,
         task_id: &str,
+        conversation: Option<&str>,
+        thread: Option<&str>,
         tool: &str,
         reqs: &[Request],
         agent_says: Option<String>,
     ) -> Result<GateVerdict, PolicyError> {
+        let at = Attribution {
+            conversation: conversation.map(str::to_owned),
+            thread: thread.map(str::to_owned),
+        };
         // Fails closed on a name the card could not show as a name ([`is_gated_tool_name`]),
         // whoever called: no call runs and no card is filed under it.
         if !is_gated_tool_name(tool) {
@@ -382,7 +408,7 @@ impl Broker {
             // The requests that ask: an existing pending approval, or the attempt to create.
             let mut plans: Vec<(&Request, Planned)> = Vec::new();
             for req in reqs {
-                let plan = self.plan_request(tx, task_id, req, None)?;
+                let plan = self.plan_request(tx, task_id, req, None, thread)?;
                 match plan {
                     Planned::Runs => {}
                     Planned::Denied(reason) => {
@@ -425,6 +451,7 @@ impl Broker {
                             pin,
                             agent_says.as_deref(),
                             &self.uses_keys(req),
+                            &at,
                             now,
                         )?;
                         created.push((id.clone(), req.clone()));
@@ -441,10 +468,10 @@ impl Broker {
         })?;
         Ok(match outcome {
             Outcome::Runs => GateVerdict::Allow {
-                lease: self.lease_token(task_id, tool)?,
+                lease: self.lease_token(task_id, tool, &at)?,
             },
             Outcome::Refused { request, denied } => {
-                self.refused(&request, denied.is_some(), None, false);
+                self.refused(&request, denied.is_some(), None, false, at);
                 let capability = request.to_string();
                 match denied {
                     Some(reason) => GateVerdict::Deny { capability, reason },
@@ -452,7 +479,7 @@ impl Broker {
                 }
             }
             Outcome::Asked { first, created } => {
-                self.filed(created, None);
+                self.filed(created, None, at);
                 GateVerdict::Ask { approval_id: first }
             }
         })
@@ -460,8 +487,13 @@ impl Broker {
 
     /// After a commit that filed `created` approvals: the approval list changed, and each is
     /// audited as `ApprovalRequested`, under extension `ext` when an extension's host call filed
-    /// it.
-    pub(super) fn filed(&self, created: Vec<(ApprovalId, Request)>, ext: Option<&str>) {
+    /// it, with the conversation and thread `at` its call is attributed to.
+    pub(super) fn filed(
+        &self,
+        created: Vec<(ApprovalId, Request)>,
+        ext: Option<&str>,
+        at: Attribution,
+    ) {
         if created.is_empty() {
             return;
         }
@@ -473,38 +505,41 @@ impl Broker {
                     id: id.0,
                     verb: req.verb().as_str().into(),
                     path: req.target().to_string(),
-                    conversation: None,
-                    thread: None,
+                    conversation: at.conversation.clone(),
+                    thread: at.thread.clone(),
                 },
             });
         }
     }
 
-    /// What denies request `req` of tool call `task_id` now, if anything (a deny grant, the
+    /// What denies request `req` of tool call `call` now, if anything (a deny grant, the
     /// default, or a deny answer to this task's approval for it), as [`Broker::file_approval`]
     /// would find, filing nothing.
     pub(super) fn denied_now(
         &self,
         tx: &Connection,
-        task_id: &str,
+        call: &LiveCall,
         req: &Request,
         pin: Option<HopPin>,
     ) -> Result<Option<DenyReason>, PolicyError> {
-        Ok(match self.plan_request(tx, task_id, req, pin)? {
-            Planned::Denied(reason) => Some(reason),
-            _ => None,
-        })
+        Ok(
+            match self.plan_request(tx, &call.task, req, pin, call.thread.as_deref())? {
+                Planned::Denied(reason) => Some(reason),
+                _ => None,
+            },
+        )
     }
 
-    /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
-    /// found it; `None` takes the call's own ([`Broker::hop_pin`]: stored on this task's
-    /// approval for `req`).
+    /// Plans request `req` of tool call `task_id`, attributed to `thread`, in `tx`. `pin` is
+    /// the hop's pin as egress found it; `None` takes the call's own ([`Broker::hop_pin`]:
+    /// stored on this task's approval for `req`).
     fn plan_request(
         &self,
         tx: &Connection,
         task_id: &str,
         req: &Request,
         pin: Option<HopPin>,
+        thread: Option<&str>,
     ) -> Result<Planned, PolicyError> {
         let now = self.clock.now_ms();
         // A local hop counts no grant or lease but its own card's (below), so a deny answer
@@ -524,10 +559,12 @@ impl Broker {
         } else {
             Leases::OfCall(task_id)
         };
-        match self.evaluate(tx, req, leases, pin.is_some())? {
+        match self.evaluate(tx, req, leases, thread, pin.is_some())? {
             (Mode::Allow, _) if !local => return Ok(Planned::Runs),
             (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
-            (Mode::Deny, Some(g)) if g.is_lease() => return Ok(Planned::Denied(DenyReason::Answer)),
+            (Mode::Deny, Some(g)) if g.is_lease() => {
+                return Ok(Planned::Denied(DenyReason::Answer))
+            }
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
             _ => {}
         }
@@ -568,7 +605,7 @@ impl Broker {
         })
     }
 
-    /// One request `req` of live tool call `task_id` (of `tool`) that needs the user, in `tx`:
+    /// One request `req` of live tool call `call` that needs the user, in `tx`:
     /// the gate's per-request planning and insert, for a host call that asks while its call
     /// runs ([`Broker::ask`], the VFS).
     /// - [`Filed::Runs`] when it is allowed now, counting the call's unopened leases too (an
@@ -576,8 +613,8 @@ impl Broker {
     ///   them when a call runs.
     /// - [`Filed::Denied`] for a deny (default, grant, or an answer to this task's approval).
     /// - [`Filed::Pending`] with this task's pending approval for exactly `req`, or a new one
-    ///   (attempt after the newest answered one), which stores `pin`: the local-network card
-    ///   for a local hop.
+    ///   (attempt after the newest answered one), which stores `pin` (the local-network card
+    ///   for a local hop) and the call's conversation and thread.
     /// - [`Filed::Full`] when a new one would pass [`MAX_PENDING`].
     ///
     /// `_extras` is what a new approval's card shows besides its request (Task 7's picker).
@@ -585,37 +622,40 @@ impl Broker {
     pub(crate) fn file_approval(
         &self,
         tx: &Connection,
-        task_id: &str,
-        tool: &str,
+        call: &LiveCall,
         req: &Request,
         pin: Option<HopPin>,
         agent_says: Option<&str>,
         _extras: &CardExtras,
     ) -> Result<Filed, PolicyError> {
         let now = self.clock.now_ms();
-        Ok(match self.plan_request(tx, task_id, req, pin)? {
-            Planned::Runs => {
-                open_task_leases(tx, task_id, now)?;
-                Filed::Runs
-            }
-            Planned::Denied(reason) => Filed::Denied(reason),
-            Planned::Existing(id) => Filed::Pending { id, created: false },
-            Planned::New { .. } if pending_count(tx)? + 1 > MAX_PENDING => Filed::Full,
-            Planned::New { attempt, pin } => Filed::Pending {
-                id: insert_approval(
-                    tx,
-                    task_id,
-                    tool,
-                    req,
-                    attempt,
-                    pin,
-                    agent_says,
-                    &self.uses_keys(req),
-                    now,
-                )?,
-                created: true,
+        let task_id = call.task.as_str();
+        Ok(
+            match self.plan_request(tx, task_id, req, pin, call.thread.as_deref())? {
+                Planned::Runs => {
+                    open_task_leases(tx, task_id, now)?;
+                    Filed::Runs
+                }
+                Planned::Denied(reason) => Filed::Denied(reason),
+                Planned::Existing(id) => Filed::Pending { id, created: false },
+                Planned::New { .. } if pending_count(tx)? + 1 > MAX_PENDING => Filed::Full,
+                Planned::New { attempt, pin } => Filed::Pending {
+                    id: insert_approval(
+                        tx,
+                        task_id,
+                        &call.tool,
+                        req,
+                        attempt,
+                        pin,
+                        agent_says,
+                        &self.uses_keys(req),
+                        &call.attribution(),
+                        now,
+                    )?,
+                    created: true,
+                },
             },
-        })
+        )
     }
 
     /// Records the user's answer and mints its grant (the plan's "Answers mint" table):
@@ -706,6 +746,13 @@ impl Broker {
                         .into(),
                 )));
             }
+            // A once-only card never offers it (preflight H17): refused as its lasting allow is.
+            if scope == GrantScope::Conversation && !lasting_offered(&request) {
+                return Ok(Err(BrokerError::InvalidGrant(format!(
+                    "{} is allowed once at a time: allow it once",
+                    request.target().family_root()
+                ))));
+            }
             let target = request.target();
             let (path, matching) = if !allow {
                 (target.family_root(), Match::Prefix)
@@ -727,7 +774,10 @@ impl Broker {
                 match lasting_grant(&request, tool == REQUEST_GRANT) {
                     Ok(g) => g,
                     Err(why) => {
-                        return Ok(Err(BrokerError::InvalidGrant(format!("approval {}: {why}", id.0))))
+                        return Ok(Err(BrokerError::InvalidGrant(format!(
+                            "approval {}: {why}",
+                            id.0
+                        ))))
                     }
                 }
             };
@@ -737,7 +787,9 @@ impl Broker {
                 matching,
                 mode: if allow { Mode::Allow } else { Mode::Deny },
                 scope,
-                conversation: (scope == GrantScope::Conversation).then(|| thread.clone()).flatten(),
+                conversation: (scope == GrantScope::Conversation)
+                    .then(|| thread.clone())
+                    .flatten(),
                 label: None,
             };
             if scope != GrantScope::Once {
@@ -781,7 +833,7 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip, uses_keys FROM approvals WHERE answer IS NULL \
+                 pinned_ip, uses_keys, thread IS NOT NULL FROM approvals WHERE answer IS NULL \
                  ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -795,10 +847,12 @@ impl Broker {
                     r.get::<_, bool>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
+                    r.get::<_, bool>(9)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys) = row?;
+                let (id, task_id, tool, rj, agent_says, created, local, pinned_ip, keys, threaded) =
+                    row?;
                 let request = stored_request(&id, &rj)?;
                 let pinned_ip = match pinned_ip {
                     Some(ip) => Some(ip.parse::<IpAddr>().map_err(|e| {
@@ -829,6 +883,7 @@ impl Broker {
                     .and_then(|(origin, _)| site::domain_of(&origin));
                 let site = !local && site_allowed(&request);
                 Ok(PendingApproval {
+                    conversation_allowed: threaded && !local && lasting_offered(&request),
                     once_allowed,
                     site_allowed: site,
                     site_label: (site && once_allowed).then(|| SITE_FOR_HOUR.to_owned()),
@@ -965,6 +1020,16 @@ fn stored_request(id: &str, rj: &str) -> Result<Request, PolicyError> {
         .map_err(|e| PolicyError::Corrupt(format!("approval {id}'s request: {e}")))
 }
 
+/// Whether a card for `req` may offer a lasting scope at all: not on a device source that is
+/// granted once at a time only (`lasting: false`, share; preflight H17).
+fn lasting_offered(req: &Request) -> bool {
+    let family = req.target().family_root();
+    family.root() != Root::Device
+        || crate::device::decl::sources()
+            .get(family.as_str())
+            .is_none_or(|src| src.lasting)
+}
+
 /// The path and match a lasting `Allow` of `req` grants (not a site answer): see
 /// [`Broker::answer`]. `asked`: a [`REQUEST_GRANT`] card, whose request is the grant asked for.
 fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), String> {
@@ -988,8 +1053,7 @@ fn lasting_grant(req: &Request, asked: bool) -> Result<(ResourcePath, Match), St
                     Some(_) => {
                         let s = target.as_str();
                         let end = s.match_indices('/').nth(4).map_or(s.len(), |(i, _)| i);
-                        let origin = path::parse(&format!("{}/", &s[..end]))
-                            .map_err(|e| e.0)?;
+                        let origin = path::parse(&format!("{}/", &s[..end])).map_err(|e| e.0)?;
                         (origin, Match::Prefix)
                     }
                     None => (target.clone(), Match::Exact),
@@ -1025,11 +1089,47 @@ fn normalize_agent_says(s: &str) -> Option<String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CheckArgs {
     task_id: String,
+    /// The conversation the call runs in (Durable's id, decimal); absent or Durable's hidden
+    /// root conversation (`"1"`) for a call of no conversation (P10).
+    conversation_id: Option<String>,
+    /// The thread root of that conversation (`threadOf`); only with `conversation_id`.
+    thread_id: Option<String>,
     tool: String,
     /// Kept as their text: an `mcp` request's card shows its `args` as written
     /// ([`Request::from_wire_text`]).
     requests: Vec<Box<serde_json::value::RawValue>>,
     agent_says: Option<String>,
+}
+
+/// The conversation and thread a `broker_check` reports (P10): both checked to be Durable
+/// conversation ids ([`valid_conversation_id`]); a `threadId` without a `conversationId` is
+/// refused. A call reported in Durable's hidden root conversation, or in none, has no
+/// conversation and no thread, and a thread reported as the root is none either: "This
+/// conversation" is not offered there and no `conversation` grant matches it. The error is
+/// the `invalid` verdict's detail.
+fn call_ids(
+    conversation: Option<String>,
+    thread: Option<String>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let Some(conversation) = conversation else {
+        return match thread {
+            Some(_) => Err("a threadId needs a conversationId".into()),
+            None => Ok((None, None)),
+        };
+    };
+    if !valid_conversation_id(&conversation) {
+        return Err("conversationId is not a conversation id".into());
+    }
+    if thread.as_deref().is_some_and(|t| !valid_conversation_id(t)) {
+        return Err("threadId is not a conversation id".into());
+    }
+    if conversation == ROOT_CONVERSATION_ID {
+        return Ok((None, None));
+    }
+    Ok((
+        Some(conversation),
+        thread.filter(|t| visible_conversation_id(t)),
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -1045,9 +1145,15 @@ struct AbortArgs {
 }
 
 impl Broker {
-    /// The lease token of task `task_id`, a call of `tool`: its existing one (with the tool
-    /// recorded first), or a new one (128 random bits, 32 hex digits).
-    fn lease_token(&self, task_id: &str, tool: &str) -> Result<String, PolicyError> {
+    /// The lease token of task `task_id`, a call of `tool` attributed to `at`: its existing
+    /// one (with the tool and attribution recorded first), or a new one (128 random bits, 32
+    /// hex digits).
+    fn lease_token(
+        &self,
+        task_id: &str,
+        tool: &str,
+        at: &Attribution,
+    ) -> Result<String, PolicyError> {
         let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(token) = tokens.by_task.get(task_id) {
             return Ok(token.clone());
@@ -1059,9 +1165,11 @@ impl Broker {
         tokens.by_task.insert(task_id.to_owned(), token.clone());
         tokens.by_token.insert(
             token.clone(),
-            super::LiveCall {
+            LiveCall {
                 task: task_id.to_owned(),
                 tool: tool.to_owned(),
+                conversation: at.conversation.clone(),
+                thread: at.thread.clone(),
             },
         );
         Ok(token)
@@ -1072,8 +1180,14 @@ impl Broker {
         self.lease_call(token).map(|c| c.task)
     }
 
-    /// The tool call a live lease token names: its task and tool.
-    pub(super) fn lease_call(&self, token: &str) -> Option<super::LiveCall> {
+    /// The thread root a live lease token's call is attributed to; `None` for an unknown or
+    /// ended token, or a call of no conversation.
+    pub fn lease_thread(&self, token: &str) -> Option<String> {
+        self.lease_call(token).and_then(|c| c.thread)
+    }
+
+    /// The tool call a live lease token names: its task, tool, conversation and thread.
+    pub(super) fn lease_call(&self, token: &str) -> Option<LiveCall> {
         let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         tokens.by_token.get(token).cloned()
     }
@@ -1138,6 +1252,10 @@ impl Broker {
                 }
             }
         }
+        let (conversation, thread) = match call_ids(args.conversation_id, args.thread_id) {
+            Ok(ids) => ids,
+            Err(detail) => return Ok(json!({ "verdict": "invalid", "detail": detail })),
+        };
         let mut reqs = Vec::with_capacity(args.requests.len());
         for r in args.requests {
             let parsed = Request::from_wire_text(r.get());
@@ -1152,7 +1270,14 @@ impl Broker {
             }
         }
         let verdict = self
-            .gate(&args.task_id, &args.tool, &reqs, args.agent_says)
+            .gate(
+                &args.task_id,
+                conversation.as_deref(),
+                thread.as_deref(),
+                &args.tool,
+                &reqs,
+                args.agent_says,
+            )
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
             GateVerdict::Allow { lease } => json!({ "verdict": "allow", "lease": lease }),
@@ -1166,6 +1291,13 @@ impl Broker {
                 json!({ "verdict": "required", "capability": capability })
             }
         })
+    }
+
+    /// Test-only: one `broker_check` host call with arguments `json`, as the runtime's gate
+    /// sends it.
+    #[cfg(feature = "test-hooks")]
+    pub fn broker_check_for_test(&self, json: &str) -> Result<Value, String> {
+        self.check_json(json)
     }
 
     /// The approval host functions: `broker_check` (the `beforeTool` gate),
@@ -1258,12 +1390,18 @@ mod tests {
     fn gate_fails_closed_on_bad_tool_name() {
         let dir = tempfile::tempdir().unwrap();
         let b = broker(dir.path());
-        let req = Request::try_from(
-            serde_json::from_value::<wire::Request>(files_write()).unwrap(),
-        )
-        .unwrap();
+        let req =
+            Request::try_from(serde_json::from_value::<wire::Request>(files_write()).unwrap())
+                .unwrap();
         let v = b
-            .gate("t", "write files. Also", std::slice::from_ref(&req), None)
+            .gate(
+                "t",
+                None,
+                None,
+                "write files. Also",
+                std::slice::from_ref(&req),
+                None,
+            )
             .unwrap();
         assert!(
             matches!(
@@ -1276,7 +1414,7 @@ mod tests {
             "{v:?}"
         );
         assert!(matches!(
-            b.gate("t2", "a b", &[], None).unwrap(),
+            b.gate("t2", None, None, "a b", &[], None).unwrap(),
             GateVerdict::Deny { .. }
         ));
         assert!(b.pending().unwrap().is_empty());

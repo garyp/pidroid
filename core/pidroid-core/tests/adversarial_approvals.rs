@@ -333,7 +333,7 @@ fn page(url: &str) -> Request {
 /// Gates `req` for `task`: the approval it files.
 fn ask(b: &Broker, task: &str, req: &Request) -> ApprovalId {
     match b
-        .gate(task, "write", std::slice::from_ref(req), None)
+        .gate(task, None, None, "write", std::slice::from_ref(req), None)
         .unwrap()
     {
         GateVerdict::Ask { approval_id } => approval_id,
@@ -375,7 +375,7 @@ fn grants(b: &Arc<Broker>) -> Vec<String> {
 async fn local_network_card_shows_pinned_ip() {
     let f = fixture();
     let b = &f.broker;
-    let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
+    let GateVerdict::Allow { lease } = b.gate("t1", None, None, "write", &[], None).unwrap() else {
         panic!("expected Allow");
     };
     let mut waiting = b.subscribe_waiting();
@@ -473,7 +473,14 @@ fn site_label_states_hour() {
         ApprovalAnswer::AllowSite(GrantScope::Always)
     );
     let grant = match b
-        .gate("t2", "request_grant", &[page("https://b.example/x")], None)
+        .gate(
+            "t2",
+            None,
+            None,
+            "request_grant",
+            &[page("https://b.example/x")],
+            None,
+        )
         .unwrap()
     {
         GateVerdict::Ask { approval_id } => approval_id,
@@ -591,7 +598,14 @@ fn site_grant_stops_at_public_suffix() {
         (Verb::Read, "/net/https/uk.co.example", Match::Prefix)
     );
     // A sibling under the same registrable domain is covered; another under `co.uk` is not.
-    let ok = b.gate("t2", "write", &[page("https://b.example.co.uk/")], None);
+    let ok = b.gate(
+        "t2",
+        None,
+        None,
+        "write",
+        &[page("https://b.example.co.uk/")],
+        None,
+    );
     assert!(matches!(ok, Ok(GateVerdict::Allow { .. })), "{ok:?}");
     let other = ask(b, "t3", &page("https://other.co.uk/"));
     // The suffix itself is never offered, and Rust refuses the answer.
@@ -623,7 +637,9 @@ fn https_site_grant_not_reused_for_http() {
         ("t3", "https://a.example.com/y"),
         ("t4", "https://c.example.org/y"),
     ] {
-        let v = b.gate(task, "write", &[page(url)], None).unwrap();
+        let v = b
+            .gate(task, None, None, "write", &[page(url)], None)
+            .unwrap();
         assert!(matches!(v, GateVerdict::Allow { .. }), "{url}: {v:?}");
     }
     for (task, url) in [
@@ -698,7 +714,14 @@ fn replayed_or_foreign_id_mints_nothing() {
     b.answer(&mine, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
     // The call runs: its lease opens.
-    let opened = b.gate("conv1-t1", "write", std::slice::from_ref(&req), None);
+    let opened = b.gate(
+        "conv1-t1",
+        None,
+        None,
+        "write",
+        std::slice::from_ref(&req),
+        None,
+    );
     assert!(
         matches!(opened, Ok(GateVerdict::Allow { .. })),
         "{opened:?}"

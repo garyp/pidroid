@@ -241,6 +241,10 @@ class RustGateway implements Gateway {
   Future<void> revokeGrant(int id) => api.revokeGrant(id: id);
 
   @override
+  Future<void> revokeThreadGrants(String thread) =>
+      api.revokeThreadGrants(thread: thread);
+
+  @override
   Future<List<UiAudit>> activity({int limit = 200}) =>
       api.activity(limit: limit);
 

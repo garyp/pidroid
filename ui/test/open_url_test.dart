@@ -46,6 +46,7 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   fields: [for (final (n, v) in fields) UiField(name: n, value: v)],
   createdMs: 0,
   onceAllowed: true,
+  conversationAllowed: false,
   siteAllowed: false,
   localNetwork: false,
   usesKeys: const [],

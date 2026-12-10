@@ -14,7 +14,7 @@
 import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
-import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf } from "../approvals.ts";
+import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
 import { fillRequests } from "../extensions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
@@ -42,7 +42,7 @@ export function stampTool(tool: ToolRegistration, ext: string, ver: string): Too
   return {
     ...tool,
     execute: async (args, api, context) => {
-      await ensureBound(String(api.taskId), tool.name, context);
+      await ensureBound(String(api.taskId), String(api.conversationId), await threadOf(api, context), tool.name, context);
       const child = withCancel(context);
       const lease = leaseOf(String(api.taskId));
       if (lease !== undefined) {

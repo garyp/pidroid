@@ -63,6 +63,7 @@ UiApproval resent(UiApproval a, {String? what}) => UiApproval(
   agentSays: a.agentSays,
   createdMs: a.createdMs,
   onceAllowed: a.onceAllowed,
+  conversationAllowed: a.conversationAllowed,
   siteAllowed: a.siteAllowed,
   localNetwork: a.localNetwork,
   domain: a.domain,
