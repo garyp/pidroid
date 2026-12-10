@@ -1,8 +1,9 @@
 //! `device:calendar.read` (Phase 6, D1): the agent's read-only calendar tools, one capability
 //! whose `args.tool` names the tool ([`CalendarTool`]). This module holds the caps (the plan's
-//! Values), the strict time forms of P9 ([`parse_when`]), the argument rules every request must
-//! pass (`validate_args`, called by `device::validate`) and the approval card's fields
-//! (`card_fields`, P14).
+//! Values), the argument rules every request must pass (`validate_args`, called by
+//! `device::validate`) and the approval card's fields (`card_fields`, P14). The time forms of P9
+//! ([`parse_when`]) and the checks behind the rules are the generic argument kinds of
+//! [`crate::device::kinds`] (Phase 6a Task 2).
 //!
 //! P9: JS passes the time strings through unconverted; Rust parses and checks them here, and
 //! Kotlin converts them in the device's zone. For dates `to` is inclusive, for date-times it is
@@ -12,10 +13,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 use crate::broker::capability::card_unsafe;
-use crate::device::{card_text, only_keys, string};
+use crate::device::kinds::{
+    card_text, check_int, check_items, check_range, check_text, cut, decimal_id, one_line,
+    only_keys, string, TextRule,
+};
+pub use crate::device::kinds::{parse_when, When};
 
 /// Longest range, in days (dates: `to − from + 1`; date-times: `to − from`).
 pub const RANGE_DAYS: i64 = 366;
@@ -47,15 +51,6 @@ pub const REPLY_BYTES: usize = 1 << 20;
 /// Calendar reads allowed per rolling hour (D9).
 pub const READS_PER_HOUR: usize = 60;
 
-const MIXED_FORMS: &str =
-    "from and to must take the same form: two dates, two date-times, or two date-times with an \
-     offset";
-/// Largest UTC offset accepted, in hours: `java.time.ZoneOffset`'s range, so Kotlin can convert
-/// every time Rust accepts.
-const MAX_OFFSET_HOURS: u8 = 18;
-/// Most digits of a decimal id: every positive `Long` fits.
-const ID_DIGITS: usize = 19;
-
 /// A calendar tool, `args.tool` of a `device:calendar.read` request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarTool {
@@ -86,195 +81,37 @@ impl CalendarTool {
     }
 }
 
-/// A time in one of P9's forms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum When {
-    /// `YYYY-MM-DD`: a day on the device's calendar.
-    Date(Date),
-    /// `YYYY-MM-DDTHH:MM[:SS]`: a wall-clock time in the device's zone.
-    Local(PrimitiveDateTime),
-    /// `YYYY-MM-DDTHH:MM[:SS]` with `Z` or `±HH:MM`: an instant.
-    At(OffsetDateTime),
-}
-
-/// The number written by `s`, which is all ASCII digits (`str::parse` would also take a sign).
-fn number(s: &str) -> Option<u16> {
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-/// `HH:MM` as hours and minutes, each two digits.
-fn hours_minutes(s: &str) -> Option<(u8, u8)> {
-    let (h, m) = s.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
-        return None;
-    }
-    Some((number(h)?.try_into().ok()?, number(m)?.try_into().ok()?))
-}
-
-fn date_of(s: &str) -> Option<Date> {
-    let b = s.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return None;
-    }
-    let year = number(&s[..4])?;
-    let month = Month::try_from(u8::try_from(number(&s[5..7])?).ok()?).ok()?;
-    let day = u8::try_from(number(&s[8..10])?).ok()?;
-    Date::from_calendar_date(year.into(), month, day).ok()
-}
-
-/// `HH:MM[:SS]`.
-fn time_of(s: &str) -> Option<Time> {
-    let (hm, second) = match s.len() {
-        5 => (s, 0),
-        8 if s.as_bytes()[5] == b':' => (&s[..5], u8::try_from(number(&s[6..])?).ok()?),
-        _ => return None,
-    };
-    let (hour, minute) = hours_minutes(hm)?;
-    Time::from_hms(hour, minute, second).ok()
-}
-
-/// `Z` or `±HH:MM`, at most [`MAX_OFFSET_HOURS`].
-fn offset_of(s: &str) -> Option<UtcOffset> {
-    if s == "Z" {
-        return Some(UtcOffset::UTC);
-    }
-    let (sign, hm) = match s.as_bytes().first()? {
-        b'+' => (1, &s[1..]),
-        b'-' => (-1, &s[1..]),
-        _ => return None,
-    };
-    let (hours, minutes) = hours_minutes(hm)?;
-    if minutes > 59 || hours > MAX_OFFSET_HOURS || (hours == MAX_OFFSET_HOURS && minutes > 0) {
-        return None;
-    }
-    let (hours, minutes) = (hours as i8, minutes as i8);
-    UtcOffset::from_hms(sign * hours, sign * minutes, 0).ok()
-}
-
-/// A time in one of P9's forms, exactly: `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM[:SS]` (device-local),
-/// or that date-time with `Z` or `±HH:MM`. No fractions of a second, no lowercase `t` or `z`, no
-/// spaces.
-pub fn parse_when(s: &str) -> Result<When, String> {
-    let bad = || {
-        format!(
-            "{:?} is not a date (YYYY-MM-DD) or a date-time (YYYY-MM-DDTHH:MM[:SS], optionally \
-             with Z or ±HH:MM)",
-            s.chars().take(64).collect::<String>()
-        )
-    };
-    // ASCII, so every byte index below is a character boundary.
-    if !s.is_ascii() || s.len() < 10 {
-        return Err(bad());
-    }
-    let date = date_of(&s[..10]).ok_or_else(bad)?;
-    let rest = &s[10..];
-    if rest.is_empty() {
-        return Ok(When::Date(date));
-    }
-    let rest = rest.strip_prefix('T').ok_or_else(bad)?;
-    // The time is `HH:MM` or `HH:MM:SS`; whatever follows is the offset.
-    let time_len = if rest.as_bytes().get(5) == Some(&b':') {
-        8
-    } else {
-        5
-    };
-    if rest.len() < time_len {
-        return Err(bad());
-    }
-    let (time, offset) = rest.split_at(time_len);
-    let local = PrimitiveDateTime::new(date, time_of(time).ok_or_else(bad)?);
-    if offset.is_empty() {
-        return Ok(When::Local(local));
-    }
-    Ok(When::At(
-        local.assume_offset(offset_of(offset).ok_or_else(bad)?),
-    ))
-}
-
-/// A canonical decimal id: 1–[`ID_DIGITS`] digits, no leading zero, at most `i64::MAX`. Ids are
-/// compared as strings, so each has one spelling.
-pub(crate) fn decimal_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= ID_DIGITS
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && (s == "0" || !s.starts_with('0'))
-        && s.parse::<i64>().is_ok()
-}
-
-/// `from` and `to` (P9): the same form, `to` after `from` (for dates, not before it: `to` is
-/// inclusive), at most [`RANGE_DAYS`] apart. Offset date-times are measured in instants.
-fn check_range(from: &str, to: &str) -> Result<(), String> {
-    let from_when = parse_when(from).map_err(|e| format!("from: {e}"))?;
-    let to_when = parse_when(to).map_err(|e| format!("to: {e}"))?;
-    let too_long = || format!("the range is longer than {RANGE_DAYS} days");
-    let span = match (from_when, to_when) {
-        (When::Date(f), When::Date(t)) => {
-            if t < f {
-                return Err("to is before from".into());
-            }
-            return if (t - f).whole_days() + 1 > RANGE_DAYS {
-                Err(too_long())
-            } else {
-                Ok(())
-            };
-        }
-        (When::Local(f), When::Local(t)) => t - f,
-        (When::At(f), When::At(t)) => t - f,
-        _ => return Err(MIXED_FORMS.into()),
-    };
-    if span <= Duration::ZERO {
-        return Err("to must be after from".into());
-    }
-    if span > Duration::days(RANGE_DAYS) {
-        return Err(too_long());
-    }
-    Ok(())
-}
-
-/// An optional `limit`: a whole number from 1 to [`MAX_ROWS`].
+/// An optional `limit`: a whole number from 1 to [`MAX_ROWS`] (the `int` kind).
 fn check_limit(args: &Map<String, Value>) -> Result<(), String> {
-    let rows = 1..=MAX_ROWS as u64;
-    if args
-        .get("limit")
-        .is_none_or(|v| v.as_u64().is_some_and(|n| rows.contains(&n)))
-    {
-        Ok(())
-    } else {
-        Err(format!("limit must be a whole number from 1 to {MAX_ROWS}"))
+    match args.get("limit") {
+        None => Ok(()),
+        Some(v) => check_int(v, 1, MAX_ROWS as i64)
+            .map(|_| ())
+            .map_err(|e| format!("limit {e}")),
     }
 }
 
-/// An optional `calendars`: 1–[`NAMED_CALENDARS`] decimal ids (G9: never empty).
+/// An optional `calendars`: 1–[`NAMED_CALENDARS`] decimal ids (the `items` kind; G9: never
+/// empty).
 fn check_calendars(args: &Map<String, Value>) -> Result<(), String> {
-    let Some(v) = args.get("calendars") else {
-        return Ok(());
-    };
-    let ids = v
-        .as_array()
-        .filter(|a| (1..=NAMED_CALENDARS).contains(&a.len()))
-        .ok_or_else(|| format!("calendars must list 1 to {NAMED_CALENDARS} calendar ids"))?;
-    if !ids.iter().all(|id| id.as_str().is_some_and(decimal_id)) {
-        return Err("calendars must hold decimal calendar ids, as strings".into());
+    match args.get("calendars") {
+        None => Ok(()),
+        Some(v) => check_items(v, NAMED_CALENDARS)
+            .map(|_| ())
+            .map_err(|e| format!("calendars {e}")),
     }
-    Ok(())
 }
 
-/// A search `query`: 1–[`QUERY_CHARS`] characters, not blank, nothing card-unsafe (the card
-/// shows it).
+/// A search `query` (the `text` kind): 1–[`QUERY_CHARS`] characters, not blank, nothing
+/// card-unsafe (the card shows it).
 fn check_query(query: &str) -> Result<(), String> {
-    if query.trim().is_empty() {
-        return Err("query is empty".into());
-    }
-    if query.chars().count() > QUERY_CHARS {
-        return Err(format!("query is longer than {QUERY_CHARS} characters"));
-    }
-    if query.chars().any(card_unsafe) {
-        return Err("query contains a control or format character".into());
-    }
-    Ok(())
+    let rule = TextRule {
+        min: 1,
+        max: Some(QUERY_CHARS),
+        card_safe: true,
+        ..TextRule::default()
+    };
+    check_text(query, rule).map_err(|e| format!("query {e}"))
 }
 
 /// Whether `args` fit their tool: `list` takes only `tool`; `events` requires `from` and `to`;
@@ -294,7 +131,7 @@ pub(crate) fn validate_args(args: &Map<String, Value>) -> Result<(), String> {
             only_keys(args, &["tool", "from", "to", "calendars", "limit"])?;
             let from = string(args, "from")?.ok_or("from is required")?;
             let to = string(args, "to")?.ok_or("to is required")?;
-            check_range(from, to)?;
+            check_range(from, to, RANGE_DAYS)?;
             check_calendars(args)?;
             check_limit(args)
         }
@@ -302,7 +139,7 @@ pub(crate) fn validate_args(args: &Map<String, Value>) -> Result<(), String> {
             only_keys(args, &["tool", "query", "from", "to", "calendars", "limit"])?;
             check_query(string(args, "query")?.ok_or("query is required")?)?;
             match (string(args, "from")?, string(args, "to")?) {
-                (Some(from), Some(to)) => check_range(from, to)?,
+                (Some(from), Some(to)) => check_range(from, to, RANGE_DAYS)?,
                 (None, None) => {}
                 _ => return Err("from and to go together: give both or neither".into()),
             }
@@ -312,7 +149,7 @@ pub(crate) fn validate_args(args: &Map<String, Value>) -> Result<(), String> {
         CalendarTool::Event => {
             only_keys(args, &["tool", "eventId", "begin"])?;
             let id = string(args, "eventId")?.ok_or("eventId is required")?;
-            if !decimal_id(id) {
+            if decimal_id(id).is_err() {
                 return Err("eventId must be a decimal event id".into());
             }
             let begin = string(args, "begin")?.ok_or("begin is required")?;
@@ -360,7 +197,7 @@ impl CalendarSet {
             ));
         }
         for (id, name) in &self.0 {
-            if !decimal_id(id) {
+            if decimal_id(id).is_err() {
                 return Err("calendar ids are decimal".into());
             }
             if name.chars().count() > NAME_CHARS || name.chars().any(card_unsafe) {
@@ -441,19 +278,10 @@ const PRIVATE_TITLE: &str = "Private event";
 /// Longest `timeZone`, in characters.
 const ZONE_CHARS: usize = 64;
 
-/// `s` on one line, as a card or the agent may read it: line breaks and tabs become spaces,
-/// every other [card-unsafe](card_unsafe) character is removed, then it is cut to `max`
+/// `s` on one line, as a card or the agent may read it ([`one_line`]), then cut to `max`
 /// characters ([`cut`]).
-fn one_line(s: &str, max: usize) -> String {
-    let s: String = s
-        .chars()
-        .filter_map(|c| match c {
-            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => Some(' '),
-            c if card_unsafe(c) => None,
-            c => Some(c),
-        })
-        .collect();
-    cut(s, max)
+fn line_cut(s: &str, max: usize) -> String {
+    cut(&one_line(s), max)
 }
 
 /// A description: `\n` stays, every other card-unsafe character goes, cut to
@@ -463,17 +291,7 @@ fn multi_line(s: &str) -> String {
         .chars()
         .filter(|&c| c == '\n' || !card_unsafe(c))
         .collect();
-    cut(s, DESCRIPTION_CHARS)
-}
-
-/// `s` cut to at most `max` characters (never inside one), `…` included when cut.
-fn cut(s: String, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s;
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    cut(&s, DESCRIPTION_CHARS)
 }
 
 /// `CALENDAR_ACCESS_LEVEL` as the answer names it (Values, "Access mapping").
@@ -499,7 +317,10 @@ struct Listed<'a> {
 
 fn listed(v: &Value) -> Option<Listed<'_>> {
     let row = v.as_object()?;
-    let id = row.get("id")?.as_str().filter(|id| decimal_id(id))?;
+    let id = row
+        .get("id")?
+        .as_str()
+        .filter(|id| decimal_id(id).is_ok())?;
     Some(Listed {
         id,
         name: row.get("name")?.as_str()?,
@@ -535,8 +356,8 @@ pub fn choices_from_list(
             let free_busy = access_name(c.access) == "free_busy";
             CalendarChoice {
                 id: c.id.to_owned(),
-                name: one_line(c.name, NAME_CHARS),
-                account: one_line(
+                name: line_cut(c.name, NAME_CHARS),
+                account: line_cut(
                     c.row.get("account").and_then(Value::as_str).unwrap_or(""),
                     NAME_CHARS,
                 ),
@@ -618,7 +439,7 @@ fn clock_fields(reply: &Value, out: &mut Map<String, Value>) {
 fn event_row(v: &Value, set: &CalendarSet, detail: bool) -> Option<Value> {
     let row = v.as_object()?;
     let text = |key: &str| row.get(key).and_then(Value::as_str);
-    let id = text("eventId").filter(|id| decimal_id(id))?;
+    let id = text("eventId").filter(|id| decimal_id(id).is_ok())?;
     let calendar = text("calendarId").filter(|id| set.0.contains_key(*id))?;
     let all_day = row.get("allDay")?.as_bool()?;
     let recurring = row.get("recurring")?.as_bool()?;
@@ -640,10 +461,10 @@ fn event_row(v: &Value, set: &CalendarSet, detail: bool) -> Option<Value> {
         out.insert("title".into(), PRIVATE_TITLE.into());
     } else {
         if let Some(t) = text("title") {
-            out.insert("title".into(), one_line(t, TITLE_CHARS).into());
+            out.insert("title".into(), line_cut(t, TITLE_CHARS).into());
         }
         if let Some(l) = text("location") {
-            out.insert("location".into(), one_line(l, LOCATION_CHARS).into());
+            out.insert("location".into(), line_cut(l, LOCATION_CHARS).into());
         }
     }
     out.insert("recurring".into(), recurring.into());
@@ -663,11 +484,11 @@ fn event_row(v: &Value, set: &CalendarSet, detail: bool) -> Option<Value> {
                 out.insert("description".into(), multi_line(d).into());
             }
             if let Some(o) = text("organizer") {
-                out.insert("organizer".into(), one_line(o, NAME_CHARS).into());
+                out.insert("organizer".into(), line_cut(o, NAME_CHARS).into());
             }
         }
         if let Some(r) = text("rrule") {
-            out.insert("rrule".into(), one_line(r, RRULE_CHARS).into());
+            out.insert("rrule".into(), line_cut(r, RRULE_CHARS).into());
         }
         let status = match row.get("status").and_then(Value::as_i64) {
             Some(0) => Some("tentative"),
@@ -691,9 +512,9 @@ fn calendar_row(v: &Value, set: &CalendarSet) -> Option<Value> {
     let c = listed(v)?;
     let mut out = Map::new();
     out.insert("id".into(), c.id.into());
-    out.insert("name".into(), one_line(c.name, NAME_CHARS).into());
+    out.insert("name".into(), line_cut(c.name, NAME_CHARS).into());
     if let Some(a) = c.row.get("account").and_then(Value::as_str) {
-        out.insert("account".into(), one_line(a, NAME_CHARS).into());
+        out.insert("account".into(), line_cut(a, NAME_CHARS).into());
     }
     if let Some(color) = c.row.get("color").and_then(Value::as_i64) {
         out.insert(
@@ -853,46 +674,6 @@ mod tests {
 
     fn check(args: Value) -> Result<(), String> {
         validate_args(args.as_object().expect("an object"))
-    }
-
-    #[test]
-    fn parse_when_forms() {
-        assert!(matches!(parse_when("2026-12-08"), Ok(When::Date(_))));
-        assert!(matches!(parse_when("2026-12-08T09:00"), Ok(When::Local(_))));
-        assert!(matches!(
-            parse_when("2026-12-08T09:00:30"),
-            Ok(When::Local(_))
-        ));
-        assert!(matches!(
-            parse_when("2026-12-08T09:00+01:00"),
-            Ok(When::At(_))
-        ));
-        assert!(matches!(parse_when("2026-12-08T09:00Z"), Ok(When::At(_))));
-        let Ok(When::At(at)) = parse_when("2026-12-08T09:00:30-07:30") else {
-            panic!("an offset date-time");
-        };
-        assert_eq!(at.unix_timestamp(), 1_796_747_430);
-        for bad in [
-            "2026-02-30",
-            "2026-12-08 09:00",
-            "09:00",
-            "1765000000",
-            "2026-12-08T25:00Z",
-            "",
-            "2026-12-8",
-            "2026-12-08T09",
-            "2026-12-08T09:00:30.5Z",
-            "2026-12-08t09:00",
-            "2026-12-08T09:00z",
-            "2026-12-08T09:00+19:00",
-            "2026-12-08T09:00+0100",
-            "2026-12-08Z",
-            "+2026-12-08",
-            "2026-12-08T09:00 ",
-            "２026-12-08",
-        ] {
-            assert!(parse_when(bad).is_err(), "{bad:?} parsed");
-        }
     }
 
     #[test]

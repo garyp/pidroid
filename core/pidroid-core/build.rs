@@ -47,21 +47,33 @@ fn embed_resources() {
     println!("cargo:rustc-env=PIDROID_RESOURCES_SHA256={digest}");
 }
 
-/// Writes `OUT_DIR/wire.rs` from the capability schema (spec §6.3); `broker::wire`
-/// includes it. Running typify here, not through `import_types!`, keeps it a build-only
-/// dependency.
+/// Writes `OUT_DIR/wire.rs` from the capability schema (spec §6.3), which `broker::wire`
+/// includes, and `OUT_DIR/device_sources.rs` from the device-source declaration schema (Phase 6
+/// design "The declaration", P6), which `device::decl` includes. Running typify here, not
+/// through `import_types!`, keeps it a build-only dependency.
 fn generate_wire_types() {
-    let schema_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema/capabilities.schema.json");
+    typify_schema("capabilities.schema.json", "wire.rs");
+    typify_schema("device-sources.schema.json", "device_sources.rs");
+}
+
+/// typify's Rust types for `core/schema/<schema>`, written to `OUT_DIR/<out>`.
+fn typify_schema(schema: &str, out: &str) {
+    let schema_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../schema")
+        .join(schema);
     println!("cargo:rerun-if-changed={}", schema_path.display());
-    let text = std::fs::read_to_string(&schema_path).expect("read capability schema");
-    let schema: schemars::schema::RootSchema =
-        serde_json::from_str(&text).expect("capability schema is a JSON Schema");
+    let text = std::fs::read_to_string(&schema_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", schema_path.display()));
+    let root: schemars::schema::RootSchema = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{schema} is not a JSON Schema: {e}"));
     let mut space = typify::TypeSpace::new(&typify::TypeSpaceSettings::default());
     space
-        .add_root_schema(schema)
-        .expect("typify accepts the capability schema");
-    let code = space.to_stream().expect("typify generates the wire types");
-    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("wire.rs");
-    std::fs::write(out, code.to_string()).expect("write wire.rs");
+        .add_root_schema(root)
+        .unwrap_or_else(|e| panic!("typify refuses {schema}: {e}"));
+    let code = space
+        .to_stream()
+        .unwrap_or_else(|e| panic!("typify cannot generate {schema}'s types: {e}"));
+    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join(out);
+    std::fs::write(&out, code.to_string())
+        .unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
 }

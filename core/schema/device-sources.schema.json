@@ -1,0 +1,697 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Name every enum as a shared definition (as DefaultMode, Verb and AndroidUi are). typify names an inline enum after its parent and property, so two variants with an inline enum collide, and it silently gives both the first variant's values. Rules this schema cannot say (caps present, schema files, pointers, resources) are the Rust lint's: core/pidroid-core/src/device/decl.rs `lint`.",
+  "description": "The device sources Rust compiles in (Phase 6 design \"The declaration\", B17): core/schema/device-sources.json, and with test hooks core/schema/device-sources.test.json. Kotlin does not read this; a self-test checks its handlers against it.",
+  "$ref": "#/definitions/DeviceSources",
+  "definitions": {
+    "DeviceSources": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Source"
+          }
+        }
+      },
+      "required": [
+        "sources"
+      ],
+      "additionalProperties": false
+    },
+    "Source": {
+      "description": "One device source: a family root under /device and its ops.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The source root, a canonical /device path (\"/device/notify\").",
+          "type": "string"
+        },
+        "title": {
+          "description": "The source's name in Settings and the audit (UI text).",
+          "type": "string",
+          "minLength": 1
+        },
+        "defaultMode": {
+          "$ref": "#/definitions/DefaultMode"
+        },
+        "lasting": {
+          "description": "false: Once only (share).",
+          "type": "boolean"
+        },
+        "androidPermission": {
+          "$ref": "#/definitions/AndroidPermission"
+        },
+        "ratePerHour": {
+          "description": "Calls allowed in a rolling hour, per source.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "excludeColumns": {
+          "description": "Platform columns never passed on: exact names, or prefixes ending in \"*\" (B40).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "choices": {
+          "$ref": "#/definitions/Choices"
+        },
+        "ops": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/Op"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "title",
+        "defaultMode",
+        "lasting",
+        "ops"
+      ],
+      "additionalProperties": false
+    },
+    "DefaultMode": {
+      "description": "deny is never declared: an undeclared source does not exist.",
+      "enum": [
+        "allow",
+        "ask"
+      ]
+    },
+    "AndroidPermission": {
+      "description": "Android's runtime permission for the source. No agent-facing text: off is the error code permission_off (B46).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenOff": {
+          "$ref": "#/definitions/WhenOff"
+        },
+        "disclosure": {
+          "description": "Shown before Android's dialog (UI text).",
+          "type": "string",
+          "minLength": 1
+        },
+        "noticeText": {
+          "description": "The Inbox notice, once a day (UI text).",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "name",
+        "whenOff",
+        "disclosure",
+        "noticeText"
+      ],
+      "additionalProperties": false
+    },
+    "WhenOff": {
+      "enum": [
+        "settings",
+        "prompt"
+      ]
+    },
+    "Choices": {
+      "description": "The generic picker. id, label, detail and preselect's keys are JSON Pointers into one list entry.",
+      "type": "object",
+      "properties": {
+        "op": {
+          "description": "The read op that lists the items.",
+          "type": "string"
+        },
+        "itemsArg": {
+          "description": "The argument naming chosen items.",
+          "type": "string"
+        },
+        "itemPath": {
+          "description": "An item's path: the source root, then \"/{id}\".",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "preselect": {
+          "description": "JSON Pointer -> the value it must equal for the item to be ticked by default (P7).",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "title": {
+          "description": "The picker heading (UI text).",
+          "type": "string",
+          "minLength": 1
+        },
+        "maxPick": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "op",
+        "itemsArg",
+        "itemPath",
+        "id",
+        "label",
+        "title",
+        "maxPick"
+      ],
+      "additionalProperties": false
+    },
+    "Op": {
+      "type": "object",
+      "properties": {
+        "verb": {
+          "$ref": "#/definitions/Verb"
+        },
+        "args": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/ArgKind"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Rule"
+          }
+        },
+        "resource": {
+          "$ref": "#/definitions/Resource"
+        },
+        "card": {
+          "$ref": "#/definitions/Card"
+        },
+        "result": {
+          "$ref": "#/definitions/OpResult"
+        },
+        "androidUi": {
+          "$ref": "#/definitions/AndroidUi"
+        },
+        "notifiesOthers": {
+          "description": "Writes only: the card adds its sentence.",
+          "type": "boolean"
+        },
+        "replyBytes": {
+          "description": "The largest reply Kotlin may send.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "verb",
+        "args",
+        "resource",
+        "card",
+        "result",
+        "androidUi",
+        "replyBytes"
+      ],
+      "additionalProperties": false
+    },
+    "Verb": {
+      "description": "Must match the host function (write: reserved).",
+      "enum": [
+        "read",
+        "call",
+        "write"
+      ]
+    },
+    "AndroidUi": {
+      "enum": [
+        "none",
+        "launch",
+        "await"
+      ]
+    },
+    "ArgKind": {
+      "description": "The closed set of argument kinds, implemented in Rust (device/kinds.rs).",
+      "oneOf": [
+        {
+          "title": "Text",
+          "description": "Free text: at most max characters and maxBytes UTF-8 bytes (one of them required, P7), at least min characters once surrounding whitespace is trimmed. cardSafe: no control or format character. cardTitle: card_title's rules (line breaks become spaces, nothing else card-unsafe) and not starting with \"PiDroid\".",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "min": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cardSafe": {
+              "type": "boolean"
+            },
+            "cardTitle": {
+              "type": "boolean"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "When",
+          "description": "A date, a local date-time, or a date-time with an offset.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "when"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Int",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "int"
+            },
+            "min": {
+              "type": "integer"
+            },
+            "max": {
+              "type": "integer"
+            },
+            "default": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "min",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Bool",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "bool"
+            },
+            "default": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Id",
+          "description": "A canonical decimal id, at most 19 digits.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "id"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Items",
+          "description": "Ids of the source's items (1 to max); must be choices.itemsArg.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "items"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "kind",
+            "max"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Enum",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "enum"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Uri",
+          "description": "An absolute URI of at most maxBytes; an http(s) URI written as its parser writes it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "uri"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "maxBytes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "VfsFile",
+          "description": "A normalized VFS file path inside one of mounts (not the mount itself), of at most maxBytes; using it also needs read on /fs/<path>.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vfsFile"
+            },
+            "mounts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Mount"
+              },
+              "minItems": 1
+            },
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "mounts",
+            "maxBytes"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "ConversationId",
+          "description": "A Durable conversation id (P7).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "conversationId"
+            },
+            "required": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Mount": {
+      "description": "A VFS mount a vfsFile may lie in.",
+      "enum": [
+        "/files",
+        "/workspace",
+        "/inbox"
+      ]
+    },
+    "Rule": {
+      "description": "The closed set of rules over arguments.",
+      "oneOf": [
+        {
+          "title": "OneOf",
+          "description": "Exactly one of a and b.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "oneOf"
+            },
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "a",
+            "b"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Together",
+          "description": "a only with b (P7).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "together"
+            },
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "a",
+            "b"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "Range",
+          "description": "from and to (when arguments) in one form, to after from, at most maxDays apart; both or neither.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "range"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "maxDays": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "kind",
+            "from",
+            "to",
+            "maxDays"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Resource": {
+      "description": "What grant paths a use needs: the source root, the items itemsArg names, or a path template over the arguments.",
+      "oneOf": [
+        {
+          "$ref": "#/definitions/ResourceScope"
+        },
+        {
+          "$ref": "#/definitions/ResourceTemplate"
+        }
+      ]
+    },
+    "ResourceScope": {
+      "enum": [
+        "root",
+        "items"
+      ]
+    },
+    "ResourceTemplate": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "A /device path whose {name} segments are filled from validated arguments.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "Card": {
+      "description": "Rust-owned card copy: the line after \"<tool> wants to\", and the arguments or rules shown as fields.",
+      "type": "object",
+      "properties": {
+        "line": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "line",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "OpResult": {
+      "oneOf": [
+        {
+          "title": "Json",
+          "description": "One JSON value valid against schema, a JSON Schema (2020-12) under core/schema/device/.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "json"
+            },
+            "schema": {
+              "type": "string"
+            },
+            "list": {
+              "$ref": "#/definitions/ListDecl"
+            }
+          },
+          "required": [
+            "kind",
+            "schema"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "title": "File",
+          "description": "Specified, not built: the lint refuses it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "file"
+            },
+            "maxBytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "mimes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "maxBytes",
+            "mimes"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ListDecl": {
+      "description": "The result holds a list of entries at pointer.",
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "type": "string"
+        },
+        "maxRows": {
+          "description": "Required by the lint.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "limitArg": {
+          "type": "string"
+        },
+        "item": {
+          "$ref": "#/definitions/ItemRef"
+        }
+      },
+      "required": [
+        "pointer"
+      ],
+      "additionalProperties": false
+    },
+    "ItemRef": {
+      "description": "Where an entry names its item: the value at pointer, or its keys.",
+      "type": "object",
+      "properties": {
+        "pointer": {
+          "type": "string"
+        },
+        "form": {
+          "$ref": "#/definitions/ItemForm"
+        }
+      },
+      "required": [
+        "pointer",
+        "form"
+      ],
+      "additionalProperties": false
+    },
+    "ItemForm": {
+      "enum": [
+        "value",
+        "keys"
+      ]
+    }
+  }
+}

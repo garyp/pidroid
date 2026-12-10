@@ -18,11 +18,18 @@
 //! card (P18); the card carries the picker; Kotlin reads only Rust's intersection of the grant
 //! and the request (D2), at most [`crate::calendar::READS_PER_HOUR`] times an hour; and its reply
 //! is shaped by [`crate::calendar::shape_reply`] before the agent sees it.
+//!
+//! Phase 6a: device sources are declared ([`decl`], `core/schema/device-sources.json`), their
+//! arguments are checked by [`kinds`], and a reply is checked by [`result`]'s contract.
+
+pub mod decl;
+pub mod kinds;
+pub mod result;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::broker::capability::{
     card_unsafe, Capability, CapabilityRequest, FsOp, Mode, Mount, Params,
@@ -32,6 +39,9 @@ use crate::calendar::{self, CalendarTool};
 use crate::policy::{AuditEvent, AuditKind};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
+
+pub(crate) use kinds::{card_text, only_keys, string};
+use kinds::{card_title, check_vfs_file};
 
 pub use crate::broker::capability::DeviceOp;
 
@@ -43,13 +53,10 @@ pub const MAX_NOTIFY_TEXT_CHARS: usize = 1_000;
 pub const MAX_SHARE_TEXT_BYTES: usize = 100 * 1024;
 /// Largest shared file.
 pub const MAX_SHARE_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Longest URL (`intents.open`, Task 15), in bytes.
-pub const MAX_URL_BYTES: usize = 8 * 1024;
+pub use kinds::{CARD_TEXT_CHARS, MAX_URL_BYTES};
 /// `notify.post` calls allowed per rolling hour.
 pub const NOTIFY_PER_HOUR: usize = 20;
 const HOUR_MS: u64 = 3_600_000;
-/// The approval card shows this many characters of a `text`.
-pub const CARD_TEXT_CHARS: usize = 500;
 /// A platform error is cut to this many characters.
 const MAX_ERROR_CHARS: usize = 500;
 
@@ -139,36 +146,6 @@ fn valid_conversation_id(id: &str) -> bool {
     crate::ui::conversation::valid_conversation_id(id)
 }
 
-/// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own
-/// text on a card); `None` if another card-unsafe character remains (F4).
-fn card_title(s: &str) -> Option<String> {
-    let s: String = s
-        .chars()
-        .map(|c| match c {
-            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
-            c => c,
-        })
-        .collect();
-    (!s.chars().any(card_unsafe)).then_some(s)
-}
-
-/// A free text as the card shows it (F4): line breaks and tabs become spaces, any other
-/// card-unsafe character U+FFFD; past [`CARD_TEXT_CHARS`] it is cut, with
-/// `… (<n> characters)` after it.
-pub(crate) fn card_text(s: &str) -> String {
-    let shown = |c: char| match c {
-        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
-        c if card_unsafe(c) => '\u{FFFD}',
-        c => c,
-    };
-    let n = s.chars().count();
-    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(shown).collect();
-    if n > CARD_TEXT_CHARS {
-        out.push_str(&format!("… ({n} characters)"));
-    }
-    out
-}
-
 /// The canonical origin (`scheme://host[:port]`, as `net:` writes it) of an `http(s)` URL with
 /// a host and no credentials; `None` for anything else.
 pub(crate) fn http_origin(url: &str) -> Option<String> {
@@ -219,27 +196,6 @@ pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
     f
 }
 
-pub(crate) fn string<'a>(
-    args: &'a Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, String> {
-    match args.get(key) {
-        None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s)),
-        Some(_) => Err(format!("{key} must be a string")),
-    }
-}
-
-pub(crate) fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
-    match args.keys().find(|k| !allowed.contains(&k.as_str())) {
-        Some(k) => Err(format!(
-            "unknown argument {:?}",
-            k.chars().take(64).collect::<String>()
-        )),
-        None => Ok(()),
-    }
-}
-
 fn check_title(title: &str) -> Result<(), String> {
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err(format!("title is longer than {MAX_TITLE_CHARS} characters"));
@@ -248,25 +204,6 @@ fn check_title(title: &str) -> Result<(), String> {
         return Err("title contains a control or format character".into());
     }
     Ok(())
-}
-
-/// The mount of a shared file's `path`: normalized, inside `/files`, `/workspace` or `/inbox`
-/// and not the mount itself.
-fn share_mount(path: &str) -> Result<Mount, String> {
-    let (mount, normalized) =
-        crate::vfs::path::normalize(path).map_err(|e| format!("path: {}", e.message))?;
-    if normalized != path {
-        return Err(format!("path {path:?} is not normalized"));
-    }
-    if !matches!(mount, Mount::Files | Mount::Workspace | Mount::Inbox) || path == mount.as_str() {
-        return Err(format!(
-            "path {path:?} is not a file under /files, /workspace or /inbox"
-        ));
-    }
-    if !path[1..].split('/').all(crate::vfs::path::valid_segment) {
-        return Err(format!("path {path:?} has an invalid name"));
-    }
-    Ok(mount)
 }
 
 /// Whether `args` fit `op` (Global Constraints caps; F4, F10). The approval card shows them, so
@@ -281,7 +218,7 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
                     if args.contains_key("title") {
                         return Err("a shared file takes no title".into());
                     }
-                    share_mount(path).map(|_| ())
+                    check_vfs_file(path, &[Mount::Files, Mount::Workspace, Mount::Inbox])
                 }
                 (None, Some(text)) => {
                     if text.is_empty() {
@@ -714,17 +651,6 @@ fn fs_text(e: crate::vfs::FsError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn card_text_cuts_and_flattens() {
-        assert_eq!(card_text("a\nb\tc"), "a b c");
-        assert_eq!(card_text("a\u{202E}b"), "a\u{FFFD}b");
-        let long = "é".repeat(600);
-        assert_eq!(
-            card_text(&long),
-            format!("{}… (600 characters)", "é".repeat(500))
-        );
-    }
 
     #[test]
     fn link_card_fields() {

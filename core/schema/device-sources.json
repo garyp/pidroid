@@ -1,0 +1,70 @@
+{
+  "sources": [
+    {
+      "path": "/device/share",
+      "title": "Share",
+      "defaultMode": "ask",
+      "lasting": false,
+      "ops": {
+        "share": {
+          "verb": "call",
+          "args": {
+            "path": { "kind": "vfsFile", "mounts": ["/files", "/workspace", "/inbox"], "maxBytes": 67108864 },
+            "text": { "kind": "text", "maxBytes": 102400, "min": 1 },
+            "title": { "kind": "text", "max": 100, "cardTitle": true }
+          },
+          "rules": [
+            { "kind": "oneOf", "a": "path", "b": "text" },
+            { "kind": "together", "a": "title", "b": "text" }
+          ],
+          "resource": "root",
+          "card": { "line": "share a file or text with another app", "fields": ["path", "title", "text"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "launch",
+          "replyBytes": 4096
+        }
+      }
+    },
+    {
+      "path": "/device/notify",
+      "title": "Notifications",
+      "defaultMode": "allow",
+      "lasting": true,
+      "ratePerHour": 20,
+      "ops": {
+        "post": {
+          "verb": "call",
+          "args": {
+            "title": { "kind": "text", "max": 100, "min": 1, "cardTitle": true, "required": true },
+            "text": { "kind": "text", "max": 1000, "required": true },
+            "conversationId": { "kind": "conversationId" }
+          },
+          "resource": "root",
+          "card": { "line": "post a notification", "fields": ["title", "text"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "none",
+          "replyBytes": 4096
+        }
+      }
+    },
+    {
+      "path": "/device/open",
+      "title": "Links",
+      "defaultMode": "ask",
+      "lasting": true,
+      "ops": {
+        "open": {
+          "verb": "call",
+          "args": {
+            "url": { "kind": "uri", "maxBytes": 8192, "required": true }
+          },
+          "resource": { "path": "/device/open/{url}" },
+          "card": { "line": "open a link in another app", "fields": ["url"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "launch",
+          "replyBytes": 4096
+        }
+      }
+    }
+  ]
+}

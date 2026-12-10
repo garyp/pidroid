@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
 await build({
   stdin: { contents: 'export * from "./src/paths.ts";\n', resolveDir: ".", loader: "ts" },

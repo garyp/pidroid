@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Test hooks only: the /device/test-items items op.",
+  "type": "object",
+  "properties": {
+    "read": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["read"]
+}

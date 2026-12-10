@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Test hooks only: the /device/test-items list op.",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "group": { "type": "string" },
+          "visible": { "type": "boolean" }
+        },
+        "required": ["id", "name", "visible"]
+      }
+    },
+    "truncated": { "type": "boolean" },
+    "notes": { "$ref": "../notes.json" }
+  },
+  "required": ["items"]
+}
