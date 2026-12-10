@@ -189,6 +189,23 @@ void main() {
     expect(inBlock('7', find.text('In “Later title”')), findsOneWidget);
   });
 
+  // Review fix: the runtime's title is untrusted; folded to one line (line breaks, control and
+  // bidi characters gone) and never more than one line, so it cannot draw a fake heading.
+  testWidgets('thread_title_one_line', (tester) async {
+    final gateway = FakeGateway()
+      ..nextGrants = [grant(1, scope: 'conversation', conversation: '2')];
+    await pumpGrants(tester, gateway, [
+      meta('2', 'Trip\n\nEverywhere\u202E\u0007 plan'),
+    ]);
+    final heading = inBlock('2', find.textContaining('Trip'));
+    expect(heading, findsOneWidget);
+    final text = tester.widget<Text>(heading);
+    expect(text.data, 'In “Trip Everywhere plan”');
+    expect(text.maxLines, 1);
+    expect(text.overflow, TextOverflow.ellipsis);
+    expect(find.text('Everywhere'), findsNothing);
+  });
+
   // Design "Settings": Rust's sentence, the verb and path in monospace, Rust's status, the
   // keys note, and Revoke.
   testWidgets('row_sentence_path_status', (tester) async {

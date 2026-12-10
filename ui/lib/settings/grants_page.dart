@@ -112,9 +112,22 @@ class _GrantsPageState extends State<GrantsPage> {
   /// A thread block's heading: the conversation's title, or `In a conversation` when it has
   /// none or is not in the list (Review Focus 5).
   String _threadHeading(String thread) {
-    final title = _titles[thread]?.trim() ?? '';
+    final title = _oneLine(_titles[thread] ?? '');
     return title.isEmpty ? 'In a conversation' : 'In “$title”';
   }
+
+  /// Line breaks, control and bidi characters (the runtime's title is untrusted) folded to
+  /// single spaces, trimmed: the title cannot draw a line that reads as a heading of this page.
+  static String _oneLine(String s) => s
+      .replaceAll(
+        RegExp(
+          r'[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E'
+          r'\u2066-\u2069\uFEFF]+',
+        ),
+        ' ',
+      )
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
 
   @override
   Widget build(BuildContext context) {
@@ -158,7 +171,12 @@ class _GrantsPageState extends State<GrantsPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           // The title is the runtime's display text (untrusted): plain.
-                          Text(_threadHeading(thread), style: heading),
+                          Text(
+                            _threadHeading(thread),
+                            style: heading,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           Text(
                             thread,
                             style: theme.textTheme.bodySmall?.copyWith(

@@ -98,6 +98,9 @@ const _scopes = [
   (UiScope.always, 'scope-always', 'Always'),
 ];
 
+/// On a picker card with a lasting scope picked: the scope is for Allow only.
+const _pickerDenyOnce = 'Deny applies only to this request.';
+
 /// The line under the chips: what the selected scope means (design "Card copy", word for
 /// word).
 String _scopeHelp(UiScope scope) => switch (scope) {
@@ -184,8 +187,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
     ],
   ]);
 
+  /// Deny is Once unless the user picked a scope (Final I1); on a picker card always Once
+  /// (preflight H20: a lasting deny at the source's root would also cut the covered items).
   Future<void> _answer(bool allow, [UiReach reach = UiReach.page]) => _send(() {
-    final scope = allow || _picked ? _scope : UiScope.once;
+    final picker = widget.approval.choicesTitle != null;
+    final scope = allow || (_picked && !picker) ? _scope : UiScope.once;
     return widget.onAnswer(allow, scope, reach);
   });
 
@@ -417,6 +423,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
               textAlign: TextAlign.end,
               style: label,
             ),
+            // On a picker card the scope is Allow's only: Deny is always Once (H20).
+            if (a.choicesTitle != null && _scope != UiScope.once)
+              Text(
+                _pickerDenyOnce,
+                key: const ValueKey('picker-deny-once'),
+                textAlign: TextAlign.end,
+                style: label,
+              ),
             // Rust's note for a lasting `call /net` grant: it covers every request that can
             // change things there, not only this one.
             if (a.lastingNote case final note? when _scope != UiScope.once)

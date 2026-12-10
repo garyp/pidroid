@@ -1115,6 +1115,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(picks, isEmpty);
     expect(answers, [(false, UiScope.once, UiReach.page)]);
+
+    // H20: a scope picked on a picker card is Allow's only; Deny stays Once, and says so.
+    answers.clear();
+    await pumpCard(
+      tester,
+      pickerApproval(id: 'apr_pick_4'),
+      size: const Size(400, 1200),
+      onPick: (scope, ids) async => picks.add((scope, ids.join(','))),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+    );
+    expect(
+      inCard(find.text('Deny applies only to this request.')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const ValueKey('scope-always')));
+    await tester.pumpAndSettle();
+    expect(
+      inCard(find.text('Deny applies only to this request.')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(picks, isEmpty);
+    expect(answers, [(false, UiScope.once, UiReach.page)]);
   });
 
   // W3 C2 contentKey: what Rust shows on a picker card re-arms it; a local tick does not.
