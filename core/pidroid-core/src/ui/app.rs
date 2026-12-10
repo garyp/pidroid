@@ -14,7 +14,6 @@ use crate::app::{App, AppError, AppStatus, McpKeys};
 use crate::broker::capability::card_unsafe;
 use crate::broker::capability::Mode;
 use crate::broker::Request;
-use crate::device::DeviceOp;
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
@@ -936,23 +935,38 @@ impl App {
 /// The tool name a surface link's approval card shows.
 const LINK_TOOL: &str = "openUrl";
 
-/// Opens the link of `req` (a validated `call /device/open` request) on the platform.
+/// The platform cannot open links (no device, no handler, or a reply off the contract).
+const CANNOT_OPEN: &str = "This device cannot open links.";
+
+/// Opens the link of `req` (a validated `call /device/open` request) on the platform, its
+/// reply checked against the op's result contract ([`crate::device::call_checked`]). Kotlin's
+/// own failure (no app opens the link) is its text.
 async fn open_on_device(agent: &crate::agent::Agent, req: &Request) -> Result<(), AppError> {
     let device = agent
         .device()
-        .ok_or_else(|| AppError::Failed("This device cannot open links.".into()))?;
-    if req.path().as_str() != "/device/open" {
-        return Err(AppError::Invalid("not a link".into()));
-    }
+        .ok_or_else(|| AppError::Failed(CANNOT_OPEN.into()))?;
+    let src = crate::device::decl::sources()
+        .get(req.path().as_str())
+        .filter(|s| s.path == "/device/open")
+        .ok_or_else(|| AppError::Invalid("not a link".into()))?;
+    let op = src
+        .ops
+        .get("open")
+        .ok_or_else(|| AppError::Failed(CANNOT_OPEN.into()))?;
     // The platform takes the op's arguments without the op.
     let mut args = req.args().clone();
     args.remove("op");
     let args = serde_json::Value::Object(args);
-    tokio::task::spawn_blocking(move || device.call(DeviceOp::IntentsOpen, &args))
-        .await
-        .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?
-        .map(|_| ())
-        .map_err(AppError::Failed)
+    tokio::task::spawn_blocking(move || {
+        crate::device::call_checked(device.as_ref(), src, "open", op, &args)
+    })
+    .await
+    .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?
+    .map(|_| ())
+    .map_err(|e| match e {
+        crate::device::DeviceError::DeviceError { detail } => AppError::Failed(detail),
+        _ => AppError::Failed(CANNOT_OPEN.into()),
+    })
 }
 
 /// [`App::retry_conversation`] on a busy conversation.

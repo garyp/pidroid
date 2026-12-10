@@ -33,7 +33,7 @@ use crate::anytype::{AnytypeHost, AnytypeReply};
 use crate::broker::PendingApproval;
 use crate::codemode::{ChildProcess, CodemodeSpawner};
 use crate::convert::{ConvertError, Converter, Op};
-use crate::device::{Device, DeviceOp};
+use crate::device::Device;
 use crate::runtime_child::{ChildKind, RuntimeSpawner};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
@@ -495,13 +495,15 @@ impl Converter for AndroidBridge {
     }
 }
 
-/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares, posts or opens,
-/// already validated and authorized by Rust ([`crate::device`]). The reply
-/// is parsed by [`crate::device::parse_device_reply`].
+/// `HostBridge.deviceCall(source, op, argsJson)`: Kotlin runs op `op` of device source `source`
+/// (Task 5 moves it onto declared handlers), already validated and authorized by Rust
+/// ([`crate::device`]). The raw reply is checked by [`crate::device::result::check_reply`]; a
+/// failed upcall is an `{"error": …}` reply, so it is checked the same way.
 impl Device for AndroidBridge {
-    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {
+    fn call(&self, source: &str, op: &str, args: &Value) -> String {
         let reply = upcall(&self.vm, |env| {
-            let op = env.new_string(op.as_str()).map_err(|e| caught(env, e))?;
+            let source = env.new_string(source).map_err(|e| caught(env, e))?;
+            let op = env.new_string(op).map_err(|e| caught(env, e))?;
             let args = env
                 .new_string(args.to_string())
                 .map_err(|e| caught(env, e))?;
@@ -509,8 +511,14 @@ impl Device for AndroidBridge {
                 .call_method(
                     self.bridge.as_ref(),
                     jni_str!("deviceCall"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
-                    &[JValue::Object(&op), JValue::Object(&args)],
+                    jni_sig!(
+                        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+                    ),
+                    &[
+                        JValue::Object(&source),
+                        JValue::Object(&op),
+                        JValue::Object(&args),
+                    ],
                 )
                 .and_then(|v| v.l())
                 .map_err(|e| caught(env, e))?;
@@ -519,8 +527,8 @@ impl Device for AndroidBridge {
             }
             let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
             out.try_to_string(env).map_err(|e| caught(env, e))
-        })?;
-        crate::device::parse_device_reply(op, &reply)
+        });
+        reply.unwrap_or_else(|e| serde_json::json!({ "error": e }).to_string())
     }
 }
 

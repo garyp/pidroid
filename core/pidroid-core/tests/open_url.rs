@@ -1,5 +1,5 @@
 //! Opening links (plan 1d Task 15, G2): a surface's `openUrl` reaches `App::open_link`, and the
-//! device built-in's `open_url` tool declares `device:intents.open {url}`. Every scheme asks on
+//! device built-in's `open_url` tool declares `call /device/open {op: "open", url}`. Every scheme asks on
 //! the one approval path; `Once` is a lease, a lasting answer covers an `http(s)` link's origin
 //! (`Target::Origin`) or another scheme's exact URI. A surface link's approval is answered by
 //! the app, never delivered to the runtime. The provider is a [`RecordingDevice`].
@@ -52,8 +52,9 @@ fn opened(device: &RecordingDevice) -> Vec<String> {
         .lock()
         .unwrap()
         .iter()
-        .map(|(op, args)| {
-            assert_eq!(op, "intents.open");
+        .map(|(source, op, args)| {
+            assert_eq!((source.as_str(), op.as_str()), ("/device/open", "open"));
+            assert_eq!(args.as_object().unwrap().len(), 1, "{args}");
             args["url"].as_str().unwrap().to_string()
         })
         .collect()
@@ -428,14 +429,18 @@ async fn card_only_never_granted_from_notice() {
             a.debug_host_call(
                 "device_call",
                 Message::json(
-                    json!({"ext": "device", "op": "share", "args": {"text": "x"}}).to_string(),
+                    json!({"ext": "device", "path": "/device/share", "args": {"op": "share", "text": "x"}})
+                        .to_string(),
                 ),
             )
             .await
         })
         .await
         .unwrap();
-    assert!(share.unwrap_err().starts_with("CapabilityRequired"));
+    assert_eq!(
+        share.unwrap_err(),
+        r#"DeviceError {"code":"capability_required","verb":"call","path":"/device/share"}"#
+    );
     for path in ["/device/open", "/device/share"] {
         assert_eq!(notices_for(&app, path).await, (1, false), "{path}");
     }

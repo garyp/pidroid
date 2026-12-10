@@ -81,7 +81,7 @@ const mocks = new Map<string, object>();
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ shown: "sheet" }` (device), `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html).
+ * `{ shown: "activity" }` (device), `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html).
  */
 export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
   const key = `${module}@${ext}`;
@@ -94,7 +94,7 @@ export function pidroidMock(module: "surface" | "device" | "html", ext: string):
       [real, result] = [bindSurface(ext), () => ({ updated: 0 })];
       break;
     case "device":
-      [real, result] = [bindDevice(ext), () => ({ shown: "sheet" })];
+      [real, result] = [bindDevice(ext), () => ({ shown: "activity" })];
       break;
     case "html":
       [real, result] = [bindHtml(ext), () => ({ text: "", cut: false })];

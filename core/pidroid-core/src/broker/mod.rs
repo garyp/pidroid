@@ -1019,6 +1019,26 @@ impl Broker {
         }
     }
 
+    /// P24: Android's runtime permission of device source `src` is off; one
+    /// `DevicePermissionOff {source}` notice a local day per source, whose text is the
+    /// declaration's `noticeText` ([`crate::ui::inbox`]). No card.
+    pub(crate) fn notice_permission_off(&self, src: &crate::device::decl::Source) {
+        let day = local_day(self.clock.as_ref());
+        if let Err(e) = self.policy.add_notice_once_per_day(
+            NoticeKind::DevicePermissionOff,
+            &format!("device-permission:{}", src.path),
+            &day,
+            json!({ "source": src.path }),
+        ) {
+            log::error!(target: "pidroid::broker", "device permission notice lost: {e}");
+        }
+    }
+
+    /// Records `event` in the audit log (a host call's own row, e.g. `DeviceRead`).
+    pub(crate) fn audit(&self, event: AuditEvent) {
+        self.policy.record(event);
+    }
+
     /// From the trusted Inbox: in one transaction, reads undismissed `CapabilityRequired`
     /// notice `notice`, mints an allow grant for `scope` of the request it stored, and
     /// dismisses the notice. The grant is the request's verb on [`notice_grant_path`], matched

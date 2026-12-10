@@ -1615,7 +1615,8 @@ class UiNotice {
   /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off),
   /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension),
   /// `McpUnreachable`, `McpChanged`, `AnytypeApprovalNeeded`, `McpSignInNeeded` (which can
-  /// sign in to [`UiNotice::mcp_server`]).
+  /// sign in to [`UiNotice::mcp_server`]), `DevicePermissionOff` (a device source's Android
+  /// permission is off; no action).
   final String kind;
   final String title;
   final String body;

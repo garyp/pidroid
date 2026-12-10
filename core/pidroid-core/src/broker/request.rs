@@ -312,14 +312,19 @@ impl Request {
     }
 
     /// A request on device source `source` (its root, `/device/<name>`) with `args` (`op`
-    /// included); the verb is the op's.
+    /// included); the verb is the op's. The arguments are validated once, by
+    /// [`Request::new`] (an unknown or missing op is refused there).
     pub fn device(source: &str, args: Value) -> Result<Self, RequestError> {
         let path = path::parse(source).map_err(|e| bad(e.0))?;
         let src = decl::sources()
             .get(path.as_str())
             .ok_or_else(|| bad(format!("{path} is not a device source")))?;
-        let (_, op) = decl::validate_args(src, &args).map_err(|e| bad(e.message))?;
-        Self::new(op.verb, path, Some(args))
+        let verb = args
+            .get("op")
+            .and_then(Value::as_str)
+            .and_then(|name| src.ops.get(name))
+            .map_or(Verb::Call, |op| op.verb);
+        Self::new(verb, path, Some(args))
     }
 
     pub fn verb(&self) -> Verb {

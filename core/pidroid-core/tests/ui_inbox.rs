@@ -14,7 +14,9 @@ use common::{config_without_key, keyed_row, test_config, TEST_KEY};
 use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Match, Verb};
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec};
+use pidroid_core::device::RecordingDevice;
 use pidroid_core::mcp::{McpAuthState, McpNeed};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::providers::{builtin, builtin_binding, secret_name};
@@ -788,12 +790,17 @@ async fn notice_texts() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// `NoticeKind::ALL` (14 with `McpSignInNeeded`, preflight F13) lists the kind, so it is
-/// stored and read back by name.
+/// `NoticeKind::ALL` (15 with `McpSignInNeeded`, preflight F13, and `DevicePermissionOff`,
+/// Phase 6a H13) lists the kind, so it is stored and read back by name.
 #[tokio::test]
 async fn notice_kinds_all() {
-    assert_eq!(NoticeKind::ALL.len(), 14);
+    assert_eq!(NoticeKind::ALL.len(), 15);
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
+    assert!(NoticeKind::ALL.contains(&NoticeKind::DevicePermissionOff));
+    assert_eq!(
+        NoticeKind::DevicePermissionOff.as_str(),
+        "DevicePermissionOff"
+    );
     assert_eq!(NoticeKind::McpSignInNeeded.as_str(), "McpSignInNeeded");
     let dir = tempfile::tempdir().unwrap();
     let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
@@ -806,6 +813,66 @@ async fn notice_kinds_all() {
     let n = policy.notices().unwrap();
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].kind, NoticeKind::McpSignInNeeded);
+}
+
+/// Preflight H13, P24: a source whose Android permission is off files one
+/// `DevicePermissionOff` notice; its card reads the declaration's `noticeText` and offers
+/// nothing to grant.
+#[tokio::test]
+async fn device_permission_off_notice_text() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.device = Some(Arc::new(
+        RecordingDevice::default().with_source("/device/test-items", |_, _| {
+            r#"{"error":"permission"}"#.into()
+        }),
+    ));
+    let (app, _) = running_with(cfg).await;
+    app.with_agent(async |a| {
+        a.grants()
+            .set(GrantSpec {
+                verb: Verb::Read,
+                path: path::parse("/device/test-items/2").unwrap(),
+                matching: Match::Prefix,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+                conversation: None,
+                label: None,
+            })
+            .unwrap();
+        let args = json!({"op": "entry", "item": "2", "entry": "7"});
+        let host = a.debug_device_host().await;
+        let err = host
+            .run_for_test(Verb::Read, None, "/device/test-items", args)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_host_error().split('"').nth(3),
+            Some("permission_off")
+        );
+    })
+    .await
+    .unwrap();
+    let mut rx = app.watch_inbox();
+    let inbox = until("the permission notice", &mut rx, |i: &Arc<UiInbox>| {
+        i.notices.iter().any(|c| c.kind == "DevicePermissionOff")
+    })
+    .await;
+    let cards: Vec<&UiNotice> = inbox
+        .notices
+        .iter()
+        .filter(|c| c.kind == "DevicePermissionOff")
+        .collect();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(
+        (cards[0].title.as_str(), cards[0].body.as_str()),
+        ("Test items", "Test items are off in Android.")
+    );
+    assert!(cards[0].request.is_none());
+    assert!(cards[0].extension.is_none() && cards[0].conversation_id.is_none());
+    assert!(cards[0].mcp_server.is_none());
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// Final review I1: a server's open `McpSignInNeeded` notice goes when the need does. Removing

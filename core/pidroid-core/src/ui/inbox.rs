@@ -161,6 +161,20 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             };
             ("MCP server needs you to sign in".into(), body)
         }
+        // P24: the declaration's text (Rust's), found by the source root Rust stored; nothing
+        // from Kotlin or the agent.
+        NoticeKind::DevicePermissionOff => {
+            let src = n.detail["source"]
+                .as_str()
+                .and_then(|s| crate::device::decl::sources().get(s));
+            match src.and_then(|s| Some((s, s.android_permission.as_ref()?))) {
+                Some((src, permission)) => (src.title.clone(), permission.notice_text.clone()),
+                None => (
+                    "Device access is off".into(),
+                    "A device feature the agent used is off in Android.".into(),
+                ),
+            }
+        }
         // Only the Copy text: the server is the one Anytype server, named in Settings.
         NoticeKind::AnytypeApprovalNeeded => (
             "Anytype needs approval".into(),

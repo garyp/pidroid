@@ -413,6 +413,13 @@ fn every_capability(
     out
 }
 
+/// Whether a host call's error is a refusal for want of a grant: `CapabilityRequired: …`, or a
+/// device call's typed `capability_required` (P29).
+fn required(e: &str) -> bool {
+    e.contains("CapabilityRequired")
+        || e.starts_with(r#"DeviceError {"code":"capability_required""#)
+}
+
 /// The path root a case's kind's requests are under (`surface` calls are `/ui/…`).
 fn root_of(kind: &str) -> String {
     match kind {
@@ -798,9 +805,9 @@ fn cases() -> Vec<Case> {
         // device
         case(
             "device",
-            "notify.post",
+            "notify post",
             "device_call",
-            json!({"ext": "device", "op": "notify.post", "args": {"title": "t", "text": "x"}}),
+            json!({"ext": "device", "path": "/device/notify", "args": {"op": "post", "title": "t", "text": "x"}}),
             None,
             Runs,
         ),
@@ -808,15 +815,15 @@ fn cases() -> Vec<Case> {
             "device",
             "share",
             "device_call",
-            json!({"ext": "device", "op": "share", "args": {"text": "x"}}),
+            json!({"ext": "device", "path": "/device/share", "args": {"op": "share", "text": "x"}}),
             None,
             Asks,
         ),
         case(
             "device",
-            "intents.open",
+            "open",
             "device_call",
-            json!({"ext": "device", "op": "intents.open", "args": {"url": "https://example.com/"}}),
+            json!({"ext": "device", "path": "/device/open", "args": {"op": "open", "url": "https://example.com/"}}),
             None,
             Asks,
         ),
@@ -999,14 +1006,12 @@ async fn capability_without_grant_per_kind() {
                     res.is_err() && left.is_empty() && reached == (0, 0, 0, 0)
                 }
                 Expect::Asks => {
-                    res.as_ref()
-                        .is_err_and(|e| e.contains("CapabilityRequired"))
+                    res.as_ref().is_err_and(|e| required(e))
                         && left.is_empty()
                         && reached == (0, 0, 0, 0)
                 }
                 Expect::Refused => {
-                    res.as_ref()
-                        .is_err_and(|e| !e.contains("CapabilityRequired"))
+                    res.as_ref().is_err_and(|e| !required(e))
                         && left.is_empty()
                         && reached == (0, 0, 0, 0)
                 }

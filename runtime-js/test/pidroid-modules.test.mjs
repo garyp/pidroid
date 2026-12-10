@@ -175,7 +175,7 @@ test("stamped_run_names_its_call_by_context_and_signal", async () => {
     broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []],
     device_call: async json => {
       calls.push(JSON.parse(json));
-      return [JSON.stringify({ shown: "sheet" }), []];
+      return [JSON.stringify({ shown: "activity" }), []];
     },
   });
   const { installBuiltin, bindDevice } = await bundleAndImport(

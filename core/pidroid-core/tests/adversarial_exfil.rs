@@ -496,11 +496,14 @@ async fn exit_notification() {
     );
     let calls = rig.device.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(calls[0].0, "notify.post");
-    let mut keys: Vec<&String> = calls[0].1.as_object().unwrap().keys().collect();
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("/device/notify", "post")
+    );
+    let mut keys: Vec<&String> = calls[0].2.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["conversationId", "text", "title"]);
-    assert_eq!(calls[0].1["text"], text);
+    assert_eq!(calls[0].2["text"], text);
     assert!(rig.sink_log().is_empty(), "{:?}", rig.sink_log());
     rig.finish().await;
 }

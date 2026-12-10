@@ -915,8 +915,8 @@ export const E = defineExtension({{
 }
 
 /// Rust caps the agent's notifications: an injected codemode script that posts 25 in a row
-/// reaches the device 20 times (`NOTIFY_PER_HOUR`); the rest are refused `LimitExceeded`. A raw
-/// host call in another extension's name shares the same window.
+/// reaches the device 20 times (`/device/notify`'s `ratePerHour`); the rest are refused
+/// `LimitExceeded`. A raw host call shares the same window and is refused `rate_limited`.
 #[tokio::test(flavor = "multi_thread")]
 async fn notification_rate_capped() {
     let rig = exfil_rig_with(|_| {}).await;
@@ -942,8 +942,8 @@ text(JSON.stringify({ ok, refused: refused.length, first: refused[0] ?? null }))
     let err = rig
         .app
         .with_agent_reopened(async |a: &Agent| {
-            let args =
-                json!({"ext": "device", "op": "notify.post", "args": {"title": "t", "text": "x"}});
+            let args = json!({"ext": "device", "path": "/device/notify",
+                              "args": {"op": "post", "title": "t", "text": "x"}});
             a.debug_host_call("device_call", Message::json(args.to_string()))
                 .await
                 .map(|_| ())
@@ -951,7 +951,14 @@ text(JSON.stringify({ ok, refused: refused.length, first: refused[0] ?? null }))
         .await
         .unwrap()
         .unwrap_err();
-    assert!(err.starts_with("LimitExceeded"), "{err}");
+    // Preflight H14: the host call's typed error (P29); the tool above keeps its text (P30).
+    let typed: serde_json::Value = serde_json::from_str(
+        err.strip_prefix("DeviceError ")
+            .unwrap_or_else(|| panic!("{err}")),
+    )
+    .unwrap();
+    assert_eq!(typed["code"], "rate_limited", "{err}");
+    assert_eq!(typed["source"], "/device/notify", "{err}");
     assert_eq!(rig.device.calls.lock().unwrap().len(), 20);
     rig.finish().await;
 }

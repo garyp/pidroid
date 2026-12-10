@@ -255,45 +255,35 @@ async fn pidroid_instance_carries_the_rust_name() {
     within("resume", agent.resume()).await.unwrap();
     assert_eq!(
         tool_results(&agent).await.last().unwrap(),
-        "notified (activity), open: CapabilityDenied"
+        "notified (activity), open: capability_denied"
     );
     assert_eq!(device.calls.lock().unwrap().len(), 1);
 
     // A name Rust did not load is refused, whatever the runtime sends.
-    for (host_fn, args) in [
-        (
-            "device_call",
-            json!({"ext": "ghost", "op": "notify.post", "args": {"title": "t", "text": "x"}}),
-        ),
-        (
-            "surface_update",
-            json!({"ext": "ghost", "surfaceId": "s", "path": "/t", "value": 1}),
-        ),
-        (
-            "device_call",
-            json!({"op": "notify.post", "args": {"title": "t", "text": "x"}}),
-        ),
-    ] {
-        let err = agent
-            .debug_host_call(host_fn, Message::json(args.to_string()))
-            .await
-            .unwrap_err();
-        assert!(
-            err.starts_with("BadHandle: unknown extension"),
-            "{host_fn}: {err}"
-        );
-    }
     let err = agent
         .debug_host_call(
-            "device_call",
+            "surface_update",
             Message::json(
-                json!({"ext": "ghost", "op": "notify.post", "args": {"title": "t", "text": "x"}})
-                    .to_string(),
+                json!({"ext": "ghost", "surfaceId": "s", "path": "/t", "value": 1}).to_string(),
             ),
         )
         .await
         .unwrap_err();
-    assert_eq!(err, "BadHandle: unknown extension ghost");
+    assert!(err.starts_with("BadHandle: unknown extension"), "{err}");
+    // A device call fails only with its typed error (P29).
+    for args in [
+        json!({"ext": "ghost", "path": "/device/notify", "args": {"op": "post", "title": "t", "text": "x"}}),
+        json!({"path": "/device/notify", "args": {"op": "post", "title": "t", "text": "x"}}),
+    ] {
+        let err = agent
+            .debug_host_call("device_call", Message::json(args.to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            r#"DeviceError {"code":"invalid_args","arg":"ext","rule":"unknown"}"#
+        );
+    }
     assert_eq!(device.calls.lock().unwrap().len(), 1);
     within("close", agent.close()).await.unwrap();
 
@@ -654,7 +644,10 @@ async fn declared_capability_parks_then_runs() {
     within("resume", agent.resume()).await.unwrap();
     let calls = device.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(calls[0].0, "share");
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("/device/share", "share")
+    );
     assert_eq!(
         tool_results(&agent).await.last().unwrap(),
         "Share sheet for /files/a.txt shown on screen."

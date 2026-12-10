@@ -102,11 +102,15 @@ pub enum NoticeKind {
     /// ran; one while open, dismissed by a sign-in. `{server, need}`: a configured server's
     /// name, and `sign-in`, `sign-in-again` or `more-access` ([`crate::mcp::McpNeed`]).
     McpSignInNeeded,
+    /// A device source's Android runtime permission is off (Phase 6 design "Android runtime
+    /// permissions (shared)", P24): one a local day per source. `{source}`: the source's root,
+    /// whose declaration's `noticeText` the card shows ([`crate::device::decl`]).
+    DevicePermissionOff,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 14] = [
+    pub const ALL: [NoticeKind; 15] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -121,6 +125,7 @@ impl NoticeKind {
         Self::McpChanged,
         Self::AnytypeApprovalNeeded,
         Self::McpSignInNeeded,
+        Self::DevicePermissionOff,
     ];
 
     /// The stored name.
@@ -140,6 +145,7 @@ impl NoticeKind {
             Self::McpChanged => "McpChanged",
             Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
             Self::McpSignInNeeded => "McpSignInNeeded",
+            Self::DevicePermissionOff => "DevicePermissionOff",
         }
     }
 
@@ -583,7 +589,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 14);
+        assert_eq!(NoticeKind::ALL.len(), 15);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }
@@ -594,6 +600,10 @@ mod tests {
         assert_eq!(
             NoticeKind::parse("McpSignInNeeded").unwrap(),
             NoticeKind::McpSignInNeeded
+        );
+        assert_eq!(
+            NoticeKind::parse("DevicePermissionOff").unwrap(),
+            NoticeKind::DevicePermissionOff
         );
         assert!(NoticeKind::parse("Nope").is_err());
     }

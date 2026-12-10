@@ -1,5 +1,5 @@
 // The notifier's tests: its tool posts through its own `pidroid:device` instance, here the sandbox's mock (each
-// function a `vi.fn` resolving `{ shown: "sheet" }`).
+// function a `vi.fn` resolving `{ shown: "activity" }`).
 import { notify } from "pidroid:device";
 import { describe, expect, it, type Mock } from "vitest";
 import { Notifier } from "./index.ts";

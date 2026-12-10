@@ -150,6 +150,20 @@ pub enum AuditKind {
         issuer_host: String,
     },
     Export,
+    /// A read op of a device source reached Kotlin (Phase 6 design "Audit"; replaces
+    /// `CalendarRead`): the source root, the op, how many items the request named, how many
+    /// rows the checked result holds (`0` for a result with no list) and whether it was cut,
+    /// and the conversation and thread of its host call when known. Never content, arguments,
+    /// a query or names.
+    DeviceRead {
+        source: String,
+        op: String,
+        items: usize,
+        rows: usize,
+        truncated: bool,
+        conversation: Option<String>,
+        thread: Option<String>,
+    },
     /// `harness.db` was copied before a Pi Durable upgrade ([`crate::backup`]): `from` is the
     /// version that last opened it (empty when its stamp was missing or unreadable), `to` the
     /// bundled version about to open it, `bytes` the copy's size.

@@ -1,13 +1,15 @@
-// The `device` built-in (plan 1d Tasks 9, 15): `share` hands a file or a text to Android's share sheet, `notify` posts
-// an agent notification that opens this conversation when tapped, `open_url` opens a link in another app. All go
-// through `pidroid:device` (Rust `device_call`, core/pidroid-core/src/device.rs), which validates, authorizes and
-// calls the platform.
+// The `device` built-in (plan 1d Tasks 9, 15; Phase 6a Task 4): `share` hands a file or a text to Android's share
+// sheet, `notify` posts an agent notification that opens this conversation when tapped, `open_url` opens a link in
+// another app. All go through `pidroid:device` (Rust `device_call` on the declared sources,
+// core/pidroid-core/src/device/mod.rs), which validates, authorizes and calls the platform.
 //
-// Each tool declares its `device:<op>` request with exactly the arguments the host call will carry, so the approval
-// card shows them (F4) and an `Allow once` lease on the call covers that one host call (ruling O9). `share` asks by
-// default, as does `intents.open` (every scheme, the card showing the exact URI; G2); `notify.post` is allowed (spec
-// §7.3). All are `replay: "unsafe"` (pi-durable README "Tools"): they act
-// outside the conversation, so a call cut off by a restart ends `interrupted` instead of sharing or posting twice.
+// Each tool declares its request (`call /device/share`, `/device/notify` op `post`, `/device/open` op `open`) with
+// exactly the arguments the host call will carry (`deviceRequest`), so the approval card shows them (F4) and an
+// `Allow once` lease on the call covers that one host call (ruling O9). `/device/share` asks by default and only once
+// at a time, as does `/device/open` (every scheme, the card showing the exact URI; G2); `/device/notify` is allowed
+// (spec §7.3). All are `replay: "unsafe"` (pi-durable README "Tools"): they act outside the conversation, so a call
+// cut off by a restart ends `interrupted` instead of sharing or posting twice. A host call's typed `DeviceError` (B46)
+// becomes the tool's error text through `deviceErrorText`, today's texts (P30) until 6b's generated wrappers.
 //
 // Why our own tools: pi-durable 1.6.1 ships no device tools (`dist/tools/index.d.ts`: read, write, edit, bash,
 // powershell); they follow its `defineTool` shape.
@@ -17,6 +19,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { notify, open, share } from "pidroid:device";
 import { declareCapabilities, deviceRequest } from "../../approvals.ts";
+import { DeviceError } from "../../pidroid/device.ts";
 import { resolveToolPath } from "../../tool-paths.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
@@ -37,7 +40,7 @@ export function shareArgs(args: JsonObject, cwd: string): ShareArgs | undefined 
   return undefined;
 }
 
-/** The `notify.post` host call's arguments: the tool's title and text, and its own conversation. */
+/** The `/device/notify` `post` arguments: the tool's title and text, and its own conversation. */
 export function notifyArgs(args: JsonObject, conversationId: string): { title: string; text: string; conversationId: string } {
   return { title: String(args.title), text: String(args.text), conversationId };
 }
@@ -50,7 +53,7 @@ declareCapabilities("notify", (args, _cwd, conversationId) => [
   deviceRequest("call", "/device/notify", "post", notifyArgs(args, conversationId)),
 ]);
 
-/** The `intents.open` host call's arguments: the tool's `url`, as given (the card shows it exactly). */
+/** The `/device/open` `open` arguments: the tool's `url`, as given (the card shows it exactly). */
 export function openArgs(args: JsonObject): { url: string } | undefined {
   return typeof args.url === "string" ? { url: args.url } : undefined;
 }
@@ -62,6 +65,64 @@ declareCapabilities("open_url", args => {
 
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
+}
+
+/** `CapabilityDenied: ` and `DENY_TEXT`'s default (approvals.ts): a device error names no reason. */
+const NOT_ALLOWED = "CapabilityDenied: Not allowed";
+
+/**
+ * The tool error text for a typed device error (P30): today's texts. `rate_limited` on notify is its hourly cap word
+ * for word; `capability_*` the gate's `CapabilityRequired: <verb> <path>` and `CapabilityDenied: Not allowed: …`
+ * forms; `device_error` today's `DeviceFailed: <detail>`; `unsupported` today's `Unsupported: no device provider`;
+ * `invalid_args` an `invalid:` line naming the argument and its rule.
+ */
+export function deviceErrorText(e: DeviceError): string {
+  const d = e.data as Record<string, unknown>;
+  const s = (k: string) => String(d[k]);
+  switch (e.code) {
+    case "rate_limited":
+      if (d.source === "/device/notify") return "LimitExceeded: at most 20 agent notifications per hour";
+      {
+        const minutes = Math.max(1, Math.ceil(Number(d.retryAfterMs) / 60_000));
+        return `LimitExceeded: too many calls to ${s("source")} in the last hour; try again in ${minutes} minutes`;
+      }
+    case "capability_required":
+      return `CapabilityRequired: ${s("verb")} ${s("path")}`;
+    case "capability_denied":
+      return `${NOT_ALLOWED}: ${s("verb")} ${s("path")}`;
+    case "none_allowed":
+      return `${NOT_ALLOWED}: none of the items asked for`;
+    case "permission_off":
+      return `Unsupported: Android's permission ${s("permission")} is off`;
+    case "unsupported":
+      return "Unsupported: no device provider";
+    case "device_error":
+      return `DeviceFailed: ${s("detail")}`;
+    case "invalid_args":
+      switch (d.rule) {
+        case "required":
+          return `invalid: ${s("arg")} is required`;
+        case "unknown":
+          return `invalid: unknown argument ${s("arg")}`;
+        case "oneOf":
+        case "together":
+        case "range":
+          return `invalid: ${s("arg")} breaks the ${s("rule")} rule`;
+        default:
+          return `invalid: ${s("arg")} is not a valid ${s("rule")}`;
+      }
+    default:
+      return `DeviceFailed: ${e.code}`;
+  }
+}
+
+/** Runs a device host call; a typed `DeviceError` is thrown again as an error with its tool text. */
+async function device<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    throw e instanceof DeviceError ? new Error(deviceErrorText(e)) : e;
+  }
 }
 
 const shareTool = defineTool({
@@ -80,7 +141,7 @@ const shareTool = defineTool({
     const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
     const a = shareArgs(args, cwd);
     if (a === undefined) return failure("Give either path or text (with an optional title), not both.");
-    const { shown } = await share(a, context);
+    const { shown } = await device(() => share(a, context));
     await api.details({ ...("path" in a ? { path: a.path } : {}), shown }, context);
     const what = "path" in a ? a.path : "the text";
     const text =
@@ -102,7 +163,7 @@ const notifyTool = defineTool({
   }),
   replay: "unsafe",
   execute: async (args, api, context: Context) => {
-    await notify(notifyArgs(args, String(api.conversationId)), context);
+    await device(() => notify(notifyArgs(args, String(api.conversationId)), context));
     return { output: [{ type: "text", text: "Notification posted." }] };
   },
 });
@@ -124,8 +185,9 @@ const openUrlTool = defineTool({
     try {
       ({ shown } = await open(a, context));
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      return failure(message.replace(/^DeviceFailed: /, ""));
+      // A link no app opens is Kotlin's text (`device_error`); every other refusal its tool text.
+      if (e instanceof DeviceError) return failure(deviceErrorText(e).replace(/^DeviceFailed: /, ""));
+      return failure(e instanceof Error ? e.message : String(e));
     }
     await api.details({ url: a.url, shown }, context);
     const text =

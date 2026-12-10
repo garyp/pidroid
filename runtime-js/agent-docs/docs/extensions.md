@@ -483,7 +483,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "sheet" }` (`share`, `notify`, `open`) or `{ updated: 0 }` (`update`). The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`) or `{ updated: 0 }` (`update`). The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

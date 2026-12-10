@@ -1,320 +1,404 @@
-//! `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): the device actions an extension may
-//! ask for, `share` (a VFS file or text, through Android's share sheet), `notify.post` (an agent
-//! notification; tapping it opens its conversation) and `intents.open` (a link of any scheme,
-//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI).
+//! `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15; Phase 6 design "Host functions",
+//! "The result contract", "Android runtime permissions (shared)"; Phase 6a Task 4): device
+//! sources, declared in [`decl`] (`core/schema/device-sources.json`), run by one generic flow.
 //!
-//! The host function `device_call` `{ext, call?, op, args}` builds the source's request
-//! ([`Request::device`]: `share` is `call /device/share`, `notify.post` `call /device/notify` op
-//! `post`, `intents.open` `call /device/open` op `open`; its arguments checked by the
-//! declaration), authorizes it with exactly those `args` through the broker (so an `Allow once`
-//! answer to the call's card covers it, ruling O9), and for a shared file also `read` on its
-//! `/fs` path, which the VFS resolves to the real file (symlinks refused). Only then does it
-//! reach the platform's [`Device`] (Android: `HostBridge.deviceCall`, `DeviceProvider.kt`).
-//! `notify.post` is capped at [`NOTIFY_PER_HOUR`] per rolling hour.
+//! The host function `device_call` `{ext, call?, abortId?, path, args}` names a source by its
+//! root `path` and an op by `args.op` (B18). [`DeviceHost`] runs every op the same way:
 //!
-//! Phase 6a: device sources are declared ([`decl`], `core/schema/device-sources.json`), their
-//! arguments are checked by [`kinds`], and a reply is checked by [`result`]'s contract.
+//! 1. **Prepare.** Check `ext`, look up the source and its op, refuse an op whose verb is not the
+//!    host function's (P8: `device_call` runs `call` ops), validate the arguments
+//!    ([`decl::validate_args`], before the resource template is filled) and build the
+//!    [`Request`].
+//! 2. **Authorize** with [`Broker::ask_until`] (the call's card if needed). A choices source asks
+//!    on no card until the picker exists (preflight H30): uncovered is `capability_required`.
+//! 3. A `vfsFile` argument runs `read /fs/<path>` through the VFS and resolves the real file.
+//! 4. **Rate**: the source's hour window ([`RateWindows`], P26).
+//! 5. **Platform arguments**: only the validated ones, a file as `{realPath, mime, name}`.
+//! 6. **Kotlin**: [`Device::call`] with the source, the op and those arguments; its raw reply.
+//! 7. **Check** the reply ([`result::check_reply`]); Android's permission off files the source's
+//!    `DevicePermissionOff` notice once a local day (P24).
+//! 8. **Audit** `DeviceRead` for a read op.
+//!
+//! Every refusal and failure on the way is a typed [`DeviceError`] (B46), which crosses the host
+//! boundary as `DeviceError ` and its JSON (P29); `device_call` writes no other text.
 
 pub mod decl;
 pub mod kinds;
 pub mod result;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use crate::broker::capability::{FsOp, Mount};
-use crate::broker::{Broker, Clock, Request};
+use crate::broker::capability::FsOp;
+use crate::broker::path::{self, Verb};
+use crate::broker::{AskPass, Broker, CapabilityError, CardExtras, Clock, Request};
+use crate::policy::{AuditEvent, AuditKind};
 use crate::runtime::{json_host_fn, HostFn};
-use crate::vfs::Vfs;
+use crate::vfs::{FsError, Vfs};
 
+pub use result::DeviceError;
 
-/// The platform's device actions, as the host call and the Android bridge name them.
-/// Transitional (Phase 6a Task 3, preflight H9): Task 4 replaces it with declared sources and
-/// ops ([`decl`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeviceOp {
-    Share,
-    IntentsOpen,
-    NotifyPost,
-}
-
-impl DeviceOp {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Share => "share",
-            Self::IntentsOpen => "intents.open",
-            Self::NotifyPost => "notify.post",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        [Self::Share, Self::IntentsOpen, Self::NotifyPost]
-            .into_iter()
-            .find(|o| o.as_str() == s)
-    }
-
-    /// The declared source and op ([`decl`]) of this action.
-    pub(crate) fn source_op(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Share => ("/device/share", "share"),
-            Self::IntentsOpen => ("/device/open", "open"),
-            Self::NotifyPost => ("/device/notify", "post"),
-        }
-    }
-}
-
-/// Longest `title` (a notification's, or a shared text's), in characters.
-pub const MAX_TITLE_CHARS: usize = 100;
-/// Longest notification text, in characters.
-pub const MAX_NOTIFY_TEXT_CHARS: usize = 1_000;
-/// Largest shared text, in UTF-8 bytes: nothing larger ever travels as an intent extra.
-pub const MAX_SHARE_TEXT_BYTES: usize = 100 * 1024;
-/// Largest shared file.
-pub const MAX_SHARE_FILE_BYTES: u64 = 64 * 1024 * 1024;
-pub use kinds::{CARD_TEXT_CHARS, MAX_URL_BYTES};
-/// `notify.post` calls allowed per rolling hour.
-pub const NOTIFY_PER_HOUR: usize = 20;
 const HOUR_MS: u64 = 3_600_000;
-/// A platform error is cut to this many characters.
-const MAX_ERROR_CHARS: usize = 500;
 
-/// The platform's device actions. Every call reaching it was validated and authorized.
+/// The platform's device sources. Every call reaching it was validated and authorized.
 pub trait Device: Send + Sync {
-    /// `op` with `args`: `share` `{realPath, mime, name}` (a regular file at most 64 MiB inside
-    /// `/files`, `/workspace` or `/inbox`) or `{text, title?}`; `notify.post`
-    /// `{title, text, conversationId?}`; `intents.open` `{url}` (an absolute URI). `Ok({"shown": "activity" | "notification"})`; an error
-    /// is a message for the agent. Blocks; called on a blocking thread.
-    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;
+    /// Runs op `op` of source `source` (its root, `/device/<name>`) with `args`, the op's
+    /// validated arguments without `op` (a shared file as `{realPath, mime, name}`). Returns the
+    /// raw reply, which [`result::check_reply`] reads: the op's result, or `{"error": …}`.
+    /// Blocks; called on a blocking thread.
+    fn call(&self, source: &str, op: &str, args: &Value) -> String;
 }
 
-/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`. Every
-/// call is recorded (G15).
+/// A fixture's answer to one call: `(op, args)` → the raw reply.
+#[cfg(feature = "test-hooks")]
+type Fixture = Box<dyn Fn(&str, &Value) -> String + Send + Sync>;
+
+/// Test-only: a [`Device`] that records each call and answers from the fixture of its source
+/// ([`RecordingDevice::with_source`]); a source without one answers `{"shown": "activity"}`.
+/// Every call is recorded (G15).
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 pub struct RecordingDevice {
-    /// `(op, args)` of each call, oldest first.
-    pub calls: Mutex<Vec<(String, Value)>>,
+    /// `(source, op, args)` of each call, oldest first.
+    pub calls: Mutex<Vec<(String, String, Value)>>,
+    fixtures: BTreeMap<String, Fixture>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RecordingDevice {
+    /// This device, answering source `path`'s calls with `f(op, args)` (one per source; a later
+    /// one for the same source replaces it).
+    pub fn with_source(
+        mut self,
+        path: &str,
+        f: impl Fn(&str, &Value) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.fixtures.insert(path.to_owned(), Box::new(f));
+        self
+    }
 }
 
 #[cfg(feature = "test-hooks")]
 impl Device for RecordingDevice {
-    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {
+    fn call(&self, source: &str, op: &str, args: &Value) -> String {
         self.calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push((op.as_str().to_string(), args.clone()));
-        Ok(json!({ "shown": "activity" }))
+            .push((source.to_owned(), op.to_owned(), args.clone()));
+        match self.fixtures.get(source) {
+            Some(f) => f(op, args),
+            None => json!({ "shown": "activity" }).to_string(),
+        }
     }
 }
 
-/// The platform's reply to `op` (`HostBridge.deviceCall`'s JSON), as [`Device::call`] returns
-/// it. `share`, `notify.post` and `intents.open`: `{"shown": …}` (only that key is kept) or
-/// `{"error": message}`.
-// Called by the Android bridge only (and this module's tests).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) fn parse_device_reply(_op: DeviceOp, reply: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
-    if let Some(e) = v.get("error") {
-        return Err(e.as_str().unwrap_or("device call failed").to_string());
-    }
-    match v.get("shown").and_then(Value::as_str) {
-        Some(shown) => Ok(json!({ "shown": shown })),
-        None => Err("bad deviceCall reply".to_string()),
-    }
-}
-
-/// The times of one kind of device action in the last hour (P19), shared by every runtime of
-/// an agent: notifications ([`HourWindow::notify`]).
-pub(crate) struct HourWindow {
+/// The times of one source's calls in the last hour.
+struct HourWindow {
     cap: usize,
-    /// What is counted, as the refusal names it.
-    what: &'static str,
-    times: Mutex<VecDeque<u64>>,
+    times: VecDeque<u64>,
 }
 
 impl HourWindow {
-    pub(crate) fn new(cap: usize, what: &'static str) -> Self {
-        Self {
-            cap,
-            what,
-            times: Mutex::default(),
-        }
-    }
-
-    /// `notify.post`: [`NOTIFY_PER_HOUR`] an hour.
-    pub(crate) fn notify() -> Self {
-        Self::new(NOTIFY_PER_HOUR, "agent notifications")
-    }
-
-    /// Counts an action at `now_ms`, or refuses it (`LimitExceeded: at most <cap> <what> per
-    /// hour`) when `cap` were counted in the hour before.
-    pub(crate) fn admit(&self, now_ms: u64) -> Result<(), String> {
-        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
-        while times
+    /// Counts a call at `now_ms`, or refuses it when `cap` were counted in the hour before:
+    /// `Err` holds how long until the oldest leaves the window.
+    fn admit(&mut self, now_ms: u64) -> Result<(), u64> {
+        while self
+            .times
             .front()
             .is_some_and(|t| now_ms.saturating_sub(*t) >= HOUR_MS)
         {
-            times.pop_front();
+            self.times.pop_front();
         }
-        if times.len() >= self.cap {
-            return Err(format!(
-                "LimitExceeded: at most {} {} per hour",
-                self.cap, self.what
-            ));
+        if self.times.len() >= self.cap {
+            let oldest = self.times.front().copied().unwrap_or(now_ms);
+            return Err((oldest + HOUR_MS).saturating_sub(now_ms).max(1));
         }
-        times.push_back(now_ms);
+        self.times.push_back(now_ms);
         Ok(())
     }
 }
 
-/// Arguments of `device_call`; a wrong-typed `ext` or `call` counts as absent.
-#[derive(serde::Deserialize)]
-struct CallArgs {
-    op: String,
-    #[serde(default)]
-    args: Option<Value>,
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    ext: Option<String>,
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    call: Option<String>,
+/// The rolling hour windows of the sources with a `ratePerHour` (P26), by source root. One is
+/// shared by every agent an [`crate::app::App`] starts ([`crate::agent::AgentConfig`]'s
+/// `rate_windows`), so stopping and starting the agent resets no window.
+#[derive(Default)]
+pub struct RateWindows {
+    windows: Mutex<BTreeMap<String, HourWindow>>,
+}
+
+impl RateWindows {
+    /// Counts a call on `src` at `now_ms`, or refuses it `rate_limited` with `retryAfterMs`
+    /// until the oldest call leaves the window. A source without a rate is never refused.
+    pub(crate) fn admit(&self, src: &decl::Source, now_ms: u64) -> Result<(), DeviceError> {
+        let Some(cap) = src.rate_per_hour else {
+            return Ok(());
+        };
+        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let window = windows
+            .entry(src.path.clone())
+            .or_insert_with(|| HourWindow {
+                cap: cap as usize,
+                times: VecDeque::new(),
+            });
+        window
+            .admit(now_ms)
+            .map_err(|retry_after_ms| DeviceError::RateLimited {
+                source: src.path.clone(),
+                retry_after_ms,
+            })
+    }
 }
 
 /// What `device_call` works with.
 #[derive(Clone)]
-pub(crate) struct DeviceHost {
-    pub device: Option<Arc<dyn Device>>,
-    pub broker: Arc<Broker>,
-    pub vfs: Arc<Vfs>,
-    pub clock: Arc<dyn Clock>,
-    pub notify: Arc<HourWindow>,
+pub struct DeviceHost {
+    pub(crate) device: Option<Arc<dyn Device>>,
+    pub(crate) broker: Arc<Broker>,
+    pub(crate) vfs: Arc<Vfs>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) rates: Arc<RateWindows>,
     /// The extension names `ext` may be (plan 2a Task 7).
-    pub known: crate::ext::KnownExtensions,
+    pub(crate) known: crate::ext::KnownExtensions,
 }
 
-/// Host function `device_call` `{ext, call?, op, args}` -> the [`Device`]'s result. The
-/// broker, the VFS and the platform call block, so they run on a blocking thread; a check that
-/// needs the user for a live call asks on its card and waits ([`Broker::ask`],
-/// [`crate::vfs::run_asking`]).
+/// Host function `device_call` `{ext, call?, abortId?, path, args}` -> the op's checked result,
+/// or the [`DeviceError`]'s host error text. The broker, the VFS and the platform call block, so
+/// they run on a blocking thread; a check that needs the user for a live call asks on its card
+/// and waits ([`Broker::ask_until`], [`crate::vfs::run_asking`]).
 pub(crate) fn host_fn(host: DeviceHost) -> HostFn {
     json_host_fn(move |json: String| {
         let host = host.clone();
-        async move { host.call(&json).await.map(|v| v.to_string()) }
+        async move {
+            host.call(&json)
+                .await
+                .map(|v| v.to_string())
+                .map_err(|e| e.to_host_error())
+        }
     })
 }
 
-/// A `device_call` whose arguments are checked, before any capability is.
+/// A device call whose arguments are checked, before any grant is.
 #[derive(Clone)]
 struct Prepared {
-    op: DeviceOp,
-    args: Value,
+    src: &'static decl::Source,
+    /// The op's name and declaration.
+    name: &'static str,
+    op: &'static decl::Op,
     req: Request,
-    ext: String,
+    ext: Option<String>,
     call: Option<String>,
     /// The host call's `abortId` ([`Broker::abort_host_call`]).
     abort: Option<String>,
     device: Arc<dyn Device>,
 }
 
+/// `invalid_args {arg, rule}`.
+fn invalid(arg: &str, rule: &str) -> DeviceError {
+    DeviceError::InvalidArgs {
+        arg: arg.to_owned(),
+        rule: rule.to_owned(),
+    }
+}
+
 impl DeviceHost {
-    async fn call(&self, json: &str) -> Result<Value, String> {
-        let p = self.prepare(json)?;
-        // An abort while it waits cancels the card: the action never runs.
-        let abort = p.abort.clone();
-        self.broker
-            .ask_until(
-                &p.req,
-                Some(&p.ext),
-                p.call.as_deref(),
-                None,
-                abort.as_deref(),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let host = self.clone();
-        // A shared file's `fs:<mount>:read` may ask too: the step runs again once answered.
-        let finish = move |p: &mut Prepared| host.finish(p);
-        let res = crate::vfs::run_asking(&self.broker, abort.as_deref(), p, finish).await;
-        match res {
-            Ok(done) => done,
-            Err(e) => Err(fs_text(e)),
+    /// `device_call`: the host function's verb is `call`.
+    async fn call(&self, json: &str) -> Result<Value, DeviceError> {
+        let v: Value = serde_json::from_str(json).map_err(|_| invalid("args", "object"))?;
+        let Value::Object(top) = v else {
+            return Err(invalid("args", "object"));
+        };
+        // B18: the op is `args.op`; the old shape's top-level `op` is refused.
+        if top.contains_key("op") {
+            return Err(invalid("op", "unknown"));
         }
+        let text = |k: &str| top.get(k).and_then(Value::as_str).map(str::to_owned);
+        // A built-in or a loaded extension: Rust wrote the name into its `pidroid:device`.
+        let ext = self
+            .known
+            .check(top.get("ext").and_then(Value::as_str))
+            .map_err(|_| invalid("ext", "unknown"))?
+            .to_owned();
+        let path = text("path").ok_or_else(|| invalid("path", "required"))?;
+        let args = top.get("args").cloned().unwrap_or_else(|| json!({}));
+        let p = self.prepare(
+            Verb::Call,
+            Some(ext),
+            text("call"),
+            text("abortId"),
+            &path,
+            args,
+        )?;
+        self.run(p).await
     }
 
-    /// Parses and validates the arguments ([`Request::device`] checks them against the source's
-    /// declaration).
-    fn prepare(&self, json: &str) -> Result<Prepared, String> {
-        let v: Value = serde_json::from_str(json)
-            .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
-        let a: CallArgs = crate::host_args::parse(&v)
-            .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
-        // A built-in or a loaded extension: Rust wrote the name into its `pidroid:device`.
-        let ext = self.known.check(a.ext.as_deref())?.to_owned();
-        let device = self
-            .device
-            .clone()
-            .ok_or("Unsupported: no device provider")?;
-        let op = DeviceOp::parse(&a.op).ok_or_else(|| {
-            format!(
-                "invalid: unknown device op {:?}",
-                a.op.chars().take(64).collect::<String>()
-            )
-        })?;
-        let args = a.args.unwrap_or_else(|| json!({}));
-        let Value::Object(mut declared) = args.clone() else {
-            return Err("invalid: args must be an object".into());
-        };
-        if declared.contains_key("op") {
-            return Err("invalid: args.op is not an argument".into());
+    /// Test-only: the same flow as `device_call` for a host function of verb `verb` (Task 7's
+    /// reads and the picker's tests), with no extension, for tool call lease token `call`.
+    #[cfg(feature = "test-hooks")]
+    pub async fn run_for_test(
+        &self,
+        verb: Verb,
+        call: Option<&str>,
+        path: &str,
+        args: Value,
+    ) -> Result<Value, DeviceError> {
+        let p = self.prepare(verb, None, call.map(str::to_owned), None, path, args)?;
+        self.run(p).await
+    }
+
+    /// Step 1: the source of `path`, its op named by `args.op` (of verb `verb`), the arguments
+    /// validated and the request built.
+    fn prepare(
+        &self,
+        verb: Verb,
+        ext: Option<String>,
+        call: Option<String>,
+        abort: Option<String>,
+        path: &str,
+        args: Value,
+    ) -> Result<Prepared, DeviceError> {
+        let src = decl::sources()
+            .get(path)
+            .ok_or_else(|| invalid("path", "source"))?;
+        if !args.is_object() {
+            return Err(invalid("args", "object"));
         }
-        let (source, name) = op.source_op();
-        declared.insert("op".into(), Value::String(name.into()));
-        let req = Request::device(source, Value::Object(declared))
-            .map_err(|e| format!("invalid: {}", e.0))?;
+        let (name, op) = decl::validate_args(src, &args)?;
+        if op.verb != verb {
+            return Err(invalid("op", "verb"));
+        }
+        // The arguments passed: what is left is the resource template (a link's path).
+        let req = Request::device(&src.path, args).map_err(|_| template_error(op))?;
+        let device = self.device.clone().ok_or_else(|| DeviceError::Unsupported {
+            source: src.path.clone(),
+        })?;
         Ok(Prepared {
+            src,
+            name,
             op,
-            args,
             req,
             ext,
-            call: a.call,
-            abort: v.get("abortId").and_then(Value::as_str).map(str::to_owned),
+            call,
+            abort,
             device,
         })
     }
 
-    /// After `device:<op>` is authorized: a shared file's checks, then the platform call. An
-    /// `Err` is only a VFS check that asks ([`crate::vfs::FsError`] with its approval); every
-    /// other failure is the inner `Err`.
-    fn finish(&self, p: &mut Prepared) -> Result<Result<Value, String>, crate::vfs::FsError> {
-        let call = p.call.as_deref();
-        let platform_args = match (p.op, p.args.get("path").and_then(Value::as_str)) {
-            (DeviceOp::Share, Some(path)) => match self.shared_file(path, call) {
-                Ok(v) => v,
-                Err(e) if e.ask.is_some() => return Err(e),
-                Err(e) => return Ok(Err(fs_text(e))),
-            },
-            (DeviceOp::NotifyPost, _) => {
-                if let Err(e) = self.notify.admit(self.clock.now_ms()) {
-                    return Ok(Err(e));
-                }
-                p.args.clone()
-            }
-            _ => p.args.clone(),
+    /// Steps 2–8 of a prepared call.
+    async fn run(&self, p: Prepared) -> Result<Value, DeviceError> {
+        self.authorize(&p).await?;
+        let host = self.clone();
+        // A shared file's `read /fs/<path>` may ask too: the step runs again once answered.
+        let finish = move |p: &mut Prepared| host.finish(p);
+        let abort = p.abort.clone();
+        let ended = DeviceError::CapabilityRequired {
+            verb: p.req.verb().as_str().to_owned(),
+            path: p.req.target().to_string(),
         };
-        Ok(p.device.call(p.op, &platform_args).map_err(device_failed))
+        match crate::vfs::run_asking(&self.broker, abort.as_deref(), p, finish).await {
+            Ok(done) => done,
+            // Only a wait that ended (an abort) or a second ask of the same file ends here.
+            Err(e) => Err(fs_error(&e, ended)),
+        }
     }
 
-    /// `{realPath, mime, name}` of the file at VFS `path`, after `fs:<mount>:read` on it for
-    /// tool call `call`: a regular file (no symlink on the way) of at most
-    /// [`MAX_SHARE_FILE_BYTES`].
-    fn shared_file(&self, path: &str, call: Option<&str>) -> Result<Value, crate::vfs::FsError> {
-        use crate::vfs::FsError;
+    /// Step 2: the request authorized, asking on the call's card if needed; a choices source
+    /// asks on no card (H30: its picker is Task 7's).
+    async fn authorize(&self, p: &Prepared) -> Result<(), DeviceError> {
+        let refused = |e: CapabilityError| capability_error(&p.req, &e);
+        if p.src.choices.is_none() {
+            self.broker
+                .ask_until(
+                    &p.req,
+                    p.ext.as_deref(),
+                    p.call.as_deref(),
+                    None,
+                    p.abort.as_deref(),
+                )
+                .await
+                .map(|_| ())
+                .map_err(refused)
+        } else {
+            let (broker, req, ext, call) = (
+                self.broker.clone(),
+                p.req.clone(),
+                p.ext.clone(),
+                p.call.clone(),
+            );
+            let pass = tokio::task::spawn_blocking(move || {
+                broker.ask_pass(
+                    &req,
+                    ext.as_deref(),
+                    call.as_deref(),
+                    None,
+                    false,
+                    &CardExtras::default(),
+                )
+            })
+            .await
+            .map_err(|e| DeviceError::failed(&format!("the authorization task failed: {e}")))?;
+            match pass {
+                Ok(_) => Ok(()),
+                Err(AskPass::Refused(e)) => Err(refused(e)),
+                Err(AskPass::Wait(_)) => Err(DeviceError::CapabilityRequired {
+                    verb: p.req.verb().as_str().to_owned(),
+                    path: p.req.target().to_string(),
+                }),
+            }
+        }
+    }
+
+    /// Steps 3–8, after the request is authorized: a shared file's checks, the rate, the
+    /// platform call and its checks. An `Err` is only a VFS check that asks
+    /// ([`FsError`] with its approval); every other failure is the inner `Err`.
+    fn finish(&self, p: &mut Prepared) -> Result<Result<Value, DeviceError>, FsError> {
+        let mut platform: Map<String, Value> = p.req.args().clone();
+        platform.remove("op");
+        for (arg, kind) in &p.op.args {
+            let decl::ArgKind::VfsFile {
+                mounts, max_bytes, ..
+            } = kind
+            else {
+                continue;
+            };
+            let Some(vfs) = platform.remove(arg) else {
+                continue;
+            };
+            let vfs = vfs.as_str().unwrap_or_default().to_owned();
+            match self.shared_file(&vfs, p.call.as_deref(), mounts, *max_bytes) {
+                Ok(file) => platform.extend(file),
+                Err(e) if e.ask.is_some() => return Err(e),
+                Err(e) => return Ok(Err(fs_error(&e, invalid(arg, "vfsFile")))),
+            }
+        }
+        if let Err(e) = self.rates.admit(p.src, self.clock.now_ms()) {
+            return Ok(Err(e));
+        }
+        let platform = Value::Object(platform);
+        let checked = call_checked(p.device.as_ref(), p.src, p.name, p.op, &platform);
+        if let Err(DeviceError::PermissionOff { .. }) = &checked {
+            self.broker.notice_permission_off(p.src);
+        }
+        if p.op.verb == Verb::Read {
+            self.audit_read(p, checked.as_ref().ok());
+        }
+        Ok(checked)
+    }
+
+    /// `{realPath, mime, name}` of the file at VFS `path`, after `read /fs/<path>` on it for
+    /// tool call `call`: a regular file (no symlink on the way) in one of `mounts`, of at most
+    /// `max_bytes`.
+    fn shared_file(
+        &self,
+        path: &str,
+        call: Option<&str>,
+        mounts: &[crate::broker::capability::Mount],
+        max_bytes: u64,
+    ) -> Result<Map<String, Value>, FsError> {
         let r = self.vfs.resolve(path, FsOp::Read, call)?;
-        if !matches!(r.mount, Mount::Files | Mount::Workspace | Mount::Inbox) {
-            return Err(FsError::invalid(format!(
-                "{path} is not under /files, /workspace or /inbox"
-            )));
+        if !mounts.contains(&r.mount) {
+            return Err(FsError::invalid(format!("{path} is not in an allowed mount")));
         }
         let disk = r.disk()?;
         let meta = std::fs::symlink_metadata(disk)
@@ -322,9 +406,9 @@ impl DeviceHost {
         if !meta.file_type().is_file() {
             return Err(FsError::invalid(format!("{path} is not a file")));
         }
-        if meta.len() > MAX_SHARE_FILE_BYTES {
+        if meta.len() > max_bytes {
             return Err(FsError::invalid(format!(
-                "{path} is {} bytes; at most {MAX_SHARE_FILE_BYTES} can be shared",
+                "{path} is {} bytes; at most {max_bytes} can be shared",
                 meta.len()
             )));
         }
@@ -335,26 +419,106 @@ impl DeviceHost {
         let mime = mime_guess::from_path(name)
             .first_raw()
             .unwrap_or("application/octet-stream");
-        Ok(json!({ "realPath": real, "mime": mime, "name": name }))
+        let Value::Object(file) = json!({ "realPath": real, "mime": mime, "name": name }) else {
+            unreachable!("an object literal")
+        };
+        Ok(file)
+    }
+
+    /// Step 8: one `DeviceRead` row per Kotlin call of a read op, counts only (design "Audit").
+    fn audit_read(&self, p: &Prepared, value: Option<&Value>) {
+        let items = decl::named_items(p.src, p.op, &Value::Object(p.req.args().clone()))
+            .map_or(0, |ids| ids.len());
+        let (rows, truncated) = match (&p.op.result, value) {
+            (
+                decl::ResultDecl::Json {
+                    list: Some(list), ..
+                },
+                Some(v),
+            ) => (
+                v.pointer(&list.pointer)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+                v.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            ),
+            _ => (0, false),
+        };
+        self.broker.audit(AuditEvent {
+            ext: p.ext.clone(),
+            kind: AuditKind::DeviceRead {
+                source: p.src.path.clone(),
+                op: p.name.to_owned(),
+                items,
+                rows,
+                truncated,
+                // Thread attribution is Task 6's.
+                conversation: None,
+                thread: None,
+            },
+        });
     }
 }
 
-/// A platform error as `device_call` reports it: `DeviceFailed: ` and its text, cut to
-/// [`MAX_ERROR_CHARS`].
-fn device_failed(e: String) -> String {
-    format!(
-        "DeviceFailed: {}",
-        e.chars().take(MAX_ERROR_CHARS).collect::<String>()
-    )
+/// Steps 6–7: op `name` of `src` run on `device` with `platform` arguments, its raw reply
+/// checked against the op's result contract. Blocks.
+pub(crate) fn call_checked(
+    device: &dyn Device,
+    src: &decl::Source,
+    name: &str,
+    op: &decl::Op,
+    platform: &Value,
+) -> Result<Value, DeviceError> {
+    let raw = device.call(&src.path, name, platform);
+    result::check_reply(op, src, &raw)
 }
 
-/// A VFS refusal as `device_call` reports it: a permission refusal's own text
-/// (`CapabilityRequired: …`, `CapabilityDenied: …`), anything else as `invalid: …`.
-fn fs_text(e: crate::vfs::FsError) -> String {
-    match e.code {
-        "permission_denied" => e.message,
-        _ => format!("invalid: {}", e.message),
+/// A refusal of `req` by the broker as its typed error: the verb and the path a grant would
+/// cover (a templated op's filled path, P13).
+fn capability_error(req: &Request, e: &CapabilityError) -> DeviceError {
+    let (verb, path) = (req.verb().as_str().to_owned(), req.target().to_string());
+    match e {
+        CapabilityError::Required(_) => DeviceError::CapabilityRequired { verb, path },
+        CapabilityError::Denied(_) => DeviceError::CapabilityDenied { verb, path },
     }
+}
+
+/// The resource template of `op` could not be filled from arguments that passed their kinds:
+/// `invalid_args` on its first `{name}`.
+fn template_error(op: &decl::Op) -> DeviceError {
+    let arg = match &op.resource {
+        decl::Resource::Path(t) => t
+            .split('/')
+            .find_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
+            .unwrap_or("args"),
+        _ => "args",
+    };
+    invalid(arg, "path")
+}
+
+/// A VFS refusal of a shared file as its typed error: a grant refusal of `read /fs/<path>` as
+/// `capability_required`/`capability_denied` (its text names the request,
+/// [`crate::vfs::Vfs::authorize`]), anything else `otherwise`.
+fn fs_error(e: &FsError, otherwise: DeviceError) -> DeviceError {
+    let request = |prefix: &str| {
+        e.message
+            .strip_prefix(prefix)
+            .map(crate::broker::DenyReason::refused_capability)
+            .and_then(|what| what.split_once(' '))
+            .map(|(verb, path)| (verb.to_owned(), path.to_owned()))
+    };
+    if e.code == "permission_denied" {
+        if let Some((verb, path)) = request("CapabilityDenied: ") {
+            if path::parse(&path).is_ok() {
+                return DeviceError::CapabilityDenied { verb, path };
+            }
+        }
+        if let Some((verb, path)) = request("CapabilityRequired: ") {
+            if path::parse(&path).is_ok() {
+                return DeviceError::CapabilityRequired { verb, path };
+            }
+        }
+    }
+    otherwise
 }
 
 #[cfg(test)]
@@ -363,30 +527,45 @@ mod tests {
 
     #[test]
     fn hour_window_rolls() {
-        let w = HourWindow::notify();
-        for i in 0..NOTIFY_PER_HOUR as u64 {
+        let mut w = HourWindow {
+            cap: 20,
+            times: VecDeque::new(),
+        };
+        for i in 0..20 {
             w.admit(i).unwrap();
         }
-        assert_eq!(
-            w.admit(HOUR_MS - 1).unwrap_err(),
-            "LimitExceeded: at most 20 agent notifications per hour"
-        );
+        // The oldest (at 0) leaves the window at HOUR_MS.
+        assert_eq!(w.admit(HOUR_MS - 1).unwrap_err(), 1);
+        assert_eq!(w.admit(HOUR_MS - 1_000).unwrap_err(), 1_000);
         w.admit(HOUR_MS).unwrap();
-        assert!(w.admit(HOUR_MS).is_err());
+        assert_eq!(w.admit(HOUR_MS).unwrap_err(), 1);
     }
 
-    /// What `AndroidBridge::call` keeps of Kotlin's reply.
     #[test]
-    fn device_reply_passthrough() {
-        assert_eq!(
-            parse_device_reply(DeviceOp::Share, r#"{"shown":"sheet","x":1}"#).unwrap(),
-            json!({"shown": "sheet"})
+    fn vfs_refusals_typed() {
+        let denied = FsError::permission_denied(
+            "CapabilityDenied: Blocked by a permission setting: read /fs/files/a b.txt",
         );
-        assert!(parse_device_reply(DeviceOp::Share, r#"{"events":[]}"#).is_err());
         assert_eq!(
-            parse_device_reply(DeviceOp::NotifyPost, r#"{"error":"no channel"}"#).unwrap_err(),
-            "no channel"
+            fs_error(&denied, invalid("path", "vfsFile")),
+            DeviceError::CapabilityDenied {
+                verb: "read".into(),
+                path: "/fs/files/a b.txt".into()
+            }
         );
-        assert!(parse_device_reply(DeviceOp::Share, "not json").is_err());
+        let required = FsError::permission_denied("CapabilityRequired: read /fs/files/a");
+        assert_eq!(
+            fs_error(&required, invalid("path", "vfsFile")),
+            DeviceError::CapabilityRequired {
+                verb: "read".into(),
+                path: "/fs/files/a".into()
+            }
+        );
+        let symlink = FsError::permission_denied("/files/a: symbolic links are refused");
+        assert_eq!(fs_error(&symlink, invalid("path", "vfsFile")), invalid("path", "vfsFile"));
+        assert_eq!(
+            fs_error(&FsError::invalid("/files/a is not a file"), invalid("path", "vfsFile")),
+            invalid("path", "vfsFile")
+        );
     }
 }

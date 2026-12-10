@@ -119,12 +119,22 @@ class HostBridge(context: Context) {
     fun runtimeMemory(): LongArray? = DebugHooks.runtimeMemory()
 
     /**
-     * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]
-     * `share` or `notify.post` with [argsJson]; a share becomes a notification unless an
-     * activity is resumed ([ResumedActivity]). Returns `{"shown": …}` or `{"error": message}`.
+     * Op [op] of the declared device source [source] (`core/.../device/decl.rs`), which Rust
+     * validated and authorized, with [argsJson] (no `op`; a file is `{realPath, mime, name}`).
+     * Until Phase 6a Task 5 moves dispatch into the provider registry, the three sources of
+     * today map onto [DeviceProvider.call]'s ops; a share becomes a notification unless an
+     * activity is resumed ([ResumedActivity]). Returns `{"shown": …}` or `{"error": message}`
+     * (`unsupported` for a source with no provider here).
      */
-    fun deviceCall(op: String, argsJson: String): String =
-        DeviceProvider.call(context, op, JSONObject(argsJson), ResumedActivity.any()).toString()
+    fun deviceCall(source: String, op: String, argsJson: String): String {
+        val providerOp = when (source to op) {
+            "/device/share" to "share" -> "share"
+            "/device/notify" to "post" -> "notify.post"
+            "/device/open" to "open" -> "intents.open"
+            else -> return JSONObject().put("error", "unsupported").toString()
+        }
+        return DeviceProvider.call(context, providerOp, JSONObject(argsJson), ResumedActivity.any()).toString()
+    }
 
     /**
      * The installed Anytype bridge apps for [pinsJson], a JSON array of the certificate pins Rust

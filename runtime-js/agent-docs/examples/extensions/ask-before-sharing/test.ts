@@ -4,11 +4,11 @@
 // (/resources/examples/durable/16-coding-tools.ts).
 //
 // There, `pidroid:device` is a mock shared with the extension's code: each function is a `vi.fn` resolving
-// `{ shown: "sheet" }`, so a test can check what the extension asked for.
+// `{ shown: "activity" }`, so a test can check what the extension asked for.
 //
 // On a desktop Pi Durable host the same file runs with vitest (`npx vitest run test.ts`) once `pidroid:device` is
 // mocked there too, for example with
-//   vi.mock("pidroid:device", () => ({ share: vi.fn(async () => ({ shown: "sheet" })) }));
+//   vi.mock("pidroid:device", () => ({ share: vi.fn(async () => ({ shown: "activity" })) }));
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";

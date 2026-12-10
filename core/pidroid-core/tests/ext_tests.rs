@@ -427,7 +427,7 @@ describe("reach", () => {
     expect(typeof (globalThis as Record<string, unknown>).__host).toBe("undefined");
   });
   it("gets the mock, not the device", async () => {
-    expect(await share({ path: "/files/a.txt" })).toEqual({ shown: "sheet" });
+    expect(await share({ path: "/files/a.txt" })).toEqual({ shown: "activity" });
     expect(share).toHaveBeenCalledTimes(1);
   });
 });

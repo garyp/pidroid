@@ -63,7 +63,7 @@ use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmi
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
 use crate::datadir::{DataDir, DataDirError};
-use crate::device::{Device, DeviceHost, HourWindow};
+use crate::device::{Device, DeviceHost, RateWindows};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::routes::EgressRoutes;
@@ -406,10 +406,13 @@ pub struct AgentConfig {
     /// ([`ProcessSandbox`] over [`DesktopSpawner::beside_current_exe`]). Android passes its
     /// isolated runtime service (Task 7).
     pub sandbox: Arc<dyn SandboxRuntime>,
-    /// The device actions of `pidroid:device` ([`crate::device`]): Android passes its
-    /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
-    /// `Unsupported: no device provider`.
+    /// The device sources of `pidroid:device` ([`crate::device`]): Android passes its
+    /// `HostBridge`; `None` (the default) makes every `device_call` fail `unsupported`.
     pub device: Option<Arc<dyn Device>>,
+    /// The device sources' rolling hour windows (P26): an [`crate::app::App`] shares its config's
+    /// with every agent it starts, so stopping and starting the agent resets no window. Default:
+    /// empty windows.
+    pub rate_windows: Arc<RateWindows>,
     /// The conversation the runtime shows at boot (the UI's last selection); `None`, root's, or
     /// one that is not listed: the most recently updated listed conversation, or a new one when
     /// none is listed (never root, plan 2a Task 0).
@@ -524,6 +527,7 @@ impl AgentConfig {
                 DesktopSpawner::beside_current_exe(),
             ))),
             device: None,
+            rate_windows: Arc::default(),
             conversation: None,
             cache_dir: std::env::temp_dir(),
             auth_http: None,
@@ -826,10 +830,10 @@ struct Settings {
     prepare_timeout: Duration,
     /// The converter's deadline for HTML to text ([`crate::html_text::CONVERT_TIMEOUT`]).
     convert_timeout: Duration,
-    /// The platform's device actions, for every runtime's `device_call`.
+    /// The platform's device sources, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
-    /// The `notify.post` rate window, kept across runtime restarts.
-    notify_window: Arc<HourWindow>,
+    /// The device sources' rate windows, kept across runtime and agent restarts (P26).
+    rate_windows: Arc<RateWindows>,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
@@ -1335,7 +1339,7 @@ impl Agent {
                 ..wire::VmLimits::default()
             },
             device: cfg.device,
-            notify_window: Arc::new(HourWindow::notify()),
+            rate_windows: cfg.rate_windows,
             media: {
                 let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
                     #[cfg(feature = "test-hooks")]
@@ -2735,6 +2739,13 @@ impl Agent {
         }
     }
 
+    /// Test-only: the current runtime's `device_call` flow ([`DeviceHost::run_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_device_host(&self) -> DeviceHost {
+        let p = self.parts.read().await;
+        device_host(&self.settings, &p.vfs)
+    }
+
     /// Test-only: a clone of host function `name` of the current runtime. While it lives, the
     /// storage or egress it belongs to (and, for `sql_*`, the data-directory lock) stays open.
     #[cfg(feature = "test-hooks")]
@@ -3339,14 +3350,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "device_call".into(),
-        crate::device::host_fn(DeviceHost {
-            device: settings.device.clone(),
-            broker: settings.broker.clone(),
-            vfs: vfs.clone(),
-            clock: settings.clock.clone(),
-            notify: settings.notify_window.clone(),
-            known: settings.known.clone(),
-        }),
+        crate::device::host_fn(device_host(settings, &vfs)),
     );
     host.insert(
         "ext_propose".into(),
@@ -3528,6 +3532,18 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         }
     }
     Ok(parts)
+}
+
+/// What a runtime's `device_call` works with, over its VFS `vfs`.
+fn device_host(settings: &Settings, vfs: &Arc<Vfs>) -> DeviceHost {
+    DeviceHost {
+        device: settings.device.clone(),
+        broker: settings.broker.clone(),
+        vfs: vfs.clone(),
+        clock: settings.clock.clone(),
+        rates: settings.rate_windows.clone(),
+        known: settings.known.clone(),
+    }
 }
 
 /// Stop, finished ([`Agent::stop_turn`]): aborts the work of each conversation in `stopped`

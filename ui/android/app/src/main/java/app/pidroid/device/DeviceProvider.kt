@@ -25,7 +25,8 @@ import java.security.SecureRandom
 
 /**
  * `pidroid:device`'s actions on Android (plan 1d Task 9), called by Rust through
- * `HostBridge.deviceCall` once it has validated and authorized them (`core/.../device.rs`).
+ * `HostBridge.deviceCall` (which maps the declared sources `/device/share`, `/device/notify` and
+ * `/device/open` onto these ops) once it has validated and authorized them (`core/.../device/`).
  *
  * - `share` `{realPath, mime, name}` or `{text, title?}`: the Sharesheet, built with
  *   `ShareCompat.IntentBuilder` ("Send simple data", developer.android.com): the builder adds
@@ -63,7 +64,7 @@ object DeviceProvider {
     const val SHARE_PREFIX = "share:"
     const val AGENT_PREFIX = "agent:"
     const val OPEN_PREFIX = "open:"
-    /** Rust's cap on a link (`MAX_URL_BYTES` in core/pidroid-core/src/device.rs), checked again. */
+    /** Rust's cap on a link (`MAX_URL_BYTES` in core/pidroid-core/src/device/kinds.rs), checked again. */
     private const val MAX_URL_CHARS = 8 * 1024
     private const val MAX_ERROR_CHARS = 500
 

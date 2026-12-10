@@ -728,15 +728,18 @@ async fn rollback_and_disable() {
     // Fix round 1: its `pidroid:*` instances are refused at once (the loaded set dropped it).
     let refused = app
         .with_agent(async |a| {
-            let args =
-                json!({"ext": "greeter", "op": "notify.post", "args": {"title": "t", "text": "x"}});
+            let args = json!({"ext": "greeter", "path": "/device/notify",
+                              "args": {"op": "post", "title": "t", "text": "x"}});
             a.debug_host_call("device_call", Message::json(args.to_string()))
                 .await
                 .unwrap_err()
         })
         .await
         .unwrap();
-    assert_eq!(refused, "BadHandle: unknown extension greeter");
+    assert_eq!(
+        refused,
+        r#"DeviceError {"code":"invalid_args","arg":"ext","rule":"unknown"}"#
+    );
     let before = server.requests().len();
     // P21: the Harness writes its `unavailable` error result for the removed tool.
     let unavailable = greet(&app).await;
