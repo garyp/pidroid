@@ -84,6 +84,7 @@ ipnet = { workspace = true }
 walkdir = { workspace = true }
 similar = { workspace = true }
 form_urlencoded = { workspace = true }
+percent-encoding = { workspace = true }
 # The type of a shared file, from its name (pidroid:device `share`).
 mime_guess = { workspace = true }
 time = { workspace = true }

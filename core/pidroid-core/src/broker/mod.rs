@@ -19,6 +19,7 @@ mod approvals;
 pub mod capability;
 mod clock;
 mod grants;
+pub mod path;
 pub mod site;
 pub mod wire;
 

@@ -22,6 +22,17 @@ pub fn subdomain_origin(url: &url::Url) -> Option<String> {
     let url::Host::Domain(host) = url.host()? else {
         return None;
     };
+    let domain = registrable_domain(host)?;
+    Some(match url.port() {
+        Some(port) => format!("{}://{domain}:{port}", url.scheme()),
+        None => format!("{}://{domain}", url.scheme()),
+    })
+}
+
+/// The registrable domain of the DNS name `host` (ASCII, as [`url::Host::Domain`] gives it):
+/// `None` for a host with a trailing dot, under an unknown suffix (`psl::suffix(..).is_known()`
+/// false), a suffix of `arpa` or under it, or with no registrable domain, e.g. `github.io`.
+pub fn registrable_domain(host: &str) -> Option<&str> {
     // `example.com.` is another origin than `example.com`; neither covers the other.
     if host.ends_with('.') {
         return None;
@@ -31,11 +42,7 @@ pub fn subdomain_origin(url: &url::Url) -> Option<String> {
     if !suffix.is_known() || suffix_bytes == b"arpa" || suffix_bytes.ends_with(b".arpa") {
         return None;
     }
-    let domain = std::str::from_utf8(psl::domain(host.as_bytes())?.as_bytes()).ok()?;
-    Some(match url.port() {
-        Some(port) => format!("{}://{domain}:{port}", url.scheme()),
-        None => format!("{}://{domain}", url.scheme()),
-    })
+    std::str::from_utf8(psl::domain(host.as_bytes())?.as_bytes()).ok()
 }
 
 /// The registrable domain of a `net:` origin (for the card and the grant text): `Some` only

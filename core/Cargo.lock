@@ -3183,6 +3183,7 @@ dependencies = [
  "log",
  "mime_guess",
  "notify",
+ "percent-encoding",
  "pidroid-codemode",
  "pidroid-convert",
  "pidroid-convert-wire",
