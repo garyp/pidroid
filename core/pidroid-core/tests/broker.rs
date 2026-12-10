@@ -327,7 +327,7 @@ fn lease_covers_redirect_hops() {
     let hop = page("https://a.example/next");
     let k = lease(b, "t1", &first);
     let auth = b.authorize(&first, None, Some(&k)).unwrap();
-    assert!(!b.covered_by(&auth, &hop, false));
+    assert!(!b.covered_by(&auth, &hop, false, Some(&k)));
     assert!(required(b.authorize(&hop, None, Some(&k))));
 
     approve(b, "t2", &first, ApprovalAnswer::AllowSite(GrantScope::Once));
@@ -343,8 +343,8 @@ fn lease_covers_redirect_hops() {
         .unwrap(),
     );
     let auth = b.authorize(&first, None, Some(&k)).unwrap();
-    assert!(b.covered_by(&auth, &hop, false));
-    assert!(!b.covered_by(&auth, &page("https://b.example/x"), false));
+    assert!(b.covered_by(&auth, &hop, false, Some(&k)));
+    assert!(!b.covered_by(&auth, &page("https://b.example/x"), false, Some(&k)));
     b.authorize(&hop, None, Some(&k)).unwrap();
     assert!(required(b.authorize(&hop, None, None)));
 }
@@ -1643,10 +1643,10 @@ fn allow_subdomains_once_is_lease() {
     let html = page("https://html.duckduckgo.com/?q=a");
     assert!(b.authorize(&html, None, Some(&k)).is_ok());
     let auth = b.authorize(&a, None, Some(&k)).unwrap();
-    assert!(b.covered_by(&auth, &html, false));
+    assert!(b.covered_by(&auth, &html, false, Some(&k)));
     // Never for a hop pinned to a device's address (Task 5 review, Important 1).
-    assert!(!b.covered_by(&auth, &html, true));
-    assert!(!b.covered_by(&auth, &page("https://duckduckgo.net/"), false));
+    assert!(!b.covered_by(&auth, &html, true, Some(&k)));
+    assert!(!b.covered_by(&auth, &page("https://duckduckgo.net/"), false, Some(&k)));
     assert!(required(b.authorize(&html, None, None)));
     assert!(required(b.authorize(
         &page("https://duckduckgo.net/"),

@@ -917,13 +917,27 @@ impl Broker {
     /// grant that call used, even if that grant has since expired or ended: a grant of its
     /// verb and path, or a domain-form grant of its registrable domain ([`Grant::applies_to`]),
     /// never for a `pinned` hop (one pinned to a device's address). A deny that applies to
-    /// `req` still wins.
-    pub fn covered_by(&self, auth: &Authorized, req: &Request, pinned: bool) -> bool {
+    /// `req` still wins. `call` is the lease token the hop runs under: the hop is attributed to
+    /// its thread, so that thread's `conversation` grants count, a deny among them included. A
+    /// token that is no longer live covers nothing (the hop then asks, and is refused).
+    pub fn covered_by(
+        &self,
+        auth: &Authorized,
+        req: &Request,
+        pinned: bool,
+        call: Option<&str>,
+    ) -> bool {
+        let thread = match call {
+            None => None,
+            Some(token) => match self.lease_call(token) {
+                Some(live) => live.thread,
+                None => return false,
+            },
+        };
+        let thread = thread.as_deref();
         self.policy
             .with_tx(|tx| {
-                // No thread: a hop that only the call's `conversation` grant covers is not
-                // covered here, and asks under the call's token instead, which counts it.
-                let (mode, _) = self.evaluate(tx, req, Leases::None, None, pinned)?;
+                let (mode, _) = self.evaluate(tx, req, Leases::None, thread, pinned)?;
                 let Some(id) = auth.grant_id else {
                     return Ok(mode == Mode::Allow);
                 };
@@ -931,7 +945,7 @@ impl Broker {
                     return Ok(false);
                 }
                 Ok(grants::grant_by_id(tx, id)?
-                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req, pinned, None)))
+                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req, pinned, thread)))
             })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "covered_by failed closed: {e}");

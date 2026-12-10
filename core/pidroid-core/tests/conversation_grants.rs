@@ -628,3 +628,96 @@ fn audit_carries_thread() {
     assert_eq!(row["conversation"], "5", "{row}");
     assert_eq!(row["scope"], "conversation", "{row}");
 }
+
+/// A `GET` of `url`.
+fn page(url: &str) -> Request {
+    Request::net("GET", url).unwrap()
+}
+
+/// A lasting grant of `read` on `p` (prefix) in `mode`, of `scope` (`thread` for a
+/// `conversation` grant), from Settings.
+fn net_grant(b: &Arc<Broker>, p: &str, mode: Mode, scope: GrantScope, thread: Option<&str>) -> i64 {
+    b.admin()
+        .set(GrantSpec {
+            verb: Verb::Read,
+            path: path::parse(p).unwrap(),
+            matching: Match::Prefix,
+            mode,
+            scope,
+            conversation: thread.map(Into::into),
+            label: None,
+        })
+        .unwrap()
+}
+
+/// Fix round 1, I1: a redirect hop is checked in its call's thread, so a "This conversation"
+/// deny still wins over a broader lasting allow that covered the first hop.
+#[test]
+fn redirect_hop_sees_thread_deny() {
+    let f = fixture();
+    let b = &f.broker;
+    net_grant(
+        b,
+        "/net/https/com.example",
+        Mode::Allow,
+        GrantScope::Always,
+        None,
+    );
+    net_grant(
+        b,
+        "/net/https/com.example.evil/",
+        Mode::Deny,
+        GrantScope::Conversation,
+        Some("5"),
+    );
+    let first = page("https://a.example.com/start");
+    let hop = page("https://evil.example.com/x");
+
+    let in5 = lease(&check(b, "t1", Some("5"), Some("5"), &[]));
+    let auth = b.authorize(&first, None, Some(&in5)).unwrap();
+    assert!(!b.covered_by(&auth, &hop, false, Some(&in5)));
+    assert!(b.authorize(&hop, None, Some(&in5)).is_err());
+
+    // Thread 6 holds no deny: the domain allow covers the hop there.
+    let in6 = lease(&check(b, "t2", Some("6"), Some("6"), &[]));
+    let auth = b.authorize(&first, None, Some(&in6)).unwrap();
+    assert!(b.covered_by(&auth, &hop, false, Some(&in6)));
+
+    // A token that is no longer live covers nothing.
+    b.cancel_task("t2").unwrap();
+    assert!(!b.covered_by(&auth, &hop, false, Some(&in6)));
+}
+
+/// Fix round 1, m5: a hop covered by the "This conversation" allow its first hop ran on is
+/// covered in that thread, as with an Always or 1-hour allow, and not in another thread.
+#[test]
+fn redirect_hop_covered_by_thread_allow() {
+    let f = fixture();
+    let b = &f.broker;
+    let first = page("https://a.example.com/start");
+    let hop = page("https://b.example.com/x");
+    for (scope, thread) in [
+        (GrantScope::Always, None),
+        (GrantScope::OneHour, None),
+        (GrantScope::Conversation, Some("5")),
+    ] {
+        let id = net_grant(b, "/net/https/com.example", Mode::Allow, scope, thread);
+        let in5 = lease(&check(b, "t1", Some("5"), Some("5"), &[]));
+        let auth = b.authorize(&first, None, Some(&in5)).unwrap();
+        assert_eq!(auth.grant_id, Some(id), "{scope:?}");
+        assert!(b.covered_by(&auth, &hop, false, Some(&in5)), "{scope:?}");
+        // Never for a pinned hop.
+        assert!(!b.covered_by(&auth, &hop, true, Some(&in5)), "{scope:?}");
+        // The same authorization does not cover the hop under a call in thread 6, unless the
+        // grant is global.
+        let in6 = lease(&check(b, "t2", Some("6"), Some("6"), &[]));
+        assert_eq!(
+            b.covered_by(&auth, &hop, false, Some(&in6)),
+            thread.is_none(),
+            "{scope:?}"
+        );
+        b.admin().revoke(id).unwrap();
+        b.cancel_task("t1").unwrap();
+        b.cancel_task("t2").unwrap();
+    }
+}

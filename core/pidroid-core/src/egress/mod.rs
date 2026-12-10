@@ -1755,7 +1755,7 @@ impl Inner {
         let net = Request::net(&req.method, req.url.as_str()).map_err(invalid)?;
         if !auths
             .iter()
-            .any(|a| self.broker.covered_by(a, &net, pin.is_some()))
+            .any(|a| self.broker.covered_by(a, &net, pin.is_some(), who.call))
         {
             auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
