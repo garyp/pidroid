@@ -19,11 +19,15 @@
 // 2c "Scope decisions"); pi-coding-agent registers it inactive until `defaultTools` names it (`docs/settings.md` L49).
 // Other tools stay offered to the model next to it, as with upstream's default `codemode.mode` `on` (L46).
 //
+// The `codemode` tool declares `untrustedContent` (B45): a script's output carries what its nested calls returned (web
+// pages, MCP answers), which reach the script unframed, so the script's result reaches the model framed once.
+//
 // PiDroid's own machinery ("core-only by design", plan 2c Audit): it reaches Rust only through the `codemode_*` host
 // calls of the remote. Rust decides every limit, and each nested call goes through the same gate as any call.
 import { section } from "@earendil-works/pi-durable";
 import type { Extension } from "@earendil-works/pi-durable";
-import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { declareToolTraits } from "../../approvals.ts";
 import { createSandbox } from "../../codemode-remote.ts";
 
 /** pi-coding-agent 1.8.0 `tool.js` L44, verbatim. */
@@ -32,6 +36,8 @@ export const CODEMODE_GUIDELINE =
 
 const sandbox = createSandbox();
 const upstream = createCodemodeExtension({ sandbox, models: true });
+
+declareToolTraits(CODEMODE_TOOL_NAME, { untrustedContent: true });
 
 export const Codemode: Extension = {
   ...upstream,

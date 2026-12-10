@@ -2,7 +2,8 @@
 // `dist/extensions/mcp/tools.js` (`convertMcpResult`, `createMcpToolDefinition`) and `index.js` (`registerTools`' names).
 // Every MCP tool is `deferred` (Durable's `tool_search` loads it; codemode reaches it too), and `replay` follows the
 // server's read-only mark. Whether a call runs without asking is Rust's decision, from the server's `tools/list` answer
-// as Rust saw it (Task 4); `annotations` here only choose the replay policy.
+// as Rust saw it (Task 4); `annotations` here only choose the replay policy. Every MCP tool declares `untrustedContent`
+// (B45): a server's answer is external content, so the `approvals` hook frames what the model sees of it.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
@@ -17,6 +18,7 @@ import {
   type McpOutputSaver,
   type Tool,
 } from "@earendil-works/pi-mcp";
+import { declareToolTraits } from "../../approvals.ts";
 import type { createCallNamingFetch } from "./fetch.ts";
 import { ANYTYPE_NOT_CONNECTED, McpNotConnectedError, McpSignInNeededError, type McpConnection } from "./servers.ts";
 
@@ -128,6 +130,8 @@ export function mcpTool(o: {
   saveOutput: McpOutputSaver;
 }): ToolRegistration {
   const { server, tool, connection, namer, saveOutput } = o;
+  // Undeclared with its capabilities when the tool is gone (`undeclareCapabilities`, index.ts `forgetTools`).
+  declareToolTraits(o.name, { untrustedContent: true });
   const title = tool.title ?? tool.annotations?.title;
   return {
     name: o.name,

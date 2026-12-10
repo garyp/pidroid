@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{script, tool_call_sse, tool_results, within};
+use common::{framed, script, tool_call_sse, unframed, within};
 mod html_cases;
 
 use std::path::Path;
@@ -30,6 +30,16 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WEB_FETCH: &str = include_str!("fixtures/anthropic_tool_web_fetch.sse");
 /// The page's origin, rewritten to the page server.
 const PAGE: &str = "http://page.test";
+
+/// The text of every tool result, each `web_fetch` result past the untrusted-content frame the
+/// model sees before it (Task 8; `once_lease_covers_web_fetch` checks the frame).
+async fn tool_results(agent: &Agent) -> Vec<String> {
+    common::tool_results(agent)
+        .await
+        .iter()
+        .map(|r| unframed(r))
+        .collect()
+}
 
 /// A `web_fetch` call of `url`.
 fn fetch_call(url: &str) -> String {
@@ -142,10 +152,14 @@ async fn once_lease_covers_web_fetch() {
         .unwrap();
     let wake = within("resume", agent.resume()).await.unwrap();
     assert!(!wake.active, "{wake:?}");
-    let results = tool_results(&agent).await;
+    // The model sees the page framed as external content (Task 8, B45).
+    let results = common::tool_results(&agent).await;
     assert_eq!(
         results.last().unwrap(),
-        "HTTP 200 http://page.test/a (text/html)\nHello web"
+        &framed(
+            "web_fetch",
+            "HTTP 200 http://page.test/a (text/html)\nHello web"
+        )
     );
     let details = tool_details(&agent).await;
     assert_eq!(

@@ -85,6 +85,22 @@ test("text_budget_stops_storing", () => {
   assert.ok(lines.text([]).split("\n").length <= 2000);
 });
 
+test("text_budget_leaves_room_for_the_untrusted_frame", () => {
+  // The `approvals` hook puts the untrusted frame (one paragraph and a blank line, under 256 bytes) before the output,
+  // and Durable bounds the two joined: every closing note must survive that (Task 8, B45).
+  const frame = `${"f".repeat(250)}\n\n`;
+  const notes = [m.charsetNote("x".repeat(64)), "[body cut at 4194304 bytes]"];
+  const lines = new m.TextBudget();
+  lines.push("x\n".repeat(5000));
+  const byLines = frame + lines.text(notes);
+  assert.ok(byLines.split("\n").length <= 2000, String(byLines.split("\n").length));
+  assert.ok(byLines.endsWith(notes.join("\n")));
+  const bytes = new m.TextBudget();
+  bytes.push("y".repeat(100_000));
+  const byBytes = frame + bytes.text(notes);
+  assert.ok(Buffer.byteLength(byBytes) <= m.MAX_OUTPUT_BYTES, String(Buffer.byteLength(byBytes)));
+});
+
 test("charset_and_errors", () => {
   assert.equal(m.charsetOf('text/html; charset="ISO-8859-1"'), "iso-8859-1");
   assert.equal(m.charsetOf("text/html;charset=UTF-8"), "utf-8");

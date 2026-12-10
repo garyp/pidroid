@@ -35,9 +35,12 @@ export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 64 * 1024;
 /** pi-durable 1.6.1 `truncate.js` `DEFAULT_MAX_LINES`: Durable's line cap, which `outputLimits` keeps. */
 const MAX_OUTPUT_LINES = 2000;
-/** Room kept below both caps for the closing notes, so Durable's truncation never drops them. */
-const NOTE_BYTES = 512;
-const NOTE_LINES = 4;
+/**
+ * Room kept below both caps for the closing notes and the untrusted-content frame PiDroid puts before the output (one
+ * paragraph under 256 bytes, then a blank line), so Durable's truncation never drops the notes.
+ */
+const NOTE_BYTES = 768;
+const NOTE_LINES = 6;
 
 /** Types whose body is text shown as-is (besides `text/*`). */
 const TEXT_TYPES = new Set(["application/json", "application/xml", "application/javascript", "application/ecmascript"]);

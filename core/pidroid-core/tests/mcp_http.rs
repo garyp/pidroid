@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, within};
+use common::{framed, script, test_config, tool_calls_sse, unframed, within};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -310,7 +310,18 @@ async fn pending(app: &App) -> Vec<PendingApproval> {
         .unwrap()
 }
 
+/// The text of every tool result, past the untrusted-content frame the model sees before an MCP
+/// tool's or code mode's (Task 8; `read_only_tool_runs_without_card` checks the frame).
 async fn tool_results(app: &App) -> Vec<String> {
+    framed_results(app)
+        .await
+        .iter()
+        .map(|r| unframed(r))
+        .collect()
+}
+
+/// The text of every tool result as the model sees it.
+async fn framed_results(app: &App) -> Vec<String> {
     app.with_agent(async |a| common::tool_results(a).await)
         .await
         .unwrap()
@@ -430,10 +441,11 @@ async fn read_only_tool_runs_without_card() {
     assert_eq!(submit(&app, "echo hi").await, SubmitOutcome::Answered);
     assert!(pending(&app).await.is_empty());
     assert_eq!(calls_of(&docs, "echo"), vec![json!({"text": "hi"})]);
-    let results = tool_results(&app).await;
+    // The model sees the server's answer framed as external content (Task 8, B45).
+    let results = framed_results(&app).await;
     assert_eq!(
-        results.last().map(String::as_str),
-        Some("hi"),
+        results.last(),
+        Some(&framed("mcp__docs__echo", "hi")),
         "{results:?}"
     );
     within("shutdown", app.shutdown()).await.unwrap();

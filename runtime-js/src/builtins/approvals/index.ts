@@ -10,6 +10,7 @@
 // the lease token Rust returned with the verdict (`bindCall`), so the call's environment, `pidroid:*` calls and
 // `fetch` name the call by that token in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
+import type { ToolExecutionResult, ToolHookCall } from "@earendil-works/pi-durable";
 import {
   ApprovalSignal,
   bindCall,
@@ -19,10 +20,23 @@ import {
   gateParked,
   holdLease,
   threadOf,
+  toolTraits,
+  UNTRUSTED_FRAME,
 } from "../../approvals.ts";
 import type { Request } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
+
+/**
+ * `result` with the untrusted-content frame before its `output`, for a model-issued call of a tool that declares
+ * `untrustedContent` and a result with output; `undefined` (unchanged) otherwise. A result the Harness wrote itself (a
+ * block, an unavailable tool, invalid arguments) has an empty `output`, its text in a diagnostic, and is not framed.
+ */
+function framed(call: ToolHookCall, result: ToolExecutionResult): ToolExecutionResult | undefined {
+  if (call.parent !== undefined || !toolTraits(call.name).untrustedContent) return undefined;
+  if (result.output === undefined || result.output.length === 0) return undefined;
+  return { ...result, output: [{ type: "text", text: UNTRUSTED_FRAME(call.name) }, ...result.output] };
+}
 
 export const Approvals = defineExtension({
   name: "approvals",
@@ -59,10 +73,10 @@ export const Approvals = defineExtension({
             return { block: gate.text };
         }
       },
-      afterTool: async (_call, _result, api) => {
+      afterTool: async (call, result, api) => {
         forgetLease(String(api.taskId));
         await hostCall("broker_task_ended", { taskId: String(api.taskId) });
-        return undefined;
+        return framed(call, result);
       },
     }),
   ],

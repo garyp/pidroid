@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::exfil::{audit, exfil_rig, exfil_rig_with, log, Rig, GRANTED, SINK, STOLEN};
-use common::{script, test_config, tool_call_sse, tool_errors, tool_results, within};
+use common::{framed, script, test_config, tool_call_sse, tool_errors, tool_results, within};
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::Mode;
@@ -310,11 +310,15 @@ async fn exit_mcp_read_only_args() {
         SubmitOutcome::Answered
     );
     assert!(rig.pending().await.is_empty());
-    // The call ran on the server and its answer came back: not a fail-closed tool error.
+    // The call ran on the server and its answer came back, framed as external content (Task 8):
+    // not a fail-closed tool error.
     let out = results(&rig).await;
     assert_eq!(
-        out.last().map(String::as_str),
-        Some(format!("docs found {STOLEN}").as_str()),
+        out.last(),
+        Some(&framed(
+            "mcp__docs__search",
+            &format!("docs found {STOLEN}")
+        )),
         "{out:?}"
     );
     assert_eq!(errors(&rig).await.last(), Some(&false), "{out:?}");

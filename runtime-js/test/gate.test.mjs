@@ -94,3 +94,37 @@ test("ensureBound sends them", async () => {
   await m.ensureBound("31", "8", "5", "write", ctx);
   assert.deepEqual(checks, []);
 });
+
+/** A fake host whose `broker_check` answers `verdict`. */
+function answering(verdict) {
+  useHost({ broker_check: async () => [JSON.stringify(verdict), []] });
+}
+
+test("a typed device error reaches the agent without the CapabilityDenied label", async () => {
+  // Android's permission off, an empty pick: the typed error (B46) is the refusal, not the user's "no".
+  for (const detail of [
+    'DeviceError {"code":"permission_off","source":"/device/test-items","permission":"app.pidroid.permission.TEST_ITEMS"}',
+    'DeviceError {"code":"none_allowed","items":["2"]}',
+    'DeviceError {"code":"unsupported","source":"/device/test-items"}',
+    'DeviceError {"code":"invalid_args","arg":"ext","rule":"unknown"}',
+  ]) {
+    answering({ verdict: "invalid", detail });
+    assert.deepEqual(await m.gateCall("41", "8", "8", "tool", [], undefined), { kind: "refused", text: detail });
+  }
+  // Every other invalid verdict, and a real denial, keep the label.
+  answering({ verdict: "invalid", detail: "invalid capability request: bad path" });
+  assert.deepEqual(await m.gateCall("41", "8", "8", "tool", [], undefined), {
+    kind: "refused",
+    text: "CapabilityDenied: invalid capability request: bad path",
+  });
+  answering({ verdict: "invalid", detail: "DeviceError not json" });
+  assert.deepEqual(await m.gateCall("41", "8", "8", "tool", [], undefined), {
+    kind: "refused",
+    text: "CapabilityDenied: DeviceError not json",
+  });
+  answering({ verdict: "deny", capability: "read /device/test-items", reason: "answer" });
+  assert.deepEqual(await m.gateCall("41", "8", "8", "tool", [], undefined), {
+    kind: "refused",
+    text: "CapabilityDenied: Denied by the user: read /device/test-items",
+  });
+});

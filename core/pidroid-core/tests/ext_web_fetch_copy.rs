@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{script, tool_call_sse, within};
+use common::{framed, script, tool_call_sse, within};
 
 use std::future::Future;
 use std::path::Path;
@@ -236,11 +236,36 @@ async fn run(
         d.remove("_pidroid");
     }
     let (cards, descriptions) = shaped.into_iter().unzip();
+    // The built-in declares untrusted content and the model sees its result framed (Task 8, B45);
+    // an installed extension cannot declare the trait, so the copy's is not. Past the frame they
+    // match.
+    let last = results.last().unwrap();
+    let result = if tool == TOOL {
+        // A result the tool returned is framed; one the Harness wrote (a denied call) has no
+        // output to frame.
+        let frame = framed(TOOL, "");
+        match last.strip_prefix(frame.as_str()) {
+            Some(rest) => rest.to_string(),
+            None => {
+                assert!(
+                    last.starts_with("<harness>"),
+                    "the built-in's result is framed: {last}"
+                );
+                last.clone()
+            }
+        }
+    } else {
+        assert!(
+            !last.contains("is external content"),
+            "the copy's is not: {last}"
+        );
+        last.replace(COPY_TOOL, TOOL)
+    };
     Run {
         cards,
         descriptions,
         seen,
-        result: results.last().unwrap().replace(COPY_TOOL, TOOL),
+        result,
         details,
     }
 }

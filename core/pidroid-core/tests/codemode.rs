@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{script, tool_results, within};
+use common::{framed, script, tool_results, within};
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -467,7 +467,10 @@ text(JSON.stringify({{ chat: chat.length, classifiers: classifiers.length, liste
     assert!(agent.approvals().pending().unwrap().is_empty());
     let results = tool_results(&agent).await;
     let text = &results[0];
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     let seen = script_json(text, "chat");
     assert!(seen["chat"].as_u64().unwrap() > 0, "{seen}");
     // Every provider is registered, so keyless providers' classifiers are
@@ -543,7 +546,10 @@ text(JSON.stringify({{ classifier: `${{classifier.provider}}/${{classifier.id}}`
     assert!(agent.approvals().pending().unwrap().is_empty());
     let results = tool_results(&agent).await;
     let text = &results[0];
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     let seen = script_json(text, "classifier");
     assert_eq!(
         seen,
@@ -772,7 +778,7 @@ async fn classify_run(provider: &str, origin: &str, m: &common::RowModel) -> Res
         .map_err(|e| format!("close: {e}"))?;
     ran.map_err(|e| format!("turn: {e}"))?;
     let text = results.first().ok_or("no codemode result")?;
-    if !text.starts_with("Script completed") {
+    if !text.starts_with(&framed("codemode", "Script completed")) {
         return Err(format!("script: {text}"));
     }
     let seen = script_json(text, "stop");
@@ -899,7 +905,10 @@ text(JSON.stringify({{ available: listed.map(m => `${{m.provider}}/${{m.id}}`) }
                 let text = results
                     .get(n)
                     .unwrap_or_else(|| panic!("no result {n}: {results:?}"));
-                assert!(text.starts_with("Script completed"), "{text}");
+                assert!(
+                    text.starts_with(&framed("codemode", "Script completed")),
+                    "{text}"
+                );
                 script_json(text, "available")["available"].clone()
             }
         };
@@ -1054,7 +1063,11 @@ async fn nested_call_parks_on_card_then_runs() {
     assert!(!wake.active, "{wake:?}");
     let results = tool_results(&agent).await;
     assert_eq!(results.len(), 1, "{results:?}");
-    assert!(results[0].starts_with("Script completed"), "{}", results[0]);
+    assert!(
+        results[0].starts_with(&framed("codemode", "Script completed")),
+        "{}",
+        results[0]
+    );
     assert!(results[0].contains("ok "), "{}", results[0]);
     assert!(results[0].contains("page a"), "{}", results[0]);
     let details = tool_details(&agent).await;
@@ -1087,7 +1100,10 @@ async fn nested_deny_rejects_in_script() {
     let results = tool_results(&agent).await;
     assert_eq!(results.len(), 1, "{results:?}");
     let text = &results[0];
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     // Upstream's text for a call its `beforeTool` gate blocked, with the gate's reason.
     assert!(
         text.contains(&format!(
@@ -1376,7 +1392,10 @@ async fn script_completed(app: &App) -> String {
     within("the script completes", async {
         loop {
             if let Ok(results) = app.with_agent(async |a| tool_results(a).await).await {
-                if let Some(r) = results.iter().find(|r| r.starts_with("Script completed")) {
+                if let Some(r) = results
+                    .iter()
+                    .find(|r| r.starts_with(&framed("codemode", "Script completed")))
+                {
                     return r.clone();
                 }
             }
@@ -1889,7 +1908,10 @@ async fn kill_while_parked_replays_after_answer() {
 
     let agent = boot(&cfg).await;
     let text = resumed_result(&agent).await;
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     assert!(!text.contains("different path"), "{text}");
     assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
     assert_eq!(
@@ -1937,7 +1959,10 @@ async fn kill_mid_call_does_not_rerun_finished_calls() {
 
     let agent = boot(&cfg).await;
     let text = resumed_result(&agent).await;
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     assert!(
         text.contains("count 1 ") && text.contains("page a"),
         "{text}"
@@ -1991,7 +2016,10 @@ text(JSON.stringify({{ first, second }}));"#
 
     let agent = boot(&cfg).await;
     let text = resumed_result(&agent).await;
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     assert!(!text.contains("different path"), "{text}");
     let seen = script_json(&text, "first");
     assert_eq!(seen, json!({ "first": first, "second": second }));
@@ -2166,7 +2194,10 @@ async fn app_killed_while_child_runs_replays() {
     let results = tool_results(&agent).await;
     assert_eq!(results.len(), 1, "{results:?}");
     let text = &results[0];
-    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.starts_with(&framed("codemode", "Script completed")),
+        "{text}"
+    );
     assert!(text.contains("-400"), "{text}");
     assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
     assert!(codemode_children().is_empty());
