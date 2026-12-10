@@ -424,8 +424,8 @@ async fn request_grant_page_then_fetch_asks_once() {
     assert_eq!(
         results,
         vec![
-            "The user answered. Retry the original call. If they allowed only that page, other \
-             URLs still need approval."
+            "The user answered. Retry the original call. If they allowed only that page, it and \
+             the pages below it are allowed; other URLs still need approval."
                 .to_string(),
             "HTTP 200 http://page.test/a (text/plain)\na".to_string(),
         ]

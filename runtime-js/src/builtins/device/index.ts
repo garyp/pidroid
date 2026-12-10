@@ -84,7 +84,8 @@ export function deviceErrorText(e: DeviceError): string {
       if (d.source === "/device/notify") return "LimitExceeded: at most 20 agent notifications per hour";
       {
         const minutes = Math.max(1, Math.ceil(Number(d.retryAfterMs) / 60_000));
-        return `LimitExceeded: too many calls to ${s("source")} in the last hour; try again in ${minutes} minutes`;
+        const unit = minutes === 1 ? "minute" : "minutes";
+        return `LimitExceeded: too many calls to ${s("source")} in the last hour; try again in ${minutes} ${unit}`;
       }
     case "capability_required":
       return `CapabilityRequired: ${s("verb")} ${s("path")}`;

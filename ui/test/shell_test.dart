@@ -51,6 +51,7 @@ UiInbox twoApprovals() => UiInbox(
         usesKeys: const [],
         choices: const [],
         covered: const [],
+        maxPick: 0,
       ),
   ],
   notices: const [],

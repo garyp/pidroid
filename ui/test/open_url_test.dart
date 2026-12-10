@@ -52,6 +52,7 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   usesKeys: const [],
   choices: const [],
   covered: const [],
+  maxPick: 0,
 );
 
 Future<void> _pumpLink(

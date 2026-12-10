@@ -4001,6 +4001,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_choicesTitle = <Option<String>>::sse_decode(deserializer);
         let mut var_choices = <Vec<crate::ui::api::types::UiChoice>>::sse_decode(deserializer);
         let mut var_covered = <Vec<crate::ui::api::types::UiCovered>>::sse_decode(deserializer);
+        let mut var_maxPick = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
@@ -4026,6 +4027,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             choices_title: var_choicesTitle,
             choices: var_choices,
             covered: var_covered,
+            max_pick: var_maxPick,
         };
     }
 }
@@ -5447,6 +5449,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.choices_title.into_into_dart().into_dart(),
             self.choices.into_into_dart().into_dart(),
             self.covered.into_into_dart().into_dart(),
+            self.max_pick.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7663,6 +7666,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Option<String>>::sse_encode(self.choices_title, serializer);
         <Vec<crate::ui::api::types::UiChoice>>::sse_encode(self.choices, serializer);
         <Vec<crate::ui::api::types::UiCovered>>::sse_encode(self.covered, serializer);
+        <i64>::sse_encode(self.max_pick, serializer);
     }
 }
 

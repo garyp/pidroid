@@ -209,7 +209,7 @@ if command -v flutter >/dev/null; then
   cd "$ROOT/ui"
   flutter pub get
   # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).
-  find lib test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
+  find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
     xargs -0 dart format --output=none --set-exit-if-changed
   flutter analyze
   flutter test

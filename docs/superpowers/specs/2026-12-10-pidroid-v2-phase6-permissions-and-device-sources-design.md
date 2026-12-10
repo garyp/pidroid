@@ -640,7 +640,10 @@ Rules ([B6](#builders-calls)):
   ([B37](#builders-calls)).
 - Scopes are offered per card. Once is hidden where it is useless (`request_grant`, as today, `REQUEST_GRANT`
   `CORE/broker/approvals.rs` L113–L116); a once-only path offers Once only; a local-network hop card stays
-  Once-or-Deny. "This conversation" is offered on every card of a call attributed to a conversation.
+  Once-or-Deny. "This conversation" is offered on every card of a call attributed to a conversation, except a
+  `request_grant` card: it asks for hooks and background tasks, which no `conversation` grant covers (6a final
+  review M4). `request_grant` for a once-only source is refused at the gate (M5); a picker card's notification
+  offers only Deny (M3).
 - **Defaults on the card** are today's (`ui/lib/trusted/approval_card.dart` L64–L75): Once where offered, 1 hour on a
   page card (owner D1). Deny stays Once unless the user picked a scope (L55–L57, L129).
 
@@ -957,7 +960,7 @@ type Source = {
     id: string; label: string; detail?: string;   // JSON Pointers into one list entry: "/id", "/name", ...
     preselect?: Condition;           // e.g. { "/isVisible": true, "/myRights/mayReadItems": true }
     title: string;                   // the picker heading
-    maxPick: number;                 // e.g. 200
+    maxPick: number;                 // e.g. 200: the most items one answer may pick (maxItems), not a list length
   };
   ops: Record<string, Op>;
 };

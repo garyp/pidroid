@@ -32,8 +32,10 @@ impl ChoiceSource for DeviceChoices {
     /// contract ([`super::result::check_reply`], P8), the entries at the list's `pointer`;
     /// each entry's `id` (a decimal id; an entry without one is left out), `label` and `detail`
     /// read at their JSON Pointers, on one line, card-safe and cut; `preselect` applied (every
-    /// pointer equal to its value); duplicate ids dropped (the first kept); at most
-    /// `maxPick`. An empty label and detail show the id. Not rate-counted, not audited (H19).
+    /// pointer equal to its value); duplicate ids dropped (the first kept); at most the list's
+    /// `maxRows`. `maxPick` limits one answer, not this list (final review I1): the broker
+    /// drops the covered items first and caps the default ticks. An empty label and detail
+    /// show the id. Not rate-counted, not audited (H19).
     fn list(&self, source: &str) -> Result<Vec<Choice>, String> {
         let fail = |e: DeviceError| e.to_host_error();
         let unsupported = || {
@@ -63,8 +65,9 @@ impl ChoiceSource for DeviceChoices {
             cut(one_line(s).trim(), OPTION_PART_CHARS)
         };
         let mut out: Vec<Choice> = Vec::new();
+        let max_rows = list.max_rows.unwrap_or(usize::MAX);
         for entry in entries {
-            if out.len() == choices.max_pick {
+            if out.len() == max_rows {
                 break;
             }
             let Some(id) = entry.pointer(&choices.id).and_then(Value::as_str) else {
@@ -107,7 +110,8 @@ impl ChoiceSource for DeviceChoices {
 /// The picker's MCP form-elicitation request schema (Values "Picker schema"; B13): one
 /// required property `items`, an array titled `title` of 1 to `max_pick` ids, each one of the
 /// `uncovered` items (`{const, title}`, and [`LABEL_KEY`] when the label is not the whole
-/// title), `default` the ids ticked at first.
+/// title), `default` the ids ticked at first (at most `max_pick`, which the caller ensures).
+/// The list may offer more than `max_pick` items; `max_pick` limits one answer.
 pub fn elicitation_schema(
     title: &str,
     uncovered: &[Choice],

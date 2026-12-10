@@ -76,6 +76,7 @@ UiApproval resent(UiApproval a, {String? what}) => UiApproval(
   choicesTitle: a.choicesTitle,
   choices: [...a.choices],
   covered: [...a.covered],
+  maxPick: a.maxPick,
 );
 
 void main() {

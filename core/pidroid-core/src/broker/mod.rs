@@ -1530,6 +1530,8 @@ impl Broker {
         if uncovered.is_empty() {
             return Err(DeviceError::NoneAllowed { items: named });
         }
+        // At most `maxPick` start ticked, so a plain Allow of the defaults is never refused
+        // (final review I1); the list itself offers every uncovered item.
         let default: Vec<String> = uncovered
             .iter()
             .filter(|ch| {
@@ -1539,6 +1541,7 @@ impl Broker {
                     named.contains(&ch.id)
                 }
             })
+            .take(choices.max_pick)
             .map(|ch| ch.id.clone())
             .collect();
         Ok(Picker {

@@ -206,6 +206,11 @@ class UiApproval {
   /// other card.
   final List<UiCovered> covered;
 
+  /// The most items one answer on a picker card may pick (the schema's `maxItems`, which
+  /// `answer_picked_approval` enforces): the card disables further ticks at it. 0 on every
+  /// other card.
+  final PlatformInt64 maxPick;
+
   const UiApproval({
     required this.id,
     required this.taskId,
@@ -231,6 +236,7 @@ class UiApproval {
     this.choicesTitle,
     required this.choices,
     required this.covered,
+    required this.maxPick,
   });
 
   @override
@@ -258,7 +264,8 @@ class UiApproval {
       lastingNote.hashCode ^
       choicesTitle.hashCode ^
       choices.hashCode ^
-      covered.hashCode;
+      covered.hashCode ^
+      maxPick.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -288,7 +295,8 @@ class UiApproval {
           lastingNote == other.lastingNote &&
           choicesTitle == other.choicesTitle &&
           choices == other.choices &&
-          covered == other.covered;
+          covered == other.covered &&
+          maxPick == other.maxPick;
 }
 
 /// One audit row, for Settings → Activity.

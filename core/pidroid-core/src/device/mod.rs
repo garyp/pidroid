@@ -456,6 +456,10 @@ impl DeviceHost {
             ),
             _ => (0, false),
         };
+        let crate::broker::Attribution {
+            conversation,
+            thread,
+        } = self.broker.call_attribution(p.call.as_deref());
         self.broker.audit(AuditEvent {
             ext: p.ext.clone(),
             kind: AuditKind::DeviceRead {
@@ -464,9 +468,8 @@ impl DeviceHost {
                 items,
                 rows,
                 truncated,
-                // Thread attribution is Task 6's.
-                conversation: None,
-                thread: None,
+                conversation,
+                thread,
             },
         });
     }

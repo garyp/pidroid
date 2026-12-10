@@ -273,14 +273,25 @@ pub fn grant_sentence(g: &Grant) -> String {
         Root::Net => {
             let host = path_host(path).unwrap_or_else(|| path.to_string());
             let url = || path_url(path).unwrap_or_else(|| path.to_string());
+            // A prefix grant at the site root (`/net/<scheme>/<host>/`) covers the whole host;
+            // one below it covers its path and the paths below, never the whole host (final
+            // review M1).
+            let segs: Vec<&str> = path.as_str().split('/').collect();
+            let site_root = segs.len() == 4 || (segs.len() == 5 && segs[4].is_empty());
             match (g.verb, exact) {
                 (Verb::Read, false) if path.is_domain_form() => {
                     format!("Open pages on {host} and its subdomains")
                 }
-                (Verb::Read, false) => format!("Open pages on {host}"),
+                (Verb::Read, false) if site_root => format!("Open pages on {host}"),
+                (Verb::Read, false) => format!("Open pages at {} and below", url()),
                 (Verb::Read, true) => format!("Open the page {}", url()),
                 (_, true) => format!("Send requests that can change things at {}", url()),
-                (_, false) => format!("Send requests that can change things at {host}"),
+                (_, false) if site_root => {
+                    format!("Send requests that can change things at {host}")
+                }
+                (_, false) => {
+                    format!("Send requests that can change things at {} and below", url())
+                }
             }
         }
         Root::Mcp => {

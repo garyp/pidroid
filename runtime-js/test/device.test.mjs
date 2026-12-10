@@ -140,6 +140,11 @@ test("device_error_text_keeps_todays_texts", () => {
     text({ code: "rate_limited", source: "/device/x", retryAfterMs: 90_000 }),
     "LimitExceeded: too many calls to /device/x in the last hour; try again in 2 minutes",
   );
+  // One minute is singular (final review M7).
+  assert.equal(
+    text({ code: "rate_limited", source: "/device/x", retryAfterMs: 30_000 }),
+    "LimitExceeded: too many calls to /device/x in the last hour; try again in 1 minute",
+  );
   assert.equal(text({ code: "capability_required", verb: "call", path: "/device/share" }), "CapabilityRequired: call /device/share");
   assert.equal(
     text({ code: "capability_denied", verb: "call", path: "/device/open/https/example.a/x" }),

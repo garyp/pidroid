@@ -132,6 +132,7 @@ UiApproval fsApproval({
   usesKeys: const [],
   choices: const [],
   covered: const [],
+  maxPick: 0,
 );
 
 /// A page card's line as Rust writes it, with the host's place (UTF-16) Rust gives.
@@ -182,6 +183,7 @@ UiApproval pageApproval({
     keysNote: keysNote,
     choices: const [],
     covered: const [],
+    maxPick: 0,
   );
 }
 
@@ -239,6 +241,7 @@ UiApproval hugeIntegerApproval() => UiApproval(
   usesKeys: const [],
   choices: const [],
   covered: const [],
+  maxPick: 0,
 );
 
 /// A redirect hop egress pinned to a device on the local network, as Rust builds its card: the
@@ -267,6 +270,7 @@ UiApproval pinnedIpApproval() {
     usesKeys: const [],
     choices: const [],
     covered: const [],
+    maxPick: 0,
   );
 }
 

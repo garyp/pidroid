@@ -59,7 +59,9 @@ export const RequestGrant = defineExtension({
         const page = r?.args?.url !== undefined && r.verb === "read";
         const text =
           "The user answered. Retry the original call." +
-          (page ? " If they allowed only that page, other URLs still need approval." : "");
+          (page
+            ? " If they allowed only that page, it and the pages below it are allowed; other URLs still need approval."
+            : "");
         return { output: [{ type: "text", text }], details: { capability, asked: `Asked for ${capability}` } };
       },
     }),

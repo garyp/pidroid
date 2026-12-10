@@ -84,6 +84,7 @@ class ApprovalCard extends StatefulWidget {
     [
       for (final c in a.covered) [c.id, c.title, c.scope],
     ],
+    a.maxPick.toString(),
   ]);
 
   @override
@@ -127,10 +128,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
   bool _busy = false;
   String? _error;
 
-  static Set<String> _defaultTicks(UiApproval a) => {
-    for (final c in a.choices)
-      if (c.ticked) c.id,
-  };
+  /// Rust's preselected items, at most `maxPick` (Rust caps them too).
+  static Set<String> _defaultTicks(UiApproval a) =>
+      ChoicePicker.defaultTicks(a.choices, a.maxPick.toInt());
 
   /// A page card: "Allow page" and "Allow site" (Rust's `siteAllowed`, never on a
   /// local-network hop).
@@ -185,6 +185,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     [
       for (final c in a.covered) [c.id, c.title, c.scope],
     ],
+    a.maxPick.toString(),
   ]);
 
   /// Deny is Once unless the user picked a scope (Final I1); on a picker card always Once
@@ -381,6 +382,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
               title: title,
               choices: a.choices,
               covered: a.covered,
+              maxPick: a.maxPick.toInt(),
               enabled: open,
               onChanged: (ids) => setState(() => _ticked = ids),
             ),

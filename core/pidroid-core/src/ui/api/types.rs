@@ -351,6 +351,10 @@ pub struct UiApproval {
     /// (B34: the card only adds; access is removed in Settings → Permissions). Empty on every
     /// other card.
     pub covered: Vec<UiCovered>,
+    /// The most items one answer on a picker card may pick (the schema's `maxItems`, which
+    /// `answer_picked_approval` enforces): the card disables further ticks at it. 0 on every
+    /// other card.
+    pub max_pick: i64,
 }
 
 /// One item on a picker card: Rust's own list of the source's items (one line, cut and

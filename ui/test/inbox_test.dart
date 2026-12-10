@@ -107,6 +107,7 @@ void main() {
       usesKeys: const [],
       choices: const [],
       covered: const [],
+      maxPick: 0,
     );
     await pumpInbox(
       tester,

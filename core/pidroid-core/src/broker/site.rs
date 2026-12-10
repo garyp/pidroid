@@ -1,6 +1,7 @@
 //! "Site and subdomains" (app-test fix-ups Task 5): a site's registrable domain, computed with
-//! Mozilla's Public Suffix List (the `psl` crate, its list built in), and the `net:` origin a
-//! [`Target::Subdomains`](super::Target::Subdomains) grant on it is stored under.
+//! Mozilla's Public Suffix List (the `psl` crate, its list built in), and the origin whose
+//! `/net` domain path ([`super::path::net_domain`]: no trailing `/`, so it covers the
+//! subdomains) an "Allow site and subdomains" grant on it is stored under.
 //!
 //! A registrable domain is one label under a public suffix: `duckduckgo.com` for
 //! `html.duckduckgo.com`, `bbc.co.uk` for `news.bbc.co.uk`, and `alice.github.io` for itself
@@ -43,7 +44,7 @@ pub fn registrable_domain(host: &str) -> Option<&str> {
     std::str::from_utf8(psl::domain(host.as_bytes())?.as_bytes()).ok()
 }
 
-/// The registrable domain of a `net:` origin (for the card and the grant text): `Some` only
+/// The registrable domain of an `http(s)` origin (for the card and the grant text): `Some` only
 /// when `origin` is its own [`subdomain_origin`], e.g. `duckduckgo.com` for
 /// `https://duckduckgo.com`, `None` for `https://html.duckduckgo.com`.
 pub fn domain_of(origin: &str) -> Option<String> {

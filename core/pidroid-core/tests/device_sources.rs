@@ -281,6 +281,36 @@ async fn device_read_audited() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Final review M2: a read of a live tool call names its conversation and thread on the
+/// `DeviceRead` row; a read of no call names neither.
+#[tokio::test]
+async fn device_read_audit_carries_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (cfg, _, _) = config(dir.path(), &model, entry_reply);
+    let agent = granted(cfg).await;
+    let args = json!({"taskId": "t1", "tool": "write", "conversationId": "8", "threadId": "5",
+                      "requests": []});
+    let out = agent
+        .debug_host_call("broker_check", Message::json(args.to_string()))
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let token = v["lease"].as_str().unwrap().to_owned();
+    read(&agent, Some(&token), entry("2")).await.unwrap();
+    read(&agent, None, entry("2")).await.unwrap();
+    let rows: Vec<(Value, Value)> = device_reads(&agent)
+        .into_iter()
+        .map(|(_, d)| (d["conversation"].clone(), d["thread"].clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(json!("8"), json!("5")), (Value::Null, Value::Null)]
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
 /// The result contract end to end: an excluded column is dropped and an extra property kept;
 /// a reply the schema refuses is `device_error`.
 #[tokio::test]

@@ -471,6 +471,16 @@ fn grant_sentences() {
         s(Verb::Call, "/net/https/com.example.api/", Prefix),
         "Send requests that can change things at api.example.com"
     );
+    // A prefix grant below the site root names its path, never the whole host (final review
+    // M1).
+    assert_eq!(
+        s(Verb::Read, "/net/https/com.example/docs/a", Prefix),
+        "Open pages at https://example.com/docs/a and below"
+    );
+    assert_eq!(
+        s(Verb::Call, "/net/https:8443/com.example.api/v1/", Prefix),
+        "Send requests that can change things at https://api.example.com:8443/v1/ and below"
+    );
     // mcp, model, ui.
     assert_eq!(
         s(Verb::Call, "/mcp/docs/search", Prefix),

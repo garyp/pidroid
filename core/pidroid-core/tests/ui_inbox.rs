@@ -1005,6 +1005,7 @@ async fn approval_view_has_picker() {
         .map(|c| (c.id.as_str(), c.title.as_str(), c.scope.as_str()))
         .collect();
     assert_eq!(covered, [("1", "Alpha · Work", "Allowed · Always")]);
+    assert_eq!(card.max_pick, 5);
     within(
         "answer",
         app.answer_picked_approval(&card.id, GrantScope::Always, vec!["3".into()]),

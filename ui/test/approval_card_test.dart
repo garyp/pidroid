@@ -131,6 +131,7 @@ UiApproval withLastingNote(UiApproval a, String? note) => UiApproval(
   choicesTitle: a.choicesTitle,
   choices: a.choices,
   covered: a.covered,
+  maxPick: a.maxPick,
 );
 
 /// A picker card (Phase 6a Task 7's test source), as Rust sends it: item 1 already allowed,
@@ -145,6 +146,7 @@ UiApproval pickerApproval({
   List<UiCovered> covered = const [
     UiCovered(id: '1', title: 'Alpha · Work', scope: 'Allowed · Always'),
   ],
+  int maxPick = 5,
 }) => UiApproval(
   id: id,
   taskId: 'task_pick',
@@ -163,6 +165,7 @@ UiApproval pickerApproval({
   choicesTitle: title,
   choices: choices,
   covered: covered,
+  maxPick: maxPick,
 );
 
 /// The picker's row for [title].
@@ -341,6 +344,7 @@ void main() {
       choicesTitle: good.choicesTitle,
       choices: good.choices,
       covered: good.covered,
+      maxPick: good.maxPick,
     );
     await pumpCard(tester, at(tool: 3, host: 999));
     expect(whatSpans(tester, googleWhat), [(googleWhat, Look.plain)]);
@@ -650,6 +654,7 @@ void main() {
         usesKeys: [],
         choices: [],
         covered: [],
+        maxPick: 0,
       ),
     );
     for (final label in ['scheme', 'origin', 'url']) {
@@ -1022,6 +1027,60 @@ void main() {
     expect(allowButton(tester).onPressed, isNull);
   });
 
+  // Final review I1: the list may offer more items than one answer may pick. The card says
+  // how many can be chosen and disables further ticks at the limit; unticking frees one.
+  testWidgets('picker_tick_limit', (tester) async {
+    const limitLine = 'You can choose up to 2 items.';
+    final picks = <String>[];
+    await pumpCard(
+      tester,
+      pickerApproval(
+        maxPick: 2,
+        choices: const [
+          UiChoice(id: '2', title: 'Beta', ticked: true),
+          UiChoice(id: '3', title: 'Gamma', ticked: false),
+          UiChoice(id: '4', title: 'Delta', ticked: false),
+        ],
+      ),
+      size: const Size(400, 1200),
+      onPick: (scope, ids) async => picks.add(ids.join(',')),
+    );
+    expect(inCard(find.text(limitLine)), findsOneWidget);
+    expect(pickerRow(tester, 'Gamma').onChanged, isNotNull);
+    await tester.tap(find.text('Gamma'));
+    await tester.pumpAndSettle();
+    expect(pickerRow(tester, 'Gamma').value, isTrue);
+    // At the limit: the unticked row takes no tap; the ticked ones can still be unticked.
+    expect(pickerRow(tester, 'Delta').onChanged, isNull);
+    expect(pickerRow(tester, 'Beta').onChanged, isNotNull);
+    await tester.tap(find.text('Delta'));
+    await tester.pumpAndSettle();
+    expect(pickerRow(tester, 'Delta').value, isFalse);
+    await tester.tap(find.text('Beta'));
+    await tester.pumpAndSettle();
+    expect(pickerRow(tester, 'Delta').onChanged, isNotNull);
+    await tester.tap(find.text('Delta'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
+    await tester.pumpAndSettle();
+    expect(picks, ['3,4']);
+
+    // One pick: its own wording. A list no longer than the limit needs no line.
+    await pumpCard(
+      tester,
+      pickerApproval(id: 'apr_pick_2', maxPick: 1),
+      size: const Size(400, 1200),
+    );
+    expect(inCard(find.text('You can choose 1 item.')), findsOneWidget);
+    expect(pickerRow(tester, 'Allow all').onChanged, isNull);
+    await pumpCard(
+      tester,
+      pickerApproval(id: 'apr_pick_3'),
+      size: const Size(400, 1200),
+    );
+    expect(find.textContaining('You can choose'), findsNothing);
+  });
+
   // B34: covered items show ticked, with their scope, and cannot be unticked.
   testWidgets('covered_disabled_with_scope', (tester) async {
     await pumpCard(tester, pickerApproval(), size: const Size(400, 1200));
@@ -1148,6 +1207,7 @@ void main() {
     for (final (what, other) in [
       ('lastingNote', withLastingNote(base, lastingNote)),
       ('choicesTitle', pickerApproval(title: 'Other items')),
+      ('maxPick', pickerApproval(maxPick: 4)),
       (
         'choices',
         pickerApproval(

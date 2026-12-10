@@ -350,6 +350,10 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
                 })
                 .collect()
         }),
+        max_pick: p
+            .picker
+            .as_ref()
+            .map_or(0, |k| to_i64(k.max_pick() as u64)),
     }
 }
 
@@ -372,8 +376,10 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
                 "tool": p.tool,
                 "title": format!("PiDroid asks: {}", p.tool),
                 "text": p.description,
-                "onceAllowed": p.once_allowed,
-                "siteAllowed": p.site_allowed,
+                // A picker card is answered on its card: the notification's text names no
+                // item, so it offers only Deny (final review M3).
+                "onceAllowed": p.once_allowed && p.picker.is_none(),
+                "siteAllowed": p.site_allowed && p.picker.is_none(),
             })
         })
         .collect();
@@ -569,6 +575,23 @@ mod tests {
         for (allow, scope, want) in cases {
             assert_eq!(notification_answer(allow, scope), want, "{allow} {scope}");
         }
+    }
+
+    /// Final review M3: a picker card's notification offers no Allow (its text names no item,
+    /// so an Allow there would allow items the user never saw); only Deny.
+    #[test]
+    fn notification_json_picker_offers_no_allow() {
+        let picker = PendingApproval {
+            picker: Some(crate::broker::Picker {
+                title: "Items it may read".into(),
+                schema: json!({}),
+                covered: Vec::new(),
+            }),
+            ..pending("apr_1", "read_items", true)
+        };
+        let v: Value = serde_json::from_str(&notification_json(&[picker])).unwrap();
+        assert_eq!(v["approvals"][0]["onceAllowed"], false);
+        assert_eq!(v["approvals"][0]["siteAllowed"], false);
     }
 
     /// Past [`MAX_NOTIFIED`], only the oldest get their own notification; the rest are counted.

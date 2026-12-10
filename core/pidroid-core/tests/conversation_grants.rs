@@ -579,6 +579,39 @@ fn revoke_thread_grants_only_that_thread() {
     assert_eq!(admin.revoke_thread("5").unwrap(), 0);
 }
 
+/// Final review M4: a `request_grant` card never offers "This conversation" (it asks for hooks
+/// and background tasks, which no `conversation` grant covers), though its call has a thread;
+/// the answer is refused, and a lasting one works.
+#[test]
+fn request_grant_offers_no_conversation() {
+    let f = fixture();
+    let b = &f.broker;
+    let args = json!({"taskId": "t1", "tool": "request_grant", "conversationId": "5",
+                      "threadId": "5", "requests": [wire(&write("/files/notes.md"))]});
+    let id = asked(&b.broker_check_for_test(&args.to_string()).unwrap());
+    let card = b
+        .pending()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap();
+    assert!(!card.conversation_allowed, "{card:?}");
+    assert!(!card.once_allowed, "{card:?}");
+    let err = b
+        .answer(&id, ApprovalAnswer::Allow(GrantScope::Conversation))
+        .unwrap_err();
+    assert!(matches!(err, BrokerError::InvalidGrant(_)), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "invalid grant: request_grant asks for hooks and background tasks, which a This \
+         conversation grant never covers: allow it for 1 hour or always."
+    );
+    assert!(b.admin().list().unwrap().is_empty());
+    b.answer(&id, ApprovalAnswer::Allow(GrantScope::OneHour))
+        .unwrap();
+    assert_eq!(b.admin().list().unwrap().len(), 1);
+}
+
 #[test]
 fn audit_carries_thread() {
     let f = fixture();

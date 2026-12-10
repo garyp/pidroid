@@ -859,6 +859,13 @@ impl Broker {
                         .into(),
                 )));
             }
+            if scope == GrantScope::Conversation && tool == REQUEST_GRANT {
+                return Ok(Err(BrokerError::InvalidGrant(
+                    "request_grant asks for hooks and background tasks, which a This \
+                     conversation grant never covers: allow it for 1 hour or always."
+                        .into(),
+                )));
+            }
             // A once-only card never offers it (preflight H17): refused as its lasting allow is.
             if scope == GrantScope::Conversation && !lasting_offered(&request) {
                 return Ok(Err(BrokerError::InvalidGrant(format!(
@@ -1046,7 +1053,13 @@ impl Broker {
                     .and_then(|(origin, _)| site::domain_of(&origin));
                 let site = !local && site_allowed(&request);
                 Ok(PendingApproval {
-                    conversation_allowed: threaded && !local && lasting_offered(&request),
+                    // Not on a `request_grant` card: it asks for hooks and background tasks,
+                    // which no `conversation` grant covers (final review M4), as it takes no
+                    // Once.
+                    conversation_allowed: threaded
+                        && !local
+                        && lasting_offered(&request)
+                        && tool != REQUEST_GRANT,
                     once_allowed,
                     site_allowed: site,
                     site_label: (site && once_allowed).then(|| SITE_FOR_HOUR.to_owned()),
@@ -1452,6 +1465,15 @@ impl Broker {
         self.lease_call(token).and_then(|c| c.thread)
     }
 
+    /// The conversation and thread a live lease token's call is attributed to, as its audit
+    /// rows name them; both `None` for no token, an unknown or ended one, or a call of no
+    /// conversation.
+    pub(crate) fn call_attribution(&self, call: Option<&str>) -> Attribution {
+        call.and_then(|t| self.lease_call(t))
+            .map(|c| c.attribution())
+            .unwrap_or_default()
+    }
+
     /// The tool call a live lease token names: its task, tool, conversation and thread.
     pub(super) fn lease_call(&self, token: &str) -> Option<LiveCall> {
         let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
@@ -1533,6 +1555,21 @@ impl Broker {
                         "detail": format!("invalid capability request: {detail}"),
                     }))
                 }
+            }
+        }
+        // `request_grant` asks for lasting access, which a source allowed one use at a time
+        // (share) never takes: refused here rather than filing a card no answer could allow
+        // (final review M5).
+        if args.tool == REQUEST_GRANT {
+            if let Some(req) = reqs.iter().find(|r| !lasting_offered(r)) {
+                return Ok(json!({
+                    "verdict": "invalid",
+                    "detail": format!(
+                        "{} is allowed one use at a time, on its card: request_grant cannot ask \
+                         for it",
+                        req.target().family_root()
+                    ),
+                }));
             }
         }
         let pickers = self
@@ -1701,6 +1738,26 @@ mod tests {
             );
         }
         assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// Final review M5: `request_grant` for a source allowed one use at a time (share) is
+    /// refused at the gate, `invalid`, with no card: no answer could allow it.
+    #[test]
+    fn request_grant_once_only_source_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let share = json!({"verb": "call", "path": "/device/share",
+                           "args": {"op": "share", "text": "hi"}});
+        let v = check(&b, "t", REQUEST_GRANT, share.clone());
+        assert_eq!(v["verdict"], "invalid", "{v}");
+        assert_eq!(
+            v["detail"],
+            "/device/share is allowed one use at a time, on its card: request_grant cannot ask \
+             for it"
+        );
+        assert!(b.pending().unwrap().is_empty());
+        // The same request from the tool that uses it asks, as before.
+        assert_eq!(check(&b, "t2", "share", share)["verdict"], "ask");
     }
 
     /// `Broker::gate` itself fails closed on such a name, whatever its caller checked.

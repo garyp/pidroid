@@ -2140,7 +2140,8 @@ void journeys() {
       tester,
       before,
       'Tool result: The user answered. Retry the original call. If they allowed '
-      'only that page, other URLs still need approval.',
+      'only that page, it and the pages below it are allowed; other URLs still '
+      'need approval.',
     );
     // The row names the tool, not its raw arguments.
     final row = find.ancestor(

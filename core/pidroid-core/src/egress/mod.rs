@@ -1263,7 +1263,7 @@ impl Inner {
                 !h.name.eq_ignore_ascii_case("origin") && !h.name.eq_ignore_ascii_case("referer")
             });
             if is_initialize(req) {
-                self.anytype_port_check(a, &origin, who, cancelled.as_deref_mut())
+                self.anytype_port_check(a, &req.method, &origin, who, cancelled.as_deref_mut())
                     .await?;
             }
         }
@@ -1600,7 +1600,7 @@ impl Inner {
             });
             if !same {
                 let e = self.anytype_link_refusal();
-                return Err(self.refuse_socket(who.ext, &origin, e));
+                return Err(self.refuse_socket(who, &req.method, &origin, e));
             }
         }
         let also = match hop {
@@ -1782,7 +1782,7 @@ impl Inner {
         };
         let pin = pin.map(|p| p.ip);
         anytype_reach(&self.mcp, link, &req.url, pin, !redirected)
-            .map_err(|e| self.refuse_socket(who.ext, origin, e))
+            .map_err(|e| self.refuse_socket(who, &req.method, origin, e))
     }
 
     /// Refuses a hop that would reach the loopback listener of a sign-in in progress (any
@@ -1802,7 +1802,8 @@ impl Inner {
             .any(|port| crate::mcp::reaches_socket(&req.url, pin, listener(port)))
         {
             return Err(self.refuse_socket(
-                who.ext,
+                who,
+                &req.method,
                 origin,
                 EgressError::CapabilityDenied(SIGN_IN_UNREACHABLE.into()),
             ));
@@ -1819,20 +1820,30 @@ impl Inner {
         }
     }
 
-    /// Audits the refusal of a hop to `origin` that would reach a reserved local socket
-    /// (Anytype's, a sign-in listener's) as a refused `net:` use (no card, no notice); passes `e`
-    /// through.
-    fn refuse_socket(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
+    /// Audits the refusal of a `method` hop to `origin` that would reach a reserved local
+    /// socket (Anytype's, a sign-in listener's) as a refused `net` use (no card, no notice): the
+    /// hop's own verb, and the conversation and thread of the tool call `who` names, if live
+    /// (final review M6). Passes `e` through.
+    fn refuse_socket(
+        &self,
+        who: Who<'_>,
+        method: &str,
+        origin: &str,
+        e: EgressError,
+    ) -> EgressError {
+        let at = self.broker.call_attribution(who.call);
         self.audit(
-            ext,
+            who.ext,
             AuditKind::CapabilityDenied {
-                verb: "read".into(),
+                verb: crate::broker::path::Verb::for_method(&method.to_ascii_uppercase())
+                    .as_str()
+                    .into(),
                 path: url::Url::parse(origin)
                     .ok()
                     .and_then(|u| crate::broker::path::net_origin(&u).ok())
                     .map_or_else(|| origin.to_owned(), |p| p.to_string()),
-                conversation: None,
-                thread: None,
+                conversation: at.conversation,
+                thread: at.thread,
             },
         );
         e
@@ -1843,6 +1854,7 @@ impl Inner {
     async fn anytype_port_check(
         &self,
         a: &AnytypeHop,
+        method: &str,
         origin: &str,
         who: Who<'_>,
         cancelled: Option<&mut watch::Receiver<bool>>,
@@ -1860,7 +1872,7 @@ impl Inner {
             },
             None => check.await,
         };
-        res.map_err(|e| self.refuse_socket(who.ext, origin, e))
+        res.map_err(|e| self.refuse_socket(who, method, origin, e))
     }
 
     /// The client of the Anytype endpoint at `addr`: built for exactly that socket address (no

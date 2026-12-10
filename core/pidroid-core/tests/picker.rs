@@ -203,8 +203,8 @@ async fn close(agent: Agent) {
     within("close", agent.close()).await.unwrap();
 }
 
-/// The gate files one picker card: the uncovered items in the schema, the named ones ticked,
-/// at most `maxPick`; Kotlin saw only `list`.
+/// The gate files one picker card: the uncovered items in the schema, the named ones ticked;
+/// Kotlin saw only `list`.
 #[tokio::test]
 async fn gate_files_picker_card() {
     let dir = tempfile::tempdir().unwrap();
@@ -772,7 +772,8 @@ async fn option_titles_cut_and_stripped() {
 }
 
 /// Review Focus 1: an empty list fails `unsupported` with no card (P31); duplicates keep the
-/// first; past `maxPick` the first are offered; an empty or control-only label shows the id.
+/// first; every uncovered item is offered, past `maxPick` too, and at most `maxPick` start
+/// ticked; an empty or control-only label shows the id.
 #[tokio::test]
 async fn odd_choice_lists() {
     let model = ScriptedServer::start(vec![]).await;
@@ -810,10 +811,73 @@ async fn odd_choice_lists() {
             ("2", "2"),
             ("3", "3"),
             ("4", "Four"),
-            ("5", "Five")
+            ("5", "Five"),
+            ("6", "Six")
         ])
     );
     assert_eq!((default, max), (json!(["1", "2", "3", "4", "5"]), json!(5)));
+    close(agent).await;
+}
+
+/// Seven visible items, 1–7.
+fn seven_items() -> Value {
+    let rows: Vec<Value> = (1..=7)
+        .map(|n| json!({"id": n.to_string(), "name": format!("Item {n}"), "visible": true}))
+        .collect();
+    json!({ "items": rows })
+}
+
+/// `maxPick` limits one answer, not the list (final review I1): with the first `maxPick`
+/// items covered, a later item is still offered, named items past `maxPick` start ticked, and
+/// a pick of it is granted; an answer picking more than `maxPick` is refused.
+#[tokio::test]
+async fn items_past_max_pick_offered_and_grantable() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, _) = agent_listing(dir.path(), &model, seven_items()).await;
+    let unnamed = json!({"verb": "read", "path": SOURCE, "args": {"op": "items"}});
+    let id = asked(&gate(&agent, "t0", json!([unnamed])).await);
+    let card = one_card(&agent).await;
+    let (shown, default, max) = options(&card);
+    assert_eq!(shown.len(), 7);
+    assert_eq!((default, max), (json!(["1", "2", "3", "4", "5"]), json!(5)));
+    let res = answer_picked(
+        &agent,
+        &id,
+        GrantScope::Always,
+        &["1", "2", "3", "4", "5", "6"],
+    )
+    .await;
+    match res {
+        Err(BrokerError::InvalidGrant(why)) => assert_eq!(why, "choose at most 5 items"),
+        other => panic!("{other:?}"),
+    }
+    assert!(item_grants(&agent).is_empty());
+    assert_eq!(pending(&agent).len(), 1);
+    agent
+        .approvals()
+        .answer(&id, ApprovalAnswer::Allow(GrantScope::Always))
+        .await
+        .unwrap();
+    assert_eq!(item_grants(&agent).len(), 5);
+
+    let id = asked(&gate(&agent, "t1", json!([items(&["7"])])).await);
+    let card = one_card(&agent).await;
+    let (shown, default, _) = options(&card);
+    assert_eq!(shown, opts(&[("6", "Item 6"), ("7", "Item 7")]));
+    assert_eq!(default, json!(["7"]));
+    assert_eq!(card.picker.as_ref().unwrap().covered.len(), 5);
+    answer_picked(&agent, &id, GrantScope::Always, &["7"])
+        .await
+        .unwrap();
+    let paths: Vec<String> = item_grants(&agent)
+        .iter()
+        .map(|g| g.path.to_string())
+        .collect();
+    assert!(paths.contains(&format!("{SOURCE}/7")), "{paths:?}");
+    assert_eq!(paths.len(), 6);
+    let v = gate(&agent, "t2", json!([items(&["7", "1"])])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
     close(agent).await;
 }
 

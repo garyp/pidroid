@@ -3469,8 +3469,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -3496,6 +3496,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       choicesTitle: dco_decode_opt_String(arr[21]),
       choices: dco_decode_list_ui_choice(arr[22]),
       covered: dco_decode_list_ui_covered(arr[23]),
+      maxPick: dco_decode_i_64(arr[24]),
     );
   }
 
@@ -5298,6 +5299,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_choicesTitle = sse_decode_opt_String(deserializer);
     var var_choices = sse_decode_list_ui_choice(deserializer);
     var var_covered = sse_decode_list_ui_covered(deserializer);
+    var var_maxPick = sse_decode_i_64(deserializer);
     return UiApproval(
       id: var_id,
       taskId: var_taskId,
@@ -5323,6 +5325,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       choicesTitle: var_choicesTitle,
       choices: var_choices,
       covered: var_covered,
+      maxPick: var_maxPick,
     );
   }
 
@@ -7303,6 +7306,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.choicesTitle, serializer);
     sse_encode_list_ui_choice(self.choices, serializer);
     sse_encode_list_ui_covered(self.covered, serializer);
+    sse_encode_i_64(self.maxPick, serializer);
   }
 
   @protected

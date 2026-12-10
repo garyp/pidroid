@@ -2408,6 +2408,42 @@ async fn sign_in_listener_unreachable() {
         }]
     );
     assert!(!*l.ended().borrow(), "the listener counted no request");
+    // Final review M6: a POST hop of a live call is audited with its own verb and the call's
+    // conversation and thread.
+    let audit = Arc::new(RecordingSink::default());
+    let broker = granted_broker(&[&o]);
+    let GateVerdict::Allow { lease } = broker
+        .gate("t9", Some("8"), Some("5"), "fetch", &[], None)
+        .unwrap()
+    else {
+        panic!("expected Allow");
+    };
+    let host = Arc::new(Egress::new(EgressConfig::new(audit.clone(), broker))).host_fns();
+    let open = format!(
+        r#"await __host.fetch_open(JSON.stringify({{ method: "POST", url: origin + "/auth/callback",
+             headers: [], body: null, call: {} }}), [])"#,
+        json!(lease)
+    );
+    let v = run(host, &o, &catching(&open)).await;
+    assert_refused(&v, "CapabilityDenied");
+    let denied: Vec<AuditKind> = audit
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.kind.clone())
+        .filter(|k| matches!(k, AuditKind::CapabilityDenied { .. }))
+        .collect();
+    assert_eq!(
+        denied,
+        vec![AuditKind::CapabilityDenied {
+            verb: "call".into(),
+            path: net(&o).to_string(),
+            conversation: Some("8".into()),
+            thread: Some("5".into()),
+        }]
+    );
+    assert!(!*l.ended().borrow(), "the listener counted no request");
     l.close().await;
     // Closed: an ordinary hop (nothing listens now).
     let host = Arc::new(Egress::new(audited(&[&o], audit))).host_fns();

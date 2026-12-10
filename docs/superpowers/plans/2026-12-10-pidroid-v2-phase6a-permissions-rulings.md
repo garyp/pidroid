@@ -357,6 +357,23 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
 - **`dart format` on generated files** (Task 10 minor): no ad hoc `dart format` was run in this task; `scripts/test.sh`
   already excludes `lib/src/rust` and `*.g.dart`, so no `fix(...)` commit was needed there.
 
+## Final review fix wave
+
+The whole-branch review (`.superpowers/sdd/2026-12-10-pidroid-v2-phase6a-permissions/final-review.md`, 804076d..e2d5e7b)
+found one Important and seven Minor issues; the controller ruled on each and all were fixed. Fix report:
+`final-fix-report.md` beside the review.
+
+| # | Question | Ruling | Cost if wrong |
+|---|---|---|---|
+| I1 | `maxPick` cut the picker's list before covered items were removed, so once the first `maxPick` items were covered no later item could ever be granted (Review Focus 1 and `odd_choice_lists` pinned the wrong rule). What is `maxPick`? | It limits how many items one answer may pick (the elicitation schema's `maxItems`), not the list length. The list is read up to its `maxRows`; covered items are removed before any limit; at most `maxPick` items start ticked; the card (`choice_picker.dart`) disables further ticks at the limit, with the line "You can choose up to N items." ("You can choose 1 item.") when the list is longer; Rust refuses an answer with more than `maxPick` picks (`choose at most N items`). `UiApproval.max_pick` (0 on other cards) carries it to the card. Plan Review Focus 1 and the `device::choices` line corrected. | A source with a large list shows a long card; 6b's calendar caps it at `maxRows`. |
+| M1 | Settings described a non-root `/net` prefix grant as the whole host. | Below the site root the sentence names the URL: "Open pages at `<url>` and below", "Send requests that can change things at `<url>` and below". `request_grant`'s result: " If they allowed only that page, it and the pages below it are allowed; other URLs still need approval." | Copy only. |
+| M2 | `DeviceRead` rows carried no conversation or thread. | They carry the live call's (`Broker::call_attribution`). | None. |
+| M3 | A picker card answered from the notification would allow items the user never saw. | A picker card's notification offers no Allow: `notification_json` sends `onceAllowed` (and `siteAllowed`) false for it, so only Deny shows; the user allows on the card. | One more tap to allow a picker card. |
+| M4 | "This conversation" on `request_grant` cards, which ask for hooks and background tasks that no `conversation` grant covers. | Hidden (`conversation_allowed` false), as Once is; an answer with that scope is refused ("request_grant asks for hooks and background tasks, which a This conversation grant never covers: allow it for 1 hour or always."). | A user who wanted a conversation-only grant from `request_grant` cannot have one; it would never have applied. |
+| M5 | `request_grant` for a once-only source (share) filed a card no answer could allow. | Refused at the gate, verdict `invalid`, detail "`<source>` is allowed one use at a time, on its card: request_grant cannot ask for it". | None. |
+| M6 | `refuse_socket` audited `read` with no attribution for every hop. | It audits the hop's verb (`GET`/`HEAD` read, else call, case-insensitive) and the live call's conversation and thread. | None. |
+| M7 | Leftovers. | `broker/site.rs` module doc no longer names `Target::Subdomains` or `net:` origins; "try again in 1 minute" is singular; `scripts/test.sh` formats `ui/integration_test` too (generated files still excluded). | None. |
+
 ## Design defects found
 
 1. "Architecture spec updates" are placed at the end of 6b, while 6a changes §7.3 completely (P18).
@@ -398,7 +415,8 @@ All adopted by the controller on 2026-12-10, each binding over the plan text it 
   connect before the link was ready with nothing re-triggering it.
 - **`dart format --set-exit-if-changed lib test`** trips on the generated `host_api.g.dart` (Task 10): exclude
   generated files in ad hoc commands; `scripts/test.sh` already does.
-- **Task 7 minor: `maxPick` before covered — MUST FIX BEFORE 6b.**
+- ~~**Task 7 minor: `maxPick` before covered — MUST FIX BEFORE 6b.**~~ Fixed in the final review fix wave (I1).
 - **Non-pristine test output** (Task 13 run): the Flutter `tap()` hit-test warning from `ui/test/catalog_test.dart:69` (pre-6a, since `afdbd3d`; the test passes), Gradle's "Deprecated Gradle features were used in this build" notice and npm's `node-domexception@1.0.0` deprecation warning. None fails a run; the first is a test that taps an
   offset its widget does not hit (fix the test's tap target); the other two need upstream or build-script updates.
-- **Task 3 minor: `grant_sentence` "Open pages on `<host>`" for a non-root `/net` prefix grant — MUST TRIAGE.**
+- ~~**Task 3 minor: `grant_sentence` "Open pages on `<host>`" for a non-root `/net` prefix grant — MUST TRIAGE.**~~
+  Fixed in the final review fix wave (M1).
