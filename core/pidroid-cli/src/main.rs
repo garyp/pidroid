@@ -8,9 +8,9 @@
 //! pidroid-cli --data <dir> export <file>
 //! pidroid-cli --data <dir> restore <file> [--yes]
 //! pidroid-cli --data <dir> approvals list
-//! pidroid-cli --data <dir> approvals answer <id> (allow|deny) [--scope once|1h|always]
+//! pidroid-cli --data <dir> approvals answer <id> (allow|deny) [--scope once|conversation|1h|always]
 //! pidroid-cli --data <dir> grants list
-//! pidroid-cli --data <dir> grants set <capability> (allow|ask|deny) [--path <p>] [--scope 1h|always]
+//! pidroid-cli --data <dir> grants set <verb> <path> (allow|ask|deny) [--exact] [--scope 1h|always]
 //! pidroid-cli --data <dir> grants revoke <id>
 //! pidroid-cli --data <dir> secrets list
 //! pidroid-cli --data <dir> secrets set <name> --preset <api> --origin <o>
@@ -51,7 +51,7 @@
 //!
 //! `export` writes an encrypted archive of the data directory (never `keys/`) and prints
 //! `{"databases", "files", "bytes"}`. `restore` checks an archive and prints what it would bring
-//! back, `{"databases", "files", "grants": [{"capability", "mode", "scope", "target"}]}`; only
+//! back, `{"databases", "files", "grants": [{"verb", "path", "match", "mode", "scope"}]}`; only
 //! with `--yes` does it then replace all data in `<dir>` (keeping `keys/`), printing the same.
 //! Both run offline (no agent may hold `<dir>`) and take the passphrase from
 //! `PIDROID_PASSPHRASE`, or else from the first line of stdin (a prompt without echo when stdin
@@ -61,15 +61,19 @@
 //! offline, under the data directory's lock (so not while a `turn` or `resume` holds it), and
 //! prints JSON lines:
 //!
-//! - `approvals list`: `{"id", "tool", "capability", "params", "description", "agentSays"}`
-//!   per pending approval. `approvals answer` records an answer; scoped `once` (the default) an
-//!   allow is a lease on that one tool call. The next `resume` delivers it.
-//! - `grants list`: `{"id", "capability", "mode", "scope", "target", "createdMs", "expiresMs",
-//!   "consumed", "approval"}`, `target` being `"any"`, `{"path"}` (a folder) or `{"exact":
-//!   params}` (minted by an approval). `grants set` prints `{"id"}`; `--path` (a folder, `fs`
-//!   only) applies to `allow` only, as `ask` and `deny` are capability-wide. Its scope is `1h`
-//!   or `always` (default): only an approval mints a `once` lease. `core:` names are core-only
-//!   and never grantable.
+//! - `approvals list`: `{"id", "tool", "verb", "path", "args", "description", "agentSays"}`
+//!   per pending approval (`path` the request's resource path, `args` its arguments). `approvals
+//!   answer` records an answer; scoped `once` (the default) an allow is a lease on that one tool
+//!   call, `conversation` a grant for the card's conversation thread. The next `resume` delivers
+//!   it.
+//! - `grants list`: `{"id", "verb", "path", "match", "argsPin", "mode", "scope", "conversation",
+//!   "label", "createdMs", "expiresMs", "consumed", "approval"}`, `match` being `prefix` (the
+//!   path and everything below it) or `exact`. `grants set <verb> <path>` prints `{"id"}`: the
+//!   verb is `read`, `write` or `call`, the path a canonical resource path (`/fs/files/proj`,
+//!   `/net/https/com.example/`, `/mcp/<server>/<tool>`, …; anything else is refused, never
+//!   fixed), matched by prefix unless `--exact`. `ask` and `deny` grants are only at a family
+//!   root, by prefix. Its scope is `1h` or `always` (default): only an approval mints a `once`
+//!   lease or a `conversation` grant.
 //! - `secrets list`: each binding, `{"name", "origins", "auths": [{"header", "prefix"}],
 //!   "method", "kind"}`, never a value. `secrets set` reads the value from stdin (one trailing
 //!   newline dropped; a prompt without echo on a terminal), never from the command line, and
@@ -90,12 +94,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
-use pidroid_core::broker::capability::{
-    parse_capability, Capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
-};
+use pidroid_core::broker::capability::{Defaults, Mode};
+use pidroid_core::broker::path::{self, Match, Verb};
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Grant, GrantScope, GrantSpec,
-    PendingApproval, SystemClock, Target,
+    PendingApproval, SystemClock,
 };
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
@@ -189,13 +192,13 @@ struct Cli {
     /// `restore`: replace the data after checking the archive.
     #[arg(long, global = true, overrides_with = "yes")]
     yes: bool,
-    /// `approvals answer` (once|1h|always, default once), `grants set` (1h|always, default
-    /// always).
+    /// `approvals answer` (once|conversation|1h|always, default once), `grants set` (1h|always,
+    /// default always).
     #[arg(long, global = true)]
     scope: Option<String>,
-    /// `grants set ... allow`: the folder an fs grant covers.
-    #[arg(long, global = true, value_name = "P")]
-    path: Option<String>,
+    /// `grants set`: the grant covers its path only, not what is below it.
+    #[arg(long, global = true, overrides_with = "exact")]
+    exact: bool,
     /// `secrets set`: the pi-ai API whose header carries the secret.
     #[arg(long, global = true, value_name = "API")]
     preset: Option<String>,
@@ -273,8 +276,10 @@ enum GrantsCmd {
     List,
     /// Set a grant.
     Set {
-        /// e.g. fs:/files:write or net:https://example.com.
-        capability: String,
+        /// read, write or call.
+        verb: String,
+        /// A resource path, e.g. /fs/files/proj or /net/https/com.example/.
+        path: String,
         /// allow, ask or deny.
         mode: String,
     },
@@ -363,6 +368,9 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
     if cli.yes && name != "restore" {
         return Err("--yes applies to restore only".into());
     }
+    if cli.exact && name != "grants set" {
+        return Err("--exact applies to grants set only".into());
+    }
     let given = [
         ("--request-id", cli.request_id.is_some(), &["turn"][..]),
         (
@@ -370,7 +378,6 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
             cli.scope.is_some(),
             &["approvals answer", "grants set"],
         ),
-        ("--path", cli.path.is_some(), &["grants set"]),
         ("--preset", cli.preset.is_some(), &["secrets set"]),
         ("--origin", cli.origin.is_some(), &["secrets set"]),
         ("--limit", cli.limit.is_some(), &["audit"]),
@@ -407,8 +414,8 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
         },
         Cmd::Grants { command } => match command {
             GrantsCmd::List => Command::GrantsList,
-            GrantsCmd::Set { capability, mode } => {
-                Command::GrantsSet(grant_spec(&capability, &mode, cli.path, cli.scope)?)
+            GrantsCmd::Set { verb, path, mode } => {
+                Command::GrantsSet(grant_spec(&verb, &path, &mode, cli.exact, cli.scope)?)
             }
             GrantsCmd::Revoke { id } => Command::GrantsRevoke { id },
         },
@@ -449,26 +456,30 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
 }
 
 fn parse_scope(s: &str) -> Result<GrantScope, String> {
-    [GrantScope::Once, GrantScope::OneHour, GrantScope::Always]
-        .into_iter()
-        .find(|g| g.as_str() == s)
-        .ok_or_else(|| format!("scope must be once, 1h or always, not {s:?}"))
+    [
+        GrantScope::Once,
+        GrantScope::Conversation,
+        GrantScope::OneHour,
+        GrantScope::Always,
+    ]
+    .into_iter()
+    .find(|g| g.as_str() == s)
+    .ok_or_else(|| format!("scope must be once, conversation, 1h or always, not {s:?}"))
 }
 
-/// `grants set <capability> <mode> [--path] [--scope]`, checked as far as can be offline;
-/// [`pidroid_core::broker::GrantAdmin::set`] checks it again.
+/// `grants set <verb> <path> <mode> [--exact] [--scope]`, checked as far as can be offline;
+/// [`pidroid_core::broker::GrantAdmin::set`] checks the rest (family roots, defaults, device
+/// sources).
 fn grant_spec(
-    capability: &str,
+    verb: &str,
+    path: &str,
     mode: &str,
-    path: Option<String>,
+    exact: bool,
     scope: Option<String>,
 ) -> Result<GrantSpec, String> {
-    let capability = match parse_capability(capability).map_err(|e| e.to_string())? {
-        ParsedCapability::Capability(c) => c,
-        ParsedCapability::CoreOnly(name) => {
-            return Err(format!("{name} is core-only and never grantable"))
-        }
-    };
+    let verb = Verb::parse(verb)
+        .ok_or_else(|| format!("verb must be read, write or call, not {verb:?}"))?;
+    let path = path::parse(path).map_err(|e| e.to_string())?;
     let mode = match mode {
         "allow" => Mode::Allow,
         "ask" => Mode::Ask,
@@ -477,37 +488,23 @@ fn grant_spec(
     };
     let scope = match scope.as_deref() {
         None => GrantScope::Always,
-        Some("once") => {
+        Some("once" | "conversation") => {
             return Err(
-                "grants set takes --scope 1h or always: a once lease comes only from \
-                        `approvals answer <id> allow --scope once`"
+                "grants set takes --scope 1h or always: a once lease or a conversation grant \
+                 comes only from `approvals answer <id> allow --scope once|conversation`"
                     .into(),
             )
         }
         Some(s) => parse_scope(s)?,
     };
-    let target = match path {
-        None => Target::Any,
-        Some(_) if mode != Mode::Allow => {
-            return Err("--path applies to allow only: ask and deny are capability-wide".into())
-        }
-        Some(_) if !matches!(capability, Capability::Fs { .. }) => {
-            return Err("--path applies to fs capabilities only".into())
-        }
-        Some(path) => {
-            let req = CapabilityRequest::new(capability.clone(), Params::Fs { path })
-                .map_err(|e| e.to_string())?;
-            match req.params() {
-                Params::Fs { path } => Target::FsPrefix(path.clone()),
-                _ => unreachable!("an fs request has fs params"),
-            }
-        }
-    };
     Ok(GrantSpec {
-        capability,
-        target,
+        verb,
+        path,
+        matching: if exact { Match::Exact } else { Match::Prefix },
         mode,
         scope,
+        conversation: None,
+        label: None,
     })
 }
 
@@ -572,10 +569,11 @@ fn restore_json(s: &RestoreSummary) -> serde_json::Value {
         .iter()
         .map(|g| {
             json!({
-                "capability": g.capability.to_string(),
-                "mode": format!("{:?}", g.mode).to_lowercase(),
+                "verb": g.verb.as_str(),
+                "path": g.path.to_string(),
+                "match": g.matching.as_str(),
+                "mode": mode_str(g.mode),
                 "scope": g.scope.as_str(),
-                "target": format!("{:?}", g.target),
             })
         })
         .collect();
@@ -620,15 +618,6 @@ fn archive_command(data: PathBuf, command: Command) -> Result<(), String> {
     }
 }
 
-fn params_json(p: &Params) -> Value {
-    match p {
-        Params::None => Value::Null,
-        Params::Fs { path } => json!({ "path": path }),
-        Params::Net { method, url } => json!({ "method": method, "url": url }),
-        Params::Device { args } | Params::Mcp { args, .. } => json!({ "args": args }),
-    }
-}
-
 fn mode_str(m: Mode) -> &'static str {
     match m {
         Mode::Allow => "allow",
@@ -641,33 +630,25 @@ fn approval_json(p: &PendingApproval) -> Value {
     json!({
         "id": p.id.0,
         "tool": p.tool,
-        "capability": p.request.capability().to_string(),
-        "params": params_json(p.request.params()),
+        "verb": p.request.verb().as_str(),
+        "path": p.request.path().to_string(),
+        "args": p.request.args(),
         "description": p.description,
         "agentSays": p.agent_says,
     })
 }
 
 fn grant_json(g: &Grant) -> Value {
-    let target = match &g.target {
-        Target::Any => json!("any"),
-        Target::FsPrefix(path) => json!({ "path": path }),
-        Target::Exact(p) => json!({ "exact": params_json(p) }),
-        Target::Origin(origin) => json!({ "origin": origin }),
-        // Only ever stored on a registrable domain's `net:` origin (`validate_spec`).
-        Target::Subdomains => match &g.capability {
-            Capability::Net { origin } => {
-                json!({ "subdomains": pidroid_core::broker::site::domain_of(origin) })
-            }
-            _ => json!({ "subdomains": null }),
-        },
-    };
     json!({
         "id": g.id,
-        "capability": g.capability.to_string(),
+        "verb": g.verb.as_str(),
+        "path": g.path.to_string(),
+        "match": g.matching.as_str(),
+        "argsPin": g.args_pin,
         "mode": mode_str(g.mode),
         "scope": g.scope.as_str(),
-        "target": target,
+        "conversation": g.conversation,
+        "label": g.label,
         "createdMs": g.created_ms,
         "expiresMs": g.expires_ms,
         "consumed": g.consumed,
@@ -1015,16 +996,20 @@ mod tests {
 
     #[test]
     fn parse_new_commands() {
-        use pidroid_core::broker::capability::{Capability, FsOp, Mount};
-        use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+        use pidroid_core::broker::{GrantScope, GrantSpec};
         let cmd = |v: &[&str]| {
             let mut all = vec!["--data", "d"];
             all.extend(v);
             p(&all).map(|a| a.command)
         };
-        let files_write = Capability::Fs {
-            mount: Mount::Files,
-            op: FsOp::Write,
+        let spec = |verb, p: &str, matching, mode, scope| GrantSpec {
+            verb,
+            path: path::parse(p).unwrap(),
+            matching,
+            mode,
+            scope,
+            conversation: None,
+            label: None,
         };
         let ok: Vec<(&[&str], Command)> = vec![
             (
@@ -1057,42 +1042,77 @@ mod tests {
                     answer: ApprovalAnswer::Allow(GrantScope::OneHour),
                 },
             ),
+            (
+                &[
+                    "approvals",
+                    "answer",
+                    "apr_1",
+                    "allow",
+                    "--scope",
+                    "conversation",
+                ],
+                Command::ApprovalsAnswer {
+                    id: "apr_1".into(),
+                    answer: ApprovalAnswer::Allow(GrantScope::Conversation),
+                },
+            ),
             (&["grants", "list"], Command::GrantsList),
+            (
+                &["grants", "set", "write", "/fs/files/b", "allow"],
+                Command::GrantsSet(spec(
+                    Verb::Write,
+                    "/fs/files/b",
+                    Match::Prefix,
+                    Mode::Allow,
+                    GrantScope::Always,
+                )),
+            ),
             (
                 &[
                     "grants",
                     "set",
-                    "fs:/files:write",
+                    "read",
+                    "/fs/files/b.md",
                     "allow",
-                    "--path",
-                    "/files/a/../b/",
+                    "--exact",
+                    "--scope",
+                    "1h",
                 ],
-                Command::GrantsSet(GrantSpec {
-                    capability: files_write.clone(),
-                    target: Target::FsPrefix("/files/b".into()),
-                    mode: Mode::Allow,
-                    scope: GrantScope::Always,
-                }),
+                Command::GrantsSet(spec(
+                    Verb::Read,
+                    "/fs/files/b.md",
+                    Match::Exact,
+                    Mode::Allow,
+                    GrantScope::OneHour,
+                )),
             ),
             (
-                &["grants", "set", "fs:/files:write", "ask", "--scope", "1h"],
-                Command::GrantsSet(GrantSpec {
-                    capability: files_write.clone(),
-                    target: Target::Any,
-                    mode: Mode::Ask,
-                    scope: GrantScope::OneHour,
-                }),
+                &[
+                    "grants",
+                    "set",
+                    "write",
+                    "/fs/files",
+                    "ask",
+                    "--scope",
+                    "1h",
+                ],
+                Command::GrantsSet(spec(
+                    Verb::Write,
+                    "/fs/files",
+                    Match::Prefix,
+                    Mode::Ask,
+                    GrantScope::OneHour,
+                )),
             ),
             (
-                &["grants", "set", "net:https://a.example", "deny"],
-                Command::GrantsSet(GrantSpec {
-                    capability: Capability::Net {
-                        origin: "https://a.example".into(),
-                    },
-                    target: Target::Any,
-                    mode: Mode::Deny,
-                    scope: GrantScope::Always,
-                }),
+                &["grants", "set", "read", "/net/https/example.a/", "deny"],
+                Command::GrantsSet(spec(
+                    Verb::Read,
+                    "/net/https/example.a/",
+                    Match::Prefix,
+                    Mode::Deny,
+                    GrantScope::Always,
+                )),
             ),
             (&["grants", "revoke", "7"], Command::GrantsRevoke { id: 7 }),
             (&["secrets", "list"], Command::SecretsList),
@@ -1150,27 +1170,16 @@ mod tests {
             &["approvals", "answer", "x", "allow", "--scope", "forever"],
             &["approvals", "list", "--scope", "1h"],
             &["approvals"],
-            &["grants", "set", "core:grants", "allow"],
+            &["grants", "set", "read", "/core/grants", "allow"],
+            &["grants", "set", "read", "/fs/files/a/../b", "allow"],
+            &["grants", "set", "write", "/fs/files/", "allow"],
+            &["grants", "set", "write", "fs:/files:write", "allow"],
+            &["grants", "set", "change", "/fs/files", "allow"],
             &[
                 "grants",
                 "set",
-                "fs:/files:write",
-                "deny",
-                "--path",
-                "/files/a",
-            ],
-            &[
-                "grants",
-                "set",
-                "fs:/files:write",
-                "ask",
-                "--path",
-                "/files/a",
-            ],
-            &[
-                "grants",
-                "set",
-                "fs:/files:write",
+                "write",
+                "/fs/files",
                 "allow",
                 "--scope",
                 "once",
@@ -1178,21 +1187,15 @@ mod tests {
             &[
                 "grants",
                 "set",
-                "fs:/files:write",
+                "write",
+                "/fs/files",
                 "allow",
-                "--path",
-                "/inbox/a",
+                "--scope",
+                "conversation",
             ],
-            &[
-                "grants",
-                "set",
-                "net:https://a.example",
-                "allow",
-                "--path",
-                "/a",
-            ],
-            &["grants", "set", "fs:/files:write", "maybe"],
-            &["grants", "set", "nope", "allow"],
+            &["grants", "set", "write", "/fs/files", "maybe"],
+            &["grants", "set", "write", "/fs/files"],
+            &["approvals", "list", "--exact"],
             &["grants", "revoke", "x"],
             &["secrets", "set", "k", "--origin", "https://a.example"],
             &["secrets", "set", "k", "--preset", "anthropic-messages"],
@@ -1219,17 +1222,18 @@ mod tests {
             &["audit", "--limit", "x"],
             &["notices", "--limit", "3"],
             &["--request-id", "r", "approvals", "list"],
-            &["--path", "/files/a", "resume"],
+            &["--exact", "resume"],
         ];
         for args in bad {
             assert!(cmd(args).is_err(), "{args:?} parsed");
         }
-        let e = cmd(&["grants", "set", "core:grants", "allow"]).unwrap_err();
-        assert!(e.contains("core-only"), "{e}");
+        let e = cmd(&["grants", "set", "read", "/core/grants", "allow"]).unwrap_err();
+        assert!(e.contains("invalid path"), "{e}");
         let e = cmd(&[
             "grants",
             "set",
-            "fs:/files:write",
+            "write",
+            "/fs/files",
             "allow",
             "--scope",
             "once",

@@ -96,8 +96,9 @@ async fn cli_approval_roundtrip() {
     assert_eq!(pending.len(), 1, "{pending:?}");
     let card = &pending[0];
     assert_eq!(card, &on_stderr[0], "stderr shows the same card");
-    assert_eq!(card["capability"], "fs:/files:write");
-    assert_eq!(card["params"], json!({"path": "/files/notes.md"}));
+    assert_eq!(card["verb"], "write");
+    assert_eq!(card["path"], "/fs/files/notes.md");
+    assert_eq!(card["args"], json!({}));
     assert!(card["description"]
         .as_str()
         .unwrap()
@@ -145,16 +146,18 @@ async fn cli_approval_roundtrip() {
 async fn core_only_refused() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
-    let out = cli(data, &["grants", "set", "core:grants", "allow"]).await;
+    // No resource path names the core's own state: `/core` is not a namespace root.
+    let out = cli(data, &["grants", "set", "read", "/core/grants", "allow"]).await;
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("core-only"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("invalid path"), "{}", stderr(&out));
 
     let out = cli(data, &["grants", "list"]).await;
     ok(&out);
     assert!(lines(&out.stdout).is_empty(), "no grant row is written");
 }
 
-/// `grants set`, `list` and `revoke`; `--path` is a folder grant, allow only.
+/// `grants set`, `list` and `revoke`: a grant covers a resource path and what is below it
+/// (`--exact`: the path only); ask and deny only at a family root.
 #[tokio::test(flavor = "multi_thread")]
 async fn grants_set_list_revoke() {
     let dir = tempfile::tempdir().unwrap();
@@ -164,10 +167,9 @@ async fn grants_set_list_revoke() {
         &[
             "grants",
             "set",
-            "fs:/files:write",
+            "write",
+            "/fs/files/proj",
             "allow",
-            "--path",
-            "/files/proj/",
             "--scope",
             "1h",
         ],
@@ -175,41 +177,30 @@ async fn grants_set_list_revoke() {
     .await;
     ok(&out);
     let id = lines(&out.stdout)[0]["id"].as_i64().unwrap();
-    ok(&cli(data, &["grants", "set", "net:https://a.example", "deny"]).await);
+    ok(&cli(
+        data,
+        &["grants", "set", "read", "/net/https/example.a/", "deny"],
+    )
+    .await);
 
     for bad in [
+        // Deny only at a family root.
+        &["grants", "set", "write", "/fs/files/x", "deny"][..],
         &[
             "grants",
             "set",
-            "fs:/files:write",
-            "deny",
-            "--path",
-            "/files/x",
-        ][..],
-        &[
-            "grants",
-            "set",
-            "fs:/files:write",
+            "write",
+            "/fs/files",
             "allow",
             "--scope",
             "once",
         ][..],
-        &[
-            "grants",
-            "set",
-            "fs:/files:write",
-            "allow",
-            "--path",
-            "/inbox/x",
-        ][..],
-        &[
-            "grants",
-            "set",
-            "net:https://a.example",
-            "allow",
-            "--path",
-            "/x",
-        ][..],
+        // `write /fs/inbox` is a final deny by default.
+        &["grants", "set", "write", "/fs/inbox/x", "allow"][..],
+        // Not canonical: refused, never fixed.
+        &["grants", "set", "write", "/fs/files/a/../b", "allow"][..],
+        // A page is read or called, never written.
+        &["grants", "set", "write", "/net/https/example.a/x", "allow"][..],
     ] {
         let out = cli(data, bad).await;
         assert!(!out.status.success(), "{bad:?} succeeded");
@@ -219,7 +210,8 @@ async fn grants_set_list_revoke() {
         &[
             "grants",
             "set",
-            "fs:/files:write",
+            "write",
+            "/fs/files",
             "allow",
             "--scope",
             "once",
@@ -237,14 +229,16 @@ async fn grants_set_list_revoke() {
     let grants = lines(&out.stdout);
     assert_eq!(grants.len(), 2, "{grants:?}");
     assert_eq!(grants[0]["id"], id);
-    assert_eq!(grants[0]["capability"], "fs:/files:write");
+    assert_eq!(grants[0]["verb"], "write");
+    assert_eq!(grants[0]["path"], "/fs/files/proj");
+    assert_eq!(grants[0]["match"], "prefix");
     assert_eq!(grants[0]["mode"], "allow");
     assert_eq!(grants[0]["scope"], "1h");
-    assert_eq!(grants[0]["target"], json!({"path": "/files/proj"}));
     assert!(grants[0]["expiresMs"].is_u64());
+    assert_eq!(grants[1]["verb"], "read");
+    assert_eq!(grants[1]["path"], "/net/https/example.a/");
     assert_eq!(grants[1]["mode"], "deny");
     assert_eq!(grants[1]["scope"], "always");
-    assert_eq!(grants[1]["target"], json!("any"));
 
     ok(&cli(data, &["grants", "revoke", &id.to_string()]).await);
     let out = cli(data, &["grants", "list"]).await;
