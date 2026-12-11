@@ -31,11 +31,24 @@ namespace `app.pidroid`.
 | `debug` | `app.pidroid.debug` | `--release --features test-hooks` | adds the debug source set (`src/debug`: `DebugHooks`, `MockProvider`, the handle of the core's Rust mock model server) and the debug assets (`conformance.mjs`) |
 | `release` (the **device build**) | `app.pidroid` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op), label "PiDroid", `versionName` 2.0.0, `arm64-v8a` only unless `-Ppidroid.abis` says otherwise. Signed only with the release key (below), else unsigned; not minified |
 
-Until the owner's release key exists, the owner tests the **debug build** on the Pixel. The device
-build signed with a throwaway key (`scripts/emulator-release.sh`) is for run.cloud emulators only:
-never install a throwaway-signed `app.pidroid` on a phone, since the release APK could not update it
-(a different key) and uninstalling wipes its data. Builds from before Phase 4b installed as
-`app.pidroid.dev`: a different package, so uninstall it by hand.
+Until the owner's release key exists, the owner tests on the Pixel with the **dev build**: the
+`release` build type with `-Ppidroid.devBuild`, which makes it `app.pidroid.dev`, label "PiDroid
+dev", signed with the debug key. Unlike the debug build, it talks to real providers. It is a
+separate package from `app.pidroid`, so it never blocks the real release. Its key is the building
+machine's `~/.android/debug.keystore`, so an update installs only while that keystore is the same.
+`scripts/release-check.sh` rejects it (package other than `app.pidroid`, debug certificate), so it
+can never pass as a release. Build it with:
+
+```sh
+cd ui/android
+./gradlew -Ppidroid.devBuild -Ppidroid.abis=arm64-v8a :app:assembleRelease
+```
+
+The option never uses the release key, even when one is configured; `-Ppidroid.versionCode` and
+`-Ppidroid.abis` apply as usual. The device build signed with a throwaway key
+(`scripts/emulator-release.sh`) is for run.cloud emulators only: never install a throwaway-signed
+`app.pidroid` on a phone, since the release APK could not update it (a different key) and
+uninstalling wipes its data.
 
 The debug build starts the in-app mock provider on `127.0.0.1:18080` before the core starts and
 points the core at it, so it never talks to the real API. The device build talks to the real

@@ -28,6 +28,12 @@ val releaseAbis = abisOr("arm64-v8a")
 val robolectric = findProperty("pidroid.robolectric") != null
 
 /**
+ * `-Ppidroid.devBuild`: the owner's phone-test build (ui/android/README.md). The release build type becomes
+ * `app.pidroid.dev`, "PiDroid dev", signed with the debug key and never with the release key. Without it, nothing changes.
+ */
+val devBuild = findProperty("pidroid.devBuild") != null
+
+/**
  * The release signing key (W2; Phase 4b Task 1): `PIDROID_KEYSTORE`, `PIDROID_KEYSTORE_PASSWORD`,
  * `PIDROID_KEY_ALIAS` and `PIDROID_KEY_PASSWORD` from the environment, else `storeFile`,
  * `storePassword`, `keyAlias` and `keyPassword` from an uncommitted `ui/android/keystore.properties`
@@ -184,7 +190,8 @@ android {
             // The device build: production code only, as `app.pidroid` (OD-10, W2). Signed only
             // with the release key (releaseSigning above), else unsigned; scripts/release-check.sh
             // checks the result.
-            manifestPlaceholders["appLabel"] = "PiDroid"
+            manifestPlaceholders["appLabel"] = if (devBuild) "PiDroid dev" else "PiDroid"
+            if (devBuild) applicationIdSuffix = ".dev"
             ndk {
                 abiFilters += releaseAbis
             }
@@ -192,7 +199,11 @@ android {
             // The Flutter Gradle plugin turns resource shrinking on for release builds, which
             // needs minification.
             isShrinkResources = false
-            signingConfig = if (releaseSigning != null) signingConfigs.getByName("release") else null
+            signingConfig = when {
+                devBuild -> signingConfigs.getByName("debug") // never the release key
+                releaseSigning != null -> signingConfigs.getByName("release")
+                else -> null
+            }
         }
     }
 
