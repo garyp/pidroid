@@ -46,7 +46,7 @@ declareToolTraits(CODEMODE_TOOL_NAME, { untrustedContent: true });
  */
 const tools = (upstream.tools ?? []).map(tool =>
   tool.name === CODEMODE_TOOL_NAME
-    ? { ...tool, execute: (args: never, api: never, context: never) => recordCodemodeRenders(api, a => tool.execute(args, a, context)) }
+    ? { ...tool, execute: (args: never, api: never, context: never) => recordCodemodeRenders(api, context, a => tool.execute(args, a, context)) }
     : tool,
 );
 

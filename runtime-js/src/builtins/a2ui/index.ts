@@ -210,14 +210,18 @@ export function renderText(
   return text;
 }
 
-/** Whether this call is nested in another tool's (pi-durable `ToolTaskInput` `kind: "nested"`). */
+/**
+ * The task id (as a string) of the tool that made this call, when it is nested in another tool's (pi-durable
+ * `ToolTaskInput` `kind: "nested"`, `parent`); `undefined` for a model-issued call.
+ */
 async function nestedCaller(
   api: { taskId: unknown; getTask?: (id: never, context: Context) => Promise<{ input?: unknown } | undefined> },
   context: Context,
-): Promise<boolean> {
-  if (typeof api.getTask !== "function") return false; // tests that call `execute` with a bare API
+): Promise<string | undefined> {
+  if (typeof api.getTask !== "function") return undefined; // tests that call `execute` with a bare API
   const task = await api.getTask(api.taskId as never, context);
-  return (task?.input as { kind?: unknown } | undefined)?.kind === "nested";
+  const input = task?.input as { kind?: unknown; parent?: unknown } | undefined;
+  return input?.kind === "nested" ? String(input.parent) : undefined;
 }
 
 const renderUi = defineTool({
@@ -238,14 +242,16 @@ const renderUi = defineTool({
     const inputBytes = utf8Length(args.ui);
     if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
     const conversationId = String(api.conversationId);
-    // A nested call is shown only when a script's recorder holds it (`recordCodemodeRenders`); any other nested caller's
-    // result would reach no screen, so it is an error, not a success (`nestedCaller`).
-    if ((await nestedCaller(api, context)) && !running.has(conversationId)) {
+    // A nested call is shown only when the recorder of the script that made it holds it (`recordCodemodeRenders`); any
+    // other nested caller's result would reach no screen, so it is an error, not a success (`nestedCaller`).
+    const caller = await nestedCaller(api, context);
+    const recording = caller === undefined ? undefined : running.get(caller);
+    if (caller !== undefined && recording === undefined) {
       return failure("UI not shown: render_ui can be called by the model or from a codemode script only.");
     }
     const { state } = await rebuildState([
       ...(renderHistory === undefined ? [] : await renderHistory(conversationId, context)),
-      ...pendingRenders(conversationId),
+      ...(recording?.renders.flatMap(d => (Array.isArray(d.messages) ? [d.messages as AgentToRendererMessage[]] : [])) ?? []),
     ]);
     let compiled: ReturnType<typeof compileUi>;
     try {
@@ -262,7 +268,9 @@ const renderUi = defineTool({
     const forPins = messagesForPins(compiled.messages);
     const removed = removedIdsOf(compiled.messages);
     let pins: { updated: number } | { error: string } | undefined;
-    if (forPins.length > 0) {
+    // A script's render touches no pin yet: the recorder applies them once the script's result carries the render, so
+    // a render it refuses, or a script that fails to return, leaves Home as it was.
+    if (forPins.length > 0 && recording === undefined) {
       try {
         pins = await apply(forPins, { conversationId }, context);
       } catch (e) {
@@ -413,24 +421,17 @@ export function rendersOf(entry: EntryRecord): RenderDetails[] {
 // (pi-durable 1.8.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
 // the result "retires with the caller"), so the feed could not show it. The codemode built-in therefore wraps the
 // `codemode` tool's `executeTool` (`recordCodemodeRenders`): each successful nested `render_ui` is kept for the script's
-// own later calls (`pendingRenders`) and added to the script's result as `details.renders`, which the feed
+// own later calls (its recording in `running`) and added to the script's result as `details.renders`, which the feed
 // (ui-feed.ts) and Flutter (`codemodeRenders`) show like a direct call's details.
 
 /** The most bytes of renders (their details as JSON) one script may draw: what the feed holds beside the call summary. */
 export const MAX_CODEMODE_RENDER_BYTES = MAX_RENDER_DETAILS - 512;
 
-/** The renders of the scripts running now, by conversation id, oldest first. */
-const running = new Map<string, { renders: RenderDetails[]; bytes: number }[]>();
-
-/** The renders the scripts running in conversation `conversationId` have drawn so far, oldest first. */
-export function pendingRenders(conversationId: string): AgentToRendererMessage[][] {
-  return (running.get(conversationId) ?? []).flatMap(r =>
-    r.renders.flatMap(d => (Array.isArray(d.messages) ? [d.messages as AgentToRendererMessage[]] : [])),
-  );
-}
+/** What one running script has drawn so far (renders and their bytes), by its `codemode` call's task id. */
+const running = new Map<string, { renders: RenderDetails[]; bytes: number }>();
 
 /** The subset of a tool execution API that {@link recordCodemodeRenders} wraps. */
-type NestedApi = { readonly conversationId: unknown; executeTool: (...args: any[]) => Promise<any> };
+type NestedApi = { readonly conversationId: unknown; readonly taskId: unknown; executeTool: (...args: any[]) => Promise<any> };
 
 /**
  * Runs `body` with `api.executeTool` wrapped to record the script's `render_ui` results; returns `body`'s result with
@@ -440,13 +441,13 @@ type NestedApi = { readonly conversationId: unknown; executeTool: (...args: any[
  */
 export async function recordCodemodeRenders<A extends NestedApi, R extends object>(
   api: A,
+  context: Context,
   body: (api: A) => Promise<R>,
 ): Promise<R> {
   const conversationId = String(api.conversationId);
+  const key = String(api.taskId);
   const mine = { renders: [] as RenderDetails[], bytes: 0 };
-  const list = running.get(conversationId) ?? [];
-  list.push(mine);
-  running.set(conversationId, list);
+  running.set(key, mine);
   const wrapped = new Proxy(api, {
     get(target, prop) {
       if (prop !== "executeTool") {
@@ -487,10 +488,26 @@ export async function recordCodemodeRenders<A extends NestedApi, R extends objec
     // A park (`kind`) has no details; the script's result is stored and returned again on a rerun, without nested calls.
     const details = (result as { details?: unknown }).details;
     if (mine.renders.length === 0 || "kind" in result || details === null || typeof details !== "object") return result;
-    return { ...result, details: { ...details, renders: mine.renders } };
+    // The script's renders are in its result: now they reach the user's pinned copies, as a direct call's do. A script
+    // whose call throws (abort, closed sandbox) gets here never, so nothing it drew persists, pins included.
+    const refused: string[] = [];
+    for (const render of mine.renders) {
+      const forPins = messagesForPins((render.messages ?? []) as AgentToRendererMessage[]);
+      if (forPins.length === 0) continue;
+      try {
+        await apply(forPins, { conversationId }, context);
+      } catch (e) {
+        refused.push(capErrorText(e instanceof Error ? e.message : String(e)));
+      }
+    }
+    const output = (result as { output?: unknown }).output;
+    const note =
+      refused.length > 0 && Array.isArray(output)
+        ? { output: [...output, { type: "text", text: `Home copies not updated: ${refused[0]!.replace(/\.+$/, "")}.` }] }
+        : {};
+    return { ...result, ...note, details: { ...details, renders: mine.renders } };
   } finally {
-    list.splice(list.indexOf(mine), 1);
-    if (list.length === 0) running.delete(conversationId);
+    running.delete(key);
   }
 }
 

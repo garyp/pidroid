@@ -555,3 +555,64 @@ async fn render_ui_from_codemode_too_large_is_error() {
     assert_eq!(ids, [json!("a"), json!("b")], "{item:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A script that draws and then throws: what it drew is on screen (the feed's `renders`, with the call an error), as the
+/// script's own result says; the agent is told the script failed, never that it succeeded.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_ui_then_script_throws_still_shows_and_reports_error() {
+    let ui = "<a2ui>\nsurface(\"tracker\")\nroot = Text(\"Tasks\")\n</a2ui>";
+    let code = format!(
+        "await tools.render_ui({{ ui: {} }}); throw new Error('boom');",
+        json!(ui)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (app, item) = codemode_turn(dir.path(), &code).await;
+    let t = item.tool.as_ref().unwrap();
+    assert!(t.is_error, "{item:?}");
+    assert!(item.text.contains("boom"), "{}", item.text);
+    let renders = renders_of(&item);
+    assert_eq!(renders.len(), 1, "{item:?}");
+    assert_eq!(renders[0]["surfaceIds"], json!(["tracker"]));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Reopening the conversation (a new app over the same data dir) rebuilds the canvas from the stored `codemode` entry's
+/// `renders`: a direct `render_ui` update of the surface the script drew succeeds, and the feed still carries the renders.
+#[tokio::test(flavor = "multi_thread")]
+async fn codemode_surface_is_rebuilt_after_reopening() {
+    let create =
+        "<a2ui>\nsurface(\"tracker\")\nroot = Column([title])\ntitle = Text(\"Tasks\")\n</a2ui>";
+    let update = "<a2ui>\nsurface(\"tracker\")\ntitle = Text(\"Tasks (2)\")\n</a2ui>";
+    let code = format!("return await tools.render_ui({{ ui: {} }});", json!(create));
+    let answers = [
+        codemode_call_sse(&code),
+        HELLO.to_owned(),
+        tool_call_sse("render_ui", &json!({ "ui": update })),
+    ];
+    let server = server_seq(&answers).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within("draw", app.submit_text("show tasks", vec![]))
+        .await
+        .unwrap();
+    let mut rx = app.watch_conversation();
+    let item = tool_item(&mut rx).await;
+    assert_eq!(renders_of(&item).len(), 1, "{item:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    let app = running(dir.path(), &server).await;
+    within("update", app.submit_text("add one", vec![]))
+        .await
+        .unwrap();
+    let direct = render_items(&app, 1).await.remove(0);
+    assert_eq!(direct.text, "Updated in place: tracker.", "{direct:?}");
+    assert!(!direct.tool.as_ref().unwrap().is_error);
+    let conv = app.watch_conversation().borrow().clone();
+    let script = conv
+        .items
+        .iter()
+        .find(|i| i.tool.as_ref().is_some_and(|t| t.name == "codemode"))
+        .expect("the script's row is still in the feed");
+    assert_eq!(renders_of(script).len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

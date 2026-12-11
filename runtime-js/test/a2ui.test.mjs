@@ -27,7 +27,7 @@ const m = await (async () => {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, pendingRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
+        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -701,58 +701,163 @@ test("latest_render_of", () => {
 });
 
 // A script's `tools.render_ui` is a nested call whose result never enters the transcript: the codemode built-in records
-// each success into the script's result (`details.renders`), and history and error turns read them from there.
-test("codemode_renders_recorded", async () => {
-  const detail = id => ({ _pidroid: { ext: "a2ui", ver: "1.0.0" }, messages: [{ version: "1.0", deleteSurface: { surfaceId: id } }], surfaceIds: [id], updatedIds: [] });
-  let seen;
-  const api = {
-    conversationId: "c1",
-    executeTool: async (name, args) => {
-      if (name === "render_ui" && args.fail) return { isError: true, diagnostics: [], details: undefined };
-      if (name === "render_ui") {
-        seen = m.pendingRenders("c1").length;
-        return { isError: false, diagnostics: [], details: detail(args.id) };
-      }
-      return { isError: false, diagnostics: [], details: { other: true } };
+// each success into the script's result (`details.renders`), and history and error turns read them from there. The
+// user's pins change only once the script's result carries the render.
+/** A `render_ui` API for a call nested in codemode task `parent` (`getTask`: the nested task's input). */
+const nestedApi = (parent, conversationId = "c1") => ({
+  conversationId,
+  taskId: `n-${parent}`,
+  getTask: async () => ({ input: { kind: "nested", parent } }),
+});
+/** The `codemode` call's own API: `executeTool` runs `render_ui` as a call nested in it. */
+const scriptApi = (taskId, conversationId = "c1") => {
+  const [tool] = m.A2ui.tools;
+  return {
+    conversationId,
+    taskId,
+    executeTool: (name, args) => {
+      assert.equal(name, "render_ui");
+      return tool.execute(args, nestedApi(taskId, conversationId), {});
     },
   };
-  const result = await m.recordCodemodeRenders(api, async a => {
-    await a.executeTool("render_ui", { id: "a" });
-    assert.equal(m.pendingRenders("c1").length, 1, "a later call of the script sees the render");
-    await a.executeTool("render_ui", { fail: true });
-    await a.executeTool("web_fetch", {});
-    await a.executeTool("render_ui", { id: "b" });
-    assert.equal(seen, 1);
-    return { output: [], details: { calls: [] } };
-  });
-  assert.deepEqual(result.details.renders.map(r => r.surfaceIds[0]), ["a", "b"]);
-  assert.equal(result.details.renders[0]._pidroid, undefined, "no stamp");
-  assert.equal(m.pendingRenders("c1").length, 0, "cleared once the script ends");
-  // Read back from the transcript: history oldest first, the codemode entry's id is the render.
-  const entry = (id, toolName, details, isError = false) => ({
-    id,
-    conversationId: "c1",
-    kind: "pi.tool-result",
-    model: [{ role: "toolResult", toolCallId: `t${id}`, toolName, content: [], isError, details, timestamp: 1 }],
-  });
-  const codemode = entry(5, "codemode", result.details, true);
-  assert.equal(m.rendersOf(codemode).length, 2);
-  assert.deepEqual(m.renderHistoryOf([codemode]).map(r => r[0].deleteSurface.surfaceId), ["a", "b"]);
-  assert.equal(m.latestRenderOf([codemode], "b"), "5");
-  assert.equal(m.latestRenderOf([codemode], "z"), undefined);
+};
+const text28 = id => `<a2ui>\nsurface("${id}")\nroot = Text("${"x".repeat(20000)}")\n</a2ui>`;
+const small = (id, t = "T") => `<a2ui>\nsurface("${id}")\nroot = Text("${t}")\n</a2ui>`;
+const body = { output: [{ type: "text", text: "done" }], details: { calls: [] } };
+
+test("codemode_renders_recorded_pins_after_the_result", async () => {
+  const sent = [];
+  useHost({ surface_apply: async json => (sent.push(JSON.parse(json)), [JSON.stringify({ updated: 1 }), []]) });
+  try {
+    let during;
+    const result = await m.recordCodemodeRenders(scriptApi("T1"), {}, async a => {
+      const first = await a.executeTool("render_ui", { ui: small("a") });
+      const second = await a.executeTool("render_ui", { ui: '<a2ui>\nsurface("a", update=true)\nroot = Text("U")\n</a2ui>' }); // sees `a`: its own earlier render
+      during = [first.output[0].text, second.output[0].text, sent.length];
+      return body;
+    });
+    assert.deepEqual(during, ["Shown: a.", "Updated in place: a.", 0], "no pin changes while the script runs");
+    assert.deepEqual(result.details.renders.map(r => r.surfaceIds.concat(r.updatedIds)[0]), ["a", "a"]);
+    assert.equal(result.details.renders[0]._pidroid, undefined, "no stamp");
+    assert.equal(sent.length, 2, "both renders reach the pins once the result carries them");
+    // Read back from the transcript: history oldest first, the codemode entry's id is the render.
+    const entry = (id, toolName, details, isError = false) => ({
+      id,
+      conversationId: "c1",
+      kind: "pi.tool-result",
+      model: [{ role: "toolResult", toolCallId: `t${id}`, toolName, content: [], isError, details, timestamp: 1 }],
+    });
+    const codemode = entry(5, "codemode", result.details, true);
+    assert.equal(m.rendersOf(codemode).length, 2);
+    assert.equal(m.renderHistoryOf([codemode]).length, 2);
+    assert.equal(m.latestRenderOf([codemode], "a"), "5");
+    assert.equal(m.latestRenderOf([codemode], "z"), undefined);
+  } finally {
+    useHost({});
+  }
+});
+
+test("codemode_render_refused_touches_no_pin", async () => {
+  const sent = [];
+  useHost({ surface_apply: async json => (sent.push(JSON.parse(json)), [JSON.stringify({ updated: 1 }), []]) });
+  try {
+    const seen = [];
+    const result = await m.recordCodemodeRenders(scriptApi("T2"), {}, async a => {
+      for (const id of ["a", "b", "c", "d"]) {
+        const r = await a.executeTool("render_ui", { ui: text28(id) });
+        seen.push(r.isError ? "refused" : r.output[0].text);
+      }
+      return body;
+    });
+    assert.equal(seen[0], "Shown: a.");
+    const accepted = result.details.renders.map(r => r.surfaceIds[0]);
+    assert.ok(accepted.length >= 1 && accepted.length < 4, "some, not all, fit");
+    assert.ok(seen.slice(accepted.length).every(t => t === "refused"));
+    assert.deepEqual(
+      sent.flatMap(c => c.messages.map(x => Object.values(x)[1].surfaceId)),
+      accepted,
+      "only the accepted renders reached the pins, in order",
+    );
+  } finally {
+    useHost({});
+  }
+});
+
+test("codemode_render_then_throw_leaves_no_pin_and_no_surface", async () => {
+  const sent = [];
+  useHost({ surface_apply: async json => (sent.push(JSON.parse(json)), [JSON.stringify({ updated: 1 }), []]) });
+  m.setRenderHistory(async () => []);
+  try {
+    await assert.rejects(
+      m.recordCodemodeRenders(scriptApi("T3"), {}, async a => {
+        await a.executeTool("render_ui", { ui: small("gone") });
+        throw new Error("sandbox closed");
+      }),
+      /sandbox closed/,
+    );
+    assert.deepEqual(sent, [], "nothing the script drew reached a pin");
+    // The surface is nowhere: an update of it is a clear error, not a false success.
+    const [tool] = m.A2ui.tools;
+    const update = await tool.execute({ ui: '<a2ui>\nsurface("gone", update=true)\ntitle = Text("x")\n</a2ui>' }, { conversationId: "c1" }, {});
+    assert.equal(update.isError, true, update.output[0].text);
+    assert.deepEqual(sent, []);
+  } finally {
+    m.setRenderHistory(undefined);
+    useHost({});
+  }
+});
+
+test("render_ui_nested_outside_a_script_is_an_error", async () => {
+  const [tool] = m.A2ui.tools;
+  const sent = [];
+  useHost({ surface_apply: async json => (sent.push(json), [JSON.stringify({ updated: 1 }), []]) });
+  try {
+    // Nested in some other tool's call (task "X9"), with no script recording: the surface could reach no screen.
+    const r = await tool.execute({ ui: small("x") }, nestedApi("X9"), {});
+    assert.equal(r.isError, true);
+    assert.match(r.output[0].text, /UI not shown: render_ui can be called by the model or from a codemode script only/);
+    assert.deepEqual(sent, []);
+    // The same call under a script's recording is accepted; another script's recording does not count (per call).
+    await m.recordCodemodeRenders(scriptApi("T4"), {}, async () => {
+      const other = await tool.execute({ ui: small("x") }, nestedApi("X9"), {});
+      assert.equal(other.isError, true, "a recording of another call does not admit it");
+      const mine = await tool.execute({ ui: small("x") }, nestedApi("T4"), {});
+      assert.ok(!mine.isError, mine.output[0].text);
+      return body;
+    });
+  } finally {
+    useHost({});
+  }
+});
+
+test("codemode_scripts_do_not_see_each_others_renders", async () => {
+  useHost({ surface_apply: async () => [JSON.stringify({ updated: 0 }), []] });
+  try {
+    const out = await Promise.all(
+      ["T5", "T6"].map(id =>
+        m.recordCodemodeRenders(scriptApi(id), {}, async a => {
+          const r = await a.executeTool("render_ui", { ui: small("same") });
+          return { ...body, output: [{ type: "text", text: r.output[0].text }] };
+        }),
+      ),
+    );
+    assert.deepEqual(out.map(r => r.output[0].text), ["Shown: same.", "Shown: same."]);
+  } finally {
+    useHost({});
+  }
 });
 
 test("codemode_renders_too_large_refused", async () => {
   const big = { messages: [{ version: "1.0", deleteSurface: { surfaceId: "s", pad: "x".repeat(40 * 1024) } }], surfaceIds: ["s"], updatedIds: [] };
-  const api = { conversationId: "c2", executeTool: async () => ({ isError: false, diagnostics: [], details: big }) };
-  const result = await m.recordCodemodeRenders(api, async a => {
+  const api = { conversationId: "c2", taskId: "T7", executeTool: async () => ({ isError: false, diagnostics: [], details: big }) };
+  const result = await m.recordCodemodeRenders(api, {}, async a => {
     const first = await a.executeTool("render_ui", {});
     const second = await a.executeTool("render_ui", {});
     assert.equal(first.isError, false);
     assert.equal(second.isError, true, "the render that does not fit is an error to the script");
     assert.match(second.diagnostics[0].message, /UI not shown/);
     assert.equal(second.details, undefined);
-    return { output: [], details: { calls: [] } };
+    return body;
   });
   assert.equal(result.details.renders.length, 1);
 });
