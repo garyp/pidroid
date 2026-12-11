@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeviceNotes",
   "$comment": "The shared notes of a list result (design \"The result contract\"): gone and hidden name allowed items no longer on the device or hidden by Android; invalid counts entries dropped by the entry schema. Every list result references this file.",
   "type": "array",
   "items": {

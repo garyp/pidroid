@@ -17,6 +17,7 @@ declare module "pidroid:device" {
   export const share: Device["share"];
   export const notify: Device["notify"];
   export const open: Device["open"];
+  export const calendar: Device["calendar"];
 }
 // The `vitest` subset an extension's `pidroid.test` imports in PiDroid's sandbox (src/ext-test.ts). `Mock` is a
 // `vi.fn()` spy, as vitest's own `Mock` type, so a test can read a mocked `pidroid:*` function's `mock.calls`.

@@ -1,5 +1,5 @@
 // Generates src/generated/capabilities.d.ts from the capability schema (spec §6.3).
-// Usage: npm run gen:types [-- <output path>]
+// Usage: node scripts/gen-types.mjs [<output path>] (`npm run gen:types` runs it with none, then gen-device-sources.mjs)
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

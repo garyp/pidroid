@@ -29,8 +29,13 @@ pub const MAX_DETAIL_CHARS: usize = 500;
 /// is no network or file scheme, so nothing is ever fetched from it.
 const SCHEMA_BASE: &str = "pidroid:/device/";
 
-/// The release result schemas: name (relative to `core/schema/device/`) and text.
+/// The release result schemas: name (relative to `core/schema/device/`) and text. `error.json` is
+/// [`DeviceError`]'s shape, the error branch of the generated tool schemas (preflight H8).
 const RELEASE_SCHEMAS: &[(&str, &str)] = &[
+    (
+        "error.json",
+        include_str!("../../../schema/device/error.json"),
+    ),
     (
         "shown.json",
         include_str!("../../../schema/device/shown.json"),

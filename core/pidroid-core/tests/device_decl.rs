@@ -485,6 +485,21 @@ fn exclude_columns() {
     );
 }
 
+/// `e`'s code. The match is exhaustive, so a new variant fails to compile until it is listed in
+/// [`error_codes_serialize`].
+fn variant(e: &DeviceError) -> &'static str {
+    match e {
+        DeviceError::CapabilityRequired { .. } => "capability_required",
+        DeviceError::CapabilityDenied { .. } => "capability_denied",
+        DeviceError::NoneAllowed { .. } => "none_allowed",
+        DeviceError::PermissionOff { .. } => "permission_off",
+        DeviceError::RateLimited { .. } => "rate_limited",
+        DeviceError::InvalidArgs { .. } => "invalid_args",
+        DeviceError::Unsupported { .. } => "unsupported",
+        DeviceError::DeviceError { .. } => "device_error",
+    }
+}
+
 #[test]
 fn error_codes_serialize() {
     let s = |v: &str| v.to_owned();
@@ -542,6 +557,36 @@ fn error_codes_serialize() {
             json!({"code": "device_error", "detail": "x"}),
         ),
     ];
+    // H8: every variant is listed above once, and each serializes valid against error.json, the
+    // error branch of the generated tool schemas; a missing field or an unknown code does not.
+    let listed: Vec<&'static str> = cases.iter().map(|(e, _)| variant(e)).collect();
+    assert_eq!(
+        listed,
+        [
+            "capability_required",
+            "capability_denied",
+            "none_allowed",
+            "permission_off",
+            "rate_limited",
+            "invalid_args",
+            "unsupported",
+            "device_error"
+        ]
+    );
+    let schema = result::validator("error.json").unwrap();
+    for (e, expected) in &cases {
+        assert!(
+            schema.is_valid(&serde_json::to_value(e).unwrap()),
+            "{expected}"
+        );
+        for field in expected.as_object().unwrap().keys() {
+            let mut missing = expected.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!schema.is_valid(&missing), "{expected} without {field}");
+        }
+    }
+    assert!(!schema.is_valid(&json!({"code": "something_new"})));
+    assert!(schema.is_valid(&json!({"code": "device_error", "detail": "x", "extra": 1})));
     for (e, expected) in cases {
         assert_eq!(serde_json::to_value(&e).unwrap(), expected);
         let text = e.to_host_error();

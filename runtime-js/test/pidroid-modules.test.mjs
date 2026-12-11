@@ -47,6 +47,67 @@ test("surface_apply_names_its_extension", async () => {
   assert.deepEqual(calls, [{ ext: "a", conversationId: "2", messages }]);
 });
 
+test("device_module_exports_calendar", async () => {
+  const { PIDROID_MODULES } = await import("../build-plugin.mjs");
+  assert.deepEqual(PIDROID_MODULES.device, ["ext", "share", "notify", "open", "calendar"]);
+  // A built-in importing `calendar` from pidroid:device gets its instance's wrappers.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-cal-"));
+  fs.mkdirSync(path.join(root, "cal"));
+  fs.writeFileSync(
+    path.join(root, "cal", "index.ts"),
+    'import { calendar, ext } from "pidroid:device";\nexport { calendar, ext };\n',
+  );
+  const out = path.join(root, "out.mjs");
+  installFakeHost();
+  await build({
+    entryPoints: [path.join(root, "cal", "index.ts")],
+    outfile: out,
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    logLevel: "silent",
+    plugins: [pidroidModules({ roots: [root] })],
+  });
+  const m = await import(pathToFileURL(out).href);
+  assert.equal(m.ext, "cal");
+  assert.deepEqual(Object.keys(m.calendar), ["list", "events", "search", "event"]);
+  const calls = [];
+  useHost({ device_read: async json => (calls.push(JSON.parse(json)), [JSON.stringify({ calendars: [], notAllowed: 0, truncated: false, notes: [] }), []]) });
+  await m.calendar.list({});
+  assert.deepEqual(calls, [{ ext: "cal", path: "/device/calendar", args: { op: "list" } }]);
+  useHost({});
+});
+
+test("device_mock_keeps_real_builders", async () => {
+  installFakeHost();
+  const { pidroidMock, DeviceError } = await bundleAndImport(
+    'export { pidroidMock } from "./src/ext-test.ts";\nexport { DeviceError } from "./src/pidroid/device.ts";\n',
+    "mock.ts",
+  );
+  const device = pidroidMock("device", "x");
+  assert.deepEqual(Object.keys(device), ["ext", "share", "notify", "open", "calendar"]);
+  const events = device.calendar.events;
+  // The op is a spy; its builder and schemas are the real ones.
+  assert.equal(typeof events.mock, "object");
+  assert.equal(events.request.mock, undefined);
+  assert.deepEqual(events.request({ from: "a", to: "b" }), { verb: "read", path: "/device/calendar", args: { from: "a", op: "events", to: "b" } });
+  assert.deepEqual(device.share.request({ text: "t" }), { verb: "call", path: "/device/share", args: { op: "share", text: "t" } });
+  assert.deepEqual(events.schema.required, ["events", "truncated", "notes"]);
+  assert.equal(events.toolSchema.oneOf.length, 2);
+  // Minimal valid values; `event` rejects, as a calendar the test never allowed would.
+  assert.deepEqual(await device.share({ text: "t" }), { shown: "activity" });
+  assert.deepEqual(await device.calendar.list({}), { calendars: [], notAllowed: 0, truncated: false, notes: [] });
+  assert.deepEqual(await events({ from: "a", to: "b" }), { events: [], truncated: false, notes: [] });
+  assert.deepEqual(await device.calendar.search({ query: "q" }), { events: [], truncated: false, notes: [] });
+  const e = await device.calendar.event({ calendarId: "1", eventId: "2", begin: "b" }).then(
+    () => assert.fail("resolved"),
+    e => e,
+  );
+  assert.ok(e instanceof DeviceError);
+  assert.deepEqual(e.data, { code: "device_error", detail: "mock" });
+  assert.deepEqual(events.mock.calls, [[{ from: "a", to: "b" }]]);
+});
+
 test("import_outside_builtins_fails", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-outside-"));
   fs.mkdirSync(path.join(dir, "src"));

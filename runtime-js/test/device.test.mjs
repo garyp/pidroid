@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { compile } from "@earendil-works/pi-schema";
+import { formats } from "@earendil-works/pi-schema/formats";
 import { pidroidModules } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
@@ -71,40 +73,187 @@ function callContext(lease) {
   return context;
 }
 
-/** Answers `device_call` with `answer(args)` (a value, or a thrown host error), recording each call's arguments. */
+/**
+ * Answers `device_call` and `device_read` with `answer(args)` (a value, or a thrown host error), recording each call
+ * as `{fn, ...args}`.
+ */
 function deviceHost(answer) {
   const calls = [];
-  useHost({
-    device_call: async json => {
-      const args = JSON.parse(json);
-      calls.push(args);
-      return [JSON.stringify(await answer(args)), []];
-    },
-  });
+  const answering = fn => async json => {
+    const args = JSON.parse(json);
+    calls.push({ fn, ...args });
+    return [JSON.stringify(await answer(args)), []];
+  };
+  useHost({ device_call: answering("device_call"), device_read: answering("device_read") });
   return calls;
 }
 
-test("wrappers_send_path_and_sorted_args", async () => {
+/** `calls` without their abort ids (each the call's own, `hostCallUntil`), checking each is a string. */
+function withoutAbortIds(calls) {
+  return calls.map(({ abortId, ...rest }) => {
+    if (abortId !== undefined) assert.equal(typeof abortId, "string");
+    return rest;
+  });
+}
+
+test("signatures unchanged", async () => {
   const calls = deviceHost(() => ({ shown: "activity" }));
   const device = m.bindDevice("ext1");
   const context = callContext("lease-1");
-  assert.deepEqual(await device.share({ text: "hi", title: "T" }, context), { shown: "activity" });
+  assert.deepEqual(await device.share({ text: "t" }, context), { shown: "activity" });
+  assert.deepEqual(await device.share({ path: "/files/a.txt" }), { shown: "activity" });
   assert.deepEqual(await device.notify({ title: "t", text: "x", conversationId: "2" }), { shown: "activity" });
   assert.deepEqual(await device.open({ url: "mailto:a@b" }, context), { shown: "activity" });
-  // The abort id is the call's own (`hostCallUntil`); everything else is the request.
-  for (const c of calls) {
-    if (c.abortId !== undefined) {
-      assert.equal(typeof c.abortId, "string");
-      delete c.abortId;
-    }
-  }
-  assert.deepEqual(calls, [
-    { ext: "ext1", call: "lease-1", path: "/device/share", args: { op: "share", text: "hi", title: "T" } },
-    { ext: "ext1", path: "/device/notify", args: { conversationId: "2", op: "post", text: "x", title: "t" } },
-    { ext: "ext1", call: "lease-1", path: "/device/open", args: { op: "open", url: "mailto:a@b" } },
+  assert.deepEqual(withoutAbortIds(calls), [
+    { fn: "device_call", ext: "ext1", call: "lease-1", path: "/device/share", args: { op: "share", text: "t" } },
+    { fn: "device_call", ext: "ext1", path: "/device/share", args: { op: "share", path: "/files/a.txt" } },
+    { fn: "device_call", ext: "ext1", path: "/device/notify", args: { conversationId: "2", op: "post", text: "x", title: "t" } },
+    { fn: "device_call", ext: "ext1", call: "lease-1", path: "/device/open", args: { op: "open", url: "mailto:a@b" } },
   ]);
   // Keys sorted, as Rust stores the request (P3).
-  assert.deepEqual(Object.keys(calls[1].args), ["conversationId", "op", "text", "title"]);
+  assert.deepEqual(Object.keys(calls[2].args), ["conversationId", "op", "text", "title"]);
+  useHost({});
+});
+
+test("ops route by verb", async () => {
+  const events = { events: [], truncated: false, notes: [] };
+  const calls = deviceHost(() => events);
+  const device = m.bindDevice("ext1");
+  const context = callContext("lease-2");
+  const from = "2027-01-01T00:00:00Z";
+  const to = "2027-01-08T00:00:00Z";
+  assert.deepEqual(await device.calendar.events({ to, from, calendars: ["2"] }, context), events);
+  await device.share({ text: "t" }, context);
+  assert.deepEqual(withoutAbortIds(calls), [
+    { fn: "device_read", ext: "ext1", call: "lease-2", path: "/device/calendar", args: { calendars: ["2"], from, op: "events", to } },
+    { fn: "device_call", ext: "ext1", call: "lease-2", path: "/device/share", args: { op: "share", text: "t" } },
+  ]);
+  assert.deepEqual(Object.keys(calls[0].args), ["calendars", "from", "op", "to"]);
+  // Every calendar op reads; the source's ops are one object.
+  assert.deepEqual(Object.keys(device.calendar), ["list", "events", "search", "event"]);
+  calls.length = 0;
+  await device.calendar.list({});
+  await device.calendar.search({ query: "standup" });
+  await device.calendar.event({ calendarId: "2", eventId: "7:1", begin: from });
+  assert.deepEqual(
+    calls.map(c => [c.fn, c.path, c.args.op]),
+    [
+      ["device_read", "/device/calendar", "list"],
+      ["device_read", "/device/calendar", "search"],
+      ["device_read", "/device/calendar", "event"],
+    ],
+  );
+  useHost({});
+});
+
+test("request builders", () => {
+  const device = m.bindDevice("ext1");
+  assert.deepEqual(device.calendar.events.request({ from: "a", to: "b" }), {
+    verb: "read",
+    path: "/device/calendar",
+    args: { from: "a", op: "events", to: "b" },
+  });
+  assert.deepEqual(device.notify.request({ title: "t", text: "x" }), {
+    verb: "call",
+    path: "/device/notify",
+    args: { op: "post", text: "x", title: "t" },
+  });
+  assert.deepEqual(device.open.request({ url: "https://a.example/" }), {
+    verb: "call",
+    path: "/device/open",
+    args: { op: "open", url: "https://a.example/" },
+  });
+  // A builder makes no host call and needs no extension: the same functions on every binding.
+  assert.deepEqual(m.bindDevice("other").calendar.event.request({ calendarId: "2", eventId: "e", begin: "b" }), {
+    verb: "read",
+    path: "/device/calendar",
+    args: { begin: "b", calendarId: "2", eventId: "e", op: "event" },
+  });
+});
+
+/** `schema` compiled exactly as Durable compiles a tool's `structuredOutputSchema` (`harness/tool.js`, preflight H19). */
+function durableValidator(schema) {
+  return compile(schema, { formats, unresolvedRefs: "reject" });
+}
+
+/** The golden calendar fixture (core/schema/device/calendar/fixtures/mapped.json): named Events and Calendars. */
+const mapped = JSON.parse(
+  fs.readFileSync(new URL("../../core/schema/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
+);
+
+test("toolSchema accepts value and error", () => {
+  const device = m.bindDevice("ext1");
+  const events = durableValidator(device.calendar.events.toolSchema);
+  assert.ok(events.check({ events: [], truncated: false, notes: [] }));
+  assert.ok(events.check({ error: { code: "rate_limited", source: "/device/calendar", retryAfterMs: 1 } }));
+  assert.ok(!events.check({ events: "x" }));
+  assert.ok(!events.check({ error: { code: "rate_limited", source: "/device/calendar" } }), "retryAfterMs is required");
+  assert.ok(!events.check({ error: { code: "no_such_code" } }));
+  // Every fixture event, wrapped as an events result (T7 re-runs this when the fixture changes).
+  const fixtureEvents = Object.entries(mapped).filter(([, v]) => v["@type"] === "Event");
+  assert.ok(fixtureEvents.length >= 10, `${fixtureEvents.length} fixture events`);
+  for (const [name, event] of fixtureEvents) {
+    assert.ok(events.check({ events: [event], truncated: false, notes: [] }), `${name}: ${JSON.stringify(events.errors({ events: [event], truncated: false, notes: [] }))}`);
+    assert.ok(durableValidator(device.calendar.event.toolSchema).check({ event }), name);
+  }
+  // The schema is the result's, without the error branch; the calendars validate as a list result.
+  const calendars = Object.values(mapped).filter(v => v["@type"] !== "Event");
+  assert.ok(durableValidator(device.calendar.list.schema).check({ calendars, notAllowed: 0, truncated: false, notes: [] }));
+  assert.ok(!durableValidator(device.calendar.list.schema).check({ error: { code: "device_error", detail: "x" } }));
+  assert.ok(durableValidator(device.share.toolSchema).check({ shown: "activity" }));
+  assert.ok(durableValidator(device.share.toolSchema).check({ error: { code: "device_error", detail: "x" } }));
+  assert.ok(!durableValidator(device.share.toolSchema).check({ shown: "x" }));
+  // Shared by every extension's binding, so frozen all the way down.
+  const events0 = device.calendar.events.toolSchema;
+  assert.equal(events0, m.bindDevice("other").calendar.events.toolSchema);
+  assert.ok(Object.isFrozen(events0) && Object.isFrozen(events0.oneOf[0].properties.events.items));
+  assert.throws(() => {
+    "use strict";
+    events0.oneOf[0].required.push("x");
+  }, TypeError);
+  // Every op's schemas are self-contained: no reference, base URI or dialect left for Durable to resolve (H19).
+  const ops = [device.share, device.notify, device.open, ...Object.values(device.calendar)];
+  for (const op of ops) {
+    for (const schema of [op.schema, op.toolSchema]) {
+      assert.doesNotMatch(JSON.stringify(schema), /"\$(ref|id|schema|defs|dynamicRef|anchor)"/);
+    }
+  }
+});
+
+test("each error code passes the error branch", () => {
+  const share = durableValidator(m.bindDevice("e").share.toolSchema);
+  for (const error of [
+    { code: "capability_required", verb: "call", path: "/device/share" },
+    { code: "capability_denied", verb: "read", path: "/device/calendar/2" },
+    { code: "none_allowed", items: ["2"] },
+    { code: "permission_off", source: "/device/calendar", permission: "android.permission.READ_CALENDAR" },
+    { code: "rate_limited", source: "/device/notify", retryAfterMs: 1200 },
+    { code: "invalid_args", arg: "from", rule: "required" },
+    { code: "unsupported", source: "/device/calendar" },
+    { code: "device_error", detail: "x" },
+  ]) {
+    assert.ok(share.check({ error }), error.code);
+    const { code, ...fields } = error;
+    for (const field of Object.keys(fields)) {
+      const missing = { ...error };
+      delete missing[field];
+      assert.ok(!share.check({ error: missing }), `${code} without ${field}`);
+    }
+  }
+});
+
+test("typed errors", async () => {
+  deviceHost(() => {
+    throw new Error('DeviceError {"code":"none_allowed","items":["5"]}');
+  });
+  const device = m.bindDevice("device");
+  const e = await device.calendar.events({ from: "a", to: "b", calendars: ["5"] }).then(
+    () => assert.fail("resolved"),
+    e => e,
+  );
+  assert.ok(e instanceof m.DeviceError);
+  assert.equal(e.code, "none_allowed");
+  assert.deepEqual(e.data, { code: "none_allowed", items: ["5"] });
   useHost({});
 });
 

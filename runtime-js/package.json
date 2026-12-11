@@ -9,7 +9,7 @@
     "intl-audit": "node scripts/intl-audit.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.mjs\"",
-    "gen:types": "node scripts/gen-types.mjs",
+    "gen:types": "node scripts/gen-types.mjs && node scripts/gen-device-sources.mjs",
     "gen:builtins": "node scripts/gen-builtins.mjs"
   },
   "dependencies": {

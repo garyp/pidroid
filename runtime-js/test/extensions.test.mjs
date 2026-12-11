@@ -194,7 +194,7 @@ test("import_map_matches_the_bundle_namespaces", async () => {
   });
   assert.deepEqual(map.pidroid, {
     surface: ["ext", "update", "apply"],
-    device: ["ext", "share", "notify", "open"],
+    device: ["ext", "share", "notify", "open", "calendar"],
     html: ["ext", "toText"],
   });
   // The bundle's `virtualModules` serves exactly these specs.

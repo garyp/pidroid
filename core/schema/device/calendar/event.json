@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CalendarEventResult",
   "$comment": "/device/calendar event: one occurrence with its participants, alerts and extended properties. Its calendarIds must name the call's calendar (P9).",
   "type": "object",
   "properties": {

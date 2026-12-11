@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shown",
   "$comment": "share, notify and open (P32). It describes, it does not filter: other properties pass unchanged (owner decision 15, preflight H6).",
   "type": "object",
   "properties": {

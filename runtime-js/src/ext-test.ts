@@ -10,7 +10,7 @@
 // `./providers/faux` (pi-ai README "Faux Provider for Tests").
 import * as piAiModels from "@earendil-works/pi-ai/models";
 import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
-import { bind as bindDevice } from "./pidroid/device.ts";
+import { bind as bindDevice, DeviceError } from "./pidroid/device.ts";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
 import { expect, vi } from "./expect.ts";
@@ -78,35 +78,68 @@ export const testModules: Record<string, object> = Object.freeze({
 
 const mocks = new Map<string, object>();
 
+/** What each mocked `pidroid:device` op settles with: a minimal valid value, or (`event`) a typed refusal. */
+const DEVICE_MOCK_RESULTS: Record<string, () => Promise<unknown>> = {
+  share: async () => ({ shown: "activity" }),
+  notify: async () => ({ shown: "activity" }),
+  open: async () => ({ shown: "activity" }),
+  "calendar.list": async () => ({ calendars: [], notAllowed: 0, truncated: false, notes: [] }),
+  "calendar.events": async () => ({ events: [], truncated: false, notes: [] }),
+  "calendar.search": async () => ({ events: [], truncated: false, notes: [] }),
+  "calendar.event": async () => {
+    throw new DeviceError({ code: "device_error", detail: "mock" });
+  },
+};
+
+/** `real`'s op `name` as a `vi.fn` settling as `DEVICE_MOCK_RESULTS` says, keeping its real `request`, `schema` and
+ * `toolSchema`. */
+function mockDeviceOp(name: string, real: { request: unknown; schema: unknown; toolSchema: unknown }): object {
+  const result = DEVICE_MOCK_RESULTS[name];
+  if (result === undefined) throw new Error(`pidroid:device ${name} has no mock result`);
+  return Object.assign(vi.fn(result), { request: real.request, schema: real.schema, toolSchema: real.toolSchema });
+}
+
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ shown: "activity" }` (device), `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html).
+ * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html). A device op settles as `DEVICE_MOCK_RESULTS` says
+ * and keeps its real `request`, `schema` and `toolSchema`; a source of several ops (`calendar`) is an object of them.
  */
 export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
-  let real: object;
-  let result: () => object;
+  let mock: object;
   switch (module) {
     case "surface":
-      [real, result] = [bindSurface(ext), () => ({ updated: 0 })];
+      mock = mockAll(bindSurface(ext), ext, () => ({ updated: 0 }));
       break;
     case "device":
-      [real, result] = [bindDevice(ext), () => ({ shown: "activity" })];
+      mock = Object.fromEntries(
+        Object.entries(bindDevice(ext)).map(([k, v]) => [
+          k,
+          k === "ext"
+            ? ext
+            : typeof v === "function"
+              ? mockDeviceOp(k, v)
+              : Object.freeze(Object.fromEntries(Object.entries(v).map(([op, f]) => [op, mockDeviceOp(`${k}.${op}`, f)]))),
+        ]),
+      );
       break;
     case "html":
-      [real, result] = [bindHtml(ext), () => ({ text: "", cut: false })];
+      mock = mockAll(bindHtml(ext), ext, () => ({ text: "", cut: false }));
       break;
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);
   }
-  const mock = Object.freeze(
-    Object.fromEntries(Object.keys(real).map(k => [k, k === "ext" ? ext : vi.fn(async () => result())])),
-  );
-  mocks.set(key, mock);
-  return mock;
+  const frozen = Object.freeze(mock);
+  mocks.set(key, frozen);
+  return frozen;
+}
+
+/** `real`'s keys: `ext`, and a `vi.fn` per function resolving `result()`. */
+function mockAll(real: object, ext: string, result: () => object): object {
+  return Object.fromEntries(Object.keys(real).map(k => [k, k === "ext" ? ext : vi.fn(async () => result())]));
 }
 
 /** `fn()` raced against `ms`; rejects `timed out after <ms> ms`. */

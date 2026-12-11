@@ -1,24 +1,28 @@
-// `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15; Phase 6a Task 4): device actions over the Rust
-// `device_call` host function, on the declared sources (`core/schema/device-sources.json`). Each wrapper sends
-// `{ext, call?, abortId?, path, args}`: `path` the source root, `args` the op's arguments with `op` naming the op
-// (B18), keys sorted as Rust stores the request (`deviceRequest`, P3).
+// `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15; Phase 6a Task 4; Phase 6b Task 4): the typed wrappers of
+// the declared device sources (`core/schema/device-sources.json`), generated into `../generated/device-sources.ts`
+// (`npm run gen:types`) and bound here to the extension's name. Each op sends `{ext, call?, abortId?, path, args}` to
+// `device_read` (a `read` op) or `device_call` (a `call` op): `path` the source root, `args` the op's arguments with
+// `op` naming the op (B18), keys sorted as Rust stores the request (`deviceRequest`, P3).
 // `share` hands a VFS file (under /files, /workspace or /inbox, at most 64 MiB) or a text (at most 100 KB) to
 // Android's share sheet; `notify` posts an agent notification ("From the agent"; tapping it opens `conversationId`);
-// `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `call /device/open` asks by default).
-// Rust validates the arguments, authorizes the request (`call /device/share` asks by default and only once at a time;
-// `call /device/notify` is allowed, at most 20 per hour) and, for a file, `read /fs/<mount>/…` on its path. While the
+// `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `call /device/open` asks by default);
+// `calendar.list`, `.events`, `.search` and `.event` read the calendars the user picked, as JSCalendar data.
+// Rust validates the arguments, authorizes the request and checks the reply against the op's result schema. While the
 // app is in the background, Android lets no app start an activity, so a share becomes a notification the user taps:
-// `shown` says which. A refusal or failure rejects with a typed `DeviceError` (B46, P29), never a sentence. Each
-// built-in imports its own instance (build-plugin.mjs).
-import type { Context } from "@earendil-works/chord/context";
-import type { JsonObject } from "@earendil-works/pi-ai";
+// `shown` says which. A refusal or failure rejects with a typed `DeviceError` (B46, P29), never a sentence: e.g. a
+// 21st notification in an hour is `rate_limited`, and a link no app opens is `device_error` with `detail`
+// `No app on this device can open <scheme>: links.`. Inside a tool call, pass its `context` so the user's
+// `Allow once` on that call covers the op (ruling O9). Each built-in imports its own instance (build-plugin.mjs).
 import { callOf, deviceRequest } from "../approvals.ts";
+import { bindSources, type DeviceInvoke } from "../generated/device-sources.ts";
 import { hostCallUntil } from "../host.ts";
 
-/** How a device action reached the user (`core/schema/device/shown.json`). */
-export type Shown = { shown: "activity" | "notification" };
+export type * from "../generated/device-sources.ts";
 
-/** The fields of a typed device error (Rust `device::result::DeviceError`, B46): `code` and its fields. */
+/**
+ * The fields of a typed device error (Rust `device::result::DeviceError`, B46): `code` and its fields. Its JSON Schema
+ * is `core/schema/device/error.json` (`DEVICE_ERROR_SCHEMA`, the error branch of each op's `toolSchema`).
+ */
 export type DeviceErrorData =
   | { code: "capability_required"; verb: string; path: string }
   | { code: "capability_denied"; verb: string; path: string }
@@ -62,36 +66,15 @@ function typed(e: unknown): unknown {
   return typeof code === "string" ? new DeviceError(data as DeviceErrorData) : e;
 }
 
-export function bind(ext: string): {
-  /** The extension this instance is bound to. */
-  readonly ext: string;
-  /**
-   * Opens the share sheet for the file at absolute VFS `path`, or for `text` (with an optional `title`). Inside a tool
-   * call, pass its `context` so the user's `Allow once` on that call covers the share (ruling O9). A refusal rejects
-   * with a `DeviceError` (`capability_required`, `capability_denied`, `invalid_args`, …).
-   */
-  share(args: { path: string } | { text: string; title?: string }, context?: Context): Promise<Shown>;
-  /**
-   * Posts an agent notification. `title` ≤ 100 characters and not starting "PiDroid"; `text` ≤ 1,000 characters;
-   * tapping it opens conversation `conversationId` (a decimal Durable conversation id, as Rust's
-   * `valid_conversation_id` checks), or the Inbox without one. More than 20 an hour rejects with a `rate_limited`
-   * `DeviceError`.
-   */
-  notify(args: { title: string; text: string; conversationId?: string }, context?: Context): Promise<Shown>;
-  /**
-   * Opens `url` (an absolute URI of any scheme, at most 8 KiB) in another app. The card shows the exact URI; pass the
-   * tool call's `context` so `Allow once` covers it. "No app opens it" rejects with a `device_error` `DeviceError`
-   * whose `detail` is `No app on this device can open <scheme>: links.`
-   */
-  open(args: { url: string }, context?: Context): Promise<Shown>;
-} {
-  const call = async (source: string, op: string, args: JsonObject, context: Context | undefined): Promise<Shown> => {
+/** The wrappers of every declared source, bound to extension `ext` (P3: `share`, `notify`, `open`, `calendar`). */
+export function bind(ext: string): { readonly ext: string } & ReturnType<typeof bindSources> {
+  const invoke: DeviceInvoke = async (verb, path, op, args, context) => {
     const id = context === undefined ? undefined : callOf(context);
-    const request = deviceRequest("call", source, op, args);
+    const request = deviceRequest(verb, path, op, args);
     try {
       // A request that asks on the call's card waits for the answer; aborting the call stops waiting.
-      return await hostCallUntil<Shown>(
-        "device_call",
+      return await hostCallUntil<unknown>(
+        verb === "read" ? "device_read" : "device_call",
         { ext, ...(id === undefined ? {} : { call: id }), path: request.path, args: request.args },
         context?.abortSignal,
       );
@@ -99,10 +82,5 @@ export function bind(ext: string): {
       throw typed(e);
     }
   };
-  return {
-    ext,
-    share: (args, context) => call("/device/share", "share", args, context),
-    notify: (args, context) => call("/device/notify", "post", args, context),
-    open: (args, context) => call("/device/open", "open", args, context),
-  };
+  return { ext, ...bindSources(invoke) };
 }
