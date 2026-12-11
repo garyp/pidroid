@@ -9,6 +9,11 @@
 mod audit;
 mod schema;
 
+/// The `policy.db` schema version this build reads and writes.
+pub fn schema_version() -> i64 {
+    schema::VERSION
+}
+
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;

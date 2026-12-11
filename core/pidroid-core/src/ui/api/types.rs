@@ -864,6 +864,36 @@ pub struct UiExportFile {
     pub bytes: i64,
 }
 
+/// What the build and the phone are, for Settings → Diagnostics and the bug report's
+/// `manifest.json` (`build`): one source ([`crate::ui::debug_info::collect`]), so the two cannot
+/// drift apart. Nothing secret, nothing of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDebugInfo {
+    /// The app's `versionName` (the host's).
+    pub app_version_name: String,
+    /// The app's `versionCode` (the host's).
+    pub app_version_code: i64,
+    /// The core's crate version.
+    pub core_version: String,
+    /// The build's commit (`<40 hex>`, `-dirty` appended when tracked files differed, or
+    /// `unknown`), set by `build.rs`.
+    pub git_commit: String,
+    /// The SHA-256 of the bundled runtime resources (the JS runtime's build), lowercase hex.
+    pub runtime_build: String,
+    /// The bundled packages' versions and import-map hash (`ext::api_stamp`).
+    pub api_stamp: String,
+    /// Pi Durable's stored schema version (`harness.db`); `None` before the first start.
+    pub harness_schema: Option<i64>,
+    /// `policy.db`'s schema version this build reads and writes.
+    pub policy_schema: i64,
+    /// `surfaces.db`'s schema version this build reads and writes.
+    pub surfaces_schema: i64,
+    /// The operating system, as the UI reports it.
+    pub platform: String,
+    /// The core's target (`<os>-<arch>`).
+    pub target: String,
+}
+
 /// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
 /// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);

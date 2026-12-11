@@ -538,15 +538,16 @@ class PidroidHostApi {
 
   /// Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
   /// through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
-  /// when no activity of the app is resumed.
-  Future<void> shareFile(String path, String mime) async {
+  /// when no activity of the app is resumed. [subject] (if any) is the chooser's
+  /// `EXTRA_SUBJECT`, cut to 200 characters.
+  Future<void> shareFile(String path, String mime, String? subject) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.shareFile$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(
       pigeonVar_channelName,
       pigeonChannelCodec,
       binaryMessenger: pigeonVar_binaryMessenger,
     );
-    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[path, mime]);
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[path, mime, subject]);
     final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
     _extractReplyValueOrThrow(
         pigeonVar_replyList,

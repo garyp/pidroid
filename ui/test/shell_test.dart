@@ -486,6 +486,41 @@ void main() {
       expect(find.byType(SnackBar), findsNothing);
     });
 
+    testWidgets('bug_report_menu_confirms_then_shares', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export for a bug report'), findsOneWidget);
+      await tester.tap(find.text('Export for a bug report'));
+      await tester.pumpAndSettle();
+      // The confirmation says what the file holds, and nothing is built before it.
+      expect(find.textContaining('full conversation'), findsOneWidget);
+      expect(find.textContaining('anything tools returned'), findsOneWidget);
+      expect(find.textContaining('people you trust'), findsOneWidget);
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport')),
+        isEmpty,
+      );
+      // Cancel exports nothing.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport')),
+        isEmpty,
+      );
+      expect(host.calls.where((c) => c.startsWith('shareFile')), isEmpty);
+      await choose(tester, 'Export for a bug report');
+      await tester.tap(find.text('Export'));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport(')),
+        hasLength(1),
+      );
+      expect(host.calls.last, startsWith('shareFile('));
+      expect(host.calls.last, contains('bug report.zip, application/zip'));
+      expect(host.calls.last, contains('subject: PiDroid bug report: '));
+    });
+
     testWidgets('export_error_snackbar', (tester) async {
       final (gateway, host) = await onChat(tester);
       // Rust refuses the export: its message, and the host is never asked.

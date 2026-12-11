@@ -560,7 +560,7 @@ void main() {
         service: true,
         alarmAtMs: 1764200000000,
       );
-    await pumpPage(tester, DiagnosticsPage(gateway: gateway));
+    await pumpPage(tester, DiagnosticsPage(gateway: gateway, host: FakeHost()));
     expect(find.text('failed'), findsOneWidget);
     expect(find.text('egress: refused'), findsOneWidget);
     expect(find.text('812 ms'), findsOneWidget);
@@ -570,6 +570,38 @@ void main() {
     expect(find.text('running'), findsOneWidget);
     expect(find.text('Off'), findsOneWidget);
     expect(find.text('None'), findsOneWidget);
+  });
+
+  testWidgets('diagnostics_shows_build_facts', (tester) async {
+    final gateway = FakeGateway()
+      ..nextDebugInfo = UiDebugInfo(
+        appVersionName: '1.4.0',
+        appVersionCode: 14,
+        coreVersion: '0.9.1',
+        gitCommit: 'abc123def4567890abc123def4567890abc12345-dirty',
+        runtimeBuild: 'feedbeef',
+        apiStamp: 'pi-durable 1.8.0',
+        harnessSchema: 3,
+        policySchema: 10,
+        surfacesSchema: 2,
+        platform: 'android 16',
+        target: 'android-aarch64',
+      );
+    await pumpPage(tester, DiagnosticsPage(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    expect(find.text('1.4.0 (14)'), findsOneWidget);
+    expect(find.text('0.9.1'), findsOneWidget);
+    expect(
+      find.text('abc123def4567890abc123def4567890abc12345-dirty'),
+      findsOneWidget,
+    );
+    expect(find.text('feedbeef'), findsOneWidget);
+    expect(find.text('pi-durable 1.8.0'), findsOneWidget);
+    expect(find.text('Durable 3, policy 10, surfaces 2'), findsOneWidget);
+    expect(find.text('android 16'), findsOneWidget);
+    expect(find.text('android-aarch64'), findsOneWidget);
+    // The same call carries the host's version to the core.
+    expect(gateway.calls.any((c) => c.startsWith('debugInfo(')), isTrue);
   });
 
   testWidgets('settings_lists_sections', (tester) async {

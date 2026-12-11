@@ -16,6 +16,7 @@ import 'conversation/model_picker.dart'
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
 import 'host.dart';
+import 'host_facts.dart';
 import 'inbox/inbox_page.dart';
 import 'settings/backup_page.dart';
 import 'settings/settings_page.dart';
@@ -69,6 +70,15 @@ String sendFailure(Object e) => switch (e) {
 
 /// The type of a conversation's Markdown export (the host saves no other).
 const markdownMime = 'text/markdown';
+
+/// The type of a conversation's bug report.
+const bugReportMime = 'application/zip';
+
+/// What the bug report's confirmation says about the file.
+const bugReportNote =
+    'This file contains the full conversation as raw data, including anything tools '
+    'returned. Saved keys and sign-ins are left out, but anything typed into the '
+    'conversation is not. Share it only with people you trust.';
 
 /// Now in the phone's local time as `yyyy-mm-dd hh:mm` (a Markdown export's time).
 String exportedAt([DateTime? at]) {
@@ -461,6 +471,53 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
+  /// The conversation menu's Export for a bug report: after the user confirms what the file
+  /// holds, Rust builds the `.zip` of the conversation's stored rows and the host shows the
+  /// share chooser for it, its subject `PiDroid bug report: <title>`.
+  Future<void> _shareBugReport(String conversation) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Export for a bug report'),
+        content: const Text(bugReportNote),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Export'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final facts = await hostFacts(widget.host);
+      final file = await _gateway.exportBugReport(
+        conversation,
+        exportedAt(),
+        versionName: facts.versionName,
+        versionCode: facts.versionCode,
+        platform: facts.platform,
+      );
+      final title =
+          _conversations
+              .where((m) => m.id == conversation)
+              .firstOrNull
+              ?.title ??
+          '';
+      await widget.host.shareFile(
+        file.path,
+        bugReportMime,
+        subject: 'PiDroid bug report: ${title.isEmpty ? 'Untitled' : title}',
+      );
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
   /// A failed export's snackbar: a [UiError] as [sendFailure] words it (Rust's own texts
   /// shown, a runtime error's never), a host error's message unless the user cancelled.
   void _exportFailed(Object e) => switch (e) {
@@ -482,12 +539,17 @@ class _PidroidShellState extends State<PidroidShell> {
         onSelected: (item) => switch (item) {
           'share' => _shareMarkdown(current),
           'save' => _saveMarkdown(current),
+          'bug' => _shareBugReport(current),
           _ => null,
         },
         itemBuilder: (_) => running
             ? const [
                 PopupMenuItem(value: 'share', child: Text('Share as Markdown')),
                 PopupMenuItem(value: 'save', child: Text('Save as Markdown…')),
+                PopupMenuItem(
+                  value: 'bug',
+                  child: Text('Export for a bug report'),
+                ),
               ]
             : const [PopupMenuItem(enabled: false, child: Text('Starting…'))],
       ),

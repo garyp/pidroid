@@ -98,6 +98,28 @@ abstract interface class Gateway {
   /// is over 8 MiB as Markdown`).
   Future<UiExportFile> exportMarkdown(String conversationId, String exportedAt);
 
+  /// Conversation [conversationId] as a bug report: a `.zip` of its stored rows as raw JSON
+  /// Lines, with every saved key's value replaced by `[redacted]`, staged like
+  /// [exportMarkdown]'s file for `Host.shareFile`. [exportedAt] as there; [versionName],
+  /// [versionCode] and [platform] go in its manifest. Throws [UiError] (`not_running`,
+  /// `invalid`, `limit`: over 64 MiB compressed).
+  Future<UiExportFile> exportBugReport(
+    String conversationId,
+    String exportedAt, {
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  });
+
+  /// The build's and the phone's debug facts (Settings → Diagnostics; the bug report's
+  /// manifest `build` holds the same). Nothing secret. Throws [UiError] while the core is not
+  /// attached.
+  UiDebugInfo debugInfo({
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  });
+
   /// The skills as Settings → Skills lists them (plan 2d): name, description, source and
   /// state. The composer's picker offers those whose state is `on`. Names and descriptions are
   /// untrusted plain text: never Markdown.

@@ -26,6 +26,11 @@ const MAX_NAME_TITLE_CHARS: usize = 60;
 /// as one space, trimmed of spaces and dots, cut to 60 characters (and trimmed again);
 /// `Conversation` when nothing is left; then ` <date>.md`.
 pub fn export_file_name(title: &str, date: &str) -> String {
+    format!("{} {date}.md", name_title(title))
+}
+
+/// The cleaned title [`export_file_name`] builds on (also the bug report's file name).
+pub(crate) fn name_title(title: &str) -> String {
     let mut cleaned = String::with_capacity(title.len());
     let mut space = false;
     for c in title.chars() {
@@ -48,12 +53,11 @@ pub fn export_file_name(title: &str, date: &str) -> String {
     let trim = |s: &str| s.trim_matches(|c| c == ' ' || c == '.').to_owned();
     let cut: String = trim(&cleaned).chars().take(MAX_NAME_TITLE_CHARS).collect();
     let name = trim(&cut);
-    let name = if name.is_empty() {
-        "Conversation"
+    if name.is_empty() {
+        "Conversation".to_owned()
     } else {
-        name.as_str()
-    };
-    format!("{name} {date}.md")
+        name
+    }
 }
 
 /// Whether `at` is `yyyy-mm-dd hh:mm` (ASCII digits).
@@ -68,9 +72,8 @@ pub(crate) fn valid_exported_at(at: &str) -> bool {
         })
 }
 
-/// Empties `staging` (creating it) and writes `markdown` there as `name`; the file's path.
-/// Blocking.
-pub(crate) fn stage(staging: &Path, name: &str, markdown: &str) -> Result<PathBuf, AppError> {
+/// Empties `staging` (creating it). Blocking.
+pub(crate) fn clear_staging(staging: &Path) -> Result<(), AppError> {
     let io = |what: &str, e: std::io::Error| {
         AppError::Failed(format!("Could not stage the export ({what}): {e}"))
     };
@@ -79,8 +82,15 @@ pub(crate) fn stage(staging: &Path, name: &str, markdown: &str) -> Result<PathBu
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io("clearing", e)),
     }
-    std::fs::create_dir_all(staging).map_err(|e| io("creating", e))?;
+    std::fs::create_dir_all(staging).map_err(|e| io("creating", e))
+}
+
+/// Empties `staging` (creating it) and writes `markdown` there as `name`; the file's path.
+/// Blocking.
+pub(crate) fn stage(staging: &Path, name: &str, markdown: &str) -> Result<PathBuf, AppError> {
+    clear_staging(staging)?;
     let path = staging.join(name);
-    std::fs::write(&path, markdown).map_err(|e| io("writing", e))?;
+    std::fs::write(&path, markdown)
+        .map_err(|e| AppError::Failed(format!("Could not stage the export (writing): {e}")))?;
     Ok(path)
 }

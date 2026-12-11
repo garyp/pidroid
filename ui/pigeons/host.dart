@@ -101,8 +101,9 @@ abstract class PidroidHostApi {
 
   /// Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
   /// through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
-  /// when no activity of the app is resumed.
-  void shareFile(String path, String mime);
+  /// when no activity of the app is resumed. [subject] (if any) is the chooser's
+  /// `EXTRA_SUBJECT`, cut to 200 characters.
+  void shareFile(String path, String mime, String? subject);
 
   /// Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
   /// default browser when none supports them, and starts `SignInService` (a short foreground

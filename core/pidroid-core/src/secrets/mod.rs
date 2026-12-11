@@ -434,6 +434,26 @@ impl SecretStore {
         Ok(out)
     }
 
+    /// Every secret value the store holds, as `(label, value)`: an API key, an OAuth sign-in's
+    /// access token and its refresh token (never the empty ones). The label names the secret
+    /// (`<name>`, `<name> (refresh token)`), never its value. For the bug report's redaction
+    /// ([`crate::ui::export_bug`]), which replaces these values wherever stored text holds them.
+    pub(crate) fn secret_values(&self) -> Result<Vec<(String, String)>, SecretError> {
+        let mut out = Vec::new();
+        for (name, entry) in file::read_entries(&self.path)? {
+            let e = self.open_entry(&name, &entry)?;
+            match &e.credential {
+                Credential::ApiKey { key } => out.push((name.clone(), key.to_string())),
+                Credential::Oauth(c) => {
+                    out.push((name.clone(), c.access.to_string()));
+                    out.push((format!("{name} (refresh token)"), c.refresh.to_string()));
+                }
+            }
+        }
+        out.retain(|(_, v)| !v.is_empty());
+        Ok(out)
+    }
+
     /// Test-only: [`Self::bindings_with_values`].
     #[cfg(feature = "test-hooks")]
     pub fn bindings_with_values_for_test(

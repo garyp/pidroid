@@ -178,6 +178,49 @@ class FakeGateway implements Gateway {
     String exportedAt,
   ) => _call('exportMarkdown($conversationId, $exportedAt)', nextExportFile);
 
+  /// What [exportBugReport] answers.
+  UiExportFile nextBugReport = const UiExportFile(
+    path: '/data/cache/export/Trip 2026-12-05 bug report.zip',
+    name: 'Trip 2026-12-05 bug report.zip',
+    bytes: 4200,
+  );
+
+  @override
+  Future<UiExportFile> exportBugReport(
+    String conversationId,
+    String exportedAt, {
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => _call(
+    'exportBugReport($conversationId, $exportedAt, $versionName, $versionCode)',
+    nextBugReport,
+  );
+
+  /// What [debugInfo] answers.
+  UiDebugInfo nextDebugInfo = UiDebugInfo(
+    appVersionName: '0.0.0',
+    appVersionCode: 1,
+    coreVersion: '0.0.0',
+    gitCommit: 'unknown',
+    runtimeBuild: '00',
+    apiStamp: '',
+    policySchema: 10,
+    surfacesSchema: 2,
+    platform: 'test',
+    target: 'linux-x86_64',
+  );
+
+  @override
+  UiDebugInfo debugInfo({
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) {
+    calls.add('debugInfo($versionName, $versionCode)');
+    return nextDebugInfo;
+  }
+
   /// What [promptTemplates] answers.
   List<UiTemplate> nextTemplates = const [];
 

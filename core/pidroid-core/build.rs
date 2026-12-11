@@ -7,6 +7,7 @@ fn main() {
     generate_wire_types();
     embed_resources();
     siwc_cfg();
+    git_commit();
 }
 
 /// Sign in with ChatGPT is compiled in only with `test-hooks` or a client id (Decision 17, F17):
@@ -76,4 +77,51 @@ fn typify_schema(schema: &str, out: &str) {
     let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join(out);
     std::fs::write(&out, code.to_string())
         .unwrap_or_else(|e| panic!("write {}: {e}", out.display()));
+}
+
+/// Sets `PIDROID_GIT_COMMIT` to the build's commit (`git rev-parse HEAD`, 40 hex digits, then
+/// `-dirty` when tracked files differ from it), or `unknown` when git, the repository or the
+/// commit is not there: the build never fails over it. The one source of the commit the bug
+/// report's `manifest.json` and Settings → Diagnostics show (`ui::debug_info`). A build script
+/// may set `PIDROID_GIT_COMMIT` itself (a source tarball without `.git`). Cargo reruns this when
+/// HEAD or the branch it names moves; a change to the working tree alone does not rerun it, so
+/// `-dirty` is as of the last run.
+fn git_commit() {
+    use std::process::Command;
+
+    println!("cargo:rerun-if-env-changed=PIDROID_GIT_COMMIT");
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let commit = match std::env::var("PIDROID_GIT_COMMIT") {
+        Ok(v) if !v.is_empty() => v,
+        _ => {
+            if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+                println!("cargo:rerun-if-changed={dir}/HEAD");
+                if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+                    println!("cargo:rerun-if-changed={dir}/{r}");
+                }
+            }
+            match git(&["rev-parse", "HEAD"]).filter(|h| !h.is_empty()) {
+                Some(head) => {
+                    let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
+                        .is_some_and(|s| !s.is_empty());
+                    if dirty {
+                        format!("{head}-dirty")
+                    } else {
+                        head
+                    }
+                }
+                None => "unknown".to_owned(),
+            }
+        }
+    };
+    println!("cargo:rustc-env=PIDROID_GIT_COMMIT={commit}");
 }

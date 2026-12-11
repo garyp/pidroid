@@ -146,6 +146,38 @@ Future<UiExportFile> exportMarkdown({
   exportedAt: exportedAt,
 );
 
+/// Conversation `conversation_id` as a bug report for Share: a `.zip` of its stored rows, secrets
+/// replaced by `[redacted]` ([`crate::app::App::export_bug_report`]), staged like
+/// [`export_markdown`]'s file. [exported_at] is the phone's local time, `yyyy-mm-dd hh:mm`;
+/// [version_name], [version_code] and [platform] are the host's, for the manifest. Errors:
+/// `not_running`, `invalid` (a bad id or time, an unknown conversation), `limit` (over 64 MiB
+/// compressed).
+Future<UiExportFile> exportBugReport({
+  required String conversationId,
+  required String exportedAt,
+  required String versionName,
+  required PlatformInt64 versionCode,
+  required String platform,
+}) => RustLib.instance.api.crateUiApiExportBugReport(
+  conversationId: conversationId,
+  exportedAt: exportedAt,
+  versionName: versionName,
+  versionCode: versionCode,
+  platform: platform,
+);
+
+/// The build's and the phone's debug facts for Settings → Diagnostics: the same
+/// [`crate::ui::debug_info::collect`] the bug report's manifest holds. Nothing secret.
+UiDebugInfo debugInfo({
+  required String versionName,
+  required PlatformInt64 versionCode,
+  required String platform,
+}) => RustLib.instance.api.crateUiApiDebugInfo(
+  versionName: versionName,
+  versionCode: versionCode,
+  platform: platform,
+);
+
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
 /// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits
 /// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a

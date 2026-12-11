@@ -375,9 +375,10 @@ interface PidroidHostApi {
   /**
    * Shows the share chooser for [path] (a staged export, `ExportFiles.staged`) as [mime],
    * through a `FileProvider` URI named by the file's name. Fails `Open PiDroid to share.`
-   * when no activity of the app is resumed.
+   * when no activity of the app is resumed. [subject] (if any) is the chooser's
+   * `EXTRA_SUBJECT`, cut to 200 characters.
    */
-  fun shareFile(path: String, mime: String)
+  fun shareFile(path: String, mime: String, subject: String?)
   /**
    * Opens the provider sign-in page [url] (a Rust-built authorize URL) in a Custom Tab, or the
    * default browser when none supports them, and starts `SignInService` (a short foreground
@@ -689,8 +690,9 @@ interface PidroidHostApi {
             val args = message as List<Any?>
             val pathArg = args[0] as String
             val mimeArg = args[1] as String
+            val subjectArg = args[2] as String?
             val wrapped: List<Any?> = try {
-              api.shareFile(pathArg, mimeArg)
+              api.shareFile(pathArg, mimeArg, subjectArg)
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

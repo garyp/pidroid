@@ -69,8 +69,9 @@ abstract interface class Host {
   Future<void> copyToTarget(String uri, String path);
 
   /// Shows the share chooser for [path] (a staged conversation export) as [mime]. Throws
-  /// [HostError] (`Open PiDroid to share.` when no activity is resumed).
-  Future<void> shareFile(String path, String mime);
+  /// [HostError] (`Open PiDroid to share.` when no activity is resumed). [subject] is the share
+  /// sheet's subject line (a mail's subject), if any.
+  Future<void> shareFile(String path, String mime, {String? subject});
 
   /// Opens the sign-in page [url] in a Custom Tab (the default browser without one) and starts
   /// the short foreground service that keeps the process alive meanwhile; [title] is the
@@ -204,8 +205,8 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
       _guard(() => _api.copyToTarget(uri, path));
 
   @override
-  Future<void> shareFile(String path, String mime) =>
-      _guard(() => _api.shareFile(path, mime));
+  Future<void> shareFile(String path, String mime, {String? subject}) =>
+      _guard(() => _api.shareFile(path, mime, subject));
 
   @override
   Future<void> openSignIn(String url, String title) =>

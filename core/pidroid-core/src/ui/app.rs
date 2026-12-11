@@ -37,6 +37,7 @@ use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush,
     EARLIER_PAGE, MAX_TITLE_BYTES,
 };
+use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
 
@@ -740,6 +741,91 @@ impl App {
         Ok(UiExportFile {
             path: path.to_string_lossy().into_owned(),
             name,
+            bytes,
+        })
+    }
+
+    /// Conversation `conversation` as one bug report for Share (the owner's request: the whole
+    /// conversation as unmodified raw data): a `.zip` of its stored rows
+    /// ([`export_bug::write`]), built here from the data directory's databases, never by the
+    /// runtime, with every saved secret's value replaced by `[redacted]`. `exported_at` is the
+    /// phone's local time (`yyyy-mm-dd hh:mm`, else [`AppError::Invalid`]); `context` is what the
+    /// host says of the build. At most [`export_bug::MAX_BUG_REPORT_BYTES`] compressed
+    /// ([`AppError::LimitExceeded`]). Staged as [`export_bug::bug_report_file_name`] in
+    /// [`AppConfig::export_staging`], which is emptied first. An unlisted conversation is
+    /// [`AppError::Invalid`]; [`AppError::NotRunning`] without an agent. Trusted UI only.
+    ///
+    /// [`AppConfig::export_staging`]: crate::app::AppConfig::export_staging
+    pub async fn export_bug_report(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+        context: super::debug_info::HostInfo,
+    ) -> Result<UiExportFile, AppError> {
+        check_conversation_id(conversation)?;
+        if !export_md::valid_exported_at(exported_at) {
+            return Err(AppError::Invalid(
+                "the export time is not yyyy-mm-dd hh:mm".into(),
+            ));
+        }
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let title = self
+            .watch_conversations()
+            .borrow()
+            .iter()
+            .find(|c| c.id == conversation)
+            .map(|c| c.title.clone())
+            .ok_or_else(|| AppError::Invalid("no such conversation".into()))?;
+        let (root, secrets) = {
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            let secrets = agent
+                .secrets()
+                .secret_values()
+                .map_err(|e| AppError::Failed(format!("Could not read the saved keys: {e}")))?;
+            (agent.data_root(), secrets)
+        };
+        let conversation = conversation.to_owned();
+        let exported_at = exported_at.to_owned();
+        let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
+        let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
+        let (path, bytes) = tokio::task::spawn_blocking(move || {
+            export_md::clear_staging(&staging)?;
+            let path = staging.join(&name);
+            let summary = export_bug::write(
+                &export_bug::BugReport {
+                    root: &root,
+                    conversation: &conversation,
+                    title: &title,
+                    context: &context,
+                    exported_at: &exported_at,
+                    exported_at_ms: now_ms,
+                    secrets: &secrets,
+                    max_bytes: export_bug::MAX_BUG_REPORT_BYTES,
+                },
+                &path,
+            )
+            .map_err(|e| match e {
+                export_bug::BugReportError::TooLarge => {
+                    AppError::LimitExceeded(export_bug::BUG_REPORT_LIMIT_TEXT.into())
+                }
+                export_bug::BugReportError::NoConversation => {
+                    AppError::Invalid("no such conversation".into())
+                }
+                export_bug::BugReportError::Failed(m) => AppError::Failed(m),
+            })?;
+            Ok::<_, AppError>((path, summary.bytes as i64))
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))??;
+        Ok(UiExportFile {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
             bytes,
         })
     }

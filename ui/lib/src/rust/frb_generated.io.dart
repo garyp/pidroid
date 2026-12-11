@@ -330,6 +330,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiCustomProviderInput dco_decode_ui_custom_provider_input(dynamic raw);
 
   @protected
+  UiDebugInfo dco_decode_ui_debug_info(dynamic raw);
+
+  @protected
   UiDeviceSource dco_decode_ui_device_source(dynamic raw);
 
   @protected
@@ -860,6 +863,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiCustomProviderInput sse_decode_ui_custom_provider_input(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiDebugInfo sse_decode_ui_debug_info(SseDeserializer deserializer);
 
   @protected
   UiDeviceSource sse_decode_ui_device_source(SseDeserializer deserializer);
@@ -1490,6 +1496,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiCustomProviderInput self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_debug_info(UiDebugInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_device_source(

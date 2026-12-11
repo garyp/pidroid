@@ -247,9 +247,10 @@ class HostChannel(
         host { copy(path, Uri.parse(uri)) }
     }
 
-    override fun shareFile(path: String, mime: String) = host {
+    override fun shareFile(path: String, mime: String, subject: String?) = host {
         val file = ExportFiles.staged(app, path)
         val args = JSONObject().put("realPath", file.path).put("mime", mime).put("name", file.name)
+        if (!subject.isNullOrEmpty()) args.put("subject", subject.take(MAX_SUBJECT))
         // The chooser starts only from the resumed activity, on this (main) thread.
         if (!ResumedActivity.start(DeviceProvider.buildShareIntent(app, args))) throw failure("Open PiDroid to share.")
     }
@@ -626,6 +627,8 @@ class HostChannel(
             else -> "denied"
         }
 
+        /** Longest share subject (characters). */
+        private const val MAX_SUBJECT = 200
         private const val TAG = "Pidroid"
         private const val STATE_EXPORT_TARGET = "app.pidroid.host.exportTarget"
 

@@ -32,8 +32,8 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation,
-    UiConversationMeta, UiCustomProviderInput, UiDeviceSource, UiExportFile, UiExtension,
-    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer,
+    UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource, UiExportFile,
+    UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer,
     UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
     UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
     UiTemplate, UiToolView,
@@ -529,6 +529,53 @@ pub async fn export_markdown(
     exported_at: String,
 ) -> Result<UiExportFile, UiError> {
     run(|app| async move { app.export_markdown(&conversation_id, &exported_at).await }).await
+}
+
+/// Conversation `conversation_id` as a bug report for Share: a `.zip` of its stored rows, secrets
+/// replaced by `[redacted]` ([`crate::app::App::export_bug_report`]), staged like
+/// [`export_markdown`]'s file. [exported_at] is the phone's local time, `yyyy-mm-dd hh:mm`;
+/// [version_name], [version_code] and [platform] are the host's, for the manifest. Errors:
+/// `not_running`, `invalid` (a bad id or time, an unknown conversation), `limit` (over 64 MiB
+/// compressed).
+pub async fn export_bug_report(
+    conversation_id: String,
+    exported_at: String,
+    version_name: String,
+    version_code: i64,
+    platform: String,
+) -> Result<UiExportFile, UiError> {
+    run(|app| async move {
+        app.export_bug_report(
+            &conversation_id,
+            &exported_at,
+            crate::ui::debug_info::HostInfo {
+                version_name,
+                version_code,
+                platform,
+            },
+        )
+        .await
+    })
+    .await
+}
+
+/// The build's and the phone's debug facts for Settings → Diagnostics: the same
+/// [`crate::ui::debug_info::collect`] the bug report's manifest holds. Nothing secret.
+#[frb(sync)]
+pub fn debug_info(
+    version_name: String,
+    version_code: i64,
+    platform: String,
+) -> Result<UiDebugInfo, UiError> {
+    let core = attached()?;
+    Ok(crate::ui::debug_info::collect(
+        &crate::ui::debug_info::HostInfo {
+            version_name,
+            version_code,
+            platform,
+        },
+        &core.app.data_dir(),
+    ))
 }
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's

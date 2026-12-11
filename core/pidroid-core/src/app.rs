@@ -2323,6 +2323,10 @@ impl App {
         });
     }
 
+    pub(crate) fn data_dir(&self) -> std::path::PathBuf {
+        self.cfg.agent.data_dir.clone()
+    }
+
     pub(crate) fn config_dir(&self) -> std::path::PathBuf {
         self.cfg.agent.data_dir.join(crate::datadir::CONFIG)
     }

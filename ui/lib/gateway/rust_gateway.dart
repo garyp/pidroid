@@ -97,6 +97,32 @@ class RustGateway implements Gateway {
   );
 
   @override
+  Future<UiExportFile> exportBugReport(
+    String conversationId,
+    String exportedAt, {
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => api.exportBugReport(
+    conversationId: conversationId,
+    exportedAt: exportedAt,
+    versionName: versionName,
+    versionCode: versionCode,
+    platform: platform,
+  );
+
+  @override
+  UiDebugInfo debugInfo({
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => api.debugInfo(
+    versionName: versionName,
+    versionCode: versionCode,
+    platform: platform,
+  );
+
+  @override
   Future<List<UiSkill>> skills() => api.skills();
 
   @override

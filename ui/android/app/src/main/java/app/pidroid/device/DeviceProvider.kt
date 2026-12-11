@@ -84,6 +84,8 @@ object DeviceProvider {
             // Throws IllegalArgumentException for a file outside file_paths.xml's roots.
             val uri = FileProvider.getUriForFile(ctx, authority(ctx), file, name)
             b.setType(args.optString("mime").ifEmpty { "application/octet-stream" }).setStream(uri)
+            val subject = args.optString("subject")
+            if (subject.isNotEmpty()) b.setSubject(subject)
         } else {
             val text = args.getString("text")
             // Rust's caps again ([DeviceLimits]): nothing larger travels as an extra.

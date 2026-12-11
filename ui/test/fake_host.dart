@@ -149,8 +149,12 @@ class FakeHost implements Host {
   }
 
   @override
-  Future<void> shareFile(String path, String mime) async {
-    calls.add('shareFile($path, $mime)');
+  Future<void> shareFile(String path, String mime, {String? subject}) async {
+    calls.add(
+      subject == null
+          ? 'shareFile($path, $mime)'
+          : 'shareFile($path, $mime, subject: $subject)',
+    );
     if (shareError case final e?) throw e;
   }
 

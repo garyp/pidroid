@@ -207,6 +207,11 @@ impl AgentSecrets<'_> {
         self.store.list()
     }
 
+    /// [`SecretStore::secret_values`]: the values the bug report must not hold. Never log it.
+    pub(crate) fn secret_values(&self) -> Result<Vec<(String, String)>, SecretError> {
+        self.store.secret_values()
+    }
+
     /// The one entry `name`: its binding and credential (tokens included: never log it).
     pub(crate) fn credential(
         &self,
@@ -1772,6 +1777,11 @@ impl Agent {
     /// Dismisses Inbox notice `id` (an unknown or dismissed one: nothing happens).
     pub(crate) fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError> {
         self.settings.policy.dismiss_notice(id)
+    }
+
+    /// The data directory's root (`db/harness.db`, `policy/policy.db`, `db/surfaces.db` under it).
+    pub(crate) fn data_root(&self) -> std::path::PathBuf {
+        self.settings.data_dir.root().to_path_buf()
     }
 
     /// The trusted policy store (F2): sign-in audit rows and the install id are written through

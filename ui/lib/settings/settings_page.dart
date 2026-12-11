@@ -125,8 +125,8 @@ class SettingsPage extends StatelessWidget {
       (
         Icons.monitor_heart_outlined,
         'Diagnostics',
-        'Status, boot time and wake plan',
-        (_) => DiagnosticsPage(gateway: gateway),
+        'Status, versions, build and wake plan',
+        (_) => DiagnosticsPage(gateway: gateway, host: host),
       ),
       (
         Icons.info_outline,
