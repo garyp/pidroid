@@ -407,7 +407,8 @@ pub struct AgentConfig {
     /// isolated runtime service (Task 7).
     pub sandbox: Arc<dyn SandboxRuntime>,
     /// The device sources of `pidroid:device` ([`crate::device`]): Android passes its
-    /// `HostBridge`; `None` (the default) makes every `device_call` fail `unsupported`.
+    /// `HostBridge`; `None` (the default) makes every `device_call` and `device_read` fail
+    /// `unsupported`.
     pub device: Option<Arc<dyn Device>>,
     /// The device sources' rolling hour windows (P26): an [`crate::app::App`] shares its config's
     /// with every agent it starts, so stopping and starting the agent resets no window. Default:
@@ -830,7 +831,7 @@ struct Settings {
     prepare_timeout: Duration,
     /// The converter's deadline for HTML to text ([`crate::html_text::CONVERT_TIMEOUT`]).
     convert_timeout: Duration,
-    /// The platform's device sources, for every runtime's `device_call`.
+    /// The platform's device sources, for every runtime's `device_call` and `device_read`.
     device: Option<Arc<dyn Device>>,
     /// The device sources' rate windows, kept across runtime and agent restarts (P26).
     rate_windows: Arc<RateWindows>,
@@ -3348,10 +3349,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "user_instructions_get".into(),
         user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
     );
+    let device = device_host(settings, &vfs);
     host.insert(
-        "device_call".into(),
-        crate::device::host_fn(device_host(settings, &vfs)),
+        "device_read".into(),
+        crate::device::read_host_fn(device.clone()),
     );
+    host.insert("device_call".into(), crate::device::host_fn(device));
     host.insert(
         "ext_propose".into(),
         crate::ext::proposal::host_fn(
@@ -3534,8 +3537,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     Ok(parts)
 }
 
-/// What a runtime's `device_call` works with, over its VFS `vfs`. The broker lists a choices
-/// source's items for its picker through the same device (P9).
+/// What a runtime's `device_call` and `device_read` work with, over its VFS `vfs`. The broker
+/// lists a choices source's items for its picker through the same device (P9).
 fn device_host(settings: &Settings, vfs: &Arc<Vfs>) -> DeviceHost {
     if let Some(device) = &settings.device {
         settings

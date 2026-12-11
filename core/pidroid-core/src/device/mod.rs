@@ -2,11 +2,13 @@
 //! "The result contract", "Android runtime permissions (shared)"; Phase 6a Task 4): device
 //! sources, declared in [`decl`] (`core/schema/device-sources.json`), run by one generic flow.
 //!
-//! The host function `device_call` `{ext, call?, abortId?, path, args}` names a source by its
-//! root `path` and an op by `args.op` (B18). [`DeviceHost`] runs every op the same way:
+//! The host functions `device_call` and `device_read` `{ext, call?, abortId?, path, args}` name
+//! a source by its root `path` and an op by `args.op` (B18). [`DeviceHost`] runs every op the
+//! same way:
 //!
 //! 1. **Prepare.** Check `ext`, look up the source and its op, refuse an op whose verb is not the
-//!    host function's (P8: `device_call` runs `call` ops), validate the arguments
+//!    host function's (P8: `device_call` runs `call` ops, `device_read` `read` ops), validate
+//!    the arguments
 //!    ([`decl::validate_args`], before the resource template is filled) and build the
 //!    [`Request`].
 //! 2. **Authorize** with [`Broker::ask_until`] (the call's card if needed). A request on a source
@@ -18,12 +20,13 @@
 //! 5. **Platform arguments**: only the validated ones, a file as `{realPath, mime, name}`, and an
 //!    items argument holding Rust's item ids, never the request's.
 //! 6. **Kotlin**: [`Device::call`] with the source, the op and those arguments; its raw reply.
-//! 7. **Check** the reply ([`result::check_reply`]); Android's permission off files the source's
-//!    `DevicePermissionOff` notice once a local day (P24).
+//! 7. **Check** the reply ([`result::check_reply`]): a list entry by entry against the items
+//!    covered and the limit, a single result's item against its call's; Android's permission
+//!    off files the source's `DevicePermissionOff` notice once a local day (P24).
 //! 8. **Audit** `DeviceRead` for a read op.
 //!
 //! Every refusal and failure on the way is a typed [`DeviceError`] (B46), which crosses the host
-//! boundary as `DeviceError ` and its JSON (P29); `device_call` writes no other text.
+//! boundary as `DeviceError ` and its JSON (P29); neither host function writes other text.
 
 pub mod choices;
 pub mod decl;
@@ -173,10 +176,20 @@ pub struct DeviceHost {
 /// they run on a blocking thread; a check that needs the user for a live call asks on its card
 /// and waits ([`Broker::ask_until`], [`crate::vfs::run_asking`]).
 pub(crate) fn host_fn(host: DeviceHost) -> HostFn {
+    verb_host_fn(host, Verb::Call)
+}
+
+/// Host function `device_read`: [`host_fn`]'s twin for `read` ops (design "Host functions").
+pub(crate) fn read_host_fn(host: DeviceHost) -> HostFn {
+    verb_host_fn(host, Verb::Read)
+}
+
+/// The host function that runs the ops of verb `verb`.
+fn verb_host_fn(host: DeviceHost, verb: Verb) -> HostFn {
     json_host_fn(move |json: String| {
         let host = host.clone();
         async move {
-            host.call(&json)
+            host.host_call(verb, &json)
                 .await
                 .map(|v| v.to_string())
                 .map_err(|e| e.to_host_error())
@@ -197,9 +210,13 @@ struct Prepared {
     /// The host call's `abortId` ([`Broker::abort_host_call`]).
     abort: Option<String>,
     device: Arc<dyn Device>,
-    /// The items it runs on, Rust's ids ([`Broker::authorize_items`]), for an items op of a
-    /// source with choices; `None` for every other request.
+    /// The items Kotlin is given, Rust's ids ([`Broker::authorize_items`]), for an op of a
+    /// source with choices that takes its `itemsArg`; `None` for every other request.
     items: Option<Vec<String>>,
+    /// The items the call covers ([`Broker::authorize_items`]), for every op of a source with
+    /// choices (a templated op's: its filled path's item); `None` on a source without choices.
+    /// The reply is checked against them ([`result::ListCheck`]).
+    covered: Option<Vec<String>>,
 }
 
 /// `invalid_args {arg, rule}`.
@@ -211,8 +228,8 @@ fn invalid(arg: &str, rule: &str) -> DeviceError {
 }
 
 impl DeviceHost {
-    /// `device_call`: the host function's verb is `call`.
-    async fn call(&self, json: &str) -> Result<Value, DeviceError> {
+    /// `device_call` (`verb` `call`) or `device_read` (`read`): the host function's verb.
+    async fn host_call(&self, verb: Verb, json: &str) -> Result<Value, DeviceError> {
         let v: Value = serde_json::from_str(json).map_err(|_| invalid("args", "object"))?;
         let Value::Object(top) = v else {
             return Err(invalid("args", "object"));
@@ -230,15 +247,24 @@ impl DeviceHost {
             .to_owned();
         let path = text("path").ok_or_else(|| invalid("path", "required"))?;
         let args = top.get("args").cloned().unwrap_or_else(|| json!({}));
-        let p = self.prepare(
-            Verb::Call,
-            Some(ext),
-            text("call"),
-            text("abortId"),
-            &path,
-            args,
-        )?;
+        let p = self.prepare(verb, Some(ext), text("call"), text("abortId"), &path, args)?;
         self.run(p).await
+    }
+
+    /// Test-only: host function `function` (`device_call` or `device_read`) called with `json`,
+    /// returning the typed result.
+    #[cfg(feature = "test-hooks")]
+    pub async fn host_call_for_test(
+        &self,
+        function: &str,
+        json: &str,
+    ) -> Result<Value, DeviceError> {
+        let verb = match function {
+            "device_call" => Verb::Call,
+            "device_read" => Verb::Read,
+            other => panic!("no device host function {other}"),
+        };
+        self.host_call(verb, json).await
     }
 
     /// Test-only: the same flow as `device_call` for a host function of verb `verb` (Task 7's
@@ -294,12 +320,21 @@ impl DeviceHost {
             abort,
             device,
             items: None,
+            covered: None,
         })
     }
 
     /// Steps 2–8 of a prepared call.
     async fn run(&self, mut p: Prepared) -> Result<Value, DeviceError> {
-        p.items = self.authorize(&p).await?;
+        if let Some(covered) = self.authorize(&p).await? {
+            let takes_items = matches!(p.op.resource, decl::Resource::Items)
+                && p.src
+                    .choices
+                    .as_ref()
+                    .is_some_and(|c| p.op.args.contains_key(&c.items_arg));
+            p.items = takes_items.then(|| covered.clone());
+            p.covered = Some(covered);
+        }
         let host = self.clone();
         // A shared file's `read /fs/<path>` may ask too: the step runs again once answered.
         let finish = move |p: &mut Prepared| host.finish(p);
@@ -316,8 +351,8 @@ impl DeviceHost {
     }
 
     /// Step 2: the request authorized, asking on the call's card if needed. On a source with
-    /// choices, the picker's flow ([`Broker::authorize_items`]); its items op runs on the items
-    /// it returns (`Some`), which step 5 gives Kotlin.
+    /// choices, the picker's flow ([`Broker::authorize_items`]): the items it runs on (`Some`),
+    /// which step 5 gives Kotlin when the op takes them and step 7 checks the reply against.
     async fn authorize(&self, p: &Prepared) -> Result<Option<Vec<String>>, DeviceError> {
         let refused = |e: CapabilityError| capability_error(&p.req, &e);
         if p.src.choices.is_none() {
@@ -344,14 +379,7 @@ impl DeviceHost {
             )
             .await;
         match auth {
-            ItemsAuth::Runs(ids) => {
-                let takes_items = matches!(p.op.resource, decl::Resource::Items)
-                    && p.src
-                        .choices
-                        .as_ref()
-                        .is_some_and(|c| p.op.args.contains_key(&c.items_arg));
-                Ok(takes_items.then_some(ids))
-            }
+            ItemsAuth::Runs(ids) => Ok(Some(ids)),
             ItemsAuth::Refused(e) => Err(refused(e)),
             ItemsAuth::Failed(e) => Err(e),
         }
@@ -387,7 +415,23 @@ impl DeviceHost {
             return Ok(Err(e));
         }
         let platform = Value::Object(platform);
-        let checked = call_checked(p.device.as_ref(), p.src, p.name, p.op, &platform);
+        let covered = |id: &str| {
+            p.covered
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|x| x == id))
+        };
+        let check = result::ListCheck {
+            covered: &covered,
+            limit: limit_of(p.op, p.req.args()),
+        };
+        let checked = call_checked(
+            p.device.as_ref(),
+            p.src,
+            p.name,
+            p.op,
+            &platform,
+            Some(&check),
+        );
         if let Err(DeviceError::PermissionOff { .. }) = &checked {
             self.broker.notice_permission_off(p.src);
         }
@@ -476,16 +520,35 @@ impl DeviceHost {
 }
 
 /// Steps 6–7: op `name` of `src` run on `device` with `platform` arguments, its raw reply
-/// checked against the op's result contract. Blocks.
+/// checked against the op's result contract (with `list`, entry by entry: a call's). Blocks.
 pub(crate) fn call_checked(
     device: &dyn Device,
     src: &decl::Source,
     name: &str,
     op: &decl::Op,
     platform: &Value,
+    list: Option<&result::ListCheck>,
 ) -> Result<Value, DeviceError> {
     let raw = device.call(&src.path, name, platform);
-    result::check_reply(op, src, &raw)
+    result::check_reply(op, src, &raw, list)
+}
+
+/// The most entries a call of `op` with `args` asked for (preflight H9): its list's `limitArg`,
+/// or that `int` argument's declared default; `None` without one.
+fn limit_of(op: &decl::Op, args: &Map<String, Value>) -> Option<usize> {
+    let decl::ResultDecl::Json {
+        list: Some(list), ..
+    } = &op.result
+    else {
+        return None;
+    };
+    let arg = list.limit_arg.as_ref()?;
+    let n = match (args.get(arg).and_then(Value::as_i64), op.args.get(arg)) {
+        (Some(n), _) => n,
+        (None, Some(decl::ArgKind::Int { default, .. })) => (*default)?,
+        (None, _) => return None,
+    };
+    usize::try_from(n).ok()
 }
 
 /// A refusal of `req` by the broker as its typed error: the verb and the path a grant would

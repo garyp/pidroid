@@ -778,7 +778,7 @@ fn items_device() -> Arc<RecordingDevice> {
         RecordingDevice::default().with_source(ITEMS, move |op, args| match op {
             "list" => list.to_string(),
             "items" => json!({"read": args["items"]}).to_string(),
-            "entry" => json!({"id": args["entry"], "text": "hi"}).to_string(),
+            "entry" => json!({"item": args["item"], "id": args["entry"], "text": "hi"}).to_string(),
             _ => r#"{"error":"unsupported"}"#.into(),
         }),
     )

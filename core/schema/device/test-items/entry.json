@@ -3,8 +3,9 @@
   "$comment": "Test hooks only: the /device/test-items entry op.",
   "type": "object",
   "properties": {
+    "item": { "type": "string" },
     "id": { "type": "string" },
     "text": { "type": "string" }
   },
-  "required": ["id", "text"]
+  "required": ["item", "id", "text"]
 }

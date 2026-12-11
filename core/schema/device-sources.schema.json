@@ -610,6 +610,10 @@
             },
             "list": {
               "$ref": "#/definitions/ListDecl"
+            },
+            "item": {
+              "description": "A single (non-list) result of a path op of a choices source: the item it names must be the item of the call's filled path (P9).",
+              "$ref": "#/definitions/ItemRef"
             }
           },
           "required": [
@@ -663,6 +667,10 @@
         },
         "item": {
           "$ref": "#/definitions/ItemRef"
+        },
+        "uncoveredCount": {
+          "description": "A JSON Pointer to an integer property at the top of the result: Rust writes there how many entries it dropped as not covered (P6).",
+          "type": "string"
         }
       },
       "required": [

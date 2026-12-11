@@ -958,7 +958,7 @@ async fn open_on_device(agent: &crate::agent::Agent, req: &Request) -> Result<()
     args.remove("op");
     let args = serde_json::Value::Object(args);
     tokio::task::spawn_blocking(move || {
-        crate::device::call_checked(device.as_ref(), src, "open", op, &args)
+        crate::device::call_checked(device.as_ref(), src, "open", op, &args, None)
     })
     .await
     .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?

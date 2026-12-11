@@ -46,7 +46,7 @@ fn config(
 }
 
 fn entry_reply(_op: &str, _args: &Value) -> String {
-    r#"{"id":"7","text":"hello"}"#.into()
+    r#"{"item":"2","id":"7","text":"hello"}"#.into()
 }
 
 async fn start(cfg: AgentConfig) -> Agent {
@@ -122,7 +122,7 @@ async fn entry_runs_under_item_grant() {
     let (cfg, device, _) = config(dir.path(), &model, entry_reply);
     let agent = granted(cfg).await;
     let out = read(&agent, None, entry("2")).await.unwrap();
-    assert_eq!(out, json!({"id": "7", "text": "hello"}));
+    assert_eq!(out, json!({"item": "2", "id": "7", "text": "hello"}));
     assert_eq!(
         calls(&device),
         vec![(
@@ -319,15 +319,18 @@ async fn reply_checked_end_to_end() {
     let model = ScriptedServer::start(vec![]).await;
     let (cfg, _, _) = config(dir.path(), &model, |_, args| {
         if args["entry"] == "7" {
-            r#"{"id":"7","text":"t","secret":"s","sync_x":1,"pidroid.app:secret":2,"extra":{"k":1}}"#
+            r#"{"item":"2","id":"7","text":"t","secret":"s","sync_x":1,"pidroid.app:secret":2,"extra":{"k":1}}"#
                 .into()
         } else {
-            r#"{"id":"8"}"#.into()
+            r#"{"item":"2","id":"8"}"#.into()
         }
     });
     let agent = granted(cfg).await;
     let out = read(&agent, None, entry("2")).await.unwrap();
-    assert_eq!(out, json!({"id": "7", "text": "t", "extra": {"k": 1}}));
+    assert_eq!(
+        out,
+        json!({"item": "2", "id": "7", "text": "t", "extra": {"k": 1}})
+    );
     let err = read(
         &agent,
         None,

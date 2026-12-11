@@ -55,7 +55,8 @@ impl ChoiceSource for DeviceChoices {
         else {
             return Err(unsupported());
         };
-        let reply = call_checked(self.device.as_ref(), src, name, op, &json!({})).map_err(fail)?;
+        let reply =
+            call_checked(self.device.as_ref(), src, name, op, &json!({}), None).map_err(fail)?;
         let entries = reply
             .pointer(&list.pointer)
             .and_then(Value::as_array)

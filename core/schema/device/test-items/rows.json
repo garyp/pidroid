@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Test hooks only: the /device/test-items rows op (an items list with a limit).",
+  "type": "object",
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": { "type": "string" },
+          "name": { "type": "string" }
+        },
+        "required": ["item", "name"]
+      }
+    },
+    "truncated": { "type": "boolean" },
+    "notes": { "$ref": "../notes.json" }
+  },
+  "required": ["rows", "truncated", "notes"]
+}

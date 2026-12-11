@@ -121,6 +121,58 @@ fn lint_catches_each_rule() {
             }),
         ),
         (
+            "/device/test-items list: list.uncoveredCount \"/notAllowed\" is not an integer \
+             property at the top of test-items/list.json",
+            Box::new(|_, _, s| {
+                s.get_mut("test-items/list.json").unwrap()["properties"]["notAllowed"] =
+                    json!({"type": "string"});
+            }),
+        ),
+        (
+            "/device/test-items list: list.uncoveredCount \"/items/0\" is not an integer property \
+             at the top of test-items/list.json",
+            Box::new(|_, t, _| {
+                items_source(t)["ops"]["list"]["result"]["list"]["uncoveredCount"] =
+                    json!("/items/0");
+            }),
+        ),
+        (
+            "/device/share share: result.item on an op that is not a path op of a choices source",
+            Box::new(|r, _, _| {
+                r["sources"][0]["ops"]["share"]["result"]["item"] =
+                    json!({"pointer": "/shown", "form": "value"});
+            }),
+        ),
+        (
+            "/device/test-items list: result.item on a list result (list.item names each entry's \
+             item)",
+            Box::new(|_, t, _| {
+                items_source(t)["ops"]["list"]["result"]["item"] =
+                    json!({"pointer": "/items", "form": "value"});
+            }),
+        ),
+        (
+            "/device/test-items entry: result.item \"/nope\" resolves nowhere in \
+             test-items/entry.json",
+            Box::new(|_, t, _| {
+                items_source(t)["ops"]["entry"]["result"]["item"]["pointer"] = json!("/nope");
+            }),
+        ),
+        (
+            "/device/test-items list: test-items/list.json does not require truncated and notes",
+            Box::new(|_, _, s| {
+                let list = s.get_mut("test-items/list.json").unwrap();
+                list["required"] = json!(["items", "notAllowed", "truncated"]);
+            }),
+        ),
+        (
+            "/device/test-items rows: test-items/rows.json does not require truncated and notes",
+            Box::new(|_, _, s| {
+                let rows = s.get_mut("test-items/rows.json").unwrap();
+                rows["required"] = json!(["rows", "notes"]);
+            }),
+        ),
+        (
             "/device/test-items: choices.label \"/nope\" resolves nowhere in the list's entry schema",
             Box::new(|_, t, _| items_source(t)["choices"]["label"] = json!("/nope")),
         ),
@@ -197,13 +249,82 @@ fn lint_catches_each_rule() {
     }
 }
 
+/// Preflight H4: the lint's pointers follow local `$ref`s, to another schema file or to a
+/// fragment of one, as the calendar's schemas compose; a pointer through a `$ref` that lacks
+/// the property still resolves nowhere.
+#[test]
+fn lint_follows_local_refs() {
+    fn entry(s: &BTreeMap<String, Value>) -> Value {
+        s["test-items/list.json"]["properties"]["items"]["items"].clone()
+    }
+    // The entry in its own file, the list's items a reference to it.
+    let to_file = lint_after(|_, _, s| {
+        let e = entry(s);
+        s.insert(
+            "test-items/list-entry.json".into(),
+            json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/row",
+                   "$defs": {"row": e}}),
+        );
+        s.get_mut("test-items/list.json").unwrap()["properties"]["items"]["items"] =
+            json!({"$ref": "list-entry.json"});
+    });
+    assert_eq!(to_file, Vec::<String>::new());
+    // The array itself and the top-level fields behind fragment references in the same file.
+    let to_fragment = lint_after(|_, _, s| {
+        let list = s.get_mut("test-items/list.json").unwrap();
+        let items = list["properties"]["items"].clone();
+        let truncated = list["properties"]["truncated"].clone();
+        list["$defs"] = json!({"items": items, "flag": truncated});
+        list["properties"]["items"] = json!({"$ref": "#/$defs/items"});
+        list["properties"]["truncated"] = json!({"$ref": "#/$defs/flag"});
+    });
+    assert_eq!(to_fragment, Vec::<String>::new());
+    // A nested pointer through a reference: the entry's `name` lives in a referenced object.
+    let nested = lint_after(|_, t, s| {
+        let list = s.get_mut("test-items/list.json").unwrap();
+        list["$defs"] =
+            json!({"names": {"type": "object", "properties": {"name": {"type": "string"}}}});
+        list["properties"]["items"]["items"]["properties"]["names"] =
+            json!({"$ref": "#/$defs/names"});
+        items_source(t)["choices"]["label"] = json!("/names/name");
+    });
+    assert_eq!(nested, Vec::<String>::new());
+    let missing = lint_after(|_, t, s| {
+        let list = s.get_mut("test-items/list.json").unwrap();
+        list["$defs"] = json!({"names": {"type": "object", "properties": {}}});
+        list["properties"]["items"]["items"]["properties"]["names"] =
+            json!({"$ref": "#/$defs/names"});
+        items_source(t)["choices"]["label"] = json!("/names/name");
+    });
+    assert_eq!(
+        missing,
+        [
+            "/device/test-items: choices.label \"/names/name\" resolves nowhere in the list's \
+             entry schema"
+        ]
+    );
+    // A reference cycle ends.
+    let cycle = lint_after(|_, t, s| {
+        let list = s.get_mut("test-items/list.json").unwrap();
+        list["$defs"] = json!({"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}});
+        list["properties"]["items"]["items"]["properties"]["names"] = json!({"$ref": "#/$defs/a"});
+        items_source(t)["choices"]["label"] = json!("/names/name");
+    });
+    assert!(
+        cycle
+            .iter()
+            .any(|m| m.contains("choices.label \"/names/name\" resolves nowhere")),
+        "{cycle:#?}"
+    );
+}
+
 fn test_items() -> &'static decl::Source {
     sources().get(TEST_ITEMS).expect("the test source")
 }
 
 fn entry_reply(raw: &str) -> Result<Value, DeviceError> {
     let src = test_items();
-    check_reply(&src.ops["entry"], src, raw)
+    check_reply(&src.ops["entry"], src, raw, None)
 }
 
 fn detail(e: DeviceError) -> String {
@@ -216,7 +337,7 @@ fn detail(e: DeviceError) -> String {
 #[test]
 fn result_contract() {
     // 1. Size: at most replyBytes (65 536 for entry).
-    let big = json!({"id": "1", "text": "x".repeat(65_536)}).to_string();
+    let big = json!({"item": "1", "id": "1", "text": "x".repeat(65_536)}).to_string();
     assert_eq!(
         entry_reply(&big).unwrap_err(),
         DeviceError::DeviceError {
@@ -226,16 +347,17 @@ fn result_contract() {
     // 2. JSON.
     assert!(detail(entry_reply("not json").unwrap_err()).starts_with("reply is not JSON"));
     // 5. The schema: the failing schema path is named.
-    let missing = detail(entry_reply(r#"{"id":"1"}"#).unwrap_err());
+    let missing = detail(entry_reply(r#"{"item":"1","id":"1"}"#).unwrap_err());
     assert!(
         missing.contains("test-items/entry.json") && missing.contains("/required"),
         "{missing}"
     );
-    let wrong_type = detail(entry_reply(r#"{"id":"1","text":7}"#).unwrap_err());
+    let wrong_type = detail(entry_reply(r#"{"item":"1","id":"1","text":7}"#).unwrap_err());
     assert!(wrong_type.contains("/properties/text/type"), "{wrong_type}");
     // Additional properties and long strings pass unchanged, byte for byte.
     let full =
-        json!({"extra": {"nested": [1, "two"]}, "id": "7", "text": "é".repeat(20_000)}).to_string();
+        json!({"extra": {"nested": [1, "two"]}, "id": "7", "item": "1", "text": "é".repeat(20_000)})
+            .to_string();
     assert_eq!(entry_reply(&full).unwrap().to_string(), full);
     // Kotlin's error replies.
     assert_eq!(
@@ -261,16 +383,23 @@ fn result_contract() {
     // H16: a source with no Android permission reports "permission" as a device error.
     let share = sources().get("/device/share").unwrap();
     assert_eq!(
-        check_reply(&share.ops["share"], share, r#"{"error":"permission"}"#).unwrap_err(),
+        check_reply(
+            &share.ops["share"],
+            share,
+            r#"{"error":"permission"}"#,
+            None
+        )
+        .unwrap_err(),
         DeviceError::DeviceError {
             detail: "permission".into()
         }
     );
     // 3. Excluded columns go before the schema check.
-    let with_secret = json!({"id": "7", "text": "t", "secret": "s", "pidroid.app:sync_1": 1});
+    let with_secret =
+        json!({"item": "1", "id": "7", "text": "t", "secret": "s", "pidroid.app:sync_1": 1});
     assert_eq!(
         entry_reply(&with_secret.to_string()).unwrap(),
-        json!({"id": "7", "text": "t"})
+        json!({"item": "1", "id": "7", "text": "t"})
     );
 }
 
@@ -683,15 +812,20 @@ fn schema_round_trip() {
     let share = sources().get("/device/share").unwrap();
     let extra = json!({"extra": 1, "shown": "activity"}).to_string();
     assert_eq!(
-        check_reply(&share.ops["share"], share, &extra)
+        check_reply(&share.ops["share"], share, &extra, None)
             .unwrap()
             .to_string(),
         extra
     );
     // A list result references the shared notes schema.
     let list = result::validator("test-items/list.json").unwrap();
-    assert!(list.is_valid(&json!({"items": [], "truncated": false,
-                                  "notes": [{"kind": "gone", "items": ["5"]}]})));
-    assert!(!list.is_valid(&json!({"items": [], "notes": [{"kind": "gone"}]})));
+    assert!(
+        list.is_valid(&json!({"items": [], "notAllowed": 0, "truncated": false,
+                                  "notes": [{"kind": "gone", "items": ["5"]}]}))
+    );
+    assert!(
+        !list.is_valid(&json!({"items": [], "notAllowed": 0, "truncated": false,
+                                   "notes": [{"kind": "gone"}]}))
+    );
     assert!(result::validator("nope.json").is_err());
 }

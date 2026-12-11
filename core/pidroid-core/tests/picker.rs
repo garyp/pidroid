@@ -46,7 +46,7 @@ fn device_with(list: Value) -> Arc<RecordingDevice> {
         RecordingDevice::default().with_source(SOURCE, move |op, args| match op {
             "list" => list.to_string(),
             "items" => json!({"read": args["items"]}).to_string(),
-            "entry" => json!({"id": args["entry"], "text": "hi"}).to_string(),
+            "entry" => json!({"item": args["item"], "id": args["entry"], "text": "hi"}).to_string(),
             _ => r#"{"error":"unsupported"}"#.into(),
         }),
     )
@@ -600,7 +600,7 @@ async fn templated_entry_preticks_item() {
     let out = read(&agent, None, entry("3", "10")["args"].clone())
         .await
         .unwrap();
-    assert_eq!(out, json!({"id": "10", "text": "hi"}));
+    assert_eq!(out, json!({"item": "3", "id": "10", "text": "hi"}));
     assert_eq!(calls(&device).len(), 2, "one list, one entry");
     close(agent).await;
 }

@@ -201,6 +201,9 @@ pub enum ResultDecl {
     Json {
         schema: String,
         list: Option<ListDecl>,
+        /// A single result's item (P9): it must be the item of the call's filled path, else
+        /// `device_error {detail: "reply names another item"}`.
+        item: Option<ItemRef>,
     },
     /// Specified, not built: the lint refuses it.
     File { max_bytes: u64, mimes: Vec<String> },
@@ -214,6 +217,9 @@ pub struct ListDecl {
     pub max_rows: Option<usize>,
     pub limit_arg: Option<String>,
     pub item: Option<ItemRef>,
+    /// A JSON Pointer to an integer property at the top of the result: Rust writes there how
+    /// many entries it dropped as not covered (P6).
+    pub uncovered_count: Option<String>,
 }
 
 /// Where a list entry names its item.
@@ -221,6 +227,20 @@ pub struct ListDecl {
 pub struct ItemRef {
     pub pointer: String,
     pub form: ItemForm,
+}
+
+impl ItemRef {
+    /// The items `entry` names (preflight H10): the string at `pointer` (form `value`) or the
+    /// keys of the object there (form `keys`). `None` when it is absent, of the other type, or
+    /// empty: such an entry names no item.
+    pub fn ids(&self, entry: &Value) -> Option<Vec<String>> {
+        let ids: Vec<String> = match (self.form, entry.pointer(&self.pointer)?) {
+            (ItemForm::Value, Value::String(s)) => vec![s.clone()],
+            (ItemForm::Keys, Value::Object(map)) => map.keys().cloned().collect(),
+            _ => return None,
+        };
+        (!ids.is_empty() && ids.iter().all(|id| !id.is_empty())).then_some(ids)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,20 +675,16 @@ impl Op {
                 fields: w.card.fields,
             },
             result: match w.result {
-                wire::OpResult::Json { schema, list } => ResultDecl::Json {
+                wire::OpResult::Json { schema, list, item } => ResultDecl::Json {
                     schema,
                     list: list.map(|l| ListDecl {
                         pointer: l.pointer,
                         max_rows: l.max_rows.map(int),
                         limit_arg: l.limit_arg,
-                        item: l.item.map(|i| ItemRef {
-                            pointer: i.pointer,
-                            form: match i.form {
-                                wire::ItemForm::Value => ItemForm::Value,
-                                wire::ItemForm::Keys => ItemForm::Keys,
-                            },
-                        }),
+                        item: l.item.map(item_ref),
+                        uncovered_count: l.uncovered_count,
                     }),
+                    item: item.map(item_ref),
                 },
                 wire::OpResult::File { max_bytes, mimes } => ResultDecl::File {
                     max_bytes: max_bytes.get(),
@@ -683,6 +699,16 @@ impl Op {
             notifies_others: w.notifies_others.unwrap_or(false),
             reply_bytes: int(w.reply_bytes),
         }
+    }
+}
+
+fn item_ref(w: wire::ItemRef) -> ItemRef {
+    ItemRef {
+        pointer: w.pointer,
+        form: match w.form {
+            wire::ItemForm::Value => ItemForm::Value,
+            wire::ItemForm::Keys => ItemForm::Keys,
+        },
     }
 }
 
@@ -760,10 +786,14 @@ fn arg_kind(w: wire::ArgKind) -> ArgKind {
 /// - every rule and every `card.fields` entry names a declared argument or a rule;
 /// - `verb` is `read` or `call` (no `write` op until `device.write` exists); `notifiesOthers`
 ///   only on writes; `lasting: false` only with `resource: "root"`; no `file` result;
-/// - every op's `schema` file exists and compiles; every `list` has `maxRows`, declares a
-///   boolean `truncated` and `notes` referencing `notes.json` at the top and an array at
-///   `list.pointer`; every `list` of an items source has an `item`, whose pointer resolves in
-///   the entry schema;
+/// - every op's `schema` file exists and compiles; every `list` has `maxRows`, declares and
+///   requires a boolean `truncated` and `notes` referencing `notes.json` at the top (P10) and
+///   an array at `list.pointer`; every `list` of an items source has an `item`, whose pointer
+///   resolves in the entry schema; an `uncoveredCount` names an integer property at the top
+///   (P6);
+/// - a single result's `item` (P9) is on a path op of a choices source, not on a list, and
+///   resolves in the result schema;
+/// - schema pointers resolve through `properties`, following local `$ref`s (preflight H4);
 /// - an `items` resource is a choices source's; `choices.itemsArg` is an `items` argument of
 ///   each op whose resource is `items`, except the choices op itself (H5: a directory read);
 ///   `choices.op` is a read op with a `list`; `choices.id`, `label`, `detail` and
@@ -887,29 +917,110 @@ fn ref_target(from: &str, r: &str) -> Option<String> {
     result::schema_name(target.as_str()).map(str::to_owned)
 }
 
-/// The subschema a JSON Pointer into an instance names, through `properties` only.
-fn schema_at<'a>(schema: &'a Value, pointer: &str) -> Option<&'a Value> {
-    if pointer.is_empty() {
-        return Some(schema);
+/// Most `$ref`s one schema lookup follows: a reference cycle ends there.
+const MAX_REF_HOPS: usize = 32;
+
+/// A subschema and the schema file it is written in (its relative `$ref`s start there).
+#[derive(Clone, Copy)]
+struct At<'a> {
+    file: &'a str,
+    schema: &'a Value,
+}
+
+/// The whole schema file `name`.
+fn top<'a>(schemas: &'a BTreeMap<String, LintSchema>, name: &str) -> Option<At<'a>> {
+    let (file, s) = schemas.get_key_value(name)?;
+    Some(At {
+        file,
+        schema: &s.json,
+    })
+}
+
+/// The subschema `$ref` `r`, written in file `from`, names: a local schema file, or the part
+/// of one its fragment (a JSON Pointer) names.
+fn follow<'a>(schemas: &'a BTreeMap<String, LintSchema>, from: &str, r: &str) -> Option<At<'a>> {
+    let at = top(schemas, &ref_target(from, r)?)?;
+    match r.split_once('#').map_or("", |(_, fragment)| fragment) {
+        "" => Some(at),
+        fragment => Some(At {
+            file: at.file,
+            schema: at.schema.pointer(fragment)?,
+        }),
     }
-    let mut s = schema;
+}
+
+/// `at` with its `$ref`s followed, to the first subschema without one.
+fn deref<'a>(schemas: &'a BTreeMap<String, LintSchema>, mut at: At<'a>) -> Option<At<'a>> {
+    for _ in 0..MAX_REF_HOPS {
+        match at.schema.get("$ref") {
+            Some(r) => at = follow(schemas, at.file, r.as_str()?)?,
+            None => return Some(at),
+        }
+    }
+    None
+}
+
+/// The subschema a JSON Pointer into an instance names (preflight H4): through `properties`,
+/// following a local `$ref` (to another schema file or within one) where a schema does not
+/// declare the property itself. The subschema found is returned as written (its own `$ref`
+/// not followed: [`deref`]).
+fn schema_at<'a>(
+    schemas: &'a BTreeMap<String, LintSchema>,
+    at: At<'a>,
+    pointer: &str,
+) -> Option<At<'a>> {
+    if pointer.is_empty() {
+        return Some(at);
+    }
+    let mut at = at;
     for seg in pointer.strip_prefix('/')?.split('/') {
         let seg = seg.replace("~1", "/").replace("~0", "~");
-        s = s.get("properties")?.get(&seg)?;
+        at = property(schemas, at, &seg)?;
     }
-    Some(s)
+    Some(at)
+}
+
+/// Property `name` of the object schema `at`, through its `$ref`s.
+fn property<'a>(
+    schemas: &'a BTreeMap<String, LintSchema>,
+    mut at: At<'a>,
+    name: &str,
+) -> Option<At<'a>> {
+    for _ in 0..MAX_REF_HOPS {
+        if let Some(p) = at.schema.get("properties").and_then(|p| p.get(name)) {
+            return Some(At {
+                file: at.file,
+                schema: p,
+            });
+        }
+        at = follow(schemas, at.file, at.schema.get("$ref")?.as_str()?)?;
+    }
+    None
+}
+
+/// The `type` the subschema `at` declares, through its `$ref`s.
+fn type_of<'a>(schemas: &'a BTreeMap<String, LintSchema>, at: At<'a>) -> Option<&'a Value> {
+    deref(schemas, at)?.schema.get("type")
 }
 
 /// The entry schema of `op`'s list (the `items` subschema of the array at `list.pointer`).
-fn entry_schema<'a>(op: &Op, schemas: &'a BTreeMap<String, LintSchema>) -> Option<&'a Value> {
+fn entry_schema<'a>(op: &Op, schemas: &'a BTreeMap<String, LintSchema>) -> Option<At<'a>> {
     let ResultDecl::Json {
         schema,
         list: Some(list),
+        ..
     } = &op.result
     else {
         return None;
     };
-    schema_at(&schemas.get(schema)?.json, &list.pointer)?.get("items")
+    let array = deref(
+        schemas,
+        schema_at(schemas, top(schemas, schema)?, &list.pointer)?,
+    )?;
+    Some(At {
+        file: array.file,
+        schema: array.schema.get("items")?,
+    })
 }
 
 fn lint_source(src: &Source, schemas: &BTreeMap<String, LintSchema>, out: &mut Vec<String>) {
@@ -980,7 +1091,7 @@ fn lint_choices(
     ];
     for (what, p) in pointers {
         if let Some(p) = p {
-            if schema_at(entry, p).is_none() {
+            if schema_at(schemas, entry, p).is_none() {
                 out.push(format!(
                     "{at}: choices.{what} {p:?} resolves nowhere in the list's entry schema"
                 ));
@@ -988,7 +1099,7 @@ fn lint_choices(
         }
     }
     for p in c.preselect.keys() {
-        if schema_at(entry, p).is_none() {
+        if schema_at(schemas, entry, p).is_none() {
             out.push(format!(
                 "{at}: choices.preselect {p:?} resolves nowhere in the list's entry schema"
             ));
@@ -1067,7 +1178,7 @@ fn lint_op(
     }
     match &op.result {
         ResultDecl::File { .. } => say("a file result (not built)".into()),
-        ResultDecl::Json { schema, list } => {
+        ResultDecl::Json { schema, list, item } => {
             match schemas.get(schema) {
                 None => say(format!("schema file {schema} does not exist")),
                 Some(s) if s.compiled.is_err() => {
@@ -1077,6 +1188,9 @@ fn lint_op(
             }
             if let Some(list) = list {
                 lint_list(src, op, schema, list, schemas, &mut say);
+            }
+            if let Some(item) = item {
+                lint_result_item(src, op, schema, item, schemas, &mut say);
             }
         }
     }
@@ -1101,30 +1215,73 @@ fn lint_list(
     if src.choices.is_some() && list.item.is_none() {
         say("a list of an items source with no item".into());
     }
-    let Some(json) = schemas.get(schema).map(|s| &s.json) else {
+    let Some(json) = top(schemas, schema) else {
         return;
     };
-    let truncated = schema_at(json, "/truncated").and_then(|s| s.get("type"));
+    let truncated = schema_at(schemas, json, "/truncated").and_then(|s| type_of(schemas, s));
     if truncated != Some(&Value::from("boolean")) {
         say(format!("{schema} declares no boolean truncated at the top"));
     }
-    let notes = schema_at(json, "/notes")
-        .and_then(|s| s.get("$ref"))
-        .and_then(Value::as_str)
-        .and_then(|r| ref_target(schema, r));
+    let notes = schema_at(schemas, json, "/notes").and_then(|s| {
+        let r = s.schema.get("$ref")?.as_str()?;
+        ref_target(s.file, r)
+    });
     if notes.as_deref() != Some("notes.json") {
         say(format!(
             "{schema} declares no notes referencing notes.json at the top"
         ));
     }
-    let array = schema_at(json, &list.pointer);
-    if array.and_then(|s| s.get("type")) != Some(&Value::from("array")) {
+    // P10: Rust writes both on every list result, so the schema can require them.
+    let required = deref(schemas, json)
+        .and_then(|s| s.schema.get("required"))
+        .and_then(Value::as_array);
+    let requires = |name: &str| required.is_some_and(|r| r.iter().any(|v| v == name));
+    if !requires("truncated") || !requires("notes") {
+        say(format!("{schema} does not require truncated and notes"));
+    }
+    if let Some(p) = &list.uncovered_count {
+        let at_top = p.strip_prefix('/').is_some_and(|name| !name.contains('/'));
+        let integer = schema_at(schemas, json, p).and_then(|s| type_of(schemas, s));
+        if !at_top || integer != Some(&Value::from("integer")) {
+            say(format!(
+                "list.uncoveredCount {p:?} is not an integer property at the top of {schema}"
+            ));
+        }
+    }
+    let array = schema_at(schemas, json, &list.pointer);
+    if array.and_then(|s| type_of(schemas, s)) != Some(&Value::from("array")) {
         say(format!("{schema} declares no array at {:?}", list.pointer));
     }
-    if let (Some(item), Some(entry)) = (&list.item, array.and_then(|a| a.get("items"))) {
-        if schema_at(entry, &item.pointer).is_none() {
+    if let (Some(item), Some(entry)) = (&list.item, entry_schema(op, schemas)) {
+        if schema_at(schemas, entry, &item.pointer).is_none() {
             say(format!(
                 "list.item {:?} resolves nowhere in the entry schema",
+                item.pointer
+            ));
+        }
+    }
+}
+
+/// P9: a single result's `item` is on a path op of a choices source (whose filled path names
+/// one item), not on a list, and resolves in the result schema.
+fn lint_result_item(
+    src: &Source,
+    op: &Op,
+    schema: &str,
+    item: &ItemRef,
+    schemas: &BTreeMap<String, LintSchema>,
+    say: &mut impl FnMut(String),
+) {
+    if !matches!(op.resource, Resource::Path(_)) || src.choices.is_none() {
+        say("result.item on an op that is not a path op of a choices source".into());
+    }
+    if matches!(&op.result, ResultDecl::Json { list: Some(_), .. }) {
+        say("result.item on a list result (list.item names each entry's item)".into());
+    }
+    if let Some(json) = top(schemas, schema) {
+        if schema_at(schemas, json, &item.pointer).is_none() {
+            say(format!(
+                "result.item {:?} resolves nowhere in {schema}",
                 item.pointer
             ));
         }
