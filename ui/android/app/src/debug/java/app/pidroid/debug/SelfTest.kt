@@ -10,7 +10,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -23,23 +22,18 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.util.Base64
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
-import app.pidroid.ResumedActivity
 import app.pidroid.codemode.CodemodeService
 import app.pidroid.codemode.ICodemode
 import app.pidroid.core.Core
 import app.pidroid.core.Native
-import app.pidroid.device.DeviceProvider
 import app.pidroid.device.DeviceSources
 import app.pidroid.device.calendar.CalendarSource
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertNative
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.AgentService
-import app.pidroid.signin.SignInService
-import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
 import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.ApprovalNotifier
@@ -80,8 +74,6 @@ import kotlin.concurrent.thread
  */
 object SelfTest {
     private const val TAG = "PidroidTest"
-    /** `Notification.FLAG_SILENT` (`@hide`, API 36): the system's mark of a silent notification. */
-    private const val FLAG_SILENT = 0x00020000
     /** The self-tests' own Keystore alias (Q1); the app's `pidroid-secrets-wrap-v1` is never touched. */
     private const val PROBE_ALIAS = "pidroid-selftest-wrap"
     /** The dummy provider key of every self-test; never a real key. */

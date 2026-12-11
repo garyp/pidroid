@@ -8,8 +8,8 @@ import org.junit.Test
 /**
  * Every handler matches a release declaration and the reverse: [DeviceSources.describe] equals the
  * `(path, androidPermission.name)` of each source in `core/schema/device-sources.json`, as a set.
- * Rust includes that file as its release declarations (`device/decl.rs` `RELEASE`; the core's
- * `deviceSources` debug op prints exactly these two fields), so a source added on one side only fails here.
+ * Rust includes that file as its release declarations (`device/decl.rs` `RELEASE`), so a source added on one
+ * side only fails here.
  */
 class DeviceSourcesDeclarationTest {
     @Test

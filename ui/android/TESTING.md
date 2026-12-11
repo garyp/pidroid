@@ -86,3 +86,8 @@ Moved to the JVM (the device tests are gone):
 Robolectric does not run Android's `NotificationManagerService`, so the Android 16 rewrite of a silent group
 (`fixSilentGroup`) is not seen there: the tests read the silent mark as `NotificationCompat.setSilent` writes it. The
 `ui` journeys (`approval_from_notification`, `notify_opens_conversation`, `share_text`) still show the real shade.
+
+Known gap: the silent re-post (`NotificationCompat.setSilent`) is proven on the JVM only as the group and alert flags
+the builder writes. Whether Android 16's `NotificationManagerService` (`fixSilentGroup`) really keeps the re-post from
+sounding or peeking is no longer checked on a device since `shown_only_in_background` and `summary_repost_is_silent`
+moved.

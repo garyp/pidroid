@@ -389,7 +389,7 @@ another app) is deferred to after v1 by the owner, so nothing here tests it. On 
 build unless it says otherwise:
 
 28. **`share` from a turn:** ask for a file or text to be shared (a real-key turn, or the debug
-    build's device suite). With the app in front, **Allow** on the approval card opens the system
+    build's device sources, driven by the `ui` journeys). With the app in front, **Allow** on the approval card opens the system
     chooser at once. With the device locked, answer the approval from its lock-screen
     notification: no chooser starts in the background; one notification (channel
     `agent_messages`) is posted instead, and tapping it after unlocking opens the chooser.

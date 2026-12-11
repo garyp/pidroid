@@ -48,14 +48,21 @@ class DeviceProviderTest {
         ctx = ApplicationProvider.getApplicationContext()
         shadowOf(ctx as android.app.Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         nm = ctx.getSystemService(NotificationManager::class.java)
-        // FileProvider caches its roots per authority in a static map, and each Robolectric test has
-        // its own files directory: drop the cache so a test sees its own roots.
+        clearFileProviderCache()
+    }
+
+    /**
+     * FileProvider caches its roots per authority in a static map, and each Robolectric test has
+     * its own files directory: drop the cache so a test sees its own roots, and leaves none behind.
+     */
+    private fun clearFileProviderCache() {
         FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
             .get(null).let { (it as MutableMap<*, *>).clear() }
     }
 
     @After
     fun tearDown() {
+        clearFileProviderCache()
         files.forEach { it.delete() }
         nm.cancelAll()
     }
