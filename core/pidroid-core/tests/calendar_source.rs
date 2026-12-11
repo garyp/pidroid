@@ -338,6 +338,7 @@ fn event_schema_enforces_rfc8984() {
         with(occurrence, "excludedRecurrenceRules", rule.clone()),
         with(occurrence, "recurrenceOverrides", json!({})),
         without(occurrence, "recurrenceIdTimeZone"),
+        without(occurrence, "pidroid.app:seriesRecurrenceRules"),
         with(single, "recurrenceIdTimeZone", json!("Europe/Berlin")),
         without(single, "uid"),
         without(single, "start"),
@@ -363,6 +364,12 @@ fn event_schema_enforces_rfc8984() {
             "participants",
             json!({"1": {"@type": "Participant", "name": "No roles"}}),
         ),
+        with(
+            single,
+            "alerts",
+            json!({"1": {"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger",
+                                                       "when": "2027-01-07T08:00:00"}}}),
+        ),
     ];
     for e in &refused {
         assert!(!schema.is_valid(e), "{e}");
@@ -375,6 +382,18 @@ fn event_schema_enforces_rfc8984() {
         json!({"2027-01-28T09:30:00": {"excluded": true}})
     )));
     assert!(schema.is_valid(&with(occurrence, "recurrenceIdTimeZone", Value::Null)));
+    // An occurrence of a series of RDATEs only carries its dates; one whose rule the parser
+    // cannot read carries the text (the unparseable_rule fixture).
+    let mut dates_only = without(occurrence, "pidroid.app:seriesRecurrenceRules");
+    dates_only["pidroid.app:seriesRecurrenceDates"] = json!(["2027-01-30T09:30:00"]);
+    assert!(schema.is_valid(&dates_only));
+    assert!(schema.is_valid(&mapped["unparseable_rule"]));
+    assert!(schema.is_valid(&with(
+        single,
+        "alerts",
+        json!({"1": {"@type": "Alert", "trigger": {"@type": "AbsoluteTrigger",
+                                                   "when": "2027-01-07T08:00:00Z"}}})
+    )));
     let calendar = result::validator("calendar/jmap-calendar.json").unwrap();
     let mut no_rights = mapped["calendar_owner"].clone();
     no_rights["myRights"]
@@ -473,6 +492,25 @@ async fn full_pass_through() {
     big["recurrenceIdTimeZone"] = json!("Europe/Berlin");
     big["pidroid.app:seriesRecurrenceRules"] =
         mapped["weekly_occurrence"]["pidroid.app:seriesRecurrenceRules"].clone();
+    big["pidroid.app:seriesExcludedDates"] =
+        mapped["weekly_occurrence"]["pidroid.app:seriesExcludedDates"].clone();
+    big["pidroid.app:seriesRecurrenceDates"] = json!(["2027-01-30T19:00:00"]);
+    big["baseEventId"] = json!("109");
+    big["id"] = json!("109:1799776800000");
+    big["locations"] = mapped["end_time_zone"]["locations"].clone();
+    big["privacy"] = mapped["private_confidential"]["privacy"].clone();
+    big["pidroid.app:accessLevel"] = json!(1);
+    big["status"] = json!("tentative");
+    big["pidroid.app:availability"] = json!(2);
+    big["showWithoutTime"] = json!(false);
+    for (k, v) in mapped["extended_properties"].as_object().unwrap() {
+        if k.starts_with("pidroid.app:") {
+            big[k] = v.clone();
+        }
+    }
+    for k in ["pidroid.app:original_id", "pidroid.app:originalAllDay"] {
+        big[k] = mapped["exception_occurrence"][k].clone();
+    }
     let participants = big["participants"].as_object_mut().unwrap();
     for i in 0..300 {
         participants.insert(

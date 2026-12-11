@@ -60,11 +60,17 @@
   },
   "if": { "required": ["recurrenceId"] },
   "then": {
+    "$comment": "An occurrence carries its series' recurrence as pidroid.app:series* (P16, controller ruling in Task 3's fix round): its rules, or for a series of RDATEs only its dates, or for a rule the parser cannot read the vendor text pidroid.app:rrule.",
     "properties": {
       "recurrenceRules": false,
       "excludedRecurrenceRules": false,
       "recurrenceOverrides": false
-    }
+    },
+    "anyOf": [
+      { "required": ["pidroid.app:seriesRecurrenceRules"] },
+      { "required": ["pidroid.app:seriesRecurrenceDates"] },
+      { "required": ["pidroid.app:rrule"] }
+    ]
   },
   "$defs": {
     "LocalDateTime": {
@@ -175,7 +181,7 @@
       "required": ["@type", "roles"]
     },
     "Alert": {
-      "description": "RFC 8984 section 4.5.2.",
+      "description": "RFC 8984 section 4.5.2. An Android reminder whose method has no JSCalendar action (SMS) keeps action \"display\" and its method as pidroid.app:method.",
       "type": "object",
       "properties": {
         "@type": { "const": "Alert" },
@@ -196,7 +202,17 @@
         "properties": { "@type": { "const": "OffsetTrigger" } },
         "required": ["@type"]
       },
-      "then": { "$ref": "#/$defs/OffsetTrigger" }
+      "then": { "$ref": "#/$defs/OffsetTrigger" },
+      "else": {
+        "if": {
+          "properties": { "@type": { "const": "AbsoluteTrigger" } },
+          "required": ["@type"]
+        },
+        "then": {
+          "properties": { "when": { "$ref": "#/$defs/UTCDateTime" } },
+          "required": ["when"]
+        }
+      }
     },
     "OffsetTrigger": {
       "type": "object",
