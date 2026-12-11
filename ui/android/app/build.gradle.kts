@@ -19,6 +19,15 @@ val debugAbis = abisOr("arm64-v8a,x86_64")
 val releaseAbis = abisOr("arm64-v8a")
 
 /**
+ * The unit-test kind (ui/android/TESTING.md). Without `-Ppidroid.robolectric`, `:app:testDebugUnitTest` runs the
+ * plain JVM tests in `src/test`: Robolectric is not on their classpath. With it, the same task runs only the
+ * Robolectric tests in `src/testRobolectric` (the test source set's directories are replaced, so the plain tests do
+ * not run twice), with Robolectric, androidx.test and the merged Android resources (robolectric.org "Getting
+ * Started", "Configuring Robolectric").
+ */
+val robolectric = findProperty("pidroid.robolectric") != null
+
+/**
  * The release signing key (W2; Phase 4b Task 1): `PIDROID_KEYSTORE`, `PIDROID_KEYSTORE_PASSWORD`,
  * `PIDROID_KEY_ALIAS` and `PIDROID_KEY_PASSWORD` from the environment, else `storeFile`,
  * `storePassword`, `keyAlias` and `keyPassword` from an uncommitted `ui/android/keystore.properties`
@@ -197,6 +206,43 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    if (robolectric) {
+        sourceSets.getByName("test") {
+            // AGP 9's built-in Kotlin compiles the `kotlin` directories, which include `java`'s defaults.
+            java.setSrcDirs(listOf("src/testRobolectric/java"))
+            kotlin.setSrcDirs(listOf("src/testRobolectric/java"))
+            resources.setSrcDirs(listOf("src/testRobolectric/resources"))
+        }
+        testOptions {
+            unitTests {
+                isIncludeAndroidResources = true
+                all {
+                    // robolectric.org "Running with Java 17 and higher": Robolectric reaches into these JDK internals.
+                    it.jvmArgs(
+                        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                        "--add-opens=java.base/java.util=ALL-UNNAMED",
+                        "--add-opens=java.base/java.io=ALL-UNNAMED",
+                        "--add-opens=java.base/java.net=ALL-UNNAMED",
+                        "--add-opens=java.base/java.security=ALL-UNNAMED",
+                        "--add-opens=java.base/java.text=ALL-UNNAMED",
+                        "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
+                        "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
+                        "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+                    )
+                    // Robolectric fetches `android-all-instrumented` (about 220 MB, once, into ~/.m2) at run time, from
+                    // Maven Central by default, which answered 429 in the cloud session; Google's mirror of Central
+                    // serves the same files ("Configuring Robolectric", System properties). Override with
+                    // -Ppidroid.robolectricRepo=<url>.
+                    it.systemProperty(
+                        "robolectric.dependency.repo.url",
+                        findProperty("pidroid.robolectricRepo") as String? ?: "https://gcp.mirrors.maven.org/maven2",
+                    )
+                    it.systemProperty("robolectric.dependency.repo.id", "central-mirror")
+                }
+            }
+        }
+    }
 }
 
 kotlin {
@@ -223,6 +269,12 @@ dependencies {
     // Dispatchers.Main for the client's callbacks (owner approval 2026-12-08).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    if (robolectric) {
+        // Robolectric tests only (owner approval 2026-12-11); 4.18.1 is the newest stable and runs API 24-37.
+        testImplementation("org.robolectric:robolectric:4.18.1")
+        // ApplicationProvider, the documented way to get the test Context.
+        testImplementation("androidx.test:core:1.7.0")
+    }
 }
 
 // The Flutter project (ui/).
@@ -261,7 +313,9 @@ androidComponents {
             BuildRustLibs::outputDir,
         )
         if (debug) {
-            variant.sources.assets?.addGeneratedSourceDirectory(copyDebugAssets, CopyDebugAssets::outputDir)
+            // The Robolectric tests read no assets: without this, their merged Android resources would build the Rust
+            // libraries and JS bundles first (copyDebugAssets depends on buildRustDebug).
+            if (!robolectric) variant.sources.assets?.addGeneratedSourceDirectory(copyDebugAssets, CopyDebugAssets::outputDir)
             // Keep symbols so native crashes in logcat are readable. Per variant (AGP's variant
             // `JniLibsPackaging.keepDebugSymbols`): `packaging` inside a `buildTypes` block is the
             // module-wide DSL, which kept them in the release build too. The release build's
@@ -272,6 +326,16 @@ androidComponents {
                 "**/libpidroid_codemode.so",
                 "**/libpidroid_runtime.so",
             )
+        }
+    }
+}
+
+// The debug APK of a `-Ppidroid.robolectric` build would lack its assets (above): that build runs unit tests only.
+if (robolectric) {
+    gradle.taskGraph.whenReady {
+        val packaging = allTasks.filter { it.project == project && it.name in setOf("packageDebug", "packageRelease") }
+        if (packaging.isNotEmpty()) {
+            throw GradleException("-Ppidroid.robolectric runs the Robolectric tests only; build ${packaging.map { it.name }} without it")
         }
     }
 }

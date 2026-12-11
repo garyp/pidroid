@@ -275,6 +275,10 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+  # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
+  # above never have Robolectric on their classpath. It builds no APK.
+  echo "== android: Robolectric unit tests =="
+  ./gradlew -Ppidroid.abis=x86_64 -Ppidroid.robolectric :app:testDebugUnitTest
   # F18: the one release APK name this run's signing state gives (app/build.gradle.kts
   # `releaseSigning`): `app-release.apk` when a key is configured (the PIDROID_KEY* variables, or
   # ui/android/keystore.properties; Gradle refuses a partial set), else `app-release-unsigned.apk`. The other name must not

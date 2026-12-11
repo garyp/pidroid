@@ -35,6 +35,14 @@ dependencyResolutionManagement {
         mavenCentral()
         maven("https://storage.googleapis.com/download.flutter.io")
 
+        // Robolectric (the `-Ppidroid.robolectric` tests, ui/android/TESTING.md) from Google's mirror of Maven Central:
+        // Central answers 429 to its large jars (nativeruntime-dist-compat is 165 MB) in the cloud session. The same
+        // mirror serves Robolectric's run-time `android-all-instrumented` jars (app/build.gradle.kts).
+        exclusiveContent {
+            forRepository { maven("https://gcp.mirrors.maven.org/maven2") }
+            filter { includeGroup("org.robolectric") }
+        }
+
         // The Anytype bridge client (io.anytype.apibridge). It is built locally from the PR source by
         // scripts/anytype-client.sh into this repository. GitHub Packages (where the PR's workflow
         // will publish it) is declared only when a credential or the property says so: it answers
