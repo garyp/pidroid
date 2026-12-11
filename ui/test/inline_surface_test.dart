@@ -189,6 +189,50 @@ void main() {
     expect(removed.messages, [trackerCreate('Tasks'), trackerDelete]);
   });
 
+  // A script's `tools.render_ui` is a nested call whose result never enters the transcript: the
+  // runtime lists what the script drew in its `codemode` result's `renders`, and the chat shows
+  // it under the script's row, tracked like a direct call (the owner's bug: nothing showed).
+  testWidgets('codemode_renders_show_under_the_script_row', (tester) async {
+    final gateway = FakeGateway();
+    final script = toolItem(
+      's1',
+      name: 'codemode',
+      text: 'Script completed',
+      resultId: 'r_s1',
+      detailsJson: jsonEncode({
+        'callSummary': '2 tool calls',
+        'renders': [
+          {
+            'messages': [trackerCreate('Tasks')],
+            'surfaceIds': ['tracker'],
+            'updatedIds': <String>[],
+          },
+          {
+            'messages': [addTask('Two')],
+            'surfaceIds': <String>[],
+            'updatedIds': ['tracker'],
+          },
+        ],
+      }),
+    );
+    final conv = conversation([script]);
+    final drawn = codemodeRenders(script)!;
+    expect(drawn.surfaceIds, ['tracker']);
+    expect(drawn.updatedIds, ['tracker']);
+    expect(drawn.messages, [trackerCreate('Tasks'), addTask('Two')]);
+    final track = surfaceTracks(conv)['tracker']!;
+    expect(track.homeKey, 'tool:s1');
+    expect(track.renderId, 'r_s1');
+    expect(track.messages, [trackerCreate('Tasks'), addTask('Two')]);
+    await pumpChat(tester, gateway, conv: conv);
+    await tester.pumpAndSettle();
+    expect(find.byType(InlineSurface), findsOneWidget);
+    expect(find.text('Tasks'), findsOneWidget);
+    // A script that drew nothing, or a direct call, is no codemode render.
+    expect(codemodeRenders(toolItem('s2', name: 'codemode')), isNull);
+    expect(codemodeRenders(createTracker('c1')), isNull);
+  });
+
   // The agent deletes a surface (upstream `onSurfaceDeleted`, a2ui_core 0.10.0
   // `surface_group_model.dart` L36): its row shows a short "Removed" line in place of the
   // frame, with no Pin button. Home's pins are not touched.

@@ -233,6 +233,10 @@ class _ConversationPageState extends State<ConversationPage> {
         );
       }
     }
+    // A script's `tools.render_ui` surfaces show under its row, as a direct call's show alone.
+    final drawn = item != null && row.slot == null
+        ? codemodeRenders(item)
+        : null;
     return Column(
       key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -261,6 +265,15 @@ class _ConversationPageState extends State<ConversationPage> {
                 ids: ids,
               ),
             ),
+          ),
+        if (drawn != null && item != null)
+          _Surfaces(
+            key: ValueKey('drawn:${item.key}'),
+            itemKey: item.key,
+            call: drawn,
+            tracks: tracks,
+            conversationId: conv.conversationId,
+            gateway: _gateway,
           ),
       ],
     );

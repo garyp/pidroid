@@ -12,15 +12,18 @@ import '../home/surface_view.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// A done, successful `render_ui` call: its details' `messages`, the `surfaceIds` it created
-/// and the `updatedIds` it updated in place (Task 4). Null for any other item, or details that
-/// do not hold all three.
-({
+/// What one `render_ui` drew: its details' `messages`, the `surfaceIds` it created and the
+/// `updatedIds` it updated in place.
+typedef RenderCall = ({
   List<Map<String, Object?>> messages,
   List<String> surfaceIds,
   List<String> updatedIds,
-})?
-renderUiCall(UiItem item) {
+});
+
+/// A done, successful `render_ui` call: its details' `messages`, the `surfaceIds` it created
+/// and the `updatedIds` it updated in place (Task 4). Null for any other item, or details that
+/// do not hold all three.
+RenderCall? renderUiCall(UiItem item) {
   final tool = item.tool;
   if (tool == null ||
       tool.name != 'render_ui' ||
@@ -30,24 +33,68 @@ renderUiCall(UiItem item) {
     return null;
   }
   try {
-    final details = jsonDecode(tool.detailsJson!);
-    if (details
-        case {
-          'messages': final List<Object?> messages,
-          'surfaceIds': final List<Object?> ids,
-          'updatedIds': final List<Object?> updated,
-        }
-        when messages.every((m) => m is Map<String, Object?>) &&
-            ids.every((i) => i is String) &&
-            updated.every((i) => i is String)) {
-      return (
-        messages: messages.cast<Map<String, Object?>>(),
-        surfaceIds: ids.cast<String>(),
-        updatedIds: updated.cast<String>(),
-      );
-    }
+    return _renderOf(jsonDecode(tool.detailsJson!));
   } on FormatException {
     // Not JSON: not a render_ui result the UI can show.
+    return null;
+  }
+}
+
+/// Everything a done `codemode` item's script drew with `tools.render_ui`, as one call: the
+/// `renders` its details carry (a nested call's result goes back to the script and never enters
+/// the transcript, so the runtime lists each successful one here), oldest first. The script may
+/// have failed after drawing: what it drew is on screen either way. Null for any other item, or
+/// a script that drew nothing.
+RenderCall? codemodeRenders(UiItem item) {
+  final tool = item.tool;
+  if (tool == null ||
+      tool.name != 'codemode' ||
+      !tool.done ||
+      tool.detailsJson == null) {
+    return null;
+  }
+  try {
+    final details = jsonDecode(tool.detailsJson!);
+    if (details is! Map<String, Object?> ||
+        details['renders'] is! List<Object?>) {
+      return null;
+    }
+    final messages = <Map<String, Object?>>[];
+    final surfaceIds = <String>{};
+    final updatedIds = <String>{};
+    for (final r in details['renders'] as List<Object?>) {
+      final call = _renderOf(r);
+      if (call == null) continue;
+      messages.addAll(call.messages);
+      surfaceIds.addAll(call.surfaceIds);
+      updatedIds.addAll(call.updatedIds);
+    }
+    if (messages.isEmpty) return null;
+    return (
+      messages: messages,
+      surfaceIds: surfaceIds.toList(),
+      updatedIds: updatedIds.toList(),
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
+RenderCall? _renderOf(Object? details) {
+  if (details
+      case {
+        'messages': final List<Object?> messages,
+        'surfaceIds': final List<Object?> ids,
+        'updatedIds': final List<Object?> updated,
+      }
+      when messages.every((m) => m is Map<String, Object?>) &&
+          ids.every((i) => i is String) &&
+          updated.every((i) => i is String)) {
+    return (
+      messages: messages.cast<Map<String, Object?>>(),
+      surfaceIds: ids.cast<String>(),
+      updatedIds: updated.cast<String>(),
+    );
   }
   return null;
 }
@@ -80,7 +127,7 @@ typedef SurfaceTrack = ({
 Map<String, SurfaceTrack> surfaceTracks(UiConversation conv) {
   final tracks = <String, SurfaceTrack>{};
   for (final item in conv.items) {
-    final call = renderUiCall(item);
+    final call = renderUiCall(item) ?? codemodeRenders(item);
     if (call == null) continue;
     final renderId = item.tool!.resultId;
     for (final m in call.messages) {

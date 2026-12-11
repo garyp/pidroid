@@ -29,6 +29,7 @@ import type { Extension } from "@earendil-works/pi-durable";
 import { CODEMODE_TOOL_NAME, createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { declareToolTraits } from "../../approvals.ts";
 import { createSandbox } from "../../codemode-remote.ts";
+import { recordCodemodeRenders } from "../a2ui/index.ts";
 
 /** pi-coding-agent 1.8.0 `tool.js` L44, verbatim. */
 export const CODEMODE_GUIDELINE =
@@ -39,8 +40,19 @@ const upstream = createCodemodeExtension({ sandbox, models: true });
 
 declareToolTraits(CODEMODE_TOOL_NAME, { untrustedContent: true });
 
+/**
+ * The `codemode` tool with `recordCodemodeRenders` around it: a script's `tools.render_ui` is a nested call, whose
+ * result never enters the transcript, so the script's own result carries what it drew (`details.renders`) for the feed.
+ */
+const tools = (upstream.tools ?? []).map(tool =>
+  tool.name === CODEMODE_TOOL_NAME
+    ? { ...tool, execute: (args: never, api: never, context: never) => recordCodemodeRenders(api, a => tool.execute(args, a, context)) }
+    : tool,
+);
+
 export const Codemode: Extension = {
   ...upstream,
+  tools,
   sections: [...(upstream.sections ?? []), section("codemode_guideline", () => CODEMODE_GUIDELINE)],
 };
 

@@ -439,9 +439,13 @@ export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEnt
     const own = withoutStamp(m.details);
     const codemode = m.toolName === CODEMODE ? withCallSummary(own) : undefined;
     let details = cut.json(codemode ?? own);
-    // Details over the cap are dropped; a codemode result keeps its call count for the row's summary (review Minor 3).
+    // Details over the cap are dropped; a codemode result keeps its call count for the row's summary (review Minor 3),
+    // and the surfaces its script drew (`renders`, builtins/a2ui) before its call rows, which the chat shows.
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
-    if (details === undefined && typeof summary === "string") details = { callSummary: summary };
+    const renders = (codemode as { renders?: unknown } | undefined)?.renders;
+    if (details === undefined && typeof summary === "string") {
+      details = (Array.isArray(renders) ? cut.json({ callSummary: summary, renders }) : undefined) ?? { callSummary: summary };
+    }
     return {
       id: String(e.id),
       role: "toolResult",

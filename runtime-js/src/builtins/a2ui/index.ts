@@ -76,11 +76,14 @@ type HistoryFold = { renders: AgentToRendererMessage[][]; bytes: number };
  */
 function foldRenders(fold: HistoryFold, entries: readonly EntryRecord[], maxBytes: number): boolean {
   for (const e of entries) {
-    const messages = renderDetailsOf(e)?.messages;
-    if (!Array.isArray(messages)) continue;
-    fold.bytes += utf8Length(JSON.stringify(messages));
-    if (fold.bytes > maxBytes) return false;
-    fold.renders.push(messages as AgentToRendererMessage[]);
+    // Newest first, so a script's renders (oldest first in its details) are taken from the last.
+    for (const details of [...rendersOf(e)].reverse()) {
+      const messages = details.messages;
+      if (!Array.isArray(messages)) continue;
+      fold.bytes += utf8Length(JSON.stringify(messages));
+      if (fold.bytes > maxBytes) return false;
+      fold.renders.push(messages as AgentToRendererMessage[]);
+    }
   }
   return true;
 }
@@ -207,6 +210,16 @@ export function renderText(
   return text;
 }
 
+/** Whether this call is nested in another tool's (pi-durable `ToolTaskInput` `kind: "nested"`). */
+async function nestedCaller(
+  api: { taskId: unknown; getTask?: (id: never, context: Context) => Promise<{ input?: unknown } | undefined> },
+  context: Context,
+): Promise<boolean> {
+  if (typeof api.getTask !== "function") return false; // tests that call `execute` with a bare API
+  const task = await api.getTask(api.taskId as never, context);
+  return (task?.input as { kind?: unknown } | undefined)?.kind === "nested";
+}
+
 const renderUi = defineTool({
   name: "render_ui",
   description:
@@ -225,9 +238,15 @@ const renderUi = defineTool({
     const inputBytes = utf8Length(args.ui);
     if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
     const conversationId = String(api.conversationId);
-    const { state } = await rebuildState(
-      renderHistory === undefined ? [] : await renderHistory(conversationId, context),
-    );
+    // A nested call is shown only when a script's recorder holds it (`recordCodemodeRenders`); any other nested caller's
+    // result would reach no screen, so it is an error, not a success (`nestedCaller`).
+    if ((await nestedCaller(api, context)) && !running.has(conversationId)) {
+      return failure("UI not shown: render_ui can be called by the model or from a codemode script only.");
+    }
+    const { state } = await rebuildState([
+      ...(renderHistory === undefined ? [] : await renderHistory(conversationId, context)),
+      ...pendingRenders(conversationId),
+    ]);
     let compiled: ReturnType<typeof compileUi>;
     try {
       compiled = compileUi(args.ui, state);
@@ -353,22 +372,126 @@ export function errorTurnAllowed(
  */
 export function latestRenderOf(entries: readonly EntryRecord[], surfaceKey: string): string | undefined {
   for (const e of entries) {
-    const details = renderDetailsOf(e);
-    if (details === undefined) continue;
-    const { surfaceIds: created, updatedIds: updated } = details;
-    if ((Array.isArray(created) && created.includes(surfaceKey)) || (Array.isArray(updated) && updated.includes(surfaceKey))) {
-      return String(e.id);
+    for (const { surfaceIds: created, updatedIds: updated } of rendersOf(e)) {
+      if ((Array.isArray(created) && created.includes(surfaceKey)) || (Array.isArray(updated) && updated.includes(surfaceKey))) {
+        return String(e.id);
+      }
     }
   }
   return undefined;
 }
 
+/** What one `render_ui` drew, as its details carry it. */
+export type RenderDetails = { messages?: unknown; surfaceIds?: unknown; updatedIds?: unknown };
+
 /** The details of `entry` when it is a successful `render_ui` result, else `undefined`. */
-export function renderDetailsOf(entry: EntryRecord): { messages?: unknown; surfaceIds?: unknown; updatedIds?: unknown } | undefined {
+export function renderDetailsOf(entry: EntryRecord): RenderDetails | undefined {
   const m = entry.model?.[0];
   if (entry.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "render_ui" || m.isError) return undefined;
-  const details = m.details as { messages?: unknown; surfaceIds?: unknown; updatedIds?: unknown } | undefined;
+  const details = m.details as RenderDetails | undefined;
   return details !== null && typeof details === "object" ? details : undefined;
+}
+
+/**
+ * What a script drew with `tools.render_ui`, oldest first: the `renders` of its `codemode` result's details
+ * ({@link recordCodemodeRenders}), whether or not the script then failed (what it drew is on screen).
+ */
+export function codemodeRendersOf(entry: EntryRecord): RenderDetails[] {
+  const m = entry.model?.[0];
+  if (entry.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "codemode") return [];
+  const renders = (m.details as { renders?: unknown } | null | undefined)?.renders;
+  return Array.isArray(renders) ? renders.filter((r): r is RenderDetails => r !== null && typeof r === "object") : [];
+}
+
+/** Every render `entry` made, oldest first: a `render_ui` result's, or a `codemode` script's. */
+export function rendersOf(entry: EntryRecord): RenderDetails[] {
+  const direct = renderDetailsOf(entry);
+  return direct === undefined ? codemodeRendersOf(entry) : [direct];
+}
+
+// A script's `tools.render_ui` is a nested call: its result goes back to the script and never enters the transcript
+// (pi-durable 1.8.0 `harness/types.d.ts` `executeTool`: "Its result returns here instead of entering the transcript";
+// the result "retires with the caller"), so the feed could not show it. The codemode built-in therefore wraps the
+// `codemode` tool's `executeTool` (`recordCodemodeRenders`): each successful nested `render_ui` is kept for the script's
+// own later calls (`pendingRenders`) and added to the script's result as `details.renders`, which the feed
+// (ui-feed.ts) and Flutter (`codemodeRenders`) show like a direct call's details.
+
+/** The most bytes of renders (their details as JSON) one script may draw: what the feed holds beside the call summary. */
+export const MAX_CODEMODE_RENDER_BYTES = MAX_RENDER_DETAILS - 512;
+
+/** The renders of the scripts running now, by conversation id, oldest first. */
+const running = new Map<string, { renders: RenderDetails[]; bytes: number }[]>();
+
+/** The renders the scripts running in conversation `conversationId` have drawn so far, oldest first. */
+export function pendingRenders(conversationId: string): AgentToRendererMessage[][] {
+  return (running.get(conversationId) ?? []).flatMap(r =>
+    r.renders.flatMap(d => (Array.isArray(d.messages) ? [d.messages as AgentToRendererMessage[]] : [])),
+  );
+}
+
+/** The subset of a tool execution API that {@link recordCodemodeRenders} wraps. */
+type NestedApi = { readonly conversationId: unknown; executeTool: (...args: any[]) => Promise<any> };
+
+/**
+ * Runs `body` with `api.executeTool` wrapped to record the script's `render_ui` results; returns `body`'s result with
+ * `details.renders` added when the script drew any. A render that would take the script past
+ * {@link MAX_CODEMODE_RENDER_BYTES} is refused to the script as an error (never a normal-looking success for a surface
+ * the screen cannot hold): a direct `render_ui` call holds one `MAX_RENDER_DETAILS`.
+ */
+export async function recordCodemodeRenders<A extends NestedApi, R extends object>(
+  api: A,
+  body: (api: A) => Promise<R>,
+): Promise<R> {
+  const conversationId = String(api.conversationId);
+  const mine = { renders: [] as RenderDetails[], bytes: 0 };
+  const list = running.get(conversationId) ?? [];
+  list.push(mine);
+  running.set(conversationId, list);
+  const wrapped = new Proxy(api, {
+    get(target, prop) {
+      if (prop !== "executeTool") {
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      }
+      return async (name: string, ...rest: unknown[]) => {
+        const result = await target.executeTool(name, ...rest);
+        if (name !== "render_ui" || result?.isError || result?.details === undefined) return result;
+        // Without the built-in stamp (`_pidroid`), as the feed shows a direct call's details.
+        const { _pidroid: _stamp, ...details } = result.details as RenderDetails & { _pidroid?: unknown };
+        const bytes = utf8Length(JSON.stringify(details));
+        if (mine.bytes + bytes > MAX_CODEMODE_RENDER_BYTES) {
+          return {
+            ...result,
+            isError: true,
+            structuredOutput: undefined,
+            details: undefined,
+            diagnostics: [
+              {
+                severity: "error",
+                code: "ui_too_large",
+                message:
+                  `UI not shown: a script's render_ui calls may draw at most ${MAX_CODEMODE_RENDER_BYTES} bytes together ` +
+                  `(this one would bring it to ${mine.bytes + bytes}). Call render_ui directly, outside a script, for larger UI.`,
+              },
+            ],
+          };
+        }
+        mine.bytes += bytes;
+        mine.renders.push(details);
+        return result;
+      };
+    },
+  });
+  try {
+    const result = await body(wrapped);
+    // A park (`kind`) has no details; the script's result is stored and returned again on a rerun, without nested calls.
+    const details = (result as { details?: unknown }).details;
+    if (mine.renders.length === 0 || "kind" in result || details === null || typeof details !== "object") return result;
+    return { ...result, details: { ...details, renders: mine.renders } };
+  } finally {
+    list.splice(list.indexOf(mine), 1);
+    if (list.length === 0) running.delete(conversationId);
+  }
 }
 
 export const A2ui = defineExtension({ name: "a2ui", tools: [renderUi] });

@@ -27,7 +27,7 @@ const m = await (async () => {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
+        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, pendingRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -698,4 +698,61 @@ test("latest_render_of", () => {
   assert.equal(m.errorTurnAllowed([errFrom("form", "5")], "9", { surfaceKey: "form", renderId: "9" }), true, "the redraw reports");
   assert.equal(m.errorTurnAllowed([], "9", { surfaceKey: "form", renderId: "5" }), false, "the older render is stale");
   assert.equal(m.latestRenderOf([result(7, "", ["form"])], "form"), "7");
+});
+
+// A script's `tools.render_ui` is a nested call whose result never enters the transcript: the codemode built-in records
+// each success into the script's result (`details.renders`), and history and error turns read them from there.
+test("codemode_renders_recorded", async () => {
+  const detail = id => ({ _pidroid: { ext: "a2ui", ver: "1.0.0" }, messages: [{ version: "1.0", deleteSurface: { surfaceId: id } }], surfaceIds: [id], updatedIds: [] });
+  let seen;
+  const api = {
+    conversationId: "c1",
+    executeTool: async (name, args) => {
+      if (name === "render_ui" && args.fail) return { isError: true, diagnostics: [], details: undefined };
+      if (name === "render_ui") {
+        seen = m.pendingRenders("c1").length;
+        return { isError: false, diagnostics: [], details: detail(args.id) };
+      }
+      return { isError: false, diagnostics: [], details: { other: true } };
+    },
+  };
+  const result = await m.recordCodemodeRenders(api, async a => {
+    await a.executeTool("render_ui", { id: "a" });
+    assert.equal(m.pendingRenders("c1").length, 1, "a later call of the script sees the render");
+    await a.executeTool("render_ui", { fail: true });
+    await a.executeTool("web_fetch", {});
+    await a.executeTool("render_ui", { id: "b" });
+    assert.equal(seen, 1);
+    return { output: [], details: { calls: [] } };
+  });
+  assert.deepEqual(result.details.renders.map(r => r.surfaceIds[0]), ["a", "b"]);
+  assert.equal(result.details.renders[0]._pidroid, undefined, "no stamp");
+  assert.equal(m.pendingRenders("c1").length, 0, "cleared once the script ends");
+  // Read back from the transcript: history oldest first, the codemode entry's id is the render.
+  const entry = (id, toolName, details, isError = false) => ({
+    id,
+    conversationId: "c1",
+    kind: "pi.tool-result",
+    model: [{ role: "toolResult", toolCallId: `t${id}`, toolName, content: [], isError, details, timestamp: 1 }],
+  });
+  const codemode = entry(5, "codemode", result.details, true);
+  assert.equal(m.rendersOf(codemode).length, 2);
+  assert.deepEqual(m.renderHistoryOf([codemode]).map(r => r[0].deleteSurface.surfaceId), ["a", "b"]);
+  assert.equal(m.latestRenderOf([codemode], "b"), "5");
+  assert.equal(m.latestRenderOf([codemode], "z"), undefined);
+});
+
+test("codemode_renders_too_large_refused", async () => {
+  const big = { messages: [{ version: "1.0", deleteSurface: { surfaceId: "s", pad: "x".repeat(40 * 1024) } }], surfaceIds: ["s"], updatedIds: [] };
+  const api = { conversationId: "c2", executeTool: async () => ({ isError: false, diagnostics: [], details: big }) };
+  const result = await m.recordCodemodeRenders(api, async a => {
+    const first = await a.executeTool("render_ui", {});
+    const second = await a.executeTool("render_ui", {});
+    assert.equal(first.isError, false);
+    assert.equal(second.isError, true, "the render that does not fit is an error to the script");
+    assert.match(second.diagnostics[0].message, /UI not shown/);
+    assert.equal(second.details, undefined);
+    return { output: [], details: { calls: [] } };
+  });
+  assert.equal(result.details.renders.length, 1);
 });

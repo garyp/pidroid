@@ -459,3 +459,99 @@ async fn skill_files_readable() {
     }
     within("close", agent.close()).await.unwrap();
 }
+
+/// One model answer calling `codemode` with `code`.
+fn codemode_call_sse(code: &str) -> String {
+    tool_call_sse("codemode", &json!({ "code": code }))
+}
+
+/// A turn whose model makes one `codemode` call with `code`; returns the app and the finished `codemode` item.
+async fn codemode_turn(dir: &Path, code: &str) -> (Arc<App>, UiItem) {
+    let server = server_seq(&[codemode_call_sse(code)]).await;
+    let app = running(dir, &server).await;
+    let outcome = within("draw", app.submit_text("show tasks", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let mut rx = app.watch_conversation();
+    let item = tool_item(&mut rx).await;
+    assert_eq!(item.tool.as_ref().unwrap().name, "codemode", "{item:?}");
+    (app, item)
+}
+
+/// The `renders` a finished `codemode` item carries.
+fn renders_of(item: &UiItem) -> Vec<Value> {
+    let details: Value =
+        serde_json::from_str(item.tool.as_ref().unwrap().details_json.as_deref().unwrap()).unwrap();
+    details["renders"].as_array().cloned().unwrap_or_default()
+}
+
+/// The owner's bug: a `render_ui` a script makes (`tools.render_ui`) is a nested call, whose result returns to the
+/// script and never enters the transcript, so the chat showed nothing while the script saw "Shown: ...". The surface
+/// must reach the feed (the `codemode` item's `details.renders`, which Flutter's `codemodeRenders` shows like a direct
+/// call's details), a later call of the same script must see it (an update of the surface it created), and the
+/// built-in stamp stays out of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_ui_from_codemode_reaches_feed() {
+    let create =
+        "<a2ui>\nsurface(\"tracker\")\nroot = Column([title])\ntitle = Text(\"Tasks\")\n</a2ui>";
+    let update = "<a2ui>\nsurface(\"tracker\")\ntitle = Text(\"Tasks (2)\")\n</a2ui>";
+    let code = format!(
+        "const a = await tools.render_ui({{ ui: {} }}); const b = await tools.render_ui({{ ui: {} }}); return a + ' / ' + b;",
+        json!(create),
+        json!(update)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (app, item) = codemode_turn(dir.path(), &code).await;
+    let t = item.tool.as_ref().unwrap();
+    assert!(!t.is_error, "{item:?}");
+    assert!(
+        item.text
+            .contains("Shown: tracker. / Updated in place: tracker."),
+        "{item:?}"
+    );
+    let renders = renders_of(&item);
+    assert_eq!(renders.len(), 2, "{item:?}");
+    assert_eq!(renders[0]["surfaceIds"], json!(["tracker"]));
+    assert!(renders[0]["messages"][0].get("createSurface").is_some());
+    assert_eq!(renders[1]["updatedIds"], json!(["tracker"]));
+    assert!(renders[1]["messages"][0].get("updateComponents").is_some());
+    assert!(renders[0].get("_pidroid").is_none(), "{renders:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Error handling: UI a script draws that the chat could not hold is an error to the script, never a normal-looking
+/// success. One script's renders share what one direct call may hold, so the render that would pass it is refused
+/// (the script sees the rejection and may catch it), and only the renders that fit reach the feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn render_ui_from_codemode_too_large_is_error() {
+    let big = |id: &str| {
+        let text = "x".repeat(28_000);
+        format!("<a2ui>\nsurface(\"{id}\")\nroot = Text(\"{text}\")\n</a2ui>")
+    };
+    let code = format!(
+        "const out = []; for (const id of ['a', 'b', 'c']) {{ \
+           const ui = {{ a: {}, b: {}, c: {} }}[id]; \
+           try {{ out.push(await tools.render_ui({{ ui }})); }} catch (e) {{ out.push('refused: ' + e.message); }} \
+         }} return out.join('\\n');",
+        json!(big("a")),
+        json!(big("b")),
+        json!(big("c"))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (app, item) = codemode_turn(dir.path(), &code).await;
+    assert!(item.text.contains("Shown: a."), "{}", item.text);
+    assert!(item.text.contains("Shown: b."), "{}", item.text);
+    assert!(
+        item.text.contains("refused:") && item.text.contains("UI not shown"),
+        "{}",
+        item.text
+    );
+    assert!(!item.text.contains("Shown: c."), "{}", item.text);
+    let ids: Vec<Value> = renders_of(&item)
+        .iter()
+        .map(|r| r["surfaceIds"][0].clone())
+        .collect();
+    assert_eq!(ids, [json!("a"), json!("b")], "{item:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

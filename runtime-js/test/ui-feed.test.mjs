@@ -603,3 +603,18 @@ test("user_entry_carries_template", () => {
   const [bad] = shapeEntries([input("4", { attachments: [], template: { name: 7 } }, "z")]);
   assert.deepEqual(bad, { id: "4", role: "user", text: "z" });
 });
+
+// A script's `tools.render_ui` surfaces ride in its result's `details.renders`: when the call rows push the details over
+// the cap, the row keeps its summary and the renders (what the chat shows), not the summary alone.
+test("codemode_renders_survive_the_details_cap", () => {
+  const calls = Array.from({ length: 2000 }, (_, i) => ({ id: i, name: "web_fetch", args: "x".repeat(150), status: "ok" }));
+  const renders = [{ messages: [{ version: "1.0", deleteSurface: { surfaceId: "s" } }], surfaceIds: ["s"], updatedIds: [] }];
+  const entry = {
+    id: 7,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    model: [{ role: "toolResult", toolCallId: "t", toolName: "codemode", content: [{ type: "text", text: "ok" }], isError: false, details: { calls, renders }, timestamp: 1 }],
+  };
+  const [shaped] = shapeEntries([entry]);
+  assert.deepEqual(shaped.details, { callSummary: "2000 tool calls", renders });
+});
