@@ -209,6 +209,10 @@ trap cleanup EXIT
 # run.cloud's `calendar` service grants the Calendar permissions before the launch.
 if [ "$SUITE" = calendar ] || [ "$SUITE" = all ]; then
   "$RC" android permissions grant "$EMU" calendar --app "$PACKAGE" >&2
+elif [ "$SUITE" = ui ]; then
+  # J51 needs the Calendar permissions off at the start: the emulator comes up with them granted,
+  # so reset them (the app then asks again); J52 grants them again with a drive.
+  "$RC" android permissions reset "$EMU" calendar --app "$PACKAGE" >&2
 fi
 
 # run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"

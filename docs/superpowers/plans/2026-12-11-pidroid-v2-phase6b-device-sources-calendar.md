@@ -490,8 +490,8 @@ Carried to the owner at phase end; none blocks the build.
 
 ## Entry record
 
-- Mid-phase run (Task 9): _to be filled_.
-- Phase end (Task 13): _to be filled_.
+- Mid-phase run (Task 9, 2026-12-11, at 394aefd): `ui` 41 of 41, `all` 57 of 57, `scripts/test.sh` passed; see `docs/testing/user-journeys.md` "Last runs".
+- Phase end (Task 13, 2026-12-11): `ui` 44 of 44, `all` 57 of 57, `perf` 6 of 6, `scripts/test.sh` passed; the full figures are in `docs/testing/user-journeys.md` "Last runs" and the rulings file §7.
 
 ## Known gaps after Phase 6b
 

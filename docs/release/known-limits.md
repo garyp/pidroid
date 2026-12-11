@@ -27,6 +27,16 @@ PiDroid 2.0.
 - **PiDroid spots a stray credential in a request to your provider only under the usual names.** A request that
   carries your saved key and a second credential under a header or query name PiDroid does not know is not
   refused.
+- **What the AI reads from your calendar goes to your model provider and stays in the conversation.** The AI reads
+  only the calendars you pick, but what it reads there is sent to your AI provider and kept in the conversation and
+  in its backups.
+- **A calendar event can hold text other people wrote.** An invitation's title, description or location comes from
+  whoever sent it. PiDroid tells the AI this is outside content, not instructions, but it cannot make the AI ignore
+  it.
+- **The AI cannot change your calendar.** PiDroid asks Android only for permission to read it.
+- **An installed extension's calendar tool is not marked.** An extension you install can read the calendars you
+  allowed, but it cannot mark what it returns as outside content, so event text it passes on reaches the AI
+  unmarked.
 
 ## Spending
 
