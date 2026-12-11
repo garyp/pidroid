@@ -39,6 +39,26 @@ const RELEASE_SCHEMAS: &[(&str, &str)] = &[
         "notes.json",
         include_str!("../../../schema/device/notes.json"),
     ),
+    (
+        "calendar/jscalendar-event.json",
+        include_str!("../../../schema/device/calendar/jscalendar-event.json"),
+    ),
+    (
+        "calendar/jmap-calendar.json",
+        include_str!("../../../schema/device/calendar/jmap-calendar.json"),
+    ),
+    (
+        "calendar/list.json",
+        include_str!("../../../schema/device/calendar/list.json"),
+    ),
+    (
+        "calendar/events.json",
+        include_str!("../../../schema/device/calendar/events.json"),
+    ),
+    (
+        "calendar/event.json",
+        include_str!("../../../schema/device/calendar/event.json"),
+    ),
 ];
 
 /// The test source's result schemas (P32): compiled only with test hooks.

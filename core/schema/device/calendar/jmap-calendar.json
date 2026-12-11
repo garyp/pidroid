@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JmapCalendar",
+  "$comment": "One calendar of /device/calendar: a JMAP Calendars Calendar (draft-ietf-jmap-calendars-36 section 4; plan P31) with the Android columns that have no JMAP property as pidroid.app: vendor properties (B44); pidroid.app:accountName is the picker's detail (B28). It describes, it does not filter: additional properties are allowed.",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "color": { "type": "string" },
+    "isVisible": { "type": "boolean" },
+    "isSubscribed": { "type": "boolean" },
+    "isDefault": { "type": "boolean" },
+    "timeZone": { "type": ["string", "null"] },
+    "myRights": { "$ref": "#/$defs/CalendarRights" },
+    "pidroid.app:accountName": { "type": "string" }
+  },
+  "required": ["id", "name"],
+  "$defs": {
+    "CalendarRights": {
+      "description": "The draft's eight CalendarRights; there is no mayAdmin (P31).",
+      "type": "object",
+      "properties": {
+        "mayReadFreeBusy": { "type": "boolean" },
+        "mayReadItems": { "type": "boolean" },
+        "mayWriteAll": { "type": "boolean" },
+        "mayWriteOwn": { "type": "boolean" },
+        "mayUpdatePrivate": { "type": "boolean" },
+        "mayRSVP": { "type": "boolean" },
+        "mayShare": { "type": "boolean" },
+        "mayDelete": { "type": "boolean" }
+      },
+      "required": [
+        "mayReadFreeBusy",
+        "mayReadItems",
+        "mayWriteAll",
+        "mayWriteOwn",
+        "mayUpdatePrivate",
+        "mayRSVP",
+        "mayShare",
+        "mayDelete"
+      ]
+    }
+  }
+}

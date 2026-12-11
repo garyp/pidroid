@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "/device/calendar events and search: one JSCalendar Event per occurrence in the window, from the calendars the call covers.",
+  "type": "object",
+  "properties": {
+    "events": { "type": "array", "items": { "$ref": "jscalendar-event.json" } },
+    "truncated": { "type": "boolean" },
+    "notes": { "$ref": "../notes.json" }
+  },
+  "required": ["events", "truncated", "notes"]
+}

@@ -343,6 +343,10 @@ name = "device_lists"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "calendar_source"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "picker"
 required-features = ["test-hooks"]
 

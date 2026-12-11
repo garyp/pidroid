@@ -46,12 +46,29 @@ fn items_source(test: &mut Value) -> &mut Value {
     &mut test["sources"][0]
 }
 
+/// The calendar's declaration in the release file.
+fn calendar_source(release: &mut Value) -> &mut Value {
+    let sources = release["sources"].as_array_mut().unwrap();
+    sources
+        .iter_mut()
+        .find(|s| s["path"] == "/device/calendar")
+        .unwrap()
+}
+
 #[test]
 fn release_and_test_sources_lint_clean() {
     let s = sources();
     assert_eq!(lint(s), Vec::<String>::new());
     let release: Vec<&str> = s.release().map(|src| src.path.as_str()).collect();
-    assert_eq!(release, ["/device/share", "/device/notify", "/device/open"]);
+    assert_eq!(
+        release,
+        [
+            "/device/share",
+            "/device/notify",
+            "/device/open",
+            "/device/calendar"
+        ]
+    );
     assert!(
         s.get(TEST_ITEMS).is_some(),
         "test hooks compile the test source in"
@@ -191,6 +208,33 @@ fn lint_catches_each_rule() {
              choices.op",
             Box::new(|_, t, _| {
                 items_source(t)["ops"]["rows"]["args"]["ask"] = json!({"kind": "bool"});
+            }),
+        ),
+        (
+            "/device/calendar events: choices.askArg \"askUser\" is an argument of an op other \
+             than choices.op",
+            Box::new(|r, _, _| {
+                calendar_source(r)["ops"]["events"]["args"]["askUser"] = json!({"kind": "bool"});
+            }),
+        ),
+        (
+            "/device/calendar: choices.detail \"/pidroid.app:accountName\" resolves nowhere in \
+             the list's entry schema",
+            Box::new(|_, _, s| {
+                s.get_mut("calendar/jmap-calendar.json").unwrap()["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pidroid.app:accountName");
+            }),
+        ),
+        (
+            "/device/calendar event: result.item \"/event/calendarIds\" resolves nowhere in \
+             calendar/event.json",
+            Box::new(|_, _, s| {
+                s.get_mut("calendar/jscalendar-event.json").unwrap()["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("calendarIds");
             }),
         ),
         (
