@@ -93,17 +93,21 @@ const DEVICE_MOCK_RESULTS: Record<string, () => Promise<unknown>> = {
 
 /** `real`'s op `name` as a `vi.fn` settling as `DEVICE_MOCK_RESULTS` says, keeping its real `request`, `schema` and
  * `toolSchema`. */
-function mockDeviceOp(name: string, real: { request: unknown; schema: unknown; toolSchema: unknown }): object {
+function mockDeviceOp(
+  name: string,
+  real: { request: unknown; schema: unknown; toolSchema: unknown; listPointer?: string },
+): object {
   const result = DEVICE_MOCK_RESULTS[name];
   if (result === undefined) throw new Error(`pidroid:device ${name} has no mock result`);
-  return Object.assign(vi.fn(result), { request: real.request, schema: real.schema, toolSchema: real.toolSchema });
+  const { request, schema, toolSchema, listPointer } = real;
+  return Object.assign(vi.fn(result), { request, schema, toolSchema, ...(listPointer === undefined ? {} : { listPointer }) });
 }
 
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
  * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html). A device op settles as `DEVICE_MOCK_RESULTS` says
- * and keeps its real `request`, `schema` and `toolSchema`; a source of several ops (`calendar`) is an object of them.
+ * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
 export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
   const key = `${module}@${ext}`;

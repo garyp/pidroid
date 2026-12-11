@@ -4,10 +4,10 @@
   "private": true,
   "pidroid": {
     "toolViews": {
-      "calendar_list": { "displayName": "Calendars", "icon": "event", "summary": "" },
+      "calendar_list": { "displayName": "Calendars", "icon": "event", "summary": "{details.count} calendars" },
       "calendar_events": { "displayName": "Calendar", "icon": "event", "summary": "{args.from} – {args.to}" },
       "calendar_search": { "displayName": "Search calendar", "icon": "event", "summary": "{args.query}" },
-      "calendar_event": { "displayName": "Event", "icon": "event", "summary": "" }
+      "calendar_event": { "displayName": "Event", "icon": "event", "summary": "{args.begin}" }
     }
   }
 }

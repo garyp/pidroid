@@ -323,6 +323,8 @@ export type DeviceOp<A, R> = {
   readonly schema: JsonSchema;
   /** A tool's `structuredOutputSchema`: `{oneOf: [schema, {error: DeviceErrorData}]}`. */
   readonly toolSchema: JsonSchema;
+  /** A list op's JSON Pointer to the result's list array (the declaration's `result.list.pointer`); else absent. */
+  readonly listPointer?: string;
 };
 
 /**
@@ -2525,19 +2527,21 @@ const TOOL_SCHEMAS: { readonly [type: string]: JsonSchema } = deepFreeze(
   ),
 );
 
-/** The op `name` of source `path`, sent through `invoke`, with its builder and its schemas. */
+/** The op `name` of source `path`, sent through `invoke`, with its builder, its schemas and its list pointer. */
 function op<A extends object, R>(
   invoke: DeviceInvoke,
   verb: "read" | "call",
   path: string,
   name: string,
   result: string,
+  listPointer?: string,
 ): DeviceOp<A, R> {
   const run = (args: A, context?: Context) => invoke(verb, path, name, args as JsonObject, context) as Promise<R>;
   return Object.assign(run, {
     request: (args: A) => deviceRequest(verb, path, name, args as JsonObject),
     schema: SCHEMAS[result],
     toolSchema: TOOL_SCHEMAS[result],
+    ...(listPointer === undefined ? {} : { listPointer }),
   });
 }
 
@@ -2556,11 +2560,11 @@ export function bindSources(invoke: DeviceInvoke) {
     /** The ops of /device/calendar (Calendar). */
     calendar: {
       /** `read /device/calendar` op `list` ("read your calendar"), resolving with a `CalendarListResult`. */
-      list: op<CalendarListArgs, CalendarListResult>(invoke, "read", "/device/calendar", "list", "CalendarListResult"),
+      list: op<CalendarListArgs, CalendarListResult>(invoke, "read", "/device/calendar", "list", "CalendarListResult", "/calendars"),
       /** `read /device/calendar` op `events` ("read your calendar"), resolving with a `CalendarEventsResult`. */
-      events: op<CalendarEventsArgs, CalendarEventsResult>(invoke, "read", "/device/calendar", "events", "CalendarEventsResult"),
+      events: op<CalendarEventsArgs, CalendarEventsResult>(invoke, "read", "/device/calendar", "events", "CalendarEventsResult", "/events"),
       /** `read /device/calendar` op `search` ("read your calendar"), resolving with a `CalendarEventsResult`. */
-      search: op<CalendarSearchArgs, CalendarEventsResult>(invoke, "read", "/device/calendar", "search", "CalendarEventsResult"),
+      search: op<CalendarSearchArgs, CalendarEventsResult>(invoke, "read", "/device/calendar", "search", "CalendarEventsResult", "/events"),
       /** `read /device/calendar` op `event` ("read your calendar"), resolving with a `CalendarEventResult`. */
       event: op<CalendarEventArgs, CalendarEventResult>(invoke, "read", "/device/calendar", "event", "CalendarEventResult"),
     },

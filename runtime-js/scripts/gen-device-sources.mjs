@@ -174,7 +174,7 @@ for (const source of sources) {
     const resultType = results.get(op.result.schema);
     const line =
       doc(`\`${op.verb} ${source.path}\` op \`${opName}\` ("${op.card.line}"), resolving with a \`${resultType}\`.`, single ? "    " : "      ") +
-      `${single ? "    " + name : "      " + opName}: op<${argsType}, ${resultType}>(invoke, ${JSON.stringify(op.verb)}, ${JSON.stringify(source.path)}, ${JSON.stringify(opName)}, ${JSON.stringify(resultType)}),\n`;
+      `${single ? "    " + name : "      " + opName}: op<${argsType}, ${resultType}>(invoke, ${JSON.stringify(op.verb)}, ${JSON.stringify(source.path)}, ${JSON.stringify(opName)}, ${JSON.stringify(resultType)}${op.result.list ? `, ${JSON.stringify(op.result.list.pointer)}` : ""}),\n`;
     opLines.push(line);
   }
   sourceLines.push(single ? opLines[0] : `${doc(`The ops of ${source.path} (${source.title}).`, "    ")}    ${name}: {\n${opLines.join("")}    },\n`);
@@ -209,6 +209,8 @@ export type DeviceOp<A, R> = {
   readonly schema: JsonSchema;
   /** A tool's \`structuredOutputSchema\`: \`{oneOf: [schema, {error: DeviceErrorData}]}\`. */
   readonly toolSchema: JsonSchema;
+  /** A list op's JSON Pointer to the result's list array (the declaration's \`result.list.pointer\`); else absent. */
+  readonly listPointer?: string;
 };
 
 /**
@@ -242,19 +244,21 @@ const TOOL_SCHEMAS: { readonly [type: string]: JsonSchema } = deepFreeze(
   ),
 );
 
-/** The op \`name\` of source \`path\`, sent through \`invoke\`, with its builder and its schemas. */
+/** The op \`name\` of source \`path\`, sent through \`invoke\`, with its builder, its schemas and its list pointer. */
 function op<A extends object, R>(
   invoke: DeviceInvoke,
   verb: "read" | "call",
   path: string,
   name: string,
   result: string,
+  listPointer?: string,
 ): DeviceOp<A, R> {
   const run = (args: A, context?: Context) => invoke(verb, path, name, args as JsonObject, context) as Promise<R>;
   return Object.assign(run, {
     request: (args: A) => deviceRequest(verb, path, name, args as JsonObject),
     schema: SCHEMAS[result],
     toolSchema: TOOL_SCHEMAS[result],
+    ...(listPointer === undefined ? {} : { listPointer }),
   });
 }
 

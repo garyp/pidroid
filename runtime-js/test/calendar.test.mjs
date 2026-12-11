@@ -231,10 +231,10 @@ test("four tools with schemas", () => {
   // The tool views (H6: icon `event`).
   const views = m.calendarPkg.pidroid.toolViews;
   assert.deepEqual(views, {
-    calendar_list: { displayName: "Calendars", icon: "event", summary: "" },
+    calendar_list: { displayName: "Calendars", icon: "event", summary: "{details.count} calendars" },
     calendar_events: { displayName: "Calendar", icon: "event", summary: "{args.from} – {args.to}" },
     calendar_search: { displayName: "Search calendar", icon: "event", summary: "{args.query}" },
-    calendar_event: { displayName: "Event", icon: "event", summary: "" },
+    calendar_event: { displayName: "Event", icon: "event", summary: "{args.begin}" },
   });
 });
 
@@ -267,6 +267,22 @@ test("declares the request", () => {
   ]);
 });
 
+/** The model's text of `value` whose list is at top-level `key`: each entry on its own line, that key last. */
+function listText(value, key) {
+  const { [key]: list, ...rest } = value;
+  const others = Object.entries(rest).map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`);
+  const entries = list.length === 0 ? "[]" : `[\n${list.map(e => JSON.stringify(e)).join(",\n")}\n]`;
+  return `{${[...others, `${JSON.stringify(key)}:${entries}`].join(",")}}`;
+}
+
+test("list ops carry their list pointer", () => {
+  assert.equal(calendar.list.listPointer, "/calendars");
+  assert.equal(calendar.events.listPointer, "/events");
+  assert.equal(calendar.search.listPointer, "/events");
+  assert.equal(calendar.event.listPointer, undefined);
+  assert.equal(m.bindDevice("other").share.listPointer, undefined);
+});
+
 test("output is the JSON of structuredOutput", async () => {
   const reads = sampleHost();
   const { settled } = await turn(Object.entries(SAMPLES).map(([name, { args }]) => [name, args]));
@@ -274,9 +290,17 @@ test("output is the JSON of structuredOutput", async () => {
     const result = settledOf(settled, name);
     assert.notEqual(result.isError, true, name);
     assert.deepEqual(result.structuredOutput, value, name);
-    // The frame, then the value's JSON exactly.
+    // The frame, then the value's JSON: a list op's one entry a line, its other fields first (Task 6 ruling 1).
     assert.equal(result.output.length, 2, name);
-    assert.deepEqual(result.output[1], text(JSON.stringify(result.structuredOutput)), name);
+    assert.equal(result.output[1].type, "text", name);
+    const said = result.output[1].text;
+    assert.deepEqual(JSON.parse(said), value, name);
+    const key = { calendar_list: "calendars", calendar_event: undefined }[name] ?? "events";
+    assert.equal(said, name === "calendar_event" ? JSON.stringify(value) : listText(value, key), name);
+    if (name !== "calendar_event") {
+      const entries = value[key];
+      assert.equal(said.split("\n").length, entries.length + 2, `${name}: a line per entry`);
+    }
     const { _pidroid, ...details } = result.details;
     assert.deepEqual(_pidroid, { ext: "calendar", ver: "1.0.0" });
     const count = value.calendars?.length ?? value.events?.length ?? 1;
@@ -298,7 +322,7 @@ test("framed once for the model, clean for scripts", async () => {
   const content = model.results.get("calendar_events").content;
   assert.deepEqual(content[0], text(m.UNTRUSTED_FRAME("calendar_events")));
   assert.equal(countFrames(content), 1);
-  assert.deepEqual(content.slice(1), [text(JSON.stringify(value))]);
+  assert.deepEqual(content.slice(1), [text(listText(value, "events"))]);
 
   const script =
     `const r = await tools.calendar_events(${JSON.stringify(args)});` +
@@ -360,7 +384,13 @@ test("huge_result_framed_and_cut", async () => {
   assert.ok(all.startsWith(m.UNTRUSTED_FRAME("calendar_events")), all.slice(0, 200));
   assert.equal(countFrames(content), 1);
   assert.ok(Buffer.byteLength(content[0].text) <= 65536, `${Buffer.byteLength(content[0].text)} bytes kept`);
-  // (What of the JSON survives the cut: huge_result_model_sees_the_head, below.)
+  // The frame, the fields beside the list, then whole entries only (each line parses), then Durable's note.
+  const kept = content[0].text.slice(m.UNTRUSTED_FRAME("calendar_events").length);
+  assert.ok(kept.startsWith('{"truncated":true,"notes":[],"events":[\n'), kept.slice(0, 200));
+  const lines = kept.split("\n").slice(1).filter(l => l !== "");
+  assert.ok(lines.length >= 1, "at least the first whole entry");
+  lines.forEach((l, i) => assert.deepEqual(JSON.parse(l.replace(/,$/, "")), events[i], `entry ${i}`));
+  assert.ok(lines.length < 300);
   assert.match(all, /Output truncated/);
   assert.ok(Buffer.byteLength(all) < 66 * 1024, `${Buffer.byteLength(all)} bytes for the model`);
   // Programs get it whole.
@@ -379,14 +409,17 @@ test("huge_result_framed_and_cut", async () => {
   useHost({});
 });
 
-// Known gap, reported to the controller (Task 6 report, Concern 1): Durable keeps whole lines (chord `boundOutput`
-// `headRange`: a line is cut mid-way only when no newline comes before `maxBytes`). The frame ends with "\n\n", so a
-// one-line JSON value past 64 KiB is dropped whole and the model sees only the frame and the truncation notice.
-test("huge_result_model_sees_the_head", { todo: "the frame's newline makes Durable drop the one-line JSON whole" }, async () => {
-  const events = Array.from({ length: 300 }, (_, i) => ({ ...mapped.timed_berlin, id: `${i}`, description: "x".repeat(20000) }));
-  calendarHost(() => ({ events, truncated: true, notes: [] }));
-  const { results } = await turn([["calendar_events", SAMPLES.calendar_events.args]]);
-  const all = results.get("calendar_events").content.map(b => b.text ?? "").join("");
+test("uncut multi-line output parses back to the value", async () => {
+  // The device helper's text for a list op, with and without the pointer; JSON.parse gives the value back.
+  const value = { events: EVENTS, truncated: false, notes: [{ kind: "hidden", items: ["3"] }] };
+  calendarHost(() => value);
+  const { settled } = await turn([["calendar_events", SAMPLES.calendar_events.args]]);
+  const said = settledOf(settled, "calendar_events").output[1].text;
+  assert.ok(said.includes("\n"));
+  assert.deepEqual(JSON.parse(said), value);
+  // An empty list stays on one line.
+  calendarHost(() => ({ events: [], truncated: false, notes: [] }));
+  const empty = settledOf((await turn([["calendar_events", SAMPLES.calendar_events.args]])).settled, "calendar_events");
+  assert.equal(empty.output[1].text, '{"truncated":false,"notes":[],"events":[]}');
   useHost({});
-  assert.ok(all.includes('{"events":[{'), all.slice(0, 400));
 });

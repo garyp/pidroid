@@ -21,6 +21,7 @@ await build({
       'export * from "./src/builtins/device/index.ts";',
       'export { bindCall, declarationOf } from "./src/approvals.ts";',
       'export { bind as bindDevice, DeviceError } from "./src/pidroid/device.ts";',
+      'export { modelJson } from "./src/device-tool.ts";',
     ].join("\n"),
     resolveDir: ".",
     sourcefile: "device-entry.ts",
@@ -413,4 +414,22 @@ test("structured output validates against toolSchema", async () => {
     const v = durableValidator(tool(name).structuredOutputSchema);
     assert.ok(v.check(value), `${name}: ${JSON.stringify(value)} ${JSON.stringify(v.errors?.(value))}`);
   }
+});
+
+test("modelJson puts a list one entry a line", () => {
+  const value = { a: 1, page: { items: [{ x: 1 }, { y: [2, 3] }], more: false }, b: "z" };
+  // No pointer, or one naming no array: plain JSON.
+  assert.equal(m.modelJson(value), JSON.stringify(value));
+  assert.equal(m.modelJson(value, "/a"), JSON.stringify(value));
+  assert.equal(m.modelJson(value, "/missing"), JSON.stringify(value));
+  assert.equal(m.modelJson([1, 2], "/0"), "[1,2]");
+  // A nested list: each entry a line, the keys on the way after their siblings; it parses back to the value.
+  const text = m.modelJson(value, "/page/items");
+  assert.equal(text, '{"a":1,"b":"z","page":{"more":false,"items":[\n{"x":1},\n{"y":[2,3]}\n]}}');
+  assert.deepEqual(JSON.parse(text), value);
+  // Pointer escapes (RFC 6901).
+  const odd = { "a/b": [1], "c~d": [2] };
+  assert.equal(m.modelJson(odd, "/a~1b"), '{"c~d":[2],"a/b":[\n1\n]}');
+  assert.equal(m.modelJson(odd, "/c~0d"), '{"a/b":[1],"c~d":[\n2\n]}');
+  assert.equal(m.modelJson({ events: [] }, "/events"), '{"events":[]}');
 });

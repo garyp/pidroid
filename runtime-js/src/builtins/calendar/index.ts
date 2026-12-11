@@ -7,8 +7,9 @@
 //
 // Each tool declares its request with the op's builder (`calendar.events.request(args)`), so the approval card shows
 // it before the call runs; returns the op's value as data (`deviceToolResult`, src/device-tool.ts, P5): the value as
-// `structuredOutput` and its JSON for the model, a typed `DeviceError` as `{error: {code, …}}`, both checked by Durable
-// against the op's `toolSchema`; and `details {count, truncated}`, never event text.
+// `structuredOutput` and its JSON for the model (a list one entry a line, by the op's `listPointer`, so a cut keeps
+// whole entries), a typed `DeviceError` as `{error: {code, …}}`, both checked by Durable against the op's
+// `toolSchema`; and `details {count, truncated}`, never event text.
 //
 // Results hold what other people wrote (titles, descriptions, invitations), so each tool declares `untrustedContent`
 // (B45): the approvals extension frames what the model sees, once; a nested call (a code mode script) gets the clean
@@ -80,6 +81,7 @@ const calendarList = defineTool({
     deviceToolResult(
       () => calendar.list(args, context),
       ({ calendars, truncated }) => ({ count: calendars.length, truncated }),
+      calendar.list.listPointer,
     ),
 });
 
@@ -99,7 +101,7 @@ const calendarEvents = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(() => calendar.events(args, context), eventsDetails),
+    deviceToolResult(() => calendar.events(args, context), eventsDetails, calendar.events.listPointer),
 });
 
 const calendarSearch = defineTool({
@@ -117,7 +119,7 @@ const calendarSearch = defineTool({
   }),
   ...READ,
   execute: async (args, _api, context: Context) =>
-    deviceToolResult(() => calendar.search(args, context), eventsDetails),
+    deviceToolResult(() => calendar.search(args, context), eventsDetails, calendar.search.listPointer),
 });
 
 const calendarEvent = defineTool({
