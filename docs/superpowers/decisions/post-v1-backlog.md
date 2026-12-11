@@ -166,3 +166,25 @@ third-party one can replace.
   gates with the same capabilities, grants and cards as the agent's own calls; secrets never enter the sandbox;
   check upstream pi-codemode first for an API to follow. Until then a binary file reaches a draft only through
   `edit_extension` or a user-imported skill (Phase 2d ruling).
+
+## Engineering backlog after Phase 6b (2026-12-11)
+
+- **6b deferred review minors:** section 5 and the final review's deferred list in the
+  [6b rulings](../plans/2026-12-11-pidroid-v2-phase6b-device-sources-calendar-rulings.md); also its "Next after 6b"
+  item 4 (MCP and `web_fetch` single-line outputs over the generic cut).
+- **Hidden order dependencies among the `ui` journeys** (6b rulings, item 5 under owner questions): make them explicit,
+  then shard `ui` across emulators.
+- **Flaky tests** (timeouts under full-suite load; each passes alone in under 2 s): `anytype`
+  `lifecycle::collision_http_server_off` (60 s) and `adversarial_mcp` `rug_pull_asks_again` (120 s).
+- **P4-H1:** an extension's `setInterval` storm has no cumulative CPU budget (architecture spec, risk table).
+- **Code-mode A2UI renders (ae597a7, 8ce7c6e), review minors:** Home pins can be partly applied while the feed shows
+  every render, and only the first refusal reaches the agent; a crash between applying pins and writing the feed entry
+  changes Home with no surface in the feed (add to `docs/release/known-limits.md`); the nested result no longer says
+  how many Home copies were updated; the pin note is appended only when `output` is an array.
+- **Bug-report export (6e511d9, 930268b), review minors:** a key straddling the title cut leaves an unredacted prefix
+  in the title and `conversations.jsonl`; base64 of a secret inside a larger blob (e.g. Basic `user:key`) is caught
+  only at a 3-byte-aligned offset; `-dirty` is stale for unstaged edits; an Android property over 91 bytes reads as
+  bionic's placeholder (use `__system_property_read_callback`); `dedup_by` leaves non-adjacent duplicate needles; a
+  secret that is a common word redacts unrelated text.
+- **Robolectric move (6e7e51a, 4111ef1):** the silent re-post (`fixSilentGroup`) and the `foreground()` wiring are
+  proven only by the `ui` journeys; `keep_going_resumes` could move to Robolectric.

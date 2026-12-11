@@ -26,3 +26,19 @@ what Pi Durable provides for these (check the latest upstream first) and may add
 
 Grouping was the controller's call (owner: "combine it into different phases as you see fit"). The order within the
 list is the owner's.
+
+## Changes after Phase 6b (owner, 2026-12-11)
+
+- **Phase 6c: conversation profiles**, before Phase 7. Named ceilings (verb and path prefixes) with standing grants,
+  chosen per conversation; sub-agents only narrow them. Source: the
+  [Phase 6 design](../specs/2026-12-10-pidroid-v2-phase6-permissions-and-device-sources-design.md) "Later" (§12),
+  which says "before Phase 7".
+- **Not yet placed; decide after Phase 7, looking at the next work as a whole:**
+  - **Extension isolation:** untrusted extensions in separate QuickJS contexts with Rust-mediated calls (Phase 6
+    design §12 and "Later"). Overlaps Phase 11's two-actor architecture; consider folding it in. Note owner decision
+    13 (`2026-11-24-pidroid-v2-owner-decisions.md`): per-extension isolation fights Pi Durable's architecture.
+  - **Interactive charts:** sliders that change the math behind a curve with no agent turn. Proposal and open
+    question in the [6b rulings](../plans/2026-12-11-pidroid-v2-phase6b-device-sources-calendar-rulings.md)
+    ("Next after 6b", item 3).
+- **Under discussion:** moving Phase 11 earlier, so more of the later phases can be built from inside the app.
+- **Small items** are in `post-v1-backlog.md`, "Engineering backlog after Phase 6b".
