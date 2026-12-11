@@ -18,6 +18,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.provider.CalendarContract
 import android.os.Process
 import android.util.Base64
 import android.os.SystemClock
@@ -32,6 +33,7 @@ import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
 import app.pidroid.device.DeviceSources
+import app.pidroid.device.calendar.CalendarSource
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertNative
 import app.pidroid.convert.ConvertReply
@@ -152,6 +154,21 @@ object SelfTest {
             "distinct_pending_intents" to ::distinctPendingIntents,
             "open_builds_view_intent" to ::openBuildsViewIntent,
             "handlers_match_declarations" to ::handlersMatchDeclarations,
+        ),
+        // /device/calendar on Android (Phase 6b Task 8): CalendarSource over CalendarSeeder's
+        // calendars, which every test seeds first. Needs READ_CALENDAR and WRITE_CALENDAR
+        // (scripts/emulator-selftest.sh grants `calendar`).
+        "calendar" to listOf(
+            "provider_lists_calendars" to ::providerListsCalendars,
+            "weekly_occurrences_carry_rule" to ::weeklyOccurrencesCarryRule,
+            "exception_occurrence_resolves" to ::exceptionOccurrenceResolves,
+            "all_day_dates_in_zones" to ::allDayDatesInZones,
+            "outside_ids_never_returned" to ::outsideIdsNeverReturned,
+            "limit_sets_truncated" to ::limitSetsTruncated,
+            "search_finds_title" to ::searchFindsTitle,
+            "event_detail_full" to ::eventDetailFull,
+            "handler_output_validates" to ::handlerOutputValidates,
+            "reply_cap_matches_declaration" to ::replyCapMatchesDeclaration,
         ),
         // web_fetch's HTML converter in the isolated ConvertService (Task 8b).
         "html" to listOf(
@@ -2158,6 +2175,206 @@ object SelfTest {
         } finally {
             clearAgentNotifications(ctx)
             file.delete()
+        }
+    }
+
+    // --- suite calendar (Phase 6b Task 8: CalendarSource over CalendarSeeder's calendars) ---
+
+    /** Every calendar reply (not an error) so far, with its op, for `handler_output_validates`. */
+    private val calendarReplies = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
+
+    /** The seeded ids (`work`, `personal`, `hidden`, `standup`); every calendar test seeds first. */
+    private fun seedCalendars(ctx: Ctx): JSONObject = CalendarSeeder.seed(ctx.context)
+
+    /** [op] of `/device/calendar` through the dispatcher (its permission check included), as Rust calls it. */
+    private fun calendarCall(ctx: Ctx, op: String, args: JSONObject): JSONObject {
+        val out = DeviceSources.call(ctx.context, CalendarSource.path, op, args, foreground = false)
+        check(!out.has("error")) { "$op $args: ${out.get("error")}" }
+        calendarReplies += op to out
+        return out
+    }
+
+    /** `events` args: [from]..[to] in [ids] (what Rust passes: its covered or named items). */
+    private fun span(from: String, to: String, vararg ids: String, limit: Int? = null): JSONObject =
+        JSONObject().put("from", from).put("to", to).put("calendars", JSONArray(ids.toList()))
+            .also { a -> limit?.let { a.put("limit", it) } }
+
+    private fun entries(reply: JSONObject, key: String = "events"): List<JSONObject> =
+        reply.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+
+    private fun titles(reply: JSONObject): List<String> = entries(reply).map { it.optString("title") }
+
+    private fun standups(reply: JSONObject): List<JSONObject> = entries(reply).filter { it.optString("title") == "Standup" }
+
+    /** The three seeded calendars, JMAP-mapped; Hidden `isVisible: false`. */
+    private fun providerListsCalendars(ctx: Ctx) {
+        val ids = seedCalendars(ctx)
+        val byId = entries(calendarCall(ctx, "list", JSONObject()), "calendars").associateBy { it.getString("id") }
+        for ((key, name) in listOf("work" to "PiDroid Test Work", "personal" to "PiDroid Test Personal", "hidden" to "PiDroid Test Hidden")) {
+            val c = byId[ids.getString(key)] ?: error("$key (${ids.getString(key)}) is not listed: ${byId.keys}")
+            check(c.getString("name") == name) { "$key name ${c.opt("name")}" }
+            check(c.getString("pidroid.app:accountName") == CalendarSeeder.ACCOUNT) { "$key accountName $c" }
+            check(c.getBoolean("isVisible") == (key != "hidden")) { "$key isVisible $c" }
+            check(c.getBoolean("isSubscribed")) { "$key isSubscribed $c" }
+            check(c.getJSONObject("myRights").getBoolean("mayReadItems")) { "$key myRights $c" }
+            check(c.getString("color").matches(Regex("#[0-9a-f]{6}"))) { "$key color $c" }
+        }
+    }
+
+    /** January's Standup: 01-07, 01-14 and 01-21 moved to 10:00, not 01-28 (H12); each carries the series rule (P16). */
+    private fun weeklyOccurrencesCarryRule(ctx: Ctx) {
+        val ids = seedCalendars(ctx)
+        val standups = standups(calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", ids.getString("work"))))
+        val starts = standups.map { it.getString("start") }
+        check(starts == listOf("2027-01-07T09:00:00", "2027-01-14T09:00:00", "2027-01-21T10:00:00")) { "Standup starts $starts" }
+        for (s in standups) {
+            val rules = s.optJSONArray("pidroid.app:seriesRecurrenceRules")
+            check(rules != null && rules.length() == 1 && rules.getJSONObject(0).getString("frequency") == "weekly") { "series rule of $s" }
+            check(!s.has("recurrenceRules") && !s.has("recurrenceOverrides")) { "an occurrence has recurrenceRules: $s" }
+            check(s.getString("baseEventId") == ids.getString("standup")) { "baseEventId of $s" }
+            check(s.getString("timeZone") == "Europe/Berlin" && s.getString("recurrenceIdTimeZone") == "Europe/Berlin") { "zones of $s" }
+        }
+    }
+
+    /** Review Focus 1: `event` on the moved 01-21 occurrence by its `baseEventId` and `utcStart`. */
+    private fun exceptionOccurrenceResolves(ctx: Ctx) {
+        val ids = seedCalendars(ctx)
+        val work = ids.getString("work")
+        val moved = standups(calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", work)))
+            .single { it.getString("start") == "2027-01-21T10:00:00" }
+        val args = JSONObject().put("calendarId", work).put("eventId", moved.getString("baseEventId")).put("begin", moved.getString("utcStart"))
+        val e = calendarCall(ctx, "event", args).getJSONObject("event")
+        check(e.getString("recurrenceId") == "2027-01-21T09:00:00") { "recurrenceId of $e" }
+        check(e.getString("start") == "2027-01-21T10:00:00" && e.getString("utcStart") == "2027-01-21T09:00:00Z") { "start of $e" }
+        check(e.getString("baseEventId") == ids.getString("standup")) { "baseEventId of $e" }
+        check(e.getString("id") == moved.getString("id")) { "id ${e.opt("id")} vs ${moved.opt("id")}" }
+        check(e.has("pidroid.app:seriesRecurrenceRules")) { "the exception lacks its series rule: $e" }
+        check(e.getJSONObject("calendarIds").keys().asSequence().toList() == listOf(work)) { "calendarIds of $e" }
+    }
+
+    /** P34: the all-day Holiday is on 2027-01-08 seen from Auckland and from Los Angeles. */
+    private fun allDayDatesInZones(ctx: Ctx) {
+        val work = seedCalendars(ctx).getString("work")
+        val before = CalendarSource.zone
+        try {
+            for (zone in listOf("Pacific/Auckland", "America/Los_Angeles")) {
+                CalendarSource.zone = { java.time.ZoneId.of(zone) }
+                val on = calendarCall(ctx, "events", span("2027-01-08", "2027-01-08", work))
+                val holiday = entries(on).filter { it.optString("title") == "Holiday" }
+                check(holiday.size == 1) { "$zone: 2027-01-08 has ${titles(on)}" }
+                check(holiday[0].getString("start") == "2027-01-08T00:00:00" && holiday[0].getBoolean("showWithoutTime")) { "$zone: ${holiday[0]}" }
+                val after = calendarCall(ctx, "events", span("2027-01-09", "2027-01-09", work))
+                check("Holiday" !in titles(after)) { "$zone: 2027-01-09 has ${titles(after)}" }
+            }
+        } finally {
+            CalendarSource.zone = before
+        }
+    }
+
+    /** Only the calendars passed are read; a hidden one is a note, a gone one too (H13, Review Focus 2). */
+    private fun outsideIdsNeverReturned(ctx: Ctx) {
+        val ids = seedCalendars(ctx)
+        val work = ids.getString("work")
+        val hidden = ids.getString("hidden")
+        val only = titles(calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", work)))
+        check("Secret thing" in only && "Dentist" !in only && "Hidden thing" !in only) { "Work only: $only" }
+        val gone = (ids.getString("standup").toLong() + 1_000_000).toString()
+        val reply = calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", work, hidden, gone))
+        check("Hidden thing" !in titles(reply) && "Dentist" !in titles(reply)) { "with Hidden: ${titles(reply)}" }
+        val notes = reply.getJSONArray("notes").toString()
+        check(notes == """[{"kind":"gone","items":["$gone"]},{"kind":"hidden","items":["$hidden"]}]""") { "notes $notes" }
+    }
+
+    /** P14: `limit: 2` in January gives 2 events and `truncated: true`. */
+    private fun limitSetsTruncated(ctx: Ctx) {
+        val work = seedCalendars(ctx).getString("work")
+        val reply = calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", work, limit = 2))
+        check(entries(reply).size == 2 && reply.getBoolean("truncated")) { "limit 2: ${titles(reply)} truncated ${reply.opt("truncated")}" }
+        val whole = calendarCall(ctx, "events", span("2027-01-07", "2027-01-07", work, limit = 200))
+        check(!whole.getBoolean("truncated")) { "one day truncated: ${titles(whole)}" }
+    }
+
+    /**
+     * P13 (with H12): the search finds the 3 Standup occurrences in January by title; logs
+     * whether it also finds them by a description word and by the attendee's email.
+     */
+    private fun searchFindsTitle(ctx: Ctx) {
+        val work = seedCalendars(ctx).getString("work")
+        fun search(q: String) = calendarCall(ctx, "search", span("2027-01-01", "2027-01-31", work).put("query", q))
+        val found = search("Standup")
+        check(standups(found).size == 3 && titles(found).all { it == "Standup" }) { "search Standup (${CalendarSource.searchMode}): ${titles(found)}" }
+        val description = standups(search("notes")).isNotEmpty()
+        val attendee = standups(search("alex@example.com")).isNotEmpty()
+        Log.i(TAG, "calendar_search description=$description attendee=$attendee mode=${CalendarSource.searchMode}")
+    }
+
+    /**
+     * `event` on the 01-07 Standup: its attendee, alert, description and extended property; no
+     * excluded column at any depth. Logs the columns of a real `Attendees` and `Reminders` row
+     * (Task 7's concern: joined event columns there would become vendor properties).
+     */
+    private fun eventDetailFull(ctx: Ctx) {
+        val ids = seedCalendars(ctx)
+        val work = ids.getString("work")
+        val first = standups(calendarCall(ctx, "events", span("2027-01-07", "2027-01-07", work))).single()
+        val args = JSONObject().put("calendarId", work).put("eventId", first.getString("baseEventId")).put("begin", first.getString("utcStart"))
+        val e = calendarCall(ctx, "event", args).getJSONObject("event")
+        val participants = e.getJSONObject("participants").let { p -> p.keys().asSequence().map { p.getJSONObject(it) }.toList() }
+        check(participants.any { it.optString("email") == "alex@example.com" }) { "participants $participants" }
+        check(participants.any { it.optString("email") == "sam@example.com" && it.getJSONObject("roles").optBoolean("owner") }) { "organizer in $participants" }
+        val alerts = e.getJSONObject("alerts")
+        check(alerts.length() == 1) { "alerts $alerts" }
+        val alert = alerts.getJSONObject(alerts.keys().next())
+        check(alert.getJSONObject("trigger").getString("offset") == "-PT10M") { "alert $alert" }
+        check(e.getString("description") == "Room 4, bring notes") { "description ${e.opt("description")}" }
+        check(e.getJSONObject("pidroid.app:extendedProperties").getString("pidroid.test") == "seeded") { "extended ${e.opt("pidroid.app:extendedProperties")}" }
+        val excluded = mutableListOf<String>()
+        fun walk(v: Any?) {
+            when (v) {
+                is JSONObject -> for (k in v.keys()) {
+                    if (CalendarSource.EXCLUDE.any { x -> k.removePrefix("pidroid.app:").let { if (x.endsWith("*")) it.startsWith(x.dropLast(1)) else it == x } }) excluded += k
+                    walk(v.get(k))
+                }
+                is JSONArray -> for (i in 0 until v.length()) walk(v.get(i))
+            }
+        }
+        walk(e)
+        check(excluded.isEmpty()) { "excluded columns in the event: $excluded" }
+        // The provider joins the event's columns onto Attendees rows; they are not repeated on each participant.
+        for (p in participants) {
+            val repeated = p.keys().asSequence().filter { it in setOf("pidroid.app:title", "pidroid.app:dtstart", "pidroid.app:rrule", "pidroid.app:account_name") }.toList()
+            check(repeated.isEmpty()) { "event columns on a participant: $repeated" }
+        }
+        for ((name, uri) in listOf("attendee" to CalendarContract.Attendees.CONTENT_URI, "reminder" to CalendarContract.Reminders.CONTENT_URI)) {
+            ctx.context.contentResolver.query(uri, null, "event_id = ?", arrayOf(ids.getString("standup")), null)!!.use {
+                info("calendar_${name}_columns", it.columnNames.joinToString(","))
+            }
+        }
+        info("calendar_participant_keys", participants.joinToString(" | ") { p -> p.keys().asSequence().joinToString(",") })
+        info("calendar_alert_keys", alert.keys().asSequence().joinToString(","))
+    }
+
+    /** B30: every reply this suite got passes Rust's own check of its op (`deviceCheck`). */
+    private fun handlerOutputValidates(ctx: Ctx) {
+        val replies = synchronized(calendarReplies) { calendarReplies.toList() }
+        val ops = replies.map { it.first }.toSet()
+        check(ops == setOf("list", "events", "search", "event")) { "replies seen for $ops only" }
+        for ((op, reply) in replies) {
+            val args = JSONObject().put("source", CalendarSource.path).put("op", op).put("reply", reply.toString())
+            val out = JSONObject(DebugNative.debugCall("deviceCheck", args.toString()))
+            check(out.has("ok")) { "$op reply fails Rust's check: ${out.opt("error")}" }
+        }
+        info("handler_output_validates", "${replies.size} replies checked")
+    }
+
+    /** P19: Kotlin's cap is each calendar op's declared `replyBytes`. */
+    private fun replyCapMatchesDeclaration(ctx: Ctx) {
+        val sources = call("deviceSources").getJSONArray("sources")
+        val calendar = (0 until sources.length()).map { sources.getJSONObject(it) }.single { it.getString("path") == CalendarSource.path }
+        val ops = calendar.getJSONObject("ops")
+        check(ops.keys().asSequence().toSet() == setOf("list", "events", "search", "event")) { "ops $ops" }
+        for (op in ops.keys()) {
+            check(ops.getJSONObject(op).getInt("replyBytes") == CalendarSource.REPLY_BYTES) { "$op: ${ops.getJSONObject(op)} vs ${CalendarSource.REPLY_BYTES}" }
         }
     }
 

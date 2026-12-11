@@ -9,6 +9,9 @@
      emulator, Task 11). The device build keeps enforceIntentFilter alone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- debug seeder only (CalendarSeeder): the self-tests and journeys write their test
+         calendars; the release manifest never names it (scripts/release-check.sh). -->
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <application
         android:intentMatchingFlags="enforceIntentFilter|allowNullAction"
         tools:replace="android:intentMatchingFlags">

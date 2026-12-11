@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import app.pidroid.ResumedActivity
+import app.pidroid.device.calendar.CalendarSource
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -54,7 +55,7 @@ object OpenSource : DeviceSource {
 
 /** Every handler, behind the one permission check. */
 object DeviceSources {
-    val all: List<DeviceSource> = listOf(ShareSource, NotifySource, OpenSource)
+    val all: List<DeviceSource> = listOf(ShareSource, NotifySource, OpenSource, CalendarSource)
 
     /**
      * Runs op [op] of [source]: `{"error":"unsupported"}` for an undeclared source,

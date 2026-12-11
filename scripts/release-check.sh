@@ -169,10 +169,12 @@ control_manifest="$("$aapt2" dump xmltree --file AndroidManifest.xml "$CONTROL")
 count() { grep -c -F -- "$2" <<<"$1" || true; }
 [ "$(count "$manifest" ':debuggable(0x0101000f)=true')" = 0 ] || fail "the release manifest is debuggable"
 [ "$(count "$control_manifest" ':debuggable(0x0101000f)=true')" = 1 ] || fail "the control manifest is not debuggable: the check reads nothing"
-for bad in pidroid-debug SelfTestActivity TestDocumentsProvider; do
+# WRITE_CALENDAR is the debug seeder's only (CalendarSeeder, Phase 6b P20); the release reads.
+for bad in pidroid-debug SelfTestActivity TestDocumentsProvider android.permission.WRITE_CALENDAR; do
   [ "$(count "$manifest" "$bad")" = 0 ] || fail "the release manifest names $bad"
   [ "$(count "$control_manifest" "$bad")" -ge 1 ] || fail "the control manifest does not name $bad: the check reads nothing"
 done
+[ "$(count "$manifest" android.permission.READ_CALENDAR)" = 1 ] || fail "the release manifest does not name READ_CALENDAR exactly once"
 package="$(sed -n 's/^ *A: package="\([^"]*\)".*/\1/p' <<<"$manifest")"
 [ "$package" = app.pidroid ] || fail "the package is '$package', not app.pidroid"
 # The exported components (class D): an explicit exported=true, or (defensively) an intent

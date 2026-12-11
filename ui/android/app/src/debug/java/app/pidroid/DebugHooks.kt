@@ -18,6 +18,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
 import org.json.JSONObject
+import app.pidroid.debug.CalendarSeeder
 import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockProvider
 import app.pidroid.debug.RuntimeEvidence
@@ -90,7 +91,8 @@ object DebugHooks {
      * the app's files or cache directory, for a journey to pick it in a system picker;
      * `download {name, asset | text}` saves one in the shared Downloads (MediaStore);
      * `debugCall {op, args}` runs a core debug op ([DebugNative.debugCall], `args` its JSON) off
-     * the main thread and returns its JSON.
+     * the main thread and returns its JSON; `seedCalendar` writes the test calendars
+     * ([CalendarSeeder.seed]) and returns their ids as JSON text.
      */
     fun configureEngine(activity: Activity, messenger: BinaryMessenger) {
         val app = activity.applicationContext
@@ -147,6 +149,20 @@ object DebugHooks {
                         thread(name = "debug-call") {
                             val out = DebugNative.debugCall(op, args)
                             activity.runOnUiThread { result.success(out) }
+                        }
+                    }
+                }
+                "seedCalendar" -> {
+                    // Phase 6b P20: the test calendars (CalendarSeeder), off the main thread;
+                    // `{"work","personal","hidden","standup"}` ids as a JSON string.
+                    thread(name = "seed-calendar") {
+                        val out = try {
+                            Result.success(CalendarSeeder.seed(app).toString())
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                        activity.runOnUiThread {
+                            out.fold({ result.success(it) }, { result.error("failed", it.toString(), null) })
                         }
                     }
                 }

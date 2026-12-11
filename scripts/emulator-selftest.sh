@@ -2,13 +2,13 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle
+#     suites in `all`: core, saf, notify, device, calendar, html, images, restore, lifecycle; on their own: perf, htmlperf, mmrprobe, splitprobe, splitlifecycle
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #   scripts/emulator-selftest.sh --cards <log> [<out.md>]   # the card table from a saved `ui` log
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
-# with it installed, grants POST_NOTIFICATIONS, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
+# with it installed, grants POST_NOTIFICATIONS (and the Calendar permissions for `calendar` and `all`), launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
 # Suite `ui` is the emulator UI test instead (plan 1c Task 10): the debug APK is built with
 # ui/integration_test/app_test.dart as its Dart entry point; the app is launched with no deep
@@ -47,7 +47,7 @@
 # Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
 # `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the native restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
-# `open <url>`, `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
+# `open <url>`, `grant <service>` (run.cloud's `permissions grant` for the app, e.g. `calendar`), `sleep <s>` and `memwarn` (`simulate-memory-warning`, suite splitprobe). Before each command that sends input, a system error dialog of
 # another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the
 # drive instead (`close_error_dialog`).
 #
@@ -195,6 +195,11 @@ trap cleanup EXIT
 # Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS
 # while it is not granted, and that dialog must not cover the run; the `notify` suite posts.
 "$RC" android permissions grant "$EMU" notifications --app "$PACKAGE" >&2
+# The `calendar` suite (and `all`, which runs it) reads and seeds calendars (Phase 6b P20):
+# run.cloud's `calendar` service grants the Calendar permissions before the launch.
+if [ "$SUITE" = calendar ] || [ "$SUITE" = all ]; then
+  "$RC" android permissions grant "$EMU" calendar --app "$PACKAGE" >&2
+fi
 
 # run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"
 # right after create; try 4 times, 12 s apart, and fail after the last. Only that 501 is
@@ -529,6 +534,7 @@ drive() {
         fi ;;
       upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;
       open) "$RC" android open-url --id "$EMU" "$arg" >&2 ;;
+      grant) "$RC" android permissions grant "$EMU" "$arg" --app "$PACKAGE" >&2 ;;
       sleep) sleep "$arg" ;;
       memwarn) "$RC" android simulate-memory-warning "$EMU" >&2 ;;
       *)

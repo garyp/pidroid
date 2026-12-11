@@ -15,6 +15,10 @@
     <!-- The overlay shield (W3 C3): Window.setHideOverlayWindows while a trusted card or a
          granting Settings page shows. A normal permission. -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- /device/calendar (CalendarSource): read only, the calendars the user picks, asked for
+         after PiDroid's disclosure (Settings → Device access). Never WRITE_CALENDAR
+         (scripts/release-check.sh). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
 
     <!-- Package visibility (targetSdk 37) for the sign-in Custom Tab: CustomTabsClient.getPackageName
          finds a Custom Tabs browser only if these are visible (developer.chrome.com, "Custom Tabs
