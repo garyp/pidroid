@@ -162,9 +162,19 @@ class RecurrenceTextTest {
     @Test
     fun date_values_and_local_values() {
         assertEquals(
-            listOf(LocalDateTime.of(2027, 1, 8, 0, 0), LocalDateTime.of(2027, 1, 9, 10, 15)),
+            listOf(LocalDateTime.of(2027, 1, 8, 0, 0), LocalDateTime.of(2027, 1, 9, 11, 15)),
             RecurrenceText.dates("20270108,20270109T101500", berlin),
         )
+    }
+
+    /** AOSP `RecurrenceSet.parseRecurrenceDates` reads a value with no zone prefix as UTC (Task 7 review M1). */
+    @Test
+    fun unprefixed_date_times_are_utc() {
+        assertEquals(listOf(LocalDateTime.of(2027, 1, 14, 9, 0)), RecurrenceText.dates("20270114T080000", berlin))
+        assertEquals(listOf(LocalDateTime.of(2027, 1, 14, 3, 0)), RecurrenceText.dates("20270114T080000", newYork))
+        assertEquals(listOf(LocalDateTime.of(2027, 1, 14, 8, 0)), RecurrenceText.dates("20270114T080000", null))
+        // The same instant written with `Z` reads the same.
+        assertEquals(RecurrenceText.dates("20270114T080000Z", berlin), RecurrenceText.dates("20270114T080000", berlin))
     }
 
     @Test

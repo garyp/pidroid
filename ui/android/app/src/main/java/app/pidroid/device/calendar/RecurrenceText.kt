@@ -73,12 +73,15 @@ object RecurrenceText {
     /**
      * One `RDATE` or `EXDATE` value: an optional zone prefix (`TZID=<zone>;`, or the provider's
      * bare `<zone>;`), then comma-separated `DATE` or `DATE-TIME` values. A `DATE` is
-     * `<date>T00:00:00`; a `Z` value, or one in another zone, is converted to [zone] (UTC when
-     * `null`); a local value with no zone is kept. `null` for a `PERIOD` or anything else.
+     * `<date>T00:00:00`; a `DATE-TIME` is converted to [zone] (UTC when `null`) from its prefix
+     * zone, or from UTC when it has none or ends in `Z`: AOSP `calendarcommon2`
+     * `RecurrenceSet.parseRecurrenceDates` reads a value with no `<zone>;` prefix as UTC
+     * (`Time.TIMEZONE_UTC`), so the dates are the ones Android expands. `null` for a `PERIOD`
+     * or anything else.
      */
     fun dates(text: String, zone: ZoneId?): List<LocalDateTime>? {
         var values = text.trim()
-        var from: ZoneId? = null
+        var from: ZoneId = ZoneOffset.UTC
         val semi = values.indexOf(';')
         if (semi >= 0) {
             val id = values.substring(0, semi).removePrefix("TZID=")
@@ -93,7 +96,7 @@ object RecurrenceText {
             val local = localDateTime(m) ?: return null
             when {
                 m.groupValues[7] == "Z" -> local.atOffset(ZoneOffset.UTC).atZoneSameInstant(to).toLocalDateTime()
-                from != null && from != zone -> local.atZone(from).withZoneSameInstant(to).toLocalDateTime()
+                from != to -> local.atZone(from).withZoneSameInstant(to).toLocalDateTime()
                 else -> local
             }
         }
