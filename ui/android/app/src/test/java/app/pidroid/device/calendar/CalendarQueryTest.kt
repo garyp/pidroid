@@ -100,6 +100,38 @@ class CalendarQueryTest {
         }
     }
 
+    /** Task 8 review m1: the id cap is only a sanity bound, far above the covered calendars of any real device. */
+    @Test
+    fun many_covered_ids_accepted() {
+        assertEquals(10_000, CalendarQuery.MAX_IDS)
+        val (sql, args) = CalendarQuery.selection(List(10_000) { "$it" })
+        assertEquals(10_000, args.size)
+        assertEquals(10_000, sql.count { it == '?' })
+    }
+
+    /** Task 8 review m3: `event` reads visible, synced calendars only, as `events` and `search` do (H13). */
+    @Test
+    fun event_selection_visible_and_synced() {
+        val (sql, args) = CalendarQuery.eventSelection(calendarId = "4", eventId = "77")
+        assertEquals("(event_id = ? OR original_id = ?) AND calendar_id = ? AND visible = 1 AND sync_events = 1", sql)
+        assertEquals(listOf("77", "77", "4"), args.toList())
+        assertThrows(IllegalArgumentException::class.java) { CalendarQuery.eventSelection("4 OR 1=1", "77") }
+        assertThrows(IllegalArgumentException::class.java) { CalendarQuery.eventSelection("4", "") }
+    }
+
+    /** Task 8 review m3, m4: why `event` found nothing, from the calendar's state (id → visible to sync_events). */
+    @Test
+    fun no_event_explains() {
+        assertEquals(
+            "No event 77 in calendar 4 begins at that time. Pass the occurrence's utcStart as begin.",
+            CalendarQuery.noEvent("4", "77", mapOf("4" to (true to true))),
+        )
+        val hidden = "Calendar 4 is hidden or not synced on this device, so its events are not read."
+        assertEquals(hidden, CalendarQuery.noEvent("4", "77", mapOf("4" to (false to true))))
+        assertEquals(hidden, CalendarQuery.noEvent("4", "77", mapOf("4" to (true to false))))
+        assertEquals("No calendar 4 on this device.", CalendarQuery.noEvent("4", "77", emptyMap()))
+    }
+
     @Test
     fun notes_for_missing_and_hidden() {
         val calendars = mapOf(

@@ -24,11 +24,12 @@ object CalendarQuery {
     /** Rust's `range` rule for `events` and `search`. */
     const val MAX_DAYS = 366L
     /**
-     * The most calendar ids Kotlin takes. Rust passes the items the call runs on: the ones it
-     * named (at most 50) or, when it named none, every covered calendar, which several picks of
-     * up to 200 can make more than 50. This bound only protects the query.
+     * The most calendar ids Kotlin takes: a sanity bound, not a product limit (Task 8 review m1).
+     * Rust passes the items the call runs on: the ones the agent named (at most 50, Rust's limit)
+     * or, when it named none, every covered calendar, which has no fixed upper bound. Each id is
+     * one `?`; SQLite since 3.32 allows 32 766 host parameters, and API 36 ships a newer SQLite.
      */
-    const val MAX_IDS = 500
+    const val MAX_IDS = 10_000
     /** The room kept for `notes` below the declared `replyBytes` (P19). */
     const val NOTES_ROOM = 16_384
     /** `search` with neither `from` nor `to`: now to now + 90 days (P12). */
@@ -156,6 +157,31 @@ object CalendarQuery {
         return sql.toString() to args.toTypedArray()
     }
 
+    /**
+     * The `event` op's selection (P15): the occurrence of series or exception [eventId] in
+     * [calendarId], in a visible, synced calendar only, as `events` and `search` read (H13, Task 8
+     * review m3). Only `?` placeholders carry values.
+     */
+    fun eventSelection(calendarId: String, eventId: String): Pair<String, Array<String>> {
+        require(decimal(calendarId) && decimal(eventId)) { "calendarId and eventId must be decimal ids" }
+        return "(event_id = ? OR original_id = ?) AND calendar_id = ? AND visible = 1 AND sync_events = 1" to
+            arrayOf(eventId, eventId, calendarId)
+    }
+
+    /**
+     * Why `event` found no occurrence, from [calendars] (id → visible to sync_events, the
+     * calendar's row if it exists): the calendar is gone, or hidden or not synced (the same
+     * `gone`/`hidden` cases as [notes]), else no occurrence begins at `begin`, with the hint a
+     * model needs to retry (Task 8 review m4). `event`'s result has no `notes`, so these are its
+     * error text.
+     */
+    fun noEvent(calendarId: String, eventId: String, calendars: Map<String, Pair<Boolean, Boolean>>): String =
+        when (notes(listOf(calendarId), calendars).firstOrNull()?.get("kind")) {
+            "gone" -> "No calendar $calendarId on this device."
+            "hidden" -> "Calendar $calendarId is hidden or not synced on this device, so its events are not read."
+            else -> "No event $eventId in calendar $calendarId begins at that time. Pass the occurrence's utcStart as begin."
+        }
+
     /** `%<q>%` with `\`, `%` and `_` escaped by `\` (`ESCAPE '\'`). */
     fun likePattern(q: String): String {
         val out = StringBuilder("%")
@@ -203,6 +229,11 @@ object CalendarQuery {
      * onto each `Attendees` row (seen on the API 36 emulator: `title`, `dtstart`, `rrule`,
      * `account_name`, …), and the event already carries them once, so a column [event] has is
      * dropped, except the row's own `_id` and `event_id` (P11, as for calendar columns).
+     *
+     * Only names present on the `Instances` row [event] are dropped (Task 8 review m2). A joined
+     * column that `Instances` lacks (another provider's, or a future one) passes through as a
+     * `pidroid.app:` participant property. That is harmless: it is the same event's data, shown
+     * once more, and the declaration's excluded columns are still dropped by the mapper and by Rust.
      */
     fun ownColumns(rows: List<Map<String, Any?>>, event: Map<String, Any?>): List<Map<String, Any?>> =
         rows.map { row -> row.filterKeys { it == "_id" || it == "event_id" || it !in event } }

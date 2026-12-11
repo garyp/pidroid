@@ -18,10 +18,10 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.provider.CalendarContract
 import android.os.Process
-import android.util.Base64
 import android.os.SystemClock
+import android.provider.CalendarContract
+import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
@@ -157,18 +157,17 @@ object SelfTest {
         ),
         // /device/calendar on Android (Phase 6b Task 8): CalendarSource over CalendarSeeder's
         // calendars, which every test seeds first. Needs READ_CALENDAR and WRITE_CALENDAR
-        // (scripts/emulator-selftest.sh grants `calendar`).
+        // (scripts/emulator-selftest.sh grants `calendar`). Only what needs the real Calendar
+        // provider is here; the rest is JVM- and Robolectric-tested (ui/android/TESTING.md, Task 8b).
         "calendar" to listOf(
             "provider_lists_calendars" to ::providerListsCalendars,
             "weekly_occurrences_carry_rule" to ::weeklyOccurrencesCarryRule,
             "exception_occurrence_resolves" to ::exceptionOccurrenceResolves,
             "all_day_dates_in_zones" to ::allDayDatesInZones,
             "outside_ids_never_returned" to ::outsideIdsNeverReturned,
-            "limit_sets_truncated" to ::limitSetsTruncated,
             "search_finds_title" to ::searchFindsTitle,
             "event_detail_full" to ::eventDetailFull,
             "handler_output_validates" to ::handlerOutputValidates,
-            "reply_cap_matches_declaration" to ::replyCapMatchesDeclaration,
         ),
         // web_fetch's HTML converter in the isolated ConvertService (Task 8b).
         "html" to listOf(
@@ -2180,9 +2179,6 @@ object SelfTest {
 
     // --- suite calendar (Phase 6b Task 8: CalendarSource over CalendarSeeder's calendars) ---
 
-    /** Every calendar reply (not an error) so far, with its op, for `handler_output_validates`. */
-    private val calendarReplies = java.util.Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
-
     /** The seeded ids (`work`, `personal`, `hidden`, `standup`); every calendar test seeds first. */
     private fun seedCalendars(ctx: Ctx): JSONObject = CalendarSeeder.seed(ctx.context)
 
@@ -2190,14 +2186,12 @@ object SelfTest {
     private fun calendarCall(ctx: Ctx, op: String, args: JSONObject): JSONObject {
         val out = DeviceSources.call(ctx.context, CalendarSource.path, op, args, foreground = false)
         check(!out.has("error")) { "$op $args: ${out.get("error")}" }
-        calendarReplies += op to out
         return out
     }
 
     /** `events` args: [from]..[to] in [ids] (what Rust passes: its covered or named items). */
-    private fun span(from: String, to: String, vararg ids: String, limit: Int? = null): JSONObject =
+    private fun span(from: String, to: String, vararg ids: String): JSONObject =
         JSONObject().put("from", from).put("to", to).put("calendars", JSONArray(ids.toList()))
-            .also { a -> limit?.let { a.put("limit", it) } }
 
     private fun entries(reply: JSONObject, key: String = "events"): List<JSONObject> =
         reply.getJSONArray(key).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
@@ -2285,15 +2279,6 @@ object SelfTest {
         check(notes == """[{"kind":"gone","items":["$gone"]},{"kind":"hidden","items":["$hidden"]}]""") { "notes $notes" }
     }
 
-    /** P14: `limit: 2` in January gives 2 events and `truncated: true`. */
-    private fun limitSetsTruncated(ctx: Ctx) {
-        val work = seedCalendars(ctx).getString("work")
-        val reply = calendarCall(ctx, "events", span("2027-01-01", "2027-01-31", work, limit = 2))
-        check(entries(reply).size == 2 && reply.getBoolean("truncated")) { "limit 2: ${titles(reply)} truncated ${reply.opt("truncated")}" }
-        val whole = calendarCall(ctx, "events", span("2027-01-07", "2027-01-07", work, limit = 200))
-        check(!whole.getBoolean("truncated")) { "one day truncated: ${titles(whole)}" }
-    }
-
     /**
      * P13 (with H12): the search finds the 3 Standup occurrences in January by title; logs
      * whether it also finds them by a description word and by the attendee's email.
@@ -2354,28 +2339,32 @@ object SelfTest {
         info("calendar_alert_keys", alert.keys().asSequence().joinToString(","))
     }
 
-    /** B30: every reply this suite got passes Rust's own check of its op (`deviceCheck`). */
+    /**
+     * B30: a real provider reply of each op passes Rust's own check of that op (`deviceCheck`).
+     * Seeds and calls the four ops itself, so it runs alone or in any order.
+     */
     private fun handlerOutputValidates(ctx: Ctx) {
-        val replies = synchronized(calendarReplies) { calendarReplies.toList() }
-        val ops = replies.map { it.first }.toSet()
-        check(ops == setOf("list", "events", "search", "event")) { "replies seen for $ops only" }
+        val ids = seedCalendars(ctx)
+        val work = ids.getString("work")
+        val january = span("2027-01-01", "2027-01-31", work, ids.getString("hidden"))
+        val events = calendarCall(ctx, "events", january)
+        val first = standups(events).first()
+        val replies = listOf(
+            "list" to calendarCall(ctx, "list", JSONObject()),
+            "events" to events,
+            "search" to calendarCall(ctx, "search", JSONObject(january.toString()).put("query", "Standup")),
+            "event" to calendarCall(
+                ctx,
+                "event",
+                JSONObject().put("calendarId", work).put("eventId", first.getString("baseEventId")).put("begin", first.getString("utcStart")),
+            ),
+        )
         for ((op, reply) in replies) {
             val args = JSONObject().put("source", CalendarSource.path).put("op", op).put("reply", reply.toString())
             val out = JSONObject(DebugNative.debugCall("deviceCheck", args.toString()))
             check(out.has("ok")) { "$op reply fails Rust's check: ${out.opt("error")}" }
         }
         info("handler_output_validates", "${replies.size} replies checked")
-    }
-
-    /** P19: Kotlin's cap is each calendar op's declared `replyBytes`. */
-    private fun replyCapMatchesDeclaration(ctx: Ctx) {
-        val sources = call("deviceSources").getJSONArray("sources")
-        val calendar = (0 until sources.length()).map { sources.getJSONObject(it) }.single { it.getString("path") == CalendarSource.path }
-        val ops = calendar.getJSONObject("ops")
-        check(ops.keys().asSequence().toSet() == setOf("list", "events", "search", "event")) { "ops $ops" }
-        for (op in ops.keys()) {
-            check(ops.getJSONObject(op).getInt("replyBytes") == CalendarSource.REPLY_BYTES) { "$op: ${ops.getJSONObject(op)} vs ${CalendarSource.REPLY_BYTES}" }
-        }
     }
 
     /** A 640x480 AVIF still (ffmpeg testsrc, libaom), which only the platform decoder can read (suite images). */

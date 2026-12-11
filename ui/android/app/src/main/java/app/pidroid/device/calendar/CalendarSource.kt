@@ -25,8 +25,9 @@ import org.json.JSONObject
  *   sorted `begin, event_id`, at most `limit` (P14); `search` adds the provider's search URI or
  *   `LIKE` ([searchMode], P13). An exception row is mapped with its series' `Events` row
  *   (Task 3 Decision 4). Calendars named but gone or hidden come back as `notes`.
- * - `event`: the occurrence `(event_id = ? OR original_id = ?) AND calendar_id = ?` whose `begin`
- *   is the argument's (P15), with its `Attendees`, `Reminders` and `ExtendedProperties` rows.
+ * - `event`: the occurrence `(event_id = ? OR original_id = ?) AND calendar_id = ?` in a visible,
+ *   synced calendar whose `begin` is the argument's (P15, H13), with its `Attendees`, `Reminders`
+ *   and `ExtendedProperties` rows; none is an error that says why ([CalendarQuery.noEvent]).
  *
  * A list reply stops before [REPLY_BYTES] less the notes' room, measured as the `JSONObject`
  * text it is sent as (P19, H14), and sets `truncated`. A null cursor is
@@ -133,15 +134,9 @@ object CalendarSource : DeviceSource {
                 ContentUris.appendId(it, begin + DAY_MS)
             }
             .build()
-        val row = rows(
-            ctx,
-            uri,
-            "(event_id = ? OR original_id = ?) AND calendar_id = ?",
-            arrayOf(eventId, eventId, calendarId),
-            ORDER,
-            stopAt = 1,
-        ) { (it["begin"] as? Long) == begin }.firstOrNull()
-            ?: throw IllegalArgumentException("No event $eventId in calendar $calendarId begins at that time.")
+        val (selection, selectionArgs) = CalendarQuery.eventSelection(calendarId, eventId)
+        val row = rows(ctx, uri, selection, selectionArgs, ORDER, stopAt = 1) { (it["begin"] as? Long) == begin }.firstOrNull()
+            ?: throw IllegalArgumentException(CalendarQuery.noEvent(calendarId, eventId, calendarStates(ctx, listOf(calendarId))))
         val own = arrayOf((row["event_id"] ?: throw IllegalArgumentException("event row has no id")).toString())
         val attendees = CalendarQuery.ownColumns(rows(ctx, CalendarContract.Attendees.CONTENT_URI, "event_id = ?", own, "_id ASC"), row)
         val reminders = CalendarQuery.ownColumns(rows(ctx, CalendarContract.Reminders.CONTENT_URI, "event_id = ?", own, "_id ASC"), row)
