@@ -43,7 +43,8 @@ and the UI code in `ui/lib/`.
   list, as a model pi-ai later dropped would be. Another, `debugCall seedSkill`, writes a skill
   to `/files/skills/<dir>/SKILL.md`, approves it as the review screen will and waits until
   Settings lists it as on (J28). The test channel's `download` also takes `base64` content (J29's
-  skill archive, which the test builds as a stored zip).
+  skill archive, which the test builds as a stored zip). Its `seedCalendar` writes the debug build's test calendars
+  (`CalendarSeeder`: `PiDroid Test Work`, `Personal` and the hidden `Hidden`, account `pidroid-test`; J52).
 - **Navigation.** The app bar's hamburger (tooltip `Open navigation menu`, with the approvals
   badge) opens the drawer: Home, Inbox, Chat, Settings, **New conversation**, the search field
   and the conversations. The tests go everywhere through it (`goTo`).
@@ -51,7 +52,8 @@ and the UI code in `ui/lib/`.
   folder and save pickers, the notification shade, Home, Back, the keyboard, the restore screen)
   the test asks the run's driver for: it logs `DRIVE <n> <commands>`, and the script runs them
   through the runcloud CLI (`press-button`, `swipe`, `tap` on an accessibility node found by its
-  label, `type-text`, `upload-media`, `launch-app`, `terminate-app`, `open-url`). The test then
+  label, `type-text`, `upload-media`, `launch-app`, `terminate-app`, `open-url`, and `permissions grant` for
+  `grant <service>`, e.g. `grant calendar` before J52 seeds the test calendars). The test then
   waits for the effect; while another app or the shade is in front no Flutter frame comes, so
   those waits read the core's streams instead of pumping. A `DRIVE-FAIL` fails the run.
 - **Native suites** (`scripts/emulator-selftest.sh all`): `SelfTest.kt`, used only where the
@@ -879,6 +881,49 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** UI (`ApprovalCard` scope chips, `GrantsPage` thread blocks) → frb `answer_approval`, `grants`, `revoke_thread_grants` →
   core (conversation-scoped grants, the thread key) → JS runtime (the write tool's approval).
 
+### J51. Turn on the calendar in Settings
+
+- **Preconditions:** J50's data dir; Android's `READ_CALENDAR` not granted (the `ui` run grants only notifications).
+- **Steps:** Settings → Device access. On the `Calendar` row tap `Turn on`; in the dialog `Continue`; `DRIVE` `pick Allow`
+  (Android's permission dialog). Back, then `Device access` again.
+- **Expected:** the row reads `Android permission: Off` before; the dialog shows the declaration's disclosure word for word
+  (`PiDroid can let the agent read the calendars you choose. What it reads is sent to your model provider. The agent
+  cannot change your calendar. Android will ask you next.`), and Android's dialog comes only after `Continue`; afterwards
+  the row reads `Android permission: On`, also after Back and re-entry.
+- **Crosses:** UI (`DeviceAccessPage`) → frb `device_access` → core (the `/device/calendar` declaration's
+  `androidPermission`) → Pigeon `permissionGranted`, `requestPermission` → Android (`HostChannel`, the runtime
+  permission dialog).
+
+### J52. A day of the calendar, through the picker
+
+- **Preconditions:** J51 (`READ_CALENDAR` on); no grant on `/device/calendar`.
+- **Steps:** `DRIVE` `grant calendar` (run.cloud grants the Calendar permissions, `WRITE_CALENDAR` included, which the
+  debug seeder needs; P20); the test channel's `seedCalendar` (retried until the grant has landed) writes the test
+  calendars (`CalendarSeeder`). A new conversation: `pidroid-call:calendar_events {"from":"2027-01-07","to":"2027-01-07"}`;
+  on its card untick `PiDroid Test Personal · pidroid-test`, choose `1 hour`, wait until `Allow` is enabled, `Allow`.
+  Then `pidroid-call:calendar_list {}`.
+- **Expected:** the card reads `calendar_events wants to read your calendar` with the picker headed `Calendars it may
+  read`, its rows `PiDroid Test Work · pidroid-test` and `PiDroid Test Personal · pidroid-test` ticked (the hidden
+  calendar is not preselected); the result (read whole from the conversation, since the mock's answer keeps 600
+  characters) starts with the untrusted-content frame and holds `Standup` and `Secret thing` but not `Dentist`
+  (Personal's). `calendar_list` asks nothing; its result names `PiDroid Test Work` and `"notAllowed":2` (Personal and
+  Hidden).
+- **Crosses:** UI (`ApprovalCard`, `ChoicePicker`) → frb `answer_picked_approval` → core broker (the picker from the
+  `list` op, item grants) → JS (`calendar` built-in, `pidroid:device`) → core device (`/device/calendar` schemas) →
+  Android (`CalendarSource`, the Calendar provider's `Instances`).
+
+### J53. Search the calendar and read one event
+
+- **Preconditions:** J52's 1-hour grant on `PiDroid Test Work` and the seeded calendars.
+- **Steps:** A new conversation: `pidroid-call:calendar_search {"query":"Standup","from":"2027-01-01","to":"2027-01-31"}`.
+  From its result (the JSON after the frame) take the 2027-01-14 occurrence's `calendarIds` key, `baseEventId` and
+  `utcStart`; `pidroid-call:calendar_event` with them as `calendarId`, `eventId` and `begin`. Settings → Permissions.
+- **Expected:** neither call asks; the search finds three `Standup` occurrences (01-07, 01-14, 01-21 moved; 01-28 is
+  excluded); the event's result starts with the frame and holds `Room 4, bring notes` and `alex@example.com`;
+  Permissions has a row `Read your calendar: PiDroid Test Work` whose status starts `Allow · 1 hour`.
+- **Crosses:** JS (`calendar` built-in) → core broker (the item grant covers the occurrence's calendar) → core device →
+  Android (`CalendarSource`: `Instances` search, the event with its attendees); UI (`GrantsPage`).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -1079,6 +1124,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J48 Sign in to an MCP server, and renew the token | not (new in Phase 5; desktop `signin_mcp_*.rs`, `adversarial_oauth.rs`, widget tests `mcp_servers_page_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_sign_in_and_renew` |
 | J49 An MCP server that needs a sign-in, from the Inbox | not (new in Phase 5; desktop `ui_inbox.rs`, widget tests `notice_card_test.dart`, `sign_in_sheet_test.dart`) | `ui:mcp_needs_sign_in_from_inbox` |
 | J50 Allow for this conversation | not (new in Phase 6a; desktop grant tests, widget tests `approval_card_test.dart`, `grants_page_test.dart`) | `ui:allow_for_this_conversation` |
+| J51 Turn on the calendar in Settings | not (new in Phase 6b; widget tests `device_access_page_test.dart`) | `ui:calendar_turn_on_in_settings` |
+| J52 A day of the calendar, through the picker | not (new in Phase 6b; desktop picker and device tests, widget tests `approval_card_test.dart`; `all/calendar`) | `ui:calendar_day_with_picker` |
+| J53 Search the calendar and read one event | not (new in Phase 6b; desktop device tests; `all/calendar`) | `ui:calendar_search_and_event` |
 
 ### Run notes
 
