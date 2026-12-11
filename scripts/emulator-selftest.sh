@@ -15,8 +15,22 @@
 # link, runs the tests at once and logs them under the tag
 # `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
 # `UI_ONLY=<test>,<test>` (suite `ui`) builds the test with only those tests, in their usual
-# order (say `UI_ONLY=set_key_boots,anytype_fake` for J47 and the key it needs); the DONE line
-# then expects that many.
+# order (say `UI_ONLY=anytype_fake` for J47); the DONE line then expects that many. Every journey
+# sets up what it needs itself (`ensureKey`, seeded conversations, ...), so any subset runs, except
+# the chains in ui/integration_test/shards.txt, whose tests build on each other: a chain runs whole.
+#
+# Sharding (suite `ui`, no `UI_ONLY`): `UI_SHARDS=<n>` (default 3) splits the journeys into n shards,
+# each built into its own APK (its own `UI_ONLY`) and run on its own emulator, in parallel. The APK
+# builds still go one at a time behind the flock below (one Gradle project, one APK path), so the
+# first shard starts first and the others a build later. The shards are the whole chains of
+# ui/integration_test/shards.txt packed by their recorded seconds (longest first, each onto the
+# least loaded shard, later shards lightly loaded for starting later). Each shard is this script run
+# on its own with `UI_SHARD_CHILD=<k>`; its output goes to $UI_LOG_DIR/shard-<k>.out (stdout: the
+# test lines) and .err (stderr: the run's notes), and to the terminal prefixed `[s<k>] `. The run
+# ends when every shard has: it fails if any shard failed or the passed counts do not add up to every
+# test in ui/integration_test/app_test.dart; it prints one combined `SELFTEST DONE` line, writes the card
+# table from the shards' lines together and leaves the measured seconds per test in
+# $UI_LOG_DIR/durations.txt (to refresh shards.txt). `UI_SHARDS=1` is the old single emulator run.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
 # not a test). A passing `ui` run writes the approval cards each test showed and answered (W16, the
@@ -103,6 +117,113 @@ card_table() {
   ' "$1" "$2"
 }
 
+# The names of the tests `ui/integration_test/app_test.dart` registers, in order, one per line.
+ui_test_names() {
+  grep -o "^  pidroidTest('[A-Za-z0-9_]*'" "$ROOT/ui/integration_test/app_test.dart" | sed "s/.*('//; s/'//"
+}
+
+# Packs the chains of ui/integration_test/shards.txt into $1 shards: prints `<k> <test>,<test>,...`
+# per non-empty shard (tests in source order). Fails when a test is missing from the file, listed
+# twice or unknown (`ui_test_names` is the truth), when a chain's tests are not in source order,
+# or when `export_restore` (which ends the process, the last test to run) is not the last test.
+# Longest chain first onto the least loaded shard; shard k starts $UI_SHARD_STAGGER_S seconds
+# (default 120: about one APK build) later than shard k-1, which counts as load.
+ui_pack_shards() {
+  node -e '
+    const fs = require("fs");
+    const [n, shardsFile, names, stagger] = [Number(process.argv[1]), process.argv[2], process.argv[3].split("\n").filter(Boolean), Number(process.argv[4])];
+    const order = new Map(names.map((t, i) => [t, i]));
+    const chains = [];
+    const seen = new Set();
+    for (const raw of fs.readFileSync(shardsFile, "utf8").split("\n")) {
+      const line = raw.replace(/#.*/, "").trim();
+      if (!line) continue;
+      const m = /^(\d+)\s+(\S+)$/.exec(line);
+      if (!m) throw new Error(`${shardsFile}: not "<seconds> <test>[,<test>...]": ${raw}`);
+      const tests = m[2].split(",");
+      for (const t of tests) {
+        if (!order.has(t)) throw new Error(`${shardsFile}: unknown test ${t}`);
+        if (seen.has(t)) throw new Error(`${shardsFile}: ${t} is listed twice`);
+        seen.add(t);
+      }
+      for (let i = 1; i < tests.length; i++) {
+        if (order.get(tests[i]) < order.get(tests[i - 1])) throw new Error(`${shardsFile}: ${tests.join(",")} is not in source order`);
+      }
+      chains.push({ seconds: Number(m[1]), tests });
+    }
+    const missing = names.filter((t) => !seen.has(t));
+    if (missing.length) throw new Error(`${shardsFile}: tests not listed: ${missing.join(", ")}`);
+    if (!seen.has("export_restore") || names[names.length - 1] !== "export_restore") {
+      throw new Error("export_restore must be the last test of app_test.dart (it ends the process)");
+    }
+    const shards = Array.from({ length: n }, (_, k) => ({ load: k * stagger, tests: [] }));
+    for (const c of chains.sort((a, b) => b.seconds - a.seconds)) {
+      const s = shards.reduce((a, b) => (b.load < a.load ? b : a));
+      s.load += c.seconds;
+      s.tests.push(...c.tests);
+    }
+    shards.forEach((s, k) => {
+      if (s.tests.length) console.log(`${k + 1} ${s.tests.sort((a, b) => order.get(a) - order.get(b)).join(",")} ${s.load}`);
+    });
+  ' "$1" "$ROOT/ui/integration_test/shards.txt" "$(ui_test_names)" "${UI_SHARD_STAGGER_S:-120}"
+}
+
+# `ui` split over $UI_SHARDS emulators (see the header). Never returns.
+run_ui_shards() {
+  local n="$1" dir started k tests load pid pids=() ks=() failed=() plan
+  dir="${UI_LOG_DIR:-$(mktemp -d)}"
+  mkdir -p "$dir"
+  started=$SECONDS
+  plan="$(ui_pack_shards "$n")" || exit 1
+  echo "== ui in $(wc -l <<<"$plan") shards; logs in $dir ==" >&2
+  trap 'kill "${pids[@]}" 2>/dev/null || true' INT TERM
+  while read -r k tests load; do
+    echo "shard $k (planned load $load s): $tests" >&2
+    : >"$dir/shard-$k.out"
+    : >"$dir/shard-$k.err"
+    (
+      UI_SHARD_CHILD="$k" UI_ONLY="$tests" "${BASH_SOURCE[0]}" ui </dev/null \
+        > >(tee "$dir/shard-$k.out" | sed -u "s/^/[s$k] /") \
+        2> >(tee "$dir/shard-$k.err" | sed -u "s/^/[s$k] /" >&2)
+    ) &
+    pids+=($!)
+    ks+=("$k")
+  done <<<"$plan"
+  for i in "${!pids[@]}"; do
+    wait "${pids[$i]}" || failed+=("${ks[$i]}")
+  done
+  sleep 2 # the last lines through tee and sed
+  cat "$dir"/shard-*.out >"$dir/ui.log"
+  # The seconds each test took (the integration test's `PASS <name> (<ms> ms)` lines): shards.txt's weights.
+  grep -ho '^PASS [A-Za-z0-9_]* ([0-9]* ms)' "$dir/ui.log" | sed 's/^PASS \([A-Za-z0-9_]*\) (\([0-9]*\) ms)/\1 \2/' |
+    awk '{ printf "%s %.0f\n", $1, $2 / 1000 }' >"$dir/durations.txt" || true
+  local passed=0 bad=0 expected=0 line
+  for k in "${ks[@]}"; do
+    line="$(grep -o 'SELFTEST DONE passed=[0-9]* failed=[0-9]* expected=[0-9]*' "$dir/shard-$k.out" | tail -1 || true)"
+    if [ -z "$line" ]; then
+      echo "shard $k: no SELFTEST DONE line" >&2
+      case " ${failed[*]:-} " in *" $k "*) ;; *) failed+=("$k") ;; esac
+      continue
+    fi
+    read -r p f e < <(sed 's/.*passed=\([0-9]*\) failed=\([0-9]*\) expected=\([0-9]*\)/\1 \2 \3/' <<<"$line")
+    passed=$((passed + p))
+    bad=$((bad + f))
+    expected=$((expected + e))
+  done
+  local total
+  total="$(ui_test_names | wc -l)"
+  echo "== ui shards done in $((SECONDS - started)) s (logs in $dir) ==" >&2
+  if [ "${#failed[@]}" -gt 0 ] || [ "$bad" -ne 0 ] || [ "$passed" -ne "$total" ] || [ "$expected" -ne "$total" ]; then
+    echo "FAILED: shards failed: ${failed[*]:-none}; SELFTEST DONE passed=$passed failed=$bad expected=$expected of $total tests" >&2
+    exit 1
+  fi
+  echo "SELFTEST DONE passed=$passed failed=$bad expected=$expected ($n shards, $((SECONDS - started)) s)" >&2
+  CARDS_OUT="${CARDS_OUT:-$ROOT/docs/perf/$(date -u +%F)-cards.md}"
+  card_table "$dir/ui.log" "$(git -C "$ROOT" rev-parse --short HEAD)" >"$CARDS_OUT"
+  echo "cards per test: $CARDS_OUT" >&2
+  exit 0
+}
+
 if [ "${1:-}" = "--cards" ]; then
   if [ $# -lt 2 ] || [ $# -gt 3 ]; then
     echo "usage: $0 --cards <log> [<out.md>]" >&2
@@ -125,6 +246,9 @@ if [ $# -ne 1 ]; then
 fi
 SUITE="$1"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ "$SUITE" = ui ] && [ -z "${UI_ONLY:-}" ] && [ -z "${UI_SHARD_CHILD:-}" ] && [ "${UI_SHARDS:-3}" -gt 1 ]; then
+  run_ui_shards "${UI_SHARDS:-3}"
+fi
 RUNCLOUD_VERSION=0.2.232
 RUNCLOUD_DIR="${RUNCLOUD_DIR:-$HOME/.cache/pidroid-runcloud}"
 TIMEOUT_S=$((25 * 60)) # from the launch
@@ -805,7 +929,7 @@ if [ $((PASSED + FAILED)) -ne "$EXPECTED" ]; then
   exit 1
 fi
 echo "$DONE" >&2
-if [ "$SUITE" = ui ]; then
+if [ "$SUITE" = ui ] && [ -z "${UI_SHARD_CHILD:-}" ]; then
   CARDS_OUT="${CARDS_OUT:-$ROOT/docs/perf/$(date -u +%F)-cards.md}"
   card_table "$LOG" "$(git -C "$ROOT" rev-parse --short HEAD)" >"$CARDS_OUT"
   echo "cards per test: $CARDS_OUT" >&2

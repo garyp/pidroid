@@ -4,8 +4,13 @@
 // lines from logcat. Journey audit 2026-12-07 Part 1 dropped or moved to Rust and widget tests
 // the journeys that tested corner cases only (docs/testing/user-journeys.md, Coverage).
 //
-// The tests run in order on one data directory (a fresh install): each depends on the ones
-// before it. The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
+// The tests run in order on one data directory (a fresh install), and each sets up what it needs
+// itself: [ensureKey] (a key for journey row A and the default model, whatever ran before),
+// seeded conversations, instructions and the `lan` provider, a request count of its own. So any
+// subset runs alone (`UI_ONLY`), and the run splits over emulators
+// (`scripts/emulator-selftest.sh ui`, `UI_SHARDS`). The exceptions are the chains of
+// shards.txt, whose tests read what the one before made (a conversation list, a grant, a file
+// saved); a chain runs whole, in order, and each says so where it starts. The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
 // `pidroid-tool-write`, `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
 // (docs/testing/user-journeys.md) `pidroid-call:<tool> <json>` (any tool call; the answer echoes
 // its result), `pidroid-probe:<needle>`, `pidroid-probe-user:<needle>`, `pidroid-attach-echo`
@@ -657,13 +662,20 @@ final Set<String>? _only = _onlyDefine.isEmpty
 
 /// [body] as a test that [_report] logs once the framework has judged it. An exception the
 /// framework caught while the body ran (a build or layout error) fails it too. Not registered
-/// when [_only] leaves it out.
-void pidroidTest(String name, Future<void> Function(WidgetTester) body) {
+/// when [_only] leaves it out. [key] (default): [ensureKey] runs first, so the test starts with
+/// a keyed provider and a default model whether or not `set_key_boots` ran; only the tests that
+/// check the very first run, or the state after a restore, set it false.
+void pidroidTest(
+  String name,
+  Future<void> Function(WidgetTester) body, {
+  bool key = true,
+}) {
   if (_only != null && !_only!.contains(name)) return;
   _names.add(name);
   testWidgets(name, (tester) async {
     final watch = Stopwatch()..start();
     try {
+      if (key) await ensureKey(tester);
       await body(tester);
       final caught = tester.takeException();
       if (caught != null) throw StateError('framework exception: $caught');
@@ -1164,6 +1176,69 @@ Future<List<UiModel>> listedModels(WidgetTester tester, String provider) async {
   }
 }
 
+/// What `set_key_boots` leaves for the other journeys (the key it types and the default model it
+/// picks, through the gateway instead of the screens): journey row A holds the key `test-key`, and
+/// the default new conversations start from is A's first listed model at its first thinking level.
+/// Nothing changes when they are there already (`set_key_boots` ran first, or an earlier call).
+Future<void> ensureKey(WidgetTester tester) async {
+  final g = RustGateway();
+  final a = (await journeyRows(g)).a;
+  if (!a.hasKey) await g.setProviderKey(a.id, 'test-key');
+  final models = await listedModels(tester, a.id);
+  final stored = await g.defaultAgent();
+  if (stored.provider.isEmpty) {
+    final model = models.first;
+    await g.setDefaultAgent(
+      provider: model.provider,
+      modelId: model.id,
+      thinkingLevel: model.thinkingLevels.first,
+    );
+  }
+}
+
+/// A conversation titled [title] in the list (the first message is `hello <title>`, answered by
+/// the mock, then renamed through the gateway), unless one is. Leaves it shown.
+Future<void> ensureConversation(WidgetTester tester, String title) async {
+  final g = RustGateway();
+  if ((await g.conversations().first).any((c) => c.title == title)) return;
+  await openNewConversation(tester);
+  final before = _answers().length;
+  await send(tester, 'hello $title');
+  await waitAnswer(tester, before, 'Hello there.');
+  await g.setConversationMeta(_conv!.conversationId, title: title);
+  final end = DateTime.now().add(const Duration(seconds: 10));
+  while (!(await g.conversations().first).any((c) => c.title == title)) {
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException('no conversation titled "$title" is listed');
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+}
+
+/// The standing instructions read [text] (set through the gateway when they do not).
+Future<void> ensureInstructions(String text) async {
+  final g = RustGateway();
+  if (await g.instructions() != text) await g.setInstructions(text);
+}
+
+/// The keyless custom provider `lan` at the mock (`http://llm.test/v1`, on the local network) with
+/// the models `lan-a` and `lan-b`, as `provider_custom_keyless` adds it, unless it is there.
+Future<void> ensureLanProvider() async {
+  final g = RustGateway();
+  if ((await g.providers()).any((p) => p.id == 'custom-lan')) return;
+  await g.saveCustomProvider(
+    const UiCustomProviderInput(
+      name: 'lan',
+      baseUrl: 'http://llm.test/v1',
+      takesKey: false,
+      localNetwork: true,
+      models: [],
+    ),
+  );
+  await g.fetchProviderModels('lan');
+  await g.addProviderModels('lan', ['lan-a', 'lan-b']);
+}
+
 /// Waits until no snackbar shows: one over the bottom of a page takes the taps meant for what
 /// is under it (`set_key_boots`, seen on the emulator 2026-12-06).
 Future<void> snackbarGone(WidgetTester tester) => waitUntil(
@@ -1371,6 +1446,19 @@ Future<void> openConversationById(
   await drawerClosed(tester);
 }
 
+/// The drive commands that close Chrome's first-run screens (`Use without an account`, `No
+/// thanks`, `Accept & continue`: each only when it shows), for the first browser journey of this
+/// process; empty after that, as the screens do not come again (each costs a 6 s wait when it
+/// does not show). Any journey that opens the browser puts it before its first `press`, so
+/// whichever runs first in a shard (or alone) meets the first-run screens clear.
+String chromeFirstRun() {
+  if (_chromeFirstRunDone) return '';
+  _chromeFirstRunDone = true;
+  return 'tap? Use without an account ; tap? No thanks ; tap? Accept & continue ; ';
+}
+
+var _chromeFirstRunDone = false;
+
 /// On a provider's page: `Sign in with ChatGPT` through the browser (the mock's `Allow`, the
 /// listener's success page, `Return to PiDroid`), then `Signed in to <name>.` and the method's
 /// status `Signed in`. Frames are pumped by time while the waiting sheet shows. J42 shows why
@@ -1378,7 +1466,7 @@ Future<void> openConversationById(
 Future<void> signInWithChatGpt(WidgetTester tester, String name) async {
   final away = _lifecycle.away;
   drive(
-    'press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
+    '${chromeFirstRun()}press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
     'press Return to PiDroid',
   );
   await tapAway(tester, find.widgetWithText(ListTile, 'Sign in with ChatGPT'));
@@ -1433,7 +1521,7 @@ Future<void> mcpSignIn(WidgetTester tester, String server, Finder start) async {
     timeout: const Duration(seconds: 30),
   );
   drive(
-    'press Allow ; expect PiDroid is signed in to $server. You can close this tab. ; '
+    '${chromeFirstRun()}press Allow ; expect PiDroid is signed in to $server. You can close this tab. ; '
     'press Return to PiDroid',
   );
   final go = find.widgetWithText(FilledButton, 'Continue');
@@ -1541,14 +1629,13 @@ void main() {
     _drives = pending['drives']! as int;
     _pendingFile.deleteSync();
     _log('INFO resume: export_restore after the restore');
-    pidroidTest('export_restore', exportRestoreContinued);
+    pidroidTest('export_restore', exportRestoreContinued, key: false);
     return;
   }
 
   pidroidTest('set_key_boots', (tester) async {
-    // J1. For `attachments_pick_and_send`, long before its picker opens: the photo in the
-    // gallery.
-    drive('upload ui/integration_test/fixtures/photo-journey.jpg');
+    // J1: the first run, on a fresh install (so it sets up nothing: `key: false`). Every other
+    // test finds its key and default model through [ensureKey].
     await startApp(tester);
     // First run: no provider yet, so Chat says what is missing instead of a conversation.
     await goTo(tester, 'Chat');
@@ -1628,8 +1715,11 @@ void main() {
         'not ${a.id}/${model.id}',
       );
     }
-  });
+  }, key: false);
 
+  // The chain `core` (shards.txt): the next five tests share the conversation list. The first
+  // conversation is J1's `hello`; the tool write, the surface and its Home action go in it; the
+  // grep conversation is the second; `conversations_manage` renames and opens both.
   pidroidTest('approval_inline_allow_once', (tester) async {
     await startApp(tester);
     final composer = find.byType(Composer);
@@ -2705,6 +2795,7 @@ void journeys() {
     // A turn posts an agent notification; tapping it in the shade opens its conversation,
     // also while another one is shown.
     await startApp(tester);
+    await ensureConversation(tester, 'Other conversation');
     await openNewConversation(tester);
     final id = _conv!.conversationId;
     final before = await callTool(tester, 'notify', {
@@ -2714,7 +2805,10 @@ void journeys() {
     // The tool returns its value as data (B47); a notification is always shown as one.
     await waitAnswer(tester, before, '"shown": "notification"');
     await openDrawer(tester);
-    await tap(tester, listRow('Garden plans'));
+    await tap(
+      tester,
+      await drawerRow(tester, 'Other conversation', exact: true),
+    );
     await drawerClosed(tester);
     await waitUntil(
       tester,
@@ -2845,6 +2939,8 @@ void journeys() {
     // converter) and the file's path. HEIC is prepared directly by the native `images` suite
     // (`image_heif_avif`, the 12 MP HEIC) and `PlatformImagesTest.kt` (journey audit 2026-12-07
     // #37). In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
+    // The photo goes into the gallery first, well before its picker opens.
+    drive('upload ui/integration_test/fixtures/photo-journey.jpg');
     await _debug.invokeMethod<String>('download', {
       'name': 'plan.txt',
       'text': 'Plant tomatoes in May.\n',
@@ -3001,6 +3097,8 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
   });
 
+  // The chain `markdown` (shards.txt): `conversation_save_markdown` saves the conversation this one
+  // leaves shown (its `write` row and the expanded prompt).
   pidroidTest('prompt_template_use', (tester) async {
     // J34 (plan 2f Task 3): a prompt template the agent writes to /files/prompts shows in the
     // composer's `/` sheet; picked, it is a `Prompt: <name>` chip, and Send expands it with the
@@ -3497,6 +3595,7 @@ void journeys() {
     await findJ47();
   });
 
+  // The chain `sign_in` (shards.txt): `sign_out_both` opens the conversations the next two make.
   pidroidTest('sign_in_openrouter', (tester) async {
     // J42: sign in with OpenRouter in the browser (a Custom Tab on the mock's `/auth` page,
     // rewritten to the test-support server in the debug build), back through `Return to
@@ -3514,8 +3613,7 @@ void journeys() {
     // by keyboard (`press`): Chrome reports a web node's bounds in CSS pixels from the web
     // view's corner, so a tap at them misses (seen on the emulator 2026-12-07).
     drive(
-      'tap? Use without an account ; tap? No thanks ; tap? Accept & continue ; '
-      'press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
+      '${chromeFirstRun()}press Allow ; expect PiDroid is signed in to $name. You can close this tab. ; '
       'press Return to PiDroid',
     );
     // The waiting sheet's progress never settles: frames are pumped by time from here on.
@@ -3889,6 +3987,8 @@ void journeys() {
     await waitToolFailed(tester, before);
   });
 
+  // The chain `calendar` (shards.txt): J51 needs the Calendar permissions off, J52 grants them and
+  // seeds the calendars, J53 reads under J52's grant.
   pidroidTest('calendar_turn_on_in_settings', (tester) async {
     // J51: Settings → Device access turns on Android's Calendar permission (the `ui` run grants
     // only notifications): `Turn on` shows the declaration's disclosure, and Android's dialog
@@ -4079,8 +4179,16 @@ void journeys() {
 
   pidroidTest('budget_limit_and_count', (tester) async {
     // J17 Budgets (was `budget_roundtrip` and `budget_counts_requests`): a requests limit is
-    // saved and reads back, and every journey's model requests counted against the day.
+    // saved and reads back, and the model requests are counted against the day: the two turns
+    // this test sends are counted on top of what the day held when it started.
     await startApp(tester);
+    final startUsed = (await budgetRequests(tester)).used;
+    await openNewConversation(tester);
+    for (final text in ['hello budget one', 'hello budget two']) {
+      final before = _answers().length;
+      await send(tester, text);
+      await waitAnswer(tester, before, 'Hello there.');
+    }
     await openSettings(tester, 'Budgets');
     final requests = find.widgetWithText(TextField, 'Requests per day');
     await waitFor(tester, find.textContaining('Today ('));
@@ -4100,16 +4208,24 @@ void journeys() {
     await back(tester);
     final (:used, :line) = await budgetRequests(tester);
     _log('INFO budget_limit_and_count: $line');
-    if (used < 20 || !line.contains('500')) {
-      throw StateError('Budgets reads "$line"');
+    if (used < startUsed + 2 || !line.contains('500')) {
+      throw StateError(
+        'Budgets reads "$line" (it read $startUsed at the start)',
+      );
     }
   });
 
   pidroidTest('export_restore', (tester) async {
     // Settings → Backup: export to a file in the system save picker, change the instructions,
     // then restore that file: the native restore screen replaces the data and relaunches the
-    // app, and the continuation ([exportRestoreContinued]) finds the old instructions.
+    // app, and the continuation ([exportRestoreContinued]) finds the old instructions. It sets up
+    // what the continuation looks for: the instructions `Be brief.`, a conversation titled
+    // `Garden plans`, and the keyless provider `lan`, the one the backup leaves usable (the keys
+    // stay out of it). It must be the last test of a run: the restore ends the process.
+    await ensureInstructions('Be brief.');
+    await ensureLanProvider();
     await startApp(tester);
+    await ensureConversation(tester, 'Garden plans');
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
     drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');

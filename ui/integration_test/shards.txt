@@ -1,0 +1,54 @@
+# How `scripts/emulator-selftest.sh ui` splits app_test.dart over emulators (UI_SHARDS).
+#
+# One line per unit the packer moves as a whole: `<seconds> <test>[,<test>...]`. Tests on one
+# line are a chain: they read what the one before made, so they share a shard, run in source order
+# and are never split. Every other test sets up what it needs itself (see app_test.dart,
+# `ensureKey` and the helpers after it) and has a line of its own. Each test of app_test.dart
+# must be listed exactly once; the script checks. `export_restore` ends the process in the restore
+# and must be the last test of app_test.dart.
+#
+# The seconds are measured ones (the sharded run of 2026-12-11: each test's seconds plus 1; `export_restore`
+# adds the restore and the relaunch, about 100 s, which no `PASS` line times): refresh them from `durations.txt`
+# in the log directory of a sharded run.
+# They only balance the shards, so they need no care when a test changes by a few seconds.
+
+# chain core: the conversation list (J1's `hello`, the surface and its Home action in it, the
+# `pidroid-grep please` conversation; `new_conversation_isolated` counts the rows).
+59 set_key_boots,approval_inline_allow_once,render_ui_inline_and_pin,home_action_starts_turn,new_conversation_isolated,conversations_manage
+# chain markdown: `conversation_save_markdown` saves the conversation `prompt_template_use` left shown.
+47 prompt_template_use,conversation_save_markdown
+# chain sign_in: `sign_out_both` opens the conversations the two sign-ins made.
+130 sign_in_openrouter,sign_in_chatgpt,sign_out_both
+# chain calendar: J51 needs the Calendar permissions off, J52 grants them and seeds, J53 reads under J52's grant.
+28 calendar_turn_on_in_settings,calendar_day_with_picker,calendar_search_and_event
+
+8 instructions_saved_and_reach_model
+16 approval_always_and_revoke
+6 skill_invoke_from_composer
+38 skill_import_review
+10 skill_propose_add
+9 extension_skill_install
+13 web_fetch_html
+6 codemode_card_in_chat
+16 extension_fetch_card
+7 surface_updates_in_place
+5 model_picker_reaches_model
+6 settings_default_model
+4 failed_run_retry
+56 approval_from_notification
+26 notify_opens_conversation
+13 share_text
+12 surface_link
+54 shared_folder
+82 attachments_pick_and_send
+12 mcp_server_add_and_call
+41 pi_package_import
+12 provider_second_builtin
+24 provider_custom_keyless
+37 provider_shared_origin
+26 anytype_fake
+49 mcp_sign_in_and_renew
+46 mcp_needs_sign_in_from_inbox
+14 allow_for_this_conversation
+12 budget_limit_and_count
+107 export_restore

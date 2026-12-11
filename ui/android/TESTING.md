@@ -55,6 +55,10 @@ References:
   and handler/declaration tables all run on the JVM (Phase 6b Task 8b moved `reply_cap_matches_declaration` and
   `limit_sets_truncated`; the on-device slimming moved the twelve below).
 - Each test seeds its own data. A test must pass when run alone or in any order.
+- The `ui` suite (the Flutter journeys, `ui/integration_test/app_test.dart`) follows the same rule, with a few named
+  chains whose tests build on each other (`ui/integration_test/shards.txt`): each journey sets up its key, default
+  model and data (`ensureKey` and the helpers after it), so `UI_ONLY=<test>` runs one alone. `scripts/emulator-selftest.sh ui`
+  splits the journeys over `UI_SHARDS` emulators (default 3), keeping each chain whole; see `docs/testing/user-journeys.md`.
 
 What stays on the device, and why (`all` is 45 tests: core 11, saf 4, notify 2, calendar 8, html 5, images 6, restore 1,
 lifecycle 8; `perf` and the probes are not part of `all`):
