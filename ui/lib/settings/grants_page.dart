@@ -21,7 +21,8 @@ import 'settings_page.dart';
 /// amended).
 ///
 /// With [pathPrefix] (Settings → Device access's link, P22) it lists only the grants at that
-/// path or below it, headed `Permissions for <title>`.
+/// path or below it, headed `Permissions for <title>`. Its thread blocks have no **Revoke
+/// all**: that revokes the whole thread's grants, hidden ones too; each row keeps **Revoke**.
 class GrantsPage extends StatefulWidget {
   const GrantsPage({
     super.key,
@@ -216,12 +217,14 @@ class _GrantsPageState extends State<GrantsPage> {
                         ],
                       ),
                     ),
-                    TextButton(
-                      onPressed: _busyThreads.contains(thread)
-                          ? null
-                          : () => _revokeThread(thread),
-                      child: const Text('Revoke all'),
-                    ),
+                    // Filtered, the block shows part of the thread: no Revoke all.
+                    if (widget.pathPrefix == null)
+                      TextButton(
+                        onPressed: _busyThreads.contains(thread)
+                            ? null
+                            : () => _revokeThread(thread),
+                        child: const Text('Revoke all'),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),

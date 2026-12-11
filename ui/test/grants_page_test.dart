@@ -302,4 +302,53 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No permissions granted.'), findsOneWidget);
   });
+
+  // Review fix (Task 10): a filtered page never revokes a grant it hides. Its thread block has
+  // no Revoke all (that would revoke the thread's hidden grants too); Revoke on a shown row
+  // revokes that row only.
+  testWidgets('filtered_never_revokes_hidden', (tester) async {
+    final gateway = FakeGateway()
+      ..nextGrants = [
+        grant(
+          1,
+          path: '/device/calendar/2',
+          sentence: 'Work calendar',
+          scope: 'conversation',
+          conversation: '2',
+        ),
+        grant(
+          2,
+          path: '/fs/files/notes',
+          sentence: 'Hidden notes',
+          scope: 'conversation',
+          conversation: '2',
+        ),
+      ];
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GrantsPage(
+          gateway: gateway,
+          host: FakeHost(),
+          pathPrefix: '/device/calendar',
+          title: 'Calendar',
+        ),
+      ),
+    );
+    gateway.conversationsController.add([meta('2', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    expect(inBlock('2', find.text('Work calendar')), findsOneWidget);
+    expect(find.text('Hidden notes'), findsNothing);
+    expect(find.text('Revoke all'), findsNothing);
+    await tester.tap(inBlock('2', find.text('Revoke')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('revokeGrant(1)'));
+    expect(gateway.calls, isNot(contains('revokeGrant(2)')));
+    expect(
+      gateway.calls.where((c) => c.startsWith('revokeThreadGrants')),
+      isEmpty,
+    );
+  });
 }
