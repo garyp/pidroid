@@ -152,7 +152,7 @@ Future<UiExportFile> exportMarkdown({
 /// [version_name], [version_code] and [platform] are the host's, for the manifest. Errors:
 /// `not_running`, `invalid` (a bad id or time, an unknown conversation), `limit` (over 64 MiB
 /// compressed).
-Future<UiExportFile> exportBugReport({
+Future<UiBugReportFile> exportBugReport({
   required String conversationId,
   required String exportedAt,
   required String versionName,

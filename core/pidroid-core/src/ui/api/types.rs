@@ -864,6 +864,17 @@ pub struct UiExportFile {
     pub bytes: i64,
 }
 
+/// A conversation's bug report, staged for Share ([`crate::app::App::export_bug_report`]):
+/// like [`UiExportFile`], plus the share sheet's `subject`. [`name`](Self::name) and
+/// [`subject`](Self::subject) are built from the title with saved secrets redacted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiBugReportFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: i64,
+    pub subject: String,
+}
+
 /// What the build and the phone are, for Settings → Diagnostics and the bug report's
 /// `manifest.json` (`build`): one source ([`crate::ui::debug_info::collect`]), so the two cannot
 /// drift apart. Nothing secret, nothing of a conversation.
@@ -892,6 +903,16 @@ pub struct UiDebugInfo {
     pub platform: String,
     /// The core's target (`<os>-<arch>`).
     pub target: String,
+    /// Android's `ro.build.version.release` (e.g. `16`); `None` off Android.
+    pub android_release: Option<String>,
+    /// Android's `ro.build.version.sdk` (the API level).
+    pub android_sdk: Option<String>,
+    /// `ro.product.manufacturer`.
+    pub device_manufacturer: Option<String>,
+    /// `ro.product.model`.
+    pub device_model: Option<String>,
+    /// `ro.build.fingerprint`: the system image's build id, shared by every phone of its build.
+    pub build_fingerprint: Option<String>,
 }
 
 /// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it

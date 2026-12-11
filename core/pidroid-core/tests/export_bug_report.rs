@@ -121,6 +121,12 @@ async fn no_saved_secret_is_in_the_zip() {
     for i in 0..z.len() {
         let mut f = z.by_index(i).unwrap();
         names.push(f.name().unwrap().to_string());
+        for secret in [TEST_KEY, MCP_TOKEN] {
+            assert!(
+                !f.name().unwrap().contains(secret),
+                "an entry name holds a secret"
+            );
+        }
         f.read_to_string(&mut all).unwrap();
     }
     for secret in [TEST_KEY, MCP_TOKEN] {

@@ -153,7 +153,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateUiApiDismissNotice({required PlatformInt64 id});
 
-  Future<UiExportFile> crateUiApiExportBugReport({
+  Future<UiBugReportFile> crateUiApiExportBugReport({
     required String conversationId,
     required String exportedAt,
     required String versionName,
@@ -973,7 +973,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "dismiss_notice", argNames: ["id"]);
 
   @override
-  Future<UiExportFile> crateUiApiExportBugReport({
+  Future<UiBugReportFile> crateUiApiExportBugReport({
     required String conversationId,
     required String exportedAt,
     required String versionName,
@@ -997,7 +997,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_ui_export_file,
+          decodeSuccessData: sse_decode_ui_bug_report_file,
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiExportBugReportConstMeta,
@@ -3683,6 +3683,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiBugReportFile dco_decode_ui_bug_report_file(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return UiBugReportFile(
+      path: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      bytes: dco_decode_i_64(arr[2]),
+      subject: dco_decode_String(arr[3]),
+    );
+  }
+
+  @protected
   UiCapabilityChange dco_decode_ui_capability_change(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -3802,8 +3816,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiDebugInfo dco_decode_ui_debug_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return UiDebugInfo(
       appVersionName: dco_decode_String(arr[0]),
       appVersionCode: dco_decode_i_64(arr[1]),
@@ -3816,6 +3830,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       surfacesSchema: dco_decode_i_64(arr[8]),
       platform: dco_decode_String(arr[9]),
       target: dco_decode_String(arr[10]),
+      androidRelease: dco_decode_opt_String(arr[11]),
+      androidSdk: dco_decode_opt_String(arr[12]),
+      deviceManufacturer: dco_decode_opt_String(arr[13]),
+      deviceModel: dco_decode_opt_String(arr[14]),
+      buildFingerprint: dco_decode_opt_String(arr[15]),
     );
   }
 
@@ -5563,6 +5582,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiBugReportFile sse_decode_ui_bug_report_file(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_path = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_bytes = sse_decode_i_64(deserializer);
+    var var_subject = sse_decode_String(deserializer);
+    return UiBugReportFile(
+      path: var_path,
+      name: var_name,
+      bytes: var_bytes,
+      subject: var_subject,
+    );
+  }
+
+  @protected
   UiCapabilityChange sse_decode_ui_capability_change(
     SseDeserializer deserializer,
   ) {
@@ -5702,6 +5736,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_surfacesSchema = sse_decode_i_64(deserializer);
     var var_platform = sse_decode_String(deserializer);
     var var_target = sse_decode_String(deserializer);
+    var var_androidRelease = sse_decode_opt_String(deserializer);
+    var var_androidSdk = sse_decode_opt_String(deserializer);
+    var var_deviceManufacturer = sse_decode_opt_String(deserializer);
+    var var_deviceModel = sse_decode_opt_String(deserializer);
+    var var_buildFingerprint = sse_decode_opt_String(deserializer);
     return UiDebugInfo(
       appVersionName: var_appVersionName,
       appVersionCode: var_appVersionCode,
@@ -5714,6 +5753,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       surfacesSchema: var_surfacesSchema,
       platform: var_platform,
       target: var_target,
+      androidRelease: var_androidRelease,
+      androidSdk: var_androidSdk,
+      deviceManufacturer: var_deviceManufacturer,
+      deviceModel: var_deviceModel,
+      buildFingerprint: var_buildFingerprint,
     );
   }
 
@@ -7582,6 +7626,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ui_bug_report_file(
+    UiBugReportFile self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.path, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_i_64(self.bytes, serializer);
+    sse_encode_String(self.subject, serializer);
+  }
+
+  @protected
   void sse_encode_ui_capability_change(
     UiCapabilityChange self,
     SseSerializer serializer,
@@ -7686,6 +7742,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.surfacesSchema, serializer);
     sse_encode_String(self.platform, serializer);
     sse_encode_String(self.target, serializer);
+    sse_encode_opt_String(self.androidRelease, serializer);
+    sse_encode_opt_String(self.androidSdk, serializer);
+    sse_encode_opt_String(self.deviceManufacturer, serializer);
+    sse_encode_opt_String(self.deviceModel, serializer);
+    sse_encode_opt_String(self.buildFingerprint, serializer);
   }
 
   @protected

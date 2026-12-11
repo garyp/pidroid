@@ -179,14 +179,15 @@ class FakeGateway implements Gateway {
   ) => _call('exportMarkdown($conversationId, $exportedAt)', nextExportFile);
 
   /// What [exportBugReport] answers.
-  UiExportFile nextBugReport = const UiExportFile(
+  UiBugReportFile nextBugReport = const UiBugReportFile(
     path: '/data/cache/export/Trip 2026-12-05 bug report.zip',
     name: 'Trip 2026-12-05 bug report.zip',
     bytes: 4200,
+    subject: 'PiDroid bug report: Trip',
   );
 
   @override
-  Future<UiExportFile> exportBugReport(
+  Future<UiBugReportFile> exportBugReport(
     String conversationId,
     String exportedAt, {
     required String versionName,

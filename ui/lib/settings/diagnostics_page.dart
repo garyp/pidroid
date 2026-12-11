@@ -95,6 +95,11 @@ class _DiagnosticsPageState extends State<DiagnosticsPage> {
               'policy ${i.policySchema}, surfaces ${i.surfacesSchema}',
         ),
         ('System', i.platform),
+        if (i.androidRelease case final r?)
+          ('Android', i.androidSdk == null ? r : '$r (API ${i.androidSdk})'),
+        if (i.deviceModel case final m?)
+          ('Device', [?i.deviceManufacturer, m].join(' ')),
+        if (i.buildFingerprint case final b?) ('System build', b),
         ('Core target', i.target),
       ],
     ];

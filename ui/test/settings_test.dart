@@ -586,6 +586,11 @@ void main() {
         surfacesSchema: 2,
         platform: 'android 16',
         target: 'android-aarch64',
+        androidRelease: '16',
+        androidSdk: '36',
+        deviceManufacturer: 'Google',
+        deviceModel: 'Pixel 9',
+        buildFingerprint: 'google/husky:16/BP1A',
       );
     await pumpPage(tester, DiagnosticsPage(gateway: gateway, host: FakeHost()));
     await tester.pump();
@@ -600,6 +605,9 @@ void main() {
     expect(find.text('Durable 3, policy 10, surfaces 2'), findsOneWidget);
     expect(find.text('android 16'), findsOneWidget);
     expect(find.text('android-aarch64'), findsOneWidget);
+    expect(find.text('16 (API 36)'), findsOneWidget);
+    expect(find.text('Google Pixel 9'), findsOneWidget);
+    expect(find.text('google/husky:16/BP1A'), findsOneWidget);
     // The same call carries the host's version to the core.
     expect(gateway.calls.any((c) => c.startsWith('debugInfo(')), isTrue);
   });

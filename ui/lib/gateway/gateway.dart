@@ -100,10 +100,11 @@ abstract interface class Gateway {
 
   /// Conversation [conversationId] as a bug report: a `.zip` of its stored rows as raw JSON
   /// Lines, with every saved key's value replaced by `[redacted]`, staged like
-  /// [exportMarkdown]'s file for `Host.shareFile`. [exportedAt] as there; [versionName],
+  /// [exportMarkdown]'s file for `Host.shareFile`, with the share subject Rust built from the
+  /// title with saved keys redacted (never build it from the raw title). [exportedAt] as there; [versionName],
   /// [versionCode] and [platform] go in its manifest. Throws [UiError] (`not_running`,
   /// `invalid`, `limit`: over 64 MiB compressed).
-  Future<UiExportFile> exportBugReport(
+  Future<UiBugReportFile> exportBugReport(
     String conversationId,
     String exportedAt, {
     required String versionName,

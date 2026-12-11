@@ -497,6 +497,7 @@ void main() {
       expect(find.textContaining('full conversation'), findsOneWidget);
       expect(find.textContaining('anything tools returned'), findsOneWidget);
       expect(find.textContaining('people you trust'), findsOneWidget);
+      expect(find.textContaining('changed or removed'), findsOneWidget);
       expect(
         gateway.calls.where((c) => c.startsWith('exportBugReport')),
         isEmpty,
@@ -518,7 +519,9 @@ void main() {
       );
       expect(host.calls.last, startsWith('shareFile('));
       expect(host.calls.last, contains('bug report.zip, application/zip'));
-      expect(host.calls.last, contains('subject: PiDroid bug report: '));
+      // The subject is the core's (redacted title), not rebuilt in Dart.
+      expect(host.calls.last, contains('subject: PiDroid bug report: Trip'));
+      expect(find.textContaining('changed or removed'), findsNothing);
     });
 
     testWidgets('export_error_snackbar', (tester) async {

@@ -306,6 +306,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBudget dco_decode_ui_budget(dynamic raw);
 
   @protected
+  UiBugReportFile dco_decode_ui_bug_report_file(dynamic raw);
+
+  @protected
   UiCapabilityChange dco_decode_ui_capability_change(dynamic raw);
 
   @protected
@@ -833,6 +836,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiBudget sse_decode_ui_budget(SseDeserializer deserializer);
+
+  @protected
+  UiBugReportFile sse_decode_ui_bug_report_file(SseDeserializer deserializer);
 
   @protected
   UiCapabilityChange sse_decode_ui_capability_change(
@@ -1460,6 +1466,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_budget(UiBudget self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_bug_report_file(
+    UiBugReportFile self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_capability_change(

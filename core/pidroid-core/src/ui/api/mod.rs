@@ -31,12 +31,12 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation,
-    UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource, UiExportFile,
-    UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer,
-    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
-    UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
+    UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
+    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
+    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview,
+    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -543,7 +543,7 @@ pub async fn export_bug_report(
     version_name: String,
     version_code: i64,
     platform: String,
-) -> Result<UiExportFile, UiError> {
+) -> Result<UiBugReportFile, UiError> {
     run(|app| async move {
         app.export_bug_report(
             &conversation_id,

@@ -97,7 +97,7 @@ class RustGateway implements Gateway {
   );
 
   @override
-  Future<UiExportFile> exportBugReport(
+  Future<UiBugReportFile> exportBugReport(
     String conversationId,
     String exportedAt, {
     required String versionName,

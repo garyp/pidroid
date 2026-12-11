@@ -103,12 +103,7 @@ fn git_commit() {
     let commit = match std::env::var("PIDROID_GIT_COMMIT") {
         Ok(v) if !v.is_empty() => v,
         _ => {
-            if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-                println!("cargo:rerun-if-changed={dir}/HEAD");
-                if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
-                    println!("cargo:rerun-if-changed={dir}/{r}");
-                }
-            }
+            watch_git(&git);
             match git(&["rev-parse", "HEAD"]).filter(|h| !h.is_empty()) {
                 Some(head) => {
                     let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
@@ -124,4 +119,32 @@ fn git_commit() {
         }
     };
     println!("cargo:rustc-env=PIDROID_GIT_COMMIT={commit}");
+}
+
+/// Tells cargo which git files the commit and `-dirty` come from, so the build script reruns
+/// when they change and not on every build: only paths that exist are named (a missing one
+/// would rerun it every time). In a linked worktree HEAD and the index are in the worktree's own
+/// git directory and the refs are in the common one.
+fn watch_git(git: &dyn Fn(&[&str]) -> Option<String>) {
+    use std::path::Path;
+    let watch = |p: &Path| {
+        if p.exists() {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    };
+    let (Some(dir), Some(common)) = (
+        git(&["rev-parse", "--absolute-git-dir"]),
+        git(&["rev-parse", "--git-common-dir"]),
+    ) else {
+        return;
+    };
+    let dir = Path::new(&dir).to_path_buf();
+    // `--git-common-dir` is relative to the package directory when it is not absolute.
+    let common = Path::new(env!("CARGO_MANIFEST_DIR")).join(common);
+    watch(&dir.join("HEAD"));
+    watch(&dir.join("index"));
+    watch(&common.join("packed-refs"));
+    if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch(&common.join(r));
+    }
 }

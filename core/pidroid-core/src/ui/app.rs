@@ -26,11 +26,11 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiCapabilityChange, UiConversation, UiConversationMeta, UiExportFile,
-    UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
-    UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel, UiOpenLink,
-    UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate,
-    UiToolView,
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
+    UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
+    UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
+    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -761,7 +761,7 @@ impl App {
         conversation: &str,
         exported_at: &str,
         context: super::debug_info::HostInfo,
-    ) -> Result<UiExportFile, AppError> {
+    ) -> Result<UiBugReportFile, AppError> {
         check_conversation_id(conversation)?;
         if !export_md::valid_exported_at(exported_at) {
             return Err(AppError::Invalid(
@@ -790,7 +790,11 @@ impl App {
         let conversation = conversation.to_owned();
         let exported_at = exported_at.to_owned();
         let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
+        // The title is the user's first message: it may hold a key, so the file name, the subject
+        // and the manifest are built from the redacted one.
+        let title = export_bug::redact_text(&secrets, &title);
         let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
+        let subject = export_bug::bug_report_subject(&title);
         let (path, bytes) = tokio::task::spawn_blocking(move || {
             export_md::clear_staging(&staging)?;
             let path = staging.join(&name);
@@ -820,13 +824,14 @@ impl App {
         })
         .await
         .map_err(|e| AppError::Failed(format!("export: {e}")))??;
-        Ok(UiExportFile {
+        Ok(UiBugReportFile {
             name: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             path: path.to_string_lossy().into_owned(),
             bytes,
+            subject,
         })
     }
 

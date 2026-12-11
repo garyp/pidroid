@@ -64,6 +64,9 @@ pub const REDACTED: &str = "[redacted]";
 /// The shortest secret that is searched for: a shorter one would match ordinary text.
 const MIN_SECRET_BYTES: usize = 6;
 
+/// How many times a secret is JSON-escaped when searched for (0 through this).
+const JSON_ESCAPE_DEPTH: usize = 3;
+
 /// The manifest's format version.
 const FORMAT_VERSION: i64 = 1;
 
@@ -120,6 +123,12 @@ pub fn bug_report_file_name(title: &str, date: &str) -> String {
     )
 }
 
+/// `text` with every saved secret's value replaced by `[redacted]` (for what leaves the zip's
+/// rows: the title in a file name or a share subject).
+pub fn redact_text(secrets: &[(String, String)], text: &str) -> String {
+    Redactor::new(secrets).apply(text).0
+}
+
 /// The share sheet's subject.
 pub fn bug_report_subject(title: &str) -> String {
     format!(
@@ -161,25 +170,75 @@ impl Seek for Sink {
 /// The secrets' search texts, longest first.
 struct Redactor {
     needles: Vec<(String, String)>,
+    /// The secrets under [`MIN_SECRET_BYTES`], by name: not searched for.
+    too_short: Vec<String>,
+}
+
+/// `s` as it sits inside a JSON string (the quotes cut off).
+fn json_inner(s: &str) -> String {
+    let quoted = serde_json::to_string(s).unwrap_or_default();
+    quoted[1..quoted.len().saturating_sub(1).max(1)].to_owned()
+}
+
+/// `s` percent-encoded, RFC 3986 unreserved characters kept; hex digits in `upper` or lower case.
+fn percent_encode(s: &str, upper: bool) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else if upper {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+/// Every form of secret `value` that stored text may hold: as is, percent-encoded, and base64
+/// (standard and URL-safe, padded and not), each also JSON-escaped one to three times (a value
+/// inside a string inside a string inside a string).
+fn forms(value: &str) -> BTreeSet<String> {
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    let mut base = vec![
+        value.to_owned(),
+        percent_encode(value, true),
+        percent_encode(value, false),
+        STANDARD.encode(value),
+        STANDARD_NO_PAD.encode(value),
+        URL_SAFE.encode(value),
+        URL_SAFE_NO_PAD.encode(value),
+    ];
+    let mut all = BTreeSet::new();
+    for form in base.drain(..) {
+        let mut text = form;
+        for _ in 0..=JSON_ESCAPE_DEPTH {
+            all.insert(text.clone());
+            text = json_inner(&text);
+        }
+    }
+    all.retain(|n| n.len() >= MIN_SECRET_BYTES);
+    all
 }
 
 impl Redactor {
     fn new(secrets: &[(String, String)]) -> Self {
         let mut needles = Vec::new();
+        let mut too_short = Vec::new();
         for (name, value) in secrets {
             if value.len() < MIN_SECRET_BYTES {
+                if !too_short.contains(name) {
+                    too_short.push(name.clone());
+                }
                 continue;
             }
-            needles.push((name.clone(), value.clone()));
-            // The text as it sits inside a JSON string.
-            let quoted = serde_json::to_string(value).unwrap_or_default();
-            let inner = &quoted[1..quoted.len().saturating_sub(1).max(1)];
-            if inner != value {
-                needles.push((name.clone(), inner.to_owned()));
+            for form in forms(value) {
+                needles.push((name.clone(), form));
             }
         }
         needles.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
-        Self { needles }
+        needles.dedup_by(|a, b| a.1 == b.1);
+        Self { needles, too_short }
     }
 
     /// `line` with every secret replaced; the names of those found.
@@ -401,9 +460,9 @@ fn fill(
              OR approval IN (SELECT id FROM approvals WHERE {mine}) ORDER BY id"
         );
         let audit = format!(
-            "SELECT * FROM audit WHERE json_extract(detail_json, '$.conversation') IN (SELECT value FROM json_each(?1)) \
-             OR json_extract(detail_json, '$.thread') IN (SELECT value FROM json_each(?1)) \
-             OR json_extract(detail_json, '$.id') IN (SELECT id FROM approvals WHERE {mine}) ORDER BY id"
+            "SELECT * FROM audit WHERE CAST(json_extract(detail_json, '$.conversation') AS TEXT) IN (SELECT value FROM json_each(?1)) \
+             OR CAST(json_extract(detail_json, '$.thread') AS TEXT) IN (SELECT value FROM json_each(?1)) \
+             OR CAST(json_extract(detail_json, '$.id') AS TEXT) IN (SELECT id FROM approvals WHERE {mine}) ORDER BY id"
         );
         // (file, query, JSON columns, how many of `?1`, `?2` it uses)
         let jobs = [
@@ -412,8 +471,8 @@ fn fill(
             ("policy/audit.jsonl", audit, &["detail_json"][..], 2),
             (
                 "policy/notices.jsonl",
-                "SELECT * FROM notices WHERE json_extract(detail_json, '$.conversationId') IN (SELECT value FROM json_each(?1)) \
-                 OR json_extract(detail_json, '$.conversation') IN (SELECT value FROM json_each(?1)) ORDER BY id"
+                "SELECT * FROM notices WHERE CAST(json_extract(detail_json, '$.conversationId') AS TEXT) IN (SELECT value FROM json_each(?1)) \
+                 OR CAST(json_extract(detail_json, '$.conversation') AS TEXT) IN (SELECT value FROM json_each(?1)) ORDER BY id"
                     .to_owned(),
                 &["detail_json"][..],
                 1,
@@ -469,9 +528,15 @@ fn fill(
         "conversationIds": conversations,
         "files": written.files,
         "redacted": written.redacted,
+        "notRedacted": redactor
+            .too_short
+            .iter()
+            .map(|n| json!({"secret": n, "reason": "too short"}))
+            .collect::<Vec<_>>(),
         "notes": [
             "Each line of a .jsonl file is one stored row, by column name; JSON columns are embedded as JSON when the stored text is valid single-line JSON, else as strings. Blobs are {\"$blob\": base64}.",
             "A value of a stored secret (API key, OAuth token, MCP token) is replaced by [redacted]; each place is listed under redacted by the secret's name. The sealed secrets file is never read.",
+            "Only the secrets saved now are known: a key that was changed or removed, or text pasted into the conversation, may still appear. A secret shorter than 6 bytes is not searched for (notRedacted). Values are also searched for percent-encoded, base64 and JSON-escaped (up to three levels).",
             "Not included: documents of session scope (the conversation list), other conversations, attachments and files, config, telemetry.",
         ],
     });
@@ -650,6 +715,10 @@ mod tests {
     const KEY: &str = "sk-live-0123456789abcdef";
     const REFRESH: &str = "rt_refresh_9876543210";
     const NUMERIC: &str = "4815162342";
+    /// A secret with a quote and a backslash in it.
+    const QUOTED: &str = "pa\"ss\\word-12345";
+    /// A secret that is percent-encoded in a URL and base64-encoded in a header.
+    const URLKEY: &str = "key/with+chars=9876";
 
     struct Fixture {
         dir: tempfile::TempDir,
@@ -724,6 +793,9 @@ mod tests {
             ("mcp-oauth".into(), "a-short".into()),
             ("mcp-oauth (refresh token)".into(), REFRESH.into()),
             ("numeric".into(), NUMERIC.into()),
+            ("tiny".into(), "abc".into()),
+            ("quoted".into(), QUOTED.into()),
+            ("urlkey".into(), URLKEY.into()),
         ]
     }
 
@@ -908,6 +980,60 @@ mod tests {
             .iter()
             .any(|r| r["file"] == "policy/approvals.jsonl" && r["secret"] == "provider-key"));
         assert!(red.iter().any(|r| r["secret"] == "numeric"));
+    }
+
+    /// A secret inside JSON inside a JSON string, in a URL, and base64-encoded is redacted, and
+    /// a secret under the minimum is listed in the manifest as not searched for.
+    #[test]
+    fn nested_escaped_and_encoded_forms_are_redacted() {
+        let f = fixture();
+        let h = Connection::open(f.dir.path().join("db/harness.db")).unwrap();
+        let inner = json!({"k": QUOTED}).to_string();
+        let tool_text = json!({"role": "toolResult", "text": inner}).to_string();
+        let url = format!("https://x.example/?key={}", percent_encode(URLKEY, true));
+        let basic = STANDARD.encode(URLKEY);
+        let twice = json!({"role": "toolResult", "text": json!({"inner": tool_text}).to_string()})
+            .to_string();
+        for (id, rec) in [
+            (110, tool_text),
+            (111, json!({"url": url}).to_string()),
+            (112, json!({"auth": basic}).to_string()),
+            (113, twice),
+        ] {
+            h.execute(
+                "INSERT INTO entries VALUES (?1, 2, NULL, 9, ?2)",
+                rusqlite::params![id, rec],
+            )
+            .unwrap();
+        }
+        drop(h);
+        let (res, out) = build(&f, "2", MAX_BUG_REPORT_BYTES);
+        res.unwrap();
+        let files = read_zip(&out);
+        let entries = &files["harness/entries.jsonl"];
+        for secret in [QUOTED, URLKEY] {
+            for form in forms(secret) {
+                assert!(
+                    !entries.contains(&form),
+                    "a form of {secret} is in the entries: {form}"
+                );
+            }
+        }
+        for l in entries.lines() {
+            serde_json::from_str::<Value>(l).unwrap();
+        }
+        // The nested text parses back, with the redaction where the secret was.
+        let row: Value =
+            serde_json::from_str(entries.lines().find(|l| l.contains("\"id\":110")).unwrap())
+                .unwrap();
+        let text: Value = serde_json::from_str(row["record"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text["k"], "[redacted]");
+        let m: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
+        assert_eq!(
+            m["notRedacted"],
+            json!([{"secret": "tiny", "reason": "too short"}])
+        );
+        assert!(m["notes"].to_string().contains("changed or removed"));
     }
 
     #[test]

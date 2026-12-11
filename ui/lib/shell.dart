@@ -77,8 +77,9 @@ const bugReportMime = 'application/zip';
 /// What the bug report's confirmation says about the file.
 const bugReportNote =
     'This file contains the full conversation as raw data, including anything tools '
-    'returned. Saved keys and sign-ins are left out, but anything typed into the '
-    'conversation is not. Share it only with people you trust.';
+    'returned. Saved keys and sign-ins are blanked out, but keys that were changed '
+    'or removed, or text you pasted yourself, may still appear. Share it only with '
+    'people you trust.';
 
 /// Now in the phone's local time as `yyyy-mm-dd hh:mm` (a Markdown export's time).
 String exportedAt([DateTime? at]) {
@@ -502,16 +503,11 @@ class _PidroidShellState extends State<PidroidShell> {
         versionCode: facts.versionCode,
         platform: facts.platform,
       );
-      final title =
-          _conversations
-              .where((m) => m.id == conversation)
-              .firstOrNull
-              ?.title ??
-          '';
+      // The subject is Rust's, built from the title with saved keys redacted.
       await widget.host.shareFile(
         file.path,
         bugReportMime,
-        subject: 'PiDroid bug report: ${title.isEmpty ? 'Untitled' : title}',
+        subject: file.subject,
       );
     } catch (e) {
       _exportFailed(e);

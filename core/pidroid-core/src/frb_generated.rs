@@ -4222,6 +4222,22 @@ impl SseDecode for crate::ui::api::types::UiBudget {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiBugReportFile {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_path = <String>::sse_decode(deserializer);
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_bytes = <i64>::sse_decode(deserializer);
+        let mut var_subject = <String>::sse_decode(deserializer);
+        return crate::ui::api::types::UiBugReportFile {
+            path: var_path,
+            name: var_name,
+            bytes: var_bytes,
+            subject: var_subject,
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiCapabilityChange {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4372,6 +4388,11 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
         let mut var_surfacesSchema = <i64>::sse_decode(deserializer);
         let mut var_platform = <String>::sse_decode(deserializer);
         let mut var_target = <String>::sse_decode(deserializer);
+        let mut var_androidRelease = <Option<String>>::sse_decode(deserializer);
+        let mut var_androidSdk = <Option<String>>::sse_decode(deserializer);
+        let mut var_deviceManufacturer = <Option<String>>::sse_decode(deserializer);
+        let mut var_deviceModel = <Option<String>>::sse_decode(deserializer);
+        let mut var_buildFingerprint = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiDebugInfo {
             app_version_name: var_appVersionName,
             app_version_code: var_appVersionCode,
@@ -4384,6 +4405,11 @@ impl SseDecode for crate::ui::api::types::UiDebugInfo {
             surfaces_schema: var_surfacesSchema,
             platform: var_platform,
             target: var_target,
+            android_release: var_androidRelease,
+            android_sdk: var_androidSdk,
+            device_manufacturer: var_deviceManufacturer,
+            device_model: var_deviceModel,
+            build_fingerprint: var_buildFingerprint,
         };
     }
 }
@@ -5733,6 +5759,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiBudget>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiBugReportFile {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.path.into_into_dart().into_dart(),
+            self.name.into_into_dart().into_dart(),
+            self.bytes.into_into_dart().into_dart(),
+            self.subject.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiBugReportFile
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiBugReportFile>
+    for crate::ui::api::types::UiBugReportFile
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiBugReportFile {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiCapabilityChange {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -5935,6 +5984,11 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiDebugInfo {
             self.surfaces_schema.into_into_dart().into_dart(),
             self.platform.into_into_dart().into_dart(),
             self.target.into_into_dart().into_dart(),
+            self.android_release.into_into_dart().into_dart(),
+            self.android_sdk.into_into_dart().into_dart(),
+            self.device_manufacturer.into_into_dart().into_dart(),
+            self.device_model.into_into_dart().into_dart(),
+            self.build_fingerprint.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7956,6 +8010,16 @@ impl SseEncode for crate::ui::api::types::UiBudget {
     }
 }
 
+impl SseEncode for crate::ui::api::types::UiBugReportFile {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.path, serializer);
+        <String>::sse_encode(self.name, serializer);
+        <i64>::sse_encode(self.bytes, serializer);
+        <String>::sse_encode(self.subject, serializer);
+    }
+}
+
 impl SseEncode for crate::ui::api::types::UiCapabilityChange {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -8054,6 +8118,11 @@ impl SseEncode for crate::ui::api::types::UiDebugInfo {
         <i64>::sse_encode(self.surfaces_schema, serializer);
         <String>::sse_encode(self.platform, serializer);
         <String>::sse_encode(self.target, serializer);
+        <Option<String>>::sse_encode(self.android_release, serializer);
+        <Option<String>>::sse_encode(self.android_sdk, serializer);
+        <Option<String>>::sse_encode(self.device_manufacturer, serializer);
+        <Option<String>>::sse_encode(self.device_model, serializer);
+        <Option<String>>::sse_encode(self.build_fingerprint, serializer);
     }
 }
 
