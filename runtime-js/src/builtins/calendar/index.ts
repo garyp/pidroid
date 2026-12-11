@@ -1,0 +1,143 @@
+// The `calendar` built-in (design "The calendar extension: four read tools"; Phase 6b Task 6; B25, B45, B47; P5, P29,
+// P30): `calendar_list`, `calendar_events`, `calendar_search` and `calendar_event` read the calendars the user allowed
+// through `pidroid:device`'s generated `calendar` wrapper (`read /device/calendar`, core/schema/device-sources.json).
+// Rust validates the arguments, authorizes each request against the user's grants (the picker of `list`, P7), runs the
+// fixed Android query and checks the reply against the op's JSCalendar result schema; this file holds no permission
+// code and writes no text into results.
+//
+// Each tool declares its request with the op's builder (`calendar.events.request(args)`), so the approval card shows
+// it before the call runs; returns the op's value as data (`deviceToolResult`, src/device-tool.ts, P5): the value as
+// `structuredOutput` and its JSON for the model, a typed `DeviceError` as `{error: {code, …}}`, both checked by Durable
+// against the op's `toolSchema`; and `details {count, truncated}`, never event text.
+//
+// Results hold what other people wrote (titles, descriptions, invitations), so each tool declares `untrustedContent`
+// (B45): the approvals extension frames what the model sees, once; a nested call (a code mode script) gets the clean
+// value. Fitting the model's context is Durable's `outputLimits` (64 KiB, head kept; pi-durable 1.8.0
+// `dist/harness/types.d.ts` L377–L381, `harness/tool.js` `outputLimits`): the JSON text is cut for the model and the
+// cut reported, while `structuredOutput` stays whole. All four only read, so they are `replay: "safe"` (pi-durable
+// README "Tools"). The `namespace` (`Extension.namespace`, types L431–L442) groups them for code mode.
+//
+// Imports: pi-durable, pi-schema, `pidroid:device`, `declareCapabilities` and `declareToolTraits`, and the internal
+// `deviceToolResult` (P5, a design defect: an installed extension copies the helper; P29: it cannot frame).
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { calendar } from "pidroid:device";
+import { declareCapabilities, declareToolTraits } from "../../approvals.ts";
+import { deviceToolResult } from "../../device-tool.ts";
+
+/** The model's output cap of each tool (P30, B29). */
+const MAX_OUTPUT_BYTES = 65_536;
+
+/** What every calendar tool's description ends with (Copy): the result format, how errors come and the card's No. */
+const CALENDAR_NOTES =
+  "Results are JSCalendar (RFC 8984) Event objects with JMAP's id, baseEventId, calendarIds and utcStart, and " +
+  "pidroid.app: vendor properties for Android fields with no standard name. Times are ISO 8601; utcStart is UTC. " +
+  "truncated: true means narrow the range or lower limit. A refusal by the device comes as {error: {code, …}}: " +
+  "permission_off means ask the user to turn on Calendar in PiDroid's Settings → Device access; none_allowed means " +
+  "the user allowed none of the calendars named; rate_limited means wait retryAfterMs. If the user says No on the " +
+  'approval card, the call does not run and the result is the text "CapabilityDenied: Denied by the user: …" (in ' +
+  "code mode, the call throws).";
+
+/** The `from`/`to` parameter descriptions. */
+const WHEN = "A date (2027-01-04) or a date-time (2027-01-04T09:00:00+01:00).";
+const calendarsParam = () =>
+  opt(arr(str(), { maxItems: 50, description: "Calendar ids from calendar_list; omitted means every allowed calendar." }));
+const limitParam = () =>
+  opt(int({ minimum: 1, maximum: 200, description: "The most events to return (default 50)." }));
+
+/** The shared registration of a calendar tool (P30). */
+const READ = { replay: "safe", outputLimits: { maxBytes: MAX_OUTPUT_BYTES } } as const;
+
+// Each call's request is the op's, with the call's arguments as given (the Harness validated them against the tool's
+// parameters; Rust checks them again).
+type ArgsOf<Op extends (args: never) => unknown> = Parameters<Op>[0];
+declareCapabilities("calendar_list", args => [calendar.list.request(args as ArgsOf<typeof calendar.list>)]);
+declareCapabilities("calendar_events", args => [calendar.events.request(args as ArgsOf<typeof calendar.events>)]);
+declareCapabilities("calendar_search", args => [calendar.search.request(args as ArgsOf<typeof calendar.search>)]);
+declareCapabilities("calendar_event", args => [calendar.event.request(args as ArgsOf<typeof calendar.event>)]);
+for (const name of ["calendar_list", "calendar_events", "calendar_search", "calendar_event"]) {
+  declareToolTraits(name, { untrustedContent: true });
+}
+
+/** The details of an events result: how many, and whether it was cut. */
+const eventsDetails = ({ events, truncated }: { events: unknown[]; truncated: boolean }) => ({
+  count: events.length,
+  truncated,
+});
+
+const calendarList = defineTool({
+  name: "calendar_list",
+  description:
+    "List the phone's calendars the user allowed (JMAP Calendar objects) and notAllowed, how many others exist. " +
+    `With askUser: true the user is shown a picker to allow more. ${CALENDAR_NOTES}`,
+  structuredOutputSchema: calendar.list.toolSchema,
+  parameters: obj({
+    askUser: opt(bool({ description: "Show the user a picker to allow more calendars (default false)." })),
+  }),
+  ...READ,
+  execute: async (args, _api, context: Context) =>
+    deviceToolResult(
+      () => calendar.list(args, context),
+      ({ calendars, truncated }) => ({ count: calendars.length, truncated }),
+    ),
+});
+
+const calendarEvents = defineTool({
+  name: "calendar_events",
+  description:
+    "Events between from and to (dates or date-times; a date to includes that whole day; at most 366 days), each " +
+    "occurrence of a recurring event separately (with recurrenceId and baseEventId; its series' rules are in " +
+    "pidroid.app:seriesRecurrenceRules), from the allowed calendars or the calendars named (ids from calendar_list). " +
+    CALENDAR_NOTES,
+  structuredOutputSchema: calendar.events.toolSchema,
+  parameters: obj({
+    from: str({ description: `The start. ${WHEN}` }),
+    to: str({ description: `The end; a date includes that whole day. ${WHEN}` }),
+    calendars: calendarsParam(),
+    limit: limitParam(),
+  }),
+  ...READ,
+  execute: async (args, _api, context: Context) =>
+    deviceToolResult(() => calendar.events(args, context), eventsDetails),
+});
+
+const calendarSearch = defineTool({
+  name: "calendar_search",
+  description:
+    "Events whose text matches query, between from and to (give both or neither; neither means the next 90 days). " +
+    CALENDAR_NOTES,
+  structuredOutputSchema: calendar.search.toolSchema,
+  parameters: obj({
+    query: str({ minLength: 1, maxLength: 200, description: "The text to find in events." }),
+    from: opt(str({ description: `The start. ${WHEN}` })),
+    to: opt(str({ description: `The end; a date includes that whole day. ${WHEN}` })),
+    calendars: calendarsParam(),
+    limit: limitParam(),
+  }),
+  ...READ,
+  execute: async (args, _api, context: Context) =>
+    deviceToolResult(() => calendar.search(args, context), eventsDetails),
+});
+
+const calendarEvent = defineTool({
+  name: "calendar_event",
+  description:
+    "One event in full, with participants, alerts and extended properties: pass the key of its calendarIds as " +
+    `calendarId, its baseEventId (or id when it has none) as eventId and its utcStart as begin. ${CALENDAR_NOTES}`,
+  structuredOutputSchema: calendar.event.toolSchema,
+  parameters: obj({
+    calendarId: str({ description: "The event's calendar: the key of its calendarIds." }),
+    eventId: str({ description: "The event's baseEventId, or its id when it has none." }),
+    begin: str({ description: "The occurrence's utcStart." }),
+  }),
+  ...READ,
+  execute: async (args, _api, context: Context) =>
+    deviceToolResult(() => calendar.event(args, context), () => ({ count: 1, truncated: false })),
+});
+
+export const Calendar = defineExtension({
+  name: "calendar",
+  namespace: { name: "calendar", description: "Read the phone's calendars the user allowed" },
+  tools: [calendarList, calendarEvents, calendarSearch, calendarEvent],
+});

@@ -71,6 +71,33 @@ fn builtin_codemode_view_valid() {
     assert!(v.builtin && v.components_json.is_some(), "{v:?}");
 }
 
+/// Phase 6b Task 6 (preflight H6): the calendar built-in's four views use the generic `event`
+/// icon, which the closed icon list accepts.
+#[test]
+fn builtin_calendar_views_valid() {
+    let all: BTreeMap<String, BTreeMap<String, Value>> =
+        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+    let views = &all["calendar@1.0.0"];
+    assert_eq!(
+        views.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "calendar_event",
+            "calendar_events",
+            "calendar_list",
+            "calendar_search"
+        ]
+    );
+    for (tool, view) in views {
+        check_tool_view(view).unwrap_or_else(|e| panic!("{tool}: {e}"));
+        assert_eq!(view["icon"], "event", "{tool}");
+    }
+    assert_eq!(
+        views["calendar_events"]["summary"],
+        "{args.from} – {args.to}"
+    );
+    assert!(pidroid_core::a2ui::TOOL_VIEW_ICONS.contains(&"event"));
+}
+
 #[test]
 fn tool_view_checks_name_the_field() {
     let ok = json!({"displayName": "Greet", "icon": "tool", "summary": "{args.name} {details.n}"});

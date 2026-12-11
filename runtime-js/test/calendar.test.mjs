@@ -1,0 +1,392 @@
+// Phase 6b Task 6 (design "The calendar extension: four read tools"; B25, B45, B47; P5, P29, P30): the `calendar`
+// built-in's four read tools over `pidroid:device`'s `calendar` wrapper. The fake host serves `device_read` from the
+// golden fixture (core/schema/device/calendar/fixtures/mapped.json); a pi-durable Harness on `MemoryStorage` with
+// pi-ai's faux provider runs real calls through the built-ins' hooks, installed in the order `boot` installs them
+// (harness-adapter.ts, as untrusted.test.mjs does): `approvals`, `fit-images`, `image-budget`, the tools, code mode,
+// `stamp` last.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { compile } from "@earendil-works/pi-schema";
+import { formats } from "@earendil-works/pi-schema/formats";
+import { pidroidModules } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+
+/** The same alias map `build.mjs` builds from `src/node-shims`. */
+function shimAliases() {
+  return Object.fromEntries(
+    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
+      const n = f.slice(0, -3).replace(/__/g, "/");
+      const p = path.resolve("src/node-shims", f);
+      return [[`node:${n}`, p], [n, p]];
+    }),
+  );
+}
+
+// `src/host.ts` takes the host table as the bundle loads.
+installFakeHost();
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-calendar-"));
+const out = path.join(tmp, "calendar.mjs");
+await build({
+  stdin: {
+    contents: [
+      'export { Calendar } from "./src/builtins/calendar/index.ts";',
+      'export { default as calendarPkg } from "./src/builtins/calendar/package.json";',
+      'export { UNTRUSTED_FRAME, declarationOf, toolTraits } from "./src/approvals.ts";',
+      'export { bind as bindDevice } from "./src/pidroid/device.ts";',
+      'export { Approvals } from "./src/builtins/approvals/index.ts";',
+      'export { Stamp } from "./src/builtins/stamp/index.ts";',
+      'export { installBuiltin } from "./src/builtins/install.ts";',
+      'export { createImageBudget } from "./src/image-budget.ts";',
+      'export { Codemode } from "./src/builtins/codemode/index.ts";',
+      'export { Harness, MemoryStorage, ToolResultEntry, ToolTask, createRegistry, defineExtension, hook } from "@earendil-works/pi-durable";',
+      'export { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";',
+      'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
+      'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
+      'export { createModels } from "@earendil-works/pi-ai/models";',
+      'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
+      'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+    ].join("\n"),
+    resolveDir: ".",
+    sourcefile: "calendar-entry.ts",
+    loader: "ts",
+  },
+  outfile: out,
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  mainFields: ["module", "main"],
+  conditions: ["import", "default"],
+  alias: shimAliases(),
+  inject: ["src/node-shims/buffer-inject.ts"],
+  external: ["node:*"],
+  logLevel: "silent",
+  plugins: [pidroidModules({ roots: ["src/builtins"] })],
+});
+const m = await import(pathToFileURL(out).href);
+fs.rmSync(tmp, { recursive: true, force: true });
+
+const ctx = m.BACKGROUND_CONTEXT;
+/** The wrappers' builders and schemas, shared by every binding. */
+const calendar = m.bindDevice("calendar").calendar;
+const text = t => ({ type: "text", text: t });
+const countFrames = output =>
+  output.filter(b => b.type === "text" && b.text.includes("is external content from outside PiDroid")).length;
+
+/** The golden fixture's Events and Calendars. */
+const mapped = JSON.parse(
+  fs.readFileSync(new URL("../../core/schema/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
+);
+const EVENTS = Object.values(mapped).filter(v => v["@type"] === "Event");
+const CALENDARS = Object.values(mapped).filter(v => v["@type"] !== "Event");
+
+const FROM = "2027-01-04";
+const TO = "2027-01-10";
+
+/** Each tool, sample arguments and the fixture value its op answers. */
+const SAMPLES = {
+  calendar_list: { op: "list", args: { askUser: true }, value: { calendars: CALENDARS, notAllowed: 2, truncated: false, notes: [] } },
+  calendar_events: {
+    op: "events",
+    args: { from: FROM, to: TO, calendars: ["2"], limit: 20 },
+    value: { events: EVENTS, truncated: true, notes: [{ kind: "invalid", count: 1 }] },
+  },
+  calendar_search: {
+    op: "search",
+    args: { query: "standup", from: FROM, to: TO },
+    value: { events: EVENTS.slice(0, 2), truncated: false, notes: [] },
+  },
+  calendar_event: {
+    op: "event",
+    args: { calendarId: "2", eventId: "7", begin: "2027-01-05T09:00:00Z" },
+    value: { event: mapped.performer_attendee },
+  },
+};
+
+/** The `calendar` built-in's tool `name` (as registered, before `installBuiltin` stamps it). */
+function tool(name) {
+  const found = m.Calendar.tools.find(t => t.name === name);
+  assert.ok(found, name);
+  return found;
+}
+
+/**
+ * Answers `device_read` with `answer(args)` (a value, or a thrown host error), recording each call's arguments, and
+ * lets the gate allow every call.
+ */
+function calendarHost(answer) {
+  const reads = [];
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "lease-1" }), []],
+    broker_task_ended: async () => ["{}", []],
+    device_read: async json => {
+      const args = JSON.parse(json);
+      reads.push(args);
+      return [JSON.stringify(await answer(args)), []];
+    },
+  });
+  return reads;
+}
+
+/** A host answering each op with its sample value. */
+const sampleHost = () => calendarHost(({ args }) => Object.values(SAMPLES).find(s => s.op === args.op).value);
+
+/** pi-codemode's inline sandbox on the QuickJS build its package uses. */
+const quickjs = await WebAssembly.compile(fs.readFileSync("node_modules/quickjs-wasi/quickjs.wasm"));
+/** An image processor that keeps every image as it is (the `fit-images` hook still runs). */
+const keepImages = { prepare: async (bytes, mimeType) => ({ data: Buffer.from(bytes).toString("base64"), mimeType }) };
+
+/**
+ * Runs one model turn that calls `calls` (`[name, args]`) with the built-ins installed as `boot` installs them (the
+ * `calendar` built-in with its real package.json, code mode when `codemode`), then a final answer. Returns each call's
+ * model-facing content from the transcript and every result the hooks settled (a spy after `stamp`).
+ */
+async function turn(calls, { codemode = false } = {}) {
+  const faux = m.fauxProvider({ provider: "faux", models: [{ id: "m" }] });
+  const models = m.createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([
+    m.fauxAssistantMessage(
+      calls.map(([name, args], i) => m.fauxToolCall(name, args, { id: `call_${i}` })),
+      { stopReason: "toolUse" },
+    ),
+    m.fauxAssistantMessage("done"),
+  ]);
+  const registry = m.createRegistry();
+  m.installBuiltin(registry, "approvals", { version: "1.0.0" }, m.Approvals);
+  registry.install(m.createFitImagesExtension(keepImages));
+  registry.install(m.createImageBudget(async () => undefined));
+  if (codemode) {
+    registry.install(m.createCodemodeExtension({ sandbox: new m.InlineCodemodeSandbox({ wasm: quickjs }), models: false }));
+  }
+  m.installBuiltin(registry, "calendar", m.calendarPkg, m.Calendar);
+  registry.install(m.Stamp);
+  const settled = [];
+  registry.install(
+    m.defineExtension({
+      name: "spy",
+      hooks: [m.hook(m.ToolTask, { afterTool: (call, result) => void settled.push({ call, result }) })],
+    }),
+  );
+  const harness = await m.Harness.open(new m.MemoryStorage(), { models, registry }, ctx);
+  try {
+    const conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: { provider: "faux", modelId: "m" } } },
+      ctx,
+    );
+    const submission = await conversation.submit({ type: "input", content: "go" }, ctx);
+    const done = await submission.wait(ctx);
+    assert.equal(done.status, "done", JSON.stringify(done));
+    const results = new Map();
+    let cursor;
+    do {
+      const page = await conversation.entries({ order: "ascending" }, 100, cursor, ctx);
+      for (const e of page.items) {
+        if (!m.ToolResultEntry.is(e)) continue;
+        for (const msg of e.model ?? []) if (msg.role === "toolResult") results.set(msg.toolName, msg);
+      }
+      cursor = page.next;
+    } while (cursor);
+    return { results, settled };
+  } finally {
+    await harness.close(ctx);
+  }
+}
+
+/** The settled result of the call of `name` (the model's, unless `nested`). */
+function settledOf(settled, name, nested = false) {
+  const found = settled.find(s => s.call.name === name && (s.call.parent !== undefined) === nested);
+  assert.ok(found, `${name} settled`);
+  return found.result;
+}
+
+test("four tools with schemas", () => {
+  assert.equal(m.Calendar.name, "calendar");
+  assert.deepEqual(m.Calendar.namespace, { name: "calendar", description: "Read the phone's calendars the user allowed" });
+  assert.deepEqual(
+    m.Calendar.tools.map(t => t.name),
+    ["calendar_list", "calendar_events", "calendar_search", "calendar_event"],
+  );
+  for (const [name, { op }] of Object.entries(SAMPLES)) {
+    const t = tool(name);
+    assert.equal(t.replay, "safe", name);
+    assert.equal(t.outputLimits.maxBytes, 65536, name);
+    assert.equal(t.outputLimits.retain ?? "head", "head", name);
+    assert.equal(t.callers, undefined, `${name}: default callers`);
+    assert.equal(t.structuredOutputSchema, calendar[op].toolSchema, name);
+    assert.deepEqual(m.toolTraits(name), { untrustedContent: true }, name);
+  }
+  // The descriptions: how errors come, and the series' rules on an occurrence (P16).
+  for (const t of m.Calendar.tools) {
+    assert.match(t.description, /JSCalendar \(RFC 8984\)/, t.name);
+    assert.match(t.description, /permission_off means ask the user to turn on Calendar/, t.name);
+    assert.match(t.description, /"CapabilityDenied: Denied by the user: …"/, t.name);
+  }
+  assert.match(tool("calendar_events").description, /pidroid\.app:seriesRecurrenceRules/);
+  assert.match(tool("calendar_list").description, /askUser: true/);
+  // The tool views (H6: icon `event`).
+  const views = m.calendarPkg.pidroid.toolViews;
+  assert.deepEqual(views, {
+    calendar_list: { displayName: "Calendars", icon: "event", summary: "" },
+    calendar_events: { displayName: "Calendar", icon: "event", summary: "{args.from} – {args.to}" },
+    calendar_search: { displayName: "Search calendar", icon: "event", summary: "{args.query}" },
+    calendar_event: { displayName: "Event", icon: "event", summary: "" },
+  });
+});
+
+test("parameters", () => {
+  const p = name => tool(name).parameters;
+  assert.deepEqual(Object.keys(p("calendar_list").properties), ["askUser"]);
+  assert.deepEqual(p("calendar_list").required ?? [], []);
+  assert.deepEqual(Object.keys(p("calendar_events").properties), ["from", "to", "calendars", "limit"]);
+  assert.deepEqual(p("calendar_events").required, ["from", "to"]);
+  assert.deepEqual(Object.keys(p("calendar_search").properties), ["query", "from", "to", "calendars", "limit"]);
+  assert.deepEqual(p("calendar_search").required, ["query"]);
+  assert.deepEqual(Object.keys(p("calendar_event").properties), ["calendarId", "eventId", "begin"]);
+  assert.deepEqual(p("calendar_event").required, ["calendarId", "eventId", "begin"]);
+  // The declaration's caps (core/schema/device-sources.json), so the model sees them.
+  assert.equal(p("calendar_events").properties.calendars.maxItems, 50);
+  assert.equal(p("calendar_events").properties.limit.minimum, 1);
+  assert.equal(p("calendar_events").properties.limit.maximum, 200);
+  assert.equal(p("calendar_search").properties.query.minLength, 1);
+  assert.equal(p("calendar_search").properties.query.maxLength, 200);
+});
+
+test("declares the request", () => {
+  for (const [name, { op, args }] of Object.entries(SAMPLES)) {
+    const declare = m.declarationOf(name).declare;
+    assert.deepEqual(declare(args, "/workspace", "1"), [calendar[op].request(args)], name);
+    assert.deepEqual(declare(args, "/workspace", "1")[0].path, "/device/calendar");
+  }
+  assert.deepEqual(m.declarationOf("calendar_list").declare({}, "/workspace", "1"), [
+    { verb: "read", path: "/device/calendar", args: { op: "list" } },
+  ]);
+});
+
+test("output is the JSON of structuredOutput", async () => {
+  const reads = sampleHost();
+  const { settled } = await turn(Object.entries(SAMPLES).map(([name, { args }]) => [name, args]));
+  for (const [name, { args, value }] of Object.entries(SAMPLES)) {
+    const result = settledOf(settled, name);
+    assert.notEqual(result.isError, true, name);
+    assert.deepEqual(result.structuredOutput, value, name);
+    // The frame, then the value's JSON exactly.
+    assert.equal(result.output.length, 2, name);
+    assert.deepEqual(result.output[1], text(JSON.stringify(result.structuredOutput)), name);
+    const { _pidroid, ...details } = result.details;
+    assert.deepEqual(_pidroid, { ext: "calendar", ver: "1.0.0" });
+    const count = value.calendars?.length ?? value.events?.length ?? 1;
+    assert.deepEqual(details, { count, truncated: value.truncated ?? false }, name);
+    // Each op read exactly its arguments, under the built-in's name.
+    const read = reads.find(r => r.args.op === SAMPLES[name].op);
+    assert.equal(read.ext, "calendar");
+    assert.deepEqual(read.args, calendar[SAMPLES[name].op].request(args).args, name);
+    // Durable checked the value against the tool schema; check it again as Durable compiles it (H19).
+    assert.ok(compile(tool(name).structuredOutputSchema, { formats, unresolvedRefs: "reject" }).check(value), name);
+  }
+  useHost({});
+});
+
+test("framed once for the model, clean for scripts", async () => {
+  sampleHost();
+  const { args, value } = SAMPLES.calendar_events;
+  const model = await turn([["calendar_events", args]]);
+  const content = model.results.get("calendar_events").content;
+  assert.deepEqual(content[0], text(m.UNTRUSTED_FRAME("calendar_events")));
+  assert.equal(countFrames(content), 1);
+  assert.deepEqual(content.slice(1), [text(JSON.stringify(value))]);
+
+  const script =
+    `const r = await tools.calendar_events(${JSON.stringify(args)});` +
+    "console.log(JSON.stringify({ n: r.events.length, first: r.events[0].id, truncated: r.truncated }));";
+  const { results, settled } = await turn([["codemode", { code: script }]], { codemode: true });
+  // The script's nested call got the clean value: no frame on its result.
+  const nested = settledOf(settled, "calendar_events", true);
+  assert.equal(countFrames(nested.output), 0);
+  assert.deepEqual(nested.structuredOutput, value);
+  // The code mode result reaches the model framed exactly once, first.
+  const cm = results.get("codemode").content;
+  assert.deepEqual(cm[0], text(m.UNTRUSTED_FRAME("codemode")));
+  assert.equal(countFrames(cm), 1);
+  const said = JSON.stringify({ n: value.events.length, first: value.events[0].id, truncated: true });
+  assert.ok(cm.some(b => (b.text ?? "").includes(said)), JSON.stringify(cm));
+  useHost({});
+});
+
+test("error is data", async () => {
+  const off = { code: "permission_off", source: "/device/calendar", permission: "android.permission.READ_CALENDAR" };
+  calendarHost(() => {
+    throw new Error(`DeviceError ${JSON.stringify(off)}`);
+  });
+  const { results, settled } = await turn([["calendar_events", SAMPLES.calendar_events.args]]);
+  const result = settledOf(settled, "calendar_events");
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredOutput, { error: off });
+  assert.deepEqual(result.output.slice(1), [text(JSON.stringify({ error: off }))]);
+  assert.deepEqual(Object.keys(result.details), ["_pidroid"], "no count on an error");
+  const content = results.get("calendar_events");
+  assert.equal(content.isError, true);
+  assert.deepEqual(content.content, [text(m.UNTRUSTED_FRAME("calendar_events")), text(JSON.stringify({ error: off }))]);
+  // Any other host failure is not data: Durable reports the throw.
+  calendarHost(() => {
+    throw new Error("BadHandle: unknown host function device_read");
+  });
+  const broken = settledOf((await turn([["calendar_list", {}]])).settled, "calendar_list");
+  assert.equal(broken.isError, true);
+  assert.equal(broken.structuredOutput, undefined);
+  useHost({});
+});
+
+test("huge_result_framed_and_cut", async () => {
+  // Review Focus 4: 300 events with 20 000-character descriptions, about 6 MB of JSON.
+  const base = mapped.timed_berlin;
+  const events = Array.from({ length: 300 }, (_, i) => ({
+    ...base,
+    id: `${1000 + i}`,
+    uid: `huge-${i}@pidroid.test`,
+    description: `${i} `.padEnd(20000, "x"),
+  }));
+  const value = { events, truncated: true, notes: [] };
+  assert.ok(JSON.stringify(value).length > 6_000_000);
+  calendarHost(() => value);
+  const { args } = SAMPLES.calendar_events;
+  const { results, settled } = await turn([["calendar_events", args]]);
+  const content = results.get("calendar_events").content;
+  const all = content.map(b => b.text ?? "").join("");
+  assert.ok(all.startsWith(m.UNTRUSTED_FRAME("calendar_events")), all.slice(0, 200));
+  assert.equal(countFrames(content), 1);
+  assert.ok(Buffer.byteLength(content[0].text) <= 65536, `${Buffer.byteLength(content[0].text)} bytes kept`);
+  // (What of the JSON survives the cut: huge_result_model_sees_the_head, below.)
+  assert.match(all, /Output truncated/);
+  assert.ok(Buffer.byteLength(all) < 66 * 1024, `${Buffer.byteLength(all)} bytes for the model`);
+  // Programs get it whole.
+  const result = settledOf(settled, "calendar_events");
+  assert.equal(result.structuredOutput.events.length, 300);
+  assert.equal(result.details.count, 300);
+  assert.equal(result.details.truncated, true);
+
+  // A code mode script gets every entry.
+  const script =
+    `const r = await tools.calendar_events(${JSON.stringify(args)});` +
+    "console.log(`got ${r.events.length} events, ${r.events.reduce((n, e) => n + e.description.length, 0)} characters`);";
+  const cm = await turn([["codemode", { code: script }]], { codemode: true });
+  const said = cm.results.get("codemode").content.map(b => b.text ?? "").join("");
+  assert.match(said, /got 300 events, 6000000 characters/);
+  useHost({});
+});
+
+// Known gap, reported to the controller (Task 6 report, Concern 1): Durable keeps whole lines (chord `boundOutput`
+// `headRange`: a line is cut mid-way only when no newline comes before `maxBytes`). The frame ends with "\n\n", so a
+// one-line JSON value past 64 KiB is dropped whole and the model sees only the frame and the truncation notice.
+test("huge_result_model_sees_the_head", { todo: "the frame's newline makes Durable drop the one-line JSON whole" }, async () => {
+  const events = Array.from({ length: 300 }, (_, i) => ({ ...mapped.timed_berlin, id: `${i}`, description: "x".repeat(20000) }));
+  calendarHost(() => ({ events, truncated: true, notes: [] }));
+  const { results } = await turn([["calendar_events", SAMPLES.calendar_events.args]]);
+  const all = results.get("calendar_events").content.map(b => b.text ?? "").join("");
+  useHost({});
+  assert.ok(all.includes('{"events":[{'), all.slice(0, 400));
+});

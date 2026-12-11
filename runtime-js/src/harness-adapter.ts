@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -75,6 +75,7 @@ import { WebFetch } from "./builtins/web-fetch/index.ts";
 import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
 import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
+import { Calendar } from "./builtins/calendar/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
@@ -99,6 +100,7 @@ import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
+import calendarPkg from "./builtins/calendar/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
@@ -416,6 +418,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
   installBuiltin(registry, "codemode", codemodePkg, Codemode);
   installBuiltin(registry, "device", devicePkg, Device);
+  installBuiltin(registry, "calendar", calendarPkg, Calendar);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);

@@ -145,6 +145,8 @@ void main() {
     expect(viewFor(views, 'read')?.ext, 'fs-tools');
     expect(viewFor(views, 'mystery'), isNull);
     expect(toolViewIcon('rocket'), toolViewIcon('tool'));
+    // Phase 6b Task 6 (H6): the calendar tools' generic `event` icon.
+    expect(toolViewIcon('event'), Icons.event_outlined);
   });
 
   testWidgets('view_renders_details', (tester) async {

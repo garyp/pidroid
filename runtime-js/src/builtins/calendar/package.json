@@ -1,0 +1,13 @@
+{
+  "name": "calendar",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "calendar_list": { "displayName": "Calendars", "icon": "event", "summary": "" },
+      "calendar_events": { "displayName": "Calendar", "icon": "event", "summary": "{args.from} – {args.to}" },
+      "calendar_search": { "displayName": "Search calendar", "icon": "event", "summary": "{args.query}" },
+      "calendar_event": { "displayName": "Event", "icon": "event", "summary": "" }
+    }
+  }
+}
