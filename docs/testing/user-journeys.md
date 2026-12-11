@@ -1085,9 +1085,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` (a photo and a text file); HEIC: `all/images` `image_heif_avif`, `PlatformImagesTest.kt` (journey audit 2026-12-07) |
 | J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10c update in place: `ui:surface_updates_in_place`. J10b (`ui:surface_checkbox_toggles`) left (journey audit 2026-12-07): `inline_surface_test.dart` `inline_surface_state_survives_rows_below`, `conversation_test.dart` `long_user_message_scrolls_the_feed` (new) |
 | J10c Update in place, chat and Home | not (new in the app-test fix-ups; desktop `render_ui.rs` `render_ui_update_reaches_pin`) | `ui:surface_updates_in_place` |
-| J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` (Allow once opens it); Deny: `open_url.rs` `deny_opens_nothing_and_asks_again` (new), `approval_card_test.dart` (journey audit 2026-12-07) |
-| J12 Share | partly: `all/device` `share_builds_chooser`, `background_posts_notification` (no turn, no card) | `ui:share_text` |
-| J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
+| J11 Link card | partly: Robolectric `DeviceProviderTest.openBuildsViewIntent` (the intent only; it left `all` in the on-device slimming) | `ui:surface_link` (Allow once opens it); Deny: `open_url.rs` `deny_opens_nothing_and_asks_again` (new), `approval_card_test.dart` (journey audit 2026-12-07) |
+| J12 Share | partly: Robolectric `DeviceProviderTest.shareBuildsChooser`, `backgroundPostsNotification` (no turn, no card) | `ui:share_text` |
+| J13 Agent notification | partly: Robolectric `DeviceProviderTest.notifyOpensConversation` (the intent only) | `ui:notify_opens_conversation` |
 | J14 Conversations | partly: new and switch (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated`, `ui:conversations_manage` |
 | J15 Failed run, Retry | not (desktop `retry.rs` only) | `ui:failed_run_retry` (conversation Retry); the Inbox notice of a crashed run stays desktop-only (`retry.rs`) |
 | J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved_and_reach_model` (saved, reopened, then the next request carries them) |

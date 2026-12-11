@@ -6,7 +6,7 @@ Three kinds of test cover `ui/android/app`. Use the first one that can check the
 |---|---|---|---|
 | Plain JVM unit test | `app/src/test` | The code is plain Kotlin, or its Android-free logic can be split out (as `CalendarQuery` is split from `CalendarSource`). This is the default. | `./gradlew -Ppidroid.abis=x86_64 :app:testDebugUnitTest` |
 | Robolectric unit test | `app/src/testRobolectric` | The code needs a real Android API on the JVM, such as a `ContentResolver` over a fake `ContentProvider`, or Android's `org.json`. | `./gradlew -Ppidroid.abis=x86_64 -Ppidroid.robolectric :app:testDebugUnitTest` |
-| Device self-test | `app/src/debug/.../SelfTest.kt`, run by `scripts/emulator-selftest.sh <suite>` | It needs what only a device has: a real system provider (such as the Calendar provider's SQL and recurrence expansion), a separate process, or the Rust `.so`. | `scripts/emulator-selftest.sh <suite>` (from the repository root) |
+| Device self-test | `app/src/debug/.../SelfTest.kt`, run by `scripts/emulator-selftest.sh <suite>` | It needs what only a device has: a real system provider (such as the Calendar provider's SQL and recurrence expansion), a separate process, the Keystore, process death, or the Rust `.so`. | `scripts/emulator-selftest.sh <suite>` (from the repository root) |
 
 `scripts/test.sh` runs the first two, plain first. The emulator suites run at phase ends.
 
@@ -50,7 +50,39 @@ References:
 
 ## Device self-tests
 
-- Keep them for what only a device can show.
+- Keep them for what only a device can show. A test whose checks Robolectric or a plain JVM test can make does not
+  belong here: notification shapes, `PendingIntent`s and intents, a service's start and stop, alarms and wakelocks,
+  and handler/declaration tables all run on the JVM (Phase 6b Task 8b moved `reply_cap_matches_declaration` and
+  `limit_sets_truncated`; the on-device slimming moved the twelve below).
 - Each test seeds its own data. A test must pass when run alone or in any order.
-- When a device test checks something that a plain or Robolectric test could check, move it, as Phase 6b Task 8b
-  moved `reply_cap_matches_declaration` and `limit_sets_truncated`.
+
+What stays on the device, and why (`all` is 45 tests: core 11, saf 4, notify 2, calendar 8, html 5, images 6, restore 1,
+lifecycle 8; `perf` and the probes are not part of `all`):
+
+| Suite | Tests | Needs |
+|---|---|---|
+| core | `keystore_roundtrip`, `keystore_alias_missing` | the real Android Keystore |
+| core | `sqlite_no_load_extension`, `storage_conformance`, `env_conformance`, `turn_against_mock`, `resources_unpack`, `ext_tests_in_sandbox` | the real Rust core `.so` (SQLite, Durable, the turn loop, the QuickJS runtime) |
+| core | `codemode_child_isolated`, `codemode_spin_responsive`, `runtime_child_isolated` | separate isolated Android processes (`CodemodeService`, `RuntimeService`) |
+| saf | `saf_roundtrip`, `saf_read_grant_from_pick`, `saf_duplicate_names`, `saf_missing_document` | a real `DocumentsProvider` through the SAF resolver, with the Rust core |
+| notify | `notification_answer_reaches_core`, `keep_going_resumes` | the Rust core answering a parked approval and clearing the awake pause |
+| calendar | `provider_lists_calendars`, `weekly_occurrences_carry_rule`, `exception_occurrence_resolves`, `all_day_dates_in_zones`, `outside_ids_never_returned`, `search_finds_title`, `event_detail_full` | the real Calendar provider's SQL and recurrence expansion |
+| calendar | `handler_output_validates` | the real provider's replies checked by the Rust core's schemas |
+| html, images | `html_*`, `transpile_in_converter`, `image_*`, `convert_queue_busy` | the isolated `ConvertService` process, its kill and timeouts, the platform HEIF/AVIF decoder |
+| restore | `export_inspect_restore` | the `:restore` process and the relaunch |
+| lifecycle | `active_turn_arms_heartbeat`, `idle_stops_service`, `clock_matches_platform` | the Rust core's wake plan and bionic `localtime_r` |
+| lifecycle | `codemode_kill_replay`, `runtime_child_kill_*`, `kill_resume_via_alarm`, `user_stop_pauses` | real process death and resume |
+
+Moved to the JVM (the device tests are gone):
+
+| Was (suite / test) | Now |
+|---|---|
+| notify / `approval_actions_require_unlock`, `shown_only_in_background`, `summary_repost_is_silent` | Robolectric `notify/ApprovalNotifierTest` (`ShadowNotificationManager`, `ShadowPendingIntent`) |
+| device / `share_builds_chooser`, `background_posts_notification`, `notify_opens_conversation`, `distinct_pending_intents`, `open_builds_view_intent` | Robolectric `device/DeviceProviderTest` (the manifest's own `FileProvider`, `ShadowNotificationManager`, `ShadowPendingIntent`, `grantPermissions`) |
+| device / `handlers_match_declarations` | plain `device/DeviceSourcesDeclarationTest` (reads `core/schema/device-sources.json`, which Rust includes as its release declarations) |
+| lifecycle / `boot_rearms_alarm`, `alarm_without_core_disarms` | Robolectric `lifecycle/WakerReceiverTest` (`ShadowAlarmManager`, `ShadowService`; the service is run with `Robolectric.buildService`) |
+| lifecycle / `signInService` | Robolectric `signin/SignInServiceTest` (`ShadowService.lastForegroundNotification`, `ShadowApplication.nextStoppedService`) |
+
+Robolectric does not run Android's `NotificationManagerService`, so the Android 16 rewrite of a silent group
+(`fixSilentGroup`) is not seen there: the tests read the silent mark as `NotificationCompat.setSilent` writes it. The
+`ui` journeys (`approval_from_notification`, `notify_opens_conversation`, `share_text`) still show the real shade.

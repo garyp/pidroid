@@ -621,9 +621,7 @@ since the app's data dir is not visible to an isolated process).
 Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,
 no wakelock, no alarm), `clock_matches_platform` (Rust's `localtime_r` offset equals
-`TimeZone.getDefault()`, now and half a year on), `boot_rearms_alarm` (`BOOT_COMPLETED` arms the
-alarm stored in prefs), `alarm_without_core_disarms` (an alarm delivered as if the core had not
-been installed leaves no service, wakelock or alarm) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
+`TimeZone.getDefault()`, now and half a year on) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
 screen (a process killed under a visible activity is relaunched at once, start reason
 `LAUNCHER`), kills its own process and writes `filesDir/selftest/pending.json`; the heartbeat
 alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn. The mock
@@ -664,17 +662,13 @@ is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copi
 `INFO restore: …`). After the relaunch the continuation checks status `running`, the marker reads
 `before`, the copy is gone and `keys/` is byte-identical.
 
-Suite `device` (plan 1d Task 9) exercises `DeviceProvider` directly; nothing is launched.
-`share_builds_chooser` (the chooser's inner `ACTION_SEND` holds a `FileProvider` URI of authority
-`app.pidroid.debug.files` in its `ClipData`, with the read grant; a file outside `file_paths.xml`'s
-roots is refused), `background_posts_notification` (in the background a share posts one
-notification on `agent_messages` whose content intent is that chooser, identified
-`share:<16 hex>`), `notify_opens_conversation` (channel `agent_messages` at default importance,
-sub-text `From the agent`, content intent opening route `chat:c1`; a title starting `PiDroid`
-is refused) and `distinct_pending_intents` (conversations `c1` and `c2`, and two background
-shares, each get their own `PendingIntent`). Suite `notify` also has `summary_repost_is_silent`:
-the "N more approvals waiting" summary, swiped away and posted again while `more` stays above 0,
-comes back silent (`NotificationCompat.setSilent`).
+The `device` suite and `notify`'s notification-shape tests moved off the device (`ui/android/TESTING.md`):
+`DeviceProvider`'s share chooser, agent notifications, `PendingIntent`s and link intents are in the Robolectric
+`DeviceProviderTest`, `ApprovalNotifier`'s actions, foreground suppression and silent re-posts in
+`ApprovalNotifierTest`, `Waker`'s boot re-arm and `PlatformReceiver`'s alarm without a core in `WakerReceiverTest`,
+the sign-in service in `SignInServiceTest`, and the handler/declaration match in the plain
+`DeviceSourcesDeclarationTest`. Suite `notify` keeps `notification_answer_reaches_core` and `keep_going_resumes`
+(they run the Rust core).
 
 Suite `ui` (plan 1c, not part of `all`) is the Flutter UI test, `ui/integration_test/app_test.dart`:
 `scripts/emulator-selftest.sh ui` builds the debug APK with that file as its Dart entry point,
