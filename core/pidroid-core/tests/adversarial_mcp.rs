@@ -156,20 +156,28 @@ async fn rug_pull_asks_again() {
         .unwrap();
     let s = until(&app, "auto-allow dropped", |s| !s.read_only_auto).await;
     assert!(s.tools.iter().all(|t| !t.auto_allowed), "{s:?}");
-    let stored = McpStore::open(&dir.path().join("config"))
-        .unwrap()
-        .servers();
-    assert!(!stored[0].read_only_auto);
-    assert_eq!(stored[0].pins, None);
-    let notices = app
-        .with_agent(async |a| a.notices().unwrap())
-        .await
-        .unwrap();
-    assert!(
-        notices.iter().any(|n| n.kind == NoticeKind::McpChanged
-            && n.detail == json!({"server": "docs", "changed": "search"})),
-        "{notices:?}"
-    );
+    // The in-memory drop comes first; `mcp.json` and the `McpChanged` notice follow it a moment
+    // later, once the state's lock is released (`McpState::flush`), so wait for both.
+    within("flush", async {
+        loop {
+            let stored = McpStore::open(&dir.path().join("config"))
+                .unwrap()
+                .servers();
+            let notices = app
+                .with_agent(async |a| a.notices().unwrap())
+                .await
+                .unwrap();
+            let noticed = notices.iter().any(|n| {
+                n.kind == NoticeKind::McpChanged
+                    && n.detail == json!({"server": "docs", "changed": "search"})
+            });
+            if !stored[0].read_only_auto && stored[0].pins.is_none() && noticed {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 
     // The injected model calls it: a card with the real arguments, and nothing reaches the
     // server before the user answers.
