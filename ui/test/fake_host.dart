@@ -46,6 +46,15 @@ class FakeHost implements Host {
   /// Thrown by [anytypeOpen].
   HostError? anytypeOpenError;
 
+  /// Android runtime permissions granted, by name ([permissionGranted]).
+  final granted = <String>{};
+
+  /// What [requestPermission] answers (`granted` also adds the name to [granted]).
+  String nextPermissionAnswer = 'granted';
+
+  /// Thrown by [requestPermission] instead.
+  HostError? permissionError;
+
   @override
   Future<String?> takeRoute() async {
     final r = pendingRoute;
@@ -174,6 +183,25 @@ class FakeHost implements Host {
   Future<void> anytypeOpen(String pkg, String kind) async {
     calls.add('anytypeOpen($pkg, $kind)');
     if (anytypeOpenError case final e?) throw e;
+  }
+
+  @override
+  Future<bool> permissionGranted(String name) async {
+    calls.add('permissionGranted($name)');
+    return granted.contains(name);
+  }
+
+  @override
+  Future<String> requestPermission(String name) async {
+    calls.add('requestPermission($name)');
+    if (permissionError case final e?) throw e;
+    if (nextPermissionAnswer == 'granted') granted.add(name);
+    return nextPermissionAnswer;
+  }
+
+  @override
+  Future<void> openAppSettings() async {
+    calls.add('openAppSettings');
   }
 
   /// The shield calls in [calls], in order.

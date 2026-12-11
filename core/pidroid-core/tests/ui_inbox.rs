@@ -1119,3 +1119,26 @@ async fn secrets_have_origin_paths() {
     );
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Settings → Device access (Phase 6b Task 10, P21): one row per release source with an
+/// Android permission. The release file declares only the calendar; the row carries the
+/// declaration's permission name and disclosure, word for word.
+#[test]
+fn device_access_lists_calendar() {
+    let rows = pidroid_core::ui::api::device_access();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.path, "/device/calendar");
+    assert_eq!(row.title, "Calendar");
+    assert_eq!(row.permission, "android.permission.READ_CALENDAR");
+    let decl = pidroid_core::device::decl::sources()
+        .get("/device/calendar")
+        .and_then(|s| s.android_permission.clone())
+        .expect("the calendar declares its permission");
+    assert_eq!(row.disclosure, decl.disclosure);
+    assert_eq!(
+        row.disclosure,
+        "PiDroid can let the agent read the calendars you choose. What it reads is sent to your \
+         model provider. The agent cannot change your calendar. Android will ask you next."
+    );
+}

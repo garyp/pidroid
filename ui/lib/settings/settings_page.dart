@@ -13,6 +13,7 @@ import 'about_page.dart';
 import 'activity_page.dart';
 import 'backup_page.dart';
 import 'budget_page.dart';
+import 'device_access_page.dart';
 import 'diagnostics_page.dart';
 import 'extensions_page.dart';
 import 'folders_page.dart';
@@ -60,6 +61,12 @@ class SettingsPage extends StatelessWidget {
         'Permissions',
         'What you allowed or denied',
         (_) => GrantsPage(gateway: gateway, host: host),
+      ),
+      (
+        Icons.phonelink_lock_outlined,
+        'Device access',
+        "Android permissions for the phone's data",
+        (_) => DeviceAccessPage(gateway: gateway, host: host),
       ),
       (
         Icons.history,

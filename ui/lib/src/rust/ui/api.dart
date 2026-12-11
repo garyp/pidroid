@@ -351,6 +351,11 @@ Future<List<UiExtension>> extensions() =>
 /// The grants in force.
 Future<List<UiGrant>> grants() => RustLib.instance.api.crateUiApiGrants();
 
+/// Settings → Device access (P21): each release device source with an Android permission, in
+/// declaration order. Static data: it needs no running core.
+Future<List<UiDeviceSource>> deviceAccess() =>
+    RustLib.instance.api.crateUiApiDeviceAccess();
+
 /// Removes a grant.
 Future<void> revokeGrant({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiRevokeGrant(id: id);

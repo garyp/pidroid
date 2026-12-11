@@ -32,10 +32,11 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiConversation,
-    UiConversationMeta, UiCustomProviderInput, UiExportFile, UiExtension, UiFetchedModels, UiGrant,
-    UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
-    UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiConversationMeta, UiCustomProviderInput, UiDeviceSource, UiExportFile, UiExtension,
+    UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer,
+    UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider, UiRendererMessage,
+    UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -779,6 +780,23 @@ pub async fn extensions() -> Result<Vec<UiExtension>, UiError> {
 /// The grants in force.
 pub async fn grants() -> Result<Vec<UiGrant>, UiError> {
     run(|app| async move { app.grants().await }).await
+}
+
+/// Settings → Device access (P21): each release device source with an Android permission, in
+/// declaration order. Static data: it needs no running core.
+pub fn device_access() -> Vec<UiDeviceSource> {
+    crate::device::decl::sources()
+        .release()
+        .filter_map(|s| {
+            let p = s.android_permission.as_ref()?;
+            Some(UiDeviceSource {
+                path: s.path.clone(),
+                title: s.title.clone(),
+                permission: p.name.clone(),
+                disclosure: p.disclosure.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Removes a grant.

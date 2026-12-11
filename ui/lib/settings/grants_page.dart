@@ -19,11 +19,26 @@ import 'settings_page.dart';
 /// Rust's status line, the saved-keys note, and **Revoke**. Paths can be agent-chosen: plain
 /// text only. Holds the overlay shield ([CardShield]) on [host] while open (Decision 15,
 /// amended).
+///
+/// With [pathPrefix] (Settings → Device access's link, P22) it lists only the grants at that
+/// path or below it, headed `Permissions for <title>`.
 class GrantsPage extends StatefulWidget {
-  const GrantsPage({super.key, required this.gateway, required this.host});
+  const GrantsPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+    this.pathPrefix,
+    this.title,
+  });
 
   final Gateway gateway;
   final Host host;
+
+  /// Only the grants whose path is this or below it (a device source's root).
+  final String? pathPrefix;
+
+  /// The source's name, for the heading `Permissions for <title>`.
+  final String? title;
 
   @override
   State<GrantsPage> createState() => _GrantsPageState();
@@ -69,12 +84,24 @@ class _GrantsPageState extends State<GrantsPage> {
     super.dispose();
   }
 
+  /// [path] is [GrantsPage.pathPrefix] or below it (a path segment boundary, so
+  /// `/device/calendarx` is not below `/device/calendar`); every path without a prefix.
+  bool _shown(String path) => switch (widget.pathPrefix) {
+    null => true,
+    final prefix =>
+      path == prefix ||
+          path.startsWith(prefix.endsWith('/') ? prefix : '$prefix/'),
+  };
+
   Future<void> _load() async {
     try {
       final grants = await widget.gateway.grants();
       if (mounted) {
         setState(() {
-          _grants = grants;
+          _grants = [
+            for (final g in grants)
+              if (_shown(g.path)) g,
+          ];
           _error = null;
         });
       }
@@ -146,7 +173,10 @@ class _GrantsPageState extends State<GrantsPage> {
       }
     }
     return SectionScaffold(
-      title: 'Permissions',
+      title: switch (widget.title) {
+        null => 'Permissions',
+        final title => 'Permissions for $title',
+      },
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

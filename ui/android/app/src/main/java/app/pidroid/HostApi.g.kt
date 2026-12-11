@@ -409,6 +409,24 @@ interface PidroidHostApi {
    * fails `host` with `Anytype could not be opened.`
    */
   fun anytypeOpen(pkg: String, kind: String)
+  /**
+   * Whether Android runtime permission [name] (e.g. `android.permission.READ_CALENDAR`) is
+   * granted to PiDroid. Fails `host` with `Unknown permission.` for a name the app's manifest
+   * does not request (`PackageInfo.requestedPermissions`).
+   */
+  fun permissionGranted(name: String): Boolean
+  /**
+   * Shows Android's dialog for runtime permission [name] (`RequestPermission`, Settings →
+   * Device access, after PiDroid's disclosure): `granted`, `denied`, or `blocked` when denied
+   * and Android will not ask again (`shouldShowRequestPermissionRationale` is false after the
+   * request). Fails `host` with `Unknown permission.` for a name the manifest does not request.
+   */
+  fun requestPermission(name: String, callback: (Result<String>) -> Unit)
+  /**
+   * Opens Android's settings screen for PiDroid (`ACTION_APPLICATION_DETAILS_SETTINGS`), where
+   * the user turns a permission on or off. Fails `host` when it cannot be opened.
+   */
+  fun openAppSettings()
 
   companion object {
     /** The codec used by PidroidHostApi. */
@@ -765,6 +783,59 @@ interface PidroidHostApi {
             val kindArg = args[1] as String
             val wrapped: List<Any?> = try {
               api.anytypeOpen(pkgArg, kindArg)
+              listOf(null)
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.permissionGranted$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val nameArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.permissionGranted(nameArg))
+            } catch (exception: Throwable) {
+              HostApiPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.requestPermission$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val nameArg = args[0] as String
+            api.requestPermission(nameArg) { result: Result<String> ->
+              val error = result.exceptionOrNull()
+              if (error != null) {
+                reply.reply(HostApiPigeonUtils.wrapError(error))
+              } else {
+                val data = result.getOrNull()
+                reply.reply(HostApiPigeonUtils.wrapResult(data))
+              }
+            }
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.pidroid.PidroidHostApi.openAppSettings$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              api.openAppSettings()
               listOf(null)
             } catch (exception: Throwable) {
               HostApiPigeonUtils.wrapError(exception)

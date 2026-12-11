@@ -132,6 +132,22 @@ abstract class PidroidHostApi {
   /// Connected apps (`ACTION_APPLICATION_PREFERENCES`). Another kind, or no activity to start,
   /// fails `host` with `Anytype could not be opened.`
   void anytypeOpen(String pkg, String kind);
+
+  /// Whether Android runtime permission [name] (e.g. `android.permission.READ_CALENDAR`) is
+  /// granted to PiDroid. Fails `host` with `Unknown permission.` for a name the app's manifest
+  /// does not request (`PackageInfo.requestedPermissions`).
+  bool permissionGranted(String name);
+
+  /// Shows Android's dialog for runtime permission [name] (`RequestPermission`, Settings →
+  /// Device access, after PiDroid's disclosure): `granted`, `denied`, or `blocked` when denied
+  /// and Android will not ask again (`shouldShowRequestPermissionRationale` is false after the
+  /// request). Fails `host` with `Unknown permission.` for a name the manifest does not request.
+  @asyncCallback
+  String requestPermission(String name);
+
+  /// Opens Android's settings screen for PiDroid (`ACTION_APPLICATION_DETAILS_SETTINGS`), where
+  /// the user turns a permission on or off. Fails `host` when it cannot be opened.
+  void openAppSettings();
 }
 
 /// What the Android host pushes to the UI.

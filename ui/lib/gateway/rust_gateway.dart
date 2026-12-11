@@ -245,6 +245,9 @@ class RustGateway implements Gateway {
   Future<List<UiGrant>> grants() => api.grants();
 
   @override
+  Future<List<UiDeviceSource>> deviceAccess() => api.deviceAccess();
+
+  @override
   Future<void> revokeGrant(int id) => api.revokeGrant(id: id);
 
   @override

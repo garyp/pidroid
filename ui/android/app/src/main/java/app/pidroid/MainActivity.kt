@@ -63,6 +63,8 @@ class MainActivity : FlutterFragmentActivity() {
             ActivityResultContracts.StartActivityForResult(),
             host::onAnytypeApproval,
         )
+        // Settings → Device access (Phase 6b, P21): Android's dialog, after PiDroid's disclosure.
+        host.askPermission = registerForActivityResult(ActivityResultContracts.RequestPermission(), host::onPermissionAnswer)
         askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             Log.i("Pidroid", "POST_NOTIFICATIONS ${if (granted) "granted" else "refused"}")
         }

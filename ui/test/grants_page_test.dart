@@ -257,4 +257,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('revokeGrant(42)'));
   });
+
+  // P22: Device access's link opens the grants at the source's path or below it, under
+  // `Permissions for <title>`; a sibling path that only starts with the same letters is not
+  // below it.
+  testWidgets('path_prefix_filters', (tester) async {
+    final gateway = FakeGateway()
+      ..nextGrants = [
+        grant(1, path: '/fs/files/notes', sentence: 'Files'),
+        grant(2, path: '/device/calendar', sentence: 'Every calendar'),
+        grant(
+          3,
+          path: '/device/calendar/2',
+          sentence: 'Work calendar',
+          scope: 'conversation',
+          conversation: '2',
+        ),
+        grant(4, path: '/device/calendarx/1', sentence: 'Not the calendar'),
+      ];
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GrantsPage(
+          gateway: gateway,
+          host: FakeHost(),
+          pathPrefix: '/device/calendar',
+          title: 'Calendar',
+        ),
+      ),
+    );
+    gateway.conversationsController.add([meta('2', 'Trip planning')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Permissions for Calendar'), findsOneWidget);
+    expect(find.text('Permissions'), findsNothing);
+    expect(find.text('Every calendar'), findsOneWidget);
+    expect(inBlock('2', find.text('Work calendar')), findsOneWidget);
+    expect(find.text('Files'), findsNothing);
+    expect(find.text('Not the calendar'), findsNothing);
+    // Nothing at the path: the empty state.
+    gateway.nextGrants = [grant(1, path: '/fs/files/notes', sentence: 'Files')];
+    await tester.tap(find.text('Revoke').first);
+    await tester.pumpAndSettle();
+    expect(find.text('No permissions granted.'), findsOneWidget);
+  });
 }

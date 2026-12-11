@@ -7,6 +7,7 @@ import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/backup_page.dart';
 import 'package:pidroid/settings/budget_page.dart';
+import 'package:pidroid/settings/device_access_page.dart';
 import 'package:pidroid/settings/diagnostics_page.dart';
 import 'package:pidroid/settings/folders_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
@@ -599,6 +600,38 @@ void main() {
     await tester.tap(find.text('Folders'));
     await tester.pumpAndSettle();
     expect(find.byType(FoldersPage), findsOneWidget);
+  });
+
+  // Phase 6b Task 10: `Device access` follows `Permissions` and opens its page.
+  testWidgets('device_access_entry', (tester) async {
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(
+          gateway: FakeGateway(),
+          host: FakeHost(),
+          running: false,
+        ),
+      ),
+    );
+    final tiles = tester
+        .widgetList<ListTile>(find.byType(ListTile))
+        .map((t) => (t.title as Text?)?.data)
+        .toList();
+    final permissions = tiles.indexOf('Permissions');
+    expect(permissions, greaterThanOrEqualTo(0));
+    expect(tiles[permissions + 1], 'Device access');
+    expect(
+      find.text("Android permissions for the phone's data"),
+      findsOneWidget,
+    );
+    final tile = tester.widget<ListTile>(
+      find.widgetWithText(ListTile, 'Device access'),
+    );
+    expect((tile.leading as Icon?)?.icon, Icons.phonelink_lock_outlined);
+    await tester.tap(find.text('Device access'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeviceAccessPage), findsOneWidget);
   });
 
   testWidgets('home_logs_cold_start_once', (tester) async {

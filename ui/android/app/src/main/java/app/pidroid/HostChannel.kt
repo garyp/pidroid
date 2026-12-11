@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.util.Log
@@ -41,9 +43,10 @@ import java.util.concurrent.Executors
  *
  * The pickers are Activity Result contracts (J2) that [MainActivity] registers in `onCreate`
  * and hands over ([pickTree], [createExport], [openBackup], [pickMedia], [pickDocuments],
- * [createMarkdown], and [approveAnytype] for Anytype's approval screen); their callbacks are
- * [onTreePicked], [onExportTarget], [onBackupPicked], [onAttachmentsPicked], [onSaveTarget]
- * and [onAnytypeApproval].
+ * [createMarkdown], [approveAnytype] for Anytype's approval screen, and [askPermission] for
+ * Settings → Device access); their callbacks are [onTreePicked], [onExportTarget],
+ * [onBackupPicked], [onAttachmentsPicked], [onSaveTarget], [onAnytypeApproval] and
+ * [onPermissionAnswer].
  * The API is set up on the engine's messenger once Flutter configures it ([attach]).
  *
  * Export picks the save target first and only then asks for the passphrase (J3). If the save
@@ -84,6 +87,10 @@ class HostChannel(
     private var pendingAttachments: ((Result<List<StagedFile>>) -> Unit)? = null
     private var pendingSave: ((Result<String?>) -> Unit)? = null
     private var pendingApprove: ((Result<Boolean>) -> Unit)? = null
+    private var pendingPermission: ((Result<String>) -> Unit)? = null
+
+    /** The permission [pendingPermission] asked for: its answer needs the rationale flag after. */
+    private var pendingPermissionName: String? = null
 
     /** Guards [exportTarget], read on the task queue and written on the main thread. */
     private val lock = Any()
@@ -108,6 +115,7 @@ class HostChannel(
     lateinit var pickDocuments: ActivityResultLauncher<Array<String>>
     lateinit var createMarkdown: ActivityResultLauncher<String>
     lateinit var approveAnytype: ActivityResultLauncher<Intent>
+    lateinit var askPermission: ActivityResultLauncher<String>
 
     /** Serves the API on [messenger] (the engine's). */
     fun attach(messenger: BinaryMessenger) {
@@ -336,6 +344,68 @@ class HostChannel(
         }
     }
 
+    /** Whether runtime permission [name] is granted; [UNKNOWN_PERMISSION] for one the manifest does not request. */
+    override fun permissionGranted(name: String): Boolean {
+        knownPermission(name)
+        return activity.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Android's dialog for runtime permission [name] (Settings → Device access, after PiDroid's
+     * disclosure, P21): answers [permissionAnswer]'s `granted`, `denied` or `blocked`. A name the
+     * manifest does not request fails [UNKNOWN_PERMISSION] before Android is asked.
+     */
+    override fun requestPermission(name: String, callback: (Result<String>) -> Unit) {
+        try {
+            knownPermission(name)
+        } catch (e: FlutterError) {
+            return callback(Result.failure(e))
+        }
+        if (pendingPermission != null) return callback(Result.failure(failure(PERMISSION_DIALOG_OPEN)))
+        try {
+            askPermission.launch(name)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "host: permission dialog for $name not opened: ${e.javaClass.simpleName}")
+            return callback(Result.failure(failure("Android's permission dialog could not be opened.")))
+        }
+        pendingPermission = callback
+        pendingPermissionName = name
+    }
+
+    /** `RequestPermission`'s answer to [requestPermission]. */
+    fun onPermissionAnswer(granted: Boolean) {
+        val callback = pendingPermission
+        val name = pendingPermissionName
+        pendingPermission = null
+        pendingPermissionName = null
+        if (callback == null || name == null) {
+            // The process died while the dialog was up; Device access reads the state on resume.
+            Log.i(TAG, "host: a permission answer with no caller, dropped")
+            return
+        }
+        callback(Result.success(permissionAnswer(granted, activity.shouldShowRequestPermissionRationale(name))))
+    }
+
+    /** Android's settings screen for PiDroid, where a permission is turned on or off. */
+    override fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
+        try {
+            activity.startActivity(intent)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "host: app settings not opened: ${e.javaClass.simpleName}")
+            throw failure("Android's settings could not be opened.")
+        }
+    }
+
+    /** Throws [UNKNOWN_PERMISSION] unless the manifest requests [name] (`PackageInfo.requestedPermissions`). */
+    private fun knownPermission(name: String) {
+        val info = activity.packageManager.getPackageInfo(
+            activity.packageName,
+            PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+        )
+        if (!isRequested(info.requestedPermissions, name)) throw failure(UNKNOWN_PERMISSION)
+    }
+
     /**
      * Opens a picker with [launch], unless the one [pending] answers is already up; on false,
      * [callback] is answered. The answer comes later, through the launcher's callback.
@@ -528,6 +598,26 @@ class HostChannel(
 
         /** [anytypeApprove] while its screen is up. */
         const val ANYTYPE_APPROVAL_OPEN = "Anytype's approval screen is already open."
+
+        /** [permissionGranted] or [requestPermission] for a name the manifest does not request. */
+        const val UNKNOWN_PERMISSION = "Unknown permission."
+
+        /** [requestPermission] while Android's dialog is up. */
+        const val PERMISSION_DIALOG_OPEN = "Android's permission dialog is already open."
+
+        /** Whether [requested] (`PackageInfo.requestedPermissions`, null when it requests none) names [name]. */
+        fun isRequested(requested: Array<String>?, name: String): Boolean = requested?.contains(name) == true
+
+        /**
+         * [requestPermission]'s answer: `granted`; `denied` while Android would still ask
+         * ([showRationale], `shouldShowRequestPermissionRationale` after the request); else
+         * `blocked`, Android will not ask again.
+         */
+        fun permissionAnswer(granted: Boolean, showRationale: Boolean): String = when {
+            granted -> "granted"
+            showRationale -> "denied"
+            else -> "blocked"
+        }
 
         private const val TAG = "Pidroid"
         private const val STATE_EXPORT_TARGET = "app.pidroid.host.exportTarget"

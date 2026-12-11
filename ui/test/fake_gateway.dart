@@ -6,6 +6,17 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 
 export 'fake_host.dart';
 
+/// The calendar's Settings → Device access row, as the release declaration gives it.
+const calendarSource = UiDeviceSource(
+  path: '/device/calendar',
+  title: 'Calendar',
+  permission: 'android.permission.READ_CALENDAR',
+  disclosure:
+      'PiDroid can let the agent read the calendars you choose. What it reads is sent to '
+      'your model provider. The agent cannot change your calendar. Android will ask you '
+      'next.',
+);
+
 /// A [Gateway] over synchronous broadcast [StreamController]s (an added value reaches the
 /// widgets at once; `pump` then shows it) that records every call. Tests push values with the
 /// controllers and set the `next*` results; every Dart test uses it.
@@ -44,6 +55,9 @@ class FakeGateway implements Gateway {
   );
   String nextPinId = 'srf_0000000000000000';
   List<UiGrant> nextGrants = [];
+
+  /// What [deviceAccess] answers: the release declaration's calendar row by default.
+  List<UiDeviceSource> nextDeviceAccess = const [calendarSource];
   List<UiAudit> nextActivity = [];
 
   /// What [budget] answers; the defaults (300 requests, 100 MiB) when null.
@@ -548,6 +562,10 @@ class FakeGateway implements Gateway {
 
   @override
   Future<List<UiGrant>> grants() => _call('grants', nextGrants);
+
+  @override
+  Future<List<UiDeviceSource>> deviceAccess() =>
+      _call('deviceAccess', nextDeviceAccess);
 
   @override
   Future<void> revokeGrant(int id) => _call('revokeGrant($id)', null);

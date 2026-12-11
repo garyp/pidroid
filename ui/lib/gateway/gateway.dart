@@ -276,6 +276,10 @@ abstract interface class Gateway {
   Future<void> retryConversation(String conversationId);
   Future<void> grantFromNotice(int id, UiScope scope);
   Future<List<UiGrant>> grants();
+
+  /// Settings → Device access: each device source with an Android permission (its title, the
+  /// permission's name and PiDroid's disclosure), from the release declarations.
+  Future<List<UiDeviceSource>> deviceAccess();
   Future<void> revokeGrant(int id);
 
   /// Removes every "This conversation" grant of conversation thread [thread] (a grant's

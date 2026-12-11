@@ -567,6 +567,20 @@ impl From<UiScope> for GrantScope {
     }
 }
 
+/// A device source with an Android runtime permission, one row of Settings → Device access
+/// (P21): the release declarations' `androidPermission`, never the test file's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDeviceSource {
+    /// The source root, e.g. `/device/calendar`: the row's link opens the grants at it or below.
+    pub path: String,
+    /// The source's name (UI text).
+    pub title: String,
+    /// Android's permission name, e.g. `android.permission.READ_CALENDAR`.
+    pub permission: String,
+    /// Shown before Android's dialog (UI text, the declaration's, word for word).
+    pub disclosure: String,
+}
+
 /// A stored grant, for Settings → Permissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiGrant {

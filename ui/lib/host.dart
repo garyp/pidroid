@@ -93,6 +93,19 @@ abstract interface class Host {
   /// Opens Anytype [pkg]: [kind] `launch` (`Open Anytype`) or `manage` (its Connected apps,
   /// `Manage in Anytype`). Throws [HostError] (`Anytype could not be opened.`).
   Future<void> anytypeOpen(String pkg, String kind);
+
+  /// Whether Android runtime permission [name] (e.g. `android.permission.READ_CALENDAR`) is
+  /// granted to PiDroid. Throws [HostError] (`Unknown permission.` for a name the app does not
+  /// request).
+  Future<bool> permissionGranted(String name);
+
+  /// Shows Android's dialog for runtime permission [name] (Settings → Device access, only after
+  /// PiDroid's disclosure): `granted`, `denied`, or `blocked` when Android will not ask again.
+  /// Throws [HostError] (`Unknown permission.` for a name the app does not request).
+  Future<String> requestPermission(String name);
+
+  /// Opens Android's settings screen for PiDroid. Throws [HostError].
+  Future<void> openAppSettings();
 }
 
 /// A failed host call; [message] is for the user.
@@ -211,4 +224,15 @@ class ChannelHost implements Host, pigeon.PidroidHostEvents {
   @override
   Future<void> anytypeOpen(String pkg, String kind) =>
       _guard(() => _api.anytypeOpen(pkg, kind));
+
+  @override
+  Future<bool> permissionGranted(String name) =>
+      _guard(() => _api.permissionGranted(name));
+
+  @override
+  Future<String> requestPermission(String name) =>
+      _guard(() => _api.requestPermission(name));
+
+  @override
+  Future<void> openAppSettings() => _guard(_api.openAppSettings);
 }
