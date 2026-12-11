@@ -289,14 +289,9 @@ function tool(name) {
 /** A tool call's api in conversation "7", with no agent document (cwd /workspace). */
 const toolApi = { conversationId: "7", snapshot: async () => undefined, details: async () => {} };
 
-/** Each tool result's `structuredOutput`, checked against its tool's schema as Durable checks it (H19). */
-const checked = [];
-
-/** Runs tool `name` with `args` in a call bound to a lease, recording its result for the schema test. */
+/** Runs tool `name` with `args` in a call bound to a lease. */
 async function runTool(name, args) {
-  const result = await tool(name).execute(args, toolApi, callContext("lease-t"));
-  checked.push([name, result.structuredOutput]);
-  return result;
+  return tool(name).execute(args, toolApi, callContext("lease-t"));
 }
 
 /** A host that refuses every device call with typed error `data` (Rust's `DeviceError <json>`, P29). */
@@ -354,7 +349,7 @@ test("open_url no app is device_error data", async () => {
   const noApp = { code: "device_error", detail: "No app on this device can open tel: links." };
   refusingHost(noApp);
   assertErrorResult(await runTool("open_url", { url: "tel:123" }), noApp);
-  // The user's no on the card is data too.
+  // A refusal by the device call itself is data too (the gate's No on the card never reaches the tool: it is text).
   const denied = { code: "capability_denied", verb: "call", path: "/device/open/tel/123" };
   refusingHost(denied);
   assertErrorResult(await runTool("open_url", { url: "tel:123" }), denied);
@@ -379,19 +374,42 @@ test("any other error is thrown", async () => {
   useHost({});
 });
 
-test("structured output validates against toolSchema", () => {
+test("structured output validates against toolSchema", async () => {
   const device = m.bindDevice("other");
   const byTool = { share: device.share, notify: device.notify, open_url: device.open };
   for (const name of Object.keys(byTool)) {
     // Each tool declares its op's tool schema: the shared frozen one.
     assert.equal(tool(name).structuredOutputSchema, byTool[name].toolSchema, name);
   }
-  // Every result the tests above produced: success, Rust's refusals and the tool's own argument check.
-  const kinds = new Set(checked.map(([name, v]) => `${name}:${v.error?.code ?? v.shown}`));
-  for (const kind of ["share:activity", "share:invalid_args", "notify:rate_limited", "open_url:device_error"]) {
-    assert.ok(kinds.has(kind), `${kind} in ${[...kinds]}`);
+  // Each kind of result, made here: success, Rust's refusals and the tool's own argument check.
+  const results = [];
+  const run = async (name, args) => results.push([name, (await runTool(name, args)).structuredOutput]);
+  deviceHost(() => ({ shown: "activity" }));
+  await run("share", { text: "hi" });
+  await run("open_url", { url: "https://a.example/" });
+  deviceHost(() => ({ shown: "notification" }));
+  await run("notify", { title: "t", text: "x" });
+  await run("share", {});
+  for (const [name, args, error] of [
+    ["notify", { title: "t", text: "x" }, { code: "rate_limited", source: "/device/notify", retryAfterMs: 1200 }],
+    ["open_url", { url: "tel:123" }, { code: "device_error", detail: "No app on this device can open tel: links." }],
+    ["open_url", { url: "tel:123" }, { code: "capability_denied", verb: "call", path: "/device/open/tel/123" }],
+  ]) {
+    refusingHost(error);
+    await run(name, args);
   }
-  for (const [name, value] of checked) {
+  useHost({});
+  const kinds = results.map(([name, v]) => `${name}:${v.error?.code ?? v.shown}`);
+  assert.deepEqual(kinds, [
+    "share:activity",
+    "open_url:activity",
+    "notify:notification",
+    "share:invalid_args",
+    "notify:rate_limited",
+    "open_url:device_error",
+    "open_url:capability_denied",
+  ]);
+  for (const [name, value] of results) {
     const v = durableValidator(tool(name).structuredOutputSchema);
     assert.ok(v.check(value), `${name}: ${JSON.stringify(value)} ${JSON.stringify(v.errors?.(value))}`);
   }

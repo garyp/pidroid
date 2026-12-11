@@ -71,8 +71,13 @@ function invalidArgs(arg: string, rule: string) {
   return deviceErrorResult({ code: "invalid_args", arg, rule });
 }
 
-/** What every device tool's description ends with: how errors come. */
-const ERRORS = "Errors come as {error: {code, …}}: capability_denied means the user said no.";
+/**
+ * What every device tool's description ends with: how errors come. The approval gate answers before the call runs, in
+ * text; only refusals from the device call itself are data (approvals.ts `gate`).
+ */
+const ERRORS =
+  "A refusal by the device comes as {error: {code, …}}. If the user says No on the approval card, the call does " +
+  'not run and the result is the text "CapabilityDenied: Denied by the user: …".';
 
 /** The `shown` sentence of share and open_url, for `what` (`the share sheet`, `the link`). */
 const shownSentence = (what: string) =>

@@ -4,7 +4,8 @@
 // is data too, `{error: {code, …}}`, matching the schema's error branch, so code mode scripts get it as a value
 // (pi-durable `codemode.d.ts`: an error result of a tool with a schema resolves with its value).
 //
-// It imports only `DeviceError`, so an installed extension can copy it (P5).
+// It imports only `DeviceError` (./pidroid/device.ts), which installed extensions cannot import: an extension that
+// copies this helper (P5) needs its own check for a typed device error, e.g. an error with a string `code` and `data`.
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { DeviceError } from "./pidroid/device.ts";
