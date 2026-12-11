@@ -42,3 +42,25 @@ list is the owner's.
     ("Next after 6b", item 3).
 - **Under discussion:** moving Phase 11 earlier, so more of the later phases can be built from inside the app.
 - **Small items** are in `post-v1-backlog.md`, "Engineering backlog after Phase 6b".
+
+## Renumbering (owner, 2026-12-11)
+
+The owner moved "Changing the app without a new APK" ahead of the rest and asked for consecutive numbers. From
+2026-12-11 the phases are numbered as below. Documents written earlier keep the old numbers; read them through this
+table.
+
+| New | Old | Phase |
+|-----|-----|-------|
+| 7 | 11 (+ extension isolation) | Changing the app without a new APK: editable built-in extensions, JS updates, the two-actor architecture, and extension isolation. Own brainstorm. Re-runs the old Phase 4 adversarial review. |
+| 8 | 6c | Conversation profiles. |
+| 9 | 7-0 | Conversation tree (the foundation for forks, sub-agents and scheduled runs). |
+| 10 | 7 | Sub-agents. |
+| 11 | 8 | Per-message actions. |
+| 12 | 9 | Scheduling tool. |
+| 13 | 10 | UI design review. |
+| 14 | 12 | A2UI additions and extension UI slots. |
+| 15 | 13 | A surface pane per conversation. |
+| 16 | 14 | Binary files. |
+| 17 | 15 | Projects. |
+
+Unchanged: Phases 0–6b and Phase 3 (on-device models, deferred). Interactive charts stay unplaced.
