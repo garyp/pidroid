@@ -650,7 +650,7 @@ async fn declared_capability_parks_then_runs() {
     );
     assert_eq!(
         tool_results(&agent).await.last().unwrap(),
-        "Share sheet for /files/a.txt shown on screen."
+        r#"{"shown":"activity"}"#
     );
     within("close", agent.close()).await.unwrap();
 }

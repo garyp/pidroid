@@ -3,12 +3,14 @@
 // pi-ai's faux provider plays the model, as in pi-durable's own examples
 // (/resources/examples/durable/16-coding-tools.ts).
 //
-// There, `pidroid:device` is a mock shared with the extension's code: each function is a `vi.fn` resolving
-// `{ shown: "activity" }`, so a test can check what the extension asked for.
+// There, `pidroid:device` is a mock shared with the extension's code: `share` is a `vi.fn` resolving
+// `{ shown: "activity" }` that keeps the real `share.toolSchema`, so a test can check what the extension asked for.
 //
 // On a desktop Pi Durable host the same file runs with vitest (`npx vitest run test.ts`) once `pidroid:device` is
 // mocked there too, for example with
-//   vi.mock("pidroid:device", () => ({ share: vi.fn(async () => ({ shown: "activity" })) }));
+//   vi.mock("pidroid:device", () => ({
+//     share: Object.assign(vi.fn(async () => ({ shown: "activity" })), { toolSchema: { type: "object" } }),
+//   }));
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -59,7 +61,8 @@ describe("share_file", () => {
     // The second argument is the call's context.
     expect(shareMock.mock.calls[0][0]).toEqual({ path: "/files/report.pdf" });
     expect(result.isError).toBe(false);
-    expect(text(result)).toBe("Share sheet for /files/report.pdf shown on screen.");
+    // The share's value, as data: the mock resolves `{ shown: "activity" }`.
+    expect(text(result)).toBe('{"shown":"activity"}');
   });
 
   it("refuses a relative path", async () => {

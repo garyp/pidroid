@@ -109,7 +109,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
-| `pidroid:device` | Share a file or text through Android's share sheet; post a notification |
+| `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
@@ -137,7 +137,7 @@ await share({ path: "/files/report.pdf" }, context);        // or { text, title?
 await notify({ title: "Backup done", text: "12 files copied." }, context);
 ```
 
-Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool.
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. `open({ url })` opens a link the same way, and `calendar` reads the calendars the user picks. A refusal rejects with an error whose `code` names it (`capability_denied` when the user said no, `rate_limited`, `device_error`, ...) and whose `data` holds its fields. Each op also has `request(args)` (the request it makes, for a declared capability), `schema` (its result's JSON Schema) and `toolSchema` (that schema or `{ error: { code, ... } }`): a tool that returns the op's value as `structuredOutput` declares `structuredOutputSchema: share.toolSchema`, as the built-in `share`, `notify` and `open_url` tools do.
 
 `pidroid:html`:
 
@@ -485,7 +485,7 @@ What a test can import:
 
 The sandbox has no files, network or device:
 
-- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`) or `{ updated: 0 }` (`update`). The extension's code and its test share one instance, so a test can check what the extension asked for.
+- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "activity" }` (`share`, `notify`, `open`), an empty result (`calendar.list`, `calendar.events`, `calendar.search`; `calendar.event` rejects with `device_error`) or `{ updated: 0 }` (`update`). A device op keeps its real `request`, `schema` and `toolSchema`. The extension's code and its test share one instance, so a test can check what the extension asked for.
 - There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
 - `fetch` rejects, and there is no Node API.
 

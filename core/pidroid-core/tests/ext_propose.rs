@@ -1258,8 +1258,5 @@ async fn shipped_example_installs_and_shares() {
     .await
     .unwrap();
     assert_eq!(device.calls.lock().unwrap().len(), 1);
-    assert_eq!(
-        last_result(&app).await,
-        "Share sheet for /files/a.txt shown on screen."
-    );
+    assert_eq!(last_result(&app).await, r#"{"shown":"activity"}"#);
 }

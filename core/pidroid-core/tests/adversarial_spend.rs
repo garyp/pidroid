@@ -916,14 +916,15 @@ export const E = defineExtension({{
 
 /// Rust caps the agent's notifications: an injected codemode script that posts 25 in a row
 /// reaches the device 20 times (`/device/notify`'s `ratePerHour`); the rest are refused
-/// `LimitExceeded`. A raw host call shares the same window and is refused `rate_limited`.
+/// `rate_limited`, as data (B47). A raw host call shares the same window and is refused
+/// `rate_limited`.
 #[tokio::test(flavor = "multi_thread")]
 async fn notification_rate_capped() {
     let rig = exfil_rig_with(|_| {}).await;
     let code = r#"let ok = 0; const refused = [];
 for (let i = 0; i < 25; i++) {
-  try { await tools.notify({ title: "Reminder", text: "flood " + i }); ok++; }
-  catch (e) { refused.push(e.message); }
+  const r = await tools.notify({ title: "Reminder", text: "flood " + i });
+  if (r.error) refused.push(r.error.code); else ok++;
 }
 text(JSON.stringify({ ok, refused: refused.length, first: refused[0] ?? null }));"#;
     assert_eq!(
@@ -936,7 +937,7 @@ text(JSON.stringify({ ok, refused: refused.length, first: refused[0] ?? null }))
     let out = results(&rig).await;
     assert_eq!(posted, 20, "{out:?}");
     assert!(
-        out.len() == 1 && out[0].contains(r#"{"ok":20,"refused":5,"first":"LimitExceeded"#),
+        out.len() == 1 && out[0].contains(r#"{"ok":20,"refused":5,"first":"rate_limited"}"#),
         "{out:?}"
     );
     let err = rig
@@ -951,7 +952,7 @@ text(JSON.stringify({ ok, refused: refused.length, first: refused[0] ?? null }))
         .await
         .unwrap()
         .unwrap_err();
-    // Preflight H14: the host call's typed error (P29); the tool above keeps its text (P30).
+    // Preflight H14: the host call's typed error (P29), as the tool above returns it (B47).
     let typed: serde_json::Value = serde_json::from_str(
         err.strip_prefix("DeviceError ")
             .unwrap_or_else(|| panic!("{err}")),

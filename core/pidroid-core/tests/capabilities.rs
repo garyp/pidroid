@@ -500,6 +500,19 @@ fn grant_sentences() {
         s(Verb::Call, "/device/open/https/com.example/", Prefix),
         "Open links on example.com in other apps"
     );
+    // A prefix below the site root names its path, as `net` does (P26).
+    assert_eq!(
+        s(Verb::Call, "/device/open/https/com.example/docs/a", Prefix),
+        "Open links at https://example.com/docs/a and below in other apps"
+    );
+    assert_eq!(
+        s(Verb::Call, "/device/open/https/com.example/docs/", Prefix),
+        "Open links at https://example.com/docs/ and below in other apps"
+    );
+    assert_eq!(
+        s(Verb::Call, "/device/open/https/com.example", Prefix),
+        "Open links on example.com in other apps"
+    );
     assert_eq!(
         s(Verb::Call, "/device/open/tel/123", Exact),
         "Open the link tel:123 in another app"

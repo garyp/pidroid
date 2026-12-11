@@ -1,7 +1,9 @@
 // ask-before-sharing: a tool that hands a file to another app through Android's share sheet, with the user's approval.
 //
 // What only PiDroid has:
-// - `pidroid:device`, the host module for device actions (share, notify), imported like a package;
+// - `pidroid:device`, the host module for device actions (share, notify, open) and device data (calendar), imported
+//   like a package. Each op resolves with typed data (`share` with `{shown}`) and carries its result schema
+//   (`share.toolSchema`), so the tool returns that data as it is;
 // - a declared capability: `share_file` makes `call /device/share` on the file it names, so PiDroid asks the user on an
 //   approval card showing that path *before* `execute()` runs, and the call parks (holding no process) until they
 //   answer. If they deny it, the call ends `CapabilityDenied` and `execute()` never runs;
@@ -24,8 +26,12 @@ const parameters = obj({
 
 const shareFile = defineTool({
   name: "share_file",
-  description: "Open Android's share sheet for a file, so the user can send it to another app.",
+  description:
+    "Open Android's share sheet for a file, so the user can send it to another app. Returns {shown}: " +
+    '"activity" when the share sheet opened, "notification" when it waits as a notification the user taps.',
   parameters,
+  // Programs and the model get `{shown}` as data, checked against the op's schema (its other branch is `{error}`).
+  structuredOutputSchema: share.toolSchema,
   // Sharing is an effect outside the conversation: a call cut off by a restart is not run again.
   replay: "unsafe",
   execute: async (args, api, context) => {
@@ -34,10 +40,9 @@ const shareFile = defineTool({
     }
     // Pass the call's context: the core then counts the approval the user gave this call.
     const { shown } = await share({ path: args.path }, context);
-    // `details` is for the app (the tool view); `output` is what the model reads.
+    // `details` is for the app (the tool view); `output` is what the model reads; `structuredOutput` is for programs.
     await api.details({ path: args.path, shown }, context);
-    const how = shown === "notification" ? "as a notification the user can tap" : "on screen";
-    return { output: [{ type: "text", text: `Share sheet for ${args.path} shown ${how}.` }] };
+    return { output: [{ type: "text", text: JSON.stringify({ shown }) }], structuredOutput: { shown } };
   },
 });
 

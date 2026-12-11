@@ -2684,7 +2684,8 @@ void journeys() {
       'title': 'Journey reminder',
       'text': 'Water the tomatoes',
     });
-    await waitAnswer(tester, before, 'Tool result: Notification posted.');
+    // The tool returns its value as data (B47); a notification is always shown as one.
+    await waitAnswer(tester, before, 'Tool result: {"shown":"notification"}');
     await openDrawer(tester);
     await tap(tester, listRow('Garden plans'));
     await drawerClosed(tester);
@@ -2701,7 +2702,7 @@ void journeys() {
       () => _conv?.conversationId == id,
       'the notification\'s conversation shown (now ${_conv?.conversationId}, want $id)',
     );
-    await waitFor(tester, anyText('Notification posted.'));
+    await waitFor(tester, anyText('{"shown":"notification"}'));
   });
 
   pidroidTest('share_text', (tester) async {
@@ -2717,7 +2718,7 @@ void journeys() {
     drive('sleep 4 ; back');
     await answerCard(tester, card, 'Allow');
     await awayAndBack(tester, away);
-    await waitAnswer(tester, before, 'Opened the share sheet for the text.');
+    await waitAnswer(tester, before, '"shown":"activity"');
   });
 
   pidroidTest('surface_link', (tester) async {

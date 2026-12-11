@@ -279,36 +279,120 @@ test("typed_host_error_becomes_device_error", async () => {
   useHost({});
 });
 
-test("device_error_text_keeps_todays_texts", () => {
-  const text = data => m.deviceErrorText(new m.DeviceError(data));
-  assert.equal(
-    text({ code: "rate_limited", source: "/device/notify", retryAfterMs: 1 }),
-    "LimitExceeded: at most 20 agent notifications per hour",
-  );
-  assert.equal(
-    text({ code: "rate_limited", source: "/device/x", retryAfterMs: 90_000 }),
-    "LimitExceeded: too many calls to /device/x in the last hour; try again in 2 minutes",
-  );
-  // One minute is singular (final review M7).
-  assert.equal(
-    text({ code: "rate_limited", source: "/device/x", retryAfterMs: 30_000 }),
-    "LimitExceeded: too many calls to /device/x in the last hour; try again in 1 minute",
-  );
-  assert.equal(text({ code: "capability_required", verb: "call", path: "/device/share" }), "CapabilityRequired: call /device/share");
-  assert.equal(
-    text({ code: "capability_denied", verb: "call", path: "/device/open/https/example.a/x" }),
-    "CapabilityDenied: Not allowed: call /device/open/https/example.a/x",
-  );
-  assert.equal(text({ code: "device_error", detail: "No app on this device can open tel: links." }), "DeviceFailed: No app on this device can open tel: links.");
-  assert.equal(text({ code: "unsupported", source: "/device/share" }), "Unsupported: no device provider");
-  assert.equal(
-    text({ code: "permission_off", source: "/device/x", permission: "android.permission.X" }),
-    "Unsupported: Android's permission android.permission.X is off",
-  );
-  assert.equal(text({ code: "none_allowed", items: ["1"] }), "CapabilityDenied: Not allowed: none of the items asked for");
-  assert.equal(text({ code: "invalid_args", arg: "title", rule: "required" }), "invalid: title is required");
-  assert.equal(text({ code: "invalid_args", arg: "extra", rule: "unknown" }), "invalid: unknown argument extra");
-  assert.equal(text({ code: "invalid_args", arg: "path", rule: "oneOf" }), "invalid: path breaks the oneOf rule");
-  assert.equal(text({ code: "invalid_args", arg: "title", rule: "text" }), "invalid: title is not a valid text");
-  assert.equal(text({ code: "something_new" }), "DeviceFailed: something_new");
+/** The `device` built-in's tool `name`. */
+function tool(name) {
+  const found = m.Device.tools.find(t => t.name === name);
+  assert.ok(found, name);
+  return found;
+}
+
+/** A tool call's api in conversation "7", with no agent document (cwd /workspace). */
+const toolApi = { conversationId: "7", snapshot: async () => undefined, details: async () => {} };
+
+/** Each tool result's `structuredOutput`, checked against its tool's schema as Durable checks it (H19). */
+const checked = [];
+
+/** Runs tool `name` with `args` in a call bound to a lease, recording its result for the schema test. */
+async function runTool(name, args) {
+  const result = await tool(name).execute(args, toolApi, callContext("lease-t"));
+  checked.push([name, result.structuredOutput]);
+  return result;
+}
+
+/** A host that refuses every device call with typed error `data` (Rust's `DeviceError <json>`, P29). */
+function refusingHost(data) {
+  return deviceHost(() => {
+    throw new Error(`DeviceError ${JSON.stringify(data)}`);
+  });
+}
+
+/** `result` is exactly the error result of `data`: `{error: data}` as value and as the model's text (B47). */
+function assertErrorResult(result, data) {
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.structuredOutput, { error: data });
+  assert.deepEqual(Object.keys(result.structuredOutput), ["error"]);
+  assert.deepEqual(result.output, [{ type: "text", text: JSON.stringify({ error: data }) }]);
+  assert.equal(result.details, undefined);
+}
+
+test("share returns structured shown", async () => {
+  const calls = deviceHost(() => ({ shown: "activity" }));
+  const r = await runTool("share", { text: "hi", title: "T" });
+  assert.deepEqual(r.structuredOutput, { shown: "activity" });
+  assert.equal(r.output[0].text, '{"shown":"activity"}');
+  assert.equal(r.output.length, 1);
+  assert.notEqual(r.isError, true);
+  assert.deepEqual(r.details, { shown: "activity" });
+  assert.deepEqual(withoutAbortIds(calls), [
+    { fn: "device_call", ext: "device", call: "lease-t", path: "/device/share", args: { op: "share", text: "hi", title: "T" } },
+  ]);
+  // A file: its resolved path in the details, as before.
+  deviceHost(() => ({ shown: "notification" }));
+  const f = await runTool("share", { path: "notes/a.txt" });
+  assert.deepEqual(f.structuredOutput, { shown: "notification" });
+  assert.deepEqual(f.details, { path: "/workspace/notes/a.txt", shown: "notification" });
+  useHost({});
+});
+
+test("notify rate limit is data", async () => {
+  deviceHost(() => ({ shown: "notification" }));
+  const ok = await runTool("notify", { title: "Done", text: "x" });
+  assert.deepEqual(ok.structuredOutput, { shown: "notification" });
+  assert.equal(ok.output[0].text, '{"shown":"notification"}');
+  const limit = { code: "rate_limited", source: "/device/notify", retryAfterMs: 1200 };
+  refusingHost(limit);
+  assertErrorResult(await runTool("notify", { title: "Done", text: "x" }), limit);
+  useHost({});
+});
+
+test("open_url no app is device_error data", async () => {
+  const calls = deviceHost(() => ({ shown: "activity" }));
+  const ok = await runTool("open_url", { url: "https://a.example/t" });
+  assert.deepEqual(ok.structuredOutput, { shown: "activity" });
+  assert.deepEqual(ok.details, { url: "https://a.example/t", shown: "activity" });
+  assert.deepEqual(calls.map(c => c.args), [{ op: "open", url: "https://a.example/t" }]);
+  const noApp = { code: "device_error", detail: "No app on this device can open tel: links." };
+  refusingHost(noApp);
+  assertErrorResult(await runTool("open_url", { url: "tel:123" }), noApp);
+  // The user's no on the card is data too.
+  const denied = { code: "capability_denied", verb: "call", path: "/device/open/tel/123" };
+  refusingHost(denied);
+  assertErrorResult(await runTool("open_url", { url: "tel:123" }), denied);
+  useHost({});
+});
+
+test("share bad args is invalid_args data", async () => {
+  const calls = deviceHost(() => ({ shown: "activity" }));
+  const invalid = { code: "invalid_args", arg: "path", rule: "oneOf" };
+  for (const args of [{ path: "/files/a", text: "x" }, { path: "/files/a", title: "x" }, {}]) {
+    assertErrorResult(await runTool("share", args), invalid);
+  }
+  assert.deepEqual(calls, [], "no host call");
+  useHost({});
+});
+
+test("any other error is thrown", async () => {
+  deviceHost(() => {
+    throw new Error("BadHandle: unknown host function device_call");
+  });
+  await assert.rejects(tool("notify").execute({ title: "t", text: "x" }, toolApi, callContext("l")), /^Error: BadHandle/);
+  useHost({});
+});
+
+test("structured output validates against toolSchema", () => {
+  const device = m.bindDevice("other");
+  const byTool = { share: device.share, notify: device.notify, open_url: device.open };
+  for (const name of Object.keys(byTool)) {
+    // Each tool declares its op's tool schema: the shared frozen one.
+    assert.equal(tool(name).structuredOutputSchema, byTool[name].toolSchema, name);
+  }
+  // Every result the tests above produced: success, Rust's refusals and the tool's own argument check.
+  const kinds = new Set(checked.map(([name, v]) => `${name}:${v.error?.code ?? v.shown}`));
+  for (const kind of ["share:activity", "share:invalid_args", "notify:rate_limited", "open_url:device_error"]) {
+    assert.ok(kinds.has(kind), `${kind} in ${[...kinds]}`);
+  }
+  for (const [name, value] of checked) {
+    const v = durableValidator(tool(name).structuredOutputSchema);
+    assert.ok(v.check(value), `${name}: ${JSON.stringify(value)} ${JSON.stringify(v.errors?.(value))}`);
+  }
 });

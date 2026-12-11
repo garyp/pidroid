@@ -313,10 +313,21 @@ pub fn grant_sentence(g: &Grant) -> String {
                 "/device/open" if exact => {
                     format!("Open the link {} in another app", open_link(path))
                 }
-                "/device/open" => format!(
-                    "Open links on {} in other apps",
-                    path_host(path).unwrap_or_else(|| path.to_string())
-                ),
+                "/device/open" => {
+                    // As `net`: a prefix below the site root (`/device/open/<scheme>/<host>/<path>`)
+                    // names its path, never the whole host (P26).
+                    let segs: Vec<&str> = path.as_str().split('/').collect();
+                    let below_root = segs.len() > 6 || (segs.len() == 6 && !segs[5].is_empty());
+                    match path_url(path) {
+                        Some(url) if below_root => {
+                            format!("Open links at {url} and below in other apps")
+                        }
+                        _ => format!(
+                            "Open links on {} in other apps",
+                            path_host(path).unwrap_or_else(|| path.to_string())
+                        ),
+                    }
+                }
                 _ => {
                     let src = source_of(path);
                     let op = src.and_then(|s| s.choices.as_ref()).map(|c| c.op.as_str());
