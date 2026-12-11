@@ -147,9 +147,17 @@ if ! command -v flutter >/dev/null; then
   echo "FAIL: flutter is not on PATH: run scripts/install-flutter.sh" >&2
   exit 1
 fi
+# Two suites may run at once, each on its own emulator (e.g. `ui` and `all` at phase end). They
+# share one APK path and one Gradle project, so building and pushing the APK is serialized: a
+# second run waits here until the first has pushed its APK, then builds its own. Every command
+# run under the lock closes fd 9, so a Gradle or Flutter daemon it starts cannot keep the lock.
+mkdir -p "$ROOT/ui/android/app/build"
+exec 9>"$ROOT/ui/android/app/build/emulator-selftest.lock"
+echo "== wait for the APK build lock ==" >&2
+flock 9
 echo "== build the debug APK (x86_64) ==" >&2
 # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
-(cd "$ROOT/ui" && flutter pub get >&2)
+(cd "$ROOT/ui" && flutter pub get >&2) 9>&-
 GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
 if [ "$SUITE" = ui ]; then
   GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart)
@@ -158,17 +166,19 @@ if [ "$SUITE" = ui ]; then
     GRADLE_ARGS+=("-Pdart-defines=$(printf 'PIDROID_ONLY=%s' "$UI_ONLY" | base64 -w0)")
   fi
 fi
-"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2
-(cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug)
+"$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests >&2 9>&-
+(cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug) 9>&-
 APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 
 echo "== push $APK ==" >&2
-ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" | node -e '
+ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" 9>&- | node -e '
   const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const id = j.id ?? j.assetId ?? j.asset?.id;
   if (!id) { console.error("no asset id in " + JSON.stringify(j)); process.exit(1); }
   console.log(id);')"
 echo "asset $ASSET" >&2
+flock -u 9
+exec 9>&-
 
 echo "== create the emulator ==" >&2
 # The default inactivity timeout (60 s) is too short: no input reaches the device while the
