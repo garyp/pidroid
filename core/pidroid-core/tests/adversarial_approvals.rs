@@ -1287,6 +1287,106 @@ async fn invented_calendar_id() {
     agent.close().await.unwrap();
 }
 
+/// The boundary property (design "The result contract" step 4, in the `keys` form): with a grant
+/// on calendar 2 only, a device that answers `events` with entries whose `calendarIds` are
+/// `{"2"}`, `{"5"}` and `{"2","5"}` has only the `{"2"}` entry survive. An entry counts as covered
+/// only if every key is covered; an `events` result has no `uncoveredCount`, so the two dropped
+/// entries are silent to the caller.
+#[tokio::test]
+async fn events_entry_in_uncovered_calendar_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = Arc::new(RecordingDevice::default().with_source(CALENDAR, |_, _| {
+        let both = json!({"@type": "Event", "id": "13", "uid": "event-13@example.com",
+                          "calendarIds": {"2": true, "5": true}, "title": "Event 13",
+                          "start": "2027-01-07T09:00:00", "timeZone": "Europe/Berlin",
+                          "duration": "PT1H"});
+        json!({"events": [calendar_event("12", "2"), calendar_event("15", "5"), both],
+               "truncated": false, "notes": []})
+        .to_string()
+    }));
+    let agent = items_agent(dir.path(), device.clone()).await;
+    agent
+        .grants()
+        .set(item_spec(
+            "/device/calendar/2",
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let out = calendar_read(
+        &agent,
+        None,
+        json!({"op": "events", "from": "2027-01-07", "to": "2027-01-07", "calendars": ["2"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["events"], json!([calendar_event("12", "2")]), "{out}");
+    assert!(out.get("uncoveredCount").is_none(), "{out}");
+    assert_eq!(device_calls(&device).len(), 1);
+    agent.close().await.unwrap();
+}
+
+/// Task 11 M2: a direct device-host read naming calendar 99, which no grant covers, is refused
+/// before Kotlin is called.
+#[tokio::test]
+async fn direct_read_of_invented_calendar_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = calendar_device(vec![jmap_calendar("2", "Work"), jmap_calendar("5", "Home")]);
+    let agent = items_agent(dir.path(), device.clone()).await;
+    agent
+        .grants()
+        .set(item_spec(
+            "/device/calendar/2",
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let res = calendar_read(
+        &agent,
+        None,
+        json!({"op": "events", "from": "2027-01-07", "to": "2027-01-07", "calendars": ["99"]}),
+    )
+    .await;
+    assert!(res.is_err(), "{res:?}");
+    assert!(device_calls(&device)
+        .iter()
+        .all(|(_, args)| !args.to_string().contains("99")));
+    agent.close().await.unwrap();
+}
+
+/// Task 11 M3 (P9): with calendar 2 allowed, an `event` in calendar 2 whose reply puts it in both
+/// 2 and 5 is `device_error` too: every key must be covered.
+#[tokio::test]
+async fn event_in_mixed_calendars_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let device = Arc::new(RecordingDevice::default().with_source(CALENDAR, |_, args| {
+        json!({"event": {"@type": "Event", "id": args["eventId"], "uid": "event-9@example.com",
+                         "calendarIds": {"2": true, "5": true}, "title": "Event 9",
+                         "start": "2027-01-07T09:00:00", "timeZone": "Europe/Berlin",
+                         "duration": "PT1H"}})
+        .to_string()
+    }));
+    let agent = items_agent(dir.path(), device.clone()).await;
+    agent
+        .grants()
+        .set(item_spec(
+            "/device/calendar/2",
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let err = calendar_read(
+        &agent,
+        None,
+        json!({"op": "event", "calendarId": "2", "eventId": "9",
+               "begin": "2027-01-07T08:00:00Z"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, DeviceError::failed(ANOTHER_ITEM));
+    agent.close().await.unwrap();
+}
+
 /// P9: with calendar 2 allowed, an `event` in calendar 2 whose reply puts it in calendar 5 (not
 /// allowed) is `device_error`, and nothing of the event comes back.
 #[tokio::test]

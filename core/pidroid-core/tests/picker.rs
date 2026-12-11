@@ -680,6 +680,34 @@ async fn empty_intersection_none_allowed() {
     close(agent).await;
 }
 
+/// Task 2 m2: only a request whose `askArg` is `true` (P7) may skip its card when no listed item
+/// is left to pick. With every listed item covered, an `items` request (no `askArg`) naming 99,
+/// which Kotlin never listed, has a picker that would be `NoneAllowed`: it ends `none_allowed`;
+/// the gate never answers `allow` for it, files no card, and makes no lease. A `list` with `ask`
+/// false and all covered just runs on the grants, as before.
+#[tokio::test]
+async fn no_ask_arg_none_allowed_never_covered() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
+    for id in ["1", "2", "3", "4"] {
+        allow_item(&agent, id, GrantScope::Always);
+    }
+    let v = gate(&agent, "t1", json!([items(&["99"])])).await;
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    assert_eq!(
+        v["detail"],
+        r#"DeviceError {"code":"none_allowed","items":["99"]}"#
+    );
+    assert!(v.get("lease").is_none(), "{v}");
+    assert!(pending(&agent).is_empty());
+    let v = gate(&agent, "t2", json!([ask_list(false)])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    assert!(pending(&agent).is_empty());
+    assert!(calls(&device).iter().all(|(op, _)| op == "list"));
+    close(agent).await;
+}
+
 /// A `list` reply failing `test-items/list.json` fails `device_error`, with no card.
 #[tokio::test]
 async fn bad_list_reply() {
