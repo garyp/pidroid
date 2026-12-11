@@ -682,9 +682,9 @@ class PidroidHostApi {
   }
 
   /// Shows Android's dialog for runtime permission [name] (`RequestPermission`, Settings →
-  /// Device access, after PiDroid's disclosure): `granted`, `denied`, or `blocked` when denied
-  /// and Android will not ask again (`shouldShowRequestPermissionRationale` is false after the
-  /// request). Fails `host` with `Unknown permission.` for a name the manifest does not request.
+  /// Device access, after PiDroid's disclosure): `granted`, `denied`, or `blocked` when it was
+  /// denied again after an earlier denial (`shouldShowRequestPermissionRationale` was true before the
+  /// request and is false after it: Android will not ask again). Fails `host` with `Unknown permission.` for a name the manifest does not request.
   Future<String> requestPermission(String name) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.pidroid.PidroidHostApi.requestPermission$pigeonVar_messageChannelSuffix';
     final pigeonVar_channel = BasicMessageChannel<Object?>(

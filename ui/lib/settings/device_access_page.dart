@@ -16,7 +16,8 @@ import 'settings_page.dart';
 /// declarations). Each row shows the source's title and Android's state, read from [host] when
 /// the page opens and each time the app resumes (the user may have changed it in Android's
 /// settings). **Turn on** shows the declaration's disclosure first and asks Android only after
-/// **Continue**; once Android will not ask again, the row says so and offers Android's settings.
+/// **Continue**; once Android has denied it twice, the row suggests Android's settings beside **Turn on**,
+/// which stays: if Android will not ask, its answer is immediate and nothing is lost.
 /// There is no in-app "turn off": an On row offers **Android settings**. The row links to the
 /// source's grants (Settings → Permissions at its path) and notes that what the agent reads is
 /// kept. Holds the overlay shield ([CardShield]) while open: it turns a permission on.
@@ -85,8 +86,10 @@ class _DeviceAccessPageState extends State<DeviceAccessPage> {
     }
   }
 
-  /// Reads each source's permission from Android again.
-  Future<void> _readGranted() async {
+  /// Reads each source's permission from Android again. A fresh read drops the page's old error line
+  /// ([clearError]); the read after a request keeps that request's own error.
+  Future<void> _readGranted({bool clearError = true}) async {
+    if (clearError && _error != null && mounted) setState(() => _error = null);
     for (final s in _sources ?? const <UiDeviceSource>[]) {
       try {
         final granted = await widget.host.permissionGranted(s.permission);
@@ -119,8 +122,11 @@ class _DeviceAccessPageState extends State<DeviceAccessPage> {
         ],
       ),
     );
-    if (go != true || !mounted || !_busy.add(s.permission)) return;
-    setState(() => _error = null);
+    if (go != true || !mounted || _busy.contains(s.permission)) return;
+    setState(() {
+      _busy.add(s.permission);
+      _error = null;
+    });
     try {
       final answer = await widget.host.requestPermission(s.permission);
       if (!mounted) return;
@@ -130,9 +136,9 @@ class _DeviceAccessPageState extends State<DeviceAccessPage> {
     } on HostError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
-      _busy.remove(s.permission);
+      if (mounted) setState(() => _busy.remove(s.permission));
     }
-    await _readGranted();
+    await _readGranted(clearError: false);
   }
 
   Future<void> _openSettings() async {
@@ -185,8 +191,8 @@ class _DeviceAccessPageState extends State<DeviceAccessPage> {
             if (blocked) ...[
               const SizedBox(height: 4),
               Text(
-                'Android will not ask again. Turn on ${s.title} for PiDroid in '
-                "Android's settings.",
+                'Android did not turn this on. If Turn on does nothing, turn on '
+                "${s.title} for PiDroid in Android's settings.",
               ),
             ],
             Wrap(
@@ -206,13 +212,15 @@ class _DeviceAccessPageState extends State<DeviceAccessPage> {
                   ),
                   child: Text('Permissions for ${s.title}'),
                 ),
-                if (granted == true || blocked)
+                if (granted == true)
                   settings
-                else if (granted == false)
+                else if (granted == false) ...[
+                  if (blocked) settings,
                   FilledButton(
                     onPressed: busy ? null : () => _turnOn(s),
                     child: const Text('Turn on'),
                   ),
+                ],
               ],
             ),
             Text(

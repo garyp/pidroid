@@ -26,10 +26,15 @@ class HostChannelPermissionTest {
     }
 
     @Test
-    fun answerIsBlockedOnlyWhenAndroidWillNotAskAgain() {
-        assertEquals("granted", HostChannel.permissionAnswer(granted = true, showRationale = false))
-        assertEquals("granted", HostChannel.permissionAnswer(granted = true, showRationale = true))
-        assertEquals("denied", HostChannel.permissionAnswer(granted = false, showRationale = true))
-        assertEquals("blocked", HostChannel.permissionAnswer(granted = false, showRationale = false))
+    fun answerIsBlockedOnlyAfterASecondDenial() {
+        assertEquals("granted", HostChannel.permissionAnswer(granted = true, rationaleBefore = false, rationaleAfter = false))
+        assertEquals("granted", HostChannel.permissionAnswer(granted = true, rationaleBefore = true, rationaleAfter = false))
+        // The first denial: no rationale before, one after.
+        assertEquals("denied", HostChannel.permissionAnswer(granted = false, rationaleBefore = false, rationaleAfter = true))
+        // A first dialog swiped away: no rationale before or after. Android may well ask again.
+        assertEquals("denied", HostChannel.permissionAnswer(granted = false, rationaleBefore = false, rationaleAfter = false))
+        // Denied once before and denied again: Android will not ask again.
+        assertEquals("blocked", HostChannel.permissionAnswer(granted = false, rationaleBefore = true, rationaleAfter = false))
+        assertEquals("denied", HostChannel.permissionAnswer(granted = false, rationaleBefore = true, rationaleAfter = true))
     }
 }

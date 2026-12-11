@@ -100,7 +100,7 @@ abstract interface class Host {
   Future<bool> permissionGranted(String name);
 
   /// Shows Android's dialog for runtime permission [name] (Settings → Device access, only after
-  /// PiDroid's disclosure): `granted`, `denied`, or `blocked` when Android will not ask again.
+  /// PiDroid's disclosure): `granted`, `denied`, or `blocked` when it was denied again after an earlier denial (Android will not ask again).
   /// Throws [HostError] (`Unknown permission.` for a name the app does not request).
   Future<String> requestPermission(String name);
 

@@ -92,6 +92,9 @@ class HostChannel(
     /** The permission [pendingPermission] asked for: its answer needs the rationale flag after. */
     private var pendingPermissionName: String? = null
 
+    /** `shouldShowRequestPermissionRationale` for [pendingPermissionName] before its dialog was launched. */
+    private var pendingRationaleBefore = false
+
     /** Guards [exportTarget], read on the task queue and written on the main thread. */
     private val lock = Any()
 
@@ -362,6 +365,7 @@ class HostChannel(
             return callback(Result.failure(e))
         }
         if (pendingPermission != null) return callback(Result.failure(failure(PERMISSION_DIALOG_OPEN)))
+        val rationaleBefore = activity.shouldShowRequestPermissionRationale(name)
         try {
             askPermission.launch(name)
         } catch (e: RuntimeException) {
@@ -370,12 +374,14 @@ class HostChannel(
         }
         pendingPermission = callback
         pendingPermissionName = name
+        pendingRationaleBefore = rationaleBefore
     }
 
     /** `RequestPermission`'s answer to [requestPermission]. */
     fun onPermissionAnswer(granted: Boolean) {
         val callback = pendingPermission
         val name = pendingPermissionName
+        val rationaleBefore = pendingRationaleBefore
         pendingPermission = null
         pendingPermissionName = null
         if (callback == null || name == null) {
@@ -383,7 +389,7 @@ class HostChannel(
             Log.i(TAG, "host: a permission answer with no caller, dropped")
             return
         }
-        callback(Result.success(permissionAnswer(granted, activity.shouldShowRequestPermissionRationale(name))))
+        callback(Result.success(permissionAnswer(granted, rationaleBefore, activity.shouldShowRequestPermissionRationale(name))))
     }
 
     /** Android's settings screen for PiDroid, where a permission is turned on or off. */
@@ -609,14 +615,15 @@ class HostChannel(
         fun isRequested(requested: Array<String>?, name: String): Boolean = requested?.contains(name) == true
 
         /**
-         * [requestPermission]'s answer: `granted`; `denied` while Android would still ask
-         * ([showRationale], `shouldShowRequestPermissionRationale` after the request); else
-         * `blocked`, Android will not ask again.
+         * [requestPermission]'s answer: `granted`; `blocked` only when Android would have shown its rationale
+         * before the dialog ([rationaleBefore]: the user had denied once) and no longer does after it
+         * ([rationaleAfter]): the second denial, after which Android will not ask again; else `denied`. A first
+         * dialog that was dismissed has no rationale before or after, so it is `denied`, never `blocked`.
          */
-        fun permissionAnswer(granted: Boolean, showRationale: Boolean): String = when {
+        fun permissionAnswer(granted: Boolean, rationaleBefore: Boolean, rationaleAfter: Boolean): String = when {
             granted -> "granted"
-            showRationale -> "denied"
-            else -> "blocked"
+            rationaleBefore && !rationaleAfter -> "blocked"
+            else -> "denied"
         }
 
         private const val TAG = "Pidroid"

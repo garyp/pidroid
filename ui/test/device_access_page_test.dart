@@ -100,8 +100,8 @@ void main() {
     expect(find.text('Android settings'), findsOneWidget);
   });
 
-  // P21: Android will not ask again (denied, no rationale): the row says so and offers
-  // Android's settings instead.
+  // P21, final review (Task 10 M1, minor 3): Android has denied it twice (`blocked`): the row
+  // offers Android's settings beside Turn on, which stays, and does not claim Android will never ask.
   testWidgets('blocked_offers_settings', (tester) async {
     final gateway = FakeGateway();
     final host = FakeHost()..nextPermissionAnswer = 'blocked';
@@ -112,12 +112,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        "Android will not ask again. Turn on Calendar for PiDroid in Android's settings.",
+        'Android did not turn this on. If Turn on does nothing, turn on Calendar for PiDroid '
+        "in Android's settings.",
       ),
       findsOneWidget,
     );
     expect(find.text('Android permission: Off'), findsOneWidget);
-    expect(find.text('Turn on'), findsNothing);
+    expect(find.text('Turn on'), findsOneWidget);
+    expect(find.text('Android settings'), findsOneWidget);
+    expect(find.textContaining('will not ask'), findsNothing);
+    // Turn on still asks Android (which answers at once if it will not show the dialog).
+    await tester.tap(find.text('Turn on'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(
+      host.calls.where((c) => c.startsWith('requestPermission')).length,
+      2,
+    );
     await tester.tap(find.text('Android settings'));
     await tester.pumpAndSettle();
     expect(host.calls, contains('openAppSettings'));
@@ -126,7 +138,7 @@ void main() {
     pauseAndResume(tester);
     await tester.pumpAndSettle();
     expect(find.text('Android permission: On'), findsOneWidget);
-    expect(find.textContaining('will not ask again'), findsNothing);
+    expect(find.textContaining('Android did not turn this on'), findsNothing);
   });
 
   // A plain denial keeps the row Off with Turn on, and no blocked line.
@@ -140,7 +152,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Android permission: Off'), findsOneWidget);
     expect(find.text('Turn on'), findsOneWidget);
-    expect(find.textContaining('will not ask again'), findsNothing);
+    expect(find.textContaining('Android did not turn this on'), findsNothing);
+    expect(find.text('Android settings'), findsNothing);
   });
 
   // P22: the row links to the source's grants: Settings → Permissions filtered to its path.
@@ -231,5 +244,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Unknown permission.'), findsOneWidget);
     expect(find.text('Android permission: Off'), findsOneWidget);
+  });
+
+  // Task 10 M3: a stale error line goes when the page reads Android's state again.
+  testWidgets('resume_clears_error', (tester) async {
+    final host = FakeHost()
+      ..permissionError = const HostError('Unknown permission.', code: 'host');
+    await pumpDeviceAccess(tester, FakeGateway(), host);
+    await tester.tap(find.text('Turn on'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unknown permission.'), findsOneWidget);
+    pauseAndResume(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('Unknown permission.'), findsNothing);
   });
 }
