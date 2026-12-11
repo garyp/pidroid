@@ -145,7 +145,7 @@ async fn notify_tool_passes_its_conversation() {
     );
     let results = tool_results(&agent).await;
     // The tool returns the op's value as data (B47).
-    assert_eq!(results.last().unwrap(), r#"{"shown":"activity"}"#);
+    assert_eq!(results.last().unwrap(), "{\n \"shown\": \"activity\"\n}");
     within("close", agent.close()).await.unwrap();
 }
 
@@ -187,7 +187,7 @@ async fn share_asks_with_args_on_card() {
     assert_eq!(args["name"], "a.txt");
     assert_eq!(args.as_object().unwrap().len(), 3, "{args}");
     let results = tool_results(&agent).await;
-    assert_eq!(results.last().unwrap(), r#"{"shown":"activity"}"#);
+    assert_eq!(results.last().unwrap(), "{\n \"shown\": \"activity\"\n}");
     // The lease ended with the call.
     let again = run(
         &agent,

@@ -14,15 +14,22 @@ import { DeviceError } from "./pidroid/device.ts";
 /**
  * The JSON text of `value` for the model. With `listPointer` (a list op's, `DeviceOp.listPointer`) naming an array in
  * `value`, each entry of that array is on its own line, and the keys on the way to it come after their siblings; it
- * is still the JSON of `value` (`JSON.parse` gives it back). Durable keeps whole lines when it cuts a tool's output for
+ * is still the JSON of `value` (`JSON.parse` gives it back). Anything else is `JSON.stringify(value, null, 1)`, one property
+ * or array element a line, so a single large value (a meeting with 600 participants) keeps whole lines of content
+ * when Durable cuts it, not only the frame (final review I2). Durable keeps whole lines when it cuts a tool's output for
  * the model (`outputLimits`; chord `boundOutput` cuts inside a line only when no newline comes before the limit, and
  * the untrusted frame ends in one), so a cut list keeps its first whole entries and the fields beside the list
- * (`truncated`, `notes`) come before it. Without a pointer, or when it names no array, `JSON.stringify(value)`.
+ * (`truncated`, `notes`) come before it. It is still the JSON of `value` either way.
  */
 export function modelJson(value: JsonValue, listPointer?: string): string {
-  if (listPointer === undefined || !listPointer.startsWith("/")) return JSON.stringify(value);
+  if (listPointer === undefined || !listPointer.startsWith("/")) return lines(value);
   const tokens = listPointer.slice(1).split("/").map(t => t.replace(/~1/g, "/").replace(/~0/g, "~"));
-  return listed(value, tokens) ?? JSON.stringify(value);
+  return listed(value, tokens) ?? lines(value);
+}
+
+/** `value` with a line to each property and array element (`undefined` stays `undefined`, as `JSON.stringify` gives it). */
+function lines(value: JsonValue): string {
+  return JSON.stringify(value, null, 1);
 }
 
 /** `value` with the array at `tokens` one entry a line and each key on the way last; `undefined` if none is there. */

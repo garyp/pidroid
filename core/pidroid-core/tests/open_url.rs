@@ -332,7 +332,7 @@ async fn tool_open_url_card() {
         .await
         .unwrap();
     let results: Vec<String> = serde_json::from_str(&results).unwrap();
-    assert_eq!(results.last().unwrap(), r#"{"shown":"activity"}"#);
+    assert_eq!(results.last().unwrap(), "{\n \"shown\": \"activity\"\n}");
     stop(app).await;
 }
 

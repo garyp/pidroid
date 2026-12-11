@@ -307,7 +307,7 @@ function assertErrorResult(result, data) {
   assert.equal(result.isError, true);
   assert.deepEqual(result.structuredOutput, { error: data });
   assert.deepEqual(Object.keys(result.structuredOutput), ["error"]);
-  assert.deepEqual(result.output, [{ type: "text", text: JSON.stringify({ error: data }) }]);
+  assert.deepEqual(result.output, [{ type: "text", text: JSON.stringify({ error: data }, null, 1) }]);
   assert.equal(result.details, undefined);
 }
 
@@ -315,7 +315,7 @@ test("share returns structured shown", async () => {
   const calls = deviceHost(() => ({ shown: "activity" }));
   const r = await runTool("share", { text: "hi", title: "T" });
   assert.deepEqual(r.structuredOutput, { shown: "activity" });
-  assert.equal(r.output[0].text, '{"shown":"activity"}');
+  assert.equal(r.output[0].text, '{\n "shown": "activity"\n}');
   assert.equal(r.output.length, 1);
   assert.notEqual(r.isError, true);
   assert.deepEqual(r.details, { shown: "activity" });
@@ -334,7 +334,7 @@ test("notify rate limit is data", async () => {
   deviceHost(() => ({ shown: "notification" }));
   const ok = await runTool("notify", { title: "Done", text: "x" });
   assert.deepEqual(ok.structuredOutput, { shown: "notification" });
-  assert.equal(ok.output[0].text, '{"shown":"notification"}');
+  assert.equal(ok.output[0].text, '{\n "shown": "notification"\n}');
   const limit = { code: "rate_limited", source: "/device/notify", retryAfterMs: 1200 };
   refusingHost(limit);
   assertErrorResult(await runTool("notify", { title: "Done", text: "x" }), limit);
@@ -418,11 +418,13 @@ test("structured output validates against toolSchema", async () => {
 
 test("modelJson puts a list one entry a line", () => {
   const value = { a: 1, page: { items: [{ x: 1 }, { y: [2, 3] }], more: false }, b: "z" };
-  // No pointer, or one naming no array: plain JSON.
-  assert.equal(m.modelJson(value), JSON.stringify(value));
-  assert.equal(m.modelJson(value, "/a"), JSON.stringify(value));
-  assert.equal(m.modelJson(value, "/missing"), JSON.stringify(value));
-  assert.equal(m.modelJson([1, 2], "/0"), "[1,2]");
+  // No pointer, or one naming no array: a line to each property and element (final review I2).
+  const flat = JSON.stringify(value, null, 1);
+  assert.equal(m.modelJson(value), flat);
+  assert.equal(m.modelJson(value, "/a"), flat);
+  assert.equal(m.modelJson(value, "/missing"), flat);
+  assert.deepEqual(JSON.parse(flat), value);
+  assert.equal(m.modelJson([1, 2], "/0"), "[\n 1,\n 2\n]");
   // A nested list: each entry a line, the keys on the way after their siblings; it parses back to the value.
   const text = m.modelJson(value, "/page/items");
   assert.equal(text, '{"a":1,"b":"z","page":{"more":false,"items":[\n{"x":1},\n{"y":[2,3]}\n]}}');

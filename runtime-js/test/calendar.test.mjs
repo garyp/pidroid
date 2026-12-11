@@ -296,7 +296,7 @@ test("output is the JSON of structuredOutput", async () => {
     const said = result.output[1].text;
     assert.deepEqual(JSON.parse(said), value, name);
     const key = { calendar_list: "calendars", calendar_event: undefined }[name] ?? "events";
-    assert.equal(said, name === "calendar_event" ? JSON.stringify(value) : listText(value, key), name);
+    assert.equal(said, name === "calendar_event" ? JSON.stringify(value, null, 1) : listText(value, key), name);
     if (name !== "calendar_event") {
       const entries = value[key];
       assert.equal(said.split("\n").length, entries.length + 2, `${name}: a line per entry`);
@@ -350,11 +350,11 @@ test("error is data", async () => {
   const result = settledOf(settled, "calendar_events");
   assert.equal(result.isError, true);
   assert.deepEqual(result.structuredOutput, { error: off });
-  assert.deepEqual(result.output.slice(1), [text(JSON.stringify({ error: off }))]);
+  assert.deepEqual(result.output.slice(1), [text(JSON.stringify({ error: off }, null, 1))]);
   assert.deepEqual(Object.keys(result.details), ["_pidroid"], "no count on an error");
   const content = results.get("calendar_events");
   assert.equal(content.isError, true);
-  assert.deepEqual(content.content, [text(m.UNTRUSTED_FRAME("calendar_events")), text(JSON.stringify({ error: off }))]);
+  assert.deepEqual(content.content, [text(m.UNTRUSTED_FRAME("calendar_events")), text(JSON.stringify({ error: off }, null, 1))]);
   // Any other host failure is not data: Durable reports the throw.
   calendarHost(() => {
     throw new Error("BadHandle: unknown host function device_read");
@@ -406,6 +406,42 @@ test("huge_result_framed_and_cut", async () => {
   const cm = await turn([["codemode", { code: script }]], { codemode: true });
   const said = cm.results.get("codemode").content.map(b => b.text ?? "").join("");
   assert.match(said, /got 300 events, 6000000 characters/);
+  useHost({});
+});
+
+test("huge_event_keeps_whole_lines_of_content", async () => {
+  // Final review I2: one event with 600 participants is over Durable's 64 KiB cut as one line; as lines, the model keeps
+  // whole lines of content after the frame, not only the frame.
+  const participants = Object.fromEntries(
+    Array.from({ length: 600 }, (_, i) => [
+      `p${i}`,
+      {
+        "@type": "Participant",
+        name: `Guest ${i} ${"n".repeat(60)}`,
+        email: `guest${i}@example.com`,
+        roles: { attendee: true },
+        participationStatus: "needs-action",
+      },
+    ]),
+  );
+  const value = { event: { ...mapped.timed_berlin, participants } };
+  assert.ok(JSON.stringify(value).length > 65536);
+  calendarHost(() => value);
+  const { results, settled } = await turn([["calendar_event", SAMPLES.calendar_event.args]]);
+  const content = results.get("calendar_event").content;
+  const frame = m.UNTRUSTED_FRAME("calendar_event");
+  assert.equal(countFrames(content), 1);
+  assert.ok(Buffer.byteLength(content[0].text) <= 65536, `${Buffer.byteLength(content[0].text)} bytes kept`);
+  const kept = content[0].text.slice(frame.length);
+  assert.ok(kept.length > 1000, `only ${kept.length} characters after the frame`);
+  assert.match(kept, /"title": /);
+  assert.match(kept, /"utcStart": /);
+  assert.match(kept, /"guest0@example.com"/);
+  assert.match(kept, /"p1": \{/);
+  assert.doesNotMatch(kept, /"guest599@example.com"/);
+  assert.match(content.map(b => b.text ?? "").join(""), /Output truncated/);
+  // Programs get it whole, and the full text parses back to the value.
+  assert.deepEqual(settledOf(settled, "calendar_event").structuredOutput, value);
   useHost({});
 });
 
