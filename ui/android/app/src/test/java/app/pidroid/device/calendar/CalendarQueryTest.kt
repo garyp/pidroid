@@ -119,6 +119,17 @@ class CalendarQueryTest {
         assertThrows(IllegalArgumentException::class.java) { CalendarQuery.eventSelection("4", "") }
     }
 
+    /** Ruling 27: the `Z` suffix of an `event` `begin` (the occurrence's `utcStart`) is that instant, in any zone. */
+    @Test
+    fun begin_with_z_is_that_instant_in_any_zone() {
+        val want = Instant.parse("2027-01-14T08:00:00Z")
+        for (zone in listOf(berlin, auckland, ZoneId.of("UTC"), ZoneId.of("America/Los_Angeles"))) {
+            assertEquals("$zone", want, CalendarQuery.instant("2027-01-14T08:00:00Z", zone))
+        }
+        // Without it the same text is local to the zone, so the suffix is what fixes the instant.
+        assertEquals(Instant.parse("2027-01-14T07:00:00Z"), CalendarQuery.instant("2027-01-14T08:00:00", berlin))
+    }
+
     /** Task 8 review m3, m4: why `event` found nothing, from the calendar's state (id → visible to sync_events). */
     @Test
     fun no_event_explains() {

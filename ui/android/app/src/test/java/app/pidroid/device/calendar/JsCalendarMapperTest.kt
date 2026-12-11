@@ -414,6 +414,17 @@ class JsCalendarMapperTest {
             emptyList(), emptyList(), emptyList(), exclude,
         )
 
+    /** Ruling 27: `utcStart` and `utcEnd` end in `Z`, whatever zone the event is in, and `begin` takes them back. */
+    @Test
+    fun utc_times_end_in_z() {
+        for (zone in listOf("Europe/Berlin", "America/New_York", "Pacific/Auckland", "UTC")) {
+            val e = event("2027-01-07T09:00", "2027-01-07T10:00", zone)
+            assertEquals(zone, true, (e["utcStart"] as String).endsWith("Z"))
+            assertEquals(zone, true, (e["utcEnd"] as String).endsWith("Z"))
+            assertEquals(zone, "2027-01-07T09:00:00Z", (e["utcStart"] as String))
+        }
+    }
+
     @Test
     fun all_day_same_date_in_both_zones() {
         val saved = TimeZone.getDefault()

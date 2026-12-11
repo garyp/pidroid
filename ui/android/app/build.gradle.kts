@@ -269,6 +269,11 @@ dependencies {
     // Dispatchers.Main for the client's callbacks (owner approval 2026-12-08).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")
+    if (!robolectric) {
+        // The real org.json for the plain unit tests, whose android.jar `org.json` is a throwing stub (owner approval
+        // 2026-12-11, replacing the hand-written JsonText reader). Not on the Robolectric classpath, which has Android's own.
+        testImplementation("org.json:json:20260814")
+    }
     if (robolectric) {
         // Robolectric tests only (owner approval 2026-12-11); 4.18.1 is the newest stable and runs API 24-37.
         testImplementation("org.robolectric:robolectric:4.18.1")

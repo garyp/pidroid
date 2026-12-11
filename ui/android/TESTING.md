@@ -12,8 +12,11 @@ Three kinds of test cover `ui/android/app`. Use the first one that can check the
 
 ## Plain unit tests
 
-- They run against `android.jar`'s stubs. Any Android call throws `Stub!`, and that includes `org.json`. Read JSON
-  with `app.pidroid.JsonText` and write it with `JsonOut`.
+- They run against `android.jar`'s stubs. Any Android call throws `Stub!`, and that includes `org.json` as the
+  platform has it. The plain tests get the real `org.json:json` from `testImplementation` (not on the Robolectric
+  classpath, which has Android's own), so read JSON with `JSONObject` and `JSONArray`, and write it with `JsonOut` or
+  `JSONObject`. The compile classpath sees `android.jar`'s older `JSONObject` first, so call only methods that exist
+  there (`keys()`, not `keySet()`).
 - Robolectric is not on their classpath. To check:
   `./gradlew -q :app:dependencies --configuration debugUnitTestRuntimeClasspath | grep -c robolectric` prints `0`.
 - Their working directory is `ui/android/app`. Repository files are at `../../../`, for example

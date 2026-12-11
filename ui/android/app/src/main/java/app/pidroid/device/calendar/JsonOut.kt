@@ -8,7 +8,7 @@ package app.pidroid.device.calendar
  * the golden `mapped.json` (P18, H17); `org.json` is not available in JVM tests (6a P22).
  *
  * It is not the reply's serializer: the handler sends `JSONObject`, whose text differs (it
- * writes `/` as `\/`, U+2028 as ` `, keys unsorted). A size limit on the reply counts that
+ * writes `/` as `\/`, U+2028 as `\u2028` (the escape), keys unsorted). A size limit on the reply counts that
  * text, not this one (preflight H14).
  */
 object JsonOut {
