@@ -96,13 +96,17 @@ All adopted by the controller (pre-flight scan, 43 rows, in `preflight.md`).
 22. **Task 10: the Dart permission trio and the Kotlin permission check** ruling against P21's blocked rule: recorded as M1 below; a persisted "asked once" flag was not built.
 23. **Task 12: J51–J53 stay three journeys** despite the owner's lean-device guidance: each covers a path only a real device has (the system dialog; the picker card with a real provider and a grant; grant reuse and event detail). Cost if wrong: about 3–5 extra minutes per `ui` run.
 24. **Owner credits (2026-12-11):** routine work on a cheaper model; Task 13 restarted on it; the final whole-branch review stays on the higher model unless the owner says otherwise.
+25. **Task 13: no full `ui` rerun, `UI_ONLY` subsets instead** (owner direction after the first `ui` run failed at J51), then **reversed to one full run** because the subsets hit hidden order dependencies (below). The full run passed 44 of 44 and is the recorded `ui` result. Cost if wrong: one more 19-minute run.
+26. **Owner request: run `ui` and `all` in parallel**; controller commit 613b923 puts a `flock` around the APK build and push so two suites can share a checkout, each on its own emulator. The `ui` calendar-permission reset (the emulator starts with Calendar granted, so J51 saw `On`) is in `scripts/emulator-selftest.sh`, committed with Task 13.
+27. **Cannot-verify (Task 12 to 13): J53's `begin` is the `utcStart` the search returned, which ends in `Z`.** J53 passed, but the `Z` suffix itself was not seen in any log line (the test checks only that `utcStart` starts with `2027-01-14` and passes it through unchanged). Not shown directly; an assertion on the suffix is a fix-wave item.
 
 ## 4. Owner decisions recorded in the ledger (2026-12-11)
 
 - ical4j docs not needed; P1 stands.
 - Robolectric as its own test kind, a lean device suite, plain JVM tests with no Android or Robolectric; Task 8b built it (Robolectric from `gcp.mirrors.maven.org`, which has the runtime jars; Maven Central answered 429 on the 165 MB jar).
 - `org.json:json` approved as a `testImplementation` for plain unit tests, replacing the hand-written `JsonText` reader (Task 8b M4): final fix wave.
-- Sites granted: `android.googlesource.com`, `robolectric.org`.
+- Sites granted: `android.googlesource.com`, `robolectric.org`. `robolectric.org` was granted by the owner (environment allowlist updated 2026-12-11); the ledger line recording it was written before the approval, so it stays as granted.
+- Sites granted earlier: `www.rfc-editor.org` and `datatracker.ietf.org` (the RFC 8984 and JSCalendar-bis lookups, P35).
 - Charts (below, under Next after 6b).
 
 ## 5. Deferred review minors
@@ -160,4 +164,5 @@ In the owner's order, from the ledger:
 1. **A2UI calls made from code mode render nothing** (seen on the owner's phone; the same calls made directly by the agent render). First item after 6b, before profiles, with systematic debugging. Fix the bug and make a UI call that renders nothing report an error to the agent (today it gets a normal-looking result).
 2. **Bug report from a conversation**: the whole conversation as unmodified raw data, not the current Markdown export.
 3. **Interactive charts.** The agent drew a PNG with sliders and redrew it on submit; the owner wants sliders to change the math behind the curve with no agent turn. Controller proposal: a `Chart` catalog component plus a renderer-side formula function (A2UI 1.0 `@call` property bindings, a2ui.org concepts/actions-and-functions); agent functions (`callAgentFunction` into code-mode JS) later for math beyond one formula. Check first that `a2ui_flutter` 0.6.0 and `a2ui_core` 0.10.0 support custom catalog functions, and the upstream A2UI and GenUI catalogs for a chart. Design question open with the owner: the catalog `Chart` component versus foundational primitives.
+5. **Hidden order dependencies among the `ui` journeys**, to be made explicit before `ui` is sharded across emulators: `set_key_boots` stores the key every later conversation needs; `budget_limit_and_count` needs at least 20 model requests from earlier journeys; `export_restore` needs `instructions_saved_and_reach_model` (instructions `Be brief.`), `conversations_manage` (the `Garden plans` conversation) and `provider_custom_keyless` (the `lan` provider); `conversations_manage` needs the conversations earlier journeys made; J53 relies on J52's grant and seeded calendars. Subset runs (`UI_ONLY`) failed on exactly these in Task 13.
 4. Backlog items named above: MCP and `web_fetch` single-line outputs over the generic cut; one entry over about 64 KiB reaching the model as nothing; the final review's fix wave (section 5).
