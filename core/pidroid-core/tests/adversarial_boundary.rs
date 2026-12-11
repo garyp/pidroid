@@ -396,6 +396,7 @@ fn every_capability(
             "/device/notify" => json!({"op": "post", "title": "t", "text": "x"}),
             "/device/open" => json!({"op": "open", "url": "https://example.com/"}),
             "/device/test-items" => json!({"op": "items", "items": ["1"]}),
+            "/device/calendar" => json!({"op": "list"}),
             other => panic!("every_capability has no request for source {other}"),
         };
         let r = Request::device(&src.path, args).unwrap();
