@@ -22,12 +22,15 @@
         "detail": "/group",
         "preselect": { "/visible": true },
         "title": "Items it may read",
-        "maxPick": 5
+        "maxPick": 5,
+        "askArg": "ask"
       },
       "ops": {
         "list": {
           "verb": "read",
-          "args": {},
+          "args": {
+            "ask": { "kind": "bool", "default": false }
+          },
           "resource": "items",
           "card": { "line": "read test items", "fields": [] },
           "result": {

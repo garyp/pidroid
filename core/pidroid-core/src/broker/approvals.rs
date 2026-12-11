@@ -332,6 +332,17 @@ enum Planned {
     NoneAllowed(Vec<String>),
 }
 
+/// What the gate's choices call found for one request ([`Broker::gate_pickers`]).
+pub(crate) enum GatePick {
+    /// No choices call: not a request on a source with choices that would file a new card.
+    None,
+    /// The picker its new card carries.
+    Card(Picker),
+    /// A request whose `askArg` is `true` with no listed item left to pick (P7): it runs on
+    /// the covered items with no card.
+    Covered,
+}
+
 /// What [`Broker::file_approval`] did for one request of a live tool call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Filed {
@@ -408,10 +419,11 @@ impl Broker {
     }
 
     /// [`Broker::gate`] with the pickers `broker_check` listed for its requests
-    /// ([`Broker::gate_pickers`]): `pickers[i]` is the card picker of `reqs[i]`. A request on a
-    /// source with choices that would ask with no picker is refused `Required` (a card without
-    /// its picker could not be answered), and one whose earlier pick left none of its items
-    /// is denied by default.
+    /// ([`Broker::gate_pickers`]): `pickers[i]` is what the choices call found for `reqs[i]`. A
+    /// request on a source with choices that would ask with no picker is refused `Required` (a
+    /// card without its picker could not be answered), unless its choices call found every
+    /// listed item covered for an `askArg` request ([`GatePick::Covered`], P7): it runs. One
+    /// whose earlier pick left none of its items is denied by default.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_with(
         &self,
@@ -421,7 +433,7 @@ impl Broker {
         tool: &str,
         reqs: &[Request],
         agent_says: Option<String>,
-        pickers: &[Option<Picker>],
+        pickers: &[GatePick],
     ) -> Result<GateVerdict, PolicyError> {
         let at = Attribution {
             conversation: conversation.map(str::to_owned),
@@ -442,9 +454,14 @@ impl Broker {
             let mut plans: Vec<(&Request, Planned, Option<&Picker>)> = Vec::new();
             for (i, req) in reqs.iter().enumerate() {
                 let plan = self.plan_request(tx, task_id, req, None, thread)?;
-                let picker = pickers.get(i).and_then(Option::as_ref);
+                let pick = pickers.get(i).unwrap_or(&GatePick::None);
+                let picker = match pick {
+                    GatePick::Card(p) => Some(p),
+                    GatePick::None | GatePick::Covered => None,
+                };
                 match plan {
                     Planned::Runs => {}
+                    Planned::New { .. } if matches!(pick, GatePick::Covered) => {}
                     Planned::Denied(reason) => {
                         return Ok(Outcome::Refused {
                             request: req.clone(),
@@ -1607,21 +1624,22 @@ impl Broker {
     }
 
     /// The card pickers of a gate's requests (P9; design "When it appears"): for each request on
-    /// a source with choices that would file a new card, its picker ([`Broker::picker_for`],
-    /// the choices call to Kotlin), made before the gate's transaction; `None` for every other
-    /// request. The inner `Err` is the typed error that ends the call with no card: Android's
-    /// permission off, an empty or broken list, or (after this call's pick left out every item
-    /// a request names) `none_allowed`. Blocks: `broker_check` runs on the blocking pool.
+    /// a source with choices that would file a new card, its picker
+    /// ([`Broker::picker_or_covered`], the choices call to Kotlin), made before the gate's
+    /// transaction, or [`GatePick::Covered`] for an `askArg` request with nothing left to pick;
+    /// [`GatePick::None`] for every other request. The inner `Err` is the typed error that
+    /// ends the call with no card: Android's permission off, an empty or broken list, or (after
+    /// this call's pick left out every item a request names) `none_allowed`. Blocks: `broker_check` runs on the blocking pool.
     fn gate_pickers(
         &self,
         task_id: &str,
         thread: Option<&str>,
         reqs: &[Request],
-    ) -> Result<Result<Vec<Option<Picker>>, crate::device::DeviceError>, PolicyError> {
+    ) -> Result<Result<Vec<GatePick>, crate::device::DeviceError>, PolicyError> {
         let mut out = Vec::with_capacity(reqs.len());
         for req in reqs {
             if items_request(req).is_none() {
-                out.push(None);
+                out.push(GatePick::None);
                 continue;
             }
             let plan = self
@@ -1629,15 +1647,16 @@ impl Broker {
                 .with_tx(|tx| self.plan_request(tx, task_id, req, None, thread))?;
             match plan {
                 Planned::New { .. } => {
-                    match self.picker_for(req, Leases::OfCall(task_id), thread) {
-                        Ok(p) => out.push(Some(p)),
+                    match self.picker_or_covered(req, Leases::OfCall(task_id), thread) {
+                        Ok(Some(p)) => out.push(GatePick::Card(p)),
+                        Ok(None) => out.push(GatePick::Covered),
                         Err(e) => return Ok(Err(e)),
                     }
                 }
                 Planned::NoneAllowed(items) => {
                     return Ok(Err(crate::device::DeviceError::NoneAllowed { items }))
                 }
-                _ => out.push(None),
+                _ => out.push(GatePick::None),
             }
         }
         Ok(Ok(out))

@@ -150,6 +150,9 @@ pub struct Choices {
     /// The picker heading (UI text).
     pub title: String,
     pub max_pick: usize,
+    /// A `bool` argument of `op` (and of no other op): `true` asks the user on the picker
+    /// even when items are covered (P7). Never passed to the platform (P8).
+    pub ask_arg: Option<String>,
 }
 
 /// One op of a source, named by `args.op`.
@@ -592,6 +595,21 @@ pub fn named_items(src: &Source, op: &Op, args: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// Whether a request of `op` with `args` asks the user on the picker (P7): its source's
+/// `askArg` is an argument of `op` and is `true`, or absent with a declared default of `true`.
+pub fn asks_user(src: &Source, op: &Op, args: &Value) -> bool {
+    let Some(arg) = src.choices.as_ref().and_then(|c| c.ask_arg.as_ref()) else {
+        return false;
+    };
+    let Some(ArgKind::Bool { default }) = op.args.get(arg) else {
+        return false;
+    };
+    args.get(arg)
+        .and_then(Value::as_bool)
+        .or(*default)
+        .unwrap_or(false)
+}
+
 fn int(n: std::num::NonZeroU64) -> usize {
     usize::try_from(n.get()).unwrap_or(usize::MAX)
 }
@@ -629,6 +647,7 @@ impl Source {
                 preselect: c.preselect.into_iter().collect(),
                 title: c.title.into(),
                 max_pick: int(c.max_pick),
+                ask_arg: c.ask_arg,
             }),
             ops: w
                 .ops
@@ -1040,6 +1059,7 @@ fn lint_source(src: &Source, schemas: &BTreeMap<String, LintSchema>, out: &mut V
     }
     if let Some(c) = &src.choices {
         lint_choices(src, c, schemas, out);
+        lint_ask_arg(src, c, out);
     }
     for (name, op) in &src.ops {
         lint_op(src, name, op, schemas, out);
@@ -1102,6 +1122,26 @@ fn lint_choices(
         if schema_at(schemas, entry, p).is_none() {
             out.push(format!(
                 "{at}: choices.preselect {p:?} resolves nowhere in the list's entry schema"
+            ));
+        }
+    }
+}
+
+/// `askArg` names a `bool` argument of the choices op and of no other op (P7).
+fn lint_ask_arg(src: &Source, c: &Choices, out: &mut Vec<String>) {
+    let Some(arg) = &c.ask_arg else {
+        return;
+    };
+    let at = &src.path;
+    for (name, op) in &src.ops {
+        let kind = op.args.get(arg);
+        if name == &c.op && !matches!(kind, Some(ArgKind::Bool { .. })) {
+            out.push(format!(
+                "{at}: choices.askArg {arg:?} is not a bool argument of {name}"
+            ));
+        } else if name != &c.op && kind.is_some() {
+            out.push(format!(
+                "{at} {name}: choices.askArg {arg:?} is an argument of an op other than choices.op"
             ));
         }
     }

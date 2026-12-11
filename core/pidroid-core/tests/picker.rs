@@ -968,3 +968,220 @@ async fn audit_picked_count() {
         .all(|r| r.kind != "DeviceRead"));
     close(agent).await;
 }
+
+/// `list` asking for the picker (`askArg`, P7).
+fn ask_list(ask: bool) -> Value {
+    json!({"verb": "read", "path": SOURCE, "args": {"op": "list", "ask": ask}})
+}
+
+/// The ids of a `list` result's entries, and its `notAllowed`.
+fn listed(out: &Value) -> (Vec<String>, Value) {
+    let ids = out["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect();
+    (ids, out["notAllowed"].clone())
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// P7, H11: `list {ask: true}` asks on the picker though item 1 is covered: 1 beside the
+/// schema, 2–4 in it, the preselected uncovered ones (2, 3) ticked. A pick of 3 mints its
+/// grant, and the call runs once on the covered items, 1 and 3.
+#[tokio::test]
+async fn ask_user_opens_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, _) = agent_listing(dir.path(), &model, four_items()).await;
+    allow_item(&agent, "1", GrantScope::OneHour);
+    let id = asked(&gate(&agent, "t1", json!([ask_list(true)])).await);
+    let card = one_card(&agent).await;
+    let covered: Vec<String> = card
+        .picker
+        .as_ref()
+        .unwrap()
+        .covered
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(covered, ids(&["1"]));
+    let (shown, default, _) = options(&card);
+    assert_eq!(
+        shown,
+        opts(&[
+            ("2", "Beta · Work"),
+            ("3", "Gamma · Home"),
+            ("4", "Delta · Home")
+        ])
+    );
+    assert_eq!(default, json!(["2", "3"]));
+    answer_picked(&agent, &id, GrantScope::Always, &["3"])
+        .await
+        .unwrap();
+    let paths: Vec<String> = item_grants(&agent)
+        .iter()
+        .map(|g| g.path.to_string())
+        .collect();
+    assert_eq!(
+        paths,
+        ids(&["/device/test-items/1", "/device/test-items/3"])
+    );
+    let v = gate(&agent, "t1", json!([ask_list(true)])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let lease = v["lease"].as_str().unwrap();
+    let out = read(&agent, Some(lease), ask_list(true)["args"].clone())
+        .await
+        .unwrap();
+    assert_eq!(listed(&out), (ids(&["1", "3"]), json!(2)));
+    assert!(pending(&agent).is_empty());
+    close(agent).await;
+}
+
+/// Review Focus 5: every listed item covered, `list {ask: true}` runs with no card at the gate
+/// and at the host call, on all four.
+#[tokio::test]
+async fn ask_user_all_covered_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, _) = agent_listing(dir.path(), &model, four_items()).await;
+    for id in ["1", "2", "3", "4"] {
+        allow_item(&agent, id, GrantScope::Always);
+    }
+    let v = gate(&agent, "t1", json!([ask_list(true)])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let lease = v["lease"].as_str().unwrap();
+    let out = read(&agent, Some(lease), ask_list(true)["args"].clone())
+        .await
+        .unwrap();
+    assert_eq!(listed(&out), (ids(&["1", "2", "3", "4"]), json!(0)));
+    assert!(pending(&agent).is_empty());
+    close(agent).await;
+}
+
+/// A Deny of the picker `list {ask: true}` opened fails the call `capability_denied` instead of
+/// returning what was allowed; item 1's grant is unchanged.
+#[tokio::test]
+async fn ask_user_deny() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
+    allow_item(&agent, "1", GrantScope::OneHour);
+    let item_one = |agent: &Agent| -> Vec<Grant> {
+        item_grants(agent)
+            .into_iter()
+            .filter(|g| g.path.as_str() == "/device/test-items/1")
+            .collect()
+    };
+    let before = item_one(&agent);
+    assert_eq!(before.len(), 1);
+    let lease = live(&agent, "t1").await;
+    let answer = async {
+        let card = one_card(&agent).await;
+        assert!(card.picker.is_some());
+        agent
+            .approvals()
+            .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Always))
+            .await
+            .unwrap();
+    };
+    let (res, ()) = tokio::join!(
+        within(
+            "the read",
+            read(&agent, Some(&lease), ask_list(true)["args"].clone())
+        ),
+        answer
+    );
+    assert_eq!(
+        res.unwrap_err(),
+        DeviceError::CapabilityDenied {
+            verb: "read".into(),
+            path: SOURCE.into()
+        }
+    );
+    // Item 1's grant is unchanged; the Deny is a deny lease of this call only (H20).
+    assert_eq!(item_one(&agent), before);
+    assert!(calls(&device).iter().all(|(_, args)| args == &json!({})));
+    assert_eq!(calls(&device).len(), 1, "only the choices call");
+    close(agent).await;
+}
+
+/// P8: `ask` never reaches Kotlin; every `list` call it saw had no arguments.
+#[tokio::test]
+async fn ask_user_not_passed_to_kotlin() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
+    allow_item(&agent, "1", GrantScope::Always);
+    let id = asked(&gate(&agent, "t1", json!([ask_list(true)])).await);
+    answer_picked(&agent, &id, GrantScope::Always, &["2"])
+        .await
+        .unwrap();
+    let v = gate(&agent, "t1", json!([ask_list(true)])).await;
+    let lease = v["lease"].as_str().unwrap();
+    let out = read(&agent, Some(lease), ask_list(true)["args"].clone())
+        .await
+        .unwrap();
+    assert_eq!(listed(&out), (ids(&["1", "2"]), json!(2)));
+    let seen = calls(&device);
+    assert_eq!(seen.len(), 2, "the choices call and the read: {seen:?}");
+    assert!(
+        seen.iter().all(|c| c == &("list".to_string(), json!({}))),
+        "{seen:?}"
+    );
+    close(agent).await;
+}
+
+/// `list {ask: false}` is a directory read (B19): with item 1 covered it runs with no card.
+#[tokio::test]
+async fn ask_false_is_directory_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, device) = agent_listing(dir.path(), &model, four_items()).await;
+    allow_item(&agent, "1", GrantScope::Always);
+    let v = gate(&agent, "t1", json!([ask_list(false)])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    let lease = v["lease"].as_str().unwrap();
+    let out = read(&agent, Some(lease), ask_list(false)["args"].clone())
+        .await
+        .unwrap();
+    assert_eq!(listed(&out), (ids(&["1"]), json!(3)));
+    assert!(pending(&agent).is_empty());
+    assert_eq!(calls(&device), vec![("list".to_string(), json!({}))]);
+    close(agent).await;
+}
+
+/// An undeclaring tool's host call with `ask: true` files the same picker card through
+/// `ask_with_choices`, and runs on the covered items once answered.
+#[tokio::test]
+async fn ask_user_host_call_without_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (agent, _) = agent_listing(dir.path(), &model, four_items()).await;
+    allow_item(&agent, "1", GrantScope::Always);
+    let lease = live(&agent, "t1").await;
+    let answer = async {
+        let card = one_card(&agent).await;
+        assert_eq!(card.task_id, "t1");
+        let picker = card.picker.as_ref().unwrap();
+        assert_eq!(picker.covered.len(), 1);
+        let (shown, default, _) = options(&card);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(default, json!(["2", "3"]));
+        answer_picked(&agent, &card.id, GrantScope::OneHour, &["4"])
+            .await
+            .unwrap();
+    };
+    let (res, ()) = tokio::join!(
+        within(
+            "the read",
+            read(&agent, Some(&lease), ask_list(true)["args"].clone())
+        ),
+        answer
+    );
+    assert_eq!(listed(&res.unwrap()), (ids(&["1", "4"]), json!(2)));
+    close(agent).await;
+}

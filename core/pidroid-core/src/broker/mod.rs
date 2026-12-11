@@ -780,8 +780,11 @@ impl Broker {
                 )))
             }
         }
-        self.picker_for(req, Leases::Opened(&live.task), live.thread.as_deref())
-            .map_err(ItemsAuth::Failed)
+        match self.picker_or_covered(req, Leases::Opened(&live.task), live.thread.as_deref()) {
+            Ok(Some(picker)) => Ok(picker),
+            Ok(None) => Err(self.items_now(req, Some(&live))),
+            Err(e) => Err(ItemsAuth::Failed(e)),
+        }
     }
 
     /// The items `req` of `call` runs on now ([`Broker::covered_items`]); none is
@@ -1294,9 +1297,30 @@ impl Broker {
     /// generic picker"; B19, B20): naming items, it is allowed when every item's path is
     /// (`read <itemPath>`), denied when one is; naming none (a directory read), a deny or allow
     /// at the source root decides, else it is allowed when at least one item of the source is
-    /// covered. Otherwise an ask grant or `default` decides.
+    /// covered. Otherwise an ask grant or `default` decides. A request whose `askArg` is `true`
+    /// (P7) asks whatever is covered: only a deny still decides it.
     #[allow(clippy::too_many_arguments)]
     fn evaluate_items(
+        &self,
+        c: &Connection,
+        req: &Request,
+        items: &ItemsRequest,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+        pinned: bool,
+        default: Mode,
+    ) -> Result<(Mode, Option<Grant>), PolicyError> {
+        let decided = self.evaluate_covered(c, req, items, leases, thread, pinned, default)?;
+        Ok(match decided {
+            (Mode::Deny, _) => decided,
+            (_, grant) if items.ask_user => (Mode::Ask, grant.filter(|g| g.mode == Mode::Ask)),
+            _ => decided,
+        })
+    }
+
+    /// [`Broker::evaluate_items`] by the grants alone, `askArg` aside.
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate_covered(
         &self,
         c: &Connection,
         req: &Request,
@@ -1556,6 +1580,24 @@ impl Broker {
         })
     }
 
+    /// [`Broker::picker_for`], except that a request whose `askArg` is `true` (P7) gets `None`
+    /// when no listed item is left to pick: it runs on the covered items with no card.
+    pub(crate) fn picker_or_covered(
+        &self,
+        req: &Request,
+        leases: Leases<'_>,
+        thread: Option<&str>,
+    ) -> Result<Option<Picker>, crate::device::DeviceError> {
+        match self.picker_for(req, leases, thread) {
+            Err(crate::device::DeviceError::NoneAllowed { .. })
+                if items_request(req).is_some_and(|i| i.ask_user) =>
+            {
+                Ok(None)
+            }
+            res => res.map(Some),
+        }
+    }
+
     /// Audits a refusal of `req` and, with `notice` and unless it was denied (a deny the user or
     /// the defaults chose needs no prompt), adds its Inbox notice, at most
     /// [`MAX_CAPABILITY_NOTICES`] a day. `notice` is for a refusal that has no tool call to
@@ -1807,6 +1849,8 @@ pub(crate) struct ItemsRequest {
     /// The item ids it names: its items argument, or its template's item; `None` when it names
     /// none (B20: the covered items are meant).
     pub named: Option<Vec<String>>,
+    /// Its choices' `askArg` is `true` (P7): it asks on the picker unless denied.
+    pub ask_user: bool,
 }
 
 /// [`ItemsRequest`] of `req`; `None` for any other request.
@@ -1824,10 +1868,12 @@ pub(crate) fn items_request(req: &Request) -> Option<ItemsRequest> {
         decl::Resource::Root => return None,
     };
     let named = decl::named_items(src, op, &args).filter(|n| !n.is_empty());
+    let ask_user = decl::asks_user(src, op, &args);
     Some(ItemsRequest {
         src,
         items_op,
         named,
+        ask_user,
     })
 }
 

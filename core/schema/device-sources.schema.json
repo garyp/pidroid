@@ -155,6 +155,10 @@
         "maxPick": {
           "type": "integer",
           "minimum": 1
+        },
+        "askArg": {
+          "description": "A bool argument of op only: true asks the user on the picker even when an item is covered (P7). It is never passed to the platform.",
+          "type": "string"
         }
       },
       "required": [

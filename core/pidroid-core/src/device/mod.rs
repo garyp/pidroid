@@ -18,7 +18,7 @@
 //! 3. A `vfsFile` argument runs `read /fs/<path>` through the VFS and resolves the real file.
 //! 4. **Rate**: the source's hour window ([`RateWindows`], P26).
 //! 5. **Platform arguments**: only the validated ones, a file as `{realPath, mime, name}`, and an
-//!    items argument holding Rust's item ids, never the request's.
+//!    items argument holding Rust's item ids, never the request's; never the choices' `askArg`.
 //! 6. **Kotlin**: [`Device::call`] with the source, the op and those arguments; its raw reply.
 //! 7. **Check** the reply ([`result::check_reply`]): a list entry by entry against the items
 //!    covered and the limit, a single result's item against its call's; Android's permission
@@ -391,6 +391,10 @@ impl DeviceHost {
     fn finish(&self, p: &mut Prepared) -> Result<Result<Value, DeviceError>, FsError> {
         let mut platform: Map<String, Value> = p.req.args().clone();
         platform.remove("op");
+        // P8: the picker on demand is Rust's; Kotlin refuses unknown keys.
+        if let Some(ask) = p.src.choices.as_ref().and_then(|c| c.ask_arg.as_ref()) {
+            platform.remove(ask);
+        }
         if let (Some(ids), Some(choices)) = (&p.items, &p.src.choices) {
             platform.insert(choices.items_arg.clone(), json!(ids));
         }

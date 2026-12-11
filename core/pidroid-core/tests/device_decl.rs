@@ -177,6 +177,23 @@ fn lint_catches_each_rule() {
             Box::new(|_, t, _| items_source(t)["choices"]["label"] = json!("/nope")),
         ),
         (
+            "/device/test-items: choices.askArg \"nope\" is not a bool argument of list",
+            Box::new(|_, t, _| items_source(t)["choices"]["askArg"] = json!("nope")),
+        ),
+        (
+            "/device/test-items: choices.askArg \"ask\" is not a bool argument of list",
+            Box::new(|_, t, _| {
+                items_source(t)["ops"]["list"]["args"]["ask"] = json!({"kind": "id"});
+            }),
+        ),
+        (
+            "/device/test-items rows: choices.askArg \"ask\" is an argument of an op other than \
+             choices.op",
+            Box::new(|_, t, _| {
+                items_source(t)["ops"]["rows"]["args"]["ask"] = json!({"kind": "bool"});
+            }),
+        ),
+        (
             "/device/test-items entry: a file result (not built)",
             Box::new(|_, t, _| {
                 items_source(t)["ops"]["entry"]["result"] =
