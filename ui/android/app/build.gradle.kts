@@ -28,12 +28,6 @@ val releaseAbis = abisOr("arm64-v8a")
 val robolectric = findProperty("pidroid.robolectric") != null
 
 /**
- * `-Ppidroid.devBuild`: the owner's phone-test build (ui/android/README.md). The release build type becomes
- * `app.pidroid.dev`, "PiDroid dev", signed with the debug key and never with the release key. Without it, nothing changes.
- */
-val devBuild = findProperty("pidroid.devBuild") != null
-
-/**
  * The release signing key (W2; Phase 4b Task 1): `PIDROID_KEYSTORE`, `PIDROID_KEYSTORE_PASSWORD`,
  * `PIDROID_KEY_ALIAS` and `PIDROID_KEY_PASSWORD` from the environment, else `storeFile`,
  * `storePassword`, `keyAlias` and `keyPassword` from an uncommitted `ui/android/keystore.properties`
@@ -190,8 +184,7 @@ android {
             // The device build: production code only, as `app.pidroid` (OD-10, W2). Signed only
             // with the release key (releaseSigning above), else unsigned; scripts/release-check.sh
             // checks the result.
-            manifestPlaceholders["appLabel"] = if (devBuild) "PiDroid dev" else "PiDroid"
-            if (devBuild) applicationIdSuffix = ".dev"
+            manifestPlaceholders["appLabel"] = "PiDroid"
             ndk {
                 abiFilters += releaseAbis
             }
@@ -199,12 +192,29 @@ android {
             // The Flutter Gradle plugin turns resource shrinking on for release builds, which
             // needs minification.
             isShrinkResources = false
-            signingConfig = when {
-                devBuild -> signingConfigs.getByName("debug") // never the release key
-                releaseSigning != null -> signingConfigs.getByName("release")
-                else -> null
+            signingConfig = if (releaseSigning != null) signingConfigs.getByName("release") else null
+        }
+        // The owner's phone-test build (ui/android/README.md): the release build's production code,
+        // as `app.pidroid.dev`, signed with the debug key and never the release key. `initWith`
+        // copies the release settings (not debuggable, so the Flutter plugin builds Dart in
+        // release mode: FlutterPluginUtils.buildModeFor).
+        create("dev") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            manifestPlaceholders["appLabel"] = "PiDroid dev"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            ndk {
+                abiFilters.clear() // initWith may or may not copy the release filters: set them exactly
+                abiFilters += releaseAbis
             }
         }
+    }
+
+    // `dev` is the release build's code: it reads src/release (DebugHooks no-op), not src/dev.
+    sourceSets.getByName("dev") {
+        java.srcDir("src/release/java")
+        kotlin.srcDir("src/release/java")
     }
 
     buildFeatures {
@@ -293,6 +303,12 @@ dependencies {
     }
 }
 
+// integration_test is a Flutter dev dependency, which the Flutter plugin adds to every build type but
+// `release`; `dev` is the release build's code, so it drops it too (PluginHandler.kt, "dev_dependency").
+afterEvaluate {
+    configurations.findByName("devApi")?.dependencies?.removeAll { it.name == "integration_test" }
+}
+
 // The Flutter project (ui/).
 flutter {
     source = "../.."
@@ -349,7 +365,7 @@ androidComponents {
 // The debug APK of a `-Ppidroid.robolectric` build would lack its assets (above): that build runs unit tests only.
 if (robolectric) {
     gradle.taskGraph.whenReady {
-        val packaging = allTasks.filter { it.project == project && it.name in setOf("packageDebug", "packageRelease") }
+        val packaging = allTasks.filter { it.project == project && it.name in setOf("packageDebug", "packageRelease", "packageDev") }
         if (packaging.isNotEmpty()) {
             throw GradleException("-Ppidroid.robolectric runs the Robolectric tests only; build ${packaging.map { it.name }} without it")
         }

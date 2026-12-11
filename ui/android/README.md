@@ -32,7 +32,8 @@ namespace `app.pidroid`.
 | `release` (the **device build**) | `app.pidroid` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op), label "PiDroid", `versionName` 2.0.0, `arm64-v8a` only unless `-Ppidroid.abis` says otherwise. Signed only with the release key (below), else unsigned; not minified |
 
 Until the owner's release key exists, the owner tests on the Pixel with the **dev build**: the
-`release` build type with `-Ppidroid.devBuild`, which makes it `app.pidroid.dev`, label "PiDroid
+`dev` build type (`initWith(release)`: the release build's production code, `src/release`, no
+test hooks, no debug assets, Dart in release/AOT mode), which is `app.pidroid.dev`, label "PiDroid
 dev", signed with the debug key. Unlike the debug build, it talks to real providers. It is a
 separate package from `app.pidroid`, so it never blocks the real release. Its key is the building
 machine's `~/.android/debug.keystore`, so an update installs only while that keystore is the same.
@@ -41,11 +42,12 @@ can never pass as a release. Build it with:
 
 ```sh
 cd ui/android
-./gradlew -Ppidroid.devBuild -Ppidroid.abis=arm64-v8a :app:assembleRelease
+./gradlew :app:assembleDev        # app/build/outputs/apk/dev/app-dev.apk
 ```
 
-The option never uses the release key, even when one is configured; `-Ppidroid.versionCode` and
-`-Ppidroid.abis` apply as usual. The device build signed with a throwaway key
+The `dev` build never uses the release key, even when one is configured; `release` is unchanged.
+`-Ppidroid.versionCode` and `-Ppidroid.abis` apply as usual. Run `flutter build apk --release
+--config-only` first, as for the release build. The device build signed with a throwaway key
 (`scripts/emulator-release.sh`) is for run.cloud emulators only: never install a throwaway-signed
 `app.pidroid` on a phone, since the release APK could not update it (a different key) and
 uninstalling wipes its data.
