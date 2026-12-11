@@ -164,5 +164,29 @@ In the owner's order, from the ledger:
 1. **A2UI calls made from code mode render nothing** (seen on the owner's phone; the same calls made directly by the agent render). First item after 6b, before profiles, with systematic debugging. Fix the bug and make a UI call that renders nothing report an error to the agent (today it gets a normal-looking result).
 2. **Bug report from a conversation**: the whole conversation as unmodified raw data, not the current Markdown export.
 3. **Interactive charts.** The agent drew a PNG with sliders and redrew it on submit; the owner wants sliders to change the math behind the curve with no agent turn. Controller proposal: a `Chart` catalog component plus a renderer-side formula function (A2UI 1.0 `@call` property bindings, a2ui.org concepts/actions-and-functions); agent functions (`callAgentFunction` into code-mode JS) later for math beyond one formula. Check first that `a2ui_flutter` 0.6.0 and `a2ui_core` 0.10.0 support custom catalog functions, and the upstream A2UI and GenUI catalogs for a chart. Design question open with the owner: the catalog `Chart` component versus foundational primitives.
+4. Backlog items named above: MCP and `web_fetch` single-line outputs over the generic cut; the final review's deferred minors (section 10). (One entry over about 64 KiB reaching the model as nothing was fixed in the final fix wave, item I2.)
 5. **Hidden order dependencies among the `ui` journeys**, to be made explicit before `ui` is sharded across emulators: `set_key_boots` stores the key every later conversation needs; `budget_limit_and_count` needs at least 20 model requests from earlier journeys; `export_restore` needs `instructions_saved_and_reach_model` (instructions `Be brief.`), `conversations_manage` (the `Garden plans` conversation) and `provider_custom_keyless` (the `lan` provider); `conversations_manage` needs the conversations earlier journeys made; J53 relies on J52's grant and seeded calendars. Subset runs (`UI_ONLY`) failed on exactly these in Task 13.
-4. Backlog items named above: MCP and `web_fetch` single-line outputs over the generic cut; one entry over about 64 KiB reaching the model as nothing; the final review's fix wave (section 5).
+
+## 10. Final review (whole branch, 7ba7019..25d804e) and its fix wave
+
+No Critical findings; two Important and the must-fix minors were fixed in one wave (report: `.superpowers/sdd/2026-12-11-pidroid-v2-phase6b-device-sources-calendar/final-fix-report.md`).
+
+Fixed:
+
+- **I1** `events_entry_in_uncovered_calendar_dropped` (grant on calendar 2; the device answers `{2}`, `{5}`, `{2,5}`; only `{2}` survives, `keys` form); the architecture spec §10 no longer says `invented_calendar_id` covers this. Task 11 M2 `direct_read_of_invented_calendar_refused`; M3 `event_in_mixed_calendars_refused`.
+- **I2** `modelJson` gives non-list results line structure (`JSON.stringify(value, null, 1)`): a 600-participant `calendar_event` keeps whole lines of content after the frame (`huge_event_keeps_whole_lines_of_content`). This also closes Task 6's "single entry over about 64 KiB". Error results are multi-line too.
+- **Task 2 m2** `no_ask_arg_none_allowed_never_covered`.
+- **Task 8b M4** `org.json:json` replaces the hand-written `JsonText` reader, on the plain unit-test classpath only (owner approved).
+- **Task 10 M1, new minor 3, M3, M4** Turn on stays beside Android settings when blocked; the blocked copy no longer says Android will never ask; `blocked` only when the rationale flag was true before the dialog and false after (a dismissed first dialog is `denied`); `_error` clears at the start of a fresh read; `_busy` changes inside `setState`.
+- **Task 7 M3** the literal U+2028 in `JsonOut.kt`'s KDoc. **Ruling 27** the `Z` suffix of `utcStart` and of `begin` is pinned by plain JVM tests.
+- **Docs** the "uncommitted" wording in `user-journeys.md` Last runs; the order of §9.
+
+Deferred (backlog, new minors from the review):
+
+1. An occurrence whose series rules cannot be shown (an exception whose series row is missing, or an `RDATE`-only series whose dates do not parse) fails the `then.anyOf` of `jscalendar-event.json` and is dropped as `invalid`. Fix: accept `pidroid.app:rdate`, and a `pidroid.app:seriesMissing` marker.
+2. A timed event with no or an unknown `eventTimezone` is written as floating time that is really UTC. Fix: set `timeZone: "Etc/UTC"`.
+4. The generated `device-sources.ts` (about 77 KB) is inlined into every built-in that imports `pidroid:device`. Share one instance or load schemas lazily before the next source.
+5. `ext-test.ts` mocks `notify` as `{shown: "activity"}`; the real op answers `"notification"`.
+6. `emulator-selftest.sh`'s `flock 9` has no timeout; use `flock -w 1800`.
+
+Also deferred: the share/open_url details gap, to add to the plan's Known gaps; every other deferred minor stays in section 5.
