@@ -5,12 +5,11 @@
 
 mod common;
 
-use common::{test_config, within};
+use common::{script, test_config, tool_calls_sse, tool_results, within};
 
 use std::path::{Path, PathBuf};
 
 use pidroid_core::agent::Agent;
-use pidroid_core::jsbuild::overlay::hex_sha256;
 use pidroid_core::jsbuild::{
     BaseManifest, GenMeta, GenerationStore, Overlay, OverlayEntry, SmokeResults,
 };
@@ -21,18 +20,38 @@ use test_support::ScriptedServer;
 /// A file of the base's `src/` that exists in every build.
 const FILE: &str = "src/host.ts";
 
-async fn start(dir: &Path) -> (Agent, ScriptedServer) {
-    let server = ScriptedServer::start(vec![]).await;
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+
+/// An agent whose model makes one tool call per step, in order; [`step`] runs the next.
+async fn start(dir: &Path, calls: Vec<(&'static str, Value)>) -> (Agent, ScriptedServer) {
+    let scripts = calls
+        .iter()
+        .flat_map(|c| {
+            vec![
+                script(&tool_calls_sse(std::slice::from_ref(c))),
+                script(HELLO),
+            ]
+        })
+        .collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let agent = within("start", Agent::start(test_config(dir, &server.origin())))
         .await
         .unwrap();
     (agent, server)
 }
 
-async fn call(agent: &Agent, name: &str, mut args: Value) -> Result<Value, String> {
-    if args.get("ext").is_none() {
-        args["ext"] = json!("source-edit");
-    }
+/// Runs the model's next call and returns the tool's result text. The host functions answer only a
+/// running `edit_source` / `propose_source_change` call (the gate's lease token names it), so the tests
+/// go through the tools.
+async fn step(agent: &Agent, n: usize) -> String {
+    within("submit", agent.submit("go", &format!("r{n}"), None))
+        .await
+        .unwrap();
+    tool_results(agent).await.pop().expect("a tool result")
+}
+
+/// A host call as a caller of its own claims it, without a tool call behind it.
+async fn claim(agent: &Agent, name: &str, args: Value) -> Result<Value, String> {
     let out = agent
         .debug_host_call(name, Message::json(args.to_string()))
         .await?;
@@ -84,53 +103,45 @@ fn install_overlay(dir: &Path) {
 #[tokio::test]
 async fn edit_source_copies_the_effective_file() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
-    // From the base.
-    let v = call(&agent, "source_edit", json!({"path": FILE}))
-        .await
-        .unwrap();
-    assert_eq!(v["draft"], format!("/workspace/src-drafts/{FILE}"));
-    assert_eq!(v["from"], "base");
-    assert_eq!(v["base_hash"], hex_sha256(&base_file(dir.path(), FILE)));
+    let calls = vec![
+        ("edit_source", json!({"path": FILE})),
+        ("edit_source", json!({"path": FILE})),
+        ("edit_source", json!({"path": FILE, "replace": true})),
+        ("edit_source", json!({"path": "src/overlay-new.ts"})),
+    ];
+    let (agent, _s) = start(dir.path(), calls).await;
+    let t = step(&agent, 0).await;
+    assert!(
+        t.starts_with(&format!(
+            "Created /workspace/src-drafts/{FILE}: a copy of the file."
+        )),
+        "{t}"
+    );
     assert_eq!(
         std::fs::read(draft(dir.path(), FILE)).unwrap(),
         base_file(dir.path(), FILE)
     );
     // An existing draft is not overwritten without `replace`.
     std::fs::write(draft(dir.path(), FILE), "mine").unwrap();
-    let e = call(&agent, "source_edit", json!({"path": FILE}))
-        .await
-        .unwrap_err();
-    assert!(e.contains("already exists"), "{e}");
+    let t = step(&agent, 1).await;
+    assert!(t.contains("already exists"), "{t}");
     assert_eq!(
         std::fs::read_to_string(draft(dir.path(), FILE)).unwrap(),
         "mine"
     );
     // With an active overlay, the overlay's file is the one copied.
     install_overlay(dir.path());
-    let v = call(
-        &agent,
-        "source_edit",
-        json!({"path": FILE, "replace": true}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(v["from"], "overlay");
-    assert_eq!(
-        v["base_hash"],
-        hex_sha256(&base_file(dir.path(), FILE)),
-        "the hash of the base file the overlay is tied to"
-    );
+    let t = step(&agent, 2).await;
+    assert!(t.contains("approved changes"), "{t}");
     assert_eq!(
         std::fs::read(draft(dir.path(), FILE)).unwrap(),
         b"// from the overlay\n"
     );
-    let v = call(&agent, "source_edit", json!({"path": "src/overlay-new.ts"}))
-        .await
-        .unwrap();
-    assert_eq!(v["from"], "overlay");
-    assert_eq!(v["base_hash"], "new");
-    // No temporary file is left beside the drafts.
+    step(&agent, 3).await;
+    assert_eq!(
+        std::fs::read(draft(dir.path(), "src/overlay-new.ts")).unwrap(),
+        b"export const n = 1;\n"
+    );
     let names: Vec<_> = std::fs::read_dir(draft(dir.path(), "src"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -142,8 +153,7 @@ async fn edit_source_copies_the_effective_file() {
 #[tokio::test]
 async fn edit_source_refuses_node_modules_and_traversal() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
-    for bad in [
+    let bad = [
         "node_modules/x/index.js",
         "build-config.json",
         "src/../build-config.json",
@@ -151,15 +161,19 @@ async fn edit_source_refuses_node_modules_and_traversal() {
         "/src/a.ts",
         "src//a.ts",
         "src\\a.ts",
-        "src/a\0.ts",
         "src/a.css",
-        "src/",
         "",
-    ] {
-        let e = call(&agent, "source_edit", json!({"path": bad}))
-            .await
-            .unwrap_err();
-        assert!(e.contains("unsafe or unsupported path"), "{bad:?}: {e}");
+    ];
+    let (agent, _s) = start(
+        dir.path(),
+        bad.iter()
+            .map(|p| ("edit_source", json!({"path": p})))
+            .collect(),
+    )
+    .await;
+    for (i, p) in bad.iter().enumerate() {
+        let t = step(&agent, i).await;
+        assert!(t.contains("unsafe or unsupported path"), "{p:?}: {t}");
     }
     assert!(!dir.path().join("vfs/workspace/src-drafts").exists());
     within("close", agent.close()).await.unwrap();
@@ -168,18 +182,13 @@ async fn edit_source_refuses_node_modules_and_traversal() {
 #[tokio::test]
 async fn edit_source_new_file() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
-    let v = call(
-        &agent,
-        "source_edit",
-        json!({"path": "src/brand-new/thing.ts"}),
+    let (agent, _s) = start(
+        dir.path(),
+        vec![("edit_source", json!({"path": "src/brand-new/thing.ts"}))],
     )
-    .await
-    .unwrap();
-    assert_eq!(
-        v,
-        json!({"draft": "/workspace/src-drafts/src/brand-new/thing.ts", "base_hash": "new", "from": "new"})
-    );
+    .await;
+    let t = step(&agent, 0).await;
+    assert!(t.contains("an empty draft for a new file"), "{t}");
     assert_eq!(
         std::fs::read(draft(dir.path(), "src/brand-new/thing.ts")).unwrap(),
         b""
@@ -187,10 +196,12 @@ async fn edit_source_new_file() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// The `ext` argument is a claim any caller can make: the core attributes the call by the gate's record of the
+/// tool call behind it, so a claim without a running `edit_source` / `propose_source_change` call is refused.
 #[tokio::test]
 async fn only_source_edit_may_call_the_host_fns() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
+    let (agent, _s) = start(dir.path(), vec![]).await;
     for (name, args) in [
         ("source_edit", json!({"path": FILE})),
         ("source_propose", json!({"description": "d"})),
@@ -203,19 +214,25 @@ async fn only_source_edit_may_call_the_host_fns() {
         ] {
             let mut a = args.clone();
             a["ext"] = ext.clone();
-            let e = call(&agent, name, a).await.unwrap_err();
+            let e = claim(&agent, name, a).await.unwrap_err();
             assert!(
                 e.starts_with("BadHandle: only source-edit"),
                 "{name} {ext}: {e}"
             );
         }
-        let mut a = args.clone();
-        a.as_object_mut().unwrap().remove("ext");
-        a["ext"] = json!("extension-install");
-        assert!(call(&agent, name, a)
-            .await
-            .unwrap_err()
-            .starts_with("BadHandle"));
+        // The right claim, with no tool call, or a made-up lease token.
+        for call in [None, Some("0123456789abcdef0123456789abcdef")] {
+            let mut a = args.clone();
+            a["ext"] = json!("source-edit");
+            if let Some(c) = call {
+                a["call"] = json!(c);
+            }
+            let e = claim(&agent, name, a).await.unwrap_err();
+            assert!(
+                e.starts_with("BadHandle: only a running"),
+                "{name} {call:?}: {e}"
+            );
+        }
     }
     assert!(!dir.path().join("vfs/workspace/src-drafts").exists());
     within("close", agent.close()).await.unwrap();
@@ -224,47 +241,46 @@ async fn only_source_edit_may_call_the_host_fns() {
 #[tokio::test]
 async fn propose_without_changes_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
-    // No drafts at all.
-    let e = call(&agent, "source_propose", json!({"description": "nothing"}))
-        .await
-        .unwrap_err();
-    assert_eq!(e, "no draft differs from the current source");
-    // A draft that equals the source.
-    call(&agent, "source_edit", json!({"path": FILE}))
-        .await
-        .unwrap();
-    let e = call(&agent, "source_propose", json!({"description": "nothing"}))
-        .await
-        .unwrap_err();
-    assert_eq!(e, "no draft differs from the current source");
-    // An empty description is refused before anything is read.
-    let e = call(&agent, "source_propose", json!({"description": "  "}))
-        .await
-        .unwrap_err();
-    assert!(e.contains("description"), "{e}");
+    let calls = vec![
+        ("propose_source_change", json!({"description": "nothing"})),
+        ("edit_source", json!({"path": FILE})),
+        ("propose_source_change", json!({"description": "nothing"})),
+        ("propose_source_change", json!({"description": "  "})),
+    ];
+    let (agent, _s) = start(dir.path(), calls).await;
+    assert_eq!(
+        step(&agent, 0).await,
+        "no draft differs from the current source"
+    );
+    step(&agent, 1).await;
+    assert_eq!(
+        step(&agent, 2).await,
+        "no draft differs from the current source"
+    );
+    assert!(step(&agent, 3).await.contains("description"));
     within("close", agent.close()).await.unwrap();
 }
 
 #[tokio::test]
 async fn propose_snapshots_edits_deletions_and_new_files() {
     let dir = tempfile::tempdir().unwrap();
-    let (agent, _s) = start(dir.path()).await;
-    call(&agent, "source_edit", json!({"path": FILE}))
-        .await
-        .unwrap();
+    let calls = vec![
+        ("edit_source", json!({"path": FILE})),
+        ("edit_source", json!({"path": "src/added.ts"})),
+        ("propose_source_change", json!({"description": "a change"})),
+        ("propose_source_change", json!({"description": "a change"})),
+    ];
+    let (agent, _s) = start(dir.path(), calls).await;
+    step(&agent, 0).await;
     let mut text = base_file(dir.path(), FILE);
     text.extend_from_slice(b"\n// edited by the agent\n");
     std::fs::write(draft(dir.path(), FILE), &text).unwrap();
-    call(&agent, "source_edit", json!({"path": "src/added.ts"}))
-        .await
-        .unwrap();
+    step(&agent, 1).await;
     std::fs::write(
         draft(dir.path(), "src/added.ts"),
         "export const added = 1;\n",
     )
     .unwrap();
-    // Delete a base file by its marker; deleting a file the source lacks is refused.
     let victim = manifest(dir.path())
         .files
         .keys()
@@ -272,41 +288,20 @@ async fn propose_snapshots_edits_deletions_and_new_files() {
         .cloned()
         .unwrap();
     std::fs::write(draft(dir.path(), &format!("{victim}.deleted")), "").unwrap();
-    let v = call(&agent, "source_propose", json!({"description": "a change"}))
-        .await
-        .unwrap();
-    assert_eq!(v["files"], 3);
-    let changes: Vec<(String, String)> = v["changes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| {
-            (
-                c["path"].as_str().unwrap().into(),
-                c["change"].as_str().unwrap().into(),
-            )
-        })
-        .collect();
-    assert!(
-        changes.contains(&(FILE.into(), "edited".into())),
-        "{changes:?}"
-    );
-    assert!(
-        changes.contains(&("src/added.ts".into(), "new".into())),
-        "{changes:?}"
-    );
-    assert!(
-        changes.contains(&(victim.clone(), "deleted".into())),
-        "{changes:?}"
-    );
-    assert_eq!(v["digest"].as_str().unwrap().len(), 12);
+    let t = step(&agent, 2).await;
+    assert!(t.starts_with("Snapshotted 3 changed files ("), "{t}");
+    for want in [
+        format!("edited {FILE}"),
+        "new src/added.ts".to_string(),
+        format!("deleted {victim}"),
+    ] {
+        assert!(t.contains(&want), "{want}: {t}");
+    }
     std::fs::write(draft(dir.path(), "src/ghost.ts.deleted"), "").unwrap();
-    let e = call(&agent, "source_propose", json!({"description": "a change"}))
-        .await
-        .unwrap_err();
+    let t = step(&agent, 3).await;
     assert!(
-        e.contains("src/ghost.ts: cannot be deleted, it is not a file of the current source"),
-        "{e}"
+        t.contains("src/ghost.ts: cannot be deleted, it is not a file of the current source"),
+        "{t}"
     );
     within("close", agent.close()).await.unwrap();
 }

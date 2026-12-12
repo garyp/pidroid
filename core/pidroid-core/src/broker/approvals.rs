@@ -1476,6 +1476,12 @@ impl Broker {
         self.lease_call(token).map(|c| c.task)
     }
 
+    /// The tool a live lease token's call runs, as the gate recorded it (the core's own record,
+    /// never the caller's claim); `None` for an unknown or ended token.
+    pub fn lease_tool(&self, token: &str) -> Option<String> {
+        self.lease_call(token).map(|c| c.tool)
+    }
+
     /// The thread root a live lease token's call is attributed to; `None` for an unknown or
     /// ended token, or a call of no conversation.
     pub fn lease_thread(&self, token: &str) -> Option<String> {

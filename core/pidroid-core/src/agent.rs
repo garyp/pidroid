@@ -3560,7 +3560,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // `edit_source` and `propose_source_change` (Phase 7 Task 11): the `source-edit` built-in's only.
     host.insert(
         "source_edit".into(),
-        crate::jsbuild::proposal::edit_host_fn(vfs.clone(), settings.data_dir.root().to_path_buf()),
+        crate::jsbuild::proposal::edit_host_fn(
+            vfs.clone(),
+            settings.data_dir.root().to_path_buf(),
+            settings.broker.clone(),
+        ),
     );
     host.insert(
         "source_propose".into(),
@@ -3568,6 +3572,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             vfs.clone(),
             settings.data_dir.root().to_path_buf(),
             settings.source_proposals.clone(),
+            settings.broker.clone(),
         ),
     );
     host.insert(

@@ -31,6 +31,7 @@ use super::generations::GenerationStore;
 use super::overlay::{check_path, hex_sha256, Overlay, OverlayEntry, OverlayError, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES};
 use super::source::BaseManifest;
 use crate::broker::capability::FsOp;
+use crate::broker::Broker;
 use crate::ext::snapshot::{check_path_within, read_with, ReadError, Rules};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
@@ -81,6 +82,19 @@ impl DraftSet {
 pub struct StagedSource {
     pub description: String,
     pub drafts: Arc<DraftSet>,
+    /// The active generation the overlay was built on top of (`None`: the base alone). The overlay
+    /// carries that generation's edits, so it is only right while the same one is active.
+    pub based_on: Option<u64>,
+    /// The base the snapshot was made against (`BaseManifest::build_commit`).
+    pub base_commit: String,
+}
+
+impl StagedSource {
+    /// Whether the snapshot still matches what is installed: the same generation is active and the
+    /// base is the same build. Tasks 12-14 ask before building and again before installing.
+    pub fn is_current(&self, store: &GenerationStore, base_commit: &str) -> bool {
+        self.based_on == store.active_generation() && self.base_commit == base_commit
+    }
 }
 
 /// The staged source proposal. One at a time: a new proposal replaces the old one.
@@ -224,6 +238,16 @@ pub(crate) struct Effective {
     pub tree: Tree,
     pub manifest: BaseManifest,
     pub overlay: Overlay,
+    /// The active generation whose overlay is applied.
+    pub generation: Option<u64>,
+}
+
+/// What the agent reads when the installed edits cannot be used.
+fn unreadable_edits(why: &str) -> String {
+    format!(
+        "PiDroid cannot read the source changes already installed on this phone ({why}), so it cannot tell what your \
+         edits would be made against. Nothing was changed; ask the user to check Settings, or try again."
+    )
 }
 
 pub(crate) fn load_effective(root: &Path) -> Result<Effective, String> {
@@ -238,15 +262,24 @@ pub(crate) fn load_effective(root: &Path) -> Result<Effective, String> {
     let mut files = BTreeMap::new();
     read_src(&base.join("src"), "src", &mut files).map_err(|e| format!("reading the source failed: {e}"))?;
     let base_tree = Tree { files };
-    let overlay = GenerationStore::peek(root).and_then(|s| s.active()).map(|(_, o, _)| o).unwrap_or_default();
-    let (tree, overlay) = match overlay.apply(&base_tree) {
-        Ok(t) => (t, overlay),
-        Err(e) => {
-            log::warn!(target: "pidroid::jsbuild", "the active overlay does not apply to the base ({e}); using the base");
-            (base_tree, Overlay::default())
-        }
+    // An unreadable or inapplicable active generation is an error, never "the base": a proposal built on the base
+    // would revert every installed edit.
+    let active = match GenerationStore::peek(root) {
+        None => None,
+        Some(store) => store.read_active().map_err(|e| {
+            log::warn!(target: "pidroid::jsbuild", "the active generation is unreadable: {e}");
+            unreadable_edits("the active generation is unreadable")
+        })?,
     };
-    Ok(Effective { tree, manifest, overlay })
+    let (generation, overlay) = match active {
+        Some((id, overlay, _)) => (Some(id), overlay),
+        None => (None, Overlay::default()),
+    };
+    let tree = overlay.apply(&base_tree).map_err(|e| {
+        log::warn!(target: "pidroid::jsbuild", "the active overlay does not apply to the base: {e}");
+        unreadable_edits("they no longer match this version of PiDroid")
+    })?;
+    Ok(Effective { tree, manifest, overlay, generation })
 }
 
 /// Reads every regular file under `dir` as `<prefix>/<relative path>`.
@@ -300,22 +333,40 @@ fn proposer_only(ext: &Option<String>, what: &str) -> Result<(), String> {
     }
 }
 
+/// The core's own attribution of the caller: the `ext` argument is only a claim, but the lease token
+/// `call` names a tool call the approval gate recorded, with its tool name. Tool names of built-ins are
+/// reserved (an installed extension cannot define `edit_source`), so a live lease of `tool` means the
+/// call comes from this built-in's tool. No lease, an ended one or another tool's is refused.
+fn tool_call_only(broker: &Broker, call: &Option<String>, tool: &str, what: &str) -> Result<(), String> {
+    let leased = call.as_deref().and_then(|t| broker.lease_tool(t));
+    check_leased(leased.as_deref(), tool, what)
+}
+
+fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), String> {
+    if leased == Some(tool) {
+        Ok(())
+    } else {
+        Err(format!("BadHandle: only a running {tool} tool call of {PROPOSER} {what}"))
+    }
+}
+
 /// Host function `source_edit {ext, call, path, replace?}` -> `{draft, base_hash, from}`: copies
 /// the current source's `path` (a tree path under `src/`) to `/workspace/src-drafts/<path>`.
 /// `from` is `"overlay"` when the active generation changed the file, else `"base"`; a path the
 /// source does not have gets an empty draft, `from: "new"`, `base_hash: "new"`. `base_hash` is the
 /// base file's SHA-256, which the overlay's entry is tied to. A draft that exists is kept unless
 /// `replace`. Only [`PROPOSER`] may call it. The write is authorized for tool call `call`.
-pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, root: PathBuf) -> HostFn {
+pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, root: PathBuf, broker: Arc<Broker>) -> HostFn {
     json_host_fn(move |json: String| {
-        let (vfs, root) = (vfs.clone(), root.clone());
-        async move { blocking(move || edit(&vfs, &root, &json).map(|v| v.to_string())).await }
+        let (vfs, root, broker) = (vfs.clone(), root.clone(), broker.clone());
+        async move { blocking(move || edit(&vfs, &root, &broker, &json).map(|v| v.to_string())).await }
     })
 }
 
-fn edit(vfs: &Vfs, root: &Path, json: &str) -> Result<Value, String> {
+fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, String> {
     let args: EditArgs = parse(json, "source_edit")?;
     proposer_only(&args.ext, "edits source")?;
+    tool_call_only(broker, &args.call, "edit_source", "edits source")?;
     let path = args.path.as_str();
     check_path(path).map_err(overlay_error)?;
     check_path_within(path, MAX_DEPTH).map_err(|m| format!("invalid: {m}"))?;
@@ -361,16 +412,22 @@ fn edit(vfs: &Vfs, root: &Path, json: &str) -> Result<Value, String> {
 /// snapshots the drafts against the current source ([`snapshot_drafts`]) and stages the
 /// [`DraftSet`] in `proposals`. Refused with [`NO_CHANGE`] when nothing differs. Only [`PROPOSER`]
 /// may call it. It stages and never installs.
-pub(crate) fn propose_host_fn(vfs: Arc<Vfs>, root: PathBuf, proposals: Arc<SourceProposals>) -> HostFn {
+pub(crate) fn propose_host_fn(
+    vfs: Arc<Vfs>,
+    root: PathBuf,
+    proposals: Arc<SourceProposals>,
+    broker: Arc<Broker>,
+) -> HostFn {
     json_host_fn(move |json: String| {
-        let (vfs, root, proposals) = (vfs.clone(), root.clone(), proposals.clone());
-        async move { blocking(move || propose(&vfs, &root, &proposals, &json).map(|v| v.to_string())).await }
+        let (vfs, root, proposals, broker) = (vfs.clone(), root.clone(), proposals.clone(), broker.clone());
+        async move { blocking(move || propose(&vfs, &root, &proposals, &broker, &json).map(|v| v.to_string())).await }
     })
 }
 
-fn propose(vfs: &Vfs, root: &Path, proposals: &SourceProposals, json: &str) -> Result<Value, String> {
+fn propose(vfs: &Vfs, root: &Path, proposals: &SourceProposals, broker: &Broker, json: &str) -> Result<Value, String> {
     let args: ProposeArgs = parse(json, "source_propose")?;
     proposer_only(&args.ext, "proposes source changes")?;
+    tool_call_only(broker, &args.call, "propose_source_change", "proposes source changes")?;
     let description = args.description.trim();
     if description.is_empty() {
         return Err("invalid: description: say what the change does and why".into());
@@ -403,7 +460,12 @@ fn propose(vfs: &Vfs, root: &Path, proposals: &SourceProposals, json: &str) -> R
         })
         .collect();
     let out = json!({"digest": set.digest12(), "files": set.overlay.files.len(), "bytes": bytes, "changes": changes});
-    proposals.stage(StagedSource { description: description.to_string(), drafts: Arc::new(set) });
+    proposals.stage(StagedSource {
+        description: description.to_string(),
+        drafts: Arc::new(set),
+        based_on: eff.generation,
+        base_commit: eff.manifest.build_commit.clone(),
+    });
     Ok(out)
 }
 
@@ -538,6 +600,126 @@ mod tests {
         }
         let e = snapshot_dir(drafts(&[("src/a.ts", "A\n")]).path(), &eff, &m).unwrap_err();
         assert!(e.contains("at most 128 files"), "{e}");
+    }
+
+    /// `<root>/js/base` for tree `t` (manifest and `src/` files).
+    fn install_base_dir(root: &Path, t: &Tree) -> BaseManifest {
+        // The store first: it writes the js directory's version file, which a directory with content lacks.
+        GenerationStore::open(root).unwrap();
+        let m = manifest(t);
+        let base = root.join("js/base");
+        for (p, b) in t.files.iter().filter(|(p, _)| p.starts_with("src/")) {
+            std::fs::create_dir_all(base.join(p).parent().unwrap()).unwrap();
+            std::fs::write(base.join(p), b).unwrap();
+        }
+        std::fs::write(base.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        m
+    }
+
+    fn gen_meta() -> super::super::generations::GenMeta {
+        super::super::generations::GenMeta {
+            base_commit: "c".into(),
+            interface: 1,
+            created_ms: 1,
+            smoke: super::super::generations::SmokeResults { results: vec![] },
+            snapshot_digest: "d".into(),
+        }
+    }
+
+    fn install_gen(root: &Path, m: &BaseManifest, text: &str) -> u64 {
+        let mut o = Overlay::default();
+        o.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::Edited { bytes: text.as_bytes().to_vec(), base_hash: m.files["src/a.ts"].clone() },
+        );
+        GenerationStore::open(root).unwrap().install(&o, gen_meta()).unwrap()
+    }
+
+    #[test]
+    fn staged_source_records_the_generation_it_was_built_on() {
+        let root = tempfile::tempdir().unwrap();
+        let b = base();
+        let m = install_base_dir(root.path(), &b);
+        // No generation: built on the base alone.
+        let eff = load_effective(root.path()).unwrap();
+        assert_eq!(eff.generation, None);
+        let id = install_gen(root.path(), &m, "A1\n");
+        let eff = load_effective(root.path()).unwrap();
+        assert_eq!(eff.generation, Some(id));
+        assert_eq!(eff.tree.files["src/a.ts"], b"A1\n");
+        let d = drafts(&[("src/b.ts", "B\n")]);
+        let set = snapshot_dir(d.path(), &eff.tree, &eff.manifest).unwrap();
+        // The generation's edit is carried into the snapshot.
+        assert!(set.overlay.files.contains_key("src/a.ts"));
+        let staged = StagedSource {
+            description: "d".into(),
+            drafts: Arc::new(set),
+            based_on: eff.generation,
+            base_commit: eff.manifest.build_commit.clone(),
+        };
+        let store = GenerationStore::open(root.path()).unwrap();
+        assert!(staged.is_current(&store, "c"));
+        assert!(!staged.is_current(&store, "other-build"));
+        // Another install, or going back to the base, makes it stale.
+        let id2 = install_gen(root.path(), &m, "A2\n");
+        assert_ne!(id, id2);
+        assert!(!staged.is_current(&store, "c"));
+        store.activate(Some(id)).unwrap();
+        assert!(staged.is_current(&store, "c"));
+        store.activate(None).unwrap();
+        assert!(!staged.is_current(&store, "c"));
+    }
+
+    #[test]
+    fn an_unreadable_active_generation_is_an_error_not_the_base() {
+        let root = tempfile::tempdir().unwrap();
+        let b = base();
+        let m = install_base_dir(root.path(), &b);
+        let id = install_gen(root.path(), &m, "A1\n");
+        std::fs::write(root.path().join(format!("js/overlay/{id}/index.json")), "not json").unwrap();
+        let e = load_effective(root.path()).err().unwrap();
+        assert!(e.contains("cannot read the source changes already installed"), "{e}");
+        // Both host functions refuse before touching the drafts.
+        let vfs_free = |r: Result<Effective, String>| r.err().unwrap();
+        assert!(vfs_free(load_effective(root.path())).contains("Nothing was changed"));
+        // An overlay that no longer applies to the base is refused the same way.
+        let root2 = tempfile::tempdir().unwrap();
+        let m2 = install_base_dir(root2.path(), &b);
+        install_gen(root2.path(), &m2, "A1\n");
+        std::fs::write(root2.path().join("js/base/src/a.ts"), "base changed\n").unwrap();
+        let e = load_effective(root2.path()).err().unwrap();
+        assert!(e.contains("no longer match this version of PiDroid"), "{e}");
+    }
+
+    #[test]
+    fn snapshot_refuses_symlinks_and_does_not_follow_them() {
+        use std::os::unix::fs::symlink;
+        let b = base();
+        let m = manifest(&b);
+        let outside = drafts(&[("secret.ts", "export const secret = 1;\n")]);
+        // A symlinked directory inside the drafts.
+        let d = drafts(&[("src/a.ts", "A\n")]);
+        symlink(outside.path(), d.path().join("src/linked")).unwrap();
+        let e = snapshot_dir(d.path(), &b, &m).unwrap_err();
+        assert!(e.contains("only regular files"), "{e}");
+        // A symlinked file.
+        let d = drafts(&[("src/a.ts", "A\n")]);
+        symlink(outside.path().join("secret.ts"), d.path().join("src/b.ts")).unwrap();
+        assert!(snapshot_dir(d.path(), &b, &m).unwrap_err().contains("only regular files"));
+        // A symlinked drafts root.
+        let root = tempfile::tempdir().unwrap();
+        symlink(d.path(), root.path().join("src-drafts")).unwrap();
+        assert!(snapshot_dir(&root.path().join("src-drafts"), &b, &m).is_err());
+    }
+
+    #[test]
+    fn only_a_running_tool_call_of_the_built_in_may_call_the_host_fns() {
+        // The `ext` argument is a claim; the gate's record of the lease token's tool is the attribution.
+        assert!(check_leased(Some("edit_source"), "edit_source", "x").is_ok());
+        for leased in [None, Some("write"), Some("propose_source_change"), Some("")] {
+            let e = check_leased(leased, "edit_source", "edits source").unwrap_err();
+            assert_eq!(e, "BadHandle: only a running edit_source tool call of source-edit edits source");
+        }
     }
 
     #[test]

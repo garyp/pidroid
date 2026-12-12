@@ -353,6 +353,20 @@ impl GenerationStore {
         Ok((Overlay { files }, meta))
     }
 
+    /// The id of the active generation, `None` when the base only is active.
+    pub fn active_generation(&self) -> Option<u64> {
+        self.active_id()
+    }
+
+    /// As [`Self::active`], but an active generation that cannot be read is an error, not "the
+    /// base only": a caller that builds on the active generation must not silently drop it.
+    pub fn read_active(&self) -> io::Result<Option<(u64, Overlay, GenMeta)>> {
+        match self.active_id() {
+            None => Ok(None),
+            Some(id) => self.read_generation(id).map(|(o, m)| Some((id, o, m))),
+        }
+    }
+
     /// The active generation; None when the base only is active (or the active one is unreadable,
     /// which is logged).
     pub fn active(&self) -> Option<(u64, Overlay, GenMeta)> {
