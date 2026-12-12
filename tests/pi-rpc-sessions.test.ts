@@ -10,7 +10,19 @@ import { createPiRpcServer } from "../src/agent/pi-rpc-server";
 import type { PiRpcEvent, PiRpcResponse } from "../src/pi-rpc/types";
 import { createInMemoryChannel } from "./helpers/in-memory-channel";
 import { PiRpcClient } from "../src/pi-rpc/client";
-import { getLocalLlmSpeculativeDecoding, setLocalLlmSpeculativeDecoding } from "../src/extensions-default/local-model-provider";
+import type { LocalModelControl } from "../src/agent/local-model-control";
+
+/** A fully-mocked LocalModelControl (vi.fn per method) for asserting the RPC
+ * server routes local-model commands to the injected contract. */
+function makeMockLocalModelControl(overrides: Partial<LocalModelControl> = {}) {
+  return {
+    setConstrainedDecoding: vi.fn(),
+    setSpeculativeDecoding: vi.fn(),
+    resetLoad: vi.fn(),
+    loadEntry: vi.fn(async () => ({ ok: false as const, error: "not configured in test" })),
+    ...overrides,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // node-fs stub mock — unlinkSync needs to be a no-op in Node/vitest
@@ -828,19 +840,19 @@ describe("pi-rpc-server (session lifecycle)", () => {
   // cross-realm `plugin:local-llm|unload_model` invoke the worker has no
   // other way to observe (see local-model-provider.ts's `resetLoadedModel`
   // doc comment) — this handler is the reset's only wiring point.
-  it("set_prefer_hardware_accelerated_models calls resetLocalModelLoad when configured", async () => {
+  it("set_prefer_hardware_accelerated_models calls localModelControl.resetLoad when configured", async () => {
     const { port1, port2 } = createInMemoryChannel();
     const settingsStorage = makeFakeSettingsStorage();
-    const resetLocalModelLoad = vi.fn();
-    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage, resetLocalModelLoad });
+    const localModelControl = makeMockLocalModelControl();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage, localModelControl });
     const client = new PiRpcClient(port1 as any);
 
     await client.setPreferHardwareAcceleratedModels(true);
 
-    expect(resetLocalModelLoad).toHaveBeenCalledTimes(1);
+    expect(localModelControl.resetLoad).toHaveBeenCalledTimes(1);
   });
 
-  it("set_prefer_hardware_accelerated_models does not throw when resetLocalModelLoad is not configured", async () => {
+  it("set_prefer_hardware_accelerated_models does not throw when localModelControl is not configured", async () => {
     const { port1, port2 } = createInMemoryChannel();
     const settingsStorage = makeFakeSettingsStorage();
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", settingsStorage });
@@ -850,44 +862,45 @@ describe("pi-rpc-server (session lifecycle)", () => {
   });
 
   // ── speculativeDecoding (MTP) global mode + explicit "Load now" ────────────
+  //
+  // These assert the RPC server ROUTES to the injected LocalModelControl
+  // contract; the module-state side effects of setSpeculativeDecoding etc. are
+  // covered in tests/local-model-provider.test.ts against the real control.
 
-  it("set_local_llm_speculative_decoding calls the worker-state setter and resets local-model load tracking", async () => {
-    // This file mirrors the real `local-model-provider` module state rather
-    // than mocking it (no other test here uses vi.doMock) — same pragmatic
-    // pattern tests/local-model-provider.test.ts uses for
-    // setLocalLlmConstrainedDecoding/constrainedDecodingMode.
+  it("set_local_llm_speculative_decoding routes to localModelControl.setSpeculativeDecoding and resetLoad", async () => {
     const { port1, port2 } = createInMemoryChannel();
-    const resetLocalModelLoad = vi.fn();
-    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", resetLocalModelLoad });
+    const localModelControl = makeMockLocalModelControl();
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", localModelControl });
     const client = new PiRpcClient(port1 as any);
 
     await client.setLocalLlmSpeculativeDecoding("on");
 
-    expect(getLocalLlmSpeculativeDecoding()).toBe("on");
-    expect(resetLocalModelLoad).toHaveBeenCalledTimes(1);
-    setLocalLlmSpeculativeDecoding("auto");
+    expect(localModelControl.setSpeculativeDecoding).toHaveBeenCalledWith("on");
+    expect(localModelControl.resetLoad).toHaveBeenCalledTimes(1);
   });
 
-  it("load_local_model calls loadLocalModelEntry and returns its result", async () => {
+  it("load_local_model calls localModelControl.loadEntry and returns its result", async () => {
     const { port1, port2 } = createInMemoryChannel();
-    const loadLocalModelEntry = vi.fn().mockResolvedValue({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
-    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", loadLocalModelEntry });
+    const localModelControl = makeMockLocalModelControl({
+      loadEntry: vi.fn().mockResolvedValue({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true }),
+    });
+    createPiRpcServer({ port: port2 as any, runtime, cwd: "/project", localModelControl });
     const client = new PiRpcClient(port1 as any);
 
     const result = await client.loadLocalModel("qwen3-0.6b");
 
-    expect(loadLocalModelEntry).toHaveBeenCalledWith("qwen3-0.6b");
+    expect(localModelControl.loadEntry).toHaveBeenCalledWith("qwen3-0.6b");
     expect(result).toEqual({ ok: true, activeBackend: "npu", supportsSpeculativeDecoding: true });
   });
 
-  it("load_local_model returns ok:false when loadLocalModelEntry is not configured", async () => {
+  it("load_local_model returns ok:false when localModelControl is not configured", async () => {
     const { port1, port2 } = createInMemoryChannel();
     createPiRpcServer({ port: port2 as any, runtime, cwd: "/project" });
     const client = new PiRpcClient(port1 as any);
 
     const result = await client.loadLocalModel("qwen3-0.6b");
 
-    expect(result).toEqual({ ok: false, error: "load_local_model: loadLocalModelEntry not configured on RPC server" });
+    expect(result).toEqual({ ok: false, error: "load_local_model: localModelControl not configured on RPC server" });
   });
 
 });
