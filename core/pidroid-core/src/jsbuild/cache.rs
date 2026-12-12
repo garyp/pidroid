@@ -321,10 +321,9 @@ impl BytecodeCache {
         written
     }
 
-    /// Copies the entries of `src`, a cache directory of this layout (the base archive's `base-cache/`),
-    /// that this cache does not have. Each is copied under a temporary name and renamed into place, so a
-    /// crash leaves no half entry; it is not read here: `get` checks every file against its `index.json`
-    /// as for any entry. Returns how many were copied. A `src` that is missing is no entry, and one of
+    /// Moves the entries of `src`, a cache directory of this layout (the base archive's `base-cache/`),
+    /// that this cache does not have, into this cache (a rename, so a crash leaves no half entry). It is not read here:
+    /// `get` checks every file against its `index.json` as for any entry. Returns how many were moved. A `src` that is missing is no entry, and one of
     /// another layout version is skipped (a build with a stale prefill, which costs only the build).
     pub fn seed_from(&self, src: &Path) -> io::Result<usize> {
         let version = match std::fs::read_to_string(src.join(VERSION_FILE)) {
@@ -349,16 +348,28 @@ impl BytecodeCache {
             if !is_entry || self.root.join(&name).exists() {
                 continue;
             }
-            let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
-            let tmp = self.root.join(format!("{name}.{n}.tmp"));
-            let done = copy_synced(&entry.path(), &tmp).and_then(|()| {
-                std::fs::rename(&tmp, self.root.join(&name))?;
-                crate::datadir::sync_dir(&self.root)
-            });
-            if let Err(e) = done {
-                remove(&tmp);
-                return Err(e);
-            }
+            // Moved, not copied: the archive was unpacked and synced as a whole (`install_archive`), so
+            // the entry is on the disk already and a rename puts it in place with no second copy of the
+            // bytes (the entry's directory leaves `src`). A rename across file systems falls back to a
+            // synced copy under a temporary name.
+            let target = self.root.join(&name);
+            let done = match std::fs::rename(entry.path(), &target) {
+                Ok(()) => crate::datadir::sync_dir(&self.root)
+                    .and_then(|()| crate::datadir::sync_dir(src)),
+                Err(_) => {
+                    let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
+                    let tmp = self.root.join(format!("{name}.{n}.tmp"));
+                    let r = copy_synced(&entry.path(), &tmp).and_then(|()| {
+                        std::fs::rename(&tmp, &target)?;
+                        crate::datadir::sync_dir(&self.root)
+                    });
+                    if r.is_err() {
+                        remove(&tmp);
+                    }
+                    r
+                }
+            };
+            done?;
             copied += 1;
         }
         Ok(copied)

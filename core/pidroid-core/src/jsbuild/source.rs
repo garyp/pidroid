@@ -144,16 +144,30 @@ fn install_base_from(root: &Path, archive: &[u8], sha256: &str) -> io::Result<Ba
         JsDirError::Incompatible => io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
         JsDirError::Io(m) => io::Error::other(m),
     })?;
-    crate::resources::install_archive(&js, BASE_DIR, archive, sha256, true)?;
+    let t = std::time::Instant::now();
+    let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, true)?;
+    let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
     let dir = js.join(BASE_DIR);
     let manifest = serde_json::from_slice(&std::fs::read(dir.join("manifest.json"))?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("base manifest: {e}")))?;
     // The prefilled cache entry, seeded when the cache lacks it. An unusable data directory is the
     // cache's own refusal (`open`); failing to copy the entry only costs the first boot its build.
+    let t = std::time::Instant::now();
     let cache = super::cache::BytecodeCache::open(&js.join("cache"))?;
-    if let Err(e) = cache.seed_from(&dir.join(BASE_CACHE_DIR)) {
-        log::warn!(target: "pidroid::jsbuild", "seeding the prefilled bytecode cache failed: {e}; the first boot builds");
-    }
+    let seeded = match cache.seed_from(&dir.join(BASE_CACHE_DIR)) {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!(target: "pidroid::jsbuild", "seeding the prefilled bytecode cache failed: {e}; the first boot builds");
+            0
+        }
+    };
+    // Where the first boot's time goes (read by the phase-end emulator run: the unpack, which hashes and syncs the
+    // archive's files, and the seed, a rename per entry).
+    log::info!(
+        target: "pidroid::jsbuild",
+        "base installed: unpacked={unpacked} unpack_ms={unpack_ms:.0} seeded={seeded} seed_ms={:.0}",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     Ok(BaseTree { dir, manifest })
 }
 
@@ -338,10 +352,8 @@ mod tests {
         std::fs::write(&marker, "x").unwrap();
         install_base(root.path()).unwrap();
         assert!(marker.exists());
-        // After the entry is gone (an eviction), the next install seeds it again.
-        std::fs::remove_dir_all(env.cache.entry_dir(&loaded.key)).unwrap();
-        install_base(root.path()).unwrap();
-        assert!(env.cache.get(&loaded.key).is_some());
+        // The entry was moved, not copied: the archive's copy is gone, so the bytes are on the disk once.
+        assert!(!base.dir.join(BASE_CACHE_DIR).join(loaded.key.dir_name()).exists());
     }
 
     #[test]
@@ -363,6 +375,7 @@ mod tests {
         std::fs::write(src.join("version"), crate::jsbuild::cache::CACHE_VERSION.to_string()).unwrap();
         assert_eq!(cache.seed_from(&src).unwrap(), 1);
         assert!(root.path().join("cache").join(&name).join("index.json").is_file());
+        assert!(!src.join(&name).exists(), "moved, not copied");
         assert!(!root.path().join("cache/not-an-entry").exists());
         assert_eq!(cache.seed_from(&src).unwrap(), 0);
     }

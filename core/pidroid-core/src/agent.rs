@@ -1195,10 +1195,18 @@ async fn load_js(
     };
     status.set(JsStatus::Building(crate::jsbuild::Phase::Checking));
     let root = data_dir.root().to_path_buf();
+    let started = std::time::Instant::now();
     let (tree, quickjs, cache) = tokio::task::spawn_blocking(move || {
         let base = install_base(&root)?;
+        let installed = started.elapsed();
         let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
         let tree = base.load_tree()?;
+        log::info!(
+            target: "pidroid::jsbuild",
+            "js load: install_base_ms={} open_and_read_tree_ms={}",
+            installed.as_millis(),
+            (started.elapsed() - installed).as_millis()
+        );
         Ok::<_, std::io::Error>((tree, base.manifest.quickjs, cache))
     })
     .await
@@ -1223,7 +1231,10 @@ async fn load_js(
         quickjs,
         interface: INTERFACE_VERSION,
     };
-    match status.load(&env, &tree).await {
+    let pipeline = std::time::Instant::now();
+    let out = status.load(&env, &tree).await;
+    log::info!(target: "pidroid::jsbuild", "js load: pipeline_ms={}", pipeline.elapsed().as_millis());
+    match out {
         Ok(loaded) => Ok((
             Arc::new(BundleCode::new(loaded.entry, loaded.chunks)),
             loaded.derived,
@@ -1307,12 +1318,13 @@ impl Agent {
         // bytecode cache. After the checks above (no key, no build); a failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
         let (js_code, derived, build_key) = load_js(js_inputs, &data_dir).await?;
+        boot_phase("js_pipeline");
         // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
         // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
         // bundled resources (which replace the whole directory) and stamped by the build.
         crate::jsbuild::DerivedRegistry::global().set(derived.clone());
         install_build_skills(&data_dir, &derived, &build_key, skip_sync).await;
-        boot_phase("js_load");
+        boot_phase("js_skills");
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
         // extensions, with a notice; it never fails the start.
