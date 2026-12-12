@@ -169,6 +169,30 @@ A restored overlay becomes active only if its base matches the installed APK; ot
 4. **Converter limits.** Rolldown must run within the converter's time and memory limits, or those limits must be
    raised for the build only.
 
+## Controller's calls after the builder check (2026-12-12)
+
+1. **The spike is a hard gate.** If Rolldown won't cross-compile, won't fit the converter, or misses the gates, work
+   stops and the controller brings the numbers to the owner before anything else is built.
+2. **Parking after an APK update is checked as a whole.** Section C's per-file rules give a candidate tree. That tree is
+   built and smoke-tested before it boots. If it fails, the whole overlay is parked, not part of it.
+3. **Tests use the same Rust build code.** Rolldown runs on the host from the same Rust crate the converter uses. Rust
+   tests share one cached build per test run, and CI builds the base the same way.
+4. **An install takes effect at the next idle moment.** The runtime child restarts only when no turn is running, so a
+   live turn is never cut off. The card says "Applies when the agent is idle".
+5. **Pull requests:**
+   - An overlay can delete files (a tombstone entry), and the PR deletes them.
+   - `open_pull_request` refuses when the build commit is `unknown`, `-dirty`, or not on `garyp/pidroid`.
+   - The PR's base is the overlay's recorded base commit.
+6. **The interface version is enforced.** A test pins a hash of the host-function list and the wire types. Changing
+   either fails the test until the version constant is bumped. The smoke suite also exercises one call per host
+   function group.
+7. **Boot watchdog.** Two consecutive failed or crashed boots of an overlay boot the base and park the overlay, with an
+   Inbox item. Rollback lives in native Settings, so it is always reachable.
+8. **Native pieces in this phase's APK:**
+   - a GitHub token field in Settings, beside the existing key fields;
+   - the first-build progress screen;
+   - the rollback list.
+
 ## Left to the builder
 
 - The Rolldown plugin API details, the chunk naming, and the manifest format.
