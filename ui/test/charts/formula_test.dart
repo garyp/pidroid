@@ -57,7 +57,7 @@ void main() {
     expect(() => ev('sin(1,2)'), formulaError('sin'));
     expect(() => ev('2 \$ 3'), formulaError('unexpected'));
     expect(() => ev('x' * 201), formulaError('200'));
-    expect(() => ev('${'(' * 33}1${')' * 33}), formulaError('deep'));
+    expect(() => ev('${'(' * 33}1${')' * 33}'), formulaError('deep'));
   });
 
   test('hostile_input_is_bounded', () {
