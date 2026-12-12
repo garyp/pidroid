@@ -159,7 +159,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default [`AgentConfig::close_timeout`].
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest wait for one installed extension's load (its pin check and transpile, then its
 /// modules and `install` call: fix wave M1). Its CPU is capped by the normal slice; this catches
 /// a load that waits forever (a top-level `await` that never settles), which is treated like a

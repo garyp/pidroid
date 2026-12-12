@@ -39,7 +39,7 @@ const FILES_DIR: &str = "files";
 const PARKED_FILE: &str = "parked";
 const PENDING_FILE: &str = "pending";
 
-/// One named smoke check and its outcome. Task 12 extends the suite.
+/// One named smoke check and its outcome ([`super::candidate::SmokeStep`] is what the candidate suite reports).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SmokeResult {
     pub name: String,
@@ -53,6 +53,28 @@ pub struct SmokeResult {
 pub struct SmokeResults {
     #[serde(default)]
     pub results: Vec<SmokeResult>,
+}
+
+impl SmokeResults {
+    /// The record of a candidate's smoke suite: one result per step, in order.
+    pub fn from_steps(steps: &[super::candidate::SmokeStep]) -> Self {
+        Self { results: steps.iter().map(SmokeResult::from).collect() }
+    }
+
+    /// Whether every step passed (and there was at least one).
+    pub fn all_passed(&self) -> bool {
+        !self.results.is_empty() && self.results.iter().all(|r| r.passed)
+    }
+}
+
+impl From<&super::candidate::SmokeStep> for SmokeResult {
+    fn from(s: &super::candidate::SmokeStep) -> Self {
+        Self {
+            name: s.name.to_string(),
+            passed: s.ok,
+            detail: (!s.detail.is_empty()).then(|| s.detail.clone()),
+        }
+    }
 }
 
 /// A generation's record.

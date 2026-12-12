@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { isExtension } from "./src/extension-shape.js";
+import { toolViewProblems } from "./src/tool-views-check.js";
 
 const run = promisify(execFile);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -182,7 +183,7 @@ export async function checkBuiltins(root) {
 
 /**
  * The tool views the built-ins under `root` declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
- * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper since Phase 7 Task 8a (Rust derives the views at boot; the catalog check moves to the smoke step). A view with `components` is checked as a
+ * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper since Phase 7 Task 8a (Rust derives the views at boot; the catalog check moves to the smoke step, `src/smoke.ts`, which runs the same `toolViewProblems`). A view with `components` is checked as a
  * renderer holding `catalog` would check a surface made of them (`validatePayload` from `@a2ui/agent`, passed in by the
  * caller, which bundles it); the first that fails throws, naming its extension and tool. Rust checks the rest of each
  * view (icon, summary placeholders, shape and size) in a test.
@@ -198,17 +199,9 @@ export function collectToolViews(root, catalog, validatePayload) {
     const views = pkg.pidroid?.toolViews;
     if (views === undefined) continue;
     const key = `${pkg.name}@${pkg.version}`;
-    for (const [tool, view] of Object.entries(views)) {
-      if (view.components === undefined) continue;
-      try {
-        validatePayload(
-          [catalog],
-          [{ version: "1.0", createSurface: { surfaceId: "tool-view", catalogId: catalog.id, components: view.components } }],
-        );
-      } catch (e) {
-        throw new Error(`${key} tool ${tool}: invalid view components: ${e.message}`);
-      }
-    }
+    // The smoke suite's check (src/tool-views-check.js), so the two cannot drift.
+    const problems = toolViewProblems({ [key]: views }, catalog, validatePayload);
+    if (problems.length > 0) throw new Error(problems[0]);
     out[key] = views;
   }
   return out;

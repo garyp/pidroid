@@ -266,6 +266,64 @@ pub fn plain_chunk_name(name: &str) -> bool {
     })
 }
 
+/// Builds `tree` with the converter's Rolldown and compiles the result in a runtime child: the entry's bytecode and each
+/// chunk's, by the name the build gave it. Touches no cache: [`load_effective`] caches, and a candidate
+/// ([`super::candidate`]) never does. `progress` is told [`Phase::Bundling`], then [`Phase::Compiling`].
+pub async fn build_and_compile(
+    converter: &Arc<dyn Converter>,
+    compiler: &Arc<dyn BundleCompiler>,
+    tree: &Tree,
+    progress: impl Fn(Phase),
+) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>), PipelineError> {
+    progress(Phase::Bundling);
+    let tar = tree.to_tar();
+    let converter = converter.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        converter.bundle(&tar, super::BUNDLE_TIMEOUT)
+    })
+    .await
+    .map_err(|e| PipelineError::Unavailable(format!("the build task failed: {e}")))??;
+    if let Some(bad) = built.chunks.iter().map(|(n, _)| n).find(|n| !plain_chunk_name(n)) {
+        return Err(PipelineError::Build(format!(
+            "the build named a chunk {bad:?}, which is not a plain chunks/<file>.mjs path"
+        )));
+    }
+    let text = |what: &str, bytes: &[u8]| {
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| PipelineError::Build(format!("{what} is not UTF-8")))
+    };
+    let entry = text("the entry", &built.entry_source)?;
+    let chunks = built
+        .chunks
+        .iter()
+        .map(|(n, b)| Ok((n.clone(), text(n, b)?)))
+        .collect::<Result<Vec<_>, PipelineError>>()?;
+
+    progress(Phase::Compiling);
+    let mut compiled = compiler
+        .compile(&entry, &chunks)
+        .await
+        .map_err(|e| match e {
+            CompileError::Rejected(m) => PipelineError::Compile(m),
+            CompileError::Unavailable(m) => PipelineError::Unavailable(format!("the compile did not finish ({m})")),
+        })?;
+    // The compile answers `agent` first, then the chunks as asked (the core checked that on the
+    // way in; this keeps the pipeline honest about its own shape).
+    let names_ok = compiled.len() == chunks.len() + 1
+        && compiled[0].0 == pidroid_runtime::runtime::AGENT_MODULE
+        && compiled[1..]
+            .iter()
+            .zip(&chunks)
+            .all(|((got, _), (want, _))| got == want);
+    if !names_ok {
+        return Err(PipelineError::Compile(
+            "the compiler returned other modules than it was given".into(),
+        ));
+    }
+    let entry = compiled.remove(0).1;
+    Ok((entry, compiled))
+}
+
 /// The bytecode of `tree`: from the cache, or built, compiled and cached. `progress` is told each
 /// [`Phase`] as it starts (`Checking` always, the others only on a miss).
 pub async fn load_effective(
@@ -289,53 +347,7 @@ pub async fn load_effective(
         });
     }
 
-    progress(Phase::Bundling);
-    let tar = tree.to_tar();
-    let converter = env.converter.clone();
-    let built = tokio::task::spawn_blocking(move || {
-        converter.bundle(&tar, super::BUNDLE_TIMEOUT)
-    })
-    .await
-    .map_err(|e| PipelineError::Unavailable(format!("the build task failed: {e}")))??;
-    if let Some(bad) = built.chunks.iter().map(|(n, _)| n).find(|n| !plain_chunk_name(n)) {
-        return Err(PipelineError::Build(format!(
-            "the build named a chunk {bad:?}, which is not a plain chunks/<file>.mjs path"
-        )));
-    }
-    let text = |what: &str, bytes: &[u8]| {
-        String::from_utf8(bytes.to_vec())
-            .map_err(|_| PipelineError::Build(format!("{what} is not UTF-8")))
-    };
-    let entry = text("the entry", &built.entry_source)?;
-    let chunks = built
-        .chunks
-        .iter()
-        .map(|(n, b)| Ok((n.clone(), text(n, b)?)))
-        .collect::<Result<Vec<_>, PipelineError>>()?;
-
-    progress(Phase::Compiling);
-    let mut compiled = env
-        .compiler
-        .compile(&entry, &chunks)
-        .await
-        .map_err(|e| match e {
-            CompileError::Rejected(m) => PipelineError::Compile(m),
-            CompileError::Unavailable(m) => PipelineError::Unavailable(format!("the compile did not finish ({m})")),
-        })?;
-    // The compile answers `agent` first, then the chunks as asked (the core checked that on the
-    // way in; this keeps the pipeline honest about its own shape).
-    let names_ok = compiled.len() == chunks.len() + 1
-        && compiled[0].0 == pidroid_runtime::runtime::AGENT_MODULE
-        && compiled[1..]
-            .iter()
-            .zip(&chunks)
-            .all(|((got, _), (want, _))| got == want);
-    if !names_ok {
-        return Err(PipelineError::Compile(
-            "the compiler returned other modules than it was given".into(),
-        ));
-    }
-    let entry = compiled.remove(0).1;
+    let (entry, compiled) = build_and_compile(&env.converter, &env.compiler, tree, &progress).await?;
 
     // What the compiled build says of itself, and what the tree says: the core's registry, import map, tool views and
     // skills are these, never files from the APK's own build. A build whose description is refused is not cached.

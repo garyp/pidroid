@@ -128,6 +128,29 @@ async fn host_list_and_wire_types_are_pinned() {
     );
 }
 
+/// The smoke suite probes one function per host-function group (`jsbuild::candidate::HOST_GROUPS`, Phase 7 Task 12):
+/// a group the host table gains must be added there and in `runtime-js/src/smoke.ts` (`PROBES`), or the candidate
+/// pipeline would not exercise it.
+#[tokio::test]
+async fn smoke_host_groups_cover_the_host_table() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let names = host_names(dir.path(), &server).await;
+    // The group of a name is what precedes its first `_`; `skill_propose` belongs with the other skills functions.
+    fn group(n: &str) -> &str {
+        match n.split('_').next().unwrap() {
+            "skill" => "skills",
+            g => g,
+        }
+    }
+    let mut groups: Vec<&str> = names.iter().map(|n| group(n)).collect();
+    groups.sort();
+    groups.dedup();
+    let mut known: Vec<&str> = pidroid_core::jsbuild::candidate::HOST_GROUPS.to_vec();
+    known.sort();
+    assert_eq!(groups, known, "the host table's groups and the smoke suite's differ (names: {names:?})");
+}
+
 #[test]
 fn versions_agree() {
     let ts = std::fs::read_to_string(

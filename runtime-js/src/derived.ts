@@ -35,7 +35,7 @@ import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 
 /** The built-in extensions by directory name (`src/builtins/<name>/`): each must be named as its directory. Rust checks that this lists every directory. */
-const BUILTINS: Record<string, unknown> = {
+export const BUILTINS: Record<string, unknown> = {
   a2ui: A2ui,
   approvals: Approvals,
   attachments: Attachments,

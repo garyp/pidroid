@@ -46,6 +46,27 @@ pub fn base_build() -> Option<&'static BuildOutput> {
     }
 }
 
+/// The tree the phone holds as its base (`runtime-js/dist/base`: `src`, the `node_modules` closure and the config,
+/// written by `npm run build`), memoized, or `None` after a skip message. The candidate tests send it, edited, to the
+/// real converter.
+pub fn dist_base_tree() -> Option<&'static Tree> {
+    static TREE: OnceLock<Result<Tree, String>> = OnceLock::new();
+    let tree = TREE.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/base");
+        if !root.join("src").is_dir() {
+            return Err("runtime-js/dist/base is not built (run `npm run build` there)".to_string());
+        }
+        Tree::from_dir(&root, None).map_err(|e| e.to_string())
+    });
+    match tree {
+        Ok(t) => Some(t),
+        Err(e) => {
+            skip(e);
+            None
+        }
+    }
+}
+
 /// The base's sources as `AgentRuntime::compile_bundle` takes them: the entry and the
 /// `(name, source)` chunks.
 pub fn base_sources() -> Option<(String, Vec<(String, String)>)> {

@@ -80,6 +80,9 @@ export { virtualModules } from "./virtual-modules.ts";
 // Rust reads the registry, the import map, the skills and the catalog digests this build has from here, once per build
 // (Phase 7 Task 8a); the tool views come from the tree's `package.json` files.
 export { describeDerived } from "./derived.ts";
+// Rust runs the smoke suite on a candidate build, in a sandbox runtime (Phase 7 Task 12); `runBuiltinTool` shows that a
+// tool an edit added is callable.
+export { runSmoke, runBuiltinTool } from "./smoke.ts";
 
 /**
  * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting
