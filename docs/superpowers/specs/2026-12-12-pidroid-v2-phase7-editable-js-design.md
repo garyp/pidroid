@@ -1,6 +1,6 @@
 # PiDroid v2 Phase 7: editing PiDroid's own JS on the phone (design)
 
-Status: for owner approval, 2026-12-12. Numbering per `docs/superpowers/decisions/v2-list.md` (second pass).
+Status: approved by the owner, 2026-12-12. Numbering per `docs/superpowers/decisions/v2-list.md` (second pass).
 
 ## Intent
 
