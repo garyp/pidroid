@@ -1,12 +1,11 @@
 // Assembles dist/resources/, the read-only `/resources` mount (plan 1d Task 4): PiDroid's agent docs (agent-docs/),
-// Pi Durable's upstream examples as vendored (vendor/pi-durable-examples/, unchanged), the generated skills, and the
+// Pi Durable's upstream examples as vendored (vendor/pi-durable-examples/, unchanged) and the
 // sources of the packages extensions import (from the pinned node_modules). Rust (core/pidroid-core/build.rs) packs the
 // directory into one gzip tar that the core unpacks into <data>/vfs/resources.
 //
 // Layout:
 //   README.md, LICENSE-pi-coding-agent.md, docs/*.md, examples/extensions/*  from agent-docs/
 //   examples/durable/*                                                     from vendor/pi-durable-examples/
-//   skills/<name>/<file>                                                   the generated skills
 //   src/<package>/                                                         per package: package.json, README*,
 //     CHANGELOG*, LICENSE*/NOTICE*/THIRD_PARTY_NOTICES* (files or directories, when shipped), every **/*.js and **/*.d.ts, and the `include` directories whole;
 //     never *.map, never a nested node_modules
@@ -39,10 +38,9 @@ const isCode = rel => rel.endsWith(".js") || rel.endsWith(".d.ts");
  * Builds the resources directory `out` (replacing it) and returns how many files and bytes it holds.
  * - `packages`: `{ name, include? }[]`, resolved in `root/node_modules`; `include` lists directories of the package
  *   copied whole (still without `*.map`).
- * - `skills`: `{ name, files: { [relPath]: string | Uint8Array } }[]`, written to `skills/<name>/<relPath>`.
  * - `root`: the runtime-js directory (agent-docs/, vendor/ and node_modules/ are under it).
  */
-export async function buildResources({ out, packages = PACKAGES, skills = [], root = ROOT }) {
+export async function buildResources({ out, packages = PACKAGES, root = ROOT }) {
   const outAbs = path.resolve(out);
   // Not wiped first: a file whose bytes are unchanged keeps its mtime (see writeIfChanged), and what this build did not
   // write is pruned at the end.
@@ -83,15 +81,6 @@ export async function buildResources({ out, packages = PACKAGES, skills = [], ro
   const docs = path.join(root, "agent-docs");
   copyTree(docs, ".");
   copyTree(path.join(root, "vendor", "pi-durable-examples"), "examples/durable");
-
-  for (const skill of skills) {
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(skill.name) || skill.name.length > 64) {
-      throw new Error(`resources: bad skill name ${JSON.stringify(skill.name)}`);
-    }
-    for (const [rel, content] of Object.entries(skill.files)) {
-      write(`skills/${skill.name}/${rel}`, typeof content === "string" ? Buffer.from(content, "utf8") : Buffer.from(content));
-    }
-  }
 
   for (const pkg of packages) {
     const dir = path.join(root, "node_modules", ...pkg.name.split("/"));

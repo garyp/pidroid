@@ -13,7 +13,6 @@ import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const UPSTREAM = "../core/schema/a2ui/upstream";
 const FIXTURES = "../core/schema/a2ui/fixtures";
-const SKILL_DIR = "dist/resources/skills/a2ui";
 
 // `render_ui` reaches Rust's `surface_apply` through `pidroid:surface`: a fake host answers it (`useHost`).
 installFakeHost();
@@ -23,10 +22,11 @@ const m = await (async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-a2ui-")), "a2ui.mjs");
   await bundleNode({
     contents: [
-        'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
+        'export { pidroidCatalog, pidroidCatalogDocument } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, runtimeChartsCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
         'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { CHART_EXAMPLE, generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
+        'export { describeDerived } from "./src/derived.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
       ].join("\n"),
@@ -37,23 +37,26 @@ const m = await (async () => {
 
 /** JSON round trip: plain objects, as the wire carries them. */
 const plain = v => JSON.parse(JSON.stringify(v));
-const skill = name => fs.readFileSync(path.join(SKILL_DIR, name), "utf8");
+/** The a2ui skill's file `name`, as `describeDerived().skills` gives it (what Rust installs under /resources/skills/a2ui). */
+const skill = name => m.skillFiles()[name];
 const e2eFiles = () => fs.readdirSync(path.join(UPSTREAM, "e2e")).filter(f => f.endsWith(".yaml"));
 const loadYaml = file => yaml.load(fs.readFileSync(file, "utf8"));
 
 test("skill_files_written", () => {
   const want = m.skillFiles();
   assert.deepEqual(Object.keys(want).sort(), ["SKILL.md", "charts.md", "components.md", "core.md", "functions.md", "guidelines.md"]);
-  for (const [name, text] of Object.entries(want)) assert.equal(skill(name), text, name);
-  const skills = JSON.parse(fs.readFileSync("dist/skills.json", "utf8"));
-  assert.deepEqual(skills, [
+  // `describeDerived().skills` is what Rust installs: the same files, listed under the skill's name.
+  assert.deepEqual(m.describeDerived().skills, [
     {
       name: "a2ui",
       description:
         "Show interactive UI (lists, forms, cards, summaries) in the conversation and on Home. Read before calling render_ui.",
-      location: "/resources/skills/a2ui/SKILL.md",
+      files: want,
     },
   ]);
+  // Our own text is plain Markdown in the tree, imported as text.
+  assert.equal(want["SKILL.md"].split("\n---\n\n")[1], fs.readFileSync("src/builtins/a2ui/skill-body.md", "utf8"));
+  assert.ok(want["charts.md"].endsWith(fs.readFileSync("src/builtins/a2ui/chart-example.md", "utf8")));
   const md = skill("SKILL.md");
   assert.ok(md.startsWith(`---\nname: a2ui\ndescription: ${m.SKILL_DESCRIPTION}\n---\n\n`), md);
   assert.ok(md.includes("Draw UI with the render_ui tool."));
@@ -68,7 +71,7 @@ test("skill_files_written", () => {
 });
 
 test("no_upstream_examples", () => {
-  for (const name of fs.readdirSync(SKILL_DIR)) {
+  for (const name of Object.keys(m.skillFiles())) {
     const text = skill(name);
     assert.ok(!text.includes("https://example.com"), name);
     assert.ok(!text.includes("## Examples"), name);
@@ -97,17 +100,19 @@ test("skill_matches_renderer_catalog", () => {
   for (const name of ["Image", "Video", "AudioPlayer", "DateTimeInput", "Modal"]) assert.ok(inSkill.includes(name), name);
 });
 
-test("runtime_catalog_matches_pidroid_catalog", () => {
-  // The runtime validates with the catalog loaded from dist/a2ui-catalog.json; the skill is generated from
-  // `pidroidCatalog()`. Both teach and check the same thing: the same id, and the same generated skills.
-  const code = m.pidroidCatalog().transformedCatalog;
-  const json = m.runtimeCatalog().transformedCatalog;
-  assert.equal(json.id, code.id);
-  const skillsOf = c => {
-    const g = new m.SkillGenerator(new m.ExpressFormat([c]));
-    return [g.generateCoreSkill().content, g.generateCatalogSkill({ includeExamples: false }).content];
-  };
-  assert.deepEqual(skillsOf(json), skillsOf(code));
+test("catalog_is_web_cores_published_document", () => {
+  // The PiDroid catalog is web_core's own catalog.json (no DOM) with the examples cut and PiDroid's notes added; the
+  // runtime, the skill, `dist/a2ui-catalog.json` (the Flutter test's and Rust's digest check) all read that document.
+  const upstream = JSON.parse(fs.readFileSync("node_modules/@a2ui/web_core/src/v1_0/schemas/catalogs/basic/catalog.json", "utf8"));
+  const doc = m.pidroidCatalogDocument();
+  const { instructions, ...rest } = doc;
+  const { instructions: upstreamInstructions, ...upstreamRest } = upstream;
+  assert.deepEqual(rest, upstreamRest, "everything but the instructions is upstream's");
+  assert.ok(instructions.startsWith(upstreamInstructions.slice(0, upstreamInstructions.indexOf("\n## Examples"))));
+  assert.ok(!instructions.includes("## Examples") && instructions.includes("## PiDroid"));
+  assert.deepEqual(JSON.parse(fs.readFileSync("dist/a2ui-catalog.json", "utf8")), doc, "npm run build wrote this document");
+  assert.equal(m.runtimeCatalog().transformedCatalog.id, m.pidroidCatalog().transformedCatalog.id);
+  assert.equal(m.pidroidCatalog().transformedCatalog.id, upstream.catalogId);
 });
 
 test("e2e_express_compiles", () => {

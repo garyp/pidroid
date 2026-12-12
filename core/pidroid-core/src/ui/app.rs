@@ -49,8 +49,8 @@ const LOG: &str = "pidroid::ui";
 const CUSTOM_BADGE: &str = "Custom";
 
 impl App {
-    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], embedded from
-    /// `dist/tool-views.json`), then, while the agent runs, every installed version's, active
+    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], from the running build
+    /// [`crate::jsbuild::Derived`]), then, while the agent runs, every installed version's, active
     /// or not ([`crate::a2ui::installed_tool_views`]), each keyed by its extension and version,
     /// so a row stamped with a version takes that version's view. Reread only when the
     /// extension store changed. The built-ins' alone when the agent does not run or the store

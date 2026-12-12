@@ -66,7 +66,7 @@ fn install(dir: &Path, snaps: &[(Snapshot, bool)]) {
     let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
     let store = ExtensionStore::new(data, policy).unwrap();
     for (snap, stale) in snaps {
-        let id = store.stage(snap, "{}", api_stamp()).unwrap();
+        let id = store.stage(snap, "{}", &api_stamp()).unwrap();
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();
         if *stale {
@@ -188,7 +188,7 @@ async fn stale_version_is_retested_then_loaded() {
     assert!(loaded(&agent, "greeter").await);
     let v = version(&agent, "greeter", "1.0.0");
     assert!(v.active);
-    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()));
+    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp().as_str()));
     assert_eq!(v.load_error, None);
     assert_eq!(agent.extension_tests().debug_runs(), 1);
     assert_eq!(greet(&agent, "r1").await, "Hello, Ada!");
@@ -324,7 +324,11 @@ async fn unavailable_retest_stays_stale() {
         within("re-tests", agent.debug_retests_done()).await;
         assert!(loaded(&agent, "greeter").await, "{error}");
         let v = version(&agent, "greeter", "1.0.0");
-        assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()), "{error}");
+        assert_eq!(
+            v.tests_stamp.as_deref(),
+            Some(api_stamp().as_str()),
+            "{error}"
+        );
         assert_eq!(v.load_error, None, "{error}");
         within("close", agent.close()).await.unwrap();
     }
@@ -395,7 +399,7 @@ async fn turning_on_after_unavailable_retest_clears_the_error() {
     let v = version(&agent, "greeter", "1.0.0");
     assert!(v.active);
     assert_eq!(v.load_error, None);
-    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()));
+    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp().as_str()));
     assert!(loaded(&agent, "greeter").await);
     assert!(agent.notices().unwrap().is_empty());
     within("close", agent.close()).await.unwrap();
@@ -468,7 +472,7 @@ async fn rollback_retests_an_old_version() {
         .unwrap();
     let v = version(&agent, "greeter", "1.0.1");
     assert!(v.active);
-    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()));
+    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp().as_str()));
     assert!(!version(&agent, "greeter", "1.0.2").active);
     assert_eq!(agent.extension_tests().debug_runs(), 2);
     within("close", agent.close()).await.unwrap();

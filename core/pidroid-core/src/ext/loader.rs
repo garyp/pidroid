@@ -35,70 +35,30 @@
 //! JS already in memory, and the loader never reads the disk after the pin check.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-
-use serde::Deserialize;
+use std::sync::{Arc, Mutex, RwLock};
 
 use super::snapshot::snapshot_key;
-use super::{builtin_extensions, Manifest, Snapshot, TranspileCache, TranspileError};
+use super::{Manifest, Snapshot, TranspileCache, TranspileError};
+use crate::jsbuild::derived::Derived;
 use crate::runtime::{imports_core_module, ModuleCode, ModuleSource};
 
-/// `runtime-js/dist/import-map.json`, written by `build.mjs`: the package specs the bundle serves
-/// installed extensions (`virtualModules`) with their export names, the `pidroid:*` modules'
-/// keys, the specs only tests import (`testModules`), and the API stamp.
-pub const IMPORT_MAP: &str = include_str!("../../../../runtime-js/dist/import-map.json");
-
-#[derive(Debug, Default, Deserialize)]
-struct ImportMap {
-    #[serde(rename = "virtual")]
-    specs: BTreeMap<String, Vec<String>>,
-    pidroid: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    test: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    stamp: String,
+/// The build's facts ([`crate::jsbuild::derived`]): the package specs the bundle serves installed extensions
+/// (`virtualModules`) with their export names, the `pidroid:*` modules' keys, the specs only tests import
+/// (`testModules`) and the API stamp. They come from the build of the tree the agent runs, set at every boot.
+fn derived() -> Arc<Derived> {
+    crate::jsbuild::derived::current()
 }
 
-/// [`IMPORT_MAP`], parsed once; empty (every import refused, logged) if it does not parse, which
-/// `tests/ext_loader.rs` rules out.
-fn import_map() -> &'static ImportMap {
-    static PARSED: OnceLock<ImportMap> = OnceLock::new();
-    PARSED.get_or_init(|| {
-        let mut m: ImportMap = serde_json::from_str(IMPORT_MAP).unwrap_or_else(|e| {
-            log::error!(target: "pidroid::ext", "import-map.json: {e}");
-            ImportMap::default()
-        });
-        // Only names that can be bindings go into a generated `export const { … }`.
-        for names in m
-            .specs
-            .values_mut()
-            .chain(m.pidroid.values_mut())
-            .chain(m.test.values_mut())
-        {
-            names.retain(|n| is_identifier(n) && n != "default");
-        }
-        m
-    })
-}
-
-/// The API stamp (`import-map.json` `"stamp"`): the bundled packages' versions and a hash of the
-/// import map. An installed version whose tests passed under another stamp is tested again. `""`
-/// if the map has none, so every version is stale.
-pub fn api_stamp() -> &'static str {
-    &import_map().stamp
-}
-
-/// `^[A-Za-z_$][A-Za-z0-9_$]*$`.
-fn is_identifier(s: &str) -> bool {
-    let mut b = s.bytes();
-    b.next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'$')
-        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+/// The API stamp: the bundled packages' versions and a hash of the import map. An installed version whose tests passed
+/// under another stamp is tested again. `""` before the first boot, so every version is stale.
+pub fn api_stamp() -> String {
+    derived().api_stamp.clone()
 }
 
 /// The specs an extension may import (in the sandbox, its tests too), for the refusal text.
 fn available(sandbox: bool) -> String {
-    let m = import_map();
+    let d = derived();
+    let m = &d.import_map;
     let tests = m.test.keys().filter(|_| sandbox);
     m.specs
         .keys()
@@ -272,7 +232,7 @@ impl ExtModules {
 
     /// Whether `spec` is a test spec this source serves (sandbox only).
     fn is_test_spec(&self, spec: &str) -> bool {
-        self.sandbox && import_map().test.contains_key(spec)
+        self.sandbox && derived().import_map.test.contains_key(spec)
     }
 }
 
@@ -309,7 +269,8 @@ fn join(from: &str, spec: &str) -> Option<String> {
 
 impl ModuleSource for ExtModules {
     fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
-        let map = import_map();
+        let derived = derived();
+        let map = &derived.import_map;
         if let Some((key, path)) = split_ext(base) {
             let v = self.version(key).ok_or("imports are not available")?;
             if name.starts_with("./") || name.starts_with("../") {
@@ -377,7 +338,8 @@ impl ModuleSource for ExtModules {
 impl ExtModules {
     /// The ES module source of resolved module `name` ([`ModuleSource::load`]).
     fn source(&self, name: &str) -> Result<String, String> {
-        let map = import_map();
+        let derived = derived();
+        let map = &derived.import_map;
         if let Some((key, path)) = split_ext(name) {
             if let Some(js) = self.version(key).and_then(|v| v.js.get(path).cloned()) {
                 return Ok(js);
@@ -463,7 +425,7 @@ impl KnownExtensions {
     /// `BadHandle: unknown extension <ext>`.
     pub fn check<'a>(&self, ext: Option<&'a str>) -> Result<&'a str, String> {
         let known = ext.filter(|e| {
-            builtin_extensions().contains_key(*e)
+            crate::jsbuild::derived::current().builtins.contains_key(*e)
                 || self
                     .0
                     .read()
@@ -701,7 +663,7 @@ mod tests {
         assert!(vitest.contains("testModules[\"vitest\"]"), "{vitest}");
         assert!(
             vitest
-                .contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"),
+                .contains("export const { afterEach, beforeEach, describe, expect, it, test, vi }"),
             "{vitest}"
         );
         let device = m.source("pidroid:device@greeter").unwrap();

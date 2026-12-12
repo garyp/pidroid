@@ -1,5 +1,5 @@
 // The base (Phase 7 Task 4): PiDroid's JS as source, which the APK carries and the phone unpacks and builds.
-// Writes `dist/base/`: `src/**`, `build-config.json`, the config's `extraFiles` and the `node_modules` files the
+// Writes `dist/base/`: `src/**`, `build-config.json` and the `node_modules` files the
 // agent build read (`dist/agent/inputs.json`, which includes the consulted package.json files). The same set as
 // `Tree::from_dir(root, Some(closure))` in core/bundle. No tests, no source maps. `core/pidroid-core/build.rs` hashes
 // the files, adds `manifest.json` and packs the directory. Deterministic: the same inputs give the same files, and a
@@ -21,9 +21,7 @@ function walk(dir, rel, out) {
 /** The files of the base: published path -> source path. */
 export function baseFiles(root = ".") {
   const files = new Map();
-  const config = JSON.parse(fs.readFileSync(path.join(root, "build-config.json"), "utf8"));
   files.set("build-config.json", path.join(root, "build-config.json"));
-  for (const extra of config.extraFiles ?? []) files.set(extra, path.join(root, extra));
   walk(path.join(root, "src"), "src", files);
   for (const input of JSON.parse(fs.readFileSync(path.join(root, "dist/agent/inputs.json"), "utf8"))) {
     if (input.endsWith(".map") || input.startsWith("test/")) continue;

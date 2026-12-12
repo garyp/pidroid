@@ -135,7 +135,7 @@ pub fn propose(
     card.tests = report.card_text();
     let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
     let id = store
-        .stage(snap, &json, super::api_stamp())
+        .stage(snap, &json, &super::api_stamp())
         .map_err(|e| e.to_string())?;
     Ok((id, card))
 }

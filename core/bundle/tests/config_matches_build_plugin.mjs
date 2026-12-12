@@ -1,6 +1,5 @@
 // Run with cwd runtime-js: build-config.json is the one place the build's data lives (build-plugin.mjs exports its
-// `pidroidModules` and `publicBuiltins`), the shims are what src/node-shims derives, and each extra file is one the
-// sources import.
+// `pidroidModules` and `publicBuiltins`), the shims are what src/node-shims derives. Nothing in `src/` imports from `dist/`.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,9 +21,12 @@ for (const f of fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") &
 }
 assert.deepEqual(config.shims, shims, "shims derive from src/node-shims");
 
-const sources = fs.readFileSync("src/builtins/a2ui/compile.ts", "utf8").concat(fs.readFileSync("src/builtins/skills/index.ts", "utf8"));
-for (const f of config.extraFiles) {
-  assert.ok(fs.existsSync(f) && sources.includes(f.slice("dist/".length)), `${f} is imported by the sources`);
+// The sources import nothing generated: the build derives everything else (Phase 7 Task 8a).
+assert.equal(config.extraFiles, undefined, "no extraFiles");
+const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+for (const f of walk("src").filter(f => /\.(ts|js|mjs)$/.test(f))) {
+  const bad = fs.readFileSync(f, "utf8").match(/from\s+["'](?:\.\.?\/)+dist\//);
+  assert.equal(bad, null, `${f} imports from dist/`);
 }
 for (const pkg of config.stampedPackages) {
   assert.ok(fs.existsSync(`node_modules/${pkg}/package.json`), `${pkg} is installed`);

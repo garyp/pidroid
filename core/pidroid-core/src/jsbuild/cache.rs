@@ -5,6 +5,7 @@
 //! ```text
 //! <data>/js/cache/version            CACHE_VERSION
 //! <data>/js/cache/<key>/index.json   the key, and each file's SHA-256
+//! <data>/js/cache/<key>/derived.json what the build derived ([`Derived`]: the built-ins, import map, tool views, skills)
 //! <data>/js/cache/<key>/entry.qbc    the entry's bytecode (module `agent`)
 //! <data>/js/cache/<key>/chunks/0000.qbc, 0001.qbc, ...   the chunks', in build order
 //! ```
@@ -28,15 +29,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::derived::Derived;
 use super::source::JsDirError;
 
 /// The layout version of the cache directory. Bump it when the layout changes; `open` then refuses
-/// the older cache.
-pub const CACHE_VERSION: u32 = 1;
+/// the older cache. 2: an entry holds `derived.json` (Phase 7 Task 8a).
+pub const CACHE_VERSION: u32 = 2;
 
 const VERSION_FILE: &str = "version";
 const INDEX_FILE: &str = "index.json";
 const ENTRY_FILE: &str = "entry.qbc";
+const DERIVED_FILE: &str = "derived.json";
 const CHUNK_DIR: &str = "chunks";
 
 /// What a build's bytecode depends on.
@@ -69,12 +72,15 @@ impl CacheKey {
 }
 
 /// One build's bytecode.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CachedBuild {
     /// The entry's bytecode, compiled as module `agent`.
     pub entry: Vec<u8>,
     /// Each chunk's bytecode under its build name (`chunks/<file>.mjs`), in build order.
     pub chunks: Vec<(String, Vec<u8>)>,
+    /// What the build derived: the registry, import map, API stamp, tool views and skills. Stored as `derived.json`,
+    /// covered by the entry's hash check like the bytecode.
+    pub derived: Derived,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,6 +121,7 @@ impl IndexKey {
 struct Index {
     key: IndexKey,
     entry_sha256: String,
+    derived_sha256: String,
     /// Each chunk's name and SHA-256, in order; file `i` is `chunks/<i as 4 digits>.qbc`.
     chunks: Vec<IndexChunk>,
 }
@@ -246,6 +253,9 @@ impl BytecodeCache {
             Ok(bytes)
         };
         let entry = verified(dir.join(ENTRY_FILE), &index.entry_sha256)?;
+        let derived: Derived =
+            serde_json::from_slice(&verified(dir.join(DERIVED_FILE), &index.derived_sha256)?)
+                .map_err(|e| bad(DERIVED_FILE, &e))?;
         let mut chunks = Vec::with_capacity(index.chunks.len());
         for (i, c) in index.chunks.iter().enumerate() {
             chunks.push((
@@ -260,7 +270,7 @@ impl BytecodeCache {
         if listed != chunks.len() {
             return Err(format!("{listed} chunk files for {} chunks", chunks.len()));
         }
-        Ok(CachedBuild { entry, chunks })
+        Ok(CachedBuild { entry, chunks, derived })
     }
 
     /// Stores `build` as `key`'s entry, replacing one that is there. Atomic: the entry is written
@@ -276,12 +286,15 @@ impl BytecodeCache {
         let written = (|| {
             std::fs::create_dir_all(tmp.join(CHUNK_DIR))?;
             write_synced(&tmp.join(ENTRY_FILE), &build.entry)?;
+            let derived = serde_json::to_vec(&build.derived).map_err(io::Error::other)?;
+            write_synced(&tmp.join(DERIVED_FILE), &derived)?;
             for (i, (_, bytes)) in build.chunks.iter().enumerate() {
                 write_synced(&tmp.join(CHUNK_DIR).join(chunk_file(i)), bytes)?;
             }
             let index = Index {
                 key: key.into(),
                 entry_sha256: digest(&build.entry),
+                derived_sha256: digest(&derived),
                 chunks: build
                     .chunks
                     .iter()
@@ -398,6 +411,14 @@ mod tests {
         }
     }
 
+    fn derived(tag: u8) -> Derived {
+        Derived {
+            api_stamp: format!("stamp-{tag}"),
+            builtins: std::collections::BTreeMap::from([("alpha".to_owned(), vec!["look".to_owned()])]),
+            ..Derived::default()
+        }
+    }
+
     fn build(tag: u8) -> CachedBuild {
         CachedBuild {
             entry: vec![tag; 40],
@@ -405,6 +426,7 @@ mod tests {
                 ("chunks/a-1.mjs".into(), vec![tag, 1, 2, 3, 4, 5, 6, 7, 8]),
                 ("chunks/b-2.mjs".into(), vec![tag; 100]),
             ],
+            derived: derived(tag),
         }
     }
 
@@ -443,14 +465,14 @@ mod tests {
         cache.put(&key(1), &build(8)).unwrap();
         assert_eq!(cache.get(&key(1)), Some(build(8)));
         // An empty chunk list is a build too.
-        let bare = CachedBuild { entry: vec![1; 9], chunks: vec![] };
+        let bare = CachedBuild { entry: vec![1; 9], chunks: vec![], derived: derived(1) };
         cache.put(&key(3), &bare).unwrap();
         assert_eq!(cache.get(&key(3)), Some(bare));
     }
 
     #[test]
     fn corrupt_file_is_a_miss_and_is_deleted() {
-        for victim in ["entry.qbc", "chunks/0001.qbc", "index.json", "extra-chunk"] {
+        for victim in ["entry.qbc", "chunks/0001.qbc", "index.json", "derived.json", "extra-chunk"] {
             let root = tempfile::tempdir().unwrap();
             let cache = BytecodeCache::open(&root.path().join("cache")).unwrap();
             cache.put(&key(1), &build(7)).unwrap();
@@ -470,6 +492,28 @@ mod tests {
             cache.put(&key(1), &build(7)).unwrap();
             assert_eq!(cache.get(&key(1)), Some(build(7)));
         }
+    }
+
+    #[test]
+    fn derived_json_is_in_the_cache_hash() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = BytecodeCache::open(&root.path().join("cache")).unwrap();
+        cache.put(&key(1), &build(7)).unwrap();
+        let dir = cache.entry_dir(&key(1));
+        // The entry holds what the build derived, and gives it back.
+        let on_disk: Derived = serde_json::from_slice(&std::fs::read(dir.join("derived.json")).unwrap()).unwrap();
+        assert_eq!(on_disk, derived(7));
+        assert_eq!(cache.get(&key(1)).unwrap().derived, derived(7));
+        // A byte changed (here a different, still valid, `derived.json`) is a miss, and the entry is deleted: the facts
+        // the core trusts are exactly the ones it wrote.
+        let other = serde_json::to_vec(&derived(9)).unwrap();
+        std::fs::write(dir.join("derived.json"), other).unwrap();
+        assert!(cache.get(&key(1)).is_none());
+        assert!(!dir.exists());
+        // A missing one is a miss too.
+        cache.put(&key(1), &build(7)).unwrap();
+        std::fs::remove_file(dir.join("derived.json")).unwrap();
+        assert!(cache.get(&key(1)).is_none());
     }
 
     #[test]

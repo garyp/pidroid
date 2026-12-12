@@ -1,4 +1,4 @@
-//! The builds: [`build_agent`], [`build_node_module`] and [`derive_static`] over a [`Tree`].
+//! The builds: [`build_agent`] and [`build_node_module`] over a [`Tree`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 
 use rolldown::{BundleFactory, BundleFactoryOptions, BundlerOptions, CodeSplittingMode};
 use rolldown_common::{
-    ChunkFilenamesOutputOption, HashCharacters, InjectImport, InputItem, IsExternal, Output,
-    OutputChunk, OutputFormat, Platform, TsConfig,
+    ChunkFilenamesOutputOption, HashCharacters, InjectImport, InputItem, IsExternal, ModuleType,
+    Output, OutputChunk, OutputFormat, Platform, TsConfig,
 };
 use rolldown_plugin::__inner::SharedPluginable;
 use rolldown_plugin::Plugin;
@@ -20,11 +20,15 @@ use crate::plugins::{
     join_relative, ErrorSink, NodeShims, PidroidModules, PublicImports, UnusedPrelude,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
-use crate::{BuildError, BuildOutput, ChunkReport, StaticDerived, Tree};
+use crate::{BuildError, BuildOutput, ChunkReport, Tree};
 
 /// The agent's entry module and the built-ins' directory, in the tree.
 const AGENT_ENTRY: &str = "src/entry.ts";
 const BUILTINS_ROOT: &str = "src/builtins";
+
+/// File types beyond Rolldown's defaults: `.md` is a text module (`import body from "./skill-body.md"` gives the
+/// file's text), so PiDroid's own skill text is plain Markdown in the tree. `.json` is Rolldown's default.
+const MD_AS_TEXT: [(&str, ModuleType); 1] = [(".md", ModuleType::Text)];
 
 /// A diagnostic, reduced to what the error mapping needs (Rolldown's own type has no public fields).
 #[derive(Debug)]
@@ -334,6 +338,12 @@ fn node_bundle(
         entry_filenames: Some(ChunkFilenamesOutputOption::String("out.mjs".into())),
         code_splitting: Some(CodeSplittingMode::Bool(false)),
         resolve: Some(resolve_options(true)),
+        module_types: Some(
+            MD_AS_TEXT
+                .map(|(e, t)| (e.to_string(), t))
+                .into_iter()
+                .collect(),
+        ),
         ..Default::default()
     };
     let generated = run(fs, opts, plugins, &sink)?;
@@ -393,6 +403,12 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
         // Free `Buffer` references (pi-mcp) resolve to the `buffer` package; no global is defined.
         inject: Some(inject_imports(tree, &config)?),
         resolve: Some(resolve_options(false)),
+        module_types: Some(
+            MD_AS_TEXT
+                .map(|(e, t)| (e.to_string(), t))
+                .into_iter()
+                .collect(),
+        ),
         ..Default::default()
     };
     let plugins = vec![
@@ -524,6 +540,12 @@ pub fn build_agent_module(
         code_splitting: Some(CodeSplittingMode::Bool(false)),
         inject: Some(inject_imports(tree, &config)?),
         resolve: Some(resolve_options(false)),
+        module_types: Some(
+            MD_AS_TEXT
+                .map(|(e, t)| (e.to_string(), t))
+                .into_iter()
+                .collect(),
+        ),
         external: node_external.then(|| {
             IsExternal::Fn(Some(Arc::new(
                 |specifier: &str, _: Option<&str>, _: bool| {
@@ -562,78 +584,4 @@ pub fn build_agent_module(
             other.len()
         ))),
     }
-}
-
-/// What the Rust side needs from the tree without bundling: each built-in's name, version and tool views,
-/// and the stamped packages' versions. Each built-in's directory name equals its `package.json` `name`, and it
-/// has a `version`, or this fails naming the directory. (The extension's own name, and the views' components
-/// against the catalog, are checked where code runs: Task 8a's smoke step.)
-pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
-    let config = BuildConfig::from_tree(tree)?;
-    let prefix = format!("{BUILTINS_ROOT}/");
-    let dirs: BTreeSet<&str> = tree
-        .files
-        .keys()
-        .filter_map(|p| p.strip_prefix(prefix.as_str()))
-        .filter_map(|r| r.split_once('/').map(|(dir, _)| dir))
-        .collect();
-    let mut errors = Vec::new();
-    let mut views = serde_json::Map::new();
-    for dir in dirs {
-        let pkg: Option<serde_json::Value> =
-            match tree.files.get(&format!("{prefix}{dir}/package.json")) {
-                None => None,
-                Some(b) => Some(serde_json::from_slice(b).map_err(|e| {
-                    BuildError::Other(format!("{prefix}{dir}/package.json is not valid JSON: {e}"))
-                })?),
-            };
-        let name = pkg
-            .as_ref()
-            .and_then(|p| p.get("name"))
-            .and_then(|n| n.as_str());
-        let version = pkg
-            .as_ref()
-            .and_then(|p| p.get("version"))
-            .and_then(|v| v.as_str());
-        if name != Some(dir) {
-            let shown = name.map_or("undefined".to_string(), |n| format!("{n:?}"));
-            errors.push(format!(
-                "built-in {dir}: package.json name is {shown}, not \"{dir}\""
-            ));
-        }
-        let Some(version) = version else {
-            errors.push(format!("built-in {dir}: package.json has no version"));
-            continue;
-        };
-        if let (Some(name), Some(v)) = (
-            name,
-            pkg.as_ref().and_then(|p| p.pointer("/pidroid/toolViews")),
-        ) {
-            views.insert(format!("{name}@{version}"), v.clone());
-        }
-    }
-    if !errors.is_empty() {
-        return Err(BuildError::Other(format!(
-            "built-in names disagree:\n{}",
-            errors.join("\n")
-        )));
-    }
-    let mut versions = Vec::new();
-    for p in &config.stamped_packages {
-        let path = format!("node_modules/{p}/package.json");
-        let bytes = tree.files.get(&path).ok_or_else(|| {
-            BuildError::Other(format!("{path} is not in the tree (a stamped package)"))
-        })?;
-        let v: serde_json::Value = serde_json::from_slice(bytes)
-            .map_err(|e| BuildError::Other(format!("{path} is not valid JSON: {e}")))?;
-        let version = v
-            .get("version")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| BuildError::Other(format!("{path} has no version")))?;
-        versions.push(format!("{p}@{version}"));
-    }
-    Ok(StaticDerived {
-        tool_views: serde_json::Value::Object(views),
-        versions,
-    })
 }

@@ -14,10 +14,7 @@ import { FILES, VENDOR, check } from "../scripts/fetch-durable-examples.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "resources-test-"));
 const out = path.join(tmp, "resources");
-const stats = await buildResources({
-  out,
-  skills: [{ name: "demo", files: { "SKILL.md": "---\nname: demo\ndescription: d\n---\n", "references/x.md": "x" } }],
-});
+const stats = await buildResources({ out });
 
 /** Every file under `dir`, as `/`-separated paths relative to it. */
 function walk(dir, rel = "") {
@@ -41,7 +38,8 @@ test("buildResources reports what it wrote", () => {
   for (const f of ["README.md", "LICENSE-pi-coding-agent.md", ...ADAPTED, "examples/extensions/ask-before-sharing/package.json", "examples/extensions/ask-before-sharing/index.ts", "examples/extensions/ask-before-sharing/test.ts"]) {
     assert.ok(files.includes(f), f);
   }
-  assert.equal(read("skills/demo/references/x.md"), "x");
+  // The built-in skills are not here: the build generates them and Rust installs them (`describeDerived().skills`).
+  assert.deepEqual(files.filter(f => f.startsWith("skills/")), []);
 });
 
 test("no_maps_and_licenses_kept", () => {
@@ -59,13 +57,6 @@ test("no_maps_and_licenses_kept", () => {
   assert.deepEqual(files.filter(f => f.startsWith("src/@a2ui/")), []);
   assert.deepEqual(files.filter(f => /^src\/[^@]/.test(f)), []);
   assert.match(read("LICENSE-pi-coding-agent.md"), /^MIT License\n\nCopyright \(c\) Mario Zechner\n/);
-});
-
-test("buildResources refuses a skill path outside the output", async () => {
-  const bad = path.join(tmp, "bad");
-  await assert.rejects(buildResources({ out: bad, skills: [{ name: "x", files: { "../../../escape.md": "x" } }] }), /outside/);
-  assert.ok(!fs.existsSync(path.join(tmp, "escape.md")));
-  await assert.rejects(buildResources({ out: bad, skills: [{ name: "../x", files: {} }] }), /bad skill name/);
 });
 
 test("examples_typecheck", () => {
@@ -165,8 +156,5 @@ test("docs extension: the docs section, tagged; skills is its own built-in", asy
   assert.ok(DOCS_SECTION.startsWith("PiDroid documentation (read only when the user asks about the harness itself"));
   assert.equal(Skills.name, "skills");
   assert.deepEqual(Skills.sections.map(s => [s.key, s.tag]), [["skills", undefined]]);
-  // dist/skills.json lists the generated skills; each location is a SKILL.md under /resources/skills.
-  const skills = JSON.parse(fs.readFileSync("dist/skills.json", "utf8"));
-  assert.ok(Array.isArray(skills));
-  for (const s of skills) assert.equal(s.location, `/resources/skills/${s.name}/SKILL.md`);
+  // The built-in skills come from the boot value (`setBuiltinSkills`, test/derived.test.mjs).
 });

@@ -126,6 +126,64 @@ impl super::BundleCompiler for MemoCompiler {
         memo.lock().unwrap().insert(key, done.clone());
         Ok(done)
     }
+
+    async fn describe(
+        &self,
+        entry: &[u8],
+        chunks: &[(String, Vec<u8>)],
+    ) -> Result<String, super::CompileError> {
+        // In this process, with the engine; the same loading as the phone's child compiler.
+        super::RuntimeCompiler {
+            factory: std::sync::Arc::new(pidroid_runtime::runtime::QuickJsFactory),
+            limits: pidroid_runtime::runtime::RuntimeLimits::default(),
+        }
+        .describe(entry, chunks)
+        .await
+    }
+}
+
+/// What the base build derives (registry, import map, tool views, skills): its own `describeDerived()` answered in
+/// this process and the real tree's static facts, as the pipeline computes them. Memoized. `None` after a skip
+/// message (no `node_modules`).
+pub fn base_derived() -> Option<std::sync::Arc<super::Derived>> {
+    static DERIVED: OnceLock<Result<std::sync::Arc<super::Derived>, String>> = OnceLock::new();
+    let made = DERIVED.get_or_init(|| {
+        let compiled = base_bytecode().ok_or_else(|| "the base cannot be built here".to_string())?;
+        let (entry, chunks) = {
+            let mut modules = compiled.iter().cloned();
+            let (_, entry) = modules.next().ok_or("the entry's bytecode")?;
+            (entry, modules.collect::<Vec<_>>())
+        };
+        // The runtime blocks on its own threads, so it answers from a plain thread with a runtime of its own.
+        std::thread::spawn(move || {
+            let tokio = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            let text = tokio
+                .block_on(async {
+                    use super::BundleCompiler;
+                    MemoCompiler.describe(&entry, &chunks).await
+                })
+                .map_err(|e| format!("{e:?}"))?;
+            let js: super::JsDerived = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
+            let tree = Tree::from_dir(&root, None).map_err(|e| e.to_string())?;
+            let stat = pidroid_bundle::derive_static(&tree).map_err(|e| e.to_string())?;
+            super::Derived::compute(js, stat)
+                .map(std::sync::Arc::new)
+                .map_err(|e| format!("{e:?}"))
+        })
+        .join()
+        .unwrap_or_else(|_| Err("describing the base panicked".into()))
+    });
+    match made {
+        Ok(d) => Some(d.clone()),
+        Err(e) => {
+            skip(e);
+            None
+        }
+    }
 }
 
 /// A [`Converter`](crate::convert::Converter) that answers a bundle with the memoized base build

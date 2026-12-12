@@ -22,8 +22,6 @@ pub struct BuildConfig {
     pub public_builtins: Vec<String>,
     /// The specifiers an installed extension may import besides `pidroid:*` (the import map's `virtual`).
     pub virtual_specs: Vec<String>,
-    /// Packages whose versions stamp the API.
-    pub stamped_packages: Vec<String>,
     /// Path fragments that must have no bytes in an output.
     pub banned: Vec<String>,
     /// Path suffixes that must have bytes in an output.
@@ -104,7 +102,6 @@ impl BuildConfig {
             pidroid_modules,
             public_builtins: strings(&v, "publicBuiltins")?,
             virtual_specs: strings(&v, "virtualSpecs")?,
-            stamped_packages: strings(&v, "stampedPackages")?,
             banned: strings(&v, "banned")?,
             required: strings(&v, "required")?,
             no_side_effects,

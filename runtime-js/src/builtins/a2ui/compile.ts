@@ -2,14 +2,12 @@
 // when a renderer would reject one (`@a2ui/agent` README, "Getting started", "Chat and canvas"). Rust keeps only shape,
 // size, depth and JSON Pointer limits; the Flutter renderer stays strict.
 //
-// The catalog is the PiDroid catalog's JSON document (`dist/a2ui-catalog.json`, written by build.mjs from
-// `pidroidCatalog()`), loaded the way the SDK's README "Loading catalogs" says an agent loads one
-// (`InMemoryCatalogProvider`). The runtime cannot import `pidroidCatalog()` itself: web_core's `basicCatalog` carries
-// its Lit renderers, whose classes extend `HTMLElement` when the module loads, and QuickJS has no DOM.
+// The catalog is the PiDroid catalog's JSON document (`pidroidCatalog()`, catalog.ts: web_core's plain catalog document with
+// PiDroid's instructions), loaded the way the SDK's README "Loading catalogs" says an agent loads one
+// (`InMemoryCatalogProvider`). It has no DOM, so the runtime imports it like any other module.
 import { A2uiGenerator, CatalogConfig, InMemoryCatalogProvider } from "@a2ui/agent";
 import type { A2uiRequestProcessor, AgentToRendererMessage, RendererState } from "@a2ui/agent";
-// Written by `npm run build` (build.mjs), before the bundle that imports it (plan 1d, P8 order); run the build first.
-import catalogDocument from "../../../dist/a2ui-catalog.json";
+import { pidroidCatalog } from "./catalog.ts";
 import { chartsDocument } from "./charts.ts";
 import { utf8Length } from "../../ui-feed.ts";
 
@@ -40,7 +38,7 @@ export function capErrorText(text: string): string {
 
 /** The PiDroid basic catalog, loaded from its JSON document. */
 export function runtimeCatalog(): CatalogConfig {
-  return new CatalogConfig(new InMemoryCatalogProvider(catalogDocument as Record<string, unknown>).load());
+  return pidroidCatalog();
 }
 
 /** The PiDroid charts catalog (charts.ts), loaded from its JSON document. */

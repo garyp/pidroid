@@ -11,10 +11,12 @@ use std::sync::Arc;
 
 use pidroid_bundle::{tree_hash, Tree};
 use pidroid_runtime::runtime::{
-    HostTable, NoModules, RuntimeError, RuntimeFactory, RuntimeLimits,
+    AgentChunks, BundleCode, HostTable, Message, ModuleSource, NoModules, RuntimeError,
+    RuntimeFactory, RuntimeLimits, Trust, AGENT_MODULE,
 };
 
 use super::cache::{BytecodeCache, CacheKey, CachedBuild};
+use super::derived::{Derived, DerivedError, JsDerived};
 use crate::convert::{BundleError, Converter};
 
 /// Where a load is. Reported in order, each at most once.
@@ -126,7 +128,20 @@ pub trait BundleCompiler: Send + Sync {
         entry: &str,
         chunks: &[(String, String)],
     ) -> Result<Vec<(String, Vec<u8>)>, CompileError>;
+
+    /// What the compiled build says of itself: loads `entry` (module `agent`) and `chunks` (as
+    /// [`BundleCompiler::compile`] returned them) in a runtime with no host functions and returns
+    /// the JSON text `describeDerived()` answers ([`JsDerived`]). The function is pure, so any
+    /// runtime can answer, and the runtime is stopped afterwards.
+    async fn describe(
+        &self,
+        entry: &[u8],
+        chunks: &[(String, Vec<u8>)],
+    ) -> Result<String, CompileError>;
 }
+
+/// The longest `describeDerived` may take, loading the bundle included.
+const DESCRIBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A [`BundleCompiler`] that starts one runtime of `factory` (a child process, on a phone), asks
 /// it to compile, and stops it: the compile's buffers are freed with the child, and the runtime
@@ -153,6 +168,52 @@ impl BundleCompiler for RuntimeCompiler {
         let out = rt.compile_bundle(entry, chunks).await;
         rt.shutdown().await;
         out.map_err(compile_error)
+    }
+
+    async fn describe(
+        &self,
+        entry: &[u8],
+        chunks: &[(String, Vec<u8>)],
+    ) -> Result<String, CompileError> {
+        let names: Vec<String> = chunks.iter().map(|(n, _)| n.clone()).collect();
+        let chunks_in_core = self.factory.chunks_in_core();
+        let code = BundleCode::new(entry.to_vec(), chunks.to_vec());
+        // As `agent.rs` boots the bundle: a runtime in this process reads the chunks' bytecode from the core's
+        // source, one in a child process is sent the bytes and told only the names.
+        #[cfg(feature = "in-process-runtime")]
+        let modules: Arc<dyn ModuleSource> = Arc::new(if chunks_in_core {
+            AgentChunks::with_bundle(NoModules, &code).map_err(compile_error)?
+        } else {
+            AgentChunks::new(NoModules, names)
+        });
+        #[cfg(not(feature = "in-process-runtime"))]
+        let modules: Arc<dyn ModuleSource> = Arc::new(AgentChunks::new(NoModules, names));
+        let (factory, limits) = (self.factory.clone(), self.limits);
+        let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, HostTable::new(), modules))
+            .await
+            .map_err(|e| CompileError::Unavailable(format!("starting the runtime failed: {e}")))?
+            .map_err(compile_error)?;
+        let answer = tokio::time::timeout(DESCRIBE_TIMEOUT, async {
+            if !chunks_in_core {
+                // The chunks first (kept for the entry's imports), then the entry, which the runtime evaluates.
+                for (name, bytes) in &code.chunks {
+                    rt.load_bytecode(name, bytes.clone(), Trust::Bundled).await?;
+                }
+            }
+            rt.load_bytecode(AGENT_MODULE, code.entry.clone(), Trust::Bundled)
+                .await?;
+            rt.call(AGENT_MODULE, "describeDerived", Message::json("[]"))
+                .await
+        })
+        .await;
+        rt.shutdown().await;
+        match answer {
+            Err(_) => Err(CompileError::Unavailable(
+                "the build did not describe itself in time".into(),
+            )),
+            Ok(Err(e)) => Err(compile_error(e)),
+            Ok(Ok(message)) => Ok(message.json),
+        }
     }
 }
 
@@ -183,11 +244,14 @@ impl PipelineEnv {
 
 /// A tree's bytecode, ready to load: the entry's (module `agent`) and each chunk's under the name
 /// the build gave it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
     pub entry: Vec<u8>,
     pub chunks: Vec<(String, Vec<u8>)>,
     pub key: CacheKey,
+    /// What the build derived (the registry, import map, tool views, skills): from the cache entry on a hit, computed
+    /// from the build's own `describeDerived()` and the tree on a miss.
+    pub derived: Arc<Derived>,
 }
 
 /// A chunk name as the build writes one: `chunks/<file>.mjs`, the file made of letters, digits,
@@ -216,8 +280,13 @@ pub async fn load_effective(
     let hit = tokio::task::spawn_blocking(move || cache.get(&looked))
         .await
         .map_err(|e| PipelineError::Disk(format!("reading the cache failed: {e}")))?;
-    if let Some(CachedBuild { entry, chunks }) = hit {
-        return Ok(Loaded { entry, chunks, key });
+    if let Some(CachedBuild { entry, chunks, derived }) = hit {
+        return Ok(Loaded {
+            entry,
+            chunks,
+            key,
+            derived: Arc::new(derived),
+        });
     }
 
     progress(Phase::Bundling);
@@ -267,10 +336,33 @@ pub async fn load_effective(
         ));
     }
     let entry = compiled.remove(0).1;
+
+    // What the compiled build says of itself, and what the tree says: the core's registry, import map, tool views and
+    // skills are these, never files from the APK's own build. A build whose description is refused is not cached.
+    let described = env
+        .compiler
+        .describe(&entry, &compiled)
+        .await
+        .map_err(|e| match e {
+            CompileError::Rejected(m) => PipelineError::Build(m),
+            CompileError::Unavailable(m) => {
+                PipelineError::Unavailable(format!("the build could not describe itself ({m})"))
+            }
+        })?;
+    let js: JsDerived = serde_json::from_str(&described).map_err(|e| {
+        PipelineError::Build(format!(
+            "the build's description of itself (describeDerived) is not what PiDroid expects: {e}"
+        ))
+    })?;
+    let stat = pidroid_bundle::derive_static(tree).map_err(|e| PipelineError::Build(e.to_string()))?;
+    let derived = Derived::compute(js, stat).map_err(|e| match e {
+        DerivedError::Catalog(m) | DerivedError::Invalid(m) => PipelineError::Build(m),
+    })?;
     let loaded = Loaded {
         entry,
         chunks: compiled,
         key,
+        derived: Arc::new(derived),
     };
 
     let cache = env.cache.clone();
@@ -281,6 +373,7 @@ pub async fn load_effective(
             &CachedBuild {
                 entry: to_save.entry,
                 chunks: to_save.chunks,
+                derived: (*to_save.derived).clone(),
             },
         )?;
         // Keep this build and the one before it; an edit and its revert both stay hits.
@@ -384,6 +477,9 @@ mod tests {
     struct Labelling {
         calls: AtomicUsize,
         fail: Option<CompileError>,
+        /// How many times it was asked to describe, and what that answers instead of the fixture's.
+        described: AtomicUsize,
+        fail_describe: Option<CompileError>,
     }
 
     #[async_trait::async_trait]
@@ -401,6 +497,14 @@ mod tests {
             out.extend(chunks.iter().map(|(n, s)| (n.clone(), format!("{n}:{s}").into_bytes())));
             Ok(out)
         }
+
+        async fn describe(&self, _: &[u8], _: &[(String, Vec<u8>)]) -> Result<String, CompileError> {
+            self.described.fetch_add(1, Ordering::SeqCst);
+            if let Some(f) = &self.fail_describe {
+                return Err(f.clone());
+            }
+            Ok(serde_json::to_string(&super::super::derived::fixtures::js()).unwrap())
+        }
     }
 
     fn small_build() -> BuildOutput {
@@ -416,9 +520,23 @@ mod tests {
         }
     }
 
+    /// A tree `derive_static` can read: the two built-ins of the derived fixture (`alpha` with a view), the one other
+    /// extension, no stamped package.
     fn tree(text: &str) -> Tree {
         let mut t = Tree::default();
         t.files.insert("src/entry.ts".into(), text.as_bytes().to_vec());
+        t.files.insert(
+            "build-config.json".into(),
+            br#"{"stampedPackages":[],"otherExtensions":{"tool-search":["tool_search"]}}"#.to_vec(),
+        );
+        t.files.insert(
+            "src/builtins/alpha/package.json".into(),
+            br#"{"name":"alpha","version":"1.0.0","pidroid":{"toolViews":{"look":{"displayName":"Look","icon":"search","summary":"{args.q}"}}}}"#.to_vec(),
+        );
+        t.files.insert(
+            "src/builtins/beta/package.json".into(),
+            br#"{"name":"beta","version":"2.0.0"}"#.to_vec(),
+        );
         t
     }
 
@@ -438,6 +556,8 @@ mod tests {
         let compiler = Arc::new(Labelling {
             calls: AtomicUsize::new(0),
             fail: compile_fail,
+            described: AtomicUsize::new(0),
+            fail_describe: None,
         });
         let env = PipelineEnv {
             converter: converter.clone(),
@@ -471,6 +591,41 @@ mod tests {
         assert_eq!(r.converter.calls(), 1);
         assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 1);
         assert_eq!(second, first);
+        // What the build derived is cached with it: the hit does not ask the build again.
+        assert_eq!(r.compiler.described.load(Ordering::SeqCst), 1);
+        assert_eq!(first.derived.builtins["alpha"], ["look"]);
+        assert_eq!(first.derived.builtins["tool-search"], ["tool_search"]);
+        assert_eq!(first.derived.tool_view_list().len(), 1);
+    }
+
+    /// A build whose description cannot be used is not cached: a refused catalog is the user's to fix (not
+    /// retryable), a runtime that could not answer is retried.
+    #[tokio::test]
+    async fn a_build_that_cannot_describe_itself_is_not_cached() {
+        let mut r = rig();
+        let t = tree("x");
+        let compiler = Arc::new(Labelling {
+            calls: AtomicUsize::new(0),
+            fail: None,
+            described: AtomicUsize::new(0),
+            fail_describe: Some(CompileError::Unavailable("the child died".into())),
+        });
+        r.env.compiler = compiler.clone();
+        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
+        assert!(matches!(err, PipelineError::Unavailable(_)) && err.retryable(), "{err:?}");
+        assert!(r.env.cache.get(&r.env.key(&t)).is_none());
+        // A description that is not JSON of the shape is a refusal of the build.
+        let compiler = Arc::new(Labelling {
+            calls: AtomicUsize::new(0),
+            fail: None,
+            described: AtomicUsize::new(0),
+            fail_describe: Some(CompileError::Rejected("describeDerived: boom".into())),
+        });
+        r.env.compiler = compiler;
+        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
+        assert_eq!(err, PipelineError::Build("describeDerived: boom".into()));
+        assert!(!err.retryable());
+        assert!(r.env.cache.get(&r.env.key(&t)).is_none());
     }
 
     /// The real base, built by Rolldown and compiled by this process's own QuickJS (memoized per
@@ -489,13 +644,18 @@ mod tests {
             compiler: Arc::new(crate::jsbuild::test_support::MemoCompiler),
             ..r.env
         };
-        let t = tree("the real base is not read by the fake converter");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
+        let t = Tree::from_dir(&root, None).unwrap();
         let first = load_effective(&env, &t, no_progress).await.unwrap();
         assert_eq!(first.chunks.len(), sources.1.len());
         assert!(first.entry.len() > 1000);
         let second = load_effective(&env, &t, no_progress).await.unwrap();
         assert_eq!(second, first);
         assert_eq!(r.converter.calls(), 1);
+        // The registry is the build's own: the real built-ins, the real import map, the real skills.
+        assert!(first.derived.builtins["a2ui"].contains(&"render_ui".to_string()), "{:?}", first.derived.builtins["a2ui"]);
+        assert!(first.derived.api_stamp.contains(" map:"));
+        assert!(first.derived.skills.iter().any(|s| s.name == "a2ui" && s.files.contains_key("SKILL.md")));
     }
 
     #[tokio::test]

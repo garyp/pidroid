@@ -44,9 +44,11 @@ function builtinsRoot(spec) {
 }
 
 test("a2ui_catalog_checks_still_run", async () => {
-  // build.mjs runs these between the a2ui catalog step and the agent bundle; a failure fails `npm run build`.
+  // build.mjs runs the public-import check between the a2ui catalog step and the agent bundle; a failure fails
+  // `npm run build`. The built-ins' names are checked at boot now (`describeDerived`, `derive_static`), so
+  // `checkBuiltins` is a reference for the tests only.
   const build = fs.readFileSync("build.mjs", "utf8");
-  assert.match(build, /await checkBuiltins\("src\/builtins"\)/);
+  assert.doesNotMatch(build, /checkBuiltins/);
   assert.match(build, /await checkPublicImports\(/);
   assert.ok(build.indexOf("a2ui-catalog.json") < build.indexOf('runBundler(["agent"'), "the a2ui catalog is written before the agent bundle");
   // A built-in whose directory, package name and extension name disagree fails, naming it.

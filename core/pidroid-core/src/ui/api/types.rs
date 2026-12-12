@@ -108,7 +108,7 @@ pub struct UiToolCall {
 }
 
 /// A built-in tool's view (spec §7.6), from the `pidroid.toolViews` of the built-ins'
-/// `package.json`s, embedded at build time (`runtime-js/dist/tool-views.json`). Trusted
+/// `package.json`s, read from the running build (`crate::jsbuild::Derived`). Trusted
 /// metadata (PiDroid's own build), but `summary` and `components_json` render agent data:
 /// `summary` placeholders (`{args.<key>}`, `{details.<key>}`) take the call's top-level
 /// values, and the components bind `{args, details, output, status}`.

@@ -28,10 +28,17 @@
   "inject": [
     "src/node-shims/buffer-inject.ts"
   ],
-  "extraFiles": [
-    "dist/a2ui-catalog.json",
-    "dist/skills.json"
-  ],
+  "otherExtensions": {
+    "fit-images": [],
+    "image-budget": [],
+    "tool-search": [
+      "tool_search"
+    ],
+    "debug-tools": [
+      "debug_image",
+      "debug_count"
+    ]
+  },
   "pidroidModules": {
     "surface": [
       "ext",

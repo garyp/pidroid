@@ -1,7 +1,7 @@
 // The test runner, `pidroid:*` mocks and test-only modules an extension's `pidroid.test` gets in the sandbox (spec
 // §7.8; plan 2b Task 4). Rust serves `import … from "vitest"` (and the pi-ai test specs) as modules re-exporting
-// `testModules["<spec>"]`, and `pidroid:<m>` as `pidroidMock("<m>", "<ext>")`; build.mjs writes their names to
-// `dist/import-map.json` (`test`). The test entry is evaluated once; then `runTests()` runs what it registered.
+// `testModules["<spec>"]`, and `pidroid:<m>` as `pidroidMock("<m>", "<ext>")`; `describeDerived().importMap.test` lists
+// their names (Rust keeps them in the build's `derived.json`). The test entry is evaluated once; then `runTests()` runs what it registered.
 //
 // Upstream: vitest needs Node, so this is a vitest-shaped subset (owner answer 2): `describe`, `it`/`test` with an
 // optional `timeoutMs` (default 5,000 ms, vitest 5.1.2's `testTimeout`), `beforeEach`, `afterEach`, `expect`, `vi.fn`,

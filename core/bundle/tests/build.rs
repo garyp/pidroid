@@ -166,17 +166,23 @@ fn tool_views_collected_from_package_json() {
     );
     assert_eq!(d.versions, ["pkg@9.9.9"]);
 
-    // The real tree gives what `node build.mjs` wrote to dist/tool-views.json and the API stamp.
+    assert_eq!(d.builtin_dirs, ["alpha", "beta"]);
+
+    // The real tree: every built-in directory, the other extensions from build-config.json, the tool views of the
+    // built-ins that declare them, and the stamped packages' versions.
     let Some(tree) = real_tree() else { return };
     let d = derive_static(&tree).expect("derives from the real tree");
-    let dist = runtime_js().join("dist/tool-views.json");
-    if let Ok(text) = std::fs::read_to_string(&dist) {
-        let want: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            d.tool_views, want,
-            "the same tool views as dist/tool-views.json"
-        );
-    }
+    assert!(
+        d.builtin_dirs.iter().any(|n| n == "fs-tools"),
+        "{:?}",
+        d.builtin_dirs
+    );
+    assert!(
+        d.other_extensions.contains_key("tool-search"),
+        "{:?}",
+        d.other_extensions
+    );
+    assert_eq!(d.tool_views["fs-tools@1.0.0"]["write"]["icon"], "file");
     assert!(
         d.versions
             .iter()
@@ -184,16 +190,6 @@ fn tool_views_collected_from_package_json() {
         "{:?}",
         d.versions
     );
-    let map = std::fs::read_to_string(runtime_js().join("dist/import-map.json"));
-    if let Ok(map) = map {
-        let map: serde_json::Value = serde_json::from_str(&map).unwrap();
-        let stamp = map["stamp"].as_str().unwrap();
-        assert!(
-            stamp.starts_with(&d.versions.join(" ")),
-            "{stamp} vs {:?}",
-            d.versions
-        );
-    }
 }
 
 #[test]

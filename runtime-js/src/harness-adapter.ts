@@ -57,7 +57,8 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { Skills, primeSkills, stopSkills } from "./builtins/skills/index.ts";
+import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
+import type { BuiltinSkillInfo } from "./builtins/skills/index.ts";
 import {
   MAX_EXPANDED_BYTES,
   PromptTemplates,
@@ -151,6 +152,11 @@ export type BootConfig = {
    * not listed: the most recently updated listed conversation (one is created when none is listed); never root.
    */
   conversationId?: string;
+  /**
+   * The built-in skills' names and descriptions, from the build (`describeDerived().skills`, kept by Rust in the cache
+   * entry): the `skills` built-in lists them, and Rust has installed their files under `/resources/skills`.
+   */
+  builtinSkills?: BuiltinSkillInfo[];
 };
 export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 /** A renderer message that is no turn ([`submitUiMessage`]). */
@@ -380,6 +386,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
   // checks and egress decide what is used.
   installOAuthStubs();
+  setBuiltinSkills(cfg.builtinSkills ?? []);
   const set = new ProviderSet();
   set.apply(cfg.providers);
   const models = set.models;

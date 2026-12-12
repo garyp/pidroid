@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const doc = fs.readFileSync("agent-docs/docs/extensions.md", "utf8");
-const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
+// The import map the build derives (`describeDerived().importMap`): the same one Rust serves.
+const { describeDerived } = await (async () => {
+  const { bundleNode } = await import("../build-plugin.mjs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-docs-")), "derived.mjs");
+  await bundleNode({ contents: 'export { describeDerived } from "./src/derived.ts";\n', out, agent: true });
+  return import(pathToFileURL(out).href);
+})();
+const map = describeDerived().importMap;
 
 /** The "Available Imports" section, up to the next heading of its level. */
 function section(title) {

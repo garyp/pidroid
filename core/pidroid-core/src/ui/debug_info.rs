@@ -82,7 +82,7 @@ pub fn collect_with(
         core_version: env!("CARGO_PKG_VERSION").to_owned(),
         git_commit: GIT_COMMIT.to_owned(),
         runtime_build: crate::resources::RESOURCES_SHA256.to_owned(),
-        api_stamp: crate::ext::api_stamp().to_owned(),
+        api_stamp: crate::ext::api_stamp(),
         harness_schema: harness_schema(root),
         policy_schema: crate::policy::schema_version(),
         surfaces_schema: crate::surfaces::SURFACES_VERSION,

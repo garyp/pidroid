@@ -51,8 +51,9 @@ test("pi_packages_are_1_8_0", () => {
     const v = JSON.parse(fs.readFileSync(`node_modules/@earendil-works/${p}/package.json`, "utf8")).version;
     assert.equal(v, "1.8.0", `${p} installed version`);
   }
-  const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
-  assert.match(map.stamp, /@earendil-works\/pi-durable@1\.8\.0/);
+  // The API stamp starts with the stamped packages' versions (Rust adds them to the import map's hash).
+  const config = JSON.parse(fs.readFileSync("build-config.json", "utf8"));
+  assert.ok(config.stampedPackages.includes("@earendil-works/pi-durable"));
 });
 
 /**

@@ -1169,7 +1169,10 @@ impl JsInputs {
 /// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
 /// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
 /// [`AgentError::JsBuild`] with the user's text, also shown as the status's `Failed`.
-async fn load_js(cfg: JsInputs, data_dir: &DataDir) -> Result<Arc<BundleCode>, AgentError> {
+async fn load_js(
+    cfg: JsInputs,
+    data_dir: &DataDir,
+) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String), AgentError> {
     use crate::jsbuild::{
         install_base, BytecodeCache, JsStatus, PipelineEnv, RuntimeCompiler,
     };
@@ -1221,7 +1224,11 @@ async fn load_js(cfg: JsInputs, data_dir: &DataDir) -> Result<Arc<BundleCode>, A
         interface: INTERFACE_VERSION,
     };
     match status.load(&env, &tree).await {
-        Ok(loaded) => Ok(Arc::new(BundleCode::new(loaded.entry, loaded.chunks))),
+        Ok(loaded) => Ok((
+            Arc::new(BundleCode::new(loaded.entry, loaded.chunks)),
+            loaded.derived,
+            loaded.key.dir_name(),
+        )),
         // `load` already set the status.
         Err(e) => Err(AgentError::JsBuild {
             message: e.to_string(),
@@ -1299,7 +1306,12 @@ impl Agent {
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
         // bytecode cache. After the checks above (no key, no build); a failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
-        let js_code = load_js(js_inputs, &data_dir).await?;
+        let (js_code, derived, build_key) = load_js(js_inputs, &data_dir).await?;
+        // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
+        // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
+        // bundled resources (which replace the whole directory) and stamped by the build.
+        crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+        install_build_skills(&data_dir, &derived, &build_key, skip_sync).await;
         boot_phase("js_load");
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
@@ -3278,6 +3290,25 @@ async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
     }
 }
 
+/// Installs the running build's skills under `/resources/skills` ([`crate::resources::install_skills`]). A failure is
+/// logged, not fatal: the agent runs without them, and the next start tries again.
+async fn install_build_skills(
+    data_dir: &DataDir,
+    derived: &Arc<crate::jsbuild::Derived>,
+    key: &str,
+    skip_sync: bool,
+) {
+    let (vfs_root, derived, key) = (data_dir.vfs_root(), derived.clone(), key.to_string());
+    let res = tokio::task::spawn_blocking(move || {
+        crate::resources::install_skills(&vfs_root, &derived.skills, &key, !skip_sync)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    if let Err(e) = res {
+        log::error!(target: "pidroid::agent", "cannot install the built-in skills: {e}");
+    }
+}
+
 /// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle, boots the
 /// harness (which recovers any work interrupted earlier) and loads the active extensions
 /// ([`load_extensions`]) before anything resumes (spec §7.2), so a start, a runtime restart and
@@ -3635,6 +3666,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             "default": default,
             "providers": providers,
         });
+        // The built-in skills the harness lists (their files are installed under `/resources/skills`).
+        cfg["builtinSkills"] = json!(crate::jsbuild::derived::current()
+            .skills
+            .iter()
+            .map(|s| json!({"name": s.name, "description": s.description}))
+            .collect::<Vec<_>>());
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
         }
@@ -4003,7 +4040,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
 /// Whether `v`'s tests last passed against other bundled packages than these
 /// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
 fn is_stale(v: &ExtensionVersion) -> bool {
-    v.tests_stamp.as_deref() != Some(api_stamp())
+    v.tests_stamp.as_deref() != Some(api_stamp().as_str())
 }
 
 /// Why a re-test ([`retest`]) did not pass.
@@ -4060,7 +4097,7 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
 fn record_passed(settings: &Settings, v: &ExtensionVersion) -> Result<(), ExtError> {
     settings
         .extensions
-        .set_tests_stamp(&v.name, &v.version, api_stamp())
+        .set_tests_stamp(&v.name, &v.version, &api_stamp())
 }
 
 /// The hot load of [`Agent::activate`] and of the re-test pass ([`retest_pass`]): loads `v`

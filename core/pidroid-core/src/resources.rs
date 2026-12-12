@@ -18,6 +18,8 @@ pub const RESOURCES_SHA256: &str = env!("PIDROID_RESOURCES_SHA256");
 
 /// The mount's directory under the VFS root.
 const DIR: &str = "resources";
+/// The built-in skills' directory under [`DIR`].
+pub const SKILLS_DIR: &str = "skills";
 /// The stamp inside an installed directory: the digest of the archive it was unpacked from.
 pub(crate) const STAMP: &str = ".sha256";
 /// Where the archive is unpacked before it replaces its directory: `<name>.tmp`.
@@ -99,6 +101,35 @@ pub(crate) fn install_archive(
         ),
     }
     Ok(true)
+}
+
+/// Installs the built-in skills of the running build (`/resources/skills/<name>/<file>`): packs `skills` into a gzip tar
+/// and unpacks it through [`install_archive`] (so the swap is atomic and a bad path is refused), stamped by `key`, the
+/// build's cache key. Returns whether it unpacked; a build already installed is left alone. It runs after
+/// [`install_resources`], which replaces the whole `resources` directory when the app's copy changed.
+pub fn install_skills(
+    vfs_root: &Path,
+    skills: &[crate::jsbuild::SkillFiles],
+    key: &str,
+    sync: bool,
+) -> std::io::Result<bool> {
+    let resources = vfs_root.join(DIR);
+    std::fs::create_dir_all(&resources)?;
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for skill in skills {
+        for (path, text) in &skill.files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            header.set_mtime(0);
+            tar.append_data(&mut header, format!("{}/{path}", skill.name), text.as_bytes())?;
+        }
+    }
+    let archive = tar.into_inner()?.finish()?;
+    install_archive(&resources, SKILLS_DIR, &archive, key, sync)
 }
 
 /// Unpacks the gzip tar `archive` into `to`: regular files and directories only, each path
@@ -202,5 +233,49 @@ mod tests {
     #[test]
     fn embedded_archive_matches_its_digest() {
         assert_eq!(digest(RESOURCES_TGZ), RESOURCES_SHA256);
+    }
+
+    fn skill(name: &str, body: &str) -> crate::jsbuild::SkillFiles {
+        crate::jsbuild::SkillFiles {
+            name: name.into(),
+            description: "d".into(),
+            files: [
+                ("SKILL.md".to_string(), body.to_string()),
+                ("deep/more.md".to_string(), "m".to_string()),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn skills_installed_atomically_and_stamped_by_key() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("resources/skills");
+        let one = [skill("demo", "one")];
+        assert!(install_skills(root.path(), &one, "key-1", true).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(dir.join("demo/deep/more.md")).unwrap(), "m");
+        assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "key-1");
+        // The same key is left alone, even if the files were changed by hand.
+        std::fs::write(dir.join("demo/SKILL.md"), "hand").unwrap();
+        assert!(!install_skills(root.path(), &one, "key-1", true).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(), "hand");
+        // Another build replaces the whole directory: a removed skill goes, the stamp follows the key, no
+        // temporary or old directory stays.
+        let two = [skill("other", "two")];
+        assert!(install_skills(root.path(), &two, "key-2", true).unwrap());
+        assert!(!dir.join("demo").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("other/SKILL.md")).unwrap(), "two");
+        assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "key-2");
+        let left: Vec<_> = std::fs::read_dir(root.path().join("resources"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["skills"]);
+        // A path out of the directory is refused and leaves the installed build as it was.
+        let mut bad = skill("bad", "x");
+        bad.files.insert("../escape.md".into(), "x".into());
+        assert!(install_skills(root.path(), &[bad], "key-3", true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "key-2");
     }
 }

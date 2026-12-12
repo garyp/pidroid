@@ -1,5 +1,5 @@
 // The `skills` built-in (plan 2d Task 3; spec §7.7 L532, L539–541): the `skills` system-prompt section, listing the
-// built-in skills (`dist/skills.json`, always on) and the user's skills under `/files/skills` that Rust's review record
+// built-in skills (the boot value `builtinSkills`, always on) and the user's skills under `/files/skills` that Rust's review record
 // reports on (owner answer 2). The model reads a listed skill's files with the ordinary `read` tool.
 //
 // Upstream: pi-coding-agent 1.8.0 (latest, `npm view`, 2026-12-04). The section text is `formatSkillsForPrompt` for a
@@ -54,7 +54,7 @@
 // first). No watch is needed: an installed version never changes, so each directory is read once
 // (`extensionFound`), and Rust calls `skillsChanged` on install and activation.
 //
-// Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json`,
+// Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`,
 // `declareCapabilities`/`fsRequest`, and the host calls `skills_check` / `ui_skills` / `skill_propose` /
 // `skills_extension_dirs`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
 // not a boundary (plan 2d "Security"): Rust's broker decides every read and write, and skill files grant nothing.
@@ -62,7 +62,6 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { ExecutionEnv, FileChange, FileWatcher } from "@earendil-works/pi-durable/env";
 import { obj, str } from "@earendil-works/pi-schema";
-import skillsJson from "../../../dist/skills.json";
 import { callOf, declareCapabilities, fsRequest } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
@@ -128,19 +127,35 @@ export function skillsSection(skills: readonly Skill[]): string | undefined {
   return lines.join("\n");
 }
 
-/** The built-in skills, generated at build time into `/resources/skills/<name>/` (`dist/skills.json`). */
-const BUILTINS: readonly Skill[] = (skillsJson as { name: string; description: string; location: string }[]).map(s => {
-  const baseDir = s.location.slice(0, s.location.lastIndexOf("/"));
-  return {
-    name: s.name,
-    description: s.description,
-    filePath: s.location,
-    baseDir,
-    disableModelInvocation: false,
-    source: "builtin",
-    dir: baseDir.slice(baseDir.lastIndexOf("/") + 1),
-  };
-});
+/** A built-in skill as Rust hands it to `boot` (`BootConfig.builtinSkills`): its name and description. */
+export type BuiltinSkillInfo = { name: string; description: string };
+
+/** The built-in skills' files are installed by Rust under `/resources/skills/<name>/` (Phase 7 Task 8a). */
+export const BUILTIN_SKILLS_DIR = "/resources/skills";
+
+/** The built-in skills, from the boot value (`setBuiltinSkills`): what the build generated (`describeDerived().skills`). */
+let BUILTINS: readonly Skill[] = [];
+
+/** Sets the built-in skills from the boot value; call before the first scan or render. */
+export function setBuiltinSkills(list: readonly BuiltinSkillInfo[]): void {
+  BUILTINS = list.map(s => {
+    const baseDir = `${BUILTIN_SKILLS_DIR}/${s.name}`;
+    return {
+      name: s.name,
+      description: s.description,
+      filePath: `${baseDir}/SKILL.md`,
+      baseDir,
+      disableModelInvocation: false,
+      source: "builtin",
+      dir: s.name,
+    };
+  });
+}
+
+/** The built-in skills as boot set them (`setBuiltinSkills`). */
+export function builtinSkills(): readonly Skill[] {
+  return BUILTINS;
+}
 
 const byName = (a: Skill, b: Skill): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 

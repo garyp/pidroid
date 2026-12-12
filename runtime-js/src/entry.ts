@@ -5,10 +5,6 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { BUILTIN_FACTORIES } from "./providers.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import * as durableTools from "@earendil-works/pi-durable/tools";
-import * as schema from "@earendil-works/pi-schema";
-import * as chordContext from "@earendil-works/chord/context";
-import * as a2uiAgent from "@a2ui/agent";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
@@ -78,20 +74,12 @@ export { promptTemplates } from "./builtins/prompt-templates/index.ts";
 export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
 export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 
-/**
- * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as
- * pi-coding-agent 1.8.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
- * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
- * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. build.mjs writes each
- * spec's export names to `dist/import-map.json`, which Rust embeds.
- */
-export const virtualModules: Record<string, object> = Object.freeze({
-  "@earendil-works/pi-durable": durable,
-  "@earendil-works/pi-durable/tools": durableTools,
-  "@earendil-works/pi-schema": schema,
-  "@earendil-works/chord/context": chordContext,
-  "@a2ui/agent": a2uiAgent,
-});
+// The bundle's own module namespaces that installed extensions import by package name (`virtualModules`, plan 2a Task 7)
+// are defined in virtual-modules.ts, which `describeDerived` also reads (the import map); Rust serves them.
+export { virtualModules } from "./virtual-modules.ts";
+// Rust reads the registry, the import map, the skills and the catalog digests this build has from here, once per build
+// (Phase 7 Task 8a); the tool views come from the tree's `package.json` files.
+export { describeDerived } from "./derived.ts";
 
 /**
  * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting

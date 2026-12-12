@@ -5,8 +5,9 @@
 //! Rolldown lives only in `libpidroid_convert.so` (Phase 7 Global Constraints), so everything that bundles
 //! sits behind the `build` feature, off by default. Without it this crate is the data model, which
 //! pidroid-core can share without linking Rolldown: [`Tree`] (the files of a build, with a tar form and a
-//! hash), [`BuildOutput`], [`BuildError`], [`StaticDerived`] and [`ROLLDOWN_VERSION`]. With it,
-//! [`build_agent`], [`build_node_module`] and [`derive_static`] are added. It must never depend on
+//! hash), [`BuildOutput`], [`BuildError`], [`StaticDerived`], [`derive_static`] and [`ROLLDOWN_VERSION`]. With it,
+//! [`build_agent`] and [`build_node_module`] are added. [`derive_static`], which only reads the tree's JSON, is there
+//! without the feature (pidroid-core runs it on the phone). It must never depend on
 //! pidroid-core.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +29,10 @@ mod plugins;
 mod treefs;
 
 #[cfg(feature = "build")]
-pub use build::{build_agent, build_agent_module, build_node_module, derive_static};
+pub use build::{build_agent, build_agent_module, build_node_module};
+
+mod derive;
+pub use derive::derive_static;
 
 /// Limits on a tree read from a tar (agent-editable data): one file, and all files together.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -44,7 +48,7 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// Reads `src/**`, `node_modules/**`, `build-config.json` and the config's `extraFiles` under `root`. With `closure`, only the
+    /// Reads `src/**`, `node_modules/**` and `build-config.json` under `root`. With `closure`, only the
     /// `node_modules` files it lists are read (the device holds only the closure, R2); `src` and the config
     /// are always read whole. Dot-entries directly under `node_modules` (`.bin`, `.package-lock.json`) are
     /// skipped, and so are symlinks to directories; a symlink to a file is read as that file.
@@ -54,29 +58,7 @@ impl Tree {
         let mut files = BTreeMap::new();
         let config = root.join("build-config.json");
         if config.is_file() {
-            let text = std::fs::read(&config)?;
-            // Files outside `src` and `node_modules` that the sources import (`dist/skills.json`, written by
-            // build.mjs): listed by the config so the tree holds them until the imports go.
-            if let Some(extra) = serde_json::from_slice::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("extraFiles").cloned())
-            {
-                for path in extra
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| p.as_str())
-                {
-                    if !relative_inside(path) {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("build-config.json extraFiles: {path:?} is not a relative path inside the tree")));
-                    }
-                    let data = std::fs::read(root.join(path)).map_err(|e| {
-                        io::Error::new(e.kind(), format!("build-config.json extraFiles: cannot read {path}: {e} (run `npm run build` in runtime-js first)"))
-                    })?;
-                    files.insert(path.to_string(), data);
-                }
-            }
-            files.insert("build-config.json".to_string(), text);
+            files.insert("build-config.json".to_string(), std::fs::read(&config)?);
         }
         for top in ["src", "node_modules"] {
             let dir = root.join(top);
@@ -261,6 +243,10 @@ pub struct ChunkReport {
 /// The facts the Rust side needs from the tree that do not come from bundling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticDerived {
+    /// The built-ins' directory names under `src/builtins`, sorted: `describeDerived().builtins` must list exactly these.
+    pub builtin_dirs: Vec<String>,
+    /// The extensions the runtime installs that are not a directory (`build-config.json` `otherExtensions`): name to tools.
+    pub other_extensions: BTreeMap<String, Vec<String>>,
     /// `{ "<name>@<version>": { "<tool>": view } }` from each built-in's `pidroid.toolViews`.
     pub tool_views: serde_json::Value,
     /// `<package>@<version>` of the packages whose versions stamp the API (`stampedPackages`).

@@ -510,7 +510,10 @@ async fn install_records_the_stamp() {
         .await
         .unwrap();
     assert_eq!(versions.len(), 1);
-    assert_eq!(versions[0].tests_stamp.as_deref(), Some(api_stamp()));
+    assert_eq!(
+        versions[0].tests_stamp.as_deref(),
+        Some(api_stamp().as_str())
+    );
 }
 
 /// Review Focus 1.

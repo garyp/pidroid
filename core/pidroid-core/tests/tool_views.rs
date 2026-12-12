@@ -1,4 +1,4 @@
-//! Tool views (plan 1d Task 13): the built-ins' views, embedded from `runtime-js/dist/tool-views.json`
+//! Tool views (plan 1d Task 13): the built-ins' views, derived from the running build (`Derived::tool_views`)
 //! and checked here, and the `{ext, ver}` stamp on every built-in tool row, the results the
 //! Harness writes itself (a call the gate blocked) included.
 
@@ -38,7 +38,8 @@ fn embedded_views_valid() {
         "{app_views:?}"
     );
     let all: BTreeMap<String, BTreeMap<String, Value>> =
-        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+        serde_json::from_value(pidroid_core::jsbuild::derived::current().tool_views.clone())
+            .unwrap();
     for (key, views) in &all {
         for (tool, view) in views {
             check_tool_view(view).unwrap_or_else(|e| panic!("{key} {tool}: {e}"));
@@ -53,7 +54,8 @@ fn embedded_views_valid() {
 #[test]
 fn builtin_codemode_view_valid() {
     let all: BTreeMap<String, BTreeMap<String, Value>> =
-        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+        serde_json::from_value(pidroid_core::jsbuild::derived::current().tool_views.clone())
+            .unwrap();
     let view = &all["codemode@1.0.0"]["codemode"];
     check_tool_view(view).unwrap();
     assert_eq!(
@@ -76,7 +78,8 @@ fn builtin_codemode_view_valid() {
 #[test]
 fn builtin_calendar_views_valid() {
     let all: BTreeMap<String, BTreeMap<String, Value>> =
-        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+        serde_json::from_value(pidroid_core::jsbuild::derived::current().tool_views.clone())
+            .unwrap();
     let views = &all["calendar@1.0.0"];
     assert_eq!(
         views.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -221,12 +224,12 @@ async fn blocked_row_carries_stamp() {
 }
 
 /// Plan 2a P13: every extension the runtime installs (debug tools included) is in
-/// `dist/builtins.json`, with the same tools, so an installed extension can take neither its
+/// the booted registry (`Derived::builtins`, from the build's own `describeDerived`), with the same tools, so an installed extension can take neither its
 /// name nor its tools. With an MCP server configured (plan 2e Task 6), so `tool-search` is
 /// installed too; the servers' own `mcp__<server>` extensions are reserved by their prefix
 /// instead (`ext/manifest.rs` `mcp_reserved`).
 #[tokio::test]
-async fn registry_names_are_reserved() {
+async fn registry_names_are_reserved_against_the_booted_registry() {
     let dir = tempfile::tempdir().unwrap();
     let server = ScriptedServer::start(vec![]).await;
     let mut agent = test_config(dir.path(), &server.origin());
@@ -257,7 +260,7 @@ async fn registry_names_are_reserved() {
         .unwrap();
     assert!(installed.contains_key("mcp__docs"), "{installed:?}");
     installed.retain(|name, _| !name.starts_with("mcp__"));
-    assert_eq!(&installed, pidroid_core::ext::builtin_extensions());
+    assert_eq!(installed, pidroid_core::ext::builtin_extensions());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -292,7 +295,7 @@ async fn installed_views_merge() {
                 .stage(
                     &greeter_at(version, summary),
                     "{}",
-                    pidroid_core::ext::api_stamp(),
+                    &pidroid_core::ext::api_stamp(),
                 )
                 .unwrap();
             store.install(&id).unwrap();
@@ -353,7 +356,7 @@ async fn reboot_republishes_installed() {
             .stage(
                 &greeter_at("1.0.0", "{args.name}"),
                 "{}",
-                pidroid_core::ext::api_stamp(),
+                &pidroid_core::ext::api_stamp(),
             )
             .unwrap();
         store.install(&id).unwrap();

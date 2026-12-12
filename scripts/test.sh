@@ -14,7 +14,7 @@ npm ci
 # The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
 # on first use, but a failure here names the crate).
 (cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
-# Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
+# Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
 npm run build
 npm run build:conformance
 # The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.

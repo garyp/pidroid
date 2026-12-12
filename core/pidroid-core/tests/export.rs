@@ -1264,7 +1264,7 @@ fn restore_keeps_pins_and_checks_them() {
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
         let id = store
-            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .stage(&greeter, "{}", &pidroid_core::ext::api_stamp())
             .unwrap();
         store.install(&id).unwrap();
         store.set_active("greeter", Some("1.0.0")).unwrap();
@@ -1277,7 +1277,7 @@ fn restore_keeps_pins_and_checks_them() {
                 .into_bytes(),
         );
         store
-            .stage(&other, "{}", pidroid_core::ext::api_stamp())
+            .stage(&other, "{}", &pidroid_core::ext::api_stamp())
             .unwrap()
     };
     let out = tmp.path().join("out.age");
@@ -1338,7 +1338,7 @@ fn restore_refuses_bad_extension_rows() {
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
         let id = store
-            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .stage(&greeter, "{}", &pidroid_core::ext::api_stamp())
             .unwrap();
         store.install(&id).unwrap();
     }

@@ -35,6 +35,7 @@ pub fn base_config() -> Value {
         "publicBuiltins": [],
         "virtualSpecs": ["@virtual/spec"],
         "stampedPackages": [],
+        "otherExtensions": {},
         "banned": [],
         "required": [],
         "noSideEffects": [],
@@ -66,11 +67,6 @@ pub fn real_tree() -> Option<Tree> {
     }
     match Tree::from_dir(&root, None) {
         Ok(t) => Some(t),
-        // The generated files the sources import (the config's `extraFiles`) are written by `npm run build`.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            skip(&e.to_string());
-            None
-        }
         Err(e) => panic!("reads runtime-js: {e}"),
     }
 }

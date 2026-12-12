@@ -681,7 +681,8 @@ async fn pin_mismatch_turns_off() {
 
 #[test]
 fn import_map_parses() {
-    let map: Value = serde_json::from_str(pidroid_core::ext::IMPORT_MAP).unwrap();
+    let map: Value =
+        serde_json::to_value(&pidroid_core::jsbuild::derived::current().import_map).unwrap();
     for spec in [
         "@earendil-works/pi-durable",
         "@earendil-works/pi-durable/tools",

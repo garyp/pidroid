@@ -160,15 +160,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = install_base(root.path()).unwrap();
         let files: Vec<&String> = base.manifest.files.keys().collect();
-        // The files `build-config.json` `extraFiles` names stay under `dist/` until Task 8a drops the
-        // imports of `dist/a2ui-catalog.json` and `dist/skills.json`.
-        let extra = ["dist/a2ui-catalog.json", "dist/skills.json"];
+        // Nothing from `dist/` is in the base: the build derives everything from `src/` and its closure.
         for f in &files {
             assert!(
                 f.starts_with("src/")
                     || f.starts_with("node_modules/")
-                    || f.as_str() == "build-config.json"
-                    || extra.contains(&f.as_str()),
+                    || f.as_str() == "build-config.json",
                 "unexpected {f}"
             );
             assert!(!f.starts_with("test/") && !f.ends_with(".map"), "{f}");

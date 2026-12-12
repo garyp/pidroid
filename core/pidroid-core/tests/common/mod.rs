@@ -503,7 +503,7 @@ pub fn install(dir: &Path, snaps: &[Snapshot]) {
     let store = ExtensionStore::new(data, policy).unwrap();
     for snap in snaps {
         let id = store
-            .stage(snap, "{}", pidroid_core::ext::api_stamp())
+            .stage(snap, "{}", &pidroid_core::ext::api_stamp())
             .unwrap();
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();

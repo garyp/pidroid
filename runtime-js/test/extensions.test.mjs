@@ -1,7 +1,6 @@
 // Installed extensions in the runtime (plan 2a Task 7): `fillRequests`, `installExtension` and the import map.
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -171,53 +170,11 @@ test("install_extension_stamps_results", async () => {
   assert.deepEqual(result.details, { _pidroid: { ext: "stamped", ver: "3.1.0" } });
 });
 
-test("import_map_matches_the_bundle_namespaces", async () => {
-  const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
-  const specs = Object.keys(map.virtual);
-  // Built as the agent is (`agent`: the agent's entry fields and conditions and its Node shims), so the names are the
-  // bundle's.
-  const ns = await bundleAndImport(
-    specs.map((s, i) => `import * as m${i} from ${JSON.stringify(s)};\n`).join("") +
-      `export const names = [${specs.map((_, i) => `Object.keys(m${i})`).join(", ")}];\n`,
-    { agent: true },
-  );
-  specs.forEach((s, i) => {
-    assert.deepEqual(map.virtual[s], ns.names[i].filter(n => n !== "default").sort(), s);
-  });
-  assert.deepEqual(map.pidroid, {
-    surface: ["ext", "update", "apply"],
-    device: ["ext", "share", "notify", "open", "calendar"],
-    html: ["ext", "toText"],
-  });
-  // The bundle's `virtualModules` serves exactly these specs.
-  const entry = fs.readFileSync("src/entry.ts", "utf8");
-  for (const s of specs) assert.ok(entry.includes(`${JSON.stringify(s)}:`), s);
-});
-
-test("import_map_test_section_and_stamp", async () => {
-  const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
-  const { testModules } = await bundleAndImport('export { testModules } from "./src/ext-test.ts";\n');
-  // build.mjs owns the lists (preflight Q4); the bundle's `testModules` serves exactly them.
-  assert.deepEqual(Object.keys(map.test), Object.keys(testModules));
-  assert.deepEqual(map.test.vitest, Object.keys(testModules.vitest));
-  for (const spec of ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux"]) {
-    const names = Object.keys(await import(spec)).filter(n => n !== "default").sort();
-    assert.deepEqual(map.test[spec], names, spec);
-    assert.deepEqual(Object.keys(testModules[spec]).sort(), names, spec);
-  }
-
-  const version = pkg => JSON.parse(fs.readFileSync(`node_modules/${pkg}/package.json`, "utf8")).version;
-  const pkgs = ["@earendil-works/pi-durable", "@earendil-works/pi-schema", "@earendil-works/chord", "@earendil-works/pi-ai", "@a2ui/agent"];
-  assert.ok(map.stamp.startsWith(`@earendil-works/pi-durable@${version("@earendil-works/pi-durable")} `), map.stamp);
-  assert.match(map.stamp, / map:[0-9a-f]{12}$/);
-  const hash = crypto
-    .createHash("sha256")
-    .update(JSON.stringify({ virtual: map.virtual, pidroid: map.pidroid, test: map.test }))
-    .digest("hex")
-    .slice(0, 12);
-  assert.equal(map.stamp, `${pkgs.map(p => `${p}@${version(p)}`).join(" ")} map:${hash}`);
-
-  // The agent bundle exports the runner for the sandbox (Task 5).
+// The import map is `describeDerived().importMap` (test/derived.test.mjs compares it with Node's namespaces); the agent
+// bundle exports what Rust calls to read it and to run an extension's tests in the sandbox.
+test("agent_bundle_exports_the_derived_and_test_entries", () => {
   const src = fs.readFileSync("dist/agent/agent.mjs", "utf8");
-  for (const name of ["testModules", "pidroidMock", "runTests"]) assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
+  for (const name of ["describeDerived", "virtualModules", "testModules", "pidroidMock", "runTests"]) {
+    assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
+  }
 });
