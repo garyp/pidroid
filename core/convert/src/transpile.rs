@@ -4,7 +4,7 @@
 //! depth limit, so a deep enough file overflows any stack and aborts the process, and the
 //! memory a deep file takes stays outside the app.
 //!
-//! [`transpile`] follows oxc's own example (`oxc_transformer/examples/transformer.rs`, 0.158.0):
+//! [`transpile`] follows oxc's own example (`oxc_transformer/examples/transformer.rs`, 0.162.0):
 //! `Parser` → `SemanticBuilder::build` → `Transformer::build_with_scoping` → `Codegen`, with
 //! `TransformOptions::from_target("esnext")`, which lowers no syntax: only the TypeScript is
 //! stripped. QuickJS then runs the output as an ES module.

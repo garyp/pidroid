@@ -60,7 +60,7 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 
 | Item | Version |
 |---|---|
-| Rust | 1.97.0, targets `aarch64-linux-android`, `x86_64-linux-android` |
+| Rust | 1.98.0 (pinned by `rust-toolchain.toml`), targets `aarch64-linux-android`, `x86_64-linux-android` |
 | JDK | 17 or newer (21 used) |
 | Platform | `platforms;android-37.2` (compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
 | build-tools | 37.0.0 |

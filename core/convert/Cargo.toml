@@ -27,3 +27,6 @@ pidroid-convert-wire = { path = "../convert-wire" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
