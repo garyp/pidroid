@@ -1,0 +1,329 @@
+import 'dart:math' as math;
+
+import 'package:fl_chart/fl_chart.dart';
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import 'chart_spec.dart';
+
+/// The text of the tick at axis position [v] (in plot space), or null for no label there. A
+/// linear axis labels every tick with its value; a log axis plots log10 and labels only the
+/// powers of ten, with the original value.
+String? axisLabel(double v, AxisScale scale) {
+  if (scale == AxisScale.linear) return fmt(v);
+  if ((v - v.round()).abs() > 1e-9) return null;
+  return fmt(math.pow(10, v.round()).toDouble());
+}
+
+/// The plot-space value of [v] on an axis of [scale], or null for a gap.
+double? plot(Object? v, AxisScale scale) {
+  if (v is! double) return null;
+  return scale == AxisScale.log ? logValue(v) : v;
+}
+
+/// The axis range over the plot-space [values]; a log axis spans whole powers of ten.
+AxisRange axisRange(
+  Iterable<double> values,
+  AxisScale scale, {
+  double? min,
+  double? max,
+}) {
+  final lo = min == null ? null : plot(min, scale);
+  final hi = max == null ? null : plot(max, scale);
+  if (scale == AxisScale.linear) return autoRange(values, min: lo, max: hi);
+  final finite = values.where((v) => v.isFinite).toList();
+  if (finite.isEmpty && lo == null && hi == null) return AxisRange.empty;
+  var a = lo ?? (finite.isEmpty ? 0 : finite.reduce(math.min).floorToDouble());
+  var b = hi ?? (finite.isEmpty ? 1 : finite.reduce(math.max).ceilToDouble());
+  if (b <= a) b = a + 1;
+  return AxisRange(a, b);
+}
+
+/// The series colours of a chart, in order.
+List<Color> seriesColors(ColorScheme s) => [
+  s.primary,
+  s.secondary,
+  s.tertiary,
+  s.error,
+];
+
+/// A chart drawn from a [ChartSpec], with a spoken summary and a table of its values.
+class ChartView extends StatelessWidget {
+  const ChartView({super.key, required this.spec, this.height = 240});
+
+  final ChartSpec spec;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final table = spec.table;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          label: spec.summary,
+          image: true,
+          child: ExcludeSemantics(
+            child: SizedBox(
+              height: height,
+              child: spec.drawable
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 12, 16, 4),
+                      child: _chart(context),
+                    )
+                  : null,
+            ),
+          ),
+        ),
+        for (final n in spec.notes) Text(n, style: theme.textTheme.bodySmall),
+        ExpansionTile(
+          title: const Text('Show values'),
+          dense: true,
+          tilePadding: EdgeInsets.zero,
+          children: [_Table(table)],
+        ),
+      ],
+    );
+  }
+
+  Widget _chart(BuildContext context) {
+    final colors = seriesColors(Theme.of(context).colorScheme);
+    return switch (spec.kind) {
+      ChartKind.line || ChartKind.area => _line(context, colors),
+      ChartKind.scatter => _scatter(context, colors),
+      ChartKind.bar => _bar(context, colors),
+      _ => const SizedBox.shrink(),
+    };
+  }
+
+  FlTitlesData _titles(
+    BuildContext context, {
+    required AxisScale xScale,
+    required AxisScale yScale,
+    String? Function(double)? bottom,
+  }) {
+    final style = Theme.of(context).textTheme.labelSmall;
+    AxisTitles side(
+      AxisScale scale, {
+      required double size,
+      String? Function(double)? label,
+    }) => AxisTitles(
+      sideTitles: SideTitles(
+        showTitles: true,
+        reservedSize: size,
+        interval: scale == AxisScale.log ? 1 : null,
+        getTitlesWidget: (v, meta) {
+          final t = (label ?? (x) => axisLabel(x, scale))(v);
+          if (t == null) return const SizedBox.shrink();
+          return SideTitleWidget(
+            meta: meta,
+            child: Text(t, style: style, maxLines: 1),
+          );
+        },
+      ),
+    );
+    AxisTitles named(String? name, AxisTitles t) => name == null
+        ? t
+        : AxisTitles(
+            axisNameWidget: Text(name, style: style),
+            axisNameSize: 18,
+            sideTitles: t.sideTitles,
+          );
+    const none = AxisTitles(sideTitles: SideTitles(showTitles: false));
+    return FlTitlesData(
+      leftTitles: named(spec.yLabel, side(yScale, size: 44)),
+      bottomTitles: named(spec.xLabel, side(xScale, size: 24, label: bottom)),
+      topTitles: none,
+      rightTitles: none,
+    );
+  }
+
+  /// Plot-space values of column [i] over all series.
+  Iterable<double> _plotCol(int i, AxisScale scale) sync* {
+    for (final s in spec.series) {
+      for (final p in s.points) {
+        final v = plot(p[i], scale);
+        if (v != null) yield v;
+      }
+    }
+  }
+
+  Widget _line(BuildContext context, List<Color> colors) {
+    final area = spec.kind == ChartKind.area;
+    final xr = axisRange(_plotCol(0, spec.xScale), spec.xScale);
+    final yr = axisRange(
+      _plotCol(1, spec.yScale),
+      spec.yScale,
+      min: spec.yMin,
+      max: spec.yMax,
+    );
+    final xs = _tight(xr, spec.xScale);
+    return LineChart(
+      duration: Duration.zero,
+      LineChartData(
+        minX: xs.min,
+        maxX: xs.max,
+        minY: yr.min,
+        maxY: yr.max,
+        lineTouchData: const LineTouchData(enabled: false),
+        titlesData: _titles(context, xScale: spec.xScale, yScale: spec.yScale),
+        borderData: FlBorderData(show: false),
+        lineBarsData: [
+          for (final (i, s) in spec.series.indexed)
+            LineChartBarData(
+              color: colors[i],
+              barWidth: 2,
+              dotData: FlDotData(show: s.points.length <= 1),
+              isCurved: false,
+              belowBarData: BarAreaData(
+                show: area,
+                color: colors[i].withValues(alpha: 0.2),
+              ),
+              spots: [
+                for (final p in s.points)
+                  switch ((plot(p[0], spec.xScale), plot(p[1], spec.yScale))) {
+                    (final double x, final double y) => FlSpot(x, y),
+                    _ => FlSpot.nullSpot,
+                  },
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// The x range hugging the data, as wide as the data (not padded).
+  AxisRange _tight(AxisRange r, AxisScale scale) {
+    if (r.isEmpty || scale == AxisScale.log) return r;
+    final pad = (r.max - r.min) * 0.05 / 1.1;
+    final min = r.min + pad, max = r.max - pad;
+    return max > min ? AxisRange(min, max) : r;
+  }
+
+  Widget _scatter(BuildContext context, List<Color> colors) {
+    final xr = axisRange(_plotCol(0, spec.xScale), spec.xScale);
+    final yr = axisRange(
+      _plotCol(1, spec.yScale),
+      spec.yScale,
+      min: spec.yMin,
+      max: spec.yMax,
+    );
+    return ScatterChart(
+      duration: Duration.zero,
+      ScatterChartData(
+        minX: xr.min,
+        maxX: xr.max,
+        minY: yr.min,
+        maxY: yr.max,
+        scatterTouchData: ScatterTouchData(enabled: false),
+        titlesData: _titles(context, xScale: spec.xScale, yScale: spec.yScale),
+        borderData: FlBorderData(show: false),
+        scatterSpots: [
+          for (final (i, s) in spec.series.indexed)
+            for (final p in s.points)
+              if (plot(p[0], spec.xScale) case final double x
+                  when plot(p[1], spec.yScale) != null)
+                ScatterSpot(
+                  x,
+                  plot(p[1], spec.yScale)!,
+                  dotPainter: FlDotCirclePainter(radius: 4, color: colors[i]),
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar(BuildContext context, List<Color> colors) {
+    final categories = <String>[];
+    String name(Object? c) => c is double ? fmt(c) : (c as String?) ?? '';
+    for (final s in spec.series) {
+      for (final p in s.points) {
+        final c = name(p[0]);
+        if (!categories.contains(c)) categories.add(c);
+      }
+    }
+    final values = _plotCol(1, spec.yScale).toList();
+    final log = spec.yScale == AxisScale.log;
+    final yr = axisRange(
+      log ? values : [...values, 0],
+      spec.yScale,
+      min: spec.yMin,
+      max: spec.yMax,
+    );
+    final width = math.max(4.0, 24 / spec.series.length);
+    return BarChart(
+      duration: Duration.zero,
+      BarChartData(
+        minY: yr.min,
+        maxY: yr.max,
+        barTouchData: BarTouchData(enabled: false),
+        titlesData: _titles(
+          context,
+          xScale: AxisScale.linear,
+          yScale: spec.yScale,
+          bottom: (v) =>
+              v == v.roundToDouble() && v >= 0 && v < categories.length
+              ? categories[v.toInt()]
+              : null,
+        ),
+        borderData: FlBorderData(show: false),
+        barGroups: [
+          for (final (ci, c) in categories.indexed)
+            BarChartGroupData(
+              x: ci,
+              barRods: [
+                for (final (si, s) in spec.series.indexed)
+                  for (final p in s.points)
+                    if (name(p[0]) == c && plot(p[1], spec.yScale) != null)
+                      BarChartRodData(
+                        fromY: log ? yr.min : 0,
+                        toY: plot(p[1], spec.yScale)!,
+                        color: colors[si],
+                        width: width,
+                      ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Table extends StatelessWidget {
+  const _Table(this.table);
+  final ChartTable table;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    Widget cell(String t, {bool head = false}) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: Text(
+        t,
+        style: head ? style?.copyWith(fontWeight: FontWeight.bold) : style,
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            children: [
+              TableRow(
+                children: [for (final h in table.header) cell(h, head: true)],
+              ),
+              for (final r in table.rows)
+                TableRow(children: [for (final c in r) cell(c)]),
+            ],
+          ),
+        ),
+        if (table.footer != null) cell(table.footer!),
+      ],
+    );
+  }
+}

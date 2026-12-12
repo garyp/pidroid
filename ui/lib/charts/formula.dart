@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 /// A formula the agent wrote that cannot be evaluated at all (syntax, an unknown name, too
@@ -34,7 +33,7 @@ class Formula {
     return Formula._(_Parser(source).parse());
   }
 
-  static final _cache = LinkedHashMap<String, Formula>();
+  static final _cache = <String, Formula>{};
 
   /// [parse], remembering the last 64 distinct formulas.
   static Formula cached(String source) {

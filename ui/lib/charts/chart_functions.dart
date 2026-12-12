@@ -13,8 +13,9 @@ double _number(Object? v, String what) {
 
 Map<String, double> _vars(Object? raw, {bool allowX = false}) {
   if (raw == null) return {};
-  if (raw is! Map)
+  if (raw is! Map) {
     throw const FormulaError('vars must be an object of numbers');
+  }
   final out = <String, double>{};
   for (final e in raw.entries) {
     if (!allowX && e.key == 'x') {

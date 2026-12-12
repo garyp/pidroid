@@ -57,8 +57,13 @@ AxisRange autoRange(Iterable<double> values, {double? min, double? max}) {
 }
 
 /// log10 of [v], or null (a gap) when [v] is not positive.
-double? logValue(double v) =>
-    v > 0 && v.isFinite ? math.log(v) / math.ln10 : null;
+double? logValue(double v) {
+  if (!(v > 0) || !v.isFinite) return null;
+  final x = math.log(v) / math.ln10;
+  // log(1000) / ln(10) is 2.9999999999999996: snap exact powers of ten.
+  final r = x.roundToDouble();
+  return (x - r).abs() < 1e-12 ? r : x;
+}
 
 /// The exponents of the powers of ten that label a log axis over the original values
 /// [min]..[max]: from the one at or below [min] to the one at or above [max], at least two.
@@ -326,8 +331,9 @@ class ChartSpec {
   /// The values as a table, at most [maxTableRows] rows (evenly spaced when more).
   ChartTable get table {
     String cell(Object? v, {bool log = false}) {
-      if (v is double)
+      if (v is double) {
         return log && v <= 0 ? 'no value (not positive on a log axis)' : fmt(v);
+      }
       return v is String ? v : 'no value';
     }
 

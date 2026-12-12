@@ -57,13 +57,13 @@ void main() {
     expect(() => ev('sin(1,2)'), formulaError('sin'));
     expect(() => ev('2 \$ 3'), formulaError('unexpected'));
     expect(() => ev('x' * 201), formulaError('200'));
-    expect(() => ev('(' * 33 + '1' + ')' * 33), formulaError('deep'));
+    expect(() => ev('${'(' * 33}1${')' * 33}), formulaError('deep'));
   });
 
   test('hostile_input_is_bounded', () {
     expect(ev('9^9^9^9'), double.infinity);
     expect(() => ev('(' * 10000), formulaError('200'));
-    expect(() => ev('-' * 150 + '1'), formulaError('deep'));
+    expect(() => ev('${'-' * 150}1'), formulaError('deep'));
     final f = Formula.parse(
       'sin(x)*cos(x)+sqrt(abs(x))*2^x-if(x<1,x,x/2)+min(x,3)',
     );
