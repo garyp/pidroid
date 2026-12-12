@@ -87,9 +87,20 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
     }
     // No version file: a new directory is fine, one with content is not ours.
     match std::fs::read_dir(&js) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                return Err(JsDirError::Incompatible);
+        Ok(entries) => {
+            // Our own leftovers of an interrupted start (the version file's temp, a base being
+            // swapped) are ours; any other content is not. Nothing is touched before the check.
+            let mut ours = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| io(&js, e))?;
+                if !matches!(entry.file_name().to_str(), Some("version.tmp" | "base.tmp" | "base.old")) {
+                    return Err(JsDirError::Incompatible);
+                }
+                ours.push(entry.path());
+            }
+            for p in ours {
+                let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                r.map_err(|e| io(&p, e))?;
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -228,6 +239,34 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = install_base(root.path()).unwrap();
         assert!(line.contains(&format!("\"={}\"", base.manifest.quickjs)), "{line}");
+    }
+
+    #[test]
+    fn crash_leftovers_do_not_brick_the_data_dir() {
+        for with_base in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let js = root.path().join("js");
+            std::fs::create_dir_all(&js).unwrap();
+            std::fs::write(js.join("version.tmp"), "1").unwrap();
+            if with_base {
+                std::fs::create_dir_all(js.join("base.tmp/src")).unwrap();
+                std::fs::create_dir_all(js.join("base.old")).unwrap();
+            }
+            open_js_dir(root.path()).unwrap();
+            assert_eq!(std::fs::read_to_string(js.join("version")).unwrap(), "1");
+            assert!(!js.join("version.tmp").exists() && !js.join("base.tmp").exists() && !js.join("base.old").exists());
+        }
+        // Other content is still refused, and nothing is deleted or written.
+        let root = tempfile::tempdir().unwrap();
+        let js = root.path().join("js");
+        std::fs::create_dir_all(&js).unwrap();
+        std::fs::write(js.join("version.tmp"), "1").unwrap();
+        std::fs::write(js.join("stray"), "x").unwrap();
+        assert_eq!(
+            open_js_dir(root.path()).unwrap_err().to_string(),
+            "PiDroid's JavaScript data is from an incompatible build. Delete the app's data directory and start again."
+        );
+        assert!(js.join("version.tmp").exists() && js.join("stray").exists() && !js.join("version").exists());
     }
 
     #[test]

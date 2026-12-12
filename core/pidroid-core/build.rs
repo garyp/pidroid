@@ -197,6 +197,8 @@ fn embed_base(build_commit: &str) {
         );
     }
     // The interface version is read from its definition: this script cannot link pidroid-runtime.
+    // The line must stay a one-line `pub const INTERFACE_VERSION: u32 = N;`; the test
+    // `jsbuild::source::tests::manifest_hashes_match_files` compares the result with the real constant.
     let bundle_rs = manifest_dir.join("../runtime/src/bundle.rs");
     println!("cargo:rerun-if-changed={}", bundle_rs.display());
     let text = std::fs::read_to_string(&bundle_rs).expect("read core/runtime/src/bundle.rs");
