@@ -73,6 +73,17 @@ CatalogImplementation chartsCatalogFrom(String document) {
       '${unused.join(', ')}',
     );
   }
+  final withMetadata = [
+    for (final c in api.components.values)
+      if (c.metadata != null) c.name,
+  ];
+  if (withMetadata.isNotEmpty) {
+    throw StateError(
+      'The charts catalog document gives component(s) ${withMetadata.join(', ')} '
+      'a metadata, which PiDroid does not carry (ComponentImplementation has no '
+      'metadata field)',
+    );
+  }
   final catalog = CatalogImplementation(
     id: api.id,
     schemaId: api.schemaId,
@@ -100,9 +111,6 @@ CatalogImplementation chartsCatalogFrom(String document) {
     ],
     functions: chartFunctions(api.functions.values),
   );
-  if (api.components.values.any((c) => c.metadata != null)) {
-    throw StateError('Component metadata in the charts catalog is not carried');
-  }
   if (!_jsonEquals(catalog.toJson(), json)) {
     throw StateError(
       'The charts catalog built from the document does not write the '

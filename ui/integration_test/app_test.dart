@@ -60,7 +60,7 @@ import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
-import 'package:pidroid/src/rust/frb_generated.dart';
+import 'package:pidroid/startup.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/arming.dart';
@@ -1605,7 +1605,7 @@ void main() {
   configureLiveBinding(binding);
   // Opens libpidroid_core.so, which the process already loaded (the JNI init installed the App).
   setUpAll(() async {
-    await RustLib.init();
+    await initApp();
     WidgetsBinding.instance.addObserver(_lifecycle);
     final gateway = RustGateway();
     gateway.conversation().listen((c) => _conv = c, onError: (Object _) {});
