@@ -20,11 +20,25 @@ Future<void> initApp({
   // JNI init installed.
   await RustLib.init();
   // The charts catalog document is an asset; a missing or invalid one fails here, loudly.
-  await loadCatalog();
+  try {
+    await loadCatalog();
+  } catch (error) {
+    throw CatalogLoadFailure(error);
+  }
   // A surface that throws while it builds replaces only its own tile.
   ErrorWidget.builder = surfaceErrorWidgetBuilder(ErrorWidget.builder);
   // Settings → About → Third-party notices: one entry per package (scripts/gen-notices.mjs).
   LicenseRegistry.addLicense(bundledNotices);
+}
+
+/// The charts catalog could not be loaded ([cause] says why).
+class CatalogLoadFailure implements Exception {
+  const CatalogLoadFailure(this.cause);
+
+  final Object cause;
+
+  @override
+  String toString() => '$cause';
 }
 
 /// Starts the app: [init], then [PidroidApp]; when [init] throws, logs it and shows
@@ -70,9 +84,16 @@ class StartupErrorApp extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  "PiDroid can't start: the charts catalog is missing or "
-                  'damaged. Reinstall PiDroid.',
+                  "PiDroid can't start.",
                   style: TextStyle(fontSize: 18),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  error is CatalogLoadFailure
+                      ? 'The charts catalog is missing or damaged. Reinstall '
+                            'PiDroid.'
+                      : 'Reinstall PiDroid. If it keeps happening, send the '
+                            'error below.',
                 ),
                 const SizedBox(height: 16),
                 SelectableText('$error'),

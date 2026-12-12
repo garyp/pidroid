@@ -1603,7 +1603,8 @@ const _journeyB = String.fromEnvironment(
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   configureLiveBinding(binding);
-  // Opens libpidroid_core.so, which the process already loaded (the JNI init installed the App).
+  // The same startup as main(): the Rust core (already loaded by the JNI init), the charts catalog, the
+  // error widget builder and the licenses.
   setUpAll(() async {
     await initApp();
     WidgetsBinding.instance.addObserver(_lifecycle);
