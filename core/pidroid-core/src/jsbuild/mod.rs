@@ -3,6 +3,8 @@
 
 pub mod cache;
 pub mod derived;
+pub mod generations;
+pub mod overlay;
 pub mod pipeline;
 /// The host tool that prefills the base's cache entry: Rolldown and the engine, so never in a release library.
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]
@@ -27,3 +29,7 @@ pub use source::{
     install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
     JS_DATA_VERSION, QUICKJS_VERSION,
 };
+pub use generations::{
+    GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
+};
+pub use overlay::{Overlay, OverlayEntry, OverlayError};

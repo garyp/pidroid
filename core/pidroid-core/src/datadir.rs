@@ -28,6 +28,9 @@
 //! <root>/js/version              PiDroid's JavaScript data layout (crate::jsbuild); `js/base/` is
 //!                                 the source the APK carries, unpacked at start (read-only,
 //!                                 never exported)
+//! <root>/js/overlay/             the local edits to that source, as numbered generations
+//!                                 (crate::jsbuild::GenerationStore): `version`, `active`,
+//!                                 `<id>/{files/,meta.json,index.json}`; never exported
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -58,6 +61,7 @@
 //! | Pinned surfaces | `db/surfaces.db` (`PRAGMA user_version`) | [`crate::surfaces::SURFACES_VERSION`] |
 //! | Durable stamp | `db/opened-by.json` (its shape, [`crate::backup::OpenedBy`]) | none: one field |
 //! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
+//! | JavaScript overlay generations | `js/overlay/version` (the number) | [`crate::jsbuild::OVERLAY_VERSION`] |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! Durable's own `harness.db` is versioned by Pi Durable, which migrates it; the core backs it up

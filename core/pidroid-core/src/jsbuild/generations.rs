@@ -1,0 +1,524 @@
+//! Generations: each approved edit set is an [`Overlay`] stored as a numbered generation under
+//! `<data>/js/overlay/`, which can be activated, rolled back to or parked.
+//!
+//! ```text
+//! <data>/js/overlay/version      OVERLAY_VERSION
+//! <data>/js/overlay/active       the active generation's id (absent: the base only)
+//! <data>/js/overlay/<id>/meta.json    GenMeta
+//! <data>/js/overlay/<id>/index.json   path -> kind and base hash (which entries are edits, new, deleted)
+//! <data>/js/overlay/<id>/files/<path> the bytes of each edited or new file
+//! <data>/js/overlay/<id>/parked       present once parked: the reason
+//! <data>/js/overlay/<id>/pending      present while an install has not flipped `active` yet
+//! ```
+//!
+//! An install writes the generation directory (with `pending`), syncs it, then replaces `active`
+//! last and drops `pending`. A crash before the flip leaves `active` on the old id; [`open`]
+//! sweeps the directory that carries `pending`. Pre-release there is no migration: another
+//! [`OVERLAY_VERSION`] is refused with [`JsDirError::Incompatible`]'s text.
+//!
+//! [`open`]: GenerationStore::open
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+use super::overlay::{check_path, Overlay, OverlayEntry};
+use super::source::{open_js_dir, JsDirError};
+
+/// The version of the layout under `<data>/js/overlay/`, stored in its `version` file.
+pub const OVERLAY_VERSION: u32 = 1;
+
+const VERSION_FILE: &str = "version";
+const ACTIVE_FILE: &str = "active";
+const META_FILE: &str = "meta.json";
+const INDEX_FILE: &str = "index.json";
+const FILES_DIR: &str = "files";
+const PARKED_FILE: &str = "parked";
+const PENDING_FILE: &str = "pending";
+
+/// One named smoke check and its outcome. Task 12 extends the suite.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmokeResult {
+    pub name: String,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What the smoke suite found for a generation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmokeResults {
+    #[serde(default)]
+    pub results: Vec<SmokeResult>,
+}
+
+/// A generation's record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenMeta {
+    /// The base the edits were made against (`BaseManifest::build_commit`).
+    pub base_commit: String,
+    /// The runtime interface version the generation was built for.
+    pub interface: u32,
+    pub created_ms: u64,
+    pub smoke: SmokeResults,
+    /// The digest of the extension snapshot the generation was approved with.
+    pub snapshot_digest: String,
+}
+
+/// One row of [`GenerationStore::list`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenSummary {
+    pub id: u64,
+    pub meta: GenMeta,
+    /// The reason it was parked, when it was.
+    pub parked: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum IndexEntry {
+    Edited { base_hash: String },
+    New,
+    Deleted { base_hash: String },
+}
+
+/// The generations on disk.
+pub struct GenerationStore {
+    root: PathBuf,
+    /// Test-only: the next `install` stops after writing its directory, before the flip.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fail_before_flip: Mutex<bool>,
+    /// Serializes writers.
+    lock: Mutex<()>,
+}
+
+impl std::fmt::Debug for GenerationStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenerationStore").field("root", &self.root).finish()
+    }
+}
+
+fn io_err(what: &Path, e: io::Error) -> JsDirError {
+    JsDirError::Io(format!("{}: {e}", what.display()))
+}
+
+fn invalid(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()
+}
+
+/// Replaces `path` with `bytes`: a temp file, synced, renamed, the directory synced.
+fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    write_synced(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    crate::datadir::sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+fn id_of(name: &std::ffi::OsStr) -> Option<u64> {
+    let s = name.to_str()?;
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+impl GenerationStore {
+    /// Opens (creating) `<root>/js/overlay`. Opens `<root>/js` first, so older JS data is refused;
+    /// an overlay directory of another version, or with content and no version, is refused too.
+    /// Sweeps what an interrupted install or write left.
+    pub fn open(root: &Path) -> Result<Self, JsDirError> {
+        let js = open_js_dir(root)?;
+        let dir = js.join("overlay");
+        std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
+        let version = dir.join(VERSION_FILE);
+        match std::fs::read_to_string(&version) {
+            Ok(text) => {
+                if text.trim().parse::<u32>().ok() != Some(OVERLAY_VERSION) {
+                    return Err(JsDirError::Incompatible);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                for entry in std::fs::read_dir(&dir).map_err(|e| io_err(&dir, e))? {
+                    let name = entry.map_err(|e| io_err(&dir, e))?.file_name();
+                    if !name.to_string_lossy().ends_with(".tmp") {
+                        return Err(JsDirError::Incompatible);
+                    }
+                }
+                let tmp = dir.join("version.tmp");
+                let write = || -> io::Result<()> {
+                    write_synced(&tmp, OVERLAY_VERSION.to_string().as_bytes())?;
+                    std::fs::rename(&tmp, &version)?;
+                    crate::datadir::sync_dir(&dir)
+                };
+                write().map_err(|e| io_err(&version, e))?;
+            }
+            Err(e) => return Err(io_err(&version, e)),
+        }
+        let store = Self {
+            root: dir,
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_before_flip: Mutex::new(false),
+            lock: Mutex::new(()),
+        };
+        store.sweep();
+        Ok(store)
+    }
+
+    /// Removes `*.tmp` entries and generation directories whose install never flipped `active`
+    /// (the active one only loses its `pending` marker).
+    fn sweep(&self) {
+        let active = self.active_id();
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let r = if name.to_string_lossy().ends_with(".tmp") {
+                if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }
+            } else if id_of(&name).is_some() && path.join(PENDING_FILE).exists() {
+                if id_of(&name) == active {
+                    std::fs::remove_file(path.join(PENDING_FILE))
+                } else {
+                    std::fs::remove_dir_all(&path)
+                }
+            } else {
+                Ok(())
+            };
+            if let Err(e) = r {
+                log::warn!(target: "pidroid::jsbuild", "sweeping {}: {e}", path.display());
+            }
+        }
+        let _ = crate::datadir::sync_dir(&self.root);
+    }
+
+    fn gen_dir(&self, id: u64) -> PathBuf {
+        self.root.join(id.to_string())
+    }
+
+    fn ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| id_of(&e.file_name()))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    fn active_id(&self) -> Option<u64> {
+        let text = std::fs::read_to_string(self.root.join(ACTIVE_FILE)).ok()?;
+        text.trim().parse().ok()
+    }
+
+    /// Stores `overlay` as a new generation and makes it the active one. The overlay should have
+    /// passed [`Overlay::validate`]; paths are checked again here, as they become file names.
+    pub fn install(&self, overlay: &Overlay, meta: GenMeta) -> io::Result<u64> {
+        for path in overlay.files.keys() {
+            check_path(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        }
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let id = self.ids().last().map_or(1, |n| n + 1);
+        let dir = self.gen_dir(id);
+        let written = || -> io::Result<()> {
+            std::fs::create_dir(&dir)?;
+            write_synced(&dir.join(PENDING_FILE), b"")?;
+            let mut index = BTreeMap::new();
+            for (path, entry) in &overlay.files {
+                let bytes = match entry {
+                    OverlayEntry::Edited { bytes, base_hash } => {
+                        index.insert(path.clone(), IndexEntry::Edited { base_hash: base_hash.clone() });
+                        Some(bytes)
+                    }
+                    OverlayEntry::New { bytes } => {
+                        index.insert(path.clone(), IndexEntry::New);
+                        Some(bytes)
+                    }
+                    OverlayEntry::Deleted { base_hash } => {
+                        index.insert(path.clone(), IndexEntry::Deleted { base_hash: base_hash.clone() });
+                        None
+                    }
+                };
+                if let Some(bytes) = bytes {
+                    let target = dir.join(FILES_DIR).join(path);
+                    let parent = target.parent().expect("a path under files/");
+                    std::fs::create_dir_all(parent)?;
+                    write_synced(&target, bytes)?;
+                }
+            }
+            write_synced(&dir.join(INDEX_FILE), &serde_json::to_vec(&index).map_err(io::Error::other)?)?;
+            write_synced(&dir.join(META_FILE), &serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?)?;
+            sync_tree(&dir)?;
+            crate::datadir::sync_dir(&self.root)
+        };
+        if let Err(e) = written() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        if std::mem::take(&mut *self.fail_before_flip.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Err(io::Error::other("simulated crash before the flip"));
+        }
+        // The flip, last.
+        replace_atomic(&self.root.join(ACTIVE_FILE), id.to_string().as_bytes())?;
+        // The generation is committed; dropping the marker is bookkeeping (a failure is swept at open).
+        if let Err(e) = std::fs::remove_file(dir.join(PENDING_FILE)) {
+            log::warn!(target: "pidroid::jsbuild", "removing the pending marker of generation {id}: {e}");
+        }
+        Ok(id)
+    }
+
+    fn read_generation(&self, id: u64) -> io::Result<(Overlay, GenMeta)> {
+        let dir = self.gen_dir(id);
+        let meta: GenMeta = serde_json::from_slice(&std::fs::read(dir.join(META_FILE))?)
+            .map_err(|e| invalid(format!("generation {id} meta: {e}")))?;
+        let index: BTreeMap<String, IndexEntry> = serde_json::from_slice(&std::fs::read(dir.join(INDEX_FILE))?)
+            .map_err(|e| invalid(format!("generation {id} index: {e}")))?;
+        let mut files = BTreeMap::new();
+        for (path, entry) in index {
+            check_path(&path).map_err(|e| invalid(e.to_string()))?;
+            let read = || std::fs::read(dir.join(FILES_DIR).join(&path));
+            let entry = match entry {
+                IndexEntry::Edited { base_hash } => OverlayEntry::Edited { bytes: read()?, base_hash },
+                IndexEntry::New => OverlayEntry::New { bytes: read()? },
+                IndexEntry::Deleted { base_hash } => OverlayEntry::Deleted { base_hash },
+            };
+            files.insert(path, entry);
+        }
+        Ok((Overlay { files }, meta))
+    }
+
+    /// The active generation; None when the base only is active (or the active one is unreadable,
+    /// which is logged).
+    pub fn active(&self) -> Option<(u64, Overlay, GenMeta)> {
+        let id = self.active_id()?;
+        match self.read_generation(id) {
+            Ok((overlay, meta)) => Some((id, overlay, meta)),
+            Err(e) => {
+                log::warn!(target: "pidroid::jsbuild", "active generation {id} is unreadable: {e}; using the base");
+                None
+            }
+        }
+    }
+
+    /// Every generation, oldest first, parked ones marked.
+    pub fn list(&self) -> Vec<GenSummary> {
+        let active = self.active_id();
+        self.ids()
+            .into_iter()
+            .filter_map(|id| {
+                let dir = self.gen_dir(id);
+                if dir.join(PENDING_FILE).exists() && Some(id) != active {
+                    return None;
+                }
+                let meta = serde_json::from_slice(&std::fs::read(dir.join(META_FILE)).ok()?).ok()?;
+                let parked = std::fs::read_to_string(dir.join(PARKED_FILE)).ok();
+                Some(GenSummary { id, meta, parked, active: Some(id) == active })
+            })
+            .collect()
+    }
+
+    /// Makes generation `id` the active one; `None` means the base only. A missing or parked
+    /// generation is refused.
+    pub fn activate(&self, id: Option<u64>) -> io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        match id {
+            Some(id) => {
+                let dir = self.gen_dir(id);
+                if !dir.join(META_FILE).is_file() || dir.join(PENDING_FILE).exists() && self.active_id() != Some(id) {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("no generation {id}")));
+                }
+                if dir.join(PARKED_FILE).exists() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("generation {id} is parked")));
+                }
+                replace_atomic(&self.root.join(ACTIVE_FILE), id.to_string().as_bytes())
+            }
+            None => {
+                match std::fs::remove_file(self.root.join(ACTIVE_FILE)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+                crate::datadir::sync_dir(&self.root)
+            }
+        }
+    }
+
+    /// Marks generation `id` parked (kept, listed, never activated) with `reason`. It does not
+    /// change which generation is active; the caller activates another.
+    pub fn park(&self, id: u64, reason: &str) -> io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.gen_dir(id);
+        if !dir.join(META_FILE).is_file() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("no generation {id}")));
+        }
+        replace_atomic(&dir.join(PARKED_FILE), reason.as_bytes())
+    }
+
+    /// Test-only: the next `install` writes its directory and then fails, before the flip (a crash).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_next_install_before_flip(&self) {
+        *self.fail_before_flip.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Test-only: the store's directory.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
+/// Syncs every directory under `dir` (and `dir`), so the files written in them are findable.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_tree(&entry.path())?;
+        }
+    }
+    crate::datadir::sync_dir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(tag: &str) -> GenMeta {
+        GenMeta {
+            base_commit: "abc".into(),
+            interface: 3,
+            created_ms: 1234,
+            smoke: SmokeResults {
+                results: vec![SmokeResult { name: "boot".into(), passed: true, detail: Some(tag.into()) }],
+            },
+            snapshot_digest: format!("digest-{tag}"),
+        }
+    }
+
+    fn overlay(tag: &str) -> Overlay {
+        let mut o = Overlay::default();
+        o.files.insert(
+            "src/lib/a.ts".into(),
+            OverlayEntry::Edited { bytes: tag.as_bytes().to_vec(), base_hash: "h1".into() },
+        );
+        o.files.insert("src/new.d.ts".into(), OverlayEntry::New { bytes: b"declare const x: 1;".to_vec() });
+        o.files.insert("src/gone.ts".into(), OverlayEntry::Deleted { base_hash: "h2".into() });
+        o
+    }
+
+    #[test]
+    fn install_round_trips_and_activates() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        assert!(store.active().is_none());
+        let id = store.install(&overlay("one"), meta("one")).unwrap();
+        assert_eq!(id, 1);
+        let (aid, o, m) = store.active().unwrap();
+        assert_eq!((aid, o, m), (1, overlay("one"), meta("one")));
+        assert!(!store.root().join("1/pending").exists());
+        // It survives a reopen.
+        let again = GenerationStore::open(root.path()).unwrap();
+        assert_eq!(again.active().unwrap().0, 1);
+        assert_eq!(again.install(&overlay("two"), meta("two")).unwrap(), 2);
+    }
+
+    #[test]
+    fn install_flips_active_last() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        store.install(&overlay("one"), meta("one")).unwrap();
+        store.fail_next_install_before_flip();
+        assert!(store.install(&overlay("two"), meta("two")).is_err());
+        // The new directory is written, and `active` is still the old id.
+        assert!(store.root().join("2/meta.json").is_file());
+        assert_eq!(store.active().unwrap().0, 1);
+        // A restart sweeps the orphan; the old generation is intact and the id is reusable.
+        let store = GenerationStore::open(root.path()).unwrap();
+        assert!(!store.root().join("2").exists());
+        assert_eq!(store.active().unwrap().0, 1);
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.install(&overlay("three"), meta("three")).unwrap(), 2);
+        assert_eq!(store.active().unwrap().1, overlay("three"));
+    }
+
+    #[test]
+    fn activate_none_means_base_only() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        store.install(&overlay("one"), meta("one")).unwrap();
+        store.activate(None).unwrap();
+        assert!(!store.root().join("active").exists());
+        assert!(store.active().is_none());
+        assert!(GenerationStore::open(root.path()).unwrap().active().is_none());
+        // Nothing is lost: it can be activated again. Unknown ids are refused.
+        store.activate(Some(1)).unwrap();
+        assert_eq!(store.active().unwrap().0, 1);
+        assert_eq!(store.activate(Some(9)).unwrap_err().kind(), io::ErrorKind::NotFound);
+        store.activate(None).unwrap();
+        store.activate(None).unwrap();
+    }
+
+    #[test]
+    fn list_keeps_all_generations_and_marks_parked() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        for t in ["one", "two", "three"] {
+            store.install(&overlay(t), meta(t)).unwrap();
+        }
+        store.park(2, "smoke failed").unwrap();
+        store.activate(Some(1)).unwrap();
+        let list = store.list();
+        assert_eq!(list.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(list.iter().map(|g| g.parked.clone()).collect::<Vec<_>>(), [None, Some("smoke failed".into()), None]);
+        assert_eq!(list.iter().map(|g| g.active).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(list[1].meta, meta("two"));
+        // A parked generation is not activated, and the record survives a reopen.
+        assert_eq!(store.activate(Some(2)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(GenerationStore::open(root.path()).unwrap().list().len(), 3);
+        assert_eq!(store.park(7, "x").unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn install_refuses_unsafe_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        let mut o = Overlay::default();
+        o.files.insert("src/../../escape.ts".into(), OverlayEntry::New { bytes: vec![] });
+        assert_eq!(store.install(&o, meta("x")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn older_overlay_layout_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        GenerationStore::open(root.path()).unwrap();
+        let dir = root.path().join("js/overlay");
+        assert_eq!(std::fs::read_to_string(dir.join("version")).unwrap(), OVERLAY_VERSION.to_string());
+        std::fs::write(dir.join("version"), "0").unwrap();
+        let err = GenerationStore::open(root.path()).unwrap_err();
+        assert!(matches!(err, JsDirError::Incompatible));
+        assert_eq!(
+            err.to_string(),
+            "PiDroid's JavaScript data is from an incompatible build. Delete the app's data directory and start again."
+        );
+        // Nothing was written or deleted.
+        assert_eq!(std::fs::read_to_string(dir.join("version")).unwrap(), "0");
+        // Content with no version is not ours either.
+        std::fs::remove_file(dir.join("version")).unwrap();
+        std::fs::create_dir(dir.join("1")).unwrap();
+        assert!(matches!(GenerationStore::open(root.path()), Err(JsDirError::Incompatible)));
+        assert!(dir.join("1").exists());
+    }
+}
