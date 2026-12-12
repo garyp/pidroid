@@ -244,4 +244,10 @@ void main() {
     );
     expect(gauge.summary, 'Sine wave. Gauge: 42 on a scale of 0 to 100.');
   });
+
+  test('a_span_that_overflows_is_clamped', () {
+    final r = autoRange([-1.7e308, 1.7e308]);
+    expect(r.min.isFinite && r.max.isFinite, isTrue);
+    expect(r.max, greaterThan(r.min));
+  });
 }

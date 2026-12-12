@@ -132,6 +132,59 @@ void main() {
     final b = axisRange([1.3, 1.9], AxisScale.log, min: 5, max: 500);
     expect([b.min, b.max], closeTo2(0.699, 2.699));
   });
+
+  testWidgets('a_4_by_500_bar_chart_builds_quickly', (tester) async {
+    final s = ChartSpec.parse({
+      'kind': 'bar',
+      'description': 'Big',
+      'series': [
+        for (var k = 0; k < 4; k++)
+          {
+            'label': 's$k',
+            'points': [
+              for (var i = 0; i < 500; i++) [i + 0.5, i * (k + 1)],
+            ],
+          },
+      ],
+    })!;
+    final sw = Stopwatch()..start();
+    await pump(tester, s);
+    expect(sw.elapsedMilliseconds, lessThan(1500));
+    final bar = tester.widget<BarChart>(find.byType(BarChart)).data;
+    expect(bar.barGroups.length, 500);
+    expect(bar.barGroups[7].barRods, hasLength(4));
+  });
+
+  testWidgets('an_isolated_point_between_gaps_shows_a_dot', (tester) async {
+    await pump(
+      tester,
+      spec('line', [
+        [0, 1],
+        [1, null],
+        [2, 3],
+        [3, null],
+        [4, 5],
+        [5, 6],
+      ]),
+    );
+    final bar = tester
+        .widget<LineChart>(find.byType(LineChart))
+        .data
+        .lineBarsData
+        .single;
+    expect(bar.dotData.show, isTrue);
+    bool dot(int i) => bar.dotData.checkToShowDot(bar.spots[i], bar);
+    expect(dot(0), isTrue);
+    expect(dot(2), isTrue);
+    expect(dot(4), isFalse);
+    expect(dot(5), isFalse);
+  });
+
+  test('summary_and_table_are_built_once_per_spec', () {
+    final s = spec('line', sine);
+    expect(identical(s.table, s.table), isTrue);
+    expect(identical(s.summary, s.summary), isTrue);
+  });
 }
 
 Matcher closeTo2(double a, double b) =>

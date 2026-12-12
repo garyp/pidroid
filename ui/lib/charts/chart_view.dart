@@ -58,7 +58,6 @@ class ChartView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final table = spec.table;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -74,7 +73,9 @@ class ChartView extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(4, 12, 16, 4),
                       child: _chart(context),
                     )
-                  : null,
+                  : spec.hasData
+                  ? null
+                  : const Center(child: Text('No data to show')),
             ),
           ),
         ),
@@ -83,7 +84,7 @@ class ChartView extends StatelessWidget {
           title: const Text('Show values'),
           dense: true,
           tilePadding: EdgeInsets.zero,
-          children: [_Table(table)],
+          children: [_Table(spec)],
         ),
       ],
     );
@@ -179,7 +180,7 @@ class ChartView extends StatelessWidget {
             LineChartBarData(
               color: colors[i],
               barWidth: 2,
-              dotData: FlDotData(show: s.points.length <= 1),
+              dotData: _dots(s.points),
               isCurved: false,
               belowBarData: BarAreaData(
                 show: area,
@@ -196,6 +197,25 @@ class ChartView extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// A dot only for a point with no valid neighbour on either side: a line cannot show it.
+  FlDotData _dots(List<List<Object?>> points) {
+    bool valid(int i) =>
+        i >= 0 &&
+        i < points.length &&
+        plot(points[i][0], spec.xScale) != null &&
+        plot(points[i][1], spec.yScale) != null;
+    final isolated = <FlSpot>{
+      for (var i = 0; i < points.length; i++)
+        if (valid(i) && !valid(i - 1) && !valid(i + 1))
+          FlSpot(
+            plot(points[i][0], spec.xScale)!,
+            plot(points[i][1], spec.yScale)!,
+          ),
+    };
+    if (isolated.isEmpty) return const FlDotData(show: false);
+    return FlDotData(checkToShowDot: (spot, _) => isolated.contains(spot));
   }
 
   /// The x range hugging the data, as wide as the data (not padded).
@@ -240,23 +260,47 @@ class ChartView extends StatelessWidget {
   }
 
   Widget _bar(BuildContext context, List<Color> colors) {
+    // One pass over the points: the category of each (named once, by index), then the rods of
+    // each category, in series order.
+    final index = <String, int>{};
     final categories = <String>[];
-    String name(Object? c) => c is double ? fmt(c) : (c as String?) ?? '';
-    for (final s in spec.series) {
+    final rods = <List<BarChartRodData>>[];
+    final values = <double>[];
+    final log = spec.yScale == AxisScale.log;
+    final width = math.max(4.0, 24 / spec.series.length);
+    final raw = <(int, int, double)>[];
+    for (final (si, s) in spec.series.indexed) {
       for (final p in s.points) {
-        final c = name(p[0]);
-        if (!categories.contains(c)) categories.add(c);
+        final c = p[0] is double
+            ? fmt(p[0]! as double)
+            : (p[0] as String?) ?? '';
+        final ci = index.putIfAbsent(c, () {
+          categories.add(c);
+          rods.add([]);
+          return categories.length - 1;
+        });
+        final y = plot(p[1], spec.yScale);
+        if (y == null) continue;
+        values.add(y);
+        raw.add((si, ci, y));
       }
     }
-    final values = _plotCol(1, spec.yScale).toList();
-    final log = spec.yScale == AxisScale.log;
     final yr = axisRange(
       log ? values : [...values, 0],
       spec.yScale,
       min: spec.yMin,
       max: spec.yMax,
     );
-    final width = math.max(4.0, 24 / spec.series.length);
+    for (final (si, ci, y) in raw) {
+      rods[ci].add(
+        BarChartRodData(
+          fromY: log ? yr.min : 0,
+          toY: y,
+          color: colors[si],
+          width: width,
+        ),
+      );
+    }
     return BarChart(
       duration: Duration.zero,
       BarChartData(
@@ -274,21 +318,8 @@ class ChartView extends StatelessWidget {
         ),
         borderData: FlBorderData(show: false),
         barGroups: [
-          for (final (ci, c) in categories.indexed)
-            BarChartGroupData(
-              x: ci,
-              barRods: [
-                for (final (si, s) in spec.series.indexed)
-                  for (final p in s.points)
-                    if (name(p[0]) == c && plot(p[1], spec.yScale) != null)
-                      BarChartRodData(
-                        fromY: log ? yr.min : 0,
-                        toY: plot(p[1], spec.yScale)!,
-                        color: colors[si],
-                        width: width,
-                      ),
-              ],
-            ),
+          for (var ci = 0; ci < categories.length; ci++)
+            BarChartGroupData(x: ci, barRods: rods[ci]),
         ],
       ),
     );
@@ -437,11 +468,13 @@ class ChartView extends StatelessWidget {
 }
 
 class _Table extends StatelessWidget {
-  const _Table(this.table);
-  final ChartTable table;
+  const _Table(this.spec);
+  final ChartSpec spec;
 
   @override
   Widget build(BuildContext context) {
+    // Built only while the tile is open (an ExpansionTile keeps no collapsed children).
+    final table = spec.table;
     final style = Theme.of(context).textTheme.bodySmall;
     Widget cell(String t, {bool head = false}) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),

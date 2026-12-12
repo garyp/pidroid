@@ -4238,6 +4238,9 @@ void journeys() {
     await waitAnswer(tester, before, 'Tool result: Shown: wave.');
     final chart = find.byType(ChartView);
     await waitFor(tester, chart, timeout: const Duration(seconds: 10));
+    // The readout's finder below takes `.first` of an ancestor search, which throws (rather
+    // than matching nothing) while its text is not on screen yet.
+    await waitFor(tester, find.text('Peak height:'));
     final slider = find.byType(Slider).first;
     await tester.ensureVisible(slider);
     await tester.pump();

@@ -171,7 +171,8 @@ class _Parser {
   }
 
   void _ws() {
-    while (i < s.length && s[i] == ' ') {
+    while (i < s.length &&
+        (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) {
       i++;
     }
   }
@@ -254,6 +255,11 @@ class _Parser {
     final num = RegExp(r'(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?').matchAsPrefix(s, i);
     if (num != null) {
       i = num.end;
+      if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
+        throw FormulaError(
+          'bad exponent in "${num[0]}${s[i]}" at ${i + 1}: write 2e3 or 2*e',
+        );
+      }
       return _Num(double.parse(num[0]!));
     }
     final id = RegExp(r'[A-Za-z_][A-Za-z0-9_]*').matchAsPrefix(s, i);

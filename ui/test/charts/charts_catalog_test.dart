@@ -212,4 +212,43 @@ void main() {
     expect(ys(tester).reduce((a, b) => a > b ? a : b), greaterThan(2.5));
     expect(gateway.uiMessages.map((m) => m.messageJson), isEmpty);
   });
+
+  testWidgets('a_bad_formula_is_sent_once_however_the_slider_moves', (
+    tester,
+  ) async {
+    final gateway = await pump(
+      tester,
+      messages(expr: 'a*'),
+      forwardErrors: true,
+    );
+    await tester.drag(find.byType(Slider), const Offset(120, 0));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(Slider), const Offset(-60, 0));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages, hasLength(1));
+  });
+
+  testWidgets('at_most_3_distinct_expression_errors_are_sent', (tester) async {
+    final msgs = messages();
+    final create = msgs.first['createSurface']! as Map<String, Object?>;
+    final components = <Map<String, Object?>>[
+      for (final c in create['components']! as List)
+        Map<String, Object?>.from(c as Map),
+    ];
+    final ids = <String>[];
+    for (final (i, expr) in ['a*', 'a+', 'zz', 'a (', '(a'].indexed) {
+      components.add({
+        ...components[3],
+        'id': 'c$i',
+        'series': [
+          {'label': 'y', 'points': chartCall(expr)},
+        ],
+      });
+      ids.add('c$i');
+    }
+    components[0]['children'] = ids;
+    create['components'] = components;
+    final gateway = await pump(tester, msgs, forwardErrors: true);
+    expect(gateway.uiMessages.length, inInclusiveRange(1, 3));
+  });
 }

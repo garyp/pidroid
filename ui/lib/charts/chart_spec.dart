@@ -42,6 +42,10 @@ AxisRange autoRange(Iterable<double> values, {double? min, double? max}) {
     lo = min ?? (max! - 1);
     hi = max ?? (min! + 1);
   }
+  // A span past the double range would be infinite.
+  const big = 1e150;
+  lo = lo.clamp(-big, big).toDouble();
+  hi = hi.clamp(-big, big).toDouble();
   var span = hi - lo;
   if (span == 0) {
     span = lo == 0 ? 2 : lo.abs() * 0.2;
@@ -127,6 +131,9 @@ class ChartSpec {
   final List<ChartSeries> series;
   final List<String> notes;
 
+  /// Whether any series holds a point.
+  bool get hasData => series.any((s) => s.points.isNotEmpty);
+
   /// False when the data cannot make this kind of chart (a radar with fewer than 3 axes).
   final bool drawable;
 
@@ -205,8 +212,8 @@ class ChartSpec {
       series.add(ChartSeries(label, points));
     }
     if (cut > 0) notes.add('Showing $maxSamples of $cut points.');
-    var drawable = true;
-    if (kind == ChartKind.radar && series.isNotEmpty) {
+    var drawable = series.any((s) => s.points.isNotEmpty);
+    if (kind == ChartKind.radar && drawable) {
       var axes = series.first.points.length;
       if (axes < minRadarAxes) {
         drawable = false;
@@ -287,9 +294,12 @@ class ChartSpec {
       (yMax ?? 100) > gaugeMin ? (yMax ?? 100) : gaugeMin + 1;
 
   /// What a screen reader says for the whole chart.
-  String get summary {
+  late final String summary = _summary();
+
+  String _summary() {
     final head = '$description. ';
     final data = series.expand((s) => s.points).toList();
+    if (data.isEmpty) return '$head$_kindName chart: no data.';
     if (!drawable) return '$head$_kindName chart: ${notes.last}';
     switch (kind) {
       case ChartKind.gauge:
@@ -329,7 +339,9 @@ class ChartSpec {
   }
 
   /// The values as a table, at most [maxTableRows] rows (evenly spaced when more).
-  ChartTable get table {
+  late final ChartTable table = _table();
+
+  ChartTable _table() {
     String cell(Object? v, {bool log = false}) {
       if (v is double) {
         return log && v <= 0 ? 'no value (not positive on a log axis)' : fmt(v);

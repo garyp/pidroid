@@ -7,8 +7,8 @@ import 'formula.dart';
 const maxSamples = 500;
 
 double _number(Object? v, String what) {
-  if (v is num && !v.isNaN) return v.toDouble();
-  throw FormulaError('$what must be a number');
+  if (v is num && v.isFinite) return v.toDouble();
+  throw FormulaError('$what must be a finite number');
 }
 
 Map<String, double> _vars(Object? raw, {bool allowX = false}) {
@@ -61,9 +61,11 @@ List<List<Object?>> sampleCall(Map<String, dynamic> args) {
   ];
 }
 
-/// An integral double as an int, so `[0, 1, 2]` reads as such.
-Object _numberOut(double v) =>
-    v == v.roundToDouble() && v.abs() < 1e15 ? v.toInt() : v;
+/// An integral double as an int, so `[0, 1, 2]` reads as such; null (a gap) when not finite.
+Object? _numberOut(double v) {
+  if (!v.isFinite) return null;
+  return v == v.roundToDouble() && v.abs() < 1e15 ? v.toInt() : v;
+}
 
 class _ChartFunction extends FunctionImplementation {
   _ChartFunction({

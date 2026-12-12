@@ -53,14 +53,14 @@ void main() {
         'expr': 'a',
         'vars': {'a': 'text'},
       }),
-      formulaError('"a" must be a number'),
+      formulaError('"a" must be a finite number'),
     );
     expect(
       () => evaluateCall({
         'expr': 'a',
         'vars': {'a': null},
       }),
-      formulaError('"a" must be a number'),
+      formulaError('"a" must be a finite number'),
     );
     expect(
       () => sampleCall({'expr': 'x', 'from': 0, 'to': 1, 'count': 1000}),
@@ -88,5 +88,43 @@ void main() {
 
   test('declares_two_functions', () {
     expect(chartFunctions().map((f) => f.name), ['evaluate', 'sample']);
+  });
+
+  test('infinite_numbers_are_refused', () {
+    for (final bad in [double.infinity, double.negativeInfinity, double.nan]) {
+      expect(
+        () => sampleCall({'expr': 'x', 'from': 0, 'to': 1, 'count': bad}),
+        formulaError('finite'),
+      );
+      expect(
+        () => sampleCall({'expr': 'x', 'from': bad, 'to': 1, 'count': 3}),
+        formulaError('finite'),
+      );
+      expect(
+        () => sampleCall({'expr': 'x', 'from': 0, 'to': bad, 'count': 3}),
+        formulaError('finite'),
+      );
+    }
+    expect(
+      () => evaluateCall({
+        'expr': 'a',
+        'vars': {'a': double.infinity},
+      }),
+      formulaError('finite'),
+    );
+  });
+
+  test('x_that_overflows_is_a_gap_never_infinity', () {
+    final p = sampleCall({
+      'expr': 'x',
+      'from': -1e308,
+      'to': 1e308,
+      'count': 3,
+    });
+    for (final point in p) {
+      for (final v in point) {
+        expect(v == null || (v is num && v.isFinite), isTrue, reason: '$p');
+      }
+    }
   });
 }

@@ -77,4 +77,14 @@ void main() {
   test('cached_returns_same_instance', () {
     expect(identical(Formula.cached('x+1'), Formula.cached('x+1')), isTrue);
   });
+
+  test('tabs_and_newlines_are_whitespace', () {
+    expect(ev('1\t+\n2\r'), 3);
+  });
+
+  test('a_bad_exponent_is_named', () {
+    expect(() => ev('2e'), formulaError('exponent'));
+    expect(() => ev('2e+'), formulaError('exponent'));
+    expect(ev('2e1'), 20);
+  });
 }

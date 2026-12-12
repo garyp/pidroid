@@ -122,4 +122,24 @@ void main() {
     expect((d.rings.single as GaugeProgressRing).value, 200);
     expect(find.text('250'), findsOneWidget);
   });
+
+  for (final kind in ChartKind.values) {
+    for (final (name, series) in [
+      ('no_series', <Object?>[]),
+      ('series_null', null),
+      ('series_without_points', [one('a', [])]),
+    ]) {
+      testWidgets('empty_${kind.name}_${name}_shows_no_data', (tester) async {
+        final s = ChartSpec.parse({
+          'kind': kind.name,
+          'description': 'Test chart',
+          'series': series,
+        })!;
+        await pump(tester, s);
+        expect(tester.takeException(), isNull);
+        expect(find.text('No data to show'), findsOneWidget);
+        expect(find.byType(ErrorWidget), findsNothing);
+      });
+    }
+  }
 }

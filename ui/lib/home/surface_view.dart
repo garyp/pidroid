@@ -280,13 +280,17 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       debugPrint('PidroidUi surface $_name error: ${e.code}: ${e.message}');
     }
     // A formula or function call the agent wrote that cannot run (a chart's `sample`) is the
-    // agent's to fix: send each distinct message once, so a slider drag does not repeat it.
+    // agent's to fix: send each distinct message once, so a slider drag does not repeat it, and
+    // at most [_maxExpressionErrors] per load, so an edited formula does not send one per change.
     if (widget.forwardErrors &&
         e.code == 'EXPRESSION_ERROR' &&
+        _sentExpressionErrors.length < _maxExpressionErrors &&
         _sentExpressionErrors.add(e.message)) {
       _outbound(ErrorMessage(version: '1.0', error: e));
     }
   }
+
+  static const _maxExpressionErrors = 3;
 
   /// The expression errors already sent to the agent for this load.
   final _sentExpressionErrors = <String>{};
