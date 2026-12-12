@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { BUILD_CONFIG, PIDROID_MODULES, PUBLIC_BUILTINS, bundleAndImport, bundleNode, checkBuiltins, checkPublicImports, collectToolViews, runBundler } from "./build-plugin.mjs";
+import { packSource } from "./scripts/pack-source.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 import { writeIfChanged } from "./scripts/write-if-changed.mjs";
 
@@ -124,4 +125,7 @@ if (conformance) {
   });
 } else {
   await runBundler(["agent", ".", "dist/agent"]);
+  // The base the APK carries (Phase 7 Task 4): the sources the agent build read, which the phone unpacks and builds.
+  const base = packSource(".");
+  console.log(`dist/base: ${base.files} files, ${base.bytes} bytes`);
 }

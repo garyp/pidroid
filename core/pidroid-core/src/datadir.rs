@@ -25,6 +25,9 @@
 //! <root>/config/providers.json   the custom providers (crate::providers::custom); outside the
 //!                                 VFS, written only by trusted UI, exported and restored; their
 //!                                 keys are in keys/secrets.sealed, which export excludes
+//! <root>/js/version              PiDroid's JavaScript data layout (crate::jsbuild); `js/base/` is
+//!                                 the source the APK carries, unpacked at start (read-only,
+//!                                 never exported)
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -54,6 +57,7 @@
 //! | MCP servers | `config/mcp.json` (`version`) | [`crate::mcp::config::CONFIG_VERSION`] |
 //! | Pinned surfaces | `db/surfaces.db` (`PRAGMA user_version`) | [`crate::surfaces::SURFACES_VERSION`] |
 //! | Durable stamp | `db/opened-by.json` (its shape, [`crate::backup::OpenedBy`]) | none: one field |
+//! | PiDroid's JavaScript data | `js/version` (the number) | [`crate::jsbuild::JS_DATA_VERSION`] |
 //! | Export archive | `manifest.json` (`format`) | [`crate::export::FORMAT`] |
 //!
 //! Durable's own `harness.db` is versioned by Pi Durable, which migrates it; the core backs it up

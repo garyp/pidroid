@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[path = "src/resources_pack.rs"]
 mod resources_pack;
@@ -6,8 +6,9 @@ mod resources_pack;
 fn main() {
     generate_wire_types();
     embed_resources();
+    let commit = git_commit();
+    embed_base(&commit);
     siwc_cfg();
-    git_commit();
 }
 
 /// Sign in with ChatGPT is compiled in only with `test-hooks` or a client id (Decision 17, F17):
@@ -86,7 +87,7 @@ fn typify_schema(schema: &str, out: &str) {
 /// may set `PIDROID_GIT_COMMIT` itself (a source tarball without `.git`). Cargo reruns this when
 /// HEAD or the branch it names moves; a change to the working tree alone does not rerun it, so
 /// `-dirty` is as of the last run.
-fn git_commit() {
+fn git_commit() -> String {
     use std::process::Command;
 
     println!("cargo:rerun-if-env-changed=PIDROID_GIT_COMMIT");
@@ -119,6 +120,7 @@ fn git_commit() {
         }
     };
     println!("cargo:rustc-env=PIDROID_GIT_COMMIT={commit}");
+    commit
 }
 
 /// Tells cargo which git files the commit and `-dirty` come from, so the build script reruns
@@ -147,4 +149,92 @@ fn watch_git(git: &dyn Fn(&[&str]) -> Option<String>) {
     if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
         watch(&common.join(r));
     }
+}
+
+/// The pinned rquickjs version (`rquickjs = { version = "=0.14.0"` in `core/Cargo.toml`), which the
+/// base manifest records. `jsbuild::source::tests::quickjs_version_is_the_pinned_one` checks it.
+const RQUICKJS_VERSION: &str = "0.14.0";
+
+/// Packs the base (`runtime-js/dist/base`, written by `scripts/pack-source.mjs`: PiDroid's JS as
+/// source) with `manifest.json` (the SHA-256 of every file, the build commit, the interface
+/// version, the Rolldown and QuickJS versions) into `OUT_DIR/base.tar.gz`, which
+/// `jsbuild::source::BASE_TGZ` embeds, and sets `PIDROID_BASE_SHA256` to its digest.
+fn embed_base(build_commit: &str) {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    fn hex(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+    fn walk(dir: &Path, rel: &str, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            let entry = entry.expect("read_dir entry");
+            let name = entry.file_name().into_string().expect("UTF-8 name");
+            let path = entry.path();
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if path.is_dir() {
+                walk(&path, &child, out);
+            } else {
+                out.insert(child, std::fs::read(&path).expect("read base file"));
+            }
+        }
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let base = manifest_dir.join("../../runtime-js/dist/base");
+    println!("cargo:rerun-if-changed={}", base.display());
+    if !base.join("build-config.json").is_file() {
+        panic!(
+            "{} is missing or incomplete: run `npm run build` in runtime-js first",
+            base.display()
+        );
+    }
+    // The interface version is read from its definition: this script cannot link pidroid-runtime.
+    let bundle_rs = manifest_dir.join("../runtime/src/bundle.rs");
+    println!("cargo:rerun-if-changed={}", bundle_rs.display());
+    let text = std::fs::read_to_string(&bundle_rs).expect("read core/runtime/src/bundle.rs");
+    let interface_version: u32 = text
+        .split("pub const INTERFACE_VERSION: u32 = ")
+        .nth(1)
+        .and_then(|rest| rest.split(';').next())
+        .and_then(|n| n.trim().parse().ok())
+        .expect("INTERFACE_VERSION in core/runtime/src/bundle.rs");
+
+    let mut files = BTreeMap::new();
+    walk(&base, "", &mut files);
+    files.remove("manifest.json");
+    let hashes: BTreeMap<&String, String> = files.iter().map(|(p, d)| (p, hex(d))).collect();
+    let manifest = serde_json::json!({
+        "files": hashes,
+        "build_commit": build_commit,
+        "interface_version": interface_version,
+        "rolldown": pidroid_bundle::ROLLDOWN_VERSION,
+        "quickjs": RQUICKJS_VERSION,
+    });
+    // Staged beside the files so the packed archive holds the manifest at its root.
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let stage = out.join("base-stage");
+    let _ = std::fs::remove_dir_all(&stage);
+    for (rel, data) in &files {
+        let to = stage.join(rel);
+        std::fs::create_dir_all(to.parent().expect("parent")).expect("create stage dir");
+        std::fs::write(&to, data).expect("stage base file");
+    }
+    std::fs::write(
+        stage.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).expect("manifest"),
+    )
+    .expect("write manifest.json");
+    let archive = resources_pack::pack_dir(&stage)
+        .unwrap_or_else(|e| panic!("packing {}: {e}", stage.display()));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::write(out.join("base.tar.gz"), &archive).expect("write base.tar.gz");
+    println!("cargo:rustc-env=PIDROID_BASE_SHA256={}", hex(&archive));
 }

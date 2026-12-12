@@ -18,12 +18,14 @@ pub const RESOURCES_SHA256: &str = env!("PIDROID_RESOURCES_SHA256");
 
 /// The mount's directory under the VFS root.
 const DIR: &str = "resources";
-/// Where the archive is unpacked before it replaces [`DIR`].
+/// The stamp inside an installed directory: the digest of the archive it was unpacked from.
+pub(crate) const STAMP: &str = ".sha256";
+/// Where the archive is unpacked before it replaces its directory: `<name>.tmp`.
+#[cfg(test)]
 const TMP: &str = "resources.tmp";
-/// Where the old tree goes during the swap, deleted right after.
+/// Where the old tree goes during the swap, deleted right after: `<name>.old`.
+#[cfg(test)]
 const OLD: &str = "resources.old";
-/// The stamp inside [`DIR`]: the [`RESOURCES_SHA256`] it was unpacked from.
-const STAMP: &str = ".sha256";
 
 /// Unpacks [`RESOURCES_TGZ`] into `<vfs_root>/resources` (through `resources.tmp`, then a swap)
 /// unless `<vfs_root>/resources/.sha256` already holds [`RESOURCES_SHA256`]; returns whether it
@@ -43,8 +45,26 @@ pub fn install_resources_unsynced(vfs_root: &Path) -> std::io::Result<bool> {
 }
 
 fn install(vfs_root: &Path, archive: &[u8], sha256: &str, sync: bool) -> std::io::Result<bool> {
-    let dir = vfs_root.join(DIR);
-    let (tmp, old) = (vfs_root.join(TMP), vfs_root.join(OLD));
+    install_archive(vfs_root, DIR, archive, sha256, sync)
+}
+
+/// Unpacks the gzip tar `archive` into `<parent>/<name>` (through `<name>.tmp`, then a swap) unless
+/// `<parent>/<name>/.sha256` already holds `sha256`; returns whether it unpacked. The one
+/// install both archives share: the resources and the base of PiDroid's JavaScript
+/// ([`crate::jsbuild::source`]).
+pub(crate) fn install_archive(
+    parent: &Path,
+    name: &str,
+    archive: &[u8],
+    sha256: &str,
+    sync: bool,
+) -> std::io::Result<bool> {
+    let vfs_root = parent;
+    let dir = vfs_root.join(name);
+    let (tmp, old) = (
+        vfs_root.join(format!("{name}.tmp")),
+        vfs_root.join(format!("{name}.old")),
+    );
     for leftover in [&tmp, &old] {
         if leftover.exists() {
             std::fs::remove_dir_all(leftover)?;

@@ -3675,6 +3675,7 @@ dependencies = [
  "mime_guess",
  "notify",
  "percent-encoding",
+ "pidroid-bundle",
  "pidroid-codemode",
  "pidroid-convert",
  "pidroid-convert-wire",
