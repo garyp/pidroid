@@ -9,30 +9,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "providers-test-"));
 const bundled = path.join(work, "providers.mjs");
 const modelsBundled = path.join(work, "models.mjs");
-for (const [entry, outfile] of [["src/providers.ts", bundled], ["@earendil-works/pi-ai/models", modelsBundled]]) {
-  await build({ entryPoints: [entry], outfile, bundle: true, format: "esm", platform: "node", logLevel: "silent" });
-}
+await bundleNode({ entry: "src/providers.ts", out: bundled });
+await bundleNode({ contents: 'export * from "@earendil-works/pi-ai/models";\n', out: modelsBundled });
 const { BUILTIN_FACTORIES, ProviderSet, chatModels, customModel, customProvider, resolveChoice } = await import(pathToFileURL(bundled).href);
 const { createModels, createProvider } = await import(pathToFileURL(modelsBundled).href);
 const stubsBundled = path.join(work, "oauth-stubs.mjs");
 // One bundle holds the stubs and pi-ai's loaders, so the loaders are the module instance the stubs registered on.
-await build({
-  stdin: {
-    contents: `export * from "./src/oauth-stubs.ts"; export * from "./node_modules/@earendil-works/pi-ai/dist/auth/oauth/load.js";`,
-    resolveDir: path.resolve("."),
-  },
-  outfile: stubsBundled,
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  logLevel: "silent",
+await bundleNode({
+  contents: `export * from "./src/oauth-stubs.ts"; export * from "./node_modules/@earendil-works/pi-ai/dist/auth/oauth/load.js";`,
+  out: stubsBundled,
 });
 const stubs = await import(pathToFileURL(stubsBundled).href);
 const { SIGN_IN_ELSEWHERE, installOAuthStubs } = stubs;
@@ -255,33 +247,19 @@ test("shared_env_names_get_own_placeholders", async () => {
   assert.equal((await set.models.getAuth(entries[1].id))?.auth?.apiKey, undefined);
 });
 
-/** The runtime bundle's resolution (build.mjs L18–25, L190–198): Node built-ins are aliased to src/node-shims, so a `node:` import left in the output is one the runtime would not have. */
-const SHIMS = Object.fromEntries(
-  fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
-    const n = f.slice(0, -3).replace(/__/g, "/");
-    const p = path.resolve("src/node-shims", f);
-    return [[`node:${n}`, p], [n, p]];
-  }),
-);
-const RUNTIME_LIKE = {
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  conditions: ["import", "default"],
-  alias: SHIMS,
-  inject: ["src/node-shims/buffer-inject.ts"],
-};
-
 const OPENAI_OAUTH = { id: "openai", kind: "builtin", env: "OPENAI_API_KEY", placeholder: "pidroid-secret:provider-openai", credential: "oauth" };
 
 test("oauth_stub_flows_load_no_node_module", async () => {
   // One bundle of the stubs and the providers, so the spawned process imports only what the runtime would.
   const script = path.join(work, "oauth-turn.mjs");
-  await build({
-    ...RUNTIME_LIKE,
-    stdin: {
-      contents: `
-        import { ProviderSet, chatModels } from "${path.resolve("src/providers.ts")}";
-        import { installOAuthStubs } from "${path.resolve("src/oauth-stubs.ts")}";
+  // Built as the runtime's bundle is (`agent`: Node built-ins are aliased to src/node-shims), so a `node:` import left
+  // in the output is one the runtime would not have.
+  await bundleNode({
+    agent: true,
+    out: script,
+    contents: `
+        import { ProviderSet, chatModels } from "./src/providers.ts";
+        import { installOAuthStubs } from "./src/oauth-stubs.ts";
         Object.defineProperty(process.versions, "node", { value: nodeVersion, configurable: true });
         installOAuthStubs();
         const set = new ProviderSet();
@@ -298,17 +276,12 @@ test("oauth_stub_flows_load_no_node_module", async () => {
         } catch (e) { out.thrown = String(e); }
         console.log(JSON.stringify(out));
       `,
-      resolveDir: path.resolve("."),
-      loader: "ts",
-    },
-    outfile: script,
-    bundle: true,
-    format: "esm",
-    logLevel: "silent",
-    // QuickJS has no \`process.versions.node\`; pi-ai's env-api-keys then skips its Node-only fs/os/path imports. Hide it
-    // while the bundle's modules initialise (they run before the body), so the log shows only what the OAuth path imports.
-    banner: { js: "const nodeVersion = process.versions.node; Object.defineProperty(process.versions, 'node', { value: undefined, configurable: true });" },
   });
+  // QuickJS has no `process.versions.node`; pi-ai's env-api-keys then skips its Node-only fs/os/path imports. Hide it
+  // while the bundle's modules initialise (they run before the body), so the log shows only what the OAuth path imports.
+  // It goes first in the file, as a bundler's banner does.
+  const banner = "const nodeVersion = process.versions.node; Object.defineProperty(process.versions, 'node', { value: undefined, configurable: true });";
+  fs.writeFileSync(script, `${banner}\n${fs.readFileSync(script, "utf8")}`);
   const seen = [];
   const server = http.createServer((req, res) => {
     seen.push(req.headers.authorization);

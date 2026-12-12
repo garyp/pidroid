@@ -11,29 +11,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-invoke-test-"));
 const bundled = path.join(work, "invoke.mjs");
-await build({
-  stdin: {
-    contents: [
-      `export { skillFromText } from "./src/builtins/skills/format.ts";`,
-      `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/builtins/skills/invoke.ts";`,
-      `export { skillInvocation, debugSkillsDeps } from "./src/builtins/skills/index.ts";`,
-      `export { shapeEntries } from "./src/ui-feed.ts";`,
-    ].join("\n"),
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: [
+    `export { skillFromText } from "./src/builtins/skills/format.ts";`,
+    `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/builtins/skills/invoke.ts";`,
+    `export { skillInvocation, debugSkillsDeps } from "./src/builtins/skills/index.ts";`,
+    `export { shapeEntries } from "./src/ui-feed.ts";`,
+  ].join("\n"),
+  out: bundled,
 });
 const { skillFromText, skillBlock, invocationContent, MAX_INVOKE_BYTES, skillInvocation, debugSkillsDeps, shapeEntries } =
   await import(pathToFileURL(bundled).href);

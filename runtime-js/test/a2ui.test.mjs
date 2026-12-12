@@ -7,9 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
 import * as yaml from "js-yaml";
-import { pidroidModules } from "../build-plugin.mjs";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const UPSTREAM = "../core/schema/a2ui/upstream";
@@ -22,9 +21,8 @@ installFakeHost();
 /** catalog.ts and skill.ts with the upstream pieces the tests use, bundled for Node. */
 const m = await (async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-a2ui-")), "a2ui.mjs");
-  await build({
-    stdin: {
-      contents: [
+  await bundleNode({
+    contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, runtimeChartsCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
         'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
@@ -32,16 +30,7 @@ const m = await (async () => {
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
       ].join("\n"),
-      resolveDir: ".",
-      sourcefile: "a2ui-entry.ts",
-      loader: "ts",
-    },
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    plugins: [pidroidModules({ roots: ["src/builtins"] })],
-    logLevel: "silent",
+    out,
   });
   return import(pathToFileURL(out).href);
 })();

@@ -2,7 +2,7 @@
 // not exported by the package) over the VFS environment: the approval card must name the path the tool uses.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,17 +10,9 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-paths-"));
 const out = path.join(dir, "tool-paths.mjs");
-await build({
-  stdin: {
-    contents: 'export { resolveToolPath } from "./src/tool-paths.ts";\nexport { VfsExecutionEnv } from "./src/vfs-env.ts";\n',
-    resolveDir: ".",
-    loader: "ts",
-  },
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
+await bundleNode({
+  contents: 'export { resolveToolPath } from "./src/tool-paths.ts";\nexport { VfsExecutionEnv } from "./src/vfs-env.ts";\n',
+  out,
 });
 const { resolveToolPath, VfsExecutionEnv } = await import(pathToFileURL(out).href);
 const upstream = await import(

@@ -10,62 +10,40 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
 import { compile } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
-import { pidroidModules } from "../build-plugin.mjs";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
-
-/** The same alias map `build.mjs` builds from `src/node-shims`. */
-function shimAliases() {
-  return Object.fromEntries(
-    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
-      const n = f.slice(0, -3).replace(/__/g, "/");
-      const p = path.resolve("src/node-shims", f);
-      return [[`node:${n}`, p], [n, p]];
-    }),
-  );
-}
 
 // `src/host.ts` takes the host table as the bundle loads.
 installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-calendar-"));
 const out = path.join(tmp, "calendar.mjs");
-await build({
-  stdin: {
-    contents: [
-      'export { Calendar } from "./src/builtins/calendar/index.ts";',
-      'export { default as calendarPkg } from "./src/builtins/calendar/package.json";',
-      'export { UNTRUSTED_FRAME, declarationOf, toolTraits } from "./src/approvals.ts";',
-      'export { bind as bindDevice } from "./src/pidroid/device.ts";',
-      'export { Approvals } from "./src/builtins/approvals/index.ts";',
-      'export { Stamp } from "./src/builtins/stamp/index.ts";',
-      'export { installBuiltin } from "./src/builtins/install.ts";',
-      'export { createImageBudget } from "./src/image-budget.ts";',
-      'export { Codemode } from "./src/builtins/codemode/index.ts";',
-      'export { Harness, MemoryStorage, ToolResultEntry, ToolTask, createRegistry, defineExtension, hook } from "@earendil-works/pi-durable";',
-      'export { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";',
-      'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
-      'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
-      'export { createModels } from "@earendil-works/pi-ai/models";',
-      'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
-      'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
-    ].join("\n"),
-    resolveDir: ".",
-    sourcefile: "calendar-entry.ts",
-    loader: "ts",
-  },
-  outfile: out,
-  bundle: true,
-  format: "esm",
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  conditions: ["import", "default"],
-  alias: shimAliases(),
-  inject: ["src/node-shims/buffer-inject.ts"],
-  external: ["node:*"],
-  logLevel: "silent",
-  plugins: [pidroidModules({ roots: ["src/builtins"] })],
+await bundleNode({
+  agent: true,
+  // pi-durable's tools and fit modules pull in Node built-ins the runtime never reaches: left to Node here.
+  nodeExternal: true,
+  // It bundles the codemode sandbox, which holds the prelude (the shipped agent bundle must not).
+  unchecked: true,
+  contents: [
+    'export { Calendar } from "./src/builtins/calendar/index.ts";',
+    'export { default as calendarPkg } from "./src/builtins/calendar/package.json";',
+    'export { UNTRUSTED_FRAME, declarationOf, toolTraits } from "./src/approvals.ts";',
+    'export { bind as bindDevice } from "./src/pidroid/device.ts";',
+    'export { Approvals } from "./src/builtins/approvals/index.ts";',
+    'export { Stamp } from "./src/builtins/stamp/index.ts";',
+    'export { installBuiltin } from "./src/builtins/install.ts";',
+    'export { createImageBudget } from "./src/image-budget.ts";',
+    'export { Codemode } from "./src/builtins/codemode/index.ts";',
+    'export { Harness, MemoryStorage, ToolResultEntry, ToolTask, createRegistry, defineExtension, hook } from "@earendil-works/pi-durable";',
+    'export { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";',
+    'export { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";',
+    'export { InlineCodemodeSandbox } from "@earendil-works/pi-codemode";',
+    'export { createModels } from "@earendil-works/pi-ai/models";',
+    'export { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";',
+    'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+  ].join("\n"),
+  out,
 });
 const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });

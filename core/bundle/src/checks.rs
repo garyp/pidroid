@@ -24,8 +24,13 @@ fn rendered(chunks: &[&OutputChunk]) -> BTreeSet<String> {
 /// The prelude must be in no output; pi-mcp's stdio transport, `cross-spawn` and the OAuth callback server must
 /// stay out (their imports are shimmed only so the build resolves them, and `sideEffects: false` drops the
 /// classes); the client the `mcp-http` built-in uses must be in (`sideEffects: false` would silently drop it if
-/// nothing reached it).
-pub fn check_agent(config: &BuildConfig, chunks: &[&OutputChunk]) -> Result<(), BuildError> {
+/// nothing reached it). `require` is false for a bundle of only a part of the agent (tests, `--agent`), which need
+/// not hold the client.
+pub fn check_agent(
+    config: &BuildConfig,
+    chunks: &[&OutputChunk],
+    require: bool,
+) -> Result<(), BuildError> {
     if !config.prelude_marker.is_empty() {
         for c in chunks {
             if c.code.contains(&config.prelude_marker) {
@@ -51,6 +56,7 @@ pub fn check_agent(config: &BuildConfig, chunks: &[&OutputChunk]) -> Result<(), 
     let missing: Vec<&str> = config
         .required
         .iter()
+        .filter(|_| require)
         .filter(|r| !present.iter().any(|p| p.ends_with(r.as_str())))
         .map(String::as_str)
         .collect();

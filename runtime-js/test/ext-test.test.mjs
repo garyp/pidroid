@@ -5,18 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 
 // src/ext-test.ts bundled once for Node; each case imports its own copy (a fresh module state: no cases, no mocks).
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-ext-test-")), "out.mjs");
-await build({
-  entryPoints: ["src/ext-test.ts"],
-  outfile: out,
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  logLevel: "silent",
-});
+await bundleNode({ entry: "src/ext-test.ts", out });
 let copies = 0;
 /** A fresh instance of src/ext-test.ts, with `vitest`'s exports at the top level. */
 async function fresh() {

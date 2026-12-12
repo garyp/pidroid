@@ -1,7 +1,7 @@
 // src/export-md.ts: a conversation's raw Durable entries as one Markdown file (plan 2f Task 4; spec "Markdown export").
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,14 +9,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "export-md-"));
 const out = path.join(dir, "export-md.mjs");
-await build({
-  entryPoints: ["src/export-md.ts"],
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-});
+await bundleNode({ entry: "src/export-md.ts", out });
 const { exportPages, toolSummary, fenced, codeSpan, EXPORT_PAGE, MAX_EXPORT_BYTES } = await import(pathToFileURL(out).href);
 
 const FIXTURES = "test/fixtures/export-md";

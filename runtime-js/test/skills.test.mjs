@@ -10,24 +10,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
-await build({
-  stdin: {
-    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
+  out: bundled,
 });
 const {
   MAX_NAME_LENGTH,

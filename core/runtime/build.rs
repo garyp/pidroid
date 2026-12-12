@@ -76,7 +76,7 @@ fn embed_durable_version() {
 }
 
 /// The agent bundle (spec C24, plan 2g Decision 24): `runtime-js/dist/agent/`, an entry
-/// (`agent.mjs`) and the chunks esbuild split off, all listed by `manifest.json`
+/// (`agent.mjs`) and the chunks the bundler splits off, all listed by `manifest.json`
 /// (`{ "entry": "agent.mjs", "chunks": ["chunks/<name>-<hash>.mjs", …] }`, written by
 /// `runtime-js/build.mjs`).
 const AGENT_DIR: &str = "../../runtime-js/dist/agent";

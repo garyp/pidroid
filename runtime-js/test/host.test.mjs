@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +9,7 @@ import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "host-"));
 const out = path.join(dir, "host.mjs");
-await build({ entryPoints: ["src/host.ts"], outfile: out, format: "esm", bundle: true, platform: "neutral" });
+await bundleNode({ entry: "src/host.ts", out });
 installFakeHost();
 const { hostCall } = await import(pathToFileURL(out).href);
 

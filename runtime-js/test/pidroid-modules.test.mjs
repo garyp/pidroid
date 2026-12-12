@@ -5,29 +5,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
-import { pidroidModules } from "../build-plugin.mjs";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
-/** Bundles `contents` (a TS module resolved from the package root) for Node and imports it. */
-async function bundleAndImport(contents, sourcefile) {
+/**
+ * Bundles `contents` (a TS module resolved from the package root) for Node and imports it. The fixture built-ins under
+ * test/fixtures/builtins are laid over src/builtins in the bundler's tree, so `./src/builtins/a/index.ts` is a fixture.
+ */
+async function bundleAndImport(contents, _name, overlay = "test/fixtures/builtins") {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-modules-")), "out.mjs");
-  await build({
-    stdin: { contents, resolveDir: ".", sourcefile, loader: "ts" },
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    logLevel: "silent",
-    plugins: [pidroidModules({ roots: ["test/fixtures/builtins"] })],
-  });
+  await bundleNode({ contents, out, overlay: path.resolve(overlay) });
   return import(pathToFileURL(out).href);
 }
 
 test("each_builtin_gets_its_own_instance", async () => {
   const m = await bundleAndImport(
-    'export { ext as a, hasUpdate as aUpdate } from "./test/fixtures/builtins/a/index.ts";\n' +
-      'export { ext as b, hasUpdate as bUpdate } from "./test/fixtures/builtins/b/index.ts";\n',
+    'export { ext as a, hasUpdate as aUpdate } from "./src/builtins/a/index.ts";\n' +
+      'export { ext as b, hasUpdate as bUpdate } from "./src/builtins/b/index.ts";\n',
     "entry.ts",
   );
   assert.equal(m.a, "a");
@@ -41,7 +35,7 @@ test("surface_apply_names_its_extension", async () => {
   installFakeHost();
   const calls = [];
   useHost({ surface_apply: async json => (calls.push(JSON.parse(json)), [JSON.stringify({ updated: 1 }), []]) });
-  const m = await bundleAndImport('export { apply } from "./test/fixtures/builtins/a/index.ts";\n', "apply.ts");
+  const m = await bundleAndImport('export { apply } from "./src/builtins/a/index.ts";\n', "apply.ts");
   const messages = [{ version: "1.0", updateDataModel: { surfaceId: "t", path: "/x", value: 1 } }];
   assert.deepEqual(await m.apply(messages, { conversationId: "2" }), { updated: 1 });
   assert.deepEqual(calls, [{ ext: "a", conversationId: "2", messages }]);
@@ -57,18 +51,8 @@ test("device_module_exports_calendar", async () => {
     path.join(root, "cal", "index.ts"),
     'import { calendar, ext } from "pidroid:device";\nexport { calendar, ext };\n',
   );
-  const out = path.join(root, "out.mjs");
   installFakeHost();
-  await build({
-    entryPoints: [path.join(root, "cal", "index.ts")],
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    logLevel: "silent",
-    plugins: [pidroidModules({ roots: [root] })],
-  });
-  const m = await import(pathToFileURL(out).href);
+  const m = await bundleAndImport('export { calendar, ext } from "./src/builtins/cal/index.ts";\n', "cal.ts", root);
   assert.equal(m.ext, "cal");
   assert.deepEqual(Object.keys(m.calendar), ["list", "events", "search", "event"]);
   const calls = [];
@@ -109,24 +93,13 @@ test("device_mock_keeps_real_builders", async () => {
 });
 
 test("import_outside_builtins_fails", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-outside-"));
-  fs.mkdirSync(path.join(dir, "src"));
-  const file = path.join(dir, "src", "x.ts");
-  fs.writeFileSync(file, 'import { update } from "pidroid:surface";\nexport const u = update;\n');
+  // A file outside src/builtins/<ext>/ imports a `pidroid:*` module.
   await assert.rejects(
-    build({
-      entryPoints: [file],
-      bundle: true,
-      write: false,
-      format: "esm",
-      platform: "neutral",
-      logLevel: "silent",
-      plugins: [pidroidModules({ roots: ["test/fixtures/builtins"] })],
-    }),
+    bundleNode({ entry: "src/x.ts", contents: 'import { update } from "pidroid:surface";\nexport const u = update;\n' }),
     e => {
-      const text = e.errors.map(x => x.text).join("\n");
-      assert.match(text, /src[\\/]x\.ts/);
-      assert.match(text, /pidroid:surface/);
+      assert.match(e.message, /src[\\/]x\.ts/);
+      assert.match(e.message, /pidroid:surface/);
+      assert.match(e.message, /only a built-in extension/);
       return true;
     },
   );
@@ -134,14 +107,8 @@ test("import_outside_builtins_fails", async () => {
 
 test("unknown_pidroid_module_fails", async () => {
   await assert.rejects(
-    build({
-      stdin: { contents: 'import "pidroid:nope";\n', resolveDir: "test/fixtures/builtins/a", sourcefile: "test/fixtures/builtins/a/y.ts", loader: "ts" },
-      bundle: true,
-      write: false,
-      logLevel: "silent",
-      plugins: [pidroidModules({ roots: ["test/fixtures/builtins"] })],
-    }),
-    e => /pidroid:nope/.test(e.errors.map(x => x.text).join("\n")),
+    bundleNode({ entry: "src/builtins/a/y.ts", contents: 'import "pidroid:nope";\n', overlay: path.resolve("test/fixtures/builtins") }),
+    e => /pidroid:nope/.test(e.message),
   );
 });
 

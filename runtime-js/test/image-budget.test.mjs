@@ -2,7 +2,7 @@
 // budget, newest first; from the first that does not fit, the rest become placeholders giving the file's path.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,15 +10,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "image-budget-"));
 const out = path.join(dir, "image-budget.mjs");
-await build({
-  entryPoints: ["src/image-budget.ts"],
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  external: ["node:*"],
-});
+await bundleNode({ entry: "src/image-budget.ts", out });
 const { fitRequestImages, imageRef, toolKey, remember, forgetAll, placeholder, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, CACHE_BYTES } =
   await import(pathToFileURL(out).href);
 

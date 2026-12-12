@@ -6,21 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 /** Bundles `contents` (a TS module resolved from the package root) and imports it. */
 async function bundleAndImport(contents, options = {}) {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-ext-")), "out.mjs");
-  await build({
-    stdin: { contents, resolveDir: ".", sourcefile: "entry.ts", loader: "ts" },
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    logLevel: "silent",
-    ...options,
-  });
+  await bundleNode({ contents, out, ...options });
   return import(pathToFileURL(out).href);
 }
 
@@ -182,12 +174,12 @@ test("install_extension_stamps_results", async () => {
 test("import_map_matches_the_bundle_namespaces", async () => {
   const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
   const specs = Object.keys(map.virtual);
-  // Resolved with build.mjs's entry fields and conditions, so the names are the bundle's (platform node only for the
-  // Node built-ins some of these packages import).
+  // Built as the agent is (`agent`: the agent's entry fields and conditions and its Node shims), so the names are the
+  // bundle's.
   const ns = await bundleAndImport(
     specs.map((s, i) => `import * as m${i} from ${JSON.stringify(s)};\n`).join("") +
       `export const names = [${specs.map((_, i) => `Object.keys(m${i})`).join(", ")}];\n`,
-    { mainFields: ["module", "main"], conditions: ["import", "default"] },
+    { agent: true },
   );
   specs.forEach((s, i) => {
     assert.deepEqual(map.virtual[s], ns.names[i].filter(n => n !== "default").sort(), s);

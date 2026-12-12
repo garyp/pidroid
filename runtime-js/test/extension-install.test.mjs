@@ -6,20 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 /** Bundles `contents` (a TS module resolved from the package root) and imports it. */
 async function bundleAndImport(contents) {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-install-")), "out.mjs");
-  await build({
-    stdin: { contents, resolveDir: ".", sourcefile: "entry.ts", loader: "ts" },
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    logLevel: "silent",
-  });
+  await bundleNode({ contents, out });
   return import(pathToFileURL(out).href);
 }
 

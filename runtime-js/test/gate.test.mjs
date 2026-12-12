@@ -7,28 +7,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 // `src/host.ts` takes the host table as the bundle loads.
 installFakeHost();
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gate-")), "gate.mjs");
-await build({
-  stdin: {
-    contents: [
-      'export { callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
-      'export { Approvals } from "./src/builtins/approvals/index.ts";',
-    ].join("\n"),
-    resolveDir: ".",
-    sourcefile: "gate-entry.ts",
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: [
+    'export { callOf, ensureBound, gateCall, leaseOf, forgetLease, threadOf } from "./src/approvals.ts";',
+    'export { Approvals } from "./src/builtins/approvals/index.ts";',
+  ].join("\n"),
+  out: bundled,
 });
 const m = await import(pathToFileURL(bundled).href);
 

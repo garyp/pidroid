@@ -3,7 +3,7 @@
 // disagrees gives a refused request, never a wider one.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,13 +12,7 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paths-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const out = path.join(dir, "paths.mjs");
-await build({
-  stdin: { contents: 'export * from "./src/paths.ts";\n', resolveDir: ".", loader: "ts" },
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-});
+await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
 const { fsPath, netPath, netOriginPath, mcpPath, modelPath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
 const vectors = JSON.parse(fs.readFileSync("../core/schema/path-vectors.json", "utf8"));

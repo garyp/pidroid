@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { buildResources, PACKAGES } from "../scripts/resources.mjs";
 import { FILES, VENDOR, check } from "../scripts/fetch-durable-examples.mjs";
 
@@ -115,18 +115,9 @@ test("docs links resolve inside /resources", () => {
 });
 
 const bundled = path.join(tmp, "docs.mjs");
-await build({
-  stdin: {
-    contents: `export { DOCS_SECTION, Docs } from "./src/builtins/docs/index.ts"; export { skillsSection, Skills } from "./src/builtins/skills/index.ts";`,
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: `export { DOCS_SECTION, Docs } from "./src/builtins/docs/index.ts"; export { skillsSection, Skills } from "./src/builtins/skills/index.ts";`,
+  out: bundled,
 });
 const { skillsSection, DOCS_SECTION, Docs, Skills } = await import(pathToFileURL(bundled).href);
 

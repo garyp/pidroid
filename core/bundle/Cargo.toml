@@ -53,6 +53,10 @@ name = "plugins"
 required-features = ["build"]
 
 [[test]]
+name = "cli"
+required-features = ["build"]
+
+[[test]]
 name = "build"
 required-features = ["build"]
 

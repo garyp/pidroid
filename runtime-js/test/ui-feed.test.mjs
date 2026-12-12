@@ -2,7 +2,7 @@
 // is serialized (ruling R1).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,14 +10,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
 const out = path.join(dir, "ui-feed.mjs");
-await build({
-  entryPoints: ["src/ui-feed.ts"],
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-});
+await bundleNode({ entry: "src/ui-feed.ts", out });
 const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID, MAX_NESTED_TASKS } = await import(
   pathToFileURL(out).href
 );

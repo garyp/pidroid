@@ -3,8 +3,8 @@
 //! request. The runtime serves only the build's own chunks (`agent::BUNDLE_CHUNKS`, as bytecode
 //! under their own names); nothing else may import or shadow one.
 //!
-//! Which chunk holds which API comes from the build's metafile (`runtime-js/dist/agent.meta.json`:
-//! a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name (C21).
+//! Which chunk holds which API comes from the build's module report (`runtime-js/dist/agent/modules.json`,
+//! written by `pidroid-bundle agent`: a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name (C21).
 //! Rows are data: the keyed built-in is [`common::keyed_row`]; the custom provider is an
 //! OpenAI-compatible loopback mock. No test uses a real key.
 
@@ -36,10 +36,10 @@ const NOT_A_CHUNK: &str = "not an agent chunk";
 fn api_chunks() -> BTreeMap<String, String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../runtime-js/dist/agent.meta.json"
+        "/../../runtime-js/dist/agent/modules.json"
     );
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let chunks: BTreeMap<String, String> = meta["outputs"]
+    let chunks: BTreeMap<String, String> = meta
         .as_object()
         .unwrap()
         .iter()
@@ -49,15 +49,13 @@ fn api_chunks() -> BTreeMap<String, String> {
                 .split("@earendil-works/pi-ai/dist/api/")
                 .nth(1)?
                 .strip_suffix(".js")?;
-            let name = out.replace('\\', "/");
-            let name = name.strip_prefix("dist/agent/")?;
-            Some((name.to_string(), api.to_string()))
+            Some((out.replace('\\', "/"), api.to_string()))
         })
         .collect();
     for name in chunks.keys() {
         assert!(
             BUNDLE_CHUNKS.iter().any(|(n, _)| n == name),
-            "{name} is not embedded: the metafile and the build differ (run `npm run build`)"
+            "{name} is not embedded: the module report and the build differ (run `npm run build`)"
         );
     }
     assert!(!chunks.is_empty(), "the build has no API chunk");

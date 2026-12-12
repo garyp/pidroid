@@ -11,6 +11,9 @@ export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 echo "== runtime-js =="
 cd "$ROOT/runtime-js"
 npm ci
+# The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
+# on first use, but a failure here names the crate).
+(cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
 # Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
 npm run build
 npm run build:conformance

@@ -27,7 +27,7 @@ const PATTERNS = {
   ".toLocaleLowerCase(": /\.toLocaleLowerCase\(/g,
 };
 
-// esbuild prefixes each module with `// node_modules/<pkg>/...`.
+// The bundler prefixes each module with `// node_modules/<pkg>/...` or `// src/...`.
 for (const f of files) {
   f.pkgAt = [];
   let cur = "(bundle entry/app code)";

@@ -1,38 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
-/** The same alias map `build.mjs` builds from `src/node-shims` (`conformance.ts` imports pi-mcp, which needs them). */
-function shimAliases() {
-  return Object.fromEntries(
-    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
-      const n = f.slice(0, -3).replace(/__/g, "/");
-      const p = path.resolve("src/node-shims", f);
-      return [[`node:${n}`, p], [n, p]];
-    }),
-  );
-}
-
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-"));
 async function load(entry) {
   const out = path.join(dir, path.basename(entry, ".ts") + ".mjs");
   installFakeHost();
-  await build({
-    entryPoints: [entry],
-    outfile: out,
-    format: "esm",
-    bundle: true,
-    platform: "neutral",
-    mainFields: ["module", "main"],
-    conditions: ["import", "default"],
-    alias: shimAliases(),
-    inject: ["src/node-shims/buffer-inject.ts"],
-  });
+  await bundleNode({ entry, out, agent: true });
   return import(pathToFileURL(out).href);
 }
 const { hostSqliteDatabase } = await load("src/storage.ts");

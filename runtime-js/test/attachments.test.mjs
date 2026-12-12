@@ -3,7 +3,7 @@
 // bounded reads (`boundedEnv`).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,23 +12,12 @@ import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attachments-"));
 const out = path.join(dir, "attachments.mjs");
-await build({
-  stdin: {
-    contents:
-      'export * from "./src/builtins/attachments/index.ts";\n' +
-      'export { boundedEnv } from "./src/builtins/fs-tools/index.ts";\n' +
-      'export { MAX_IMAGE_BYTES } from "./src/image-processor.ts";\n',
-    resolveDir: ".",
-    sourcefile: "attachments-test.ts",
-    loader: "ts",
-  },
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  // pi-durable's tools and fit modules pull in the env (no Node built-ins at runtime here).
-  external: ["node:*"],
+await bundleNode({
+  contents:
+    'export * from "./src/builtins/attachments/index.ts";\n' +
+    'export { boundedEnv } from "./src/builtins/fs-tools/index.ts";\n' +
+    'export { MAX_IMAGE_BYTES } from "./src/image-processor.ts";\n',
+  out,
 });
 installFakeHost();
 const { userContent, looksLikeImage, imageTypeOf, ATTACHMENTS_SECTION, SUBMISSION_IMAGE_BYTES, boundedEnv, MAX_IMAGE_BYTES } = await import(

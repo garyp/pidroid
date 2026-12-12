@@ -1,13 +1,15 @@
 //! The builds: [`build_agent`], [`build_node_module`] and [`derive_static`] over a [`Tree`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use rolldown::{BundleFactory, BundleFactoryOptions, BundlerOptions, CodeSplittingMode};
 use rolldown_common::{
-    ChunkFilenamesOutputOption, HashCharacters, InjectImport, InputItem, Output, OutputChunk,
-    OutputFormat, Platform, TsConfig,
+    ChunkFilenamesOutputOption, HashCharacters, InjectImport, InputItem, IsExternal, Output,
+    OutputChunk, OutputFormat, Platform, TsConfig,
 };
 use rolldown_plugin::__inner::SharedPluginable;
 use rolldown_plugin::Plugin;
@@ -18,7 +20,7 @@ use crate::plugins::{
     join_relative, ErrorSink, NodeShims, PidroidModules, PublicImports, UnusedPrelude,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
-use crate::{BuildError, BuildOutput, StaticDerived, Tree};
+use crate::{BuildError, BuildOutput, ChunkReport, StaticDerived, Tree};
 
 /// The agent's entry module and the built-ins' directory, in the tree.
 const AGENT_ENTRY: &str = "src/entry.ts";
@@ -410,7 +412,7 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     let generated = run(&fs, opts, plugins, &sink)?;
     reject_unresolved(&generated.warnings)?;
     let chunks: Vec<&OutputChunk> = generated.chunks.iter().map(|c| &**c).collect();
-    crate::checks::check_agent(&config, &chunks)?;
+    crate::checks::check_agent(&config, &chunks, true)?;
 
     let names: BTreeSet<&str> = chunks.iter().map(|c| c.filename.as_str()).collect();
     for c in &chunks {
@@ -439,9 +441,37 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     }
     let entry_source = entry_source
         .ok_or_else(|| BuildError::Other("the agent bundle has no agent.mjs".into()))?;
+    let mut report: Vec<ChunkReport> = chunks
+        .iter()
+        .map(|c| ChunkReport {
+            name: c.filename.to_string(),
+            imports: c.imports.iter().map(|i| i.to_string()).collect(),
+            dynamic_imports: c.dynamic_imports.iter().map(|i| i.to_string()).collect(),
+            entry_point: c
+                .facade_module_id
+                .as_ref()
+                .map(|id| show(id.as_ref()).replace('\\', "/")),
+            modules: c
+                .modules
+                .keys
+                .iter()
+                .zip(&c.modules.values)
+                .filter(|(_, m)| m.rendered_byte_length() > 0)
+                .map(|(id, m)| {
+                    (
+                        show(id.as_ref()).replace('\\', "/"),
+                        m.rendered_byte_length() as u64,
+                    )
+                })
+                .collect(),
+        })
+        .collect();
+    // The entry first, then the chunks by name.
+    report.sort_by(|a, b| (a.name != "agent.mjs", &a.name).cmp(&(b.name != "agent.mjs", &b.name)));
     Ok(BuildOutput {
         entry: "agent.mjs".into(),
         entry_source,
+        report,
         chunks: rest.into_iter().collect(),
         inputs: fs.reads(),
     })
@@ -462,6 +492,76 @@ pub fn build_node_module(
         None
     };
     node_bundle(tree, &config, &TreeFs::new(tree), entry, public_dir)
+}
+
+/// One ESM file for Node-free hosts from the tree file `entry`, built as the agent is (platform neutral, the
+/// `pidroid:*` modules, the Node shims, the inject file, the prelude plugin) and checked as it is (banned,
+/// prelude), but never split. Used for the conformance bundle and the tests that bundle a piece of
+/// the agent the way the device would. With `node_external`, `node:*` imports are left in the output (for tests that
+/// import the result in Node: some packages import a built-in the device has no use of). With `checked` false the
+/// prelude and banned checks are skipped (a test that bundles the codemode sandbox holds the prelude on purpose). The `required` check (pi-mcp's client is in) is not made: a part of the
+/// agent need not hold it.
+pub fn build_agent_module(
+    tree: &Tree,
+    entry: &str,
+    node_external: bool,
+    checked: bool,
+) -> Result<Vec<u8>, BuildError> {
+    let config = Arc::new(BuildConfig::from_tree(tree)?);
+    require_entry(tree, entry)?;
+    let fs = TreeFs::new(tree);
+    let sink = ErrorSink::default();
+    let opts = BundlerOptions {
+        input: Some(vec![InputItem {
+            name: Some("out".into()),
+            import: format!("{ROOT}/{entry}"),
+        }]),
+        cwd: Some(PathBuf::from(ROOT)),
+        platform: Some(Platform::Neutral),
+        format: Some(OutputFormat::Esm),
+        dir: Some("/out".into()),
+        entry_filenames: Some(ChunkFilenamesOutputOption::String("out.mjs".into())),
+        code_splitting: Some(CodeSplittingMode::Bool(false)),
+        inject: Some(inject_imports(tree, &config)?),
+        resolve: Some(resolve_options(false)),
+        external: node_external.then(|| {
+            IsExternal::Fn(Some(Arc::new(
+                |specifier: &str, _: Option<&str>, _: bool| {
+                    let external = specifier.starts_with("node:");
+                    Box::pin(async move { Ok(external) })
+                        as Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send>>
+                },
+            )))
+        }),
+        ..Default::default()
+    };
+    let plugins = vec![
+        PidroidModules::new_shared(PidroidModules {
+            config: config.clone(),
+            roots: vec![BUILTINS_ROOT.to_string()],
+            errors: sink.clone(),
+        }),
+        NodeShims::new_shared(NodeShims {
+            config: config.clone(),
+        }),
+        UnusedPrelude::new_shared(UnusedPrelude {
+            config: config.clone(),
+            fs: fs.clone(),
+        }),
+    ];
+    let generated = run(&fs, opts, plugins, &sink)?;
+    reject_unresolved(&generated.warnings)?;
+    let chunks: Vec<&OutputChunk> = generated.chunks.iter().map(|c| &**c).collect();
+    if checked {
+        crate::checks::check_agent(&config, &chunks, false)?;
+    }
+    match chunks.as_slice() {
+        [one] => Ok(one.code.clone().into_bytes()),
+        other => Err(BuildError::Other(format!(
+            "expected one output file, got {}",
+            other.len()
+        ))),
+    }
 }
 
 /// What the Rust side needs from the tree without bundling: each built-in's name, version and tool views,

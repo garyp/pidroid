@@ -8,7 +8,7 @@ mod common;
 fn config_matches_build_plugin() {
     let root = common::runtime_js();
     if !root.join("node_modules").is_dir() {
-        common::skip("runtime-js/node_modules is absent (run `npm ci` in runtime-js); build-plugin.mjs imports esbuild");
+        common::skip("runtime-js/node_modules is absent (run `npm ci` in runtime-js); the script reads the installed packages");
         return;
     }
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

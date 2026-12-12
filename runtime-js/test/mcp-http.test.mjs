@@ -8,43 +8,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
-
-/** The same alias map `build.mjs` builds from `src/node-shims`. */
-function shimAliases() {
-  return Object.fromEntries(
-    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
-      const n = f.slice(0, -3).replace(/__/g, "/");
-      const p = path.resolve("src/node-shims", f);
-      return [[`node:${n}`, p], [n, p]];
-    }),
-  );
-}
+import { bundleNode } from "../build-plugin.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-mcp-http-"));
 const out = path.join(tmp, "mcp-http.mjs");
-await build({
-  stdin: {
-    contents: [
-      'export * from "./src/builtins/mcp-http/servers.ts";',
-      'export * from "./src/builtins/mcp-http/tools.ts";',
-      'export * from "./src/builtins/mcp-http/fetch.ts";',
-      'export * from "./src/builtins/mcp-http/section.ts";',
-      'export * from "./src/builtins/mcp-http/wait.ts";',
-    ].join("\n"),
-    resolveDir: ".",
-    sourcefile: "mcp-http-entry.ts",
-    loader: "ts",
-  },
-  outfile: out,
-  bundle: true,
-  format: "esm",
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  conditions: ["import", "default"],
-  alias: shimAliases(),
-  inject: ["src/node-shims/buffer-inject.ts"],
-  logLevel: "silent",
+await bundleNode({
+  agent: true,
+  contents: [
+    'export * from "./src/builtins/mcp-http/servers.ts";',
+    'export * from "./src/builtins/mcp-http/tools.ts";',
+    'export * from "./src/builtins/mcp-http/fetch.ts";',
+    'export * from "./src/builtins/mcp-http/section.ts";',
+    'export * from "./src/builtins/mcp-http/wait.ts";',
+  ].join("\n"),
+  out,
 });
 const m = await import(pathToFileURL(out).href);
 fs.rmSync(tmp, { recursive: true, force: true });
@@ -852,16 +829,17 @@ test("fails_with_text_on_false", async () => {
 });
 
 test("bundle_has_no_oauth_code", async () => {
-  // `npm run build`, then its metafile: pi-mcp's OAuth flow (and `node:http`, its callback server's) stays out of the
-  // agent bundle, while the transport that takes the `AuthProvider` is in.
+  // `npm run build`, then its modules.json (the modules with bytes in each output): pi-mcp's OAuth flow (and
+  // `node:http`, its callback server's) stays out of the agent bundle, while the transport that takes the `AuthProvider`
+  // is in. The build itself fails on the banned ones (checks.rs).
   const { execFileSync } = await import("node:child_process");
   execFileSync(process.execPath, ["build.mjs"], { stdio: "pipe" });
-  const meta = JSON.parse(fs.readFileSync("dist/agent.meta.json", "utf8"));
-  const inputs = Object.values(meta.outputs).flatMap(o => Object.entries(o.inputs)).filter(([, i]) => i.bytesInOutput > 0);
-  const paths = inputs.map(([p]) => p.replaceAll("\\", "/"));
+  const manifest = JSON.parse(fs.readFileSync("dist/agent/manifest.json", "utf8"));
+  const sources = [manifest.entry, ...manifest.chunks].map(f => fs.readFileSync(`dist/agent/${f}`, "utf8"));
+  const paths = Object.values(JSON.parse(fs.readFileSync("dist/agent/modules.json", "utf8"))).flatMap(o => Object.keys(o.modules));
   assert.deepEqual(paths.filter(p => p.includes("pi-mcp/dist/oauth/")), []);
   assert.ok(paths.some(p => p.endsWith("pi-mcp/dist/transports/streamable-http.js")));
-  const imports = Object.values(meta.outputs).flatMap(o => o.imports ?? []).map(i => i.path);
+  const imports = sources.flatMap(src => [...src.matchAll(/^import\b[^\n]*?\bfrom\s*"([^"]+)";$/gm)].map(m => m[1]));
   assert.ok(!imports.some(p => p === "node:http" || p === "http"), JSON.stringify(imports));
 });
 

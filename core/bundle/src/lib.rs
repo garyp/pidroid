@@ -28,7 +28,7 @@ mod plugins;
 mod treefs;
 
 #[cfg(feature = "build")]
-pub use build::{build_agent, build_node_module, derive_static};
+pub use build::{build_agent, build_agent_module, build_node_module, derive_static};
 
 /// Limits on a tree read from a tar (agent-editable data): one file, and all files together.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -236,9 +236,26 @@ pub struct BuildOutput {
     pub entry_source: Vec<u8>,
     /// `(chunks/<name>-<hash>.mjs, source)`, sorted by name.
     pub chunks: Vec<(String, Vec<u8>)>,
+    /// What each output holds, for the checks and tools that need the shape of the split (a metafile's role): the
+    /// entry first, then the chunks by name.
+    pub report: Vec<ChunkReport>,
     /// Every tree file the build read (modules and the `package.json` files the resolver consulted), sorted:
     /// the closure the phone must hold (R2).
     pub inputs: Vec<String>,
+}
+
+/// One output file of a build: what it imports and which modules have bytes in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChunkReport {
+    /// `agent.mjs` or `chunks/<name>-<hash>.mjs`.
+    pub name: String,
+    /// The outputs this one imports statically, and the ones it loads with `import()`.
+    pub imports: Vec<String>,
+    pub dynamic_imports: Vec<String>,
+    /// The tree path of the module this output is the entry of (an `import()` target or the agent's entry), if any.
+    pub entry_point: Option<String>,
+    /// `(tree path, bytes in this output)` of each module that has bytes in it, in execution order.
+    pub modules: Vec<(String, u64)>,
 }
 
 /// The facts the Rust side needs from the tree that do not come from bundling.

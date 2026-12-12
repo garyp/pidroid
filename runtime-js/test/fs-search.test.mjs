@@ -7,25 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "fs-search-")), "fs-search.mjs");
-await build({
-  stdin: {
-    contents: [
-      'export { FsSearch } from "./src/builtins/fs-search/index.ts";',
-      'export * from "./src/builtins/fs-search/search.ts";',
-    ].join("\n"),
-    resolveDir: ".",
-    sourcefile: "fs-search-entry.ts",
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: [
+    'export { FsSearch } from "./src/builtins/fs-search/index.ts";',
+    'export * from "./src/builtins/fs-search/search.ts";',
+  ].join("\n"),
+  out: bundled,
 });
 const m = await import(pathToFileURL(bundled).href);
 const tool = name => m.FsSearch.tools.find(t => t.name === name);
