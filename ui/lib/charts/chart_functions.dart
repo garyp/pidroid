@@ -1,6 +1,6 @@
 import 'package:a2ui_core/a2ui_core.dart';
-import 'package:json_schema_builder/json_schema_builder.dart';
 
+import 'charts_catalog.g.dart';
 import 'formula.dart';
 
 /// Most points one `sample` call makes (also the most one chart series draws).
@@ -68,13 +68,15 @@ Object? _numberOut(double v) {
 }
 
 class _ChartFunction extends FunctionImplementation {
-  _ChartFunction({
-    required super.name,
-    required super.returnType,
-    required super.argumentSchema,
-    required super.description,
-    required this.body,
-  });
+  _ChartFunction(FunctionApi signature, this.body)
+    : super(
+        name: signature.name,
+        returnType: signature.returnType,
+        argumentSchema: signature.argumentSchema,
+        description: signature.description,
+        allowedCallers: signature.declaredAllowedCallers,
+        requiresUserActivation: signature.declaredRequiresUserActivation,
+      );
 
   final Object? Function(Map<String, dynamic>) body;
 
@@ -86,53 +88,14 @@ class _ChartFunction extends FunctionImplementation {
   ]) => body(args);
 }
 
-/// The charts catalog's functions. Both are pure and bounded: a formula never loops
-/// ([Formula]) and `sample` makes at most [maxSamples] points.
+/// The implementation of each function of the charts catalog, by name. Both are pure and bounded:
+/// a formula never loops ([Formula]) and `sample` makes at most [maxSamples] points.
+final Map<String, Object? Function(Map<String, dynamic>)> chartFunctionBodies =
+    {'evaluate': evaluateCall, 'sample': sampleCall};
+
+/// The charts catalog's functions: the generated signatures (`charts_catalog.g.dart`, from the
+/// catalog document) with their implementations attached by name.
 List<FunctionImplementation> chartFunctions() => [
-  _ChartFunction(
-    name: 'evaluate',
-    returnType: A2uiReturnType.number,
-    description:
-        'The value of a formula, e.g. evaluate("a*sin(b)", {"a": 2, "b": 1}). '
-        'Not a finite number: no value (a gap).',
-    argumentSchema: Schema.object(
-      properties: {
-        'expr': Schema.string(
-          description: 'The formula, at most 200 characters.',
-        ),
-        'vars': Schema.object(
-          description: 'Numbers by name, usually bound to the data model.',
-          additionalProperties: true,
-        ),
-      },
-      required: ['expr'],
-    ),
-    body: evaluateCall,
-  ),
-  _ChartFunction(
-    name: 'sample',
-    returnType: A2uiReturnType.array,
-    description:
-        'Points [[x, y], ...] of a formula in x for count values of x from from to to. '
-        'Feeds Chart.series points.',
-    argumentSchema: Schema.object(
-      properties: {
-        'expr': Schema.string(
-          description: 'The formula in x, at most 200 characters.',
-        ),
-        'vars': Schema.object(
-          description:
-              'Other numbers by name (not x), usually bound to the data model.',
-          additionalProperties: true,
-        ),
-        'from': Schema.number(description: 'The first x.'),
-        'to': Schema.number(description: 'The last x.'),
-        'count': Schema.integer(
-          description: 'How many points, 2 to $maxSamples.',
-        ),
-      },
-      required: ['expr', 'from', 'to', 'count'],
-    ),
-    body: sampleCall,
-  ),
+  for (final signature in chartsFunctionSignatures())
+    _ChartFunction(signature, chartFunctionBodies[signature.name]!),
 ];

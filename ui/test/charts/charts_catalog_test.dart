@@ -167,35 +167,6 @@ void main() {
     expect(ys(tester), [0, 1, 2, 3, 4]);
   });
 
-  test('renderer_matches_charts_document', () {
-    final file = File('../runtime-js/dist/a2ui-charts-catalog.json');
-    expect(
-      file.existsSync(),
-      isTrue,
-      reason: 'run `npm run build` in runtime-js',
-    );
-    final doc = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    final catalog = chartsCatalog();
-    expect(doc[r'$id'], catalog.id);
-    expect(doc[r'$id'], chartsCatalogId);
-    expect(
-      (doc['components']! as Map<String, Object?>).keys,
-      unorderedEquals(catalog.components.keys),
-    );
-    expect(
-      (doc['functions']! as Map<String, Object?>).keys,
-      unorderedEquals(catalog.functions.keys),
-    );
-    final chart = (doc['components']! as Map)['Chart'] as Map;
-    final props = (chart['properties']! as Map).keys.toSet()
-      ..remove('component');
-    expect(
-      props,
-      (catalog.components['Chart']!.schema.value['properties']! as Map).keys
-          .toSet(),
-    );
-  });
-
   testWidgets('the_skills_worked_example_renders_and_follows_the_slider', (
     tester,
   ) async {
