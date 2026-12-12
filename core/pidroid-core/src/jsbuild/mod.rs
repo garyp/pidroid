@@ -2,6 +2,8 @@
 //! ([`source`]), unpacked into `<data>/js/base/`, and the JS data directory's version.
 
 pub mod source;
+#[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+pub mod test_support;
 
 /// How long one bundle may take (30 s): [`pidroid_convert_wire::BUNDLE_DEADLINE`]. Build through
 /// [`crate::convert::Converter::bundle`], which runs Rolldown in the converter, never here.

@@ -13,7 +13,7 @@ pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
 /// and the core refuses a child that differs; the core refuses JavaScript whose number differs
 /// (this is what refuses an edited overlay). Bump both when `core/pidroid-core/tests/interface_pin.rs`
 /// fails, then update `interface.pin`.
-pub const INTERFACE_VERSION: u32 = 1;
+pub const INTERFACE_VERSION: u32 = 2;
 
 /// Lowercase hex SHA-256 over the agent bundle's files (`build.rs` `embed_bundle_digest`), in
 /// every build. No longer compared (the interface version replaced the check); goes with the
@@ -40,7 +40,8 @@ include!(concat!(env!("OUT_DIR"), "/agent_chunk_names.rs"));
 /// The bytes the core hands [`AgentRuntime::load_bytecode`](crate::runtime::AgentRuntime) for the
 /// bundle's entry: [`BUNDLE_BYTECODE`] with the engine. Without it this library holds none of
 /// the bundle's bytes, and this is empty: only a runtime child, which loads its own embedded copy
-/// by name (`wire::RuntimeCore::LoadBytecode` carries the name, never bytes), can boot the agent.
+/// by name ([`AgentRuntime::load_embedded_bytecode`](crate::runtime::AgentRuntime)), can boot the
+/// agent until the core compiles the bytecode itself (Phase 7 Task 8).
 #[cfg(feature = "engine")]
 pub const ENTRY_BYTECODE: &[u8] = BUNDLE_BYTECODE;
 #[cfg(not(feature = "engine"))]
@@ -60,6 +61,17 @@ pub fn chunk_bytecode(name: &str) -> Option<&'static [u8]> {
     {
         BUNDLE_CHUNK_NAMES.contains(&name).then_some(&[][..])
     }
+}
+
+/// The embedded bytecode of module `name`: [`BUNDLE_BYTECODE`] as `agent`, a chunk under its
+/// manifest name; `None` for any other name. Transitional (Phase 7 Task 8 removes the embedded
+/// bytecode): what [`AgentRuntime::load_embedded_bytecode`](crate::runtime::AgentRuntime) loads.
+#[cfg(feature = "engine")]
+pub fn embedded_bytecode(name: &str) -> Option<&'static [u8]> {
+    if name == crate::runtime::AGENT_MODULE {
+        return Some(BUNDLE_BYTECODE);
+    }
+    chunk_bytecode(name)
 }
 
 /// The agent bundle entry's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded

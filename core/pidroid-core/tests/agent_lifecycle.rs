@@ -442,7 +442,8 @@ async fn bytecode_has_no_function_source() {
     }
 }
 
-/// QuickJS does not verify bytecode, so the runtime reads none but the embedded bundle's.
+/// QuickJS does not verify bytecode; the runtime at least refuses bytes that cannot be this
+/// build's (Phase 7 Task 7: it reads what the core hands it, not only the embedded bundle).
 #[tokio::test]
 async fn foreign_bytecode_refused() {
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
@@ -451,34 +452,43 @@ async fn foreign_bytecode_refused() {
         AgentRuntime::load_bytecode(
             &rt,
             "x",
-            b"not bytecode",
+            b"not bytecode".to_vec(),
             pidroid_core::runtime::Trust::Bundled,
         ),
     )
     .await;
     assert!(
-        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("only the embedded")),
+        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("not this build's QuickJS bytecode")),
         "{res:?}"
     );
     rt.shutdown().await;
 }
 
-/// The embedded bytecode is the module named "agent": it is never loaded under another name.
+/// The embedded bytecode is the module named "agent": QuickJS registers the compiled-in name, so
+/// it never loads under another name.
 #[tokio::test]
 async fn agent_bytecode_only_as_agent() {
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    // QuickJS reads the bundle's imports before it can compare the name: serve the chunks.
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HostTable::new(),
+        Arc::new(pidroid_core::runtime::AgentChunks::new(
+            pidroid_core::runtime::NoModules,
+        )),
+    )
+    .unwrap();
     let res = within(
         "load",
         AgentRuntime::load_bytecode(
             &rt,
             "other",
-            pidroid_core::agent::BUNDLE_BYTECODE,
+            pidroid_core::agent::BUNDLE_BYTECODE.to_vec(),
             pidroid_core::runtime::Trust::Bundled,
         ),
     )
     .await;
     assert!(
-        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("only as module \"agent\"")),
+        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("compiled as module \"agent\" cannot load as \"other\"")),
         "{res:?}"
     );
     rt.shutdown().await;
@@ -535,10 +545,18 @@ impl AgentRuntime for Replants {
     async fn load_bytecode(
         &self,
         name: &str,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: pidroid_core::runtime::Trust,
     ) -> Result<(), RuntimeError> {
         self.inner.load_bytecode(name, bytecode, trust).await?;
+        self.replant().await
+    }
+    async fn load_embedded_bytecode(
+        &self,
+        name: &str,
+        trust: pidroid_core::runtime::Trust,
+    ) -> Result<(), RuntimeError> {
+        self.inner.load_embedded_bytecode(name, trust).await?;
         self.replant().await
     }
     async fn call(

@@ -57,6 +57,12 @@ getrandom = { workspace = true, optional = true }
 # `_exit` in the child process (`child`), as pidroid-codemode's child.
 libc = { workspace = true, optional = true }
 
+[dev-dependencies]
+# Builds the real tree (`runtime-js`) for tests/compile.rs, as pidroid-core's `jsbuild::test_support`
+# does. A dev-dependency only: the library and the child never link Rolldown.
+pidroid-bundle = { path = "../bundle", features = ["build"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
 [build-dependencies]
 # Compiles the agent bundle to bytecode (build.rs, `engine` only: `dep:rquickjs` turns on this
 # build dependency with the library's); the same pinned version the target links.

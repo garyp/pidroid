@@ -3725,6 +3725,7 @@ dependencies = [
  "jni",
  "libc",
  "log",
+ "pidroid-bundle",
  "rquickjs",
  "rustix",
  "serde",

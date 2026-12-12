@@ -114,9 +114,31 @@ const MODULE: &str = "agent";
 /// The refusal when the loaded JavaScript's `interfaceVersion()` (`js`; `None` if it is no
 /// integer) is not this core's [`INTERFACE_VERSION`].
 fn interface_refusal(js: Option<u32>) -> String {
-    let n = js.map_or_else(|| "no".to_string(), |n| n.to_string());
-    format!("this JavaScript speaks interface {n}, but PiDroid {INTERFACE_VERSION}")
+    match js {
+        Some(n) => format!("this JavaScript speaks interface {n}, but PiDroid {INTERFACE_VERSION}"),
+        None => format!(
+            "this JavaScript has no interface version, but PiDroid {INTERFACE_VERSION}"
+        ),
+    }
 }
+/// Calls `module`'s `interfaceVersion()` and refuses the JavaScript unless it is this core's
+/// [`INTERFACE_VERSION`]. A call that throws, or an export that is missing, refuses it too (as
+/// "no interface version"); a limit or a dead runtime is not a refusal and keeps its own error.
+async fn check_interface_version(
+    rt: &dyn AgentRuntime,
+    module: &str,
+) -> Result<(), RuntimeError> {
+    let js: Option<u32> = match rt.call(module, "interfaceVersion", "[]".into()).await {
+        Ok(js) => serde_json::from_str(&js.json).ok(),
+        Err(RuntimeError::Js(_)) => None,
+        Err(e) => return Err(e),
+    };
+    if js != Some(INTERFACE_VERSION) {
+        return Err(RuntimeError::Js(interface_refusal(js)));
+    }
+    Ok(())
+}
+
 /// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
 /// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
 /// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
@@ -3484,18 +3506,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
                     .await?
             }
             None => {
-                rt.load_bytecode(MODULE, ENTRY_BYTECODE, Trust::Bundled)
-                    .await?
+                // Transitional (Phase 7 Task 8): the runtime loads its own embedded copy.
+                rt.load_embedded_bytecode(MODULE, Trust::Bundled).await?
             }
         }
         boot_phase("load");
         // The JavaScript must speak the core's interface (this refuses an edited overlay built for
         // another one) before anything else of it runs.
-        let js = rt.call(MODULE, "interfaceVersion", "[]".into()).await?;
-        let js: Option<u32> = serde_json::from_str(&js.json).ok();
-        if js != Some(INTERFACE_VERSION) {
-            return Err(RuntimeError::Js(interface_refusal(js)).into());
-        }
+        check_interface_version(rt.as_ref(), MODULE).await?;
         rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
             .await?;
         if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
@@ -4804,7 +4822,64 @@ mod interface_tests {
                 super::INTERFACE_VERSION
             )
         );
-        assert!(super::interface_refusal(None).contains("speaks interface no"));
+        assert_eq!(
+            super::interface_refusal(None),
+            format!(
+                "this JavaScript has no interface version, but PiDroid {}",
+                super::INTERFACE_VERSION
+            )
+        );
+    }
+
+    /// A throwing or missing `interfaceVersion()` is the interface refusal, not a raw JS error;
+    /// the right number passes, a wrong one names both versions.
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn throwing_or_missing_interface_version_is_refused() {
+        use crate::runtime::{AgentRuntime, HostTable, RuntimeHandle, RuntimeLimits, Trust};
+        let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+        let ok = format!(
+            "export function interfaceVersion() {{ return {}; }}",
+            super::INTERFACE_VERSION
+        );
+        let wrong = format!(
+            "export function interfaceVersion() {{ return {}; }}",
+            super::INTERFACE_VERSION + 1
+        );
+        let cases = [
+            ("ok", ok.as_str(), None),
+            (
+                "wrong",
+                wrong.as_str(),
+                Some(super::interface_refusal(Some(super::INTERFACE_VERSION + 1))),
+            ),
+            (
+                "throws",
+                "export function interfaceVersion() { throw new Error('boom'); }",
+                Some(super::interface_refusal(None)),
+            ),
+            (
+                "missing",
+                "export function other() { return 1; }",
+                Some(super::interface_refusal(None)),
+            ),
+            (
+                "text",
+                "export function interfaceVersion() { return 'x'; }",
+                Some(super::interface_refusal(None)),
+            ),
+        ];
+        for (name, source, want) in cases {
+            AgentRuntime::load_module(&rt, name, source.into(), Trust::Bundled)
+                .await
+                .unwrap();
+            let got = super::check_interface_version(&rt, name).await;
+            match want {
+                None => assert_eq!(got, Ok(()), "{name}"),
+                Some(text) => assert_eq!(got, Err(crate::runtime::RuntimeError::Js(text)), "{name}"),
+            }
+        }
+        rt.shutdown().await;
     }
 }
 

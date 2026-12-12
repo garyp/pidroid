@@ -19,6 +19,8 @@ use futures::FutureExt;
 pub use actor::RuntimeHandle;
 pub use cpu::ThreadCpuClock;
 #[cfg(feature = "engine")]
+pub use quickjs::{check_bytecode_header, compile_modules};
+#[cfg(feature = "engine")]
 pub use sandbox::QuickJsSandbox;
 pub use sandbox::{
     SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
@@ -146,9 +148,9 @@ pub enum Trust {
 /// What a module is loaded from.
 pub enum ModuleCode {
     Source(String),
-    /// QuickJS bytecode; QuickJS keeps pointing into it. The QuickJS runtime reads only the
-    /// bytecode `build.rs` embeds, under the name it was compiled as (see
-    /// [`AgentRuntime::load_bytecode`]).
+    /// QuickJS bytecode; QuickJS keeps pointing into it, hence `'static` (see
+    /// [`AgentRuntime::load_bytecode`], which leaks the bytes it is given). The QuickJS runtime
+    /// reads it only if it passes the header check and was compiled under the name it is loaded as.
     Bytecode(&'static [u8]),
 }
 
@@ -163,19 +165,43 @@ pub trait AgentRuntime: Send + Sync {
         source: String,
         trust: Trust,
     ) -> Result<(), RuntimeError>;
-    /// Loads an ES module from QuickJS bytecode written by this core's `rquickjs` (the agent
-    /// bundle, compiled in `build.rs`) and evaluates it like [`AgentRuntime::load_module`].
-    /// QuickJS keeps pointing into `bytecode`, hence `'static`. QuickJS does not verify
-    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::bundle::BUNDLE_BYTECODE`]
-    /// as `agent` and each [`crate::bundle::BUNDLE_CHUNKS`] entry under its own name, byte for
-    /// byte (the same guard covers bytecode a [`ModuleSource`] serves an import).
-    /// A load failure is an error; there is no fallback to source.
+    /// Loads an ES module from QuickJS bytecode written by this build's compiler
+    /// ([`AgentRuntime::compile_bundle`], or the bundle `build.rs` embeds) and evaluates it like
+    /// [`AgentRuntime::load_module`]. The bytes are leaked into a `'static` buffer that the
+    /// runtime keeps for its lifetime (QuickJS points into them; a child process frees them when
+    /// it exits). QuickJS does not verify bytecode: the runtime refuses bytes that cannot be this
+    /// build's (a short slice, another version byte) and bytecode compiled under another name than
+    /// `name` (QuickJS registers the compiled-in name), and nothing deeper can be checked, so the
+    /// bytes must come from this build's compiler. A load failure is an error; there is no
+    /// fallback to source.
     async fn load_bytecode(
         &self,
         name: &str,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: Trust,
     ) -> Result<(), RuntimeError>;
+    /// Loads the bytecode this runtime embeds under `name` (the agent bundle as `agent`, a chunk
+    /// under its manifest name) like [`AgentRuntime::load_bytecode`]. Transitional: it keeps the
+    /// current boot working until the core compiles and caches the bytecode itself (Phase 7
+    /// Task 8 removes it); a runtime with nothing embedded refuses.
+    async fn load_embedded_bytecode(&self, name: &str, _trust: Trust) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Js(format!(
+            "no embedded bytecode named {name}"
+        )))
+    }
+    /// Compiles PiDroid's JS to QuickJS bytecode, in the runtime's own process: `entry` as the
+    /// module `agent`, each of `modules` (name, source) under its own name (the manifest's
+    /// `chunks/<file>.mjs`). Returns `agent` first, then the modules in order. Every module is
+    /// compiled in a runtime of its own, with `strip_source` and little-endian, as `build.rs`
+    /// compiled the embedded bundle. The bytes load with [`AgentRuntime::load_bytecode`], here
+    /// or in a later process of the same build; a runtime that cannot compile refuses.
+    async fn compile_bundle(
+        &self,
+        _entry: &str,
+        _modules: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+        Err(RuntimeError::Js("this runtime cannot compile".into()))
+    }
     /// Calls export `export` of module `module`. `args.json` is a boundary-encoded JSON array,
     /// spread as arguments; the (awaited) return value comes back boundary-encoded.
     async fn call(
@@ -214,7 +240,7 @@ pub trait ModuleSource: Send + Sync {
     /// The name of module `name` as imported by the module named `base`.
     fn resolve(&self, base: &str, name: &str) -> Result<String, String>;
     /// The code of resolved module `name`: ES module source, or bytecode, which the runtime
-    /// admits only as [`AgentRuntime::load_bytecode`] does.
+    /// checks as [`AgentRuntime::load_bytecode`] does.
     fn load(&self, name: &str) -> Result<ModuleCode, String>;
 }
 
@@ -227,6 +253,11 @@ impl<M: ModuleSource + ?Sized> ModuleSource for Arc<M> {
         M::load(self, name)
     }
 }
+
+/// The fewest bytes a module's bytecode can have: the version byte and QuickJS's headers. A real
+/// module is far longer; the floor only refuses the obviously empty or cut-off before QuickJS
+/// reads it (and a compile answer too short to be one).
+pub const MIN_BYTECODE_BYTES: usize = 8;
 
 /// The module name the agent bundle's entry is loaded under.
 pub const AGENT_MODULE: &str = "agent";
@@ -247,7 +278,7 @@ pub const NOT_A_CHUNK: &str = "not an agent chunk";
 ///   refused too, so an extension module can neither be nor pass for a chunk.
 ///
 /// A chunk loads as its embedded bytecode (or, in a test-hooks source boot, its source); the
-/// runtime's bytecode guard then admits it only under its own name. Without the `engine` feature
+/// runtime's bytecode check then admits it only under its own name. Without the `engine` feature
 /// this library holds no bytecode: a chunk loads as empty bytecode, which a runtime child
 /// ([`crate::wire::WireModule::Bytecode`] names the chunk) replaces with its own embedded copy.
 ///

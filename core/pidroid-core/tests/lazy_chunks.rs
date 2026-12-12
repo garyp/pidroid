@@ -22,8 +22,8 @@ use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::models::AgentChoice;
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::runtime::{
-    AgentChunks, HostTable, ModuleCode, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
-    RuntimeLimits, Trust,
+    AgentChunks, AgentRuntime, HostTable, ModuleCode, ModuleSource, NoModules, RuntimeError,
+    RuntimeHandle, RuntimeLimits, Trust,
 };
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -289,10 +289,11 @@ impl ModuleSource for Swapped {
     }
 }
 
-/// QuickJS does not verify bytecode: only manifest bytecode loads, byte-identical and under its
-/// own name, whether loaded directly or through the module loader.
+/// QuickJS does not verify bytecode; the runtime refuses bytes that cannot be this build's and
+/// bytecode loaded under another name than it was compiled as, whether loaded directly or through
+/// the module loader.
 #[tokio::test]
-async fn bytecode_only_from_manifest() {
+async fn bytecode_checked_by_header_and_name() {
     assert!(
         BUNDLE_CHUNKS.len() >= 2,
         "the bundle has fewer than two chunks"
@@ -304,49 +305,64 @@ async fn bytecode_only_from_manifest() {
         other => panic!("{what}: {other:?}"),
     };
 
-    // Directly: a's bytes under b's name, under "agent", and bytes from nowhere.
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    // Directly: a's bytes under b's name, under "agent", and bytes from nowhere. QuickJS reads a
+    // module's imports before the name can be compared, so the runtime serves the chunks.
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HostTable::new(),
+        Arc::new(AgentChunks::new(NoModules)),
+    )
+    .unwrap();
     refused(
-        rt.load_bytecode(b, a_bytes, Trust::Bundled).await,
-        "own name",
+        AgentRuntime::load_bytecode(&rt, b, a_bytes.to_vec(), Trust::Bundled).await,
+        "cannot load as",
         "a chunk under another chunk's name",
     );
     refused(
-        rt.load_bytecode("agent", a_bytes, Trust::Bundled).await,
-        "own name",
+        AgentRuntime::load_bytecode(&rt, "agent", a_bytes.to_vec(), Trust::Bundled).await,
+        "cannot load as",
         "a chunk as agent",
     );
-    let copy: &'static [u8] = Box::leak(a_bytes.to_vec().into_boxed_slice());
-    let mut tampered = a_bytes.to_vec();
-    *tampered.last_mut().unwrap() ^= 1;
-    let tampered: &'static [u8] = Box::leak(tampered.into_boxed_slice());
     refused(
-        rt.load_bytecode(a, tampered, Trust::Bundled).await,
-        "only the embedded",
-        "altered bytes under the chunk's name",
-    );
-    refused(
-        rt.load_bytecode(a, b"not bytecode", Trust::Bundled).await,
-        "only the embedded",
+        AgentRuntime::load_bytecode(&rt, a, b"not bytecode".to_vec(), Trust::Bundled).await,
+        "not this build's QuickJS bytecode",
         "foreign bytes",
     );
     rt.shutdown().await;
 
-    // Through the loader: an import served a's bytes as b, and bytes from nowhere.
+    // Through the loader: an import served a chunk's bytes as another's name, and bytes from
+    // nowhere. The chunk is one with no imports of its own (it loads in a bare runtime under its
+    // own name), or the swapped import would import itself until the stack ran out.
+    let mut leaf = None;
+    for (name, bytes) in BUNDLE_CHUNKS {
+        let bare = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+        let loaded = AgentRuntime::load_bytecode(&bare, name, bytes.to_vec(), Trust::Bundled).await;
+        bare.shutdown().await;
+        if loaded.is_ok() {
+            leaf = Some((*name, *bytes));
+            break;
+        }
+    }
+    let (leaf_name, leaf_bytes) = leaf.expect("a chunk with no imports");
+    let other = BUNDLE_CHUNKS
+        .iter()
+        .map(|(n, _)| *n)
+        .find(|n| *n != leaf_name)
+        .unwrap();
     for (src, want) in [
         (
             Swapped {
-                as_name: b,
-                bytes: a_bytes,
+                as_name: other,
+                bytes: leaf_bytes,
             },
-            "own name",
+            "cannot load as",
         ),
         (
             Swapped {
                 as_name: a,
                 bytes: b"not bytecode",
             },
-            "only the embedded",
+            "not this build's QuickJS bytecode",
         ),
     ] {
         let rt = RuntimeHandle::spawn_with_modules(
@@ -363,19 +379,19 @@ async fn bytecode_only_from_manifest() {
         rt.shutdown().await;
     }
 
-    // An identical copy of a chunk's bytes, under its own name, is the same code: admitted (the
-    // guard compares bytes). It then links its own imports, which a bare runtime refuses.
+    // A copy of a chunk's bytes, under its own name, is the same code: it passes both checks. It
+    // then links its own imports, which a bare runtime refuses.
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         HostTable::new(),
         Arc::new(AgentChunks::new(NoModules)),
     )
     .unwrap();
-    match rt.load_bytecode(a, copy, Trust::Bundled).await {
+    match AgentRuntime::load_bytecode(&rt, a, a_bytes.to_vec(), Trust::Bundled).await {
         Ok(()) => {}
         Err(RuntimeError::Js(m)) => {
             assert!(
-                !m.contains("only the embedded") && !m.contains("own name"),
+                !m.contains("not this build's") && !m.contains("cannot load as"),
                 "{m}"
             )
         }

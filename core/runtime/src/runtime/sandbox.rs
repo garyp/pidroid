@@ -128,8 +128,12 @@ impl SandboxRuntime for QuickJsSandbox {
         .map_err(|e| SandboxError::Start(e.to_string()))?;
         let work = async {
             if load_bundle {
-                rt.load_bytecode(AGENT_MODULE, crate::bundle::BUNDLE_BYTECODE, Trust::Bundled)
-                    .await?;
+                rt.load_static_bytecode(
+                    AGENT_MODULE,
+                    crate::bundle::BUNDLE_BYTECODE,
+                    Trust::Bundled,
+                )
+                .await?;
             }
             let load = std::panic::AssertUnwindSafe(|| modules.load(&module));
             let code = std::panic::catch_unwind(load)

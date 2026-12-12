@@ -142,8 +142,9 @@ impl RuntimeHandle {
             .await
     }
 
-    /// Loads and evaluates a module from QuickJS bytecode (see [`AgentRuntime::load_bytecode`]).
-    pub async fn load_bytecode(
+    /// Loads and evaluates a module from `'static` QuickJS bytecode (see
+    /// [`AgentRuntime::load_bytecode`], which leaks its bytes and calls this).
+    pub async fn load_static_bytecode(
         &self,
         name: &str,
         bytecode: &'static [u8],
@@ -151,6 +152,28 @@ impl RuntimeHandle {
     ) -> Result<(), RuntimeError> {
         self.load_code(name, ModuleCode::Bytecode(bytecode), trust)
             .await
+    }
+
+    /// Checks `bytecode`'s header and leaks it into the `'static` slice the runtime keeps (see
+    /// [`AgentRuntime::load_bytecode`]); bytes that fail the check are not leaked.
+    pub fn leak_bytecode(bytecode: Vec<u8>) -> Result<&'static [u8], RuntimeError> {
+        super::quickjs::check_bytecode_header(&bytecode).map_err(RuntimeError::Js)?;
+        Ok(Box::leak(bytecode.into_boxed_slice()))
+    }
+
+    /// Compiles the bundle on a blocking thread (see [`AgentRuntime::compile_bundle`]); the
+    /// actor thread is not used, so a long compile does not hold up its pings.
+    pub async fn compile_bundle(
+        &self,
+        entry: &str,
+        modules: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+        let entry = entry.to_string();
+        let modules = modules.to_vec();
+        tokio::task::spawn_blocking(move || super::quickjs::compile_modules(&entry, &modules))
+            .await
+            .map_err(|e| RuntimeError::Js(format!("the compiler panicked: {e}")))?
+            .map_err(RuntimeError::Js)
     }
 
     /// Loads and evaluates a module from `code`, source or (guarded) bytecode.
@@ -218,10 +241,25 @@ impl AgentRuntime for RuntimeHandle {
     async fn load_bytecode(
         &self,
         name: &str,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        RuntimeHandle::load_bytecode(self, name, bytecode, trust).await
+        let bytecode = RuntimeHandle::leak_bytecode(bytecode)?;
+        RuntimeHandle::load_static_bytecode(self, name, bytecode, trust).await
+    }
+
+    async fn load_embedded_bytecode(&self, name: &str, trust: Trust) -> Result<(), RuntimeError> {
+        let bytes = crate::bundle::embedded_bytecode(name)
+            .ok_or_else(|| RuntimeError::Js(format!("no embedded bytecode named {name}")))?;
+        RuntimeHandle::load_static_bytecode(self, name, bytes, trust).await
+    }
+
+    async fn compile_bundle(
+        &self,
+        entry: &str,
+        modules: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+        RuntimeHandle::compile_bundle(self, entry, modules).await
     }
 
     async fn call(
