@@ -1,4 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/charts/chart_spec.dart';

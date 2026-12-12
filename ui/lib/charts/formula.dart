@@ -8,7 +8,7 @@ class FormulaError implements Exception {
   const FormulaError(this.message);
   final String message;
   @override
-  String toString() => 'FormulaError: $message';
+  String toString() => message;
 }
 
 /// A parsed formula. The grammar has no loops, so evaluating costs one visit per node of the
