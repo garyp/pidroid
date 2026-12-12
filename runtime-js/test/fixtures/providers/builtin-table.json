@@ -1,0 +1,333 @@
+[
+  {
+    "id": "ant-ling",
+    "name": "Ant Ling",
+    "origin": "https://api.ant-ling.com",
+    "env": "ANT_LING_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "origin": "https://api.anthropic.com",
+    "env": "ANTHROPIC_API_KEY",
+    "apis": [
+      "anthropic-messages"
+    ]
+  },
+  {
+    "id": "baseten",
+    "name": "Baseten",
+    "origin": "https://inference.baseten.co",
+    "env": "BASETEN_API_KEY",
+    "apis": [
+      "openai-completions",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "cerebras",
+    "name": "Cerebras",
+    "origin": "https://api.cerebras.ai",
+    "env": "CEREBRAS_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "origin": "https://api.deepseek.com",
+    "env": "DEEPSEEK_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "fireworks",
+    "name": "Fireworks",
+    "origin": "https://api.fireworks.ai",
+    "env": "FIREWORKS_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "google",
+    "name": "Google",
+    "origin": "https://generativelanguage.googleapis.com",
+    "env": "GEMINI_API_KEY",
+    "apis": [
+      "google-generative-ai"
+    ]
+  },
+  {
+    "id": "groq",
+    "name": "Groq",
+    "origin": "https://api.groq.com",
+    "env": "GROQ_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "huggingface",
+    "name": "Hugging Face",
+    "origin": "https://router.huggingface.co",
+    "env": "HF_TOKEN",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "kimi-coding",
+    "name": "Kimi For Coding",
+    "origin": "https://api.kimi.com",
+    "env": "KIMI_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "meta",
+    "name": "Meta",
+    "origin": "https://api.meta.ai",
+    "env": "META_API_KEY",
+    "apis": [
+      "openai-responses"
+    ]
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax",
+    "origin": "https://api.minimax.io",
+    "env": "MINIMAX_API_KEY",
+    "apis": [
+      "anthropic-messages"
+    ]
+  },
+  {
+    "id": "minimax-cn",
+    "name": "MiniMax CN",
+    "origin": "https://api.minimaxi.com",
+    "env": "MINIMAX_CN_API_KEY",
+    "apis": [
+      "anthropic-messages"
+    ]
+  },
+  {
+    "id": "mistral",
+    "name": "Mistral",
+    "origin": "https://api.mistral.ai",
+    "env": "MISTRAL_API_KEY",
+    "apis": [
+      "mistral-conversations"
+    ]
+  },
+  {
+    "id": "moonshotai",
+    "name": "Moonshot AI",
+    "origin": "https://api.moonshot.ai",
+    "env": "MOONSHOT_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "moonshotai-cn",
+    "name": "Moonshot AI CN",
+    "origin": "https://api.moonshot.cn",
+    "env": "MOONSHOT_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "nvidia",
+    "name": "NVIDIA",
+    "origin": "https://integrate.api.nvidia.com",
+    "env": "NVIDIA_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "origin": "https://api.openai.com",
+    "env": "OPENAI_API_KEY",
+    "apis": [
+      "openai-decisions",
+      "openai-responses"
+    ]
+  },
+  {
+    "id": "opencode-go",
+    "name": "OpenCode Go",
+    "origin": "https://opencode.ai",
+    "env": "OPENCODE_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "google-generative-ai",
+      "openai-completions",
+      "openai-responses",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode Zen",
+    "origin": "https://opencode.ai",
+    "env": "OPENCODE_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "google-generative-ai",
+      "openai-completions",
+      "openai-responses",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "origin": "https://openrouter.ai",
+    "env": "OPENROUTER_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "openai-completions",
+      "openrouter-chat-images",
+      "openrouter-images",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual",
+    "name": "Qwen Token Plan Individual",
+    "origin": "https://token-plan.maas.qwencloudapi.com",
+    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual-cn",
+    "name": "Qwen Token Plan Individual CN",
+    "origin": "https://token-plan.maas.qianwenaiapi.com",
+    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "qwen-token-plan",
+    "name": "Qwen Token Plan Team",
+    "origin": "https://token-plan.maas.qwencloudapi.com",
+    "env": "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "qwen-token-plan-cn",
+    "name": "Qwen Token Plan Team CN",
+    "origin": "https://token-plan.maas.qianwenaiapi.com",
+    "env": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "together",
+    "name": "Together",
+    "origin": "https://api.together.ai",
+    "env": "TOGETHER_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "typesafe",
+    "name": "TypeSafe",
+    "origin": "https://api.typesafe.ai",
+    "env": "TYPESAFE_API_KEY",
+    "apis": [
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "vercel-ai-gateway",
+    "name": "Vercel AI Gateway",
+    "origin": "https://ai-gateway.vercel.sh",
+    "env": "AI_GATEWAY_API_KEY",
+    "apis": [
+      "anthropic-messages",
+      "typesafe-system-one"
+    ]
+  },
+  {
+    "id": "xai",
+    "name": "xAI",
+    "origin": "https://api.x.ai",
+    "env": "XAI_API_KEY",
+    "apis": [
+      "openai-responses"
+    ]
+  },
+  {
+    "id": "xiaomi",
+    "name": "Xiaomi",
+    "origin": "https://api.xiaomimimo.com",
+    "env": "XIAOMI_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-ams",
+    "name": "Xiaomi Token Plan AMS",
+    "origin": "https://token-plan-ams.xiaomimimo.com",
+    "env": "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-cn",
+    "name": "Xiaomi Token Plan CN",
+    "origin": "https://token-plan-cn.xiaomimimo.com",
+    "env": "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-sgp",
+    "name": "Xiaomi Token Plan SGP",
+    "origin": "https://token-plan-sgp.xiaomimimo.com",
+    "env": "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "zai",
+    "name": "Z.AI",
+    "origin": "https://api.z.ai",
+    "env": "ZAI_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  },
+  {
+    "id": "zai-coding-cn",
+    "name": "Z.AI Coding CN",
+    "origin": "https://open.bigmodel.cn",
+    "env": "ZAI_CODING_CN_API_KEY",
+    "apis": [
+      "openai-completions"
+    ]
+  }
+]

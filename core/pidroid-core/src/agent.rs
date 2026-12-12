@@ -1,0 +1,4804 @@
+//! The headless agent: one runtime running the Pi harness bundle (`runtime-js/dist/agent/`: an
+//! entry and lazily loaded chunks, spec C24), with grant-checked egress and SQLite storage under a
+//! data directory.
+//!
+//! Model providers are the built-in table's rows ([`crate::providers`]); no row is special
+//! (C21). A provider's API key is the secret `provider-<id>` in the sealed [`SecretStore`]
+//! (store it with [`store_provider_key`] before [`Agent::start`]); JS sees only the
+//! `pidroid-secret:provider-<id>` placeholder, which [`Egress`] swaps for the key in one of the
+//! row's header slots, on the row's model route only. A row with a stored key, and every saved
+//! custom provider (`config/providers.json`), is reached through `model:<id>` on its route
+//! ([`crate::providers::registry::Registry`]); every other origin needs a `net:` grant. The agent
+//! starts only while some provider is usable (a built-in with a key, or a custom provider with a
+//! model and its key or none needed: plan 2g Decision 8), and the runtime registers every shipped
+//! built-in and saved custom provider ([`Registry::boot_providers`]). A secret changed through
+//! [`Agent::secrets`] applies to egress from its next hop (a fetch already under way may finish
+//! with the old value); [`Agent::apply_providers`] also tells the runtime (`setProviders`).
+//!
+//! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
+//! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
+//! back any open transaction) and egress (aborting in-flight requests), builds fresh ones over
+//! the same data directory and boots again, which recovers the interrupted work as a process
+//! restart would. Calls that were in flight get [`AgentError::RuntimeRestarted`].
+//!
+//! The agent's [`DataDir`] (and with it the directory's lock) stays open while the agent or
+//! any [`SqliteHost`] over it lives: every storage owner holds an `Arc` of it, so the lock is
+//! released only once the last connection owner is gone (after [`Agent::close`], a drop or a
+//! failed start), never while an old runtime can still write.
+//!
+//! The agent opens the trusted [`PolicyStore`] (`policy/policy.db`) once at start; storage and
+//! egress of every runtime record their audit events there. The store holds the data directory
+//! too, so a [`GrantAdmin`], [`ApprovalChannel`] or [`ModelBudget`] kept after the agent closes
+//! keeps the directory locked until it is dropped (a restore cannot swap `policy/` under it).
+//!
+//! The agent also opens the trusted [`SurfaceStore`] (`db/surfaces.db`, Home's pinned surfaces)
+//! once at start ([`Agent::surfaces`]); another stored version fails the start with
+//! [`AgentError::Surface`]. The runtime reaches it only through `pidroid:surface`: host function
+//! `surface_update` refreshes pinned data ([`SurfaceStore::update_data`]), and `surface_apply`,
+//! meant for the a2ui built-in, applies `render_ui`'s updates to pinned copies
+//! ([`SurfaceStore::apply_messages`]); both authorize `surface:write`, which is the boundary.
+//!
+//! Every request to an origin of a model route is counted and capped per local day by the
+//! [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
+//!
+//! Storage recovery (spec §7.4, see [`crate::diag`]): when Durable reports `storage_failed`, the
+//! agent is [`AgentState::Recovering`] and a background task rebuilds its parts as above after
+//! [`AgentConfig::storage_backoff`]`[attempt - 1]`. Calls made meanwhile wait for the outcome;
+//! once [`AgentState::Terminal`], every call fails with [`AgentError::Terminal`].
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tokio::sync::{watch, RwLock};
+
+use futures::FutureExt;
+
+use crate::anytype::{trusted_certs, AnytypeHook, AnytypeLink, AnytypeServer};
+use crate::app::{provider_check, UnavailableReason};
+use crate::broker::capability::Defaults;
+use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
+use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
+use crate::convert::{ChildRunner, Converter};
+use crate::datadir::{DataDir, DataDirError};
+use crate::device::{Device, DeviceHost, RateWindows};
+pub use crate::diag::AgentState;
+use crate::diag::Diag;
+use crate::egress::routes::EgressRoutes;
+use crate::egress::TokenSource;
+use crate::egress::{
+    is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
+};
+use crate::export::{self, ExportError, ExportSummary};
+use crate::ext::{
+    api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
+    TestError, TranspileCache, TranspileError,
+};
+use crate::gateway::ModelBudget;
+use crate::mcp::McpState;
+use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
+pub use crate::models::{ModelInfo, THINKING_LEVELS};
+use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
+use crate::providers::custom::{CustomProvider, CustomStore};
+use crate::providers::registry::Registry;
+use crate::providers::{builtin, builtin_binding};
+use crate::resources::install_resources;
+use crate::runtime::{
+    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode, RuntimeError,
+    RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
+};
+use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
+use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
+use crate::signin::refresh::Refresher;
+use crate::storage::SqliteHost;
+use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
+use crate::ui::api::types::{UiConversationMeta, UiTemplate};
+use crate::ui::conversation::{
+    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry,
+    FeedPage, UiPush, MAX_PUSH_ENTRIES,
+};
+use crate::vfs::{SharedFs, Vfs, WatchBackend};
+
+// The agent bundle, embedded by pidroid-runtime's `build.rs`: `DURABLE_VERSION`, the chunks' names
+// and `ENTRY_BYTECODE`, plus, with the engine in this library (`in-process-runtime`),
+// `BUNDLE_BYTECODE` and `BUNDLE_CHUNKS`, and with test hooks `BUNDLE` and `BUNDLE_CHUNK_SOURCES`.
+pub use pidroid_runtime::bundle::*;
+
+/// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
+pub const HARNESS_DB: &str = "harness.db";
+
+const MODULE: &str = "agent";
+/// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
+/// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
+/// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
+/// later, extensions included, can then reach the host except through the bundle's own modules,
+/// or set the lookup.
+const HOST_CHECK: (&str, &str) = (
+    "pidroid-host-check",
+    "export function gone() { return !(\"__host\" in globalThis) && !(\"__pidroidSetCallLookup\" in globalThis); }",
+);
+/// Test-hooks builds only: loaded before the bundle, it keeps the raw host table in a module
+/// binding that [`Agent::debug_eval`] probes import as `__host`. Never a global after boot.
+#[cfg(feature = "test-hooks")]
+const DEBUG_HOST: (&str, &str) = (
+    "pidroid-debug-host",
+    "export const host = globalThis.__host;",
+);
+/// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default [`AgentConfig::close_timeout`].
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for a fresh runtime to load the bundle and boot the harness.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest wait for one installed extension's load (its pin check and transpile, then its
+/// modules and `install` call: fix wave M1). Its CPU is capped by the normal slice; this catches
+/// a load that waits forever (a top-level `await` that never settles), which is treated like a
+/// trip.
+const EXT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Unattributed limit trips in a row (in runtimes with extensions loaded) after which runtimes
+/// are built without installed extensions (fix round 1, ruling 1).
+const MAX_UNATTRIBUTED_TRIPS: u32 = 2;
+/// The `ExtensionFailed` reason of a version that tripped a limit while loading.
+const TOO_MUCH_LOADING: &str = "it used too much time or memory while loading";
+/// The `ExtensionFailed` reason of a version that tripped a limit after loading.
+const TOO_MUCH_RUNNING: &str = "it used too much time or memory";
+/// Reason of a version turned off by a failed re-test (spec §7.7), followed by `: <case>:
+/// <error>` or `: <error>`.
+const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
+/// Load error (no notice) of an active version whose re-test could not run (fix wave M2),
+/// followed by ` (<why>)`; cleared once a re-test passes.
+const RETEST_UNAVAILABLE: &str = "its tests could not run yet; turn it off and on to retry";
+/// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
+const EXT_ERROR_CHARS: usize = 300;
+/// Default [`AgentConfig::storage_backoff`] (proposal).
+const STORAGE_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(16),
+];
+
+/// Stores `key` as built-in provider `provider_id`'s API key (the secret `provider-<id>`, bound
+/// to the row's origin and header slots) in the data directory `data_dir`, sealed by `cipher`.
+/// Takes the directory's lock, so it runs before [`Agent::start`] (or while no agent has
+/// `data_dir` open) and fails with [`AgentError::DataDirLocked`] otherwise. An id that is not a
+/// built-in row is [`AgentError::UnknownProvider`].
+pub fn store_provider_key(
+    data_dir: &Path,
+    cipher: Arc<dyn SecretCipher>,
+    provider_id: &str,
+    key: &str,
+) -> Result<(), AgentError> {
+    let binding = builtin(provider_id)
+        .and_then(builtin_binding)
+        .ok_or_else(|| AgentError::UnknownProvider(provider_id.to_string()))?;
+    let dir = Arc::new(DataDir::open(data_dir.to_path_buf())?);
+    let policy = PolicyStore::in_data_dir(dir.clone())?;
+    SecretStore::open(dir.secrets_file(), cipher, policy).set(binding, key)?;
+    Ok(())
+}
+
+/// The [`Registry`] as it is now: `settings`' saved custom providers and the credentials
+/// stored, as [`Registry::new`] counts them.
+fn current_registry(settings: &Settings) -> Result<Registry, AgentError> {
+    let customs = settings
+        .customs
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(Registry::new(customs, settings.secrets.list()?))
+}
+
+/// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress, its
+/// model routes and the broker's provider list.
+pub struct AgentSecrets<'a> {
+    store: &'a SecretStore,
+    live: &'a EgressSecrets,
+    routes: &'a EgressRoutes,
+    broker: &'a Broker,
+    /// The saved custom providers the routes are built from ([`Agent::apply_providers`]).
+    customs: &'a std::sync::RwLock<Vec<CustomProvider>>,
+}
+
+impl AgentSecrets<'_> {
+    /// Every binding with its credential's state, by name. Never values.
+    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialState)>, SecretError> {
+        self.store.list()
+    }
+
+    /// [`SecretStore::secret_values`]: the values the bug report must not hold. Never log it.
+    pub(crate) fn secret_values(&self) -> Result<Vec<(String, String)>, SecretError> {
+        self.store.secret_values()
+    }
+
+    /// The one entry `name`: its binding and credential (tokens included: never log it).
+    pub(crate) fn credential(
+        &self,
+        name: &str,
+    ) -> Result<Option<(SecretBinding, Credential)>, SecretError> {
+        self.store.credential(name)
+    }
+
+    /// [`SecretStore::set`], then refreshes egress.
+    pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError> {
+        let set = self.store.set(binding, value);
+        set.and(self.refresh())
+    }
+
+    /// [`SecretStore::set_on_local_network`], then refreshes egress.
+    pub fn set_on_local_network(
+        &self,
+        binding: SecretBinding,
+        value: &str,
+    ) -> Result<(), SecretError> {
+        let set = self.store.set_on_local_network(binding, value);
+        set.and(self.refresh())
+    }
+
+    /// [`SecretStore::put_credential`], then refreshes egress.
+    pub fn put_credential(
+        &self,
+        binding: SecretBinding,
+        credential: Credential,
+    ) -> Result<(), SecretError> {
+        let put = self.store.put_credential(binding, credential);
+        put.and(self.refresh())
+    }
+
+    /// Test-only: secret `name`'s opened value (an API key's key), `None` when absent. Opening it
+    /// proves the data key still unwraps (the update test, `mockSeedReadBack`).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_value(&self, name: &str) -> Result<Option<String>, SecretError> {
+        Ok(self
+            .store
+            .bindings_with_values()?
+            .into_iter()
+            .find(|(b, _)| b.name == name)
+            .map(|(_, v)| v))
+    }
+
+    /// [`SecretStore::remove`], then refreshes egress.
+    pub fn remove(&self, name: &str) -> Result<(), SecretError> {
+        let removed = self.store.remove(name);
+        removed.and(self.refresh())
+    }
+
+    /// Reloads egress's secrets from the store, and the model routes and the broker's provider
+    /// list from them and the saved custom providers (one [`Registry`], as [`Agent::start`]
+    /// builds them), while egress's secrets are locked, so concurrent refreshes apply in order.
+    /// On failure egress is left with no secrets, no routes and no providers (fail closed),
+    /// cleared under the same lock.
+    fn refresh(&self) -> Result<(), SecretError> {
+        self.live.replace_with(|| {
+            let read = self.store.bindings_with_values();
+            match &read {
+                Ok(_) => {
+                    let customs = self
+                        .customs
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    match self.store.list() {
+                        Ok(stored) => apply_registry(
+                            &Registry::new(customs, stored),
+                            self.routes,
+                            self.broker,
+                        ),
+                        Err(_) => {
+                            self.routes.replace(Vec::new());
+                            self.broker.set_model_providers(Vec::new());
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.routes.replace(Vec::new());
+                    self.broker.set_model_providers(Vec::new());
+                }
+            }
+            read
+        })
+    }
+}
+
+/// Replaces the model routes and the broker's provider list with `reg`'s (C16, Decision 3).
+fn apply_registry(reg: &Registry, routes: &EgressRoutes, broker: &Broker) {
+    routes.replace(reg.routes());
+    broker.set_model_providers(reg.routed());
+}
+
+/// [`Agent::secrets`] of `settings`.
+fn agent_secrets(settings: &Settings) -> AgentSecrets<'_> {
+    AgentSecrets {
+        store: &settings.secrets,
+        live: &settings.egress_secrets,
+        routes: &settings.model_routes,
+        broker: &settings.broker,
+        customs: &settings.customs,
+    }
+}
+
+/// What the sign-in refresher's `on_change` reaches: the agent's settings, set once the agent
+/// exists, held weakly so a refresh that outlives the agent (F3) changes nothing.
+type AgentRef = Weak<Settings>;
+
+/// The refresher's `on_change`: a renewed or expired sign-in was stored. Egress's secrets, the
+/// model routes and the broker's provider list are reloaded at once, as
+/// [`AgentSecrets::refresh`] does after any credential change. The runtime's provider list is
+/// marked out of date, so it is sent again (an expired sign-in's provider and placeholder leave
+/// it) before the runtime next admits input or chooses a model ([`Agent::sync_providers`]), not
+/// in the middle of a run: Durable retries the refused request, and each retry is refused
+/// `sign_in_expired` (or `sign_in_refresh_failed`) by egress, so the run ends with that reason
+/// rather than `Provider is not configured`. A 401 from a model API never comes here (C15).
+fn credentials_changed(
+    agent: Arc<std::sync::OnceLock<AgentRef>>,
+    core: tokio::runtime::Handle,
+) -> Arc<dyn Fn() + Send + Sync> {
+    Arc::new(move || {
+        let Some(settings) = agent.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Err(e) = agent_secrets(&settings).refresh() {
+            log::error!(target: "pidroid::agent", "reloading secrets after a sign-in renewal: {e}");
+        }
+        let settings = Arc::downgrade(&settings);
+        core.spawn(async move {
+            if let Some(settings) = settings.upgrade() {
+                *settings.providers_stale.lock().await = true;
+            }
+        });
+    })
+}
+
+#[derive(Clone)]
+pub struct AgentConfig {
+    /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
+    pub data_dir: PathBuf,
+    /// What Rust knows of the configured MCP servers (plan 2e): an [`crate::app::App`] shares
+    /// its own with every agent it starts. Each start sets its endpoints from
+    /// `config/mcp.json` and points its read-only defaults at the agent's broker; egress
+    /// checks every request to an endpoint against it.
+    pub mcp: Arc<McpState>,
+    /// The Anytype server's link (Anytype phase): an [`crate::app::App`] shares its own with
+    /// every agent it starts. It must install into [`Self::mcp`] (built over the same
+    /// `Arc<McpState>`). Each start configures it from `config/mcp.json`; each runtime boot
+    /// attaches it (a no-op while attached, preflight F5); only [`Agent::close`] and dropping the
+    /// agent detach it (unbind, drop the key). Default: a link with no bridge (desktop), which
+    /// finds nothing installed.
+    pub anytype: Arc<AnytypeLink>,
+    /// Opens the sealed secrets in `keys/secrets.sealed`.
+    pub cipher: Arc<dyn SecretCipher>,
+    /// Test-only: `(real origin, loopback origin)` pairs; requests for the real origin really
+    /// go to the loopback one, after every policy check. Needs the `test-hooks` feature;
+    /// without it `start` fails with [`AgentError::OriginRewriteUnsupported`].
+    pub origin_rewrites: Vec<(String, String)>,
+    pub limits: RuntimeLimits,
+    /// Base delay of the harness's retry backoff in ms. `None` keeps Durable's default; tests set
+    /// a small value so retried 429/529 responses do not slow them down.
+    pub retry_base_delay_ms: Option<u32>,
+    /// Makes the agent's runtimes (one at start, one after each discard). Default: each in a
+    /// `pidroid-runtime` child process beside the current executable ([`RemoteFactory`] over
+    /// [`DesktopSpawner::beside_current_exe`], Part B, Phase 4 Task 12); Android sets its
+    /// isolated `RuntimeService`. Tests may run them in process (`runtime::QuickJsFactory`, with
+    /// `in-process-runtime`). A runtime that cannot start fails the start or restart, and nothing
+    /// falls back to another factory.
+    pub runtime_factory: Arc<dyn RuntimeFactory>,
+    /// Wall time and the local day, shared by the broker and the model budget.
+    pub clock: Arc<dyn Clock>,
+    /// How long storage recovery waits before each of its attempts (default 1 s, 4 s, 16 s).
+    pub storage_backoff: [Duration; 3],
+    /// How long [`Agent::close`] waits for the harness to close before it stops the runtime
+    /// anyway and returns [`AgentError::CloseTimeout`] (default 10 s).
+    ///
+    /// It bounds the harness close only: a restart in flight is waited for first, and the
+    /// runtime and egress shutdowns that follow keep their own 10 s limits each, so a close can
+    /// take longer (a restore kills the process anyway, owner ruling O12).
+    pub close_timeout: Duration,
+    /// The provider of `/shared` (the user's picked document trees); `None` (the default)
+    /// leaves `/shared` out of the VFS.
+    pub shared: Option<Arc<dyn SharedFs>>,
+    /// Where untrusted content is converted ([`crate::convert`]: `web_fetch`'s HTML to text,
+    /// `image_prepare`); default: a child process running `pidroid-convert` from next to the
+    /// current executable ([`ChildRunner::beside_current_exe`]). Android passes its isolated
+    /// service.
+    pub converter: Arc<dyn Converter>,
+    /// Where codemode scripts run ([`crate::codemode`]): each in a fresh child process; default
+    /// a `pidroid-codemode` child from next to the current executable
+    /// ([`ChildSpawner::beside_current_exe`]). Android passes its isolated `CodemodeService`.
+    pub codemode_spawner: Arc<dyn CodemodeSpawner>,
+    /// Where extensions' tests run ([`ExtTests`]): each sandbox job in a fresh child process;
+    /// default a `pidroid-runtime` child from next to the current executable
+    /// ([`ProcessSandbox`] over [`DesktopSpawner::beside_current_exe`]). Android passes its
+    /// isolated runtime service (Task 7).
+    pub sandbox: Arc<dyn SandboxRuntime>,
+    /// The device sources of `pidroid:device` ([`crate::device`]): Android passes its
+    /// `HostBridge`; `None` (the default) makes every `device_call` and `device_read` fail
+    /// `unsupported`.
+    pub device: Option<Arc<dyn Device>>,
+    /// The device sources' rolling hour windows (P26): an [`crate::app::App`] shares its config's
+    /// with every agent it starts, so stopping and starting the agent resets no window. Default:
+    /// empty windows.
+    pub rate_windows: Arc<RateWindows>,
+    /// The conversation the runtime shows at boot (the UI's last selection); `None`, root's, or
+    /// one that is not listed: the most recently updated listed conversation, or a new one when
+    /// none is listed (never root, plan 2a Task 0).
+    pub conversation: Option<String>,
+    /// The app's cache directory, where surface media are staged (`<cache>/media/`,
+    /// [`crate::media`]). Default: the process's temporary directory (1b points `TMPDIR` at
+    /// the app cache on Android, which passes `cacheDir`; tests a temporary directory).
+    pub cache_dir: PathBuf,
+    /// Test-only: the media cache's cap in bytes instead of [`crate::media::CACHE_BYTES`].
+    #[cfg(feature = "test-hooks")]
+    pub debug_media_cache_bytes: Option<u64>,
+    /// Test-only: the working directory of the conversations the runtime creates (default
+    /// `/workspace`), the first one included on a fresh data directory.
+    #[cfg(feature = "test-hooks")]
+    pub debug_cwd: Option<String>,
+    /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
+    #[cfg(feature = "test-hooks")]
+    pub debug_watch_polling: bool,
+    /// Test-only: boot from [`BUNDLE`] (source) instead of [`BUNDLE_BYTECODE`].
+    #[cfg(feature = "test-hooks")]
+    pub debug_boot_from_source: bool,
+    /// Test-only: the UI feed's window holds `min` to `2 * min` entries (Durable's default:
+    /// 50 to 100).
+    #[cfg(feature = "test-hooks")]
+    pub debug_ui_window_min: Option<u32>,
+    /// Test-only: how often the runtime re-checks whether it waits only on the user while
+    /// work is active, instead of `WAKE_RECHECK_MS` (15 s, `runtime-js/src/wake.ts`).
+    #[cfg(feature = "test-hooks")]
+    pub debug_wake_recheck_ms: Option<u32>,
+    /// Test-only: the runtime also installs its debug tools (`debug_image`: a VFS image file
+    /// as an unfitted image block, for the `fit-images` extension's test; `debug_count`: appends
+    /// a line to `/workspace/debug-count.txt` and returns its line count, for codemode's tests).
+    #[cfg(feature = "test-hooks")]
+    pub debug_tools: bool,
+    /// Test-only: the `mcp-http` built-in connects to no configured MCP server (`startMcp` is
+    /// not called), so a test of egress alone sees only its own requests.
+    #[cfg(feature = "test-hooks")]
+    pub debug_mcp_off: bool,
+    /// Test-only: codemode's interrupt budget instead of [`wire::CODEMODE_INTERRUPT_BUDGET`].
+    /// The VM's fingerprint names it, so a script started under another budget cannot resume.
+    #[cfg(feature = "test-hooks")]
+    pub codemode_budget: Option<u64>,
+    /// Test-only: host -> address pairs the egress's SSRF resolver answers instead of a real
+    /// lookup ([`EgressConfig::dns_overrides`]), so a test can point a name at a private
+    /// address.
+    #[cfg(feature = "test-hooks")]
+    pub debug_dns_overrides: Vec<(String, std::net::IpAddr)>,
+    /// Test-only: how long a version may load before it is turned off, instead of
+    /// [`EXT_LOAD_TIMEOUT`] (30 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_load_timeout: Option<Duration>,
+    /// Test-only: the agent's [`ExtTests`] runs each wait at this gate once they hold the
+    /// permit ([`ExtTests::debug_hold`]), from the start on.
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_tests_hold: Option<BootGate>,
+    /// Test-only: the wall cap of the agent's [`ExtTests`] runs, instead of 30 s.
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_tests_wall: Option<Duration>,
+    /// Test-only: unpack the bundled resources without syncing every file to disk (the sync
+    /// costs about a second per start). `false` by default, the shipped behavior, so the debug
+    /// APK (built with `test-hooks`) still fsyncs on device; the desktop tests' helpers
+    /// (`tests/common`) set it.
+    #[cfg(feature = "test-hooks")]
+    pub debug_skip_resources_sync: bool,
+    /// Test-only: an image download's deadline instead of [`crate::media::IMAGE_FETCH_TIMEOUT`] (30 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_image_fetch_timeout: Option<Duration>,
+    /// The sign-in HTTP client the refresher posts through ([`crate::signin::refresh`]): an
+    /// [`crate::app::App`] hands its own (F3). `None`: the agent builds one at start.
+    pub auth_http: Option<Arc<crate::egress::auth_http::AuthHttp>>,
+    /// The runtime each sign-in refresh runs on, so it outlives the agent's egress (F3): an
+    /// [`crate::app::App`] hands its core runtime's. `None`: the runtime [`Agent::start`] runs
+    /// on.
+    pub core_runtime: Option<tokio::runtime::Handle>,
+    /// Test-only: the converter's deadline for a model image instead of
+    /// [`crate::images::PREPARE_TIMEOUT`] (10 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_prepare_timeout: Option<Duration>,
+    /// Test-only: the converter's deadline for HTML to text instead of
+    /// [`crate::html_text::CONVERT_TIMEOUT`] (3 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_convert_timeout: Option<Duration>,
+    /// Test-only: a codemode script's compute limit in ms instead of
+    /// [`wire::CODEMODE_COMPUTE_MS`] (10 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_codemode_compute_ms: Option<u64>,
+}
+
+impl AgentConfig {
+    /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
+    /// and runtimes in child processes.
+    pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
+        let mcp: Arc<McpState> = Arc::default();
+        Self {
+            data_dir,
+            anytype: AnytypeLink::new(None, mcp.clone(), trusted_certs(None)),
+            mcp,
+            cipher,
+            origin_rewrites: Vec::new(),
+            limits: RuntimeLimits::default(),
+            retry_base_delay_ms: None,
+            runtime_factory: Arc::new(RemoteFactory::new(Arc::new(
+                DesktopSpawner::beside_current_exe(),
+            ))),
+            clock: Arc::new(SystemClock),
+            storage_backoff: STORAGE_BACKOFF,
+            close_timeout: CLOSE_TIMEOUT,
+            shared: None,
+            converter: Arc::new(ChildRunner::beside_current_exe()),
+            codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
+            sandbox: Arc::new(ProcessSandbox::new(Arc::new(
+                DesktopSpawner::beside_current_exe(),
+            ))),
+            device: None,
+            rate_windows: Arc::default(),
+            conversation: None,
+            cache_dir: std::env::temp_dir(),
+            auth_http: None,
+            core_runtime: None,
+            #[cfg(feature = "test-hooks")]
+            debug_media_cache_bytes: None,
+            #[cfg(feature = "test-hooks")]
+            debug_cwd: None,
+            #[cfg(feature = "test-hooks")]
+            debug_watch_polling: false,
+            #[cfg(feature = "test-hooks")]
+            debug_boot_from_source: false,
+            #[cfg(feature = "test-hooks")]
+            debug_ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            debug_wake_recheck_ms: None,
+            #[cfg(feature = "test-hooks")]
+            debug_tools: false,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_off: false,
+            #[cfg(feature = "test-hooks")]
+            codemode_budget: None,
+            #[cfg(feature = "test-hooks")]
+            debug_dns_overrides: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            debug_ext_load_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_ext_tests_hold: None,
+            #[cfg(feature = "test-hooks")]
+            debug_ext_tests_wall: None,
+            #[cfg(feature = "test-hooks")]
+            debug_skip_resources_sync: false,
+            #[cfg(feature = "test-hooks")]
+            debug_image_fetch_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_prepare_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_convert_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_codemode_compute_ms: None,
+        }
+    }
+}
+
+/// How [`Agent::submit`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitOutcome {
+    /// The submission settled with an answer.
+    Answered,
+    /// The turn is parked: nothing can run until a signal arrives (an approval answer) or a
+    /// sleep more than 2 minutes away comes due. Answer it, then [`Agent::resume`].
+    Parked,
+    /// A surface's message became no turn ([`Agent::submit_ui_message`]).
+    Dropped,
+}
+
+/// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
+/// earliest sleep (epoch ms), if any.
+///
+/// While every live task waits only on the user (plan 2c Task 7, owner answer 2: an approval
+/// card, a call parked at its gate, a script awaiting such calls), the runtime reports it
+/// inactive (`runtime-js/src/wake.ts` `reportedWake`) with `waiting_on_user` set, so the plan
+/// lets the process stop. `suspendable` adds that no replay-unsafe call is running, so `App`
+/// may close the agent cleanly ([`crate::app`] "Waiting on the user").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeState {
+    pub active: bool,
+    pub at_ms: Option<u64>,
+    pub waiting_on_user: bool,
+    pub suspendable: bool,
+}
+
+impl WakeState {
+    /// Nothing runs and no sleep is due: the value before any report.
+    pub const IDLE: Self = Self {
+        active: false,
+        at_ms: None,
+        waiting_on_user: false,
+        suspendable: false,
+    };
+
+    /// From the runtime's `{active, at, waitingOnUser?, suspendable?}` (`at`: epoch ms, or
+    /// `null` or absent; the flags default to `false`, and `suspendable` needs
+    /// `waitingOnUser`).
+    fn from_js(v: &Value) -> Option<Self> {
+        let at_ms = match &v["at"] {
+            Value::Null => None,
+            at => Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64),
+        };
+        let flag = |k: &str| match &v[k] {
+            Value::Null => Some(false),
+            f => f.as_bool(),
+        };
+        let waiting_on_user = flag("waitingOnUser")?;
+        Some(Self {
+            active: v["active"].as_bool()?,
+            at_ms,
+            waiting_on_user,
+            suspendable: waiting_on_user && flag("suspendable")?,
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AgentError {
+    /// No provider has an API key stored (C14: status `missing_key`, "no provider is set up").
+    #[error("no model provider has a key stored")]
+    MissingSecret,
+    /// Not a built-in provider's id.
+    #[error("unknown provider {0}")]
+    UnknownProvider(String),
+    #[error(transparent)]
+    Secret(#[from] SecretError),
+    /// The backup before a Pi Durable upgrade failed or was refused ([`crate::backup`]): too
+    /// little space, or data from a newer version. The agent does not start; the text is the
+    /// user's.
+    #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
+    /// An origin rewrite was asked for, but this build lacks the `test-hooks` feature, so the
+    /// request would silently go to the real origin instead.
+    #[error("origin rewrites need a build with the test-hooks feature")]
+    OriginRewriteUnsupported,
+    /// The origin rewrite target is not loopback (`127.0.0.1`, `::1` or `localhost`); the
+    /// real key would be sent there.
+    #[error("origin rewrite target must be loopback (127.0.0.1, ::1 or localhost): {0}")]
+    OriginRewriteNotLoopback(String),
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+    /// The runtime was discarded and a fresh one booted while this call was in flight.
+    /// Interrupted work is recovered; call [`Agent::resume`] to finish it.
+    #[error("the runtime was restarted while this call was in flight")]
+    RuntimeRestarted,
+    /// A discarded runtime could not be replaced; the next call tries again.
+    #[error("runtime restart failed: {0}")]
+    RestartFailed(String),
+    #[error("unexpected result from the runtime: {0}")]
+    BadResult(String),
+    /// Another agent (in this process or another) has the data directory open.
+    #[error("data directory is locked")]
+    DataDirLocked,
+    #[error("io: {0}")]
+    Io(String),
+    /// The no-fallback checks Rust runs refuse the model (spec "No silent fallback", checks
+    /// 0–2): `default` when a new conversation would start from the stored default, else the
+    /// conversation's. [`crate::app::AppError::ModelUnavailable`] for the UI.
+    #[error("ModelUnavailable ({reason:?}): {model_id}")]
+    ModelUnavailable {
+        model_id: String,
+        default: bool,
+        reason: UnavailableReason,
+    },
+    /// `policy.db` could not be opened.
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+    /// [`Agent::close`]: the harness did not close in time.
+    #[error("close timed out: {0}")]
+    CloseTimeout(String),
+    /// Storage could not be recovered ([`AgentState::Terminal`]); start a new agent.
+    #[error("storage is unrecoverable: {0}")]
+    Terminal(String),
+    /// `surfaces.db` could not be opened (another version, say).
+    #[error(transparent)]
+    Surface(#[from] SurfaceError),
+    /// The extension store could not be opened.
+    #[error(transparent)]
+    Extension(#[from] ExtError),
+    /// The skills' review record (`config/skills.json`) could not be opened (another version,
+    /// say: clear PiDroid's storage).
+    #[error(transparent)]
+    Skills(#[from] crate::skills::SkillsError),
+    /// `config/mcp.json` could not be read (another version, say).
+    #[error(transparent)]
+    Mcp(#[from] crate::mcp::McpError),
+    /// `config/providers.json` could not be read (another version, say).
+    #[error(transparent)]
+    Providers(#[from] crate::providers::custom::ProvidersError),
+    /// A submission's prompt template was refused (plan 2f Task 2): a name that is no template
+    /// name, one the runtime did not find, or an expansion over 256 KiB.
+    #[error(transparent)]
+    Templates(#[from] crate::templates::TemplatesError),
+}
+
+impl From<DataDirError> for AgentError {
+    fn from(e: DataDirError) -> Self {
+        match e {
+            DataDirError::Locked => Self::DataDirLocked,
+            DataDirError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
+/// What [`Agent`] needs to build its parts again.
+struct Settings {
+    /// The trusted policy store; the audit sink of every runtime's storage and egress. It holds
+    /// the data directory too, so the lock outlives every handle on it (a [`GrantAdmin`],
+    /// [`ApprovalChannel`] or [`ModelBudget`] kept after [`Agent::close`]).
+    policy: Arc<PolicyStore>,
+    /// The report ring and storage state; told each commit of every runtime's storage.
+    diag: Arc<Diag>,
+    /// The capability broker over `policy`; shared by every runtime's host functions.
+    broker: Arc<Broker>,
+    /// The MCP endpoints and observed tools, shared with every egress this agent builds.
+    mcp: Arc<McpState>,
+    /// The Anytype server's link, attached at the first boot and detached at close or drop.
+    anytype: Arc<AnytypeLink>,
+    /// What the link tells this agent ([`AgentAnytypeHook`]).
+    anytype_hook: Arc<AgentAnytypeHook>,
+    /// The model budget over `policy`; shared by every runtime's egress.
+    budget: Arc<ModelBudget>,
+    /// The sealed secrets in `policy`, shared with the sign-in refresher (its one write lock).
+    secrets: Arc<SecretStore>,
+    /// Gives egress each sign-in's access token, renewed before it expires (C5);
+    /// [`Agent::close`] waits for its refreshes in flight.
+    tokens: Arc<Refresher>,
+    /// Home's pinned surfaces (`db/surfaces.db`), the store's one read-write connection.
+    /// Declared before `data_dir`, so it closes before the lock is released. Shared with the
+    /// `surface_update` host function of every runtime.
+    surfaces: Arc<SurfaceStore>,
+    /// Wall time, for the surfaces' `updated_ms`.
+    clock: Arc<dyn Clock>,
+    /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
+    /// through [`Agent::secrets`].
+    egress_secrets: EgressSecrets,
+    /// The model routes every runtime's egress applies.
+    model_routes: EgressRoutes,
+    /// The saved custom providers the routes and the broker's list are built from; replaced by
+    /// [`Agent::apply_providers`].
+    customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
+    /// Held while the runtime is sent its provider list ([`Agent::apply_providers`],
+    /// [`Agent::sync_providers`]), so the list read last is the one sent last. `true` while the
+    /// runtime's list is out of date: its last `setProviders` failed.
+    providers_stale: tokio::sync::Mutex<bool>,
+    /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
+    /// clone too, so its lock outlives the agent until the last of them is gone.
+    data_dir: Arc<DataDir>,
+    origin_rewrites: Vec<(String, String)>,
+    limits: RuntimeLimits,
+    retry_base_delay_ms: Option<u32>,
+    runtime_factory: Arc<dyn RuntimeFactory>,
+    storage_backoff: [Duration; 3],
+    close_timeout: Duration,
+    /// The latest wake the runtime reported (`wake_changed`) or [`Agent::resume`] returned.
+    /// A hint from the untrusted runtime: it only steers scheduling.
+    wake: Arc<watch::Sender<WakeState>>,
+    /// Set while `App`'s awake cap pauses the work ([`Agent::set_scheduling_paused`]); every
+    /// runtime boots with it, so a restarted runtime stays paused.
+    scheduling_paused: std::sync::atomic::AtomicBool,
+    /// Test-only: each boot waits for this gate after reading `scheduling_paused`
+    /// ([`Agent::debug_hold_boot`]).
+    #[cfg(feature = "test-hooks")]
+    debug_hold_boot: std::sync::Mutex<Option<BootGate>>,
+    /// Test-only: the next [`Agent::set_scheduling_paused`] stores the flag, then fails with
+    /// [`AgentError::RuntimeRestarted`] without reaching the runtime.
+    #[cfg(feature = "test-hooks")]
+    debug_lose_set_paused: std::sync::atomic::AtomicBool,
+    /// The latest `ui_conversation` push, parsed and capped ([`Agent::ui_window`]). From the
+    /// untrusted runtime: it only feeds the conversation view.
+    ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
+    /// The UI feed's window minimum; `None` keeps Durable's default.
+    ui_window_min: Option<u32>,
+    /// The runtime's waiting re-check period; `None` keeps its default (test-only).
+    wake_recheck_ms: Option<u32>,
+    /// Test-only ([`AgentConfig::debug_tools`]): the runtime installs its debug tools.
+    debug_tools: bool,
+    /// Test-only ([`AgentConfig::debug_mcp_off`]): the runtime connects to no MCP server.
+    debug_mcp_off: bool,
+    /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
+    /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
+    conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
+    /// The conversation the runtime shows: the one each boot reported, then each
+    /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
+    selected: std::sync::Mutex<Option<String>>,
+    /// Conversations whose Stop discards the runtime ([`Agent::stop_turn`]), each with the
+    /// generation discarded: the runtime that replaces that generation, whoever restarts it,
+    /// aborts their work before anything else calls it ([`rebuild`]), so the run the discarded
+    /// child never aborted is not resumed. [`rebuild`] drops entries of any other generation,
+    /// so none outlives its restart.
+    stopped: std::sync::Mutex<Vec<(u64, String)>>,
+    /// The working directory of new conversations; `None` keeps the runtime's default.
+    cwd: Option<String>,
+    watch_backend: WatchBackend,
+    /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
+    #[cfg(feature = "test-hooks")]
+    boot_from_source: bool,
+    /// Test-only: the egress's DNS overrides.
+    #[cfg(feature = "test-hooks")]
+    dns_overrides: Vec<(String, std::net::IpAddr)>,
+    /// How long a version may load ([`EXT_LOAD_TIMEOUT`]; tests shorten it).
+    ext_load_timeout: Duration,
+    shared: Option<Arc<dyn SharedFs>>,
+    /// The converter of every runtime's `html_text` and `image_prepare`.
+    converter: Arc<dyn Converter>,
+    /// Starts the codemode children of every runtime's `codemode_*` host functions.
+    codemode_spawner: Arc<dyn CodemodeSpawner>,
+    /// The codemode VMs' caps: the defaults, or a test's interrupt budget.
+    codemode_limits: wire::VmLimits,
+    /// A codemode script's compute limit in ms ([`wire::CODEMODE_COMPUTE_MS`]).
+    codemode_compute_ms: u64,
+    /// The converter's deadline for a model image ([`crate::images::PREPARE_TIMEOUT`]).
+    prepare_timeout: Duration,
+    /// The converter's deadline for HTML to text ([`crate::html_text::CONVERT_TIMEOUT`]).
+    convert_timeout: Duration,
+    /// The platform's device sources, for every runtime's `device_call` and `device_read`.
+    device: Option<Arc<dyn Device>>,
+    /// The device sources' rate windows, kept across runtime and agent restarts (P26).
+    rate_windows: Arc<RateWindows>,
+    /// Surface media staging ([`crate::media`]): its cache, cap and slots.
+    media: crate::media::MediaCache,
+    /// The installed extensions: the data directory's one store (its start-up sweep ran when
+    /// the agent opened it).
+    extensions: Arc<ExtensionStore>,
+    /// The skills' review record and Settings view ([`crate::skills`]).
+    skills: Arc<crate::skills::Skills>,
+    /// Installed extensions' files as JS (`cache/ext-js`), transpiled by `converter`.
+    transpile: Arc<TranspileCache>,
+    /// Runs extensions' tests in the sandbox, over `transpile`.
+    tests: Arc<ExtTests>,
+    /// The extension names `pidroid:*` host functions accept: the built-ins and those the
+    /// current runtime loaded.
+    known: KnownExtensions,
+    /// Why the extension store's start-up sweep failed, if it did: then no extension loads.
+    extensions_unreadable: Option<String>,
+    /// Whether the notice saying extensions were not loaded (unreadable, or skipped after
+    /// unattributed trips) was added already.
+    extensions_skipped_noticed: std::sync::atomic::AtomicBool,
+    /// The versions this agent turned off, skipped by every later load even if turning them
+    /// off in the store failed.
+    turned_off: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Serializes [`Agent::activate`] and [`Agent::deactivate`].
+    activation: tokio::sync::Mutex<()>,
+    /// `<name>@<version>` while [`Agent::activate`] loads that (inactive) version: a limit trip
+    /// it causes is blamed on it ([`note_trip`]), and the active version stays.
+    activating: std::sync::Mutex<Option<String>>,
+    /// Limit trips in a row that named no extension, in runtimes that had extensions loaded,
+    /// with no successful call in between ([`note_trip`]).
+    unattributed_trips: std::sync::atomic::AtomicU32,
+    /// Set after [`MAX_UNATTRIBUTED_TRIPS`] of them: runtimes are built without installed
+    /// extensions until the agent is started again (the store is unchanged).
+    skip_extensions: std::sync::atomic::AtomicBool,
+    /// The generation of the parts in place, sent after each restart, so [`watch_deaths`]
+    /// moves on to the new runtime.
+    generations: watch::Sender<u64>,
+    /// Test-only: how many runtimes this agent booted ([`Agent::debug_boots`]).
+    #[cfg(feature = "test-hooks")]
+    boots: std::sync::atomic::AtomicU32,
+}
+
+/// One runtime and the host services it uses.
+struct Parts {
+    rt: Arc<dyn AgentRuntime>,
+    /// The host functions `rt` was spawned with (emptied by [`close_parts`], since they own
+    /// `sqlite` and `egress`).
+    host: HostTable,
+    /// `None` once closed by a restart that then failed.
+    sqlite: Option<Arc<SqliteHost>>,
+    egress: Option<Arc<Egress>>,
+    /// The VFS whose readers [`close_parts`] closes.
+    vfs: Arc<Vfs>,
+    /// The broker whose waiting host calls [`close_parts`] releases.
+    broker: Arc<Broker>,
+    /// The runtime's module source: the bundle's chunks and the installed extensions it loaded.
+    modules: Arc<AgentChunks<ExtModules>>,
+    /// Bumped by every restart, so concurrent failures restart only once.
+    generation: u64,
+    /// How long the restart that built these parts took (from poison to booted).
+    restart_took: Option<Duration>,
+}
+
+/// Test-only: [`Agent::debug_hold_boot`]'s pair of gates.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Default)]
+pub struct BootGate {
+    pub reached: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
+}
+
+/// A booted harness with its conversations on the provider's model (Durable's root is hidden:
+/// never listed, selected or submitted to).
+pub struct Agent {
+    settings: Arc<Settings>,
+    /// In an `Arc` so a restart task can own the write guard (see [`restart`]).
+    parts: Arc<RwLock<Parts>>,
+    /// The storage recovery task (see [`recover`]), aborted when the agent closes or drops.
+    recovery: tokio::task::JoinHandle<()>,
+    /// The re-test pass (see [`retest_pass`]), aborted when the agent closes or drops.
+    retests: tokio::task::JoinHandle<()>,
+    /// Tells the runtime which tasks wait on a card ([`push_waiting`]), aborted when the agent
+    /// closes or drops.
+    waiting: tokio::task::JoinHandle<()>,
+    /// Restarts a runtime that died while nothing called it ([`watch_deaths`]), aborted when
+    /// the agent closes or drops.
+    deaths: tokio::task::JoinHandle<()>,
+    /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
+    /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
+    turns: watch::Sender<std::collections::HashMap<String, usize>>,
+    /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
+    #[cfg(feature = "test-hooks")]
+    retests_done: watch::Receiver<()>,
+    /// Test-only: [`Agent::debug_hold_resume`]'s gate.
+    #[cfg(feature = "test-hooks")]
+    hold_resume: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Test-only: [`Agent::debug_delay_stop_restart`]'s delay.
+    #[cfg(feature = "test-hooks")]
+    stop_restart_delay: std::sync::Mutex<Option<Duration>>,
+}
+
+/// How long [`Agent::stop_turn`] waits for a stopped turn to end before it discards the
+/// runtime (Phase 4b carry a).
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// How [`Agent::stop_turn`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The turn ended (or none was running) within [`STOP_GRACE`].
+    Stopped,
+    /// It had not: the runtime was discarded, and the turn failed with it.
+    Discarded,
+}
+
+/// One running turn of a conversation ([`Agent::turn`]).
+struct TurnGuard<'a> {
+    agent: &'a Agent,
+    key: String,
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        self.agent.turns.send_modify(|t| {
+            if let Some(n) = t.get_mut(&self.key) {
+                *n -= 1;
+                if *n == 0 {
+                    t.remove(&self.key);
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.recovery.abort();
+        self.retests.abort();
+        self.waiting.abort();
+        self.deaths.abort();
+        // Settings no longer shows this agent's MCP connections.
+        self.settings.mcp.detach_broker(&self.settings.broker);
+        // The runtime stops with the agent: unbind Anytype and drop its key (a no-op after
+        // `close` detached it).
+        self.settings.anytype.detach();
+    }
+}
+
+/// What the Anytype link tells a running agent ([`AnytypeHook`]): an endpoint change reaches
+/// the runtime as `mcpChanged`; a revoke files one `AnytypeApprovalNeeded` notice, which `Ready`
+/// dismisses. Holds the agent only weakly; each call runs in its own task.
+struct AgentAnytypeHook {
+    parts: std::sync::OnceLock<Weak<RwLock<Parts>>>,
+    rt: tokio::runtime::Handle,
+    /// The notice changes, applied in order by one task ([`AgentAnytypeHook::new`]), so a
+    /// dismiss never overtakes the add before it and two quick revokes file one notice.
+    notices: tokio::sync::mpsc::UnboundedSender<(String, bool)>,
+    /// Test-only: how many `mcpChanged` the hook sent ([`Agent::debug_anytype_nudges`]).
+    #[cfg(feature = "test-hooks")]
+    nudges: std::sync::atomic::AtomicU32,
+}
+
+impl AgentAnytypeHook {
+    /// A hook over `policy`; its notice task ends when the hook is dropped.
+    fn new(policy: Weak<PolicyStore>) -> Self {
+        let rt = tokio::runtime::Handle::current();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+        rt.spawn(async move {
+            while let Some((server, revoked)) = rx.recv().await {
+                let Some(policy) = policy.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    Self::apply_notice(&policy, &server, revoked)
+                })
+                .await;
+            }
+        });
+        Self {
+            parts: std::sync::OnceLock::new(),
+            rt,
+            notices: tx,
+            #[cfg(feature = "test-hooks")]
+            nudges: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// Files (`revoked`, unless one is open) or dismisses server `server`'s
+    /// `AnytypeApprovalNeeded` notice.
+    fn notice(&self, server: &str, revoked: bool) {
+        let _ = self.notices.send((server.to_owned(), revoked));
+    }
+
+    fn apply_notice(policy: &PolicyStore, server: &str, revoked: bool) {
+        {
+            let res = policy.notices().and_then(|open| {
+                let open: Vec<i64> = open
+                    .into_iter()
+                    .filter(|n| {
+                        n.kind == NoticeKind::AnytypeApprovalNeeded && n.detail["server"] == *server
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                if revoked {
+                    if open.is_empty() {
+                        policy.add_notice(
+                            NoticeKind::AnytypeApprovalNeeded,
+                            json!({ "server": server }),
+                        )?;
+                    }
+                } else {
+                    for id in open {
+                        policy.dismiss_notice(id)?;
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = res {
+                log::warn!(target: "pidroid::agent", "the Anytype approval notice: {e}");
+            }
+        }
+    }
+}
+
+impl AgentAnytypeHook {
+    /// Tells the running runtime that `mcp_config` changed (`mcpChanged`), in its own task;
+    /// nothing while the agent is still booting (it tells the runtime once it is up). Also
+    /// [`McpState::set_nudge`]'s hook: a server that needs a sign-in leaves the runtime at once.
+    /// Returns whether it was sent.
+    fn mcp_changed(&self, why: &'static str) -> bool {
+        let Some(parts) = self.parts.get().cloned() else {
+            return false;
+        };
+        self.rt.spawn(async move {
+            let Some(parts) = parts.upgrade() else { return };
+            let rt = parts.read().await.rt.clone();
+            drop(parts);
+            if let Err(e) = rt.call(MODULE, "mcpChanged", Message::json("[]")).await {
+                log::warn!(target: "pidroid::agent", "telling the runtime {why}: {e}");
+            }
+        });
+        true
+    }
+}
+
+impl AnytypeHook for AgentAnytypeHook {
+    fn endpoint_changed(&self) {
+        // Still booting: the agent tells the runtime once it is up (`Agent::start`).
+        if !self.mcp_changed("Anytype changed") {
+            return;
+        }
+        #[cfg(feature = "test-hooks")]
+        self.nudges
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn ready(&self, server: &str) {
+        self.notice(server, false);
+    }
+
+    fn approval_revoked(&self, server: &str) {
+        self.notice(server, true);
+    }
+}
+
+impl Agent {
+    /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
+    /// interrupted in an earlier process).
+    pub async fn start(cfg: AgentConfig) -> Result<Self, AgentError> {
+        if !cfg.origin_rewrites.is_empty() && !cfg!(feature = "test-hooks") {
+            return Err(AgentError::OriginRewriteUnsupported);
+        }
+        if let Some((_, to)) = cfg
+            .origin_rewrites
+            .iter()
+            .find(|(_, to)| !is_loopback_origin(to))
+        {
+            return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
+        }
+        boot_phases_start();
+        let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
+        boot_phase("data_dir");
+        // W10: before any runtime opens `harness.db` (the child is spawned further down), back
+        // it up if this build's Durable (the core's own constant, never the child's answer) is
+        // not the one that last opened it.
+        {
+            let dir = data_dir.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                crate::backup::backup_before_upgrade(
+                    &dir,
+                    pidroid_runtime::bundle::DURABLE_VERSION,
+                    crate::backup::free_bytes,
+                )
+            })
+            .await
+            .map_err(|e| crate::backup::BackupError::Io(e.to_string()))??;
+            if let crate::backup::BackupOutcome::BackedUp { from, bytes, .. } = &outcome {
+                log::info!(
+                    target: "pidroid::agent",
+                    "backed up harness.db ({bytes} bytes) before Pi Durable {} replaces {}",
+                    pidroid_runtime::bundle::DURABLE_VERSION,
+                    from.as_deref().unwrap_or("an unknown version"),
+                );
+            }
+        }
+        boot_phase("backup");
+        #[cfg(feature = "test-hooks")]
+        let skip_sync = cfg.debug_skip_resources_sync;
+        #[cfg(not(feature = "test-hooks"))]
+        let skip_sync = false;
+        install_bundled_resources(&data_dir, skip_sync).await;
+        boot_phase("resources");
+        let policy = PolicyStore::in_data_dir(data_dir.clone())?;
+        let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
+        let secrets = Arc::new(SecretStore::open(
+            data_dir.secrets_file(),
+            cfg.cipher,
+            policy.clone(),
+        ));
+        // Any usable provider boots (C21, Decision 8); none is required. An unreadable
+        // `providers.json` fails the start rather than leave a provider's reach unknown.
+        let bindings = secrets.bindings_with_values()?;
+        let stored = secrets.list()?;
+        let customs = CustomStore::open(&data_dir.config_dir())?
+            .providers()
+            .to_vec();
+        let registry = Registry::new(customs, stored);
+        if registry.usable().is_empty() {
+            return Err(AgentError::MissingSecret);
+        }
+        let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
+        // A store whose sweep failed (a malformed row, an unreadable directory) loads no
+        // extensions, with a notice; it never fails the start.
+        let (extensions, extensions_unreadable) =
+            match ExtensionStore::new(data_dir.clone(), policy.clone()) {
+                Ok(store) => (store, None),
+                Err(e) => {
+                    log::error!(target: "pidroid::agent", "extension store: {e}");
+                    (
+                        ExtensionStore::unswept(data_dir.clone(), policy.clone()),
+                        Some(e.to_string()),
+                    )
+                }
+            };
+        let extensions = Arc::new(extensions);
+        // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
+        // an install records the ones its card showed in full.
+        skills.attach_extensions(extensions.clone());
+        let transpile = Arc::new(TranspileCache::new(
+            data_dir.ext_js_cache_dir(),
+            cfg.converter.clone(),
+        ));
+        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone());
+        #[cfg(feature = "test-hooks")]
+        tests.debug_hold(cfg.debug_ext_tests_hold);
+        #[cfg(feature = "test-hooks")]
+        let tests = match cfg.debug_ext_tests_wall {
+            Some(wall) => tests.with_limits(crate::runtime::SandboxLimits {
+                wall,
+                ..crate::runtime::SandboxLimits::default()
+            }),
+            None => tests,
+        };
+        let tests = Arc::new(tests);
+        // The routes, and the providers `model:<id>` is allowed for, from the registry; every
+        // change through `Agent::secrets` or `Agent::apply_providers` rebuilds both.
+        let model_routes = EgressRoutes::new(registry.routes());
+        let defaults = Defaults {
+            model_providers: std::sync::RwLock::new(Arc::new(registry.routed())),
+            ..Defaults::default()
+        };
+        let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
+        // A `net` card names the saved keys on its origin, read from the live bindings (C22).
+        let egress_secrets = EgressSecrets::new(bindings);
+        let live = egress_secrets.clone();
+        broker.set_key_notes(Arc::new(move |origin: &str| {
+            key_note_names(&live.bindings(), |o| o == origin)
+        }));
+        // The MCP endpoints egress matches (plan 2e Task 4); an unreadable store fails the
+        // start rather than leave a server's URL unchecked.
+        let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
+        debug_assert!(
+            Arc::ptr_eq(cfg.anytype.mcp(), &cfg.mcp),
+            "AgentConfig.anytype must install into AgentConfig.mcp"
+        );
+        // The Anytype link takes the store's server before the first boot attaches it (F5).
+        cfg.anytype
+            .configure(AnytypeServer::of_store(&mcp_store.servers()));
+        cfg.mcp.replace_servers(&mcp_store.servers());
+        cfg.mcp
+            .attach_broker(&broker, &data_dir.config_dir(), &policy);
+        let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
+        // The sign-in refresher (C5); its `on_change` reaches the agent once it exists.
+        let agent_ref: Arc<std::sync::OnceLock<AgentRef>> = Arc::default();
+        let core = cfg
+            .core_runtime
+            .unwrap_or_else(tokio::runtime::Handle::current);
+        let auth_http = match cfg.auth_http {
+            Some(h) => h,
+            None => {
+                #[cfg(feature = "test-hooks")]
+                let dns = cfg.debug_dns_overrides.clone();
+                #[cfg(not(feature = "test-hooks"))]
+                let dns = Vec::new();
+                Arc::new(crate::egress::auth_http::AuthHttp::new(
+                    cfg.origin_rewrites.clone(),
+                    dns,
+                ))
+            }
+        };
+        let tokens = Refresher::new(
+            secrets.clone(),
+            auth_http,
+            policy.clone(),
+            cfg.clock.clone(),
+            core.clone(),
+            credentials_changed(agent_ref.clone(), core),
+            cfg.mcp.clone(),
+        );
+        let anytype_hook = Arc::new(AgentAnytypeHook::new(Arc::downgrade(&policy)));
+        let settings = Settings {
+            tokens,
+            mcp: cfg.mcp,
+            anytype: cfg.anytype,
+            anytype_hook,
+            diag: Diag::new(policy.clone(), HARNESS_DB),
+            policy,
+            broker,
+            budget,
+            secrets,
+            surfaces,
+            clock: cfg.clock,
+            egress_secrets,
+            model_routes,
+            customs: Arc::new(std::sync::RwLock::new(registry.customs)),
+            providers_stale: tokio::sync::Mutex::new(false),
+            data_dir,
+            origin_rewrites: cfg.origin_rewrites,
+            limits: cfg.limits,
+            retry_base_delay_ms: cfg.retry_base_delay_ms,
+            runtime_factory: cfg.runtime_factory,
+            storage_backoff: cfg.storage_backoff,
+            close_timeout: cfg.close_timeout,
+            wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
+            scheduling_paused: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            debug_hold_boot: std::sync::Mutex::new(None),
+            ext_load_timeout: {
+                #[cfg(feature = "test-hooks")]
+                let t = cfg.debug_ext_load_timeout.unwrap_or(EXT_LOAD_TIMEOUT);
+                #[cfg(not(feature = "test-hooks"))]
+                let t = EXT_LOAD_TIMEOUT;
+                t
+            },
+            #[cfg(feature = "test-hooks")]
+            debug_lose_set_paused: std::sync::atomic::AtomicBool::new(false),
+            ui_window: Arc::new(watch::Sender::new(None)),
+            conversations: Arc::new(watch::Sender::new(None)),
+            // Root is never selected (plan 2a Task 0): without a kept selection the runtime picks.
+            selected: std::sync::Mutex::new(
+                cfg.conversation.filter(|id| visible_conversation_id(id)),
+            ),
+            #[cfg(feature = "test-hooks")]
+            ui_window_min: cfg.debug_ui_window_min,
+            #[cfg(not(feature = "test-hooks"))]
+            ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            wake_recheck_ms: cfg.debug_wake_recheck_ms,
+            #[cfg(not(feature = "test-hooks"))]
+            wake_recheck_ms: None,
+            #[cfg(feature = "test-hooks")]
+            debug_tools: cfg.debug_tools,
+            #[cfg(not(feature = "test-hooks"))]
+            debug_tools: false,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_off: cfg.debug_mcp_off,
+            #[cfg(not(feature = "test-hooks"))]
+            debug_mcp_off: false,
+            shared: cfg.shared,
+            converter: cfg.converter,
+            codemode_spawner: cfg.codemode_spawner,
+            #[cfg(feature = "test-hooks")]
+            codemode_compute_ms: cfg
+                .debug_codemode_compute_ms
+                .unwrap_or(wire::CODEMODE_COMPUTE_MS),
+            #[cfg(not(feature = "test-hooks"))]
+            codemode_compute_ms: wire::CODEMODE_COMPUTE_MS,
+            #[cfg(feature = "test-hooks")]
+            prepare_timeout: cfg
+                .debug_prepare_timeout
+                .unwrap_or(crate::images::PREPARE_TIMEOUT),
+            #[cfg(not(feature = "test-hooks"))]
+            prepare_timeout: crate::images::PREPARE_TIMEOUT,
+            #[cfg(feature = "test-hooks")]
+            convert_timeout: cfg
+                .debug_convert_timeout
+                .unwrap_or(crate::html_text::CONVERT_TIMEOUT),
+            #[cfg(not(feature = "test-hooks"))]
+            convert_timeout: crate::html_text::CONVERT_TIMEOUT,
+            codemode_limits: wire::VmLimits {
+                #[cfg(feature = "test-hooks")]
+                interrupt_budget: cfg
+                    .codemode_budget
+                    .unwrap_or(wire::CODEMODE_INTERRUPT_BUDGET),
+                ..wire::VmLimits::default()
+            },
+            device: cfg.device,
+            rate_windows: cfg.rate_windows,
+            media: {
+                let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
+                    #[cfg(feature = "test-hooks")]
+                    let cap = cfg
+                        .debug_media_cache_bytes
+                        .unwrap_or(crate::media::CACHE_BYTES);
+                    #[cfg(not(feature = "test-hooks"))]
+                    let cap = crate::media::CACHE_BYTES;
+                    cap
+                });
+                #[cfg(feature = "test-hooks")]
+                let cache = match cfg.debug_image_fetch_timeout {
+                    Some(t) => cache.with_image_fetch_timeout(t),
+                    None => cache,
+                };
+                cache
+            },
+            #[cfg(feature = "test-hooks")]
+            cwd: cfg.debug_cwd,
+            #[cfg(not(feature = "test-hooks"))]
+            cwd: None,
+            #[cfg(feature = "test-hooks")]
+            watch_backend: if cfg.debug_watch_polling {
+                WatchBackend::Polling
+            } else {
+                WatchBackend::Native
+            },
+            #[cfg(not(feature = "test-hooks"))]
+            watch_backend: WatchBackend::Native,
+            #[cfg(feature = "test-hooks")]
+            boot_from_source: cfg.debug_boot_from_source,
+            #[cfg(feature = "test-hooks")]
+            dns_overrides: cfg.debug_dns_overrides,
+            extensions,
+            skills,
+            transpile,
+            tests,
+            known: KnownExtensions::default(),
+            extensions_unreadable,
+            extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
+            turned_off: Default::default(),
+            activation: tokio::sync::Mutex::new(()),
+            activating: std::sync::Mutex::new(None),
+            unattributed_trips: std::sync::atomic::AtomicU32::new(0),
+            skip_extensions: std::sync::atomic::AtomicBool::new(false),
+            generations: watch::Sender::new(0),
+            stopped: std::sync::Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            boots: std::sync::atomic::AtomicU32::new(0),
+        };
+        boot_phase("stores");
+        let parts = match build_parts(&settings, 0, &[]).await {
+            Ok(p) => p,
+            Err(e) => {
+                // No agent will close it: unbind Anytype now.
+                settings.anytype.detach();
+                return Err(e);
+            }
+        };
+        // O4: the oldest staged media go at start too.
+        let media = settings.media.clone();
+        let _ = tokio::task::spawn_blocking(move || media.evict()).await;
+        boot_phase("after_boot");
+        let settings = Arc::new(settings);
+        let parts = Arc::new(RwLock::new(parts));
+        let _ = agent_ref.set(Arc::downgrade(&settings));
+        // From now on the link's endpoint changes reach the runtime; one that came during the
+        // first boot is told now.
+        let _ = settings.anytype_hook.parts.set(Arc::downgrade(&parts));
+        // A server that changes into `NeedsSignIn` leaves the runtime at once (Phase 5 Task 11).
+        let hook = Arc::downgrade(&settings.anytype_hook);
+        settings.mcp.set_nudge(Some(Arc::new(move || {
+            if let Some(hook) = hook.upgrade() {
+                hook.mcp_changed("an MCP server needs a sign-in");
+            }
+        })));
+        // Whether or not an endpoint is installed now: a loss meanwhile is a change too
+        // (`mcpChanged` is cheap and idempotent).
+        settings.anytype_hook.endpoint_changed();
+        let recovery = tokio::spawn(recover(
+            settings.diag.clone(),
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+        ));
+        // Here, not in `build_parts`: a runtime restart starts no second pass (a version the
+        // pass loaded has its stamp, so the rebuild loads it).
+        let (retests_done, _done) = watch::channel(());
+        let retests = tokio::spawn(retest_pass(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+            retests_done,
+        ));
+        let waiting = tokio::spawn(push_waiting(
+            settings.broker.subscribe_waiting(),
+            Arc::downgrade(&parts),
+        ));
+        let deaths = tokio::spawn(watch_deaths(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+        ));
+        Ok(Self {
+            settings,
+            parts,
+            recovery,
+            retests,
+            waiting,
+            deaths,
+            turns: watch::Sender::new(Default::default()),
+            #[cfg(feature = "test-hooks")]
+            retests_done: _done,
+            #[cfg(feature = "test-hooks")]
+            hold_resume: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            stop_restart_delay: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Where the agent's storage stands.
+    pub fn state(&self) -> AgentState {
+        self.settings.diag.state()
+    }
+
+    /// What the harness needs next, as the runtime last reported it (each Durable `onWake`)
+    /// or [`Agent::resume`] last returned; starts at [`WakeState::IDLE`]. A hint from the
+    /// untrusted runtime: use it only to schedule wakes.
+    ///
+    /// The runtime's `wake_changed` reports and the value `resume` publishes are not ordered
+    /// with each other: a report sent just before `resume` returns may land after it. The next
+    /// `onWake` corrects it. `App` caps the awake time it allows from these hints
+    /// ([`crate::waker::AWAKE_CAP_MS`] with no UI attached).
+    pub fn wake_state(&self) -> watch::Receiver<WakeState> {
+        self.settings.wake.subscribe()
+    }
+
+    /// The runtime's latest view of the selected conversation (`ui_conversation`), parsed and
+    /// capped, naming its conversation; `None` before the first push. It survives runtime
+    /// restarts. Untrusted: for the conversation view only.
+    pub fn ui_window(&self) -> watch::Receiver<Option<Arc<UiPush>>> {
+        self.settings.ui_window.subscribe()
+    }
+
+    /// The conversation list as the runtime last pushed it (`ui_conversations`): cleaned,
+    /// pinned rows first, then the most recently updated; `None` before the first push. It
+    /// survives runtime restarts. Untrusted display data.
+    pub fn watch_conversations(&self) -> watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>> {
+        self.settings.conversations.subscribe()
+    }
+
+    /// Up to `limit` (at most [`MAX_PUSH_ENTRIES`]) entries of conversation `conversation`
+    /// (default: the one the feed shows) before entry `id`, oldest first and capped, and whether
+    /// older ones exist.
+    pub async fn entries_before(
+        &self,
+        id: &str,
+        limit: usize,
+        conversation: Option<&str>,
+    ) -> Result<(Vec<FeedEntry>, bool), AgentError> {
+        if !valid_entry_id(id) {
+            return Err(AgentError::BadResult(format!(
+                "BadHandle: entry id {id:?} is not a decimal entry id"
+            )));
+        }
+        check_conversation_id(conversation)?;
+        let limit = limit.min(MAX_PUSH_ENTRIES);
+        let v = self
+            .call("entriesBefore", json!([id, limit, conversation]))
+            .await?;
+        let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
+        Ok((page.entries, page.more))
+    }
+
+    /// The newest `limit` Durable reports, newest first.
+    pub fn reports(&self, limit: usize) -> Result<Vec<Value>, PolicyError> {
+        self.settings.diag.reports(limit)
+    }
+
+    /// Adds a host-side row of kind `kind` to the reports ring: the fields of `json` (an
+    /// object; anything else is stored under `value`) with `kind` set.
+    pub fn report(&self, kind: &str, json: &Value) -> Result<(), PolicyError> {
+        let mut report = match json {
+            Value::Object(o) => o.clone(),
+            v => serde_json::Map::from_iter([("value".to_string(), v.clone())]),
+        };
+        report.insert("kind".into(), json!(kind));
+        self.settings.diag.report(&Value::Object(report))
+    }
+
+    /// Test-only: a discarding [`Agent::stop_turn`] waits `delay` after killing the child before
+    /// it restarts the runtime itself, so another caller's restart (the failed turn's) comes
+    /// first.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_delay_stop_restart(&self, delay: Option<Duration>) {
+        *self.stop_restart_delay.lock().unwrap() = delay;
+    }
+
+    /// Test-only: while `gate` is set, each [`Agent::resume`] waits for a `notify` of it
+    /// before it calls the runtime.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hold_resume(&self, gate: Option<Arc<tokio::sync::Notify>>) {
+        *self.hold_resume.lock().unwrap() = gate;
+    }
+
+    /// Test-only: publishes `wake` as the runtime's latest report would ([`Agent::wake_state`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_wake(&self, wake: WakeState) {
+        self.settings.wake.send_replace(wake);
+    }
+
+    /// Test-only: the next `n` commits to Durable's database made while [`AgentState::Running`]
+    /// fail with `SqlError` (`u32::MAX`: all of them); a recovery boot's commits never do.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_storage_commits(&self, n: u32) {
+        self.settings.diag.fail_commits(n, false);
+    }
+
+    /// Test-only: the next `n` commits to Durable's database fail with `SqlError`
+    /// (`u32::MAX`: all of them), a recovery boot's commits included.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_storage_commits_always(&self, n: u32) {
+        self.settings.diag.fail_commits(n, true);
+    }
+
+    /// Test-only: storage recovery attempts since the count last reset.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_storage_attempts(&self) -> u8 {
+        self.settings.diag.attempts()
+    }
+
+    /// Writes an encrypted export of the data directory to `out` while the agent runs:
+    /// databases are snapshotted with the SQLite backup API, so a turn may keep writing
+    /// meanwhile ([`crate::export`]). Recorded as an `Export` audit event.
+    pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError> {
+        let dir = self.settings.data_dir.clone();
+        let (out, pass) = (out.to_path_buf(), passphrase.to_owned());
+        let summary = tokio::task::spawn_blocking(move || export::export_locked(&dir, &out, &pass))
+            .await
+            .map_err(|e| ExportError::Io(format!("export task: {e}")))??;
+        export::record_export(&self.settings.policy);
+        Ok(summary)
+    }
+
+    /// The capability broker (the trusted UI's link opening, [`crate::app::App::open_link`]).
+    pub(crate) fn broker(&self) -> &Arc<Broker> {
+        &self.settings.broker
+    }
+
+    /// The platform's device actions, if any.
+    pub(crate) fn device(&self) -> Option<Arc<dyn Device>> {
+        self.settings.device.clone()
+    }
+
+    /// A [`PrivateFetch`](crate::egress::PrivateFetch) over the current runtime's egress (every
+    /// check of a runtime fetch applies, with a body table of its own). The parts' lock is not
+    /// held after this returns.
+    pub(crate) async fn private_fetch(&self) -> Result<crate::egress::PrivateFetch, AgentError> {
+        let p = self.parts.read().await;
+        let egress = p
+            .egress
+            .as_ref()
+            .ok_or_else(|| AgentError::BadResult("no egress".into()))?;
+        Ok(egress.private_fetch())
+    }
+
+    /// What [`crate::media::stage`] needs, taken from the current runtime's parts: its VFS and
+    /// a [`PrivateFetch`](crate::egress::PrivateFetch) over its egress (every check of a
+    /// runtime fetch applies, with a body table of its own), the broker, the converter and the
+    /// media cache. The parts' lock is not held after this returns.
+    pub(crate) async fn media_host(&self) -> Result<crate::media::MediaHost, AgentError> {
+        let p = self.parts.read().await;
+        let egress = p
+            .egress
+            .as_ref()
+            .ok_or_else(|| AgentError::BadResult("no egress".into()))?;
+        Ok(crate::media::MediaHost {
+            vfs: p.vfs.clone(),
+            fetch: egress.private_fetch(),
+            broker: self.settings.broker.clone(),
+            converter: self.settings.converter.clone(),
+            cache: self.settings.media.clone(),
+        })
+    }
+
+    /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
+    pub fn grants(&self) -> GrantAdmin {
+        self.settings.broker.admin()
+    }
+
+    /// What Rust knows of the configured MCP servers: their endpoints and the tools observed
+    /// in their `tools/list` answers.
+    pub fn mcp(&self) -> &Arc<McpState> {
+        &self.settings.mcp
+    }
+
+    /// The trusted approval channel: each answer is recorded, then delivered to its parked
+    /// task on the live runtime (an answer not delivered is delivered at the next boot).
+    ///
+    /// The channel holds the runtime only weakly: once the agent is closed or dropped, answers
+    /// are recorded but not delivered (the next boot delivers them). Its broker still holds the
+    /// data directory's lock until the channel is dropped.
+    pub fn approvals(&self) -> ApprovalChannel {
+        let parts = Arc::downgrade(&self.parts);
+        let broker = self.settings.broker.clone();
+        let deliver: Deliver = Arc::new(move |a: Answered| {
+            let parts = parts.clone();
+            let broker = broker.clone();
+            async move {
+                let Some(parts) = parts.upgrade() else {
+                    log::info!(target: "pidroid::agent", "approval {} recorded; the agent is gone, so the next boot delivers it", a.id.0);
+                    return;
+                };
+                // Not holding the lock while delivering, so a restart is not held up.
+                let rt = parts.read().await.rt.clone();
+                drop(parts);
+                deliver_answer(&rt, &broker, &a).await;
+            }
+            .boxed()
+        });
+        ApprovalChannel::with_delivery(self.settings.broker.clone(), deliver)
+    }
+
+    /// The model budget: today's counts and the caps. Changing the caps is for the trusted UI.
+    pub fn budget(&self) -> Arc<ModelBudget> {
+        self.settings.budget.clone()
+    }
+
+    /// Durable's `harness.usage()`: the session's spend, `{models: {"<provider>/<model>":
+    /// usage}, tools: {"<tool>": usage}}`.
+    pub async fn usage(&self) -> Result<Value, AgentError> {
+        self.call("usage", json!([])).await
+    }
+
+    /// The Inbox notices (refusals, budgets), newest first.
+    pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
+        self.settings.policy.notices()
+    }
+
+    /// [`Broker::subscribe`]: bumped when the pending approvals change. The sender ends with
+    /// the agent's broker.
+    pub(crate) fn broker_changes(&self) -> watch::Receiver<u64> {
+        self.settings.broker.subscribe()
+    }
+
+    /// [`PolicyStore::subscribe_notices`]: bumped when a notice is added or dismissed.
+    pub(crate) fn notice_changes(&self) -> watch::Receiver<u64> {
+        self.settings.policy.subscribe_notices()
+    }
+
+    /// The newest `limit` audit rows, newest first.
+    pub(crate) fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
+        self.settings.policy.audit_tail(limit)
+    }
+
+    /// The awake cap's pause (`App` module doc): while `paused`, the runtime arms no wake
+    /// timer and its `resume` enables no scheduling, so sleeping tasks (retry backoffs, short
+    /// polls) stay asleep. A task already running is not stopped (Durable has no way to pause
+    /// scheduling once enabled). Kept in the settings, so a runtime that restarts boots paused;
+    /// a boot also pushes the flag again once booted, so a write that raced the rebuild (its
+    /// call lost to the restart) still wins. Idempotent.
+    pub async fn set_scheduling_paused(&self, paused: bool) -> Result<(), AgentError> {
+        self.settings
+            .scheduling_paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "test-hooks")]
+        if self
+            .settings
+            .debug_lose_set_paused
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(AgentError::RuntimeRestarted);
+        }
+        self.call("setPaused", json!([paused])).await.map(|_| ())
+    }
+
+    /// Test-only: each extension the runtime installed, with its tool names
+    /// (`debugExtensions`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_extensions(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, AgentError> {
+        let v = self.call("debugExtensions", json!([])).await?;
+        serde_json::from_value(v.clone())
+            .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
+    }
+
+    /// Test-only: resolves once the re-test pass this agent started has finished.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_retests_done(&self) {
+        let mut done = self.retests_done.clone();
+        while done.changed().await.is_ok() {}
+    }
+
+    /// Test-only: how many runtimes this agent booted (one at start, one per restart).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_boots(&self) -> u32 {
+        self.settings
+            .boots
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Test-only: the runtime's own pause flag (`debugSchedulingPaused`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_runtime_paused(&self) -> Result<bool, AgentError> {
+        let v = self.call("debugSchedulingPaused", json!([])).await?;
+        v.as_bool()
+            .ok_or_else(|| AgentError::BadResult(format!("debugSchedulingPaused: {v}")))
+    }
+
+    /// Test-only: while set, each runtime boot, once it has read the pause flag, notifies
+    /// `reached` and waits for `release`.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hold_boot(&self, gate: Option<BootGate>) {
+        *self.settings.debug_hold_boot.lock().unwrap() = gate;
+    }
+
+    /// Test-only: the next [`Agent::set_scheduling_paused`] loses its runtime call, as one
+    /// racing a restart would.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_lose_next_set_paused(&self) {
+        self.settings
+            .debug_lose_set_paused
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
+    pub(crate) fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
+        self.settings.policy.add_notice(kind, detail)
+    }
+
+    /// Dismisses Inbox notice `id` (an unknown or dismissed one: nothing happens).
+    pub(crate) fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError> {
+        self.settings.policy.dismiss_notice(id)
+    }
+
+    /// The data directory's root (`db/harness.db`, `policy/policy.db`, `db/surfaces.db` under it).
+    pub(crate) fn data_root(&self) -> std::path::PathBuf {
+        self.settings.data_dir.root().to_path_buf()
+    }
+
+    /// The trusted policy store (F2): sign-in audit rows and the install id are written through
+    /// it while the agent runs.
+    pub(crate) fn policy(&self) -> &Arc<PolicyStore> {
+        &self.settings.policy
+    }
+
+    /// The sealed secrets (core-only, like grants). A change applies to egress from its next
+    /// hop.
+    pub fn secrets(&self) -> AgentSecrets<'_> {
+        agent_secrets(&self.settings)
+    }
+
+    /// Applies the providers of `reg` (a key saved or removed, a provider saved or deleted, C4):
+    /// the agent's custom providers become `reg.customs`, and the model routes and the broker's
+    /// list are rebuilt from them and the keys stored now, as every key change rebuilds them.
+    /// Credentials are read again from the store (under egress's secrets lock), so a key change
+    /// made meanwhile is never undone; keys themselves are written through [`Agent::secrets`].
+    /// Then the runtime's providers are replaced (`setProviders` with
+    /// [`Registry::boot_providers`] of the registry as it is now). No restart: an in-flight
+    /// request's next hop sees the change. A runtime failure is logged, not returned: egress
+    /// already enforces the new routes and bindings. The runtime is then marked out of date, and
+    /// the current list is sent again before its next use of a provider
+    /// ([`Agent::sync_providers`]) or by the next apply.
+    pub async fn apply_providers(&self, reg: &Registry) -> Result<(), AgentError> {
+        *self
+            .settings
+            .customs
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = reg.customs.clone();
+        self.secrets().refresh()?;
+        let mut stale = self.settings.providers_stale.lock().await;
+        self.send_providers(&mut stale).await
+    }
+
+    /// Sends the runtime its provider list again if the last `setProviders` failed (Task 8
+    /// review: otherwise a key or provider saved meanwhile would stay unknown to the runtime
+    /// until its next boot). Called before input is admitted and before a model is chosen; a
+    /// failure is logged and tried again next time.
+    async fn sync_providers(&self) -> Result<(), AgentError> {
+        let mut stale = self.settings.providers_stale.lock().await;
+        if *stale {
+            self.send_providers(&mut stale).await?;
+        }
+        Ok(())
+    }
+
+    /// `setProviders` with the current registry's list; `stale` records whether it failed.
+    async fn send_providers(&self, stale: &mut bool) -> Result<(), AgentError> {
+        let list = current_registry(&self.settings)?.boot_providers();
+        *stale = match self.call("setProviders", json!([list])).await {
+            Ok(_) => false,
+            Err(e) => {
+                log::error!(target: "pidroid::agent", "setProviders: {e}");
+                true
+            }
+        };
+        Ok(())
+    }
+
+    /// The secret bindings egress applies now, without their values.
+    pub(crate) fn secret_bindings(&self) -> Vec<SecretBinding> {
+        self.settings.egress_secrets.bindings()
+    }
+
+    /// Bumped whenever egress's secret bindings change.
+    pub(crate) fn secret_changes(&self) -> watch::Receiver<u64> {
+        self.settings.egress_secrets.subscribe()
+    }
+
+    /// Test-only: egress applies the stored secrets plus `binding` with `value`, which skips the
+    /// store's checks (a name the store refuses, say), until the next change refreshes egress.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_put_egress_binding(&self, binding: SecretBinding, value: &str) {
+        self.settings
+            .egress_secrets
+            .replace_with(|| {
+                let mut all = self.settings.secrets.bindings_with_values()?;
+                all.push((binding, value.to_owned()));
+                Ok::<_, SecretError>(all)
+            })
+            .expect("the stored secrets read");
+    }
+
+    /// Test-only: the names of the secrets egress applies now (sealed and ephemeral).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_egress_binding_names(&self) -> Vec<String> {
+        self.settings
+            .egress_secrets
+            .bindings()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    }
+
+    /// Test-only: how many times the Anytype link's endpoint changes were sent to the runtime
+    /// (`mcpChanged`).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_anytype_nudges(&self) -> u32 {
+        self.settings
+            .anytype_hook
+            .nudges
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Test-only: the model routes egress applies now.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_model_routes(&self) -> Vec<crate::egress::routes::ModelRoute> {
+        self.settings.model_routes.current().to_vec()
+    }
+
+    /// Test-only: the current runtime's egress resolves `host` with `answers` in turn, then the
+    /// last one ([`Egress::debug_set_dns_answers`]: a name that rebinds between lookups).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_set_dns_answers(&self, host: &str, answers: Vec<Vec<std::net::IpAddr>>) {
+        if let Some(egress) = &self.parts.read().await.egress {
+            egress.debug_set_dns_answers(host, answers);
+        }
+    }
+
+    /// Test-only: the newest `limit` audit rows, newest first ([`Agent::audit_tail`]), read
+    /// while the agent runs (its data directory is locked).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_audit_tail(&self, limit: usize) -> Vec<AuditRecord> {
+        self.audit_tail(limit).unwrap_or_default()
+    }
+
+    /// Test-only: the providers `model:` is allowed for now.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_model_providers(&self) -> Vec<String> {
+        self.settings.broker.model_providers().to_vec()
+    }
+
+    /// The installed extensions (the data directory's one [`ExtensionStore`]).
+    pub fn extensions(&self) -> &Arc<ExtensionStore> {
+        &self.settings.extensions
+    }
+
+    /// The skills' review record and Settings view ([`crate::skills::Skills`]); its methods
+    /// block on file I/O.
+    pub fn skills(&self) -> &Arc<crate::skills::Skills> {
+        &self.settings.skills
+    }
+
+    /// Tells the `skills` built-in that Settings → Skills changed the review record (an
+    /// approval, on/off, a delete): it pushes Settings' rows again (`skillsChanged`), so a name
+    /// clash whose winner moved shows at once rather than at the next request (plan 2d Task 3
+    /// carry). Best effort: a failure is logged, and the next scan or request pushes anyway.
+    pub async fn skills_changed(&self) {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.call(MODULE, "skillsChanged", Message::json("[]"))
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "refreshing Settings' skills: {e}");
+        }
+    }
+
+    /// The prompt templates in `/files/prompts` for the composer (plan 2f Task 2): the
+    /// `prompt-templates` built-in's cached list (`promptTemplates`), capped and cleaned by
+    /// [`crate::templates::cap_templates`] (untrusted display text).
+    pub async fn prompt_templates(&self) -> Result<Vec<UiTemplate>, AgentError> {
+        let v = self.call("promptTemplates", json!([])).await?;
+        crate::templates::cap_templates(&v).map_err(AgentError::BadResult)
+    }
+
+    /// Conversation `conversation` as one Markdown file (plan 2f Task 5): the runtime's
+    /// `exportMarkdown` (`runtime-js/src/export-md.ts`), exported at `exported_at` (the phone's
+    /// local `yyyy-mm-dd hh:mm`, which the caller checked). Returns `(title, markdown)`, both
+    /// untrusted text; the caller re-checks the size. A non-decimal id is refused before the
+    /// runtime is called; the runtime's own refusals (`NotFound: …`, `LimitExceeded: …`) come
+    /// back as its errors.
+    pub async fn export_markdown(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+    ) -> Result<(String, String), AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self
+            .call("exportMarkdown", json!([conversation, exported_at]))
+            .await?;
+        let Value::Object(mut v) = v else {
+            return Err(AgentError::BadResult(
+                "exportMarkdown: not {title, markdown}".into(),
+            ));
+        };
+        match (v.remove("title"), v.remove("markdown")) {
+            (Some(Value::String(title)), Some(Value::String(markdown))) => Ok((title, markdown)),
+            _ => Err(AgentError::BadResult(
+                "exportMarkdown: not {title, markdown}".into(),
+            )),
+        }
+    }
+
+    /// Tells the `mcp-http` built-in that Settings changed the configured MCP servers: it reads
+    /// `mcp_config` again, closes and uninstalls the servers removed or changed, and starts the
+    /// new ones (`mcpChanged`). Best effort: a failure is logged, and the next runtime reads the
+    /// configuration at boot anyway.
+    pub async fn mcp_changed(&self) {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.call(MODULE, "mcpChanged", Message::json("[]"))
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "telling the runtime MCP servers changed: {e}");
+        }
+    }
+
+    /// Settings' Reconnect: the `mcp-http` built-in connects to server `name` again
+    /// (`mcpReconnect`). Best effort, as [`Agent::mcp_changed`].
+    pub async fn mcp_reconnect(&self, name: &str) {
+        let args = Message::json(json!([name]).to_string());
+        let res = self
+            .with_runtime(
+                |rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) },
+            )
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
+        }
+    }
+
+    /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
+    pub fn extension_tests(&self) -> &Arc<ExtTests> {
+        &self.settings.tests
+    }
+
+    /// Bumped by every change of the installed versions or the pending proposals.
+    pub(crate) fn extension_changes(&self) -> watch::Receiver<u64> {
+        self.settings.extensions.subscribe()
+    }
+
+    /// Hot load (trusted UI only: an install answer, a rollback or an enable): verifies
+    /// installed version `version` of `name`, loads its `install:<name>@<version>` module into
+    /// the running runtime and calls its `install` (which replaces the name's installed version
+    /// in place, upstream `Registry.install`); only then makes it the name's active version. On
+    /// failure the previous active version stays installed in the registry and active: the
+    /// new one gets the load error and an `ExtensionFailed` notice, and a limit trip while it
+    /// loads is blamed on it ([`note_trip`]) as the runtime restarts.
+    ///
+    /// A version tested against other bundled packages (an old one, rolled back to) runs its
+    /// tests in the sandbox first ([`retest`], spec §7.7): when they fail it is refused the same
+    /// way (`<name> <version>: its tests failed: …`); when they could not run it is refused
+    /// with no load error; when they pass its stamp is recorded, then it loads.
+    ///
+    /// Either way the `skills` built-in then pushes Settings' rows again
+    /// ([`Agent::skills_changed`]): which version is active decides which extension skills are
+    /// listed (plan 2d Task 7).
+    pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
+        let out = self.activate_now(name, version).await;
+        self.skills_changed().await;
+        out
+    }
+
+    /// [`Agent::activate`] without the skills push.
+    async fn activate_now(&self, name: &str, version: &str) -> Result<(), AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        let v = self
+            .settings
+            .extensions
+            .versions()?
+            .into_iter()
+            .find(|v| v.name == name && v.version == version)
+            .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
+        // Turned on again by the user: a version turned off earlier loads again.
+        self.settings
+            .turned_off
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(v.name.clone(), v.version.clone()));
+        let failed = |reason: &str| {
+            AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
+        };
+        // An old version, tested against other bundled packages: its tests run again first.
+        if is_stale(&v) {
+            if let Err(not) = retest(&self.settings, &v, "its tests failed").await {
+                return Err(match not {
+                    NotPassed::Failed(reason) => {
+                        if v.active {
+                            turn_off(&self.settings, &v, &reason);
+                        } else {
+                            record_failure(&self.settings, &v, &reason);
+                        }
+                        failed(&reason)
+                    }
+                    NotPassed::Unavailable(reason) => {
+                        failed(&format!("its tests could not run right now ({reason})"))
+                    }
+                });
+            }
+            record_passed(&self.settings, &v)?;
+        }
+        // Held until the version is active, so a restart cannot rebuild the runtime in between
+        // (it would load the old active version).
+        let parts = self.parts.read().await;
+        hot_load(&self.settings, &self.parts, parts, &v, true).await?;
+        // Its tasks that were blocked can run again.
+        refresh_blocked_notice(&self.settings, &*self.parts.read().await).await;
+        Ok(())
+    }
+
+    /// Turns `name` off (trusted UI only): no version is active, and the runtime uninstalls it
+    /// (upstream `Registry.uninstall`), so its tools are gone from the next request on; a call
+    /// of one in an old conversation gets the Harness's `unavailable` error result. Holds the
+    /// parts while it changes the store, the loaded set and that runtime, so no rebuild loads
+    /// it in between; when the runtime cannot uninstall it, the runtime is rebuilt (loading
+    /// only the active versions) rather than left offering its tools. Tasks of its own kinds
+    /// are then blocked: the `TasksBlocked` notice offers to stop them
+    /// ([`refresh_blocked_notice`]).
+    ///
+    /// The `skills` built-in then pushes Settings' rows again, without the extension's skills.
+    pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
+        let out = self.deactivate_now(name).await;
+        self.skills_changed().await;
+        out
+    }
+
+    /// [`Agent::deactivate`] without the skills push.
+    async fn deactivate_now(&self, name: &str) -> Result<(), AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        let parts = self.parts.read().await;
+        let generation = parts.generation;
+        self.settings.extensions.set_active(name, None)?;
+        self.settings.known.remove(name);
+        let args = Message::json(json!([name]).to_string());
+        match parts.rt.call(MODULE, "uninstallExtension", args).await {
+            Ok(_) => {}
+            // Not loaded in this runtime (turned off, or skipped): nothing to remove.
+            Err(RuntimeError::Js(e)) if e.contains("is not an installed extension") => {}
+            Err(e) => {
+                log::warn!(target: "pidroid::agent", "uninstalling {name}: {e}; rebuilding the runtime");
+                drop(parts);
+                return restart(self.parts.clone(), self.settings.clone(), generation).await;
+            }
+        }
+        // Its own task kinds have no definition now.
+        refresh_blocked_notice(&self.settings, &parts).await;
+        Ok(())
+    }
+
+    /// **Stop them** on `TasksBlocked` notice `notice_id` (trusted UI only): aborts every task
+    /// blocked on a missing definition with upstream `Harness.abortTask` (runtime
+    /// `abortBlockedTasks`), which settles each as `orphaned`, so the conversations waiting on
+    /// them can go on, then dismisses the notice. Holds [`Settings::activation`] throughout, so
+    /// no extension is turned on or off in between. Refused (`Invalid`, nothing aborted) while
+    /// an extension that is on is not loaded ([`all_active_loaded`]: waiting for its re-test,
+    /// not loaded this time, or extensions skipped): its tasks lack a definition only for now.
+    /// Returns how many it stopped.
+    pub async fn stop_blocked_tasks(&self, notice_id: i64) -> Result<u32, AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        // Held for the check and the call, so no restart (which takes no `activation`) can
+        // rebuild the runtime in between and leave an extension that is on unloaded. Not
+        // through `with_runtime`, which takes the parts itself.
+        let parts = self.parts.read().await;
+        if !all_active_loaded(&self.settings) {
+            return Err(ExtError::Invalid(STILL_LOADING.into()).into());
+        }
+        let out = parts
+            .rt
+            .call(MODULE, "abortBlockedTasks", Message::json("[]"))
+            .await
+            .and_then(json_result)?;
+        drop(parts);
+        let n = serde_json::from_str::<u32>(&out)
+            .map_err(|e| AgentError::BadResult(format!("abortBlockedTasks: {e}: {out}")))?;
+        self.settings.policy.dismiss_notice(notice_id)?;
+        Ok(n)
+    }
+
+    /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
+    pub fn surfaces(&self) -> &SurfaceStore {
+        &self.settings.surfaces
+    }
+
+    /// Submits user input to conversation `conversation` (default: the one shown; idempotent per
+    /// `request_id` there) and waits until it is answered or that conversation parks (see
+    /// [`SubmitOutcome::Parked`]). The admission and the list's title and update time are one
+    /// commit. An unlisted conversation is a runtime `NotFound: …` error.
+    pub async fn submit(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+    ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_with(text, request_id, conversation, &[]).await
+    }
+
+    /// [`Agent::submit`] with `attachments`: VFS paths under `/inbox` the runtime turns into
+    /// image blocks (fitted by `image_prepare`) or path lines (plan 1d Task 11). The caller
+    /// checks them ([`crate::app::App::submit_text`]); the runtime reads them through the VFS.
+    pub async fn submit_with(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+    ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_input(text, request_id, conversation, attachments, None, None)
+            .await
+    }
+
+    /// [`Agent::submit_with`] with `skill`, a skill chosen in the composer (plan 2d Task 4,
+    /// owner answer 6), and `template`, a prompt template picked there (plan 2f Task 2).
+    ///
+    /// A skill is refused first unless it is on now
+    /// ([`crate::skills::Skills::check_invocable`]: a built-in, or a user skill approved with
+    /// its current files and on; [`crate::skills::SkillsError::NotOn`] or
+    /// [`crate::skills::SkillsError::InvokeTooLarge`]); a template name that is no template name
+    /// ([`crate::templates::is_template_name`]) is refused before any runtime call with
+    /// [`crate::templates::TemplatesError::NotFound`]. The runtime then reads the template now
+    /// and expands it with `text` (its own `NotFound: no prompt named <name>` and `LimitExceeded:
+    /// the prompt expands to …` become [`AgentError::Templates`]), and admits upstream's skill
+    /// block, built from the `SKILL.md` text Rust hashed, followed by the expansion (or `text`).
+    pub async fn submit_input(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+        skill: Option<&str>,
+        template: Option<&str>,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(conversation)?;
+        if let Some(name) = template {
+            if !crate::templates::is_template_name(name) {
+                return Err(crate::templates::TemplatesError::NotFound(name.to_owned()).into());
+            }
+        }
+        if let Some(name) = skill {
+            let skills = self.settings.skills.clone();
+            let name = name.to_owned();
+            tokio::task::spawn_blocking(move || skills.check_invocable(&name))
+                .await
+                .map_err(|e| AgentError::BadResult(format!("checking the skill: {e}")))??;
+        }
+        self.admit_model(conversation).await?;
+        let _turn = self.turn(conversation);
+        let v = self
+            .call(
+                "submit",
+                json!([text, request_id, conversation, attachments, skill, template]),
+            )
+            .await
+            .map_err(|e| match e {
+                AgentError::Runtime(RuntimeError::Js(m)) => {
+                    match crate::templates::runtime_refusal(&m, template) {
+                        Some(refusal) => refusal.into(),
+                        None => AgentError::Runtime(RuntimeError::Js(m)),
+                    }
+                }
+                e => e,
+            })?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            _ => Err(AgentError::BadResult(format!("submit: {v}"))),
+        }
+    }
+
+    /// Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`,
+    /// checked by [`crate::app::App::submit_ui_message`]) from surface `surface_key` to
+    /// conversation `conversation` (default: the one shown) as a turn, upstream's renderer→agent path
+    /// framed as data (plan 1d Task 16), and waits like [`Agent::submit`].
+    /// An error names `render_id`, the entry id of the `render_ui` result that drew the surface.
+    /// [`SubmitOutcome::Dropped`]: the runtime made no turn of it (a message upstream's
+    /// processor refuses or answers itself; an error from a stale render, from a render that
+    /// already reported, or past the error-turn cap).
+    pub async fn submit_ui_message(
+        &self,
+        conversation: Option<&str>,
+        surface_key: &str,
+        message: &Value,
+        request_id: &str,
+        render_id: Option<&str>,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(conversation)?;
+        self.admit_model(conversation).await?;
+        let _turn = self.turn(conversation);
+        let v = self
+            .call(
+                "submitUiMessage",
+                json!([conversation, surface_key, message, request_id, render_id]),
+            )
+            .await?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            Some("dropped") => Ok(SubmitOutcome::Dropped),
+            _ => Err(AgentError::BadResult(format!("submitUiMessage: {v}"))),
+        }
+    }
+
+    /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
+    /// `continue` under `request_id`, which also places the inputs queued behind it, and waits like
+    /// [`Agent::submit`]. Runtime errors: `Busy: …` while a run works, `Nothing to retry` without a
+    /// failure, `NotFound: …` for an unlisted conversation.
+    pub async fn retry_conversation(
+        &self,
+        conversation: &str,
+        request_id: &str,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        self.admit_model(Some(conversation)).await?;
+        let _turn = self.turn(Some(conversation));
+        let v = self
+            .call("retryConversation", json!([conversation, request_id]))
+            .await?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            _ => Err(AgentError::BadResult(format!("retryConversation: {v}"))),
+        }
+    }
+
+    /// A turn of `conversation` running until the guard drops ([`Agent::stop_turn`]).
+    fn turn(&self, conversation: Option<&str>) -> TurnGuard<'_> {
+        let key = conversation.unwrap_or_default().to_owned();
+        self.turns
+            .send_modify(|t| *t.entry(key.clone()).or_default() += 1);
+        TurnGuard { agent: self, key }
+    }
+
+    /// Stop (Phase 4b carry a): asks the runtime to abort conversation `conversation`'s work
+    /// (`stopConversation`), and if its turn (a `submit`, `submitUiMessage` or
+    /// `retryConversation` running here) has not ended within [`STOP_GRACE`], discards the
+    /// runtime as after a crash: its child is killed first, the turn fails
+    /// [`AgentError::RuntimeRestarted`], and the next call gets a fresh runtime, which aborts
+    /// the conversation's work before anything else calls it ([`Settings::stopped`]), so
+    /// Durable does not resume the stopped run there. So a stop does not rest on the runtime's
+    /// cooperation. `NotFound: …` for a conversation that is not
+    /// listed. [`StopOutcome::Discarded`] when the runtime was discarded.
+    pub async fn stop_turn(&self, conversation: &str) -> Result<StopOutcome, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let generation = self.parts.read().await.generation;
+        let mut turns = self.turns.subscribe();
+        let ended = async {
+            // The runtime refused the stop itself (an unknown conversation): nothing to end.
+            // Otherwise it answered, or died meanwhile (which ends the turn too).
+            if let Err(e @ AgentError::Runtime(RuntimeError::Js(_))) =
+                self.call("stopConversation", json!([conversation])).await
+            {
+                return Err(e);
+            }
+            let _ = turns
+                .wait_for(|t| t.get(conversation).copied().unwrap_or(0) == 0)
+                .await;
+            Ok(())
+        };
+        match tokio::time::timeout(STOP_GRACE, ended).await {
+            Ok(res) => res.map(|()| StopOutcome::Stopped),
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "a stop did not end the turn within {STOP_GRACE:?}; discarding the runtime");
+                // Killed first, as in a crash: the restart's bounded close then asks nothing of
+                // the runtime that ignored the stop.
+                // Recorded before the kill, under the read lock (so for the generation still
+                // running): the kill fails the turn at once, and its own restart may replace this
+                // generation before ours; whichever does aborts the conversation's work. A
+                // generation already replaced records nothing.
+                let rt = {
+                    let p = self.parts.read().await;
+                    (p.generation == generation).then(|| {
+                        self.settings
+                            .stopped
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((generation, conversation.to_owned()));
+                        p.rt.clone()
+                    })
+                };
+                if let Some(rt) = rt {
+                    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, rt.shutdown()).await;
+                }
+                #[cfg(feature = "test-hooks")]
+                {
+                    let delay = *self.stop_restart_delay.lock().unwrap();
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                Ok(StopOutcome::Discarded)
+            }
+        }
+    }
+
+    /// Resumes scheduling and waits until nothing can run: the harness is idle, or every
+    /// task left waits for a signal or a sleep more than 2 minutes away, or only on the user
+    /// (a host call waiting on a card, or a script awaiting parked calls: plan 2c Task 7), which
+    /// returns [`WakeState::waiting_on_user`].
+    pub async fn resume(&self) -> Result<WakeState, AgentError> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let gate = self.hold_resume.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+        }
+        let v = self.call("resume", json!([])).await?;
+        let wake =
+            WakeState::from_js(&v).ok_or_else(|| AgentError::BadResult(format!("resume: {v}")))?;
+        self.settings.wake.send_replace(wake);
+        Ok(wake)
+    }
+
+    /// The wake as the runtime evaluates it now, after every evaluation already queued (an
+    /// answer's delivery queues one), published like a `wake_changed` report. [`crate::app`]
+    /// reads it before closing an agent that waits on the user (plan 2c Task 11 fix round 1).
+    pub async fn wake_report(&self) -> Result<WakeState, AgentError> {
+        let v = self.call("wakeReport", json!([])).await?;
+        let wake = WakeState::from_js(&v)
+            .ok_or_else(|| AgentError::BadResult(format!("wakeReport: {v}")))?;
+        self.settings.wake.send_replace(wake);
+        Ok(wake)
+    }
+
+    /// A new ownerless conversation on `agent`, else on the stored default ([`Agent::default_agent`],
+    /// read on each call), with the configured working directory, listed at once (it is not
+    /// selected); its id. Refused, creating nothing ([`AgentError::ModelUnavailable`], spec "No
+    /// silent fallback"): with neither, [`UnavailableReason::NoDefault`] (nothing is guessed,
+    /// C5); a provider that is gone or not usable (checks 1–2; `default` when it is the stored
+    /// default's). A model pi-ai does not list is a runtime `ModelUnavailable: <id>` error
+    /// (check 3). `agent` is not stored as the default.
+    pub async fn create_conversation(
+        &self,
+        agent: Option<&AgentChoice>,
+    ) -> Result<String, AgentError> {
+        let default = agent.is_none();
+        let choice = match agent {
+            Some(c) => checked(&c.provider, &c.model_id, &c.thinking_level)?,
+            None => self.default_agent().ok_or(AgentError::ModelUnavailable {
+                model_id: String::new(),
+                default: true,
+                reason: UnavailableReason::NoDefault,
+            })?,
+        };
+        provider_check(&current_registry(&self.settings)?, &choice.provider).map_err(|reason| {
+            AgentError::ModelUnavailable {
+                model_id: choice.model_id.clone(),
+                default,
+                reason,
+            }
+        })?;
+        self.sync_providers().await?;
+        let v = self.call("createConversation", json!([choice])).await?;
+        match v.as_str() {
+            Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
+            _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
+        }
+    }
+
+    /// pi-ai's chat models of every provider the runtime has, with their thinking levels,
+    /// checked, capped and cleaned ([`crate::models::parse_models`]: models of a provider that
+    /// is no shipped built-in or saved custom provider are dropped).
+    pub async fn models(&self) -> Result<Vec<ModelInfo>, AgentError> {
+        self.sync_providers().await?;
+        let v = self.call("models", json!([])).await?;
+        parse_models(&v, &current_registry(&self.settings)?)
+            .ok_or_else(|| AgentError::BadResult(format!("models: {v}")))
+    }
+
+    /// The [`Registry`] as it is now: the saved custom providers and the stored credentials.
+    pub fn registry(&self) -> Result<Registry, AgentError> {
+        current_registry(&self.settings)
+    }
+
+    /// Listed conversation `id`'s provider, model and level as the runtime reports them (Durable's
+    /// `pi.agent`, plan 2g Decision 4); `None` while it has no model. Untrusted (C19): Rust uses it
+    /// only to choose a refusal. An unlisted conversation is a runtime `NotFound: …` error.
+    pub async fn conversation_agent(&self, id: &str) -> Result<Option<AgentChoice>, AgentError> {
+        check_conversation_id(Some(id))?;
+        let v = self.call("conversationAgent", json!([id])).await?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value::<AgentChoice>(v.clone())
+            .map(Some)
+            .map_err(|_| AgentError::BadResult(format!("conversationAgent: {v}")))
+    }
+
+    /// Checks 0–2 of the no-fallback order (spec "No silent fallback") before input to
+    /// `conversation` (default: the one shown) is admitted: a model is chosen, else
+    /// [`UnavailableReason::NoDefault`]; its provider is known and usable ([`provider_check`]).
+    /// The runtime's `checkModel` runs check 3 as it admits the input. With no conversation
+    /// shown, the runtime's own refusal stands.
+    async fn admit_model(&self, conversation: Option<&str>) -> Result<(), AgentError> {
+        self.sync_providers().await?;
+        let Some(id) = conversation
+            .map(str::to_owned)
+            .or_else(|| self.selected_conversation())
+        else {
+            return Ok(());
+        };
+        let refused = |model_id: String, reason| AgentError::ModelUnavailable {
+            model_id,
+            default: false,
+            reason,
+        };
+        match self.conversation_agent(&id).await? {
+            None => Err(refused(String::new(), UnavailableReason::NoDefault)),
+            // The id is the runtime's (untrusted): shown only when it passes the id rule.
+            Some(c) => {
+                provider_check(&current_registry(&self.settings)?, &c.provider).map_err(|reason| {
+                    let shown = Some(c.model_id).filter(|m| crate::models::valid_model_id(m));
+                    refused(shown.unwrap_or_default(), reason)
+                })
+            }
+        }
+    }
+
+    /// Sets listed conversation `id`'s provider, model and thinking level (Pi Durable's
+    /// `configure`; it applies from the conversation's next request, a run parked on an
+    /// approval included). Returns the applied choice: the level clamped to the model's (pi-ai
+    /// `clampThinkingLevel`). A model pi-ai does not list for that provider is a runtime
+    /// `UnknownModel: …` error, an unlisted conversation `NotFound: …`.
+    pub async fn configure_conversation(
+        &self,
+        id: &str,
+        provider: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<AgentChoice, AgentError> {
+        check_conversation_id(Some(id))?;
+        let choice = checked(provider, model_id, thinking_level)?;
+        self.sync_providers().await?;
+        let v = self
+            .call("configureConversation", json!([id, choice]))
+            .await?;
+        applied("configureConversation", v)
+    }
+
+    /// The stored default new conversations start from; `None` when none is stored or the row
+    /// cannot be read (nothing is guessed, spec C5).
+    pub fn default_agent(&self) -> Option<AgentChoice> {
+        read_default(&self.settings.policy)
+    }
+
+    /// Stores the default new conversations start from, as [`Agent::configure_conversation`]
+    /// would apply it (the runtime's `checkAgent`: `UnknownModel: …` for a model pi-ai does
+    /// not list for that provider, the level clamped). Returns the stored choice. Conversations
+    /// that exist keep theirs.
+    pub async fn set_default_agent(
+        &self,
+        provider: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<AgentChoice, AgentError> {
+        let choice = checked(provider, model_id, thinking_level)?;
+        self.sync_providers().await?;
+        let v = self.call("checkAgent", json!([choice])).await?;
+        let stored = applied("checkAgent", v)?;
+        store_default(&self.settings.policy, &stored)?;
+        Ok(stored)
+    }
+
+    /// Makes the feed ([`Agent::ui_window`]) show listed conversation `id`; a restarted runtime
+    /// keeps showing it. An unlisted id is a runtime `NotFound: …` error.
+    pub async fn select_conversation(&self, id: &str) -> Result<(), AgentError> {
+        check_conversation_id(Some(id))?;
+        self.call("selectConversation", json!([id])).await?;
+        *self
+            .settings
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(id.to_owned());
+        Ok(())
+    }
+
+    /// The conversation the runtime shows (its boot's choice, or the last selection).
+    pub fn selected_conversation(&self) -> Option<String> {
+        self.settings
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Renames (`title`, cleaned and cut by the runtime) and/or pins listed conversation `id`.
+    pub async fn set_conversation_meta(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        pinned: Option<bool>,
+    ) -> Result<(), AgentError> {
+        check_conversation_id(Some(id))?;
+        let mut patch = serde_json::Map::new();
+        if let Some(t) = title {
+            patch.insert("title".into(), json!(t));
+        }
+        if let Some(p) = pinned {
+            patch.insert("pinned".into(), json!(p));
+        }
+        self.call("setConversationMeta", json!([id, patch])).await?;
+        Ok(())
+    }
+
+    /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry of the
+    /// conversation shown.
+    pub async fn transcript(&self) -> Result<Vec<(String, String)>, AgentError> {
+        self.transcript_of(None).await
+    }
+
+    /// [`Agent::transcript`] of conversation `conversation` (default: the one shown).
+    pub async fn transcript_of(
+        &self,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(String, String)>, AgentError> {
+        check_conversation_id(conversation)?;
+        let v = self.call("transcript", json!([conversation])).await?;
+        let bad = || AgentError::BadResult(format!("transcript: {v}"));
+        v.as_array()
+            .ok_or_else(bad)?
+            .iter()
+            .map(|e| match (e["role"].as_str(), e["text"].as_str()) {
+                (Some(r), Some(t)) => Ok((r.to_string(), t.to_string())),
+                _ => Err(bad()),
+            })
+            .collect()
+    }
+
+    /// How often the work interrupted in an earlier process was cut off: the highest `restarts`
+    /// among the task records recovered by `boot` (read from storage right after
+    /// `Harness.open`, before anything is scheduled), the live task records now, and the
+    /// `task_interrupted` reports since boot (tasks ended for crashes). Read it before
+    /// [`Agent::resume`]: Durable clears a task's count once it progresses.
+    pub async fn restart_count(&self) -> Result<u32, AgentError> {
+        let v = self.call("restartCount", json!([])).await?;
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| AgentError::BadResult(format!("restartCount: {v}")))
+    }
+
+    /// Closes the agent: closes the harness and its storage in JS, stops the runtime, closes
+    /// the host services (rolling back any open transaction, aborting in-flight requests),
+    /// then releases the data directory. On `Ok` another agent can open it at once.
+    ///
+    /// The harness gets [`AgentConfig::close_timeout`] to close; past it the runtime is stopped
+    /// anyway (Durable is crash-safe) and the result is [`AgentError::CloseTimeout`].
+    /// That bounds the harness close only. The worst case is longer: a restart in flight is
+    /// waited for first, then the runtime and egress shutdowns get up to 10 s each.
+    ///
+    /// Waits for a runtime restart in progress first. A runtime already discarded (poisoned,
+    /// or closed by a failed restart) has no harness left to close. Every step runs even when
+    /// an earlier one fails, and the first failure is returned; storage still in use then
+    /// keeps the directory locked until its last owner is gone.
+    pub async fn close(mut self) -> Result<(), AgentError> {
+        // No recovery may start after this; one under way finishes in its own task first.
+        // Waited for, since the task holds the `Diag` (and through its policy store, the
+        // data directory) until it is dropped.
+        self.recovery.abort();
+        let _ = (&mut self.recovery).await;
+        // Likewise the re-test pass, which holds the settings while a version is re-tested; a
+        // version stopped mid-test keeps its old stamp and is re-tested at the next start.
+        // Dropping its sandbox run releases the run's permit at once, while that sandbox's
+        // engine may run on to the end of its current slice (the 2 s CPU slice; the bundle's
+        // own load, which takes milliseconds, is capped at 20 s) before it stops: briefly two
+        // sandbox heaps (each capped at 128 MiB), bounded by that slice.
+        self.retests.abort();
+        let _ = (&mut self.retests).await;
+        self.waiting.abort();
+        // Before the runtime stops: its death here is no crash to restart from.
+        self.deaths.abort();
+        let _ = (&mut self.deaths).await;
+        let mut p = self.parts.write().await;
+        let bound = self.settings.close_timeout;
+        // The harness aborts its running calls: a host call waiting on a card keeps the card for
+        // the call's rerun.
+        p.broker.set_closing(true);
+        let closed = if p.sqlite.is_none() {
+            Ok(())
+        } else {
+            match tokio::time::timeout(bound, p.rt.call(MODULE, "close", "[]".into())).await {
+                Ok(Ok(_) | Err(RuntimeError::Poisoned)) => Ok(()),
+                Ok(Err(e)) => Err(e.into()),
+                Err(_) => Err(AgentError::CloseTimeout(format!(
+                    "harness did not close within {bound:?}"
+                ))),
+            }
+        };
+        let parts_closed = close_parts(&mut p).await;
+        drop(p);
+        // The runtime stopped: unbind Anytype and drop its key (Decision 13).
+        self.settings.anytype.detach();
+        // A sign-in refresh in flight holds the store, and through its policy store the data
+        // directory: it completes and stores (F3), and is waited for, so the directory is free
+        // on return. Egress is shut, so none starts after this; bounded by the exchange timeout.
+        let bound = crate::providers::oauth::EXCHANGE_TIMEOUT + Duration::from_secs(5);
+        if !self.settings.tokens.settle(bound).await {
+            log::error!(target: "pidroid::agent", "a sign-in refresh did not end within {bound:?}");
+        }
+        // Dropping `self` drops the settings' `DataDir`; with storage closed it was the last.
+        drop(self);
+        closed.and(parts_closed)
+    }
+
+    /// Test-only: runs `body` as the body of an `async function` in a fresh module (loaded
+    /// [`Trust::Untrusted`]) on the live runtime and returns its boundary-encoded result. The
+    /// module binds the raw host table as `__host` (a module binding, never a global: the
+    /// bundle deleted `globalThis.__host`), for probes of the host functions themselves.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_eval(&self, body: &str) -> Result<String, AgentError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "{}{}",
+            crate::runtime::DEBUG_EVAL_PREFIX,
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let source = format!(
+            "import {{ host as __host }} from \"{}\";\nexport async function run() {{\n{body}\n}}\n",
+            DEBUG_HOST.0
+        );
+        self.with_runtime(|rt| async move {
+            rt.load_module(&name, source, Trust::Untrusted).await?;
+            json_result(rt.call(&name, "run", "[]".into()).await?)
+        })
+        .await
+    }
+
+    /// Test-only: the agent bundle's chunks the current runtime loaded, in load order
+    /// ([`AgentChunks::loaded`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_loaded_chunks(&self) -> Vec<String> {
+        self.parts.read().await.modules.loaded()
+    }
+
+    /// Test-only: [`Refresher::force_mcp`] (the renewal `mcp_unauthorized` asks for, Phase 5
+    /// Task 11); `Err` carries the refusal's text.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_force_mcp(
+        &self,
+        server: &str,
+        stale_hash: [u8; 32],
+    ) -> Result<crate::signin::refresh::ForceOutcome, String> {
+        self.settings
+            .tokens
+            .force_mcp(server, stale_hash)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Test-only: calls host function `name` of the current runtime's table with `msg`, as JS
+    /// would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_call(&self, name: &str, msg: Message) -> Result<Message, String> {
+        // Held for the call, so a restart cannot close this storage under it.
+        let p = self.parts.read().await;
+        match p.host.get(name) {
+            Some(f) => f(msg).await,
+            None => Err(format!("no host function {name}")),
+        }
+    }
+
+    /// Test-only: the current runtime's `device_call` flow ([`DeviceHost::run_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_device_host(&self) -> DeviceHost {
+        let p = self.parts.read().await;
+        device_host(&self.settings, &p.vfs)
+    }
+
+    /// Test-only: a clone of host function `name` of the current runtime. While it lives, the
+    /// storage or egress it belongs to (and, for `sql_*`, the data-directory lock) stays open.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_fn(&self, name: &str) -> Option<crate::runtime::HostFn> {
+        self.parts.read().await.host.get(name).cloned()
+    }
+
+    /// Test-only: the approval answers not yet delivered to their task.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_undelivered(&self) -> Result<Vec<Answered>, PolicyError> {
+        self.settings.broker.undelivered()
+    }
+
+    /// Test-only: the names in the current runtime's host-function table, sorted.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.parts.read().await.host.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// Test-only: the current runtime's SQLite host (`None` once closed). While it lives, the
+    /// data-directory lock stays held.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_sqlite(&self) -> Option<Arc<SqliteHost>> {
+        self.parts.read().await.sqlite.clone()
+    }
+
+    /// Test-only: loads ES module `source` as `name` ([`Trust::Untrusted`]) on the live runtime.
+    /// `globalThis.__host` is there while it loads (and gone again after), so a second copy of
+    /// the bundle's modules (the conformance bundle) captures the host table as the bundle does.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_load_module(&self, name: &str, source: &str) -> Result<(), AgentError> {
+        let source = source.to_string();
+        self.with_runtime(|rt| async move {
+            let show = format!(
+                "import {{ host }} from \"{}\";\nglobalThis.__host = host;\n",
+                DEBUG_HOST.0
+            );
+            let shown = format!("{}{name}", crate::runtime::DEBUG_SHOWN_PREFIX);
+            rt.load_module(&shown, show, Trust::Untrusted).await?;
+            let loaded = rt.load_module(name, source, Trust::Untrusted).await;
+            let hide = "delete globalThis.__host;\n".to_string();
+            rt.load_module(&format!("{name}-host-hidden"), hide, Trust::Untrusted)
+                .await?;
+            loaded
+        })
+        .await
+    }
+
+    /// Test-only: calls export `export` of module `module` with the boundary-encoded argument
+    /// array `args_json`, and returns the boundary-encoded result.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_call(
+        &self,
+        module: &str,
+        export: &str,
+        args_json: &str,
+    ) -> Result<String, AgentError> {
+        let args = Message::json(args_json);
+        self.with_runtime(|rt| async move { json_result(rt.call(module, export, args).await?) })
+            .await
+    }
+
+    /// Test-only: whether the runtime was ever replaced (poisoned by a limit and restarted).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_runtime_restarted(&self) -> bool {
+        self.parts.read().await.restart_took.is_some()
+    }
+
+    /// Test-only: discards the runtime by tripping its CPU budget (`while (true) {}`) and
+    /// waits until a fresh one has booted. Returns the time from the trip to the reboot
+    /// completing. Calls in flight get [`AgentError::RuntimeRestarted`].
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_poison_runtime(&self) -> Result<Duration, AgentError> {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.load_module(
+                    "pidroid-debug-poison",
+                    "while (true) {}".to_string(),
+                    Trust::Untrusted,
+                )
+                .await
+            })
+            .await;
+        match res {
+            Err(AgentError::Runtime(RuntimeError::CpuBudgetExceeded)) => {
+                Ok(self.parts.read().await.last_restart_took())
+            }
+            Ok(()) => Err(AgentError::BadResult("busy loop returned".into())),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn call(&self, export: &str, args: Value) -> Result<Value, AgentError> {
+        let args = Message::json(args.to_string());
+        let out = self
+            .with_runtime(|rt| async move { json_result(rt.call(MODULE, export, args).await?) })
+            .await?;
+        serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
+    }
+
+    /// Runs `op` on the current runtime. If the runtime turns out poisoned (or `op` poisons
+    /// it), replaces it: the call that hit the limit gets that error, any other gets
+    /// [`AgentError::RuntimeRestarted`].
+    async fn with_runtime<T, F, Fut>(&self, op: F) -> Result<T, AgentError>
+    where
+        F: FnOnce(Arc<dyn AgentRuntime>) -> Fut,
+        Fut: Future<Output = Result<T, RuntimeError>>,
+    {
+        // A recovery under way decides whether there is a runtime to call.
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        // Not holding the lock while `op` runs: a restart must not wait for in-flight calls
+        // (it is what ends them).
+        let (rt, generation) = {
+            let p = self.parts.read().await;
+            (p.rt.clone(), p.generation)
+        };
+        match op(rt).await {
+            Err(
+                e @ (RuntimeError::Poisoned
+                | RuntimeError::CpuBudgetExceeded
+                | RuntimeError::HeapExhausted),
+            ) => {
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                Err(match e {
+                    RuntimeError::Poisoned => AgentError::RuntimeRestarted,
+                    e => e.into(),
+                })
+            }
+            res => {
+                let out = res?;
+                self.settings
+                    .unattributed_trips
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                Ok(out)
+            }
+        }
+    }
+}
+
+/// Replaces the parts of `generation` (unless another caller already did): stops the old
+/// runtime, closes its storage and egress, then builds and boots new ones.
+///
+/// The work runs in its own task, which holds the write lock throughout, so it always
+/// finishes (or cleans up) even if the caller is dropped midway; otherwise a half-built
+/// runtime could be left running over the database while the next caller opens another.
+async fn restart(
+    parts: Arc<RwLock<Parts>>,
+    settings: Arc<Settings>,
+    generation: u64,
+) -> Result<(), AgentError> {
+    let mut p = parts.write_owned().await;
+    if p.generation != generation {
+        return Ok(());
+    }
+    let task = tokio::spawn(async move {
+        let res = rebuild(&mut p, &settings, generation).await;
+        // Settings first: once the write lock is released, `close` may find itself the
+        // last owner of the data directory.
+        drop(settings);
+        drop(p);
+        res
+    });
+    task.await
+        .map_err(|e| AgentError::RestartFailed(format!("restart task failed: {e}")))?
+}
+
+/// The storage recovery task: for each attempt [`Diag`] makes due, waits its backoff, then
+/// restarts the parts and reports the boot's outcome. Holds the agent only weakly between
+/// attempts; `diag` (whose policy store holds the data directory) goes when the task is
+/// aborted, at the agent's close or drop.
+async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
+    loop {
+        let attempt = diag.attempt_due().await;
+        let Some(backoff) = settings.upgrade().map(|s| s.storage_backoff) else {
+            return;
+        };
+        let wait = backoff[usize::from(attempt.clamp(1, 3)) - 1];
+        tokio::time::sleep(wait).await;
+        let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+            return;
+        };
+        log::warn!(target: "pidroid::agent", "storage recovery attempt {attempt}");
+        let generation = parts.read().await.generation;
+        diag.boot_started();
+        match restart(parts, settings, generation).await {
+            Ok(()) => diag.booted(),
+            Err(e) => diag.boot_failed(&e.to_string()),
+        }
+    }
+}
+
+/// Closes `p` and replaces it with freshly built and booted parts.
+async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<(), AgentError> {
+    let t0 = Instant::now();
+    log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
+    note_trip(settings, p, false);
+    // Stop the old harness first (bounded; a poisoned runtime answers at once), as `Agent::close`
+    // does: its calls are aborted and nothing more is committed, so a host call waiting on a
+    // card, released next by `close_parts`, reruns in the new runtime instead of failing.
+    p.broker.set_closing(true);
+    if p.sqlite.is_some() {
+        let bound = settings.close_timeout;
+        match tokio::time::timeout(bound, p.rt.call(MODULE, "close", "[]".into())).await {
+            Ok(Ok(_) | Err(RuntimeError::Poisoned)) => {}
+            Ok(Err(e)) => log::warn!(target: "pidroid::agent", "closing the old harness: {e}"),
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "the old harness did not close within {bound:?}")
+            }
+        }
+    }
+    close_parts(p).await?;
+    // The conversations a Stop discarded this generation for (whoever restarts it). Entries of
+    // another generation are dropped: theirs was replaced already. Kept until the restart
+    // succeeds, so a retry of this generation's restart still finishes them.
+    let stopped: Vec<String> = {
+        let mut s = settings.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        s.retain(|(g, _)| *g == generation);
+        s.iter().map(|(_, id)| id.clone()).collect()
+    };
+    let mut fresh = build_parts(settings, generation + 1, &stopped)
+        .await
+        .map_err(|e| match e {
+            e @ AgentError::RestartFailed(_) => e,
+            e => AgentError::RestartFailed(e.to_string()),
+        })?;
+    // Every Stop recorded for this generation is finished in the fresh runtime ([`build_parts`]):
+    // none is left to abort later, unrelated work.
+    settings
+        .stopped
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    fresh.restart_took = Some(t0.elapsed());
+    log::warn!(target: "pidroid::agent", "runtime restarted in {:?}", t0.elapsed());
+    *p = fresh;
+    settings.generations.send_replace(generation + 1);
+    Ok(())
+}
+
+/// The least time between two restarts [`watch_deaths`] makes: a runtime that keeps dying is
+/// left to the next call, as before, rather than restarted in a loop.
+const IDLE_RESTART_GAP: Duration = Duration::from_secs(60);
+
+/// Restarts a runtime that died on its own (a runtime child that crashed, was killed by the
+/// system, or broke the protocol) while nothing called it, so its timers and the work Durable
+/// resumes do not wait for the next call (Phase 4 Task 12). Only runtimes that report their death
+/// ([`AgentRuntime::death`]) are watched. A death that a restart or [`Agent::close`] caused is no
+/// crash: a restart moves to the next generation first, and the close aborts this task before it
+/// stops the runtime. At most one such restart per [`IDLE_RESTART_GAP`]; a death inside it waits
+/// for the next call, which finds the runtime dead and restarts it. Ends with the agent.
+async fn watch_deaths(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
+    let Some(mut generations) = settings.upgrade().map(|s| s.generations.subscribe()) else {
+        return;
+    };
+    let mut last_restart: Option<Instant> = None;
+    loop {
+        generations.borrow_and_update();
+        let Some(lock) = parts.upgrade() else { return };
+        let (generation, death) = {
+            let p = lock.read().await;
+            (p.generation, p.rt.death())
+        };
+        drop(lock);
+        let died = async {
+            match death {
+                Some(mut d) => {
+                    let _ = d.wait_for(|dead| *dead).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            changed = generations.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            }
+            () = died => {}
+        }
+        // A restart under way holds the write lock: wait for it, then see whether it already
+        // replaced the runtime that died.
+        let Some(lock) = parts.upgrade() else { return };
+        if lock.read().await.generation != generation {
+            continue;
+        }
+        let Some(s) = settings.upgrade() else { return };
+        let recent = last_restart.is_some_and(|t| t.elapsed() < IDLE_RESTART_GAP);
+        if recent || matches!(s.diag.state(), AgentState::Terminal(_)) {
+            log::warn!(target: "pidroid::agent", "the runtime died; the next call restarts it");
+            drop((lock, s));
+        } else {
+            log::warn!(target: "pidroid::agent", "the runtime died while idle; restarting it");
+            last_restart = Some(Instant::now());
+            match restart(lock, s, generation).await {
+                Ok(()) => continue,
+                Err(e) => log::error!(target: "pidroid::agent", "restarting the dead runtime: {e}"),
+            }
+        }
+        // Left to the next call, holding nothing of the agent while it waits: wait until that
+        // call (or anything else) restarts the runtime.
+        if generations.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Parts {
+    #[cfg(feature = "test-hooks")]
+    fn last_restart_took(&self) -> Duration {
+        self.restart_took.unwrap_or_default()
+    }
+}
+
+/// Phase timings of the latest [`Agent::start`] (test hooks: the `bootTimes` measurement): the
+/// instant of the last mark and `(phase, ms)` per phase since.
+#[cfg(feature = "test-hooks")]
+static BOOT_PHASES: std::sync::Mutex<BootPhases> = std::sync::Mutex::new((None, Vec::new()));
+/// [`BOOT_PHASES`]' value.
+#[cfg(feature = "test-hooks")]
+type BootPhases = (Option<Instant>, Vec<(&'static str, f64)>);
+
+/// Ends boot phase `name` (test hooks; nothing otherwise): the time since the previous mark,
+/// or since [`boot_phases_start`].
+fn boot_phase(name: &'static str) {
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut g = BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some(t) = g.0 {
+            g.1.push((name, (now - t).as_secs_f64() * 1000.0));
+        }
+        g.0 = Some(now);
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = name;
+}
+
+/// Starts a fresh set of boot phases (test hooks).
+fn boot_phases_start() {
+    #[cfg(feature = "test-hooks")]
+    {
+        *BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), Vec::new());
+    }
+}
+
+/// The phases of the latest [`Agent::start`], in order (test hooks).
+#[cfg(feature = "test-hooks")]
+pub fn debug_boot_phases() -> Vec<(&'static str, f64)> {
+    BOOT_PHASES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .1
+        .clone()
+}
+
+/// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
+/// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
+/// the next start tries again (the stamp is written last).
+async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
+    let t0 = Instant::now();
+    let vfs_root = data_dir.vfs_root();
+    let res = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "test-hooks")]
+        if skip_sync {
+            return crate::resources::install_resources_unsynced(&vfs_root);
+        }
+        let _ = skip_sync;
+        install_resources(&vfs_root)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    match res {
+        Ok(true) => log::info!(
+            target: "pidroid::agent",
+            "resources unpacked in {} ms",
+            t0.elapsed().as_millis()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "cannot install the bundled resources: {e}")
+        }
+    }
+}
+
+/// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle, boots the
+/// harness (which recovers any work interrupted earlier) and loads the active extensions
+/// ([`load_extensions`]) before anything resumes (spec §7.2), so a start, a runtime restart and
+/// a storage recovery all load them (P11).
+///
+/// The runtime boots paused, so the harness's wake timer cannot resume work before the
+/// extensions are in; [`finish_parts`] then sets the pause flag Rust holds.
+///
+/// A runtime that trips while loading is discarded and the boot starts over: the version whose
+/// code was on the stack is turned off ([`note_trip`]; a load that never ends turns off the
+/// version loading), or, when no extension is named, the unattributed count grows until
+/// extensions are skipped. Each pass therefore loads fewer versions or counts up, so this ends.
+async fn build_parts(
+    settings: &Settings,
+    generation: u64,
+    stopped: &[String],
+) -> Result<Parts, AgentError> {
+    loop {
+        let mut parts = boot_parts(settings, generation).await?;
+        if load_extensions(settings, &parts).await {
+            abort_stopped(&parts, stopped).await;
+            finish_parts(settings, &parts).await;
+            // A new runtime: a host call aborted from now on cancels its card.
+            settings.broker.set_closing(false);
+            return Ok(parts);
+        }
+        note_trip(settings, &parts, true);
+        close_parts(&mut parts).await?;
+    }
+}
+
+/// The broker's `broker_check` (the `beforeTool` gate) with the Anytype rule first
+/// ([`crate::egress::anytype_reach`]): a declared `net` request that would reach the Anytype
+/// link's socket gets the `invalid` verdict with the refusal's text, so the JS gate fails the
+/// call `CapabilityDenied: <text>` and no card is filed; it is audited as a refused `/net` use.
+/// Egress refuses any hop there anyway; this keeps the user from being asked for it.
+fn anytype_gate_fn(
+    check: HostFn,
+    mcp: Arc<McpState>,
+    link: Arc<AnytypeLink>,
+    audit: Arc<PolicyStore>,
+) -> HostFn {
+    Arc::new(
+        move |msg: Message| match anytype_refusal(&msg.json, &mcp, &link) {
+            Some((verb, path, text)) => {
+                crate::policy::AuditSink::record(
+                    &*audit,
+                    crate::policy::AuditEvent {
+                        ext: None,
+                        kind: crate::policy::AuditKind::CapabilityDenied {
+                            verb,
+                            path,
+                            conversation: None,
+                            thread: None,
+                        },
+                    },
+                );
+                let reply = json!({ "verdict": "invalid", "detail": text }).to_string();
+                async move { Ok(Message::json(reply)) }.boxed()
+            }
+            None => check(msg),
+        },
+    )
+}
+
+/// The verb, the path and the refusal text of the first declared `/net` request in
+/// `broker_check` arguments `json` that the Anytype rule refuses, if any: its `args.url`, else
+/// its path's origin.
+fn anytype_refusal(
+    json: &str,
+    mcp: &McpState,
+    link: &AnytypeLink,
+) -> Option<(String, String, String)> {
+    let args: Value = serde_json::from_str(json).ok()?;
+    for r in args.get("requests")?.as_array()? {
+        let Some(path) = r.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(parsed) = crate::broker::path::parse(path) else {
+            continue;
+        };
+        if parsed.root() != crate::broker::path::Root::Net {
+            continue;
+        }
+        let target = match r.pointer("/args/url").and_then(Value::as_str) {
+            Some(u) => u.to_owned(),
+            None => match parsed.display_origin() {
+                Some(o) => format!("{o}/"),
+                None => continue,
+            },
+        };
+        let Ok(url) = url::Url::parse(&target) else {
+            continue;
+        };
+        if let Err(e) = crate::egress::anytype_reach(mcp, link, &url, None, false) {
+            let text = match e {
+                crate::egress::EgressError::CapabilityDenied(t) => t,
+                e => e.to_string(),
+            };
+            let verb = r.get("verb").and_then(Value::as_str).unwrap_or("read");
+            return Some((verb.to_owned(), parsed.to_string(), text));
+        }
+    }
+    None
+}
+
+/// [`build_parts`] up to the booted (paused) harness.
+async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+    #[cfg(feature = "test-hooks")]
+    settings
+        .boots
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // The new runtime reports each MCP server's connection afresh.
+    settings.mcp.runtime_started();
+    // The Anytype link binds while a runtime runs; a restart (a discard, an idle death) keeps
+    // it attached and Ready (preflight F5).
+    let hook: Weak<dyn AnytypeHook> = Arc::downgrade(&settings.anytype_hook) as _;
+    settings
+        .anytype
+        .attach_with(settings.egress_secrets.clone(), Some(hook));
+    let egress = Arc::new(Egress::new(EgressConfig {
+        secrets: settings.egress_secrets.clone(),
+        model_routes: settings.model_routes.clone(),
+        origin_rewrites: settings.origin_rewrites.clone(),
+        #[cfg(feature = "test-hooks")]
+        dns_overrides: settings.dns_overrides.clone(),
+        budget: Some(settings.budget.clone()),
+        mcp: settings.mcp.clone(),
+        tokens: Some(settings.tokens.clone() as Arc<dyn TokenSource>),
+        anytype: Some(settings.anytype.clone()),
+        ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
+    }));
+    let sqlite = Arc::new(
+        SqliteHost::in_data_dir(settings.data_dir.clone(), settings.policy.clone())
+            .with_diag(settings.diag.clone()),
+    );
+    let vfs = Vfs::in_data_dir(
+        settings.data_dir.clone(),
+        settings.broker.clone(),
+        settings.watch_backend,
+        settings.shared.clone(),
+    );
+    let mut host = egress.clone().host_fns();
+    host.extend(sqlite.clone().host_fns());
+    host.extend(vfs.clone().host_fns());
+    host.extend(settings.broker.host_fns());
+    // A tool's declared `net` request to Anytype's socket gets no card (Decision 11).
+    if let Some(check) = host.get("broker_check").cloned() {
+        host.insert(
+            "broker_check".into(),
+            anytype_gate_fn(
+                check,
+                settings.mcp.clone(),
+                settings.anytype.clone(),
+                settings.policy.clone(),
+            ),
+        );
+    }
+    // Codemode's remote, one per runtime: its runs, and so their children, end with it.
+    host.extend(
+        CodemodeHost::new(
+            wire::MAX_CODEMODE_VMS,
+            settings.codemode_limits,
+            settings.codemode_compute_ms,
+            settings.codemode_spawner.clone(),
+        )
+        .host_fns(),
+    );
+    host.extend(settings.diag.clone().host_fns());
+    host.extend(crate::html_text::host_fns(
+        settings.converter.clone(),
+        settings.convert_timeout,
+    ));
+    host.extend(crate::images::host_fns(
+        settings.converter.clone(),
+        settings.prepare_timeout,
+    ));
+    host.insert(
+        "wake_changed".into(),
+        wake_changed_fn(settings.wake.clone()),
+    );
+    host.insert(
+        "ui_conversation".into(),
+        ui_conversation_fn(settings.ui_window.clone(), settings.customs.clone()),
+    );
+    host.insert(
+        "ui_conversations".into(),
+        ui_conversations_fn(settings.conversations.clone()),
+    );
+    // `skills_check`, `ui_skills` and `skills_extension_dirs`: the `skills` built-in's only
+    // ([`crate::skills`]).
+    host.extend(settings.skills.host_fns());
+    // `skill_propose`: the `skills` built-in's `propose_skill` (plan 2d Task 6).
+    host.insert(
+        "skill_propose".into(),
+        settings.skills.propose_host_fn(vfs.clone()),
+    );
+    host.insert(
+        "run_failed".into(),
+        run_failed_fn(settings.policy.clone(), settings.conversations.clone()),
+    );
+    host.insert(
+        "ext_faulted".into(),
+        ext_faulted_fn(
+            settings.policy.clone(),
+            settings.extensions.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
+        "user_instructions_get".into(),
+        user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
+    );
+    let device = device_host(settings, &vfs);
+    host.insert(
+        "device_read".into(),
+        crate::device::read_host_fn(device.clone()),
+    );
+    host.insert("device_call".into(), crate::device::host_fn(device));
+    host.insert(
+        "ext_propose".into(),
+        crate::ext::proposal::host_fn(
+            vfs.clone(),
+            settings.extensions.clone(),
+            settings.tests.clone(),
+        ),
+    );
+    // `edit_extension` (plan 2d Task 7, owner answer 13): the install flow's built-in copies an
+    // installed version back into a draft.
+    host.insert(
+        "ext_edit".into(),
+        crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
+    );
+    host.insert(
+        "surface_update".into(),
+        surface_update_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    // `mcp_config`, `mcp_status` and `mcp_unauthorized`: the `mcp-http` built-in's only (plan
+    // 2e Task 6, Phase 5 Task 11).
+    host.extend(crate::mcp::host::host_fns(crate::mcp::host::McpHost {
+        state: settings.mcp.clone(),
+        policy: settings.policy.clone(),
+        secrets: settings.egress_secrets.clone(),
+        config_dir: settings.data_dir.config_dir(),
+        known: settings.known.clone(),
+        anytype: settings.anytype.clone(),
+        tokens: settings.tokens.clone(),
+        clock: settings.broker.clock(),
+    }));
+    host.insert(
+        "surface_apply".into(),
+        surface_apply_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
+
+    // `spawn` blocks until the runtime thread is up.
+    let limits = settings.limits;
+    let retry_base_delay_ms = settings.retry_base_delay_ms;
+    // A conversation boot creates (none listed) starts from the stored default. Boot creates
+    // none (`null`) without one (nothing is guessed, C5), while its provider fails the
+    // no-fallback checks 1–2, or (the runtime's check) while pi-ai does not list its model.
+    let registry = current_registry(settings)?;
+    let default =
+        read_default(&settings.policy).filter(|c| provider_check(&registry, &c.provider).is_ok());
+    // Every shipped built-in and saved custom provider, each keyed one with its placeholder.
+    let providers = registry.boot_providers();
+    let cwd = settings.cwd.clone();
+    let ui_window_min = settings.ui_window_min;
+    let wake_recheck_ms = settings.wake_recheck_ms;
+    let debug_tools = settings.debug_tools;
+    let debug_mcp_off = settings.debug_mcp_off;
+    #[cfg(feature = "test-hooks")]
+    {
+        let gate = settings.debug_hold_boot.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.reached.notify_one();
+            gate.release.notified().await;
+        }
+    }
+    let selected = settings
+        .selected
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    #[cfg(feature = "test-hooks")]
+    let source = settings.boot_from_source.then_some(BUNDLE);
+    #[cfg(not(feature = "test-hooks"))]
+    let source: Option<&'static str> = None;
+    let factory = settings.runtime_factory.clone();
+    let table = host.clone();
+    let modules = match source {
+        #[cfg(feature = "test-hooks")]
+        Some(_) => Arc::new(AgentChunks::from_source(ExtModules::new())),
+        _ => Arc::new(AgentChunks::new(ExtModules::new())),
+    };
+    let module_source = modules.clone();
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, module_source))
+        .await
+        .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
+    boot_phase("runtime_spawn");
+    let mut parts = Parts {
+        rt,
+        host,
+        sqlite: Some(sqlite),
+        egress: Some(egress),
+        vfs,
+        broker: settings.broker.clone(),
+        modules,
+        generation,
+        restart_took: None,
+    };
+    let rt = parts.rt.clone();
+    let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
+        #[cfg(feature = "test-hooks")]
+        rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)
+            .await?;
+        match source {
+            Some(source) => {
+                rt.load_module(MODULE, source.to_string(), Trust::Bundled)
+                    .await?
+            }
+            None => {
+                rt.load_bytecode(MODULE, ENTRY_BYTECODE, Trust::Bundled)
+                    .await?
+            }
+        }
+        boot_phase("load");
+        rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
+            .await?;
+        if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
+            return Err(RuntimeError::Js(
+                "the agent bundle left the raw host functions or the call-lookup setter on globalThis"
+                    .into(),
+            )
+            .into());
+        }
+        let mut cfg = json!({
+            "dbName": HARNESS_DB,
+            "default": default,
+            "providers": providers,
+        });
+        if let Some(ms) = retry_base_delay_ms {
+            cfg["retryBaseDelayMs"] = json!(ms);
+        }
+        if let Some(cwd) = cwd {
+            cfg["cwd"] = json!(cwd);
+        }
+        if let Some(min) = ui_window_min {
+            cfg["uiWindowMin"] = json!(min);
+        }
+        if let Some(ms) = wake_recheck_ms {
+            cfg["wakeRecheckMs"] = json!(ms);
+        }
+        if debug_tools {
+            cfg["debugTools"] = json!(true);
+        }
+        if debug_mcp_off {
+            cfg["mcpOff"] = json!(true);
+        }
+        // Always paused at boot: nothing resumes before the extensions load (finish_parts).
+        cfg["paused"] = json!(true);
+        if let Some(id) = selected {
+            cfg["conversationId"] = json!(id);
+        }
+        let args = Message::json(json!([cfg]).to_string());
+        let shown = rt.call(MODULE, "boot", args).await?;
+        boot_phase("js_boot");
+        Ok::<_, AgentError>(serde_json::from_str::<String>(&shown.json).ok())
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(AgentError::RestartFailed(format!(
+            "boot did not finish within {BOOT_TIMEOUT:?}"
+        )))
+    });
+    match booted {
+        Err(e) => {
+            // Close what was opened, so a retry does not race these connections.
+            let _ = close_parts(&mut parts).await;
+            return Err(e);
+        }
+        // The conversation the feed shows; untrusted, so only a well-formed id (never root's)
+        // is kept.
+        Ok(shown) => {
+            if let Some(id) = shown.filter(|id| visible_conversation_id(id)) {
+                *settings.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// What a runtime's `device_call` and `device_read` work with, over its VFS `vfs`. The broker
+/// lists a choices source's items for its picker through the same device (P9).
+fn device_host(settings: &Settings, vfs: &Arc<Vfs>) -> DeviceHost {
+    if let Some(device) = &settings.device {
+        settings
+            .broker
+            .set_choices(Arc::new(crate::device::choices::DeviceChoices {
+                device: device.clone(),
+                sources: crate::device::decl::sources(),
+            }));
+    }
+    DeviceHost {
+        device: settings.device.clone(),
+        broker: settings.broker.clone(),
+        vfs: vfs.clone(),
+        clock: settings.clock.clone(),
+        rates: settings.rate_windows.clone(),
+        known: settings.known.clone(),
+    }
+}
+
+/// Stop, finished ([`Agent::stop_turn`]): aborts the work of each conversation in `stopped`
+/// (those a Stop discarded the previous runtime for) in this fresh runtime, which booted with
+/// Durable's scheduling off. Called before anything can turn it on: before [`finish_parts`],
+/// whose answer delivery signals Durable (`Harness.signal` enables scheduling), and while the
+/// restart holds the parts' write lock, so no `resume`, `submit` or other call reaches the
+/// runtime first. Durable's `Conversation.abort()` commits the abort mark before it enables
+/// scheduling, so the run `Harness.open` recovered as pending ends `aborted` without running.
+async fn abort_stopped(parts: &Parts, stopped: &[String]) {
+    for id in stopped {
+        let call = parts.rt.call(
+            MODULE,
+            "abortAfterDiscard",
+            Message::json(json!([id]).to_string()),
+        );
+        match tokio::time::timeout(STOP_GRACE, call).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation: {e}")
+            }
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "aborting a stopped conversation took over {STOP_GRACE:?}")
+            }
+        }
+    }
+}
+
+/// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,
+/// and answers recorded while no runtime ran delivered.
+async fn finish_parts(settings: &Settings, parts: &Parts) {
+    // The runtime booted paused; the awake cap's flag as it stands now (a write whose call was
+    // lost to this restart left only the flag, so the last write wins).
+    let now_paused = settings
+        .scheduling_paused
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let args = Message::json(json!([now_paused]).to_string());
+    if let Err(e) = parts.rt.call(MODULE, "setPaused", args).await {
+        log::error!(target: "pidroid::agent", "setPaused after boot: {e}");
+    }
+    // Answers recorded while no runtime ran (or whose delivery failed).
+    match settings.broker.undelivered() {
+        Ok(answers) => {
+            for a in answers {
+                deliver_answer(&parts.rt, &settings.broker, &a).await;
+            }
+        }
+        Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
+    }
+    refresh_blocked_notice(settings, parts).await;
+}
+
+/// Whether every extension that is on is loaded in the current runtime: extensions are not
+/// skipped, the store is readable, and each active version this agent did not turn off is
+/// known ([`Settings::known`]). Only then is a task without a definition one of a turned-off
+/// extension, rather than one of an extension waiting for its re-test or not loaded this
+/// time ([`Loaded::Unavailable`]), whose tasks must not be offered for stopping.
+fn all_active_loaded(settings: &Settings) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if settings.skip_extensions.load(SeqCst) || settings.extensions_unreadable.is_some() {
+        return false;
+    }
+    let Ok(active) = settings.extensions.active() else {
+        return false;
+    };
+    let off = settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    active
+        .iter()
+        .filter(|v| !off.contains(&(v.name.clone(), v.version.clone())))
+        .all(|v| settings.known.contains(&v.name))
+}
+
+/// Keeps the one `TasksBlocked` notice (plan 2a P21) in step with the runtime: counts the
+/// tasks that cannot run because no definition takes their kind (runtime `blockedTasks`,
+/// upstream `Harness.inspect`'s `missing_task`); with none dismisses any; with some and every
+/// extension that is on loaded ([`all_active_loaded`]) updates or adds the one `{count}`, which
+/// comes back after a dismissal only for more tasks ([`PolicyStore::sync_blocked_notice`]).
+/// Called at the end of each boot, at the end of the re-test pass, and after
+/// [`Agent::activate`] and [`Agent::deactivate`]. A boot owns `parts` (at start) or holds them for writing (a
+/// restart); every other caller holds them for reading and holds [`Settings::activation`], so
+/// two calls never both add one.
+async fn refresh_blocked_notice(settings: &Settings, parts: &Parts) {
+    let n = match parts
+        .rt
+        .call(MODULE, "blockedTasks", Message::json("[]"))
+        .await
+        .and_then(json_result)
+    {
+        Ok(out) => match serde_json::from_str::<u32>(&out) {
+            Ok(n) => n,
+            Err(e) => {
+                log::error!(target: "pidroid::agent", "blockedTasks: {e}: {out}");
+                return;
+            }
+        },
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "counting blocked tasks: {e}");
+            return;
+        }
+    };
+    // While an extension that is on is not loaded, its tasks are counted too: leave the notice.
+    if n > 0 && !all_active_loaded(settings) {
+        return;
+    }
+    if let Err(e) = settings.policy.sync_blocked_notice(n.into()) {
+        log::error!(target: "pidroid::agent", "blocked-tasks notice: {e}");
+    }
+}
+
+/// Loads each active extension version into `parts`' runtime, in install order (plan 2a Task 7):
+/// checks its pin ([`ExtensionStore::verify`]), transpiles its files outside the runtime (P12),
+/// then loads its generated `install:<name>@<version>` module and calls its `install` with the
+/// manifest's capability declarations. A version that fails is turned off with an
+/// `ExtensionFailed` notice ([`turn_off`]) and the others load; one the converter or the disk
+/// could not serve this time ([`Loaded::Unavailable`]) is skipped and stays active. Returns `false` when the runtime
+/// stopped (a limit, poisoned, or a load still unfinished after [`EXT_LOAD_TIMEOUT`], which
+/// turns off the version loading): the runtime must be discarded, and [`note_trip`] decides
+/// whom a limit trip turns off. Versions this agent turned off are skipped, and so are stale
+/// ones ([`is_stale`]), which wait for the re-test pass ([`retest_pass`]).
+///
+/// Loads none, with one notice, when the store is unreadable (its sweep or `active` failed;
+/// never a start failure) or after [`MAX_UNATTRIBUTED_TRIPS`].
+async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    settings.known.set(Default::default());
+    if settings.skip_extensions.load(SeqCst) {
+        return true;
+    }
+    let active = match &settings.extensions_unreadable {
+        Some(e) => Err(e.clone()),
+        None => settings.extensions.active().map_err(|e| e.to_string()),
+    };
+    let active = match active {
+        Ok(active) => active,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "extensions unreadable: {e}");
+            extensions_skipped(settings, "unreadable");
+            return true;
+        }
+    };
+    for v in active {
+        let key = (v.name.clone(), v.version.clone());
+        if settings
+            .turned_off
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+        {
+            continue;
+        }
+        // Tested against other bundled packages: the re-test pass loads it once its tests
+        // pass again (spec §7.7), never untested.
+        if is_stale(&v) {
+            log::info!(target: "pidroid::agent", "{} {} waits for its re-test", v.name, v.version);
+            continue;
+        }
+        match load_version(settings, parts, &v).await {
+            Loaded::Ok => {
+                settings.known.insert(&v.name);
+                if v.load_error.is_some() {
+                    if let Err(e) = settings
+                        .extensions
+                        .set_load_error(&v.name, &v.version, None)
+                    {
+                        log::error!(target: "pidroid::agent", "clearing a load error: {e}");
+                    }
+                }
+            }
+            Loaded::Failed(reason) => turn_off(settings, &v, &reason),
+            Loaded::Unavailable(reason) => {
+                log::warn!(target: "pidroid::agent", "{} {} not loaded this time: {reason}", v.name, v.version);
+            }
+            // Not blamed on the version loading: whoever was on the stack is (`note_trip`).
+            Loaded::Stopped(e) => {
+                log::warn!(target: "pidroid::agent", "the runtime stopped while {} {} loaded: {e}", v.name, v.version);
+                return false;
+            }
+            // A load that waits forever (a top-level await that never settles) is its own.
+            Loaded::TimedOut => {
+                log::warn!(target: "pidroid::agent", "{} {} did not finish loading", v.name, v.version);
+                turn_off(settings, &v, TOO_MUCH_LOADING);
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Sets [`Settings::activating`] while it lives.
+struct Activating<'a>(&'a std::sync::Mutex<Option<String>>);
+
+impl<'a> Activating<'a> {
+    fn set(slot: &'a std::sync::Mutex<Option<String>>, key: String) -> Self {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        Self(slot)
+    }
+}
+
+impl Drop for Activating<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// How one version's load ended ([`load_version`]).
+enum Loaded {
+    Ok,
+    /// It failed on its own: the reason for its load error and notice.
+    Failed(String),
+    /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
+    /// crashed; its files could not be read): it stays active and loads in the next runtime.
+    Unavailable(String),
+    /// The runtime stopped (a limit, or poisoned): it must be discarded.
+    Stopped(RuntimeError),
+    /// Still loading after [`EXT_LOAD_TIMEOUT`]: the runtime must be discarded.
+    TimedOut,
+}
+
+/// Loads version `v` into `parts`' runtime: checks its pin ([`ExtensionStore::verify`]),
+/// transpiles its files outside the runtime (P12), then loads its generated
+/// `install:<name>@<version>` module and calls its `install` with the manifest's capability
+/// declarations. [`EXT_LOAD_TIMEOUT`] covers it all (fix wave M1): a pin check and transpile
+/// still running at it leave the version active but unloaded ([`Loaded::Unavailable`]; the
+/// runtime is untouched), and the load gets what is left; only a cap hit while loading turns
+/// the version off ([`TOO_MUCH_LOADING`]).
+async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) -> Loaded {
+    let start = Instant::now();
+    let ext = settings.extensions.clone();
+    let cache = settings.transpile.clone();
+    let checked = v.clone();
+    // The pin check and the transpile read files and may call the converter: off the
+    // runtime's threads and outside its CPU slice.
+    let preparing = tokio::task::spawn_blocking(move || {
+        let snap = ext.verify(&checked).map_err(|e| match e {
+            ExtError::PinMismatch { .. } => {
+                log::warn!(target: "pidroid::agent", "{e}");
+                Loaded::Failed("its files no longer match what you installed".into())
+            }
+            e => Loaded::Unavailable(format!("its files could not be read ({e})")),
+        })?;
+        crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| match e {
+            TranspileError::Refused(e) | TranspileError::FailedTwice(e) => {
+                Loaded::Failed(failed_to_load(&e))
+            }
+            TranspileError::Unavailable { message, .. } => Loaded::Unavailable(message),
+        })
+    });
+    let prepared = match tokio::time::timeout(settings.ext_load_timeout, preparing).await {
+        Ok(Ok(Ok(p))) => p,
+        Ok(Ok(Err(not))) => return not,
+        Ok(Err(e)) => return Loaded::Failed(failed_to_load(&format!("preparing panicked: {e}"))),
+        // A slow converter (a cold cache after an update) is transient, not the version's
+        // fault: it stays active, unloaded, and the next start loads it.
+        Err(_) => {
+            return Loaded::Unavailable(
+                "its files are still being prepared; it will load on the next start".into(),
+            )
+        }
+    };
+    let install = parts.modules.inner().add(prepared);
+    let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
+    let rt = parts.rt.clone();
+    let source = match crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install) {
+        Ok(ModuleCode::Source(source)) => Ok(source),
+        Ok(ModuleCode::Bytecode(_)) => Err(format!("{install} is not source")),
+        Err(e) => Err(e),
+    };
+    let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
+    let loaded = tokio::time::timeout(left, async move {
+        rt.load_module(
+            &install,
+            source.map_err(RuntimeError::Js)?,
+            Trust::Untrusted,
+        )
+        .await?;
+        rt.call(
+            &install,
+            "install",
+            Message::json(json!([caps]).to_string()),
+        )
+        .await
+    })
+    .await;
+    match loaded {
+        Ok(Ok(_)) => Loaded::Ok,
+        // Code that ran before the error (timers it set) stays until the runtime restarts.
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
+        Ok(Err(e)) => Loaded::Stopped(e),
+        Err(_) => Loaded::TimedOut,
+    }
+}
+
+/// Whether `v`'s tests last passed against other bundled packages than these
+/// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
+fn is_stale(v: &ExtensionVersion) -> bool {
+    v.tests_stamp.as_deref() != Some(api_stamp())
+}
+
+/// Why a re-test ([`retest`]) did not pass.
+enum NotPassed {
+    /// The version's own fault (a failing case, its files no longer matching their pin): the
+    /// reason for its load error and notice.
+    Failed(String),
+    /// Not its fault this time (the converter was busy, its files could not be read): it stays
+    /// stale and is re-tested later.
+    Unavailable(String),
+}
+
+/// Re-runs stale version `v`'s tests in the sandbox ([`ExtTests::run`]) after checking its pin
+/// (the caller records a pass, [`record_passed`]). A failure's reason is `prefix: <case>:
+/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`].
+async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Result<(), NotPassed> {
+    let t0 = Instant::now();
+    let ext = settings.extensions.clone();
+    let checked = v.clone();
+    let snap = tokio::task::spawn_blocking(move || ext.verify(&checked))
+        .await
+        .map_err(|e| NotPassed::Unavailable(format!("checking its files panicked: {e}")))?
+        .map_err(|e| match e {
+            ExtError::PinMismatch { .. } => {
+                log::warn!(target: "pidroid::agent", "{e}");
+                NotPassed::Failed("its files no longer match what you installed".into())
+            }
+            e => NotPassed::Unavailable(format!("its files could not be read ({e})")),
+        })?;
+    let outcome = match settings.tests.run(&snap).await {
+        Ok(report) if report.ok() => Ok(()),
+        Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
+            Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
+            None => ext_error_text(&format!("{prefix}: no test passed")),
+        })),
+        Err(TestError::Failed(e)) => {
+            Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}"))))
+        }
+        // A converter that keeps crashing is not the version's fault (fix wave M4).
+        Err(TestError::Unavailable(e) | TestError::ConverterFailed(e)) => {
+            Err(NotPassed::Unavailable(e))
+        }
+    };
+    let verdict = match &outcome {
+        Ok(()) => "passed".to_string(),
+        Err(NotPassed::Failed(r)) => format!("failed ({r})"),
+        Err(NotPassed::Unavailable(r)) => format!("could not run ({r})"),
+    };
+    log::info!(target: "pidroid::agent", "re-test of {} {}: {verdict} in {:?}", v.name, v.version, t0.elapsed());
+    outcome
+}
+
+/// Records that `v`'s tests passed against these bundled packages ([`api_stamp`]).
+fn record_passed(settings: &Settings, v: &ExtensionVersion) -> Result<(), ExtError> {
+    settings
+        .extensions
+        .set_tests_stamp(&v.name, &v.version, api_stamp())
+}
+
+/// The hot load of [`Agent::activate`] and of the re-test pass ([`retest_pass`]): loads `v`
+/// into the running runtime of `parts` (held until it is done, so no restart rebuilds the
+/// runtime in between), with [`Settings::activating`] set so a limit trip while it loads is
+/// blamed on it ([`note_trip`]). Once loaded, its name is known and its load error cleared;
+/// with `make_active` it becomes the name's active version.
+///
+/// A version that fails on its own gets its load error and an `ExtensionFailed` notice: one
+/// being made active stays inactive (the active version stays), and an already active one is
+/// turned off ([`turn_off`]). One that could not load this time is left as it is.
+async fn hot_load(
+    settings: &Arc<Settings>,
+    parts_lock: &Arc<RwLock<Parts>>,
+    parts: tokio::sync::RwLockReadGuard<'_, Parts>,
+    v: &ExtensionVersion,
+    make_active: bool,
+) -> Result<(), AgentError> {
+    let (name, version) = (v.name.as_str(), v.version.as_str());
+    let failed = |reason: &str| {
+        AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
+    };
+    // One rule with `note_trip`: an active version is turned off (it would load again in the
+    // next runtime), any other one only gets its load error.
+    let blame = |reason: &str| {
+        if v.active {
+            turn_off(settings, v, reason)
+        } else {
+            record_failure(settings, v, reason)
+        }
+    };
+    let generation = parts.generation;
+    // Cleared on every way out (an early `?` included), so no later trip is blamed on it.
+    let _activating = Activating::set(&settings.activating, format!("{name}@{version}"));
+    match load_version(settings, &parts, v).await {
+        Loaded::Ok => {
+            settings.known.insert(name);
+            let stored = if make_active {
+                settings.extensions.set_active(name, Some(version))
+            } else {
+                Ok(())
+            }
+            .and_then(|()| match v.load_error {
+                Some(_) => settings.extensions.set_load_error(name, version, None),
+                None => Ok(()),
+            });
+            drop(parts);
+            stored.map_err(AgentError::from)
+        }
+        Loaded::Failed(reason) => {
+            blame(&reason);
+            Err(failed(&reason))
+        }
+        // Not the version's fault: no load error, and the active version stays.
+        Loaded::Unavailable(reason) => Err(failed(&reason)),
+        Loaded::Stopped(e) => {
+            log::warn!(target: "pidroid::agent", "the runtime stopped while {name} {version} loaded: {e}");
+            drop(parts);
+            // `note_trip` blames whoever was on the stack: this version, or another
+            // extension's code (a timer).
+            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            let now = settings
+                .extensions
+                .versions()?
+                .into_iter()
+                .find(|n| n.name == name && n.version == version)
+                .and_then(|n| n.load_error);
+            match now {
+                Some(reason) if now != v.load_error => Err(failed(&reason)),
+                _ => Err(AgentError::RuntimeRestarted),
+            }
+        }
+        Loaded::TimedOut => {
+            log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
+            blame(TOO_MUCH_LOADING);
+            drop(parts);
+            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            Err(failed(TOO_MUCH_LOADING))
+        }
+    }
+}
+
+/// The re-test pass [`Agent::start`] spawns once its first runtime is up (spec §7.7): each
+/// active version that is stale ([`is_stale`]; [`load_extensions`] skipped it), in install
+/// order, is re-tested ([`retest`]; outside [`Settings::activation`], which is taken only to check
+/// the row again and act on the result). One that passes is loaded
+/// hot ([`hot_load`]); one that fails is turned off with an `ExtensionFailed` notice; one that
+/// could not be tested stays active, stale and unloaded until the next start's pass (or until
+/// it is turned on again), with the load error [`RETEST_UNAVAILABLE`] and no notice. Holds the
+/// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
+/// interrupted mid-test keeps its old stamp, so it is never loaded untested.
+async fn retest_pass(
+    settings: Weak<Settings>,
+    parts: Weak<RwLock<Parts>>,
+    _done: watch::Sender<()>,
+) {
+    let Some(stale) = settings.upgrade().and_then(|s| {
+        if s.extensions_unreadable.is_some() {
+            return None;
+        }
+        let active = s.extensions.active().ok()?;
+        Some(active.into_iter().filter(is_stale).collect::<Vec<_>>())
+    }) else {
+        return;
+    };
+    for v in stale {
+        let Some(settings) = settings.upgrade() else {
+            return;
+        };
+        if still_due(&settings, &v).is_none() {
+            continue;
+        }
+        // Run without `activation`, so turning an extension on or off never waits for a
+        // sandbox run; the row is checked again under the lock (a run may then be wasted).
+        let outcome = retest(&settings, &v, RETEST_FAILED).await;
+        let _one = settings.activation.lock().await;
+        let Some(v) = still_due(&settings, &v) else {
+            log::info!(target: "pidroid::agent", "{} {} changed during its re-test; result dropped", v.name, v.version);
+            continue;
+        };
+        match outcome {
+            Ok(()) => {
+                let Some(parts) = parts.upgrade() else {
+                    return;
+                };
+                // The stamp is written under the parts, so a restart either loads the version
+                // (stamped) or runs before it is stamped, never both this and `hot_load`.
+                let held = parts.read().await;
+                // A restart while the parts were awaited may have skipped extensions or
+                // turned this one off.
+                let Some(v) = still_due(&settings, &v) else {
+                    continue;
+                };
+                if let Err(e) = record_passed(&settings, &v) {
+                    log::error!(target: "pidroid::agent", "recording the re-test of {} {}: {e}", v.name, v.version);
+                    continue;
+                }
+                if let Err(e) = hot_load(&settings, &parts, held, &v, false).await {
+                    log::warn!(target: "pidroid::agent", "loading {} {} after its re-test: {e}", v.name, v.version);
+                }
+            }
+            Err(NotPassed::Failed(reason)) => turn_off(&settings, &v, &reason),
+            // Settings shows why it is not loaded (no notice: not its fault).
+            Err(NotPassed::Unavailable(reason)) => {
+                log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
+                let error = ext_error_text(&format!("{RETEST_UNAVAILABLE} ({reason})"));
+                if let Err(e) =
+                    settings
+                        .extensions
+                        .set_load_error(&v.name, &v.version, Some(&error))
+                {
+                    log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
+                }
+            }
+        }
+    }
+    // Every version is loaded or off now: count the tasks left without a definition.
+    let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+        return;
+    };
+    let _one = settings.activation.lock().await;
+    refresh_blocked_notice(&settings, &*parts.read().await).await;
+}
+
+/// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not
+/// turned off by this agent, and extensions not skipped.
+fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersion> {
+    if settings
+        .skip_extensions
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return None;
+    }
+    let off = settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(v.name.clone(), v.version.clone()));
+    if off {
+        return None;
+    }
+    settings
+        .extensions
+        .active()
+        .ok()?
+        .into_iter()
+        .find(|a| a.name == v.name && a.version == v.version)
+        .filter(is_stale)
+}
+
+/// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code
+/// on the stack ([`AgentRuntime::limit_culprit`]), turns that version off (if it is active);
+/// otherwise, when the runtime had extensions loaded, counts an unattributed trip, and after
+/// [`MAX_UNATTRIBUTED_TRIPS`] in a row (no successful call between) builds runtimes without
+/// extensions until the agent starts again, with one notice. A `Poisoned` runtime that hit no
+/// limit is never blamed on anyone; `at_load` counts it as unattributed, so a boot that keeps
+/// failing to load still ends.
+fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let culprit = match parts.rt.limit_culprit() {
+        Some(culprit) => culprit,
+        None if at_load => None,
+        None => return,
+    };
+    if let Some(key) = culprit {
+        // A version `Agent::activate` was loading is not active yet: only it is blamed, and
+        // the active version stays. One the re-test pass was loading is active: it goes off.
+        let activating = settings
+            .activating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if activating.as_deref() == Some(key.as_str()) {
+            let versions = settings.extensions.versions().unwrap_or_default();
+            if let Some(v) = versions
+                .iter()
+                .find(|v| format!("{}@{}", v.name, v.version) == key)
+            {
+                log::warn!(target: "pidroid::agent", "{key} was loading when the runtime hit a limit");
+                // An active one (loaded by the re-test pass) would load again in the rebuild.
+                if v.active {
+                    turn_off(settings, v, TOO_MUCH_LOADING);
+                } else {
+                    record_failure(settings, v, TOO_MUCH_LOADING);
+                }
+                return;
+            }
+        }
+        let active = settings.extensions.active().unwrap_or_default();
+        if let Some(v) = active
+            .iter()
+            .find(|v| format!("{}@{}", v.name, v.version) == key)
+        {
+            log::warn!(target: "pidroid::agent", "{key} was running when the runtime hit a limit");
+            turn_off(
+                settings,
+                v,
+                if at_load {
+                    TOO_MUCH_LOADING
+                } else {
+                    TOO_MUCH_RUNNING
+                },
+            );
+            return;
+        }
+    }
+    if parts.modules.inner().is_empty() {
+        return;
+    }
+    let n = settings.unattributed_trips.fetch_add(1, SeqCst) + 1;
+    log::warn!(target: "pidroid::agent", "unattributed limit trip {n} with extensions loaded");
+    if n >= MAX_UNATTRIBUTED_TRIPS {
+        settings.skip_extensions.store(true, SeqCst);
+        extensions_skipped(settings, "restarts");
+    }
+}
+
+/// Adds the notice that extensions were not loaded (`cause`: `unreadable` or `restarts`), once
+/// per agent.
+fn extensions_skipped(settings: &Settings, cause: &str) {
+    if settings
+        .extensions_skipped_noticed
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    if let Err(e) = settings
+        .policy
+        .add_notice(NoticeKind::ExtensionFailed, json!({ "skipped": cause }))
+    {
+        log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
+}
+
+/// `it failed to load: <e>`, `e` without a leading `Error: `, as [`ext_error_text`].
+fn failed_to_load(e: &str) -> String {
+    format!(
+        "it failed to load: {}",
+        ext_error_text(e.strip_prefix("Error: ").unwrap_or(e))
+    )
+}
+
+/// An extension's own text (a load error, a test's name or error) for a card or notice: cut to
+/// [`EXT_ERROR_CHARS`] characters, line breaks and tabs as spaces, card-unsafe characters
+/// replaced.
+pub(crate) fn ext_error_text(e: &str) -> String {
+    e.chars()
+        .take(EXT_ERROR_CHARS)
+        .map(|c| match c {
+            '\n' | '\t' => ' ',
+            c if crate::broker::capability::card_unsafe(c) => '\u{FFFD}',
+            c => c,
+        })
+        .collect()
+}
+
+/// Turns version `v` off after a failed load: its load error (shown in Settings) is `reason`,
+/// its name has no active version, and the Inbox gets `ExtensionFailed`.
+fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
+    log::warn!(target: "pidroid::agent", "turning off {} {}: {reason}", v.name, v.version);
+    settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((v.name.clone(), v.version.clone()));
+    if let Err(e) = settings.extensions.set_active(&v.name, None) {
+        log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
+    }
+    record_failure(settings, v, reason);
+}
+
+/// Records a failed load of `v`: its load error (shown in Settings) is `reason`, and the Inbox
+/// gets `ExtensionFailed`. Whether it is active is left as it is (a hot activation's failure
+/// keeps the previous version active).
+fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
+    if let Err(e) = settings
+        .extensions
+        .set_load_error(&v.name, &v.version, Some(reason))
+    {
+        log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
+    }
+    let detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    if let Err(e) = settings
+        .policy
+        .add_notice(NoticeKind::ExtensionFailed, detail)
+    {
+        log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
+}
+
+/// Why [`Agent::stop_blocked_tasks`] refused.
+pub const STILL_LOADING: &str = "An extension is still loading; try again shortly";
+
+/// `provider`, `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`]
+/// passes.
+fn checked(
+    provider: &str,
+    model_id: &str,
+    thinking_level: &str,
+) -> Result<AgentChoice, AgentError> {
+    check_choice(provider, model_id, thinking_level)
+        .map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
+    Ok(AgentChoice {
+        provider: provider.to_owned(),
+        model_id: model_id.to_owned(),
+        thinking_level: thinking_level.to_owned(),
+    })
+}
+
+/// The runtime's applied `{provider, modelId, thinkingLevel}`, checked as the UI's input is.
+fn applied(export: &str, v: Value) -> Result<AgentChoice, AgentError> {
+    match serde_json::from_value::<AgentChoice>(v.clone()) {
+        Ok(c) if check_choice(&c.provider, &c.model_id, &c.thinking_level).is_ok() => Ok(c),
+        _ => Err(AgentError::BadResult(format!("{export}: {v}"))),
+    }
+}
+
+/// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
+/// the runtime.
+fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
+    match id {
+        Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(
+            "BadHandle: conversation id {:?} is not a decimal conversation id",
+            id.chars().take(64).collect::<String>()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Host function `wake_changed` `{active, at, waitingOnUser, suspendable}` -> `{}`: the
+/// runtime's report of each Durable `onWake` and each re-check of whether it waits only on the
+/// user ([`WakeState`]), published to [`Agent::wake_state`].
+fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let wake = wake.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad wake_changed arguments: {e}"))?;
+            let state = WakeState::from_js(&v)
+                .ok_or("BadHandle: wake_changed needs {active: bool, at: number | null, waitingOnUser?: bool, suspendable?: bool}")?;
+            wake.send_replace(state);
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ui_conversation` `{conversationId, before, entries?, live}` -> `{}`: the
+/// runtime's view of the selected conversation, parsed strictly and capped ([`UiPush::parse`]),
+/// published to [`Agent::ui_window`]. A push without `entries` keeps the previous push's
+/// `before` and `entries` when that push showed the same conversation. A refused push changes
+/// nothing. The model's provider gets its display name from Rust's providers (`customs` and the
+/// built-in table), never from the runtime.
+fn ui_conversation_fn(
+    window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
+    customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let window = window.clone();
+        let customs = customs.clone();
+        async move {
+            let mut push = UiPush::parse(&json)?;
+            if let Some(agent) = push.live.agent.as_mut() {
+                let customs = customs.read().unwrap_or_else(|e| e.into_inner()).clone();
+                agent.provider_name = Registry::new(customs, Vec::new()).name(&agent.provider);
+            }
+            window.send_modify(|last| {
+                // A live-only push keeps the window of the push before it, so a window not yet
+                // forwarded is never lost to the live state that follows it.
+                if push.entries.is_none() {
+                    if let Some(prev) = last.as_ref().filter(|p| {
+                        p.entries.is_some() && p.conversation_id == push.conversation_id
+                    }) {
+                        push.before = prev.before.clone();
+                        push.entries = prev.entries.clone();
+                    }
+                }
+                *last = Some(Arc::new(push));
+            });
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}]}` ->
+/// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
+/// and sorted ([`parse_conversations`]: more than 500 rows is `LimitExceeded`), published to
+/// [`Agent::watch_conversations`]. A refused push changes nothing.
+fn ui_conversations_fn(list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let list = list.clone();
+        async move {
+            let rows = parse_conversations(&json)?;
+            list.send_replace(Some(Arc::new(rows)));
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Why a run ended that gets a `RunFailed` notice (`pi.live.runFailure.reason`).
+const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"];
+
+/// Host function `run_failed` `{conversationId, taskId, reason}` -> `{}`: the runtime saw
+/// conversation `conversationId`'s run end with `pi.live.runFailure` (task `taskId`, `reason` one
+/// of [`RETRYABLE_REASONS`]). Adds a `RunFailed` notice once per failed run (`taskId`); it
+/// replaces the conversation's open one ([`PolicyStore::add_run_failed_notice`]). `conversationId` must be in the conversation
+/// list last pushed (`ui_conversations`). Only these checked values are stored, and the card's
+/// text is Rust's (F5: no free runtime text reaches it).
+fn run_failed_fn(
+    policy: Arc<PolicyStore>,
+    list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let policy = policy.clone();
+        let list = list.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad run_failed arguments: {e}"))?;
+            let conversation = v["conversationId"]
+                .as_str()
+                .filter(|id| valid_conversation_id(id))
+                .ok_or("BadHandle: run_failed needs a decimal conversationId")?;
+            let listed = list
+                .borrow()
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|r| r.id == conversation));
+            if !listed {
+                return Err("NotFound: run_failed names an unlisted conversation".to_string());
+            }
+            let task = v["taskId"]
+                .as_str()
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .ok_or("BadHandle: run_failed needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
+            let reason = v["reason"]
+                .as_str()
+                .filter(|r| RETRYABLE_REASONS.contains(r))
+                .ok_or("BadHandle: run_failed reason is interrupted, restart_limit or faulted")?;
+            let detail = json!({"conversationId": conversation, "taskId": task, "reason": reason});
+            policy
+                .add_run_failed_notice(conversation, task, detail)
+                .map_err(|e| format!("SqlError: {e}"))?;
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ext_faulted` `{extension, taskId}` -> `{}` (plan 2a P20; spec §7.10 step
+/// 5): a task of extension `extension` was stopped for repeated faults (Durable's
+/// `task_faulted`/`task_interrupted` report with `restart_limit`). The name is the runtime's,
+/// so it is kept only when it is an installed extension with an active version (`NotFound`
+/// otherwise); built-ins are never in the store. Adds an `ExtensionFaulted` notice
+/// (`{name, version, taskId}`, all checked) at most once a day per version, so any JS calling
+/// this cannot flood the Inbox; the Inbox offers to turn the extension off.
+fn ext_faulted_fn(
+    policy: Arc<PolicyStore>,
+    store: Arc<ExtensionStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let policy = policy.clone();
+        let store = store.clone();
+        let day = crate::broker::local_day(&*clock);
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ext_faulted arguments: {e}"))?;
+            let name = v["extension"]
+                .as_str()
+                .ok_or("BadHandle: ext_faulted needs an extension name")?;
+            let task = v["taskId"]
+                .as_str()
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .ok_or("BadHandle: ext_faulted needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
+            let active = store.active().map_err(|e| format!("SqlError: {e}"))?;
+            let Some(version) = active.iter().find(|a| a.name == name) else {
+                return Err("NotFound: ext_faulted names no installed active extension".into());
+            };
+            let detail = json!({"name": version.name, "version": version.version, "taskId": task});
+            policy
+                .add_notice_once_per_day(
+                    NoticeKind::ExtensionFaulted,
+                    &format!("{}@{}", version.name, version.version),
+                    &day,
+                    detail,
+                )
+                .map_err(|e| format!("SqlError: {e}"))?;
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `user_instructions_get` `{}` -> `{text}`: the user's standing instructions
+/// (`<data>/config/instructions.md`, `""` when absent; [`crate::datadir::read_instructions`]),
+/// read on every request by the `user-instructions` built-in's section. Read-only: there is
+/// no host function that writes them, and no VFS path reaches `config/` (F1). Only the trusted
+/// Settings page changes them ([`crate::app::App::set_instructions`]). Any other fields are
+/// ignored (`ext`, `call`).
+fn user_instructions_get_fn(root: PathBuf) -> HostFn {
+    json_host_fn(move |json: String| {
+        let root = root.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad user_instructions_get arguments: {e}"))?;
+            if !v.is_object() {
+                return Err("BadHandle: user_instructions_get takes an object".to_string());
+            }
+            let text =
+                tokio::task::spawn_blocking(move || crate::datadir::read_instructions(&root))
+                    .await
+                    .map_err(|e| format!("BadHandle: user_instructions_get panicked: {e}"))?
+                    .map_err(|e| format!("BadHandle: the instructions are unreadable: {e}"))?;
+            Ok(json!({ "text": text }).to_string())
+        }
+    })
+}
+
+/// Arguments of `surface_update`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct SurfaceUpdateArgs {
+    #[serde(rename = "surfaceId")]
+    surface_id: String,
+    path: String,
+    /// Required; `null` is a value (it removes an object's key).
+    #[serde(default, deserialize_with = "crate::host_args::present")]
+    value: Option<Value>,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `surface_update` `{ext, call?, conversationId?, surfaceId, path, value}` ->
+/// `{updated}`, called by `pidroid:surface`: refuses an `ext` that is neither a built-in nor a
+/// loaded extension (`BadHandle: unknown extension <ext>`), authorizes `surface:write` for
+/// extension `ext` (audit) and tool call `call` ([`Broker::ask`]: a live call's request that
+/// needs the user asks on its card and waits), then sets `value` at JSON Pointer `path` in the data of
+/// every surface pinned from A2UI surface `surfaceId` (and from conversation `conversationId`,
+/// when given; F12), all or nothing ([`SurfaceStore::update_data`]). `updated` counts them; 0
+/// when none matches. A bad id or pointer is `invalid`; a value over 64 KiB, or a surface that
+/// would pass its pin cap, `LimitExceeded`. It can change only pinned data: pinning,
+/// components and unpinning stay the user's.
+///
+/// Without `conversationId` every pin with the key changes: Rust has no map from a tool call
+/// (`call`) to its conversation yet, so it cannot scope by the caller itself (left for Task 16,
+/// which frames actions per conversation).
+fn surface_update_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let known = known.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+            let mut args: SurfaceUpdateArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+            let value = args
+                .value
+                .take()
+                .ok_or("invalid: surface_update needs a value")?;
+            let req = crate::broker::Request::surface();
+            let ext = known.check(args.ext.as_deref())?;
+            // A live call's request that needs the user asks on its card and waits; an abort
+            // (its `abortId`) cancels the card, so the update never runs.
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            // SQLite work off the runtime's async threads, like the other storage calls.
+            tokio::task::spawn_blocking(move || {
+                surface_update(&surfaces, now_ms, &args, value).map(|v| v.to_string())
+            })
+            .await
+            .map_err(|e| format!("SqlError: surface_update panicked: {e}"))?
+        }
+    })
+}
+
+/// Arguments of `surface_apply`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct SurfaceApplyArgs {
+    #[serde(rename = "conversationId")]
+    conversation_id: String,
+    messages: Vec<Value>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `surface_apply` `{ext, call?, conversationId, messages}` -> `{updated}`,
+/// called by `pidroid:surface` `apply()` for the a2ui built-in's `render_ui`, which updates a
+/// surface in place (Task 4, owner decision 2): applies the call's A2UI v1.0 messages to the
+/// surfaces pinned from conversation `conversationId` ([`SurfaceStore::apply_messages`]),
+/// all or nothing. `updated` counts the pins that changed.
+///
+/// It is meant for the a2ui built-in: any other `ext` is
+/// `CapabilityDenied: surface_apply is only for the a2ui built-in` (P7; extensions keep
+/// `update()`, data only). That check is advisory, not a boundary: `ext` is the name JS
+/// reports ([`KnownExtensions::check`] only checks that it is known), so a compromised
+/// runtime can name `a2ui` (spec §9 accepts that for integrity controls). The boundary is
+/// `surface:write` and the per-pin checks below.
+///
+/// `messages` over [`MAX_APPLY_BYTES`] of JSON is `LimitExceeded`, refused before any check.
+/// It authorizes `surface:write` as `surface_update` does ([`Broker::ask_until`] for the
+/// call), so a deny reaches `render_ui`'s result text and never stops the UI in the chat (P8).
+/// A bad message, key or pointer is `invalid`; a pin that would pass its cap,
+/// `LimitExceeded`.
+fn surface_apply_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let known = known.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
+            let args: SurfaceApplyArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
+            let ext = known.check(args.ext.as_deref())?;
+            if ext != "a2ui" {
+                return Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into());
+            }
+            let size = serde_json::to_string(&args.messages)
+                .map_err(|e| format!("invalid: {e}"))?
+                .len();
+            if size > MAX_APPLY_BYTES {
+                return Err(format!(
+                    "LimitExceeded: {size} bytes of messages; one call carries at most {MAX_APPLY_BYTES}"
+                ));
+            }
+            let req = crate::broker::Request::surface();
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .apply_messages(&args.conversation_id, &args.messages, now_ms)
+                    .map(|updated| json!({ "updated": updated }).to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: surface_apply panicked: {e}"))?
+        }
+    })
+}
+
+/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …` or `SqlError: …`.
+fn surface_error(e: SurfaceError) -> String {
+    match e {
+        SurfaceError::Invalid(why) => format!("invalid: {why}"),
+        e @ SurfaceError::TooLarge(_) => e.to_string(),
+        e => format!("SqlError: {e}"),
+    }
+}
+
+/// [`surface_update_fn`]'s update, once `surface:write` is authorized.
+fn surface_update(
+    surfaces: &SurfaceStore,
+    now_ms: u64,
+    args: &SurfaceUpdateArgs,
+    value: Value,
+) -> Result<Value, String> {
+    let updated = surfaces
+        .update_data(
+            &args.surface_id,
+            args.conversation_id.as_deref(),
+            &args.path,
+            value,
+            now_ms,
+        )
+        .map_err(surface_error)?;
+    Ok(json!({ "updated": updated }))
+}
+
+/// The JSON of a call result the agent expects no bytes in.
+fn json_result(m: Message) -> Result<String, RuntimeError> {
+    if m.bufs.is_empty() {
+        Ok(m.json)
+    } else {
+        Err(RuntimeError::Js("result carries buffers".into()))
+    }
+}
+
+/// Delivers answer `a` to its task as the approval signal, and marks it delivered unless the
+/// signal was refused as `invalid` or the call failed (then the next boot tries again).
+///
+/// It also hands the runtime the tasks still waiting on a card ([`Broker::waiting_tasks`],
+/// which the answer already updated), ahead of [`push_waiting`]: once an answer's delivery has
+/// returned, the runtime no longer counts the answered call as waiting on the user (plan 2c
+/// Task 6 M1), so a resume right after it waits for the call's work.
+async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
+    // A surface link's approval (`App::open_link`) has no parked task in the runtime: the app
+    // acts on its answer itself.
+    if a.task_id.starts_with(crate::app::UI_OPEN_PREFIX) {
+        if let Err(e) = broker.mark_delivered(&a.id) {
+            log::error!(target: "pidroid::agent", "marking {} delivered: {e}", a.id.0);
+        }
+        return;
+    }
+    let decision = if a.allow { "allow" } else { "deny" };
+    let waiting = broker.waiting_tasks();
+    let args = Message::json(json!([a.task_id, a.id.0, decision, waiting]).to_string());
+    let res = rt.call(MODULE, "deliverApproval", args).await;
+    let result = res
+        .and_then(json_result)
+        .map_err(|e| e.to_string())
+        .and_then(|out| serde_json::from_str::<String>(&out).map_err(|e| e.to_string()));
+    match result.as_deref() {
+        Ok("delivered" | "duplicate" | "closed" | "not_found") => {
+            if let Err(e) = broker.mark_delivered(&a.id) {
+                log::error!(target: "pidroid::agent", "marking {} delivered: {e}", a.id.0);
+            }
+        }
+        other => {
+            log::warn!(target: "pidroid::agent", "approval {} not delivered: {other:?}", a.id.0)
+        }
+    }
+}
+
+/// Tells the current runtime, on every change, which tool tasks have a host call waiting on a
+/// card ([`Broker::waiting_tasks`]): the runtime's `waitingChanged(taskIds)`. Ends with the
+/// agent's parts (or when aborted); a failed call is logged, and the next change sends the set
+/// again.
+async fn push_waiting(
+    mut changes: watch::Receiver<Vec<String>>,
+    parts: std::sync::Weak<RwLock<Parts>>,
+) {
+    while changes.changed().await.is_ok() {
+        let tasks = changes.borrow_and_update().clone();
+        let Some(parts) = parts.upgrade() else {
+            return;
+        };
+        let rt = parts.read().await.rt.clone();
+        drop(parts);
+        let args = Message::json(json!([tasks]).to_string());
+        if let Err(e) = rt.call(MODULE, "waitingChanged", args).await {
+            log::warn!(target: "pidroid::agent", "waitingChanged: {e}");
+        }
+    }
+}
+
+/// Stops the runtime and waits until its storage and egress are closed: open transactions
+/// rolled back, in-flight requests aborted, connections closed. Fails if they stay in use.
+async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
+    // Host calls still waiting on a card end now; their approvals stay pending, so a rerun of
+    // the call finds them (the harness, if it closed, stopped their calls first).
+    p.broker.release_waiters();
+    tokio::time::timeout(SHUTDOWN_TIMEOUT, p.rt.shutdown())
+        .await
+        .map_err(|_| {
+            AgentError::RestartFailed(format!(
+                "runtime thread did not exit within {SHUTDOWN_TIMEOUT:?}"
+            ))
+        })?;
+    // The runtime has exited, so its host functions are gone; this copy of them is the only
+    // other owner of storage and egress.
+    p.host.clear();
+    // Readers the old runtime left open must not keep their memory (or the `/shared` reader
+    // budget) past it, even if an in-flight call still holds the VFS.
+    p.vfs.close_readers();
+    if let Some(sqlite) = p.sqlite.take() {
+        match Arc::try_unwrap(sqlite) {
+            // Dropping it closes every connection (SQLite rolls back an open transaction).
+            Ok(sqlite) => drop(sqlite),
+            Err(sqlite) => {
+                p.sqlite = Some(sqlite);
+                return Err(AgentError::RestartFailed("storage is still in use".into()));
+            }
+        }
+    }
+    if let Some(egress) = p.egress.take() {
+        match Arc::try_unwrap(egress) {
+            Ok(egress) => {
+                tokio::time::timeout(
+                    SHUTDOWN_TIMEOUT,
+                    tokio::task::spawn_blocking(move || egress.shutdown()),
+                )
+                .await
+                .map_err(|_| {
+                    AgentError::RestartFailed(format!(
+                        "egress did not stop within {SHUTDOWN_TIMEOUT:?}"
+                    ))
+                })?
+                .map_err(|e| AgentError::RestartFailed(format!("egress shutdown: {e}")))?;
+            }
+            Err(egress) => {
+                p.egress = Some(egress);
+                return Err(AgentError::RestartFailed("egress is still in use".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, not(feature = "test-hooks")))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn origin_rewrite_refused_without_test_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cipher = crate::secrets::FileKeyCipher::open_or_create(
+            &dir.path().join("keys"),
+            &crate::secrets::PlainKey,
+        );
+        let mut cfg = AgentConfig::new(dir.path().to_path_buf(), Arc::new(cipher.unwrap()));
+        cfg.origin_rewrites = vec![(
+            "https://api.example.com".into(),
+            "http://127.0.0.1:9".into(),
+        )];
+        let res = Agent::start(cfg).await;
+        assert!(
+            matches!(res, Err(AgentError::OriginRewriteUnsupported)),
+            "{:?}",
+            res.err()
+        );
+    }
+}

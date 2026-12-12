@@ -1,0 +1,2286 @@
+//! Home (spec §7.4): the pinned surfaces, read before the agent starts, and the trusted
+//! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
+//! merged and published for the UI, and the UI's composer.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use tokio::sync::watch;
+
+use crate::agent::{Agent, AgentError, SubmitOutcome};
+use crate::app::UI_OPEN_PREFIX;
+use crate::app::{model_unavailable, unavailable_model};
+use crate::app::{App, AppError, AppStatus, McpKeys};
+use crate::broker::capability::card_unsafe;
+use crate::broker::capability::Mode;
+use crate::broker::Request;
+use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
+use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
+use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
+use crate::gateway::{budget_line, BudgetLimits, BudgetStatus, ModelBudget};
+use crate::media::{MediaError, MediaKind};
+use crate::models::{check_choice, AgentChoice};
+use crate::policy::NoticeKind;
+use crate::providers::is_provider_secret;
+use crate::runtime::RuntimeError;
+use crate::skills::SkillKey;
+use crate::surfaces::read_home;
+use crate::ui::api::types::{
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
+    UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
+    UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
+    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
+};
+use crate::ui::attachments;
+use crate::ui::conversation::{
+    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush,
+    EARLIER_PAGE, MAX_TITLE_BYTES,
+};
+use crate::ui::export_bug;
+use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
+use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
+
+/// Most audit rows [`App::activity`] returns.
+pub const MAX_ACTIVITY: usize = 1_000;
+
+const LOG: &str = "pidroid::ui";
+/// The picker's badge on a custom provider's models (Copy, Picker).
+const CUSTOM_BADGE: &str = "Custom";
+
+impl App {
+    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], embedded from
+    /// `dist/tool-views.json`), then, while the agent runs, every installed version's, active
+    /// or not ([`crate::a2ui::installed_tool_views`]), each keyed by its extension and version,
+    /// so a row stamped with a version takes that version's view. Reread only when the
+    /// extension store changed. The built-ins' alone when the agent does not run or the store
+    /// cannot be read; every boot publishes [`App::watch_extensions`] again, so a page that
+    /// read them while the agent was down reads the full list once it runs.
+    pub async fn tool_views(&self) -> Arc<Vec<UiToolView>> {
+        let builtins = crate::a2ui::tool_views();
+        let slot = self.agent.read().await;
+        let Some(agent) = slot
+            .as_ref()
+            .filter(|_| self.status() == AppStatus::Running)
+        else {
+            return builtins;
+        };
+        let store = agent.extensions().clone();
+        let key = (Arc::as_ptr(&store) as usize, store.generation());
+        if let Some((ptr, generation, views)) = self
+            .tool_views
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if (*ptr, *generation) == key {
+                return views.clone();
+            }
+        }
+        let read = tokio::task::spawn_blocking(move || store.versions().map_err(|e| e.to_string()))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let versions = match read {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!(target: LOG, "reading the installed extensions' views: {e}");
+                return builtins;
+            }
+        };
+        let mut views = (*builtins).clone();
+        views.extend(crate::a2ui::installed_tool_views(&versions));
+        let views = Arc::new(views);
+        *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((key.0, key.1, views.clone()));
+        views
+    }
+
+    /// Home: the pinned surfaces in order. [`App::start`] loads it before any boot; every pin,
+    /// unpin and data update publishes it again.
+    pub fn watch_home(&self) -> watch::Receiver<Arc<Vec<UiSurface>>> {
+        self.home.subscribe()
+    }
+
+    /// Pins `s` last on Home (its conversation id must be a conversation id; the rest checked by [`crate::surfaces::SurfaceStore::pin`]) and returns
+    /// its id. Needs a running agent, which owns the store.
+    pub async fn pin_surface(&self, s: UiSurfaceInput) -> Result<String, AppError> {
+        // A pin always names its conversation: its actions go there, never to the one shown.
+        if !valid_conversation_id(&s.conversation_id) {
+            return Err(crate::surfaces::SurfaceError::Invalid(format!(
+                "conversation id {:?} is not a conversation id",
+                s.conversation_id.chars().take(64).collect::<String>()
+            ))
+            .into());
+        }
+        let now = self.cfg.agent.clock.now_ms();
+        let id = {
+            let slot = self.slot().await;
+            self.running(&slot)?.surfaces().pin(&s.into(), now)?
+        };
+        self.reload_home();
+        Ok(id)
+    }
+
+    /// Removes surface `id` from Home. Needs a running agent.
+    pub async fn unpin_surface(&self, id: &str) -> Result<(), AppError> {
+        {
+            let slot = self.slot().await;
+            self.running(&slot)?.surfaces().unpin(id)?;
+        }
+        self.reload_home();
+        Ok(())
+    }
+
+    /// Reads Home from `<data>/db` (no `DataDir`: it may run before the agent starts) and
+    /// publishes it, one reload at a time. A failing read (another version, say) logs and publishes an empty Home;
+    /// the agent's start then fails with the same error.
+    pub(crate) fn reload_home(&self) {
+        let _one = self.home_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let home = match read_home(&self.cfg.agent.data_dir.join("db")) {
+            Ok(rows) => rows.into_iter().map(UiSurface::from).collect(),
+            Err(e) => {
+                log::error!(target: LOG, "reading Home: {e}");
+                vec![]
+            }
+        };
+        self.home.send_replace(Arc::new(home));
+    }
+}
+
+/// The conversation feed of an [`App`]: the held entries of the conversation shown, the
+/// conversation list and what the UI watches. One per process; it outlives agent restarts.
+pub(crate) struct ConvFeed {
+    state: Mutex<FeedState>,
+    conversation: watch::Sender<Arc<UiConversation>>,
+    live: watch::Sender<Arc<UiLive>>,
+    conversations: watch::Sender<Arc<Vec<UiConversationMeta>>>,
+    /// The generation of the newest [`ConvFeed::forward`]: only its task may reset `live`.
+    generation: AtomicU64,
+}
+
+/// What [`ConvFeed`] holds behind its lock.
+#[derive(Default)]
+struct FeedState {
+    holder: ConvHolder,
+    /// The conversation of the latest accepted push: the one the held entries belong to.
+    shown: Option<String>,
+    /// The conversation [`App::open_conversation`] asked for last: pushes of any other are
+    /// dropped (Review Focus 5), also after its first push arrived, since a push the runtime
+    /// sent before the switch can still land after it. `None` (before any open, and for each
+    /// new agent, whose runtime picks the conversation at boot): every push is taken.
+    selected: Option<String>,
+    /// The window merged last: a live-only push carries it on, and it is not merged again.
+    merged: Option<Arc<Vec<FeedEntry>>>,
+}
+
+/// What [`ConvFeed::request`] replaced.
+struct Replaced {
+    holder: ConvHolder,
+    shown: Option<String>,
+    merged: Option<Arc<Vec<FeedEntry>>>,
+    selected: Option<String>,
+    live: Arc<UiLive>,
+}
+
+impl FeedState {
+    /// The conversation the UI shows: the one asked for, else the one pushed last.
+    fn target(&self) -> Option<&String> {
+        self.selected.as_ref().or(self.shown.as_ref())
+    }
+
+    /// A switch is under way: no push of the conversation asked for arrived yet.
+    fn switching(&self) -> bool {
+        self.selected.is_some() && self.selected != self.shown
+    }
+
+    fn snapshot(&self) -> UiConversation {
+        UiConversation {
+            conversation_id: self.target().cloned().unwrap_or_default(),
+            ..self.holder.snapshot()
+        }
+    }
+}
+
+impl Default for ConvFeed {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(FeedState::default()),
+            conversation: watch::Sender::new(Arc::new(UiConversation::default())),
+            live: watch::Sender::new(Arc::new(UiLive::default())),
+            conversations: watch::Sender::new(Arc::new(Vec::new())),
+            generation: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ConvFeed {
+    /// The generation for the next [`ConvFeed::forward`]: one more than any before.
+    pub(crate) fn next_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst) + 1
+    }
+
+    /// Spawns the task that forwards a booted agent's pushes ([`crate::agent::Agent::ui_window`])
+    /// into the holder, as forward `generation` (newer than any before it). `selected` is the
+    /// conversation the agent's runtime booted on (the one the UI showed, when it still
+    /// exists): only its pushes are taken. The task ends when the agent is gone; it then clears
+    /// the live state only while no newer forward started (an old agent's end must not blank a
+    /// new agent's run).
+    pub(crate) fn forward(
+        self: &Arc<Self>,
+        mut rx: watch::Receiver<Option<Arc<UiPush>>>,
+        generation: u64,
+        selected: Option<String>,
+    ) {
+        self.generation.fetch_max(generation, Ordering::SeqCst);
+        self.lock().selected = selected;
+        let feed = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let push = rx.borrow_and_update().clone();
+                if let Some(push) = push {
+                    feed.apply(&push);
+                }
+                if rx.changed().await.is_err() {
+                    // The agent is gone: no run, streamed text or slot outlives it.
+                    if feed.generation.load(Ordering::SeqCst) == generation {
+                        feed.live.send_replace(Arc::new(UiLive::default()));
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Spawns the task that forwards a booted agent's conversation list
+    /// ([`crate::agent::Agent::watch_conversations`]). The list stays when the agent is gone.
+    pub(crate) fn forward_list(
+        self: &Arc<Self>,
+        mut rx: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
+    ) {
+        let feed = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let list = rx.borrow_and_update().clone();
+                if let Some(list) = list {
+                    feed.conversations.send_replace(list);
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Applies `push`: dropped when another conversation is selected; a push of another
+    /// conversation than the one held replaces the held entries; its window is merged
+    /// (publishing the conversation when it changed) and its live state published.
+    pub(crate) fn apply(&self, push: &UiPush) {
+        let mut st = self.lock();
+        if st
+            .selected
+            .as_ref()
+            .is_some_and(|sel| *sel != push.conversation_id)
+        {
+            return;
+        }
+        let mut changed = false;
+        if st.shown.as_deref() != Some(push.conversation_id.as_str()) {
+            st.holder.clear();
+            st.merged = None;
+            st.shown = Some(push.conversation_id.clone());
+            changed = true;
+        }
+        if let Some(entries) = &push.entries {
+            if !st.merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
+                st.merged = Some(entries.clone());
+                changed |= st
+                    .holder
+                    .merge_window(push.before.clone(), entries.to_vec());
+            }
+        }
+        if changed {
+            self.conversation.send_replace(Arc::new(st.snapshot()));
+        }
+        // Under the lock, so a stale push's live state never lands after a switch.
+        self.live
+            .send_replace(Arc::new(live_from(push.live.clone())));
+    }
+
+    /// Starts showing conversation `id`: drops the held entries and the live state, and from
+    /// now on every push of another conversation. Returns what it replaced, for
+    /// [`ConvFeed::cancel_request`].
+    fn request(&self, id: &str) -> Replaced {
+        let mut st = self.lock();
+        let rev = st.holder.rev();
+        let mut fresh = ConvHolder::default();
+        fresh.rev_after(rev);
+        let before = Replaced {
+            holder: std::mem::replace(&mut st.holder, fresh),
+            shown: st.shown.clone(),
+            merged: st.merged.take(),
+            selected: st.selected.replace(id.to_owned()),
+            live: self.live.borrow().clone(),
+        };
+        self.conversation.send_replace(Arc::new(st.snapshot()));
+        self.live.send_replace(Arc::new(UiLive::default()));
+        before
+    }
+
+    /// Withdraws a [`ConvFeed::request`] of `id` whose selection failed: puts back what it
+    /// replaced (the held entries, pages loaded earlier included, and the selection), unless a
+    /// push of `id` was taken meanwhile; then applies `latest`, the agent's latest push
+    /// (unfiltered), so a push dropped while `id` was asked for is not lost.
+    fn cancel_request(&self, id: &str, before: Replaced, latest: Option<Arc<UiPush>>) {
+        {
+            let mut st = self.lock();
+            if st.selected.as_deref() != Some(id) || st.shown.as_deref() == Some(id) {
+                return;
+            }
+            let rev = st.holder.rev();
+            st.holder = before.holder;
+            st.holder.rev_after(rev);
+            st.shown = before.shown;
+            st.merged = before.merged;
+            st.selected = before.selected;
+            self.conversation.send_replace(Arc::new(st.snapshot()));
+            self.live.send_replace(before.live);
+        }
+        if let Some(push) = latest {
+            self.apply(&push);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// [`AppError::Invalid`] for a conversation id that is not decimal (a Durable conversation id).
+fn check_conversation_id(id: &str) -> Result<(), AppError> {
+    if valid_conversation_id(id) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "{:?} is not a conversation id",
+            id.chars().take(64).collect::<String>()
+        )))
+    }
+}
+
+/// A runtime `NotFound: …` (an unlisted conversation) as [`AppError::Invalid`]; only the JS
+/// error's leading text counts, not `NotFound:` inside another error's (provider) text.
+fn not_found(e: AgentError) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if unavailable_model(&m).is_some() => {
+            model_unavailable(AgentError::Runtime(RuntimeError::Js(m)), false)
+        }
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("NotFound:") => {
+            AppError::Invalid("no such conversation".into())
+        }
+        e => e.into(),
+    }
+}
+
+/// [`not_found`], and a runtime `UnknownModel: …` as `unknown model <model_id>` (the id Rust
+/// checked, not the runtime's text).
+fn unknown_model(e: AgentError, model_id: &str) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("UnknownModel:") => {
+            AppError::Invalid(format!("unknown model {model_id}"))
+        }
+        e => not_found(e),
+    }
+}
+
+impl App {
+    /// The conversation shown: the held entries assembled into items. Changes when a push,
+    /// [`App::load_earlier`] or [`App::open_conversation`] changes them.
+    pub fn watch_conversation(&self) -> watch::Receiver<Arc<UiConversation>> {
+        self.feed.conversation.subscribe()
+    }
+
+    /// The shown conversation's live state, published on every push.
+    pub fn watch_live(&self) -> watch::Receiver<Arc<UiLive>> {
+        self.feed.live.subscribe()
+    }
+
+    /// The conversation list: pinned rows first, then the most recently updated. Runtime-reported
+    /// display data (titles cleaned in Rust, F14); it outlives agent restarts.
+    pub fn watch_conversations(&self) -> watch::Receiver<Arc<Vec<UiConversationMeta>>> {
+        self.feed.conversations.subscribe()
+    }
+
+    /// The conversation of the latest accepted push (`None` before the first).
+    pub fn selected_conversation(&self) -> Option<String> {
+        self.feed.lock().shown.clone()
+    }
+
+    /// Creates a conversation on `agent` (a pick: checked, not stored as the default), else on
+    /// the stored default ([`App::default_agent`]), with the configured working directory, and
+    /// opens it ([`App::open_conversation`]); returns its id. [`AppError::Invalid`] for a pick
+    /// Rust refuses (as [`App::configure_conversation`]). [`AppError::ModelUnavailable`] (spec
+    /// "No silent fallback"; `default` without `agent`), creating nothing: no default stored,
+    /// a provider that is gone or has no key, or a model pi-ai does not list.
+    pub async fn new_conversation(&self, agent: Option<AgentChoice>) -> Result<String, AppError> {
+        if let Some(c) = &agent {
+            check_choice(&c.provider, &c.model_id, &c.thinking_level).map_err(AppError::Invalid)?;
+        }
+        let id = {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .create_conversation(agent.as_ref())
+                .await
+                .map_err(|e| model_unavailable(e, agent.is_none()))?
+        };
+        self.open_conversation(&id).await?;
+        Ok(id)
+    }
+
+    /// The model picker's list: pi-ai's chat models of the usable providers only (built-ins in
+    /// table order, then custom providers by name; each provider's in catalog order), checked,
+    /// capped and cleaned in Rust ([`crate::models::parse_models`]), each with its provider's
+    /// name and badge (trusted Rust text). Needs the running agent.
+    pub async fn models(&self) -> Result<Vec<UiModel>, AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let models = agent.models().await?;
+        let reg = agent.registry()?;
+        Ok(reg
+            .usable()
+            .into_iter()
+            .flat_map(|provider| {
+                let name = reg.name(&provider).unwrap_or_default();
+                let badge = reg.custom(&provider).map(|_| CUSTOM_BADGE.to_owned());
+                models
+                    .iter()
+                    .filter(|m| m.provider == provider)
+                    .map(|m| UiModel {
+                        provider: provider.clone(),
+                        provider_name: name.clone(),
+                        provider_badge: badge.clone(),
+                        id: m.id.clone(),
+                        name: m.name.clone(),
+                        context_window: to_i64(m.context_window),
+                        thinking_levels: m.thinking_levels.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect())
+    }
+
+    /// Sets conversation `id`'s provider, model and thinking level from its next request (the
+    /// level clamped to the model's, pi-ai `clampThinkingLevel`; the feed's push shows what
+    /// applies). [`AppError::Invalid`]: a malformed conversation id, a provider, model id or
+    /// level Rust refuses (before any runtime call), `unknown model <id>` for one pi-ai does not
+    /// list for that provider, `no such conversation` for an unlisted one.
+    pub async fn configure_conversation(
+        &self,
+        id: &str,
+        provider: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        check_choice(provider, model_id, thinking_level).map_err(AppError::Invalid)?;
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .configure_conversation(id, provider, model_id, thinking_level)
+            .await
+            .map_err(|e| unknown_model(e, model_id))?;
+        Ok(())
+    }
+
+    /// The stored default new conversations start from (Settings; owner answer A1), and whether
+    /// [`App::models`] lists it (`false` after its key was removed or an update dropped the
+    /// model, when [`App::new_conversation`] without a pick is [`AppError::ModelUnavailable`]
+    /// until the user picks another). `None` when none is stored or the row cannot be read:
+    /// nothing is guessed (spec C5). Needs the running agent, as [`App::set_default_agent`] does.
+    pub async fn default_agent(&self) -> Result<Option<(AgentChoice, bool)>, AppError> {
+        let stored = {
+            let slot = self.slot().await;
+            self.running(&slot)?.default_agent()
+        };
+        let Some(choice) = stored else {
+            return Ok(None);
+        };
+        let available = self
+            .models()
+            .await?
+            .iter()
+            .any(|m| m.provider == choice.provider && m.id == choice.model_id);
+        Ok(Some((choice, available)))
+    }
+
+    /// Stores the default new conversations start from, checked and clamped as
+    /// [`App::configure_conversation`] does (the same [`AppError::Invalid`] texts). Existing
+    /// conversations keep theirs.
+    pub async fn set_default_agent(
+        &self,
+        provider: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<(), AppError> {
+        check_choice(provider, model_id, thinking_level).map_err(AppError::Invalid)?;
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .set_default_agent(provider, model_id, thinking_level)
+            .await
+            .map_err(|e| unknown_model(e, model_id))?;
+        Ok(())
+    }
+
+    /// Shows listed conversation `id`: clears the held feed at once, then shows `id`'s pushes
+    /// only (a push of the conversation shown before, still in flight, is dropped). An
+    /// unlisted or malformed id is [`AppError::Invalid`] and changes nothing.
+    pub async fn open_conversation(&self, id: &str) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        // One open at a time, so the feed's selection and the agent's always end on the same
+        // conversation (overlapping taps, a route and a tap).
+        let _one = self.select_lock.lock().await;
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let before = self.feed.request(id);
+        match agent.select_conversation(id).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let latest = agent.ui_window().borrow().clone();
+                self.feed.cancel_request(id, before, latest);
+                Err(not_found(e))
+            }
+        }
+    }
+
+    /// Renames (`title`: 1 to 200 bytes, no control, format or line-break characters) and/or
+    /// pins conversation `id`. Refused input is [`AppError::Invalid`].
+    pub async fn set_conversation_meta(
+        &self,
+        id: &str,
+        title: Option<String>,
+        pinned: Option<bool>,
+    ) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        let title = match title {
+            Some(t) => {
+                let t = t.trim();
+                if t.is_empty() || t.len() > MAX_TITLE_BYTES || t.chars().any(card_unsafe) {
+                    return Err(AppError::Invalid(format!(
+                        "a title is 1 to {MAX_TITLE_BYTES} bytes on one line"
+                    )));
+                }
+                Some(t.to_owned())
+            }
+            None => None,
+        };
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .set_conversation_meta(id, title.as_deref(), pinned)
+            .await
+            .map_err(not_found)
+    }
+
+    /// Shows up to [`EARLIER_PAGE`] more entries of the conversation shown: held ones the
+    /// conversation leaves out first ([`crate::ui::conversation::MAX_SNAPSHOT_ITEMS`]), else a
+    /// page from the runtime before the oldest held one (which needs a running agent). Returns
+    /// `false` when nothing was added: nothing can load (`UiConversation::can_load_earlier` is
+    /// unset), or the page was empty.
+    pub async fn load_earlier(&self) -> Result<bool, AppError> {
+        let (oldest, conversation) = {
+            let mut st = self.feed.lock();
+            if st.switching() {
+                // Nothing of the conversation asked for is held yet.
+                return Ok(false);
+            }
+            if st.holder.reveal_earlier() {
+                self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+                return Ok(true);
+            }
+            match (st.holder.oldest(), &st.shown) {
+                (Some(id), Some(c)) if st.holder.can_load_earlier() => (id.to_owned(), c.clone()),
+                _ => return Ok(false),
+            }
+        };
+        let (entries, more) = {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .entries_before(&oldest, EARLIER_PAGE, Some(&conversation))
+                .await
+                .map_err(not_found)?
+        };
+        let mut st = self.feed.lock();
+        // A push replaced the held entries meanwhile, or another conversation is shown: this
+        // page no longer joins them.
+        if st.holder.oldest() != Some(oldest.as_str())
+            || st.shown.as_deref() != Some(conversation.as_str())
+            || st.switching()
+        {
+            return Ok(true);
+        }
+        let added = st.holder.prepend_page(entries, more);
+        self.feed.conversation.send_replace(Arc::new(st.snapshot()));
+        Ok(added)
+    }
+
+    /// The conversation the UI asked for or shows (`None` before the first push).
+    pub(crate) fn submit_target(&self) -> Option<String> {
+        self.feed.lock().target().cloned()
+    }
+
+    /// The conversation a submission goes to, read once (preflight P1): the one asked for or
+    /// shown, else the one `agent` shows; never root's (`Invalid`).
+    pub(crate) fn resolve_target(&self, agent: &crate::agent::Agent) -> Result<String, AppError> {
+        match self
+            .submit_target()
+            .or_else(|| agent.selected_conversation())
+        {
+            Some(id) if visible_conversation_id(&id) => Ok(id),
+            _ => Err(AppError::Invalid("no conversation is shown".into())),
+        }
+    }
+
+    /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
+    /// returned: each in the target conversation's own `/inbox/attachments/<id>/`, existing, at
+    /// most 8), to the conversation shown, under a fresh request id (`"ui_"` and 16 random hex
+    /// digits), and waits until it is answered or parks. A refused attachment submits nothing.
+    pub async fn submit_text(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+    ) -> Result<SubmitOutcome, AppError> {
+        self.submit_composer(text, attachments, None, None).await
+    }
+
+    /// [`App::submit_text`] with `skill`, the skill chosen in the composer's picker (plan 2d
+    /// Task 4, owner answer 6): refused unless it is on now (`NotFound: no skill named <name>
+    /// is on`, code `invalid`; over 128 KiB of `SKILL.md`, `LimitExceeded: …`, code `limit`),
+    /// before anything is admitted. The turn's user message is upstream's skill block followed
+    /// by the text; the transcript shows a `Skill: <name>` chip and the text only
+    /// ([`crate::ui::api::types::UiItem::skill`]).
+    ///
+    /// With `template`, a prompt template picked in the composer (plan 2f Task 2), the text is
+    /// first expanded by `/files/prompts/<template>.md` as it is now; one that is not there is
+    /// `NotFound: no prompt named <name>` (code `invalid`), an expansion over 256 KiB
+    /// `LimitExceeded: the prompt expands to <n> bytes; at most 262144` (code `limit`), and
+    /// nothing is admitted then. With a skill too, the expansion follows the skill block. The
+    /// transcript shows the expansion and a `Prompt: <name>` label
+    /// ([`crate::ui::api::types::UiItem::template`]).
+    pub async fn submit_composer(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        skill: Option<String>,
+        template: Option<String>,
+    ) -> Result<SubmitOutcome, AppError> {
+        let id = request_id()?;
+        self.submit_with(
+            text,
+            &id,
+            &attachments,
+            skill.as_deref(),
+            template.as_deref(),
+        )
+        .await
+    }
+
+    /// The prompt templates for the composer's Prompts section
+    /// ([`crate::agent::Agent::prompt_templates`]: capped and cleaned untrusted text).
+    /// [`AppError::NotRunning`] while the runtime is not running (plan 2f Decision 4: the list
+    /// is the runtime's, and an empty one would claim there are none).
+    pub async fn prompt_templates(&self) -> Result<Vec<UiTemplate>, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.prompt_templates().await?)
+    }
+
+    /// Conversation `conversation` as one Markdown file for Save and Share (plan 2f Task 5,
+    /// spec "Markdown export"), exported at `exported_at` (the phone's local time,
+    /// `yyyy-mm-dd hh:mm`, else [`AppError::Invalid`]): the runtime's `exportMarkdown`
+    /// ([`crate::agent::Agent::export_markdown`]; [`AppError::NotRunning`] without a runtime),
+    /// at most [`MAX_EXPORT_BYTES`] (checked again here: `LimitExceeded: the conversation is
+    /// over 8 MiB as Markdown`), staged as [`export_file_name`] in
+    /// [`AppConfig::export_staging`], which is emptied first. An unknown conversation is
+    /// [`AppError::Invalid`]. Trusted UI only; no host function reaches it.
+    ///
+    /// [`AppConfig::export_staging`]: crate::app::AppConfig::export_staging
+    pub async fn export_markdown(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+    ) -> Result<UiExportFile, AppError> {
+        check_conversation_id(conversation)?;
+        if !export_md::valid_exported_at(exported_at) {
+            return Err(AppError::Invalid(
+                "the export time is not yyyy-mm-dd hh:mm".into(),
+            ));
+        }
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let (title, markdown) = {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .export_markdown(conversation, exported_at)
+                .await
+                .map_err(|e| match e {
+                    AgentError::Runtime(RuntimeError::Js(m))
+                        if js_message(&m).starts_with("LimitExceeded:") =>
+                    {
+                        AppError::LimitExceeded(export_md::EXPORT_LIMIT_TEXT.into())
+                    }
+                    e => not_found(e),
+                })?
+        };
+        if markdown.len() > MAX_EXPORT_BYTES {
+            return Err(AppError::LimitExceeded(export_md::EXPORT_LIMIT_TEXT.into()));
+        }
+        let name = export_file_name(&title, &exported_at[..10]);
+        let bytes = markdown.len() as i64;
+        let (path, name) = tokio::task::spawn_blocking(move || {
+            export_md::stage(&staging, &name, &markdown).map(|p| (p, name))
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))??;
+        Ok(UiExportFile {
+            path: path.to_string_lossy().into_owned(),
+            name,
+            bytes,
+        })
+    }
+
+    /// Conversation `conversation` as one bug report for Share (the owner's request: the whole
+    /// conversation as unmodified raw data): a `.zip` of its stored rows
+    /// ([`export_bug::write`]), built here from the data directory's databases, never by the
+    /// runtime, with every saved secret's value replaced by `[redacted]`. `exported_at` is the
+    /// phone's local time (`yyyy-mm-dd hh:mm`, else [`AppError::Invalid`]); `context` is what the
+    /// host says of the build. At most [`export_bug::MAX_BUG_REPORT_BYTES`] compressed
+    /// ([`AppError::LimitExceeded`]). Staged as [`export_bug::bug_report_file_name`] in
+    /// [`AppConfig::export_staging`], which is emptied first. An unlisted conversation is
+    /// [`AppError::Invalid`]; [`AppError::NotRunning`] without an agent. Trusted UI only.
+    ///
+    /// [`AppConfig::export_staging`]: crate::app::AppConfig::export_staging
+    pub async fn export_bug_report(
+        &self,
+        conversation: &str,
+        exported_at: &str,
+        context: super::debug_info::HostInfo,
+    ) -> Result<UiBugReportFile, AppError> {
+        check_conversation_id(conversation)?;
+        if !export_md::valid_exported_at(exported_at) {
+            return Err(AppError::Invalid(
+                "the export time is not yyyy-mm-dd hh:mm".into(),
+            ));
+        }
+        let Some(staging) = self.cfg.export_staging.clone() else {
+            return Err(AppError::Invalid("no export staging directory".into()));
+        };
+        let title = self
+            .watch_conversations()
+            .borrow()
+            .iter()
+            .find(|c| c.id == conversation)
+            .map(|c| c.title.clone())
+            .ok_or_else(|| AppError::Invalid("no such conversation".into()))?;
+        let (root, secrets) = {
+            let slot = self.slot().await;
+            let agent = self.running(&slot)?;
+            let secrets = agent
+                .secrets()
+                .secret_values()
+                .map_err(|e| AppError::Failed(format!("Could not read the saved keys: {e}")))?;
+            (agent.data_root(), secrets)
+        };
+        let conversation = conversation.to_owned();
+        let exported_at = exported_at.to_owned();
+        let now_ms = crate::broker::Clock::now_ms(&crate::broker::SystemClock) as i64;
+        // The title is the user's first message: it may hold a key, so the file name, the subject
+        // and the manifest are built from the redacted one.
+        let title = export_bug::redact_text(&secrets, &title);
+        let name = export_bug::bug_report_file_name(&title, &exported_at[..10]);
+        let subject = export_bug::bug_report_subject(&title);
+        let (path, bytes) = tokio::task::spawn_blocking(move || {
+            export_md::clear_staging(&staging)?;
+            let path = staging.join(&name);
+            let summary = export_bug::write(
+                &export_bug::BugReport {
+                    root: &root,
+                    conversation: &conversation,
+                    title: &title,
+                    context: &context,
+                    exported_at: &exported_at,
+                    exported_at_ms: now_ms,
+                    secrets: &secrets,
+                    max_bytes: export_bug::MAX_BUG_REPORT_BYTES,
+                },
+                &path,
+            )
+            .map_err(|e| match e {
+                export_bug::BugReportError::TooLarge => {
+                    AppError::LimitExceeded(export_bug::BUG_REPORT_LIMIT_TEXT.into())
+                }
+                export_bug::BugReportError::NoConversation => {
+                    AppError::Invalid("no such conversation".into())
+                }
+                export_bug::BugReportError::Failed(m) => AppError::Failed(m),
+            })?;
+            Ok::<_, AppError>((path, summary.bytes as i64))
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("export: {e}")))??;
+        Ok(UiBugReportFile {
+            name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
+            bytes,
+            subject,
+        })
+    }
+
+    /// Sends a surface's renderer message to the agent as a turn (plan 1d Task 16: upstream's
+    /// renderer→agent path; the runtime frames it as data) and waits until it is answered or
+    /// parks. Checked here: `message_json` is at most [`MAX_UI_MESSAGE`] bytes of a JSON object
+    /// with `"version": "1.0"` and exactly one of `action` (its `name` a string of at most
+    /// [`MAX_ACTION_NAME`] bytes, its `context` an object, its `surfaceId` the surface key unless
+    /// that is a tool view's) and `error` (an object); the surface key is a surface id or a tool
+    /// item's key ([`check_surface_key`]); anything else is
+    /// [`AppError::Invalid`]. The turn goes to the given conversation, else the one shown (never
+    /// root: the runtime refuses it), under request id `"act_"` and 16 random hex digits.
+    ///
+    /// [`SubmitOutcome::Dropped`] (no turn): an error from a tool view, or from a surface of
+    /// another conversation than the one shown (only inline surfaces of the conversation shown
+    /// report errors; the UI logs Home's in debug builds), and what the runtime drops (see
+    /// [`crate::agent::Agent::submit_ui_message`]: an error from a render already reported or
+    /// not the newest, or past the cap). An error without a valid `render_id` (the entry
+    /// id of the `render_ui` result that drew the surface) is [`AppError::Invalid`].
+    pub async fn submit_ui_message(&self, m: UiRendererMessage) -> Result<SubmitOutcome, AppError> {
+        check_surface_key(&m.surface_key)?;
+        if let Some(c) = &m.conversation_id {
+            check_conversation_id(c)?;
+        }
+        let message = check_ui_message(&m.message_json, &m.surface_key)?;
+        let target = self.submit_target();
+        let conversation = m.conversation_id.clone().or(target.clone());
+        if message.get("error").is_some()
+            && (m.surface_key.starts_with(TOOL_KEY_PREFIX)
+                || (target.is_some() && conversation != target))
+        {
+            if cfg!(debug_assertions) {
+                log::debug!(target: LOG, "surface {} error not sent: {}", m.surface_key, m.message_json);
+            }
+            return Ok(SubmitOutcome::Dropped);
+        }
+        // An error names the render that drew the surface (its `render_ui` result's entry id):
+        // the runtime reports each render once, and only the newest render of that surface.
+        let render = if message.get("error").is_some() {
+            match m.render_id.as_deref() {
+                Some(r) if crate::ui::conversation::valid_entry_id(r) => Some(r),
+                _ => {
+                    return Err(AppError::Invalid(
+                        "a surface error names the render_ui result (an entry id) that drew it"
+                            .into(),
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        let id = prefixed_id("act_")?;
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .submit_ui_message(
+                conversation.as_deref(),
+                &m.surface_key,
+                &message,
+                &id,
+                render,
+            )
+            .await
+            .map_err(not_found)
+    }
+
+    /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
+    /// Durable `continue` under a fresh request id; the inputs queued behind the failed run join
+    /// it. Waits until it is answered or parks. `Invalid`: a malformed or unlisted conversation, a
+    /// busy one (`The conversation is busy. Try again when it is idle.`), or one with no failure
+    /// (`Nothing to retry`).
+    pub async fn retry_conversation(&self, conversation_id: &str) -> Result<(), AppError> {
+        check_conversation_id(conversation_id)?;
+        let id = request_id()?;
+        let slot = self.slot().await;
+        match self
+            .running(&slot)?
+            .retry_conversation(conversation_id, &id)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(AgentError::Runtime(RuntimeError::Js(m)))
+                if js_message(&m).starts_with("Busy:") =>
+            {
+                Err(AppError::Invalid(RETRY_BUSY.into()))
+            }
+            Err(AgentError::Runtime(RuntimeError::Js(m)))
+                if js_message(&m).starts_with(NOTHING_TO_RETRY) =>
+            {
+                Err(AppError::Invalid(NOTHING_TO_RETRY.into()))
+            }
+            Err(e) => Err(not_found(e)),
+        }
+    }
+
+    /// Retries the conversation of `RunFailed` notice `id` ([`App::retry_conversation`]), then
+    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind. Only a busy
+    /// conversation, a stopped agent or a model pi-ai no longer lists (`ModelUnavailable`: the
+    /// user picks another first) keeps the notice (try again later); `Nothing to retry`
+    /// (the failure is resolved) dismisses it and succeeds; any other outcome dismisses it and
+    /// is returned (a run that failed again gets its own notice).
+    pub async fn retry_notice(&self, id: i64) -> Result<(), AppError> {
+        let conversation = {
+            let slot = self.slot().await;
+            let notices = self.running(&slot)?.notices()?;
+            notices
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| notice_conversation(n).map(str::to_owned))
+                .ok_or_else(|| {
+                    AppError::Invalid("only a failed-run notice can be retried".into())
+                })?
+        };
+        let res = match self.retry_conversation(&conversation).await {
+            Err(AppError::Invalid(m)) if m == RETRY_BUSY => return Err(AppError::Invalid(m)),
+            res @ Err(AppError::NotRunning(_) | AppError::ModelUnavailable { .. }) => return res,
+            Err(AppError::Invalid(m)) if m == NOTHING_TO_RETRY => Ok(()),
+            res => res,
+        };
+        self.dismiss_notice(id).await?;
+        res
+    }
+
+    /// **Stop them** on `TasksBlocked` notice `id`: aborts every task blocked on a missing
+    /// definition and dismisses the notice ([`crate::agent::Agent::stop_blocked_tasks`]; each
+    /// settles `orphaned`). `Invalid`: a notice that is gone or of another kind, or an
+    /// extension that is on is still loading.
+    pub async fn stop_blocked_tasks(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        if !agent
+            .notices()?
+            .iter()
+            .any(|n| n.id == id && n.kind == NoticeKind::TasksBlocked)
+        {
+            return Err(AppError::Invalid(
+                "only a blocked-tasks notice can stop tasks".into(),
+            ));
+        }
+        match agent.stop_blocked_tasks(id).await {
+            Ok(_) => Ok(()),
+            Err(AgentError::Extension(ExtError::Invalid(why))) => Err(AppError::Invalid(why)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `<data>/vfs`.
+    pub(crate) fn vfs_root(&self) -> std::path::PathBuf {
+        self.cfg.agent.data_dir.join("vfs")
+    }
+
+    /// Moves `src` into `/inbox/<kind>/<conversation_id>/<stamp>/<safe name>` and returns that
+    /// VFS path; `kind` is `attachments` (picked in the composer; the only kind, share-in is
+    /// deferred), `conversation_id` the conversation shown (the file belongs to it: only its
+    /// submissions take it; root's is `Invalid`), and `name` the provider's display name,
+    /// sanitized here (Review Focus 2). F3: `src` must be a
+    /// regular, non-symlink file directly inside [`AppConfig::attachments_staging`] (opened
+    /// with `O_NOFOLLOW`), at most 64 MiB; anything else is [`AppError::Invalid`] and moves
+    /// nothing (the caller deletes its staged file). Needs no running agent.
+    ///
+    /// [`AppConfig::attachments_staging`]: crate::app::AppConfig::attachments_staging
+    pub async fn import_attachment(
+        &self,
+        kind: &str,
+        conversation_id: &str,
+        name: &str,
+        src: &std::path::Path,
+    ) -> Result<String, AppError> {
+        let kind = attachments::ImportKind::parse(kind)?;
+        let Some(staging) = self.cfg.attachments_staging.clone() else {
+            return Err(AppError::Invalid("no staging directory".into()));
+        };
+        let vfs_root = self.vfs_root();
+        let clock = self.cfg.agent.clock.clone();
+        let (conversation, name, src) =
+            (conversation_id.to_owned(), name.to_owned(), src.to_owned());
+        tokio::task::spawn_blocking(move || {
+            attachments::import(
+                &vfs_root,
+                &staging,
+                clock.as_ref(),
+                kind,
+                &conversation,
+                &name,
+                &src,
+            )
+        })
+        .await
+        .map_err(|e| AppError::Io(format!("import: {e}")))?
+    }
+}
+
+/// The tool name a surface link's approval card shows.
+const LINK_TOOL: &str = "openUrl";
+
+/// The platform cannot open links (no device, no handler, or a reply off the contract).
+const CANNOT_OPEN: &str = "This device cannot open links.";
+
+/// Opens the link of `req` (a validated `call /device/open` request) on the platform, its
+/// reply checked against the op's result contract ([`crate::device::call_checked`]). Kotlin's
+/// own failure (no app opens the link) is its text.
+async fn open_on_device(agent: &crate::agent::Agent, req: &Request) -> Result<(), AppError> {
+    let device = agent
+        .device()
+        .ok_or_else(|| AppError::Failed(CANNOT_OPEN.into()))?;
+    let src = crate::device::decl::sources()
+        .get(req.path().as_str())
+        .filter(|s| s.path == "/device/open")
+        .ok_or_else(|| AppError::Invalid("not a link".into()))?;
+    let op = src
+        .ops
+        .get("open")
+        .ok_or_else(|| AppError::Failed(CANNOT_OPEN.into()))?;
+    // The platform takes the op's arguments without the op.
+    let mut args = req.args().clone();
+    args.remove("op");
+    let args = serde_json::Value::Object(args);
+    tokio::task::spawn_blocking(move || {
+        crate::device::call_checked(device.as_ref(), src, "open", op, &args, None)
+    })
+    .await
+    .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?
+    .map(|_| ())
+    .map_err(|e| match e {
+        crate::device::DeviceError::DeviceError { detail } => AppError::Failed(detail),
+        _ => AppError::Failed(CANNOT_OPEN.into()),
+    })
+}
+
+/// [`App::retry_conversation`] on a busy conversation.
+const RETRY_BUSY: &str = "The conversation is busy. Try again when it is idle.";
+/// [`App::retry_conversation`] on a conversation without a failed run.
+const NOTHING_TO_RETRY: &str = "Nothing to retry";
+
+/// A JS error's message without the `Error: ` its text starts with.
+fn js_message(m: &str) -> &str {
+    m.strip_prefix("Error: ").unwrap_or(m)
+}
+
+/// What the runtime's submit throws when it admitted the input and then the run failed
+/// (`harness-adapter.ts`: `Unanswered: <reason>[: <cause>]`).
+const UNANSWERED: &str = "Unanswered: ";
+
+/// The reason of a submission whose input was admitted and whose run then failed (the
+/// runtime's `Unanswered: …`), for the UI's `Failed` (P19); `None` for every other error, which
+/// means nothing was admitted.
+pub(crate) fn run_failure(e: &AppError) -> Option<String> {
+    match e {
+        AppError::Agent(AgentError::Runtime(RuntimeError::Js(m))) => {
+            js_message(m).strip_prefix(UNANSWERED).map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+/// A fresh request id: `"ui_"` and 16 random hex digits.
+fn request_id() -> Result<String, AppError> {
+    prefixed_id("ui_")
+}
+
+/// `prefix` and 16 random hex digits.
+fn prefixed_id(prefix: &str) -> Result<String, AppError> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
+    Ok(b.iter().fold(String::from(prefix), |mut s, b| {
+        s.push_str(&format!("{b:02x}"));
+        s
+    }))
+}
+
+/// The largest renderer message [`App::submit_ui_message`] takes, in bytes.
+pub const MAX_UI_MESSAGE: usize = 16 * 1024;
+/// The longest action name, in bytes.
+pub const MAX_ACTION_NAME: usize = 128;
+/// The longest call id of a tool view's surface key, in bytes.
+pub const MAX_CALL_ID: usize = 256;
+/// A tool view's surface key: this and the call id.
+const TOOL_KEY_PREFIX: &str = "tool:";
+
+/// The longest tool view surface key after `tool:`: the item's entry id (at most 16 digits),
+/// `:` and its call id (a tool item's key, `ui::conversation`).
+const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
+
+/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
+/// control characters (P6: a tool item's key); else [`AppError::Invalid`].
+fn check_surface_key(key: &str) -> Result<(), AppError> {
+    match key.strip_prefix(TOOL_KEY_PREFIX) {
+        Some(k) if (1..=MAX_TOOL_KEY).contains(&k.len()) && !k.chars().any(char::is_control) => {
+            Ok(())
+        }
+        Some(_) => Err(AppError::Invalid(format!(
+            "a tool view's surface key is tool: and 1 to {MAX_TOOL_KEY} bytes"
+        ))),
+        None => crate::surfaces::check_key("surface key", key).map_err(AppError::from),
+    }
+}
+
+/// `json` as a renderer message [`App::submit_ui_message`] passes on (see there), else
+/// [`AppError::Invalid`].
+fn check_ui_message(json: &str, surface_key: &str) -> Result<serde_json::Value, AppError> {
+    let invalid = |m: &str| Err(AppError::Invalid(format!("a surface message {m}")));
+    if json.len() > MAX_UI_MESSAGE {
+        return invalid(&format!("is at most {MAX_UI_MESSAGE} bytes"));
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return invalid("is JSON");
+    };
+    let Some(o) = v.as_object() else {
+        return invalid("is a JSON object");
+    };
+    if o.get("version").and_then(|v| v.as_str()) != Some("1.0") {
+        return invalid("has version 1.0");
+    }
+    match (o.len(), o.get("action"), o.get("error")) {
+        (2, Some(a), None) => {
+            let name_ok = a
+                .get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.len() <= MAX_ACTION_NAME);
+            if !name_ok {
+                return invalid(&format!(
+                    "action has a name of at most {MAX_ACTION_NAME} bytes"
+                ));
+            }
+            if !a.get("context").is_some_and(|c| c.is_object()) {
+                return invalid("action has an object context");
+            }
+            let own = a.get("surfaceId").and_then(|s| s.as_str()) == Some(surface_key);
+            if !surface_key.starts_with(TOOL_KEY_PREFIX) && !own {
+                return invalid("action names the surface it comes from");
+            }
+        }
+        (2, None, Some(e)) if e.is_object() => {}
+        _ => return invalid("is one action or one error"),
+    }
+    Ok(v)
+}
+
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// An extension store error for the UI: a refusal or an unknown id is `Invalid`.
+fn ext_error(e: ExtError) -> AppError {
+    match e {
+        ExtError::Invalid(why) => AppError::Invalid(why),
+        e @ ExtError::NotFound(_) => AppError::Invalid(e.to_string()),
+        e => AppError::Agent(AgentError::Extension(e)),
+    }
+}
+
+/// [`crate::agent::Agent::activate`]'s error for the UI: a version that failed to load is
+/// `Failed` with the reason (Rust's text, card-safe).
+fn activation_error(e: AgentError) -> AppError {
+    match e {
+        AgentError::Extension(ExtError::Invalid(why)) => AppError::Failed(why),
+        AgentError::Extension(e) => ext_error(e),
+        e => AppError::Agent(e),
+    }
+}
+
+/// The card of proposal `id` from its stored JSON (Rust wrote it, [`crate::ext::propose`]);
+/// `None`, logged, if it does not parse.
+fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
+    let card: ProposalCard = match serde_json::from_str(card_json) {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!(target: LOG, "proposal {id}: card unreadable: {e}");
+            return None;
+        }
+    };
+    Some(UiExtensionProposal {
+        id: id.to_owned(),
+        name: card.name,
+        version: card.version,
+        previous: card.previous,
+        description: card.description,
+        digest12: card.digest12,
+        capabilities: card
+            .capabilities
+            .into_iter()
+            .map(|c| UiCapabilityChange {
+                tool: c.tool,
+                request: c.request,
+                change: c.change.as_str().into(),
+            })
+            .collect(),
+        files: card
+            .files
+            .into_iter()
+            .map(|(path, bytes)| UiExtensionFile {
+                path,
+                bytes: to_i64(bytes),
+            })
+            .collect(),
+        diff: card.diff,
+        diff_truncated: to_i64(card.diff_truncated),
+        tests: card.tests,
+        skills: card
+            .skills
+            .into_iter()
+            .map(|s| UiExtensionSkill {
+                name: s.name,
+                description: s.description,
+                shown_in_full: s.shown_in_full,
+            })
+            .collect(),
+        skill_notes: card.skill_notes,
+    })
+}
+
+/// `versions` (by name, then install order) grouped by name.
+fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
+    let mut out: Vec<UiExtension> = Vec::new();
+    for v in versions {
+        if out.last().is_none_or(|e| e.name != v.name) {
+            out.push(UiExtension {
+                name: v.name.clone(),
+                active: None,
+                versions: Vec::new(),
+            });
+        }
+        let e = out.last_mut().expect("pushed above");
+        if v.active {
+            e.active = Some(v.version.clone());
+        }
+        e.versions.push(UiExtensionVersion {
+            version: v.version.clone(),
+            digest12: v.digest.chars().take(12).collect(),
+            installed_ms: to_i64(v.installed_ms),
+            load_error: v.load_error.clone(),
+        });
+    }
+    out
+}
+
+impl App {
+    /// The Inbox: pending approvals and notices while the agent runs; empty otherwise.
+    pub fn watch_inbox(&self) -> watch::Receiver<Arc<UiInbox>> {
+        self.inbox.subscribe()
+    }
+
+    /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
+    /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
+    /// (the UI treats it as done).
+    ///
+    /// A surface link's approval (task `ui-open:…`, [`App::open_link`]) is never delivered to
+    /// the runtime: on allow the link opens here (the answer's lease or grant covers it), and a
+    /// device error comes back as [`AppError::Failed`] once the answer is recorded.
+    ///
+    /// An agent closed while it waited on the user ([`crate::app`] "Waiting on the user") is
+    /// reopened first, and resumed once the answer is recorded, so the call it answers runs
+    /// (or reruns) at once.
+    pub async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
+        let (slot, reopened) = self.slot_reopened().await;
+        let res = self.answer_approval_in(&slot, id, answer).await;
+        drop(slot);
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        res
+    }
+
+    /// Answers picker card `id` with the user's pick ([`ApprovalChannel::answer_picked`]):
+    /// allows items `ids` for `scope`, one grant each, then delivers the answer to the parked
+    /// call. Reopens and resumes a closed agent as [`App::answer_approval`] does.
+    ///
+    /// [`ApprovalChannel::answer_picked`]: crate::broker::ApprovalChannel::answer_picked
+    pub async fn answer_picked_approval(
+        &self,
+        id: &str,
+        scope: GrantScope,
+        ids: Vec<String>,
+    ) -> Result<(), AppError> {
+        let (slot, reopened) = self.slot_reopened().await;
+        let res = match self.running(&slot) {
+            Ok(agent) => Ok(agent
+                .approvals()
+                .answer_picked(&ApprovalId(id.to_owned()), scope, &ids)
+                .await?),
+            Err(e) => Err(e),
+        };
+        drop(slot);
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        res
+    }
+
+    async fn answer_approval_in(
+        &self,
+        slot: &Option<Agent>,
+        id: &str,
+        answer: ApprovalAnswer,
+    ) -> Result<(), AppError> {
+        let agent = self.running(slot)?;
+        let id = ApprovalId(id.to_owned());
+        let link = agent
+            .approvals()
+            .pending()?
+            .into_iter()
+            .find(|p| p.id == id && p.task_id.starts_with(UI_OPEN_PREFIX));
+        let Some(link) = link else {
+            return Ok(agent.approvals().answer(&id, answer).await?);
+        };
+        let broker = agent.broker();
+        let answered = broker.answer(&id, answer)?;
+        broker.mark_delivered(&id)?;
+        let task = answered.task_id;
+        let opened = if answered.allow {
+            // The gate opens the `Once` lease (ruling O9); the host call is then authorized
+            // under it, as for a tool call.
+            match broker.gate(
+                &task,
+                None,
+                None,
+                LINK_TOOL,
+                std::slice::from_ref(&link.request),
+                None,
+            )? {
+                GateVerdict::Allow { lease } => {
+                    let res = broker
+                        .authorize(&link.request, None, Some(&lease))
+                        .map_err(|e| AppError::Invalid(e.to_string()));
+                    match res {
+                        Ok(_) => open_on_device(agent, &link.request).await,
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        broker.cancel_task(&task)?;
+        let mut outstanding = self.ui_open.lock().unwrap_or_else(|e| e.into_inner());
+        if outstanding.as_deref() == Some(task.as_str()) {
+            *outstanding = None;
+        }
+        opened
+    }
+
+    /// Stages surface media `src` (an absolute VFS path, an `http(s)` URL or a `data:` URL) as
+    /// a file in the app cache ([`crate::media::stage`]): never asks; a refusal is
+    /// [`AppError::Refused`] with the capability, after the usual `CapabilityRequired` notice.
+    pub async fn media(&self, src: &str, kind: MediaKind) -> Result<UiMedia, AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let staged = crate::media::stage(agent, src, kind)
+            .await
+            .map_err(|e| match e {
+                MediaError::Refused(capability) => AppError::Refused(capability),
+                MediaError::TooLarge => AppError::LimitExceeded("too large to show".into()),
+                MediaError::WrongType(why) => AppError::Invalid(why),
+                MediaError::Failed(why) => AppError::Failed(why),
+            })?;
+        Ok(UiMedia {
+            path: staged.path.to_string_lossy().into_owned(),
+            mime: staged.mime,
+        })
+    }
+
+    /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
+    /// `openUrl`, through `call /device/open` with no lease: `opened` when a grant allows it
+    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
+    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
+    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
+        let req = Request::device(
+            "/device/open",
+            serde_json::json!({ "op": "open", "url": url }),
+        )
+        .map_err(|e| AppError::Invalid(e.0))?;
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let broker = agent.broker();
+        let status = |s: &str, id: Option<String>| UiOpenLink {
+            status: s.into(),
+            approval_id: id,
+        };
+        match broker.check(&req, None) {
+            Mode::Allow => {
+                broker
+                    .authorize(&req, None, None)
+                    .map_err(|e| AppError::Invalid(e.to_string()))?;
+                open_on_device(agent, &req).await?;
+                return Ok(status("opened", None));
+            }
+            Mode::Deny => return Ok(status("denied", None)),
+            Mode::Ask => {}
+        }
+        let task = format!("{UI_OPEN_PREFIX}{}", &request_id()?["ui_".len()..]);
+        let previous = self
+            .ui_open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(task.clone());
+        if let Some(old) = previous {
+            broker.cancel_task(&old)?;
+        }
+        match broker.gate(
+            &task,
+            None,
+            None,
+            LINK_TOOL,
+            std::slice::from_ref(&req),
+            None,
+        )? {
+            GateVerdict::Ask { approval_id } => Ok(status("ask", Some(approval_id.0))),
+            GateVerdict::Deny { .. } => Ok(status("denied", None)),
+            GateVerdict::Required { capability } => Err(AppError::LimitExceeded(format!(
+                "too many approvals are waiting; {capability} was not asked"
+            ))),
+            // Allowed meanwhile.
+            GateVerdict::Allow { .. } => {
+                let res = open_on_device(agent, &req).await;
+                broker.cancel_task(&task)?;
+                res.map(|()| status("opened", None))
+            }
+        }
+    }
+
+    /// Dismisses Inbox notice `id`.
+    pub async fn dismiss_notice(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.dismiss_notice(id)?)
+    }
+
+    /// Grants a `CapabilityRequired` notice's request (read from the stored notice) for
+    /// `scope` and dismisses the notice, in one transaction: for `fs`, the refused path and
+    /// below; otherwise its family root (ruling 1c-R13). Returns the grant's id. `Invalid`:
+    /// `Once` (only an approval mints a lease) or `conversation` (a notice is of no thread), a
+    /// notice that is gone (answered already) or of another kind, or a request denied now.
+    pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
+        if matches!(scope, GrantScope::Once | GrantScope::Conversation) {
+            return Err(AppError::Invalid(
+                "a notice grant lasts 1 hour or always".into(),
+            ));
+        }
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        match agent.grants().broker.grant_from_notice(id, scope)? {
+            NoticeGrant::Granted(grant) => Ok(grant),
+            NoticeGrant::Refused(why) => Err(AppError::Invalid(why)),
+        }
+    }
+
+    /// The grants in force (consumed and expired ones left out), oldest first; a `net:` allow
+    /// names the saved keys on the origins it covers, from the bindings in force now (C22).
+    pub async fn grants(&self) -> Result<Vec<UiGrant>, AppError> {
+        let now = self.cfg.agent.clock.now_ms();
+        let offset = self.cfg.agent.clock.local_offset_secs(now);
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let grants = agent.grants().list()?;
+        let bindings = agent.secret_bindings();
+        Ok(grants
+            .iter()
+            .filter(|g| !g.consumed && g.expires_ms.is_none_or(|e| e > now))
+            .map(|g| grant_view(g, &bindings, now, offset))
+            .collect())
+    }
+
+    /// Removes grant `id` (an unknown id: nothing happens).
+    pub async fn revoke_grant(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.grants().revoke(id)?)
+    }
+
+    /// Removes every `conversation` grant of thread `thread` (P25), each audited; a thread
+    /// with none: nothing happens. `invalid` for a `thread` that is not a conversation id.
+    pub async fn revoke_thread_grants(&self, thread: &str) -> Result<(), AppError> {
+        if !crate::ui::conversation::valid_conversation_id(thread) {
+            return Err(AppError::Invalid(format!(
+                "{:?} is not a conversation id",
+                thread.chars().take(40).collect::<String>()
+            )));
+        }
+        let slot = self.slot().await;
+        self.running(&slot)?.grants().revoke_thread(thread)?;
+        Ok(())
+    }
+
+    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first. Their
+    /// `detail_json` holds values the runtime influenced (extension names, origins, paths):
+    /// the UI renders it as untrusted plain text.
+    pub async fn activity(&self, limit: usize) -> Result<Vec<UiAudit>, AppError> {
+        let slot = self.slot().await;
+        let rows = self.running(&slot)?.audit_tail(limit.min(MAX_ACTIVITY))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| UiAudit {
+                id: r.id,
+                at_ms: to_i64(r.at_ms),
+                kind: r.kind,
+                detail_json: r.detail.to_string(),
+            })
+            .collect())
+    }
+
+    /// Today's model use, its limits and the session's spend. `usage_json` comes from the
+    /// runtime (`harness.usage()`, model and tool names included): the UI renders it as
+    /// untrusted plain text, never as Markdown or a link.
+    /// With no agent running (first run, before a key is saved), it reads the saved limits and
+    /// today's counts from the data dir, with `usage_json` `{}`.
+    pub async fn budget(&self) -> Result<UiBudget, AppError> {
+        let (status, usage) = {
+            let slot = self.slot().await;
+            match slot.as_ref() {
+                Some(agent) => (agent.budget().status(), agent.usage().await?.to_string()),
+                None => {
+                    drop(slot);
+                    (self.stored_budget_status().await?, "{}".to_owned())
+                }
+            }
+        };
+        Ok(UiBudget {
+            day: status.day,
+            requests: to_i64(status.requests),
+            bytes: to_i64(status.bytes),
+            limit_requests: status.limits.daily_requests.map(to_i64),
+            limit_bytes: status.limits.daily_bytes.map(to_i64),
+            budget_line: budget_line(&status.limits),
+            usage_json: usage,
+        })
+    }
+
+    /// The Copy line for the saved daily limits ([`budget_line`]): what they stop, and that they
+    /// are no limit in money. [`Self::budget`] carries it as `UiBudget::budget_line`.
+    /// Works with no agent running, as [`Self::budget`] does.
+    pub async fn budget_line(&self) -> Result<String, AppError> {
+        {
+            let slot = self.slot().await;
+            if let Some(agent) = slot.as_ref() {
+                return Ok(budget_line(&agent.budget().status().limits));
+            }
+        }
+        Ok(budget_line(&self.stored_budget_status().await?.limits))
+    }
+
+    /// The budget status from the data dir: the running agent's if one booted meanwhile, else
+    /// read from the policy store, opened offline under the boot lock as sign-in does.
+    async fn stored_budget_status(&self) -> Result<BudgetStatus, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        if let Some(agent) = slot.as_ref() {
+            return Ok(agent.budget().status());
+        }
+        let keys = McpKeys::of(None, &self.cfg.agent)?;
+        Ok(ModelBudget::new(keys.policy().clone(), self.cfg.agent.clock.clone()).status())
+    }
+
+    /// Sets the daily model limits (`None`: no limit); they apply from the next request.
+    pub async fn set_budget_limits(
+        &self,
+        requests: Option<u64>,
+        bytes: Option<u64>,
+    ) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        self.running(&slot)?.budget().set_limits(BudgetLimits {
+            daily_requests: requests,
+            daily_bytes: bytes,
+        })?;
+        Ok(())
+    }
+
+    /// The sealed secrets' bindings, by name. Never their values. `header` lists the binding's
+    /// slot headers, comma-separated.
+    pub async fn secrets(&self) -> Result<Vec<UiSecret>, AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let list = agent
+            .secrets()
+            .list()
+            .map_err(crate::agent::AgentError::from)?;
+        let reg = agent.registry()?;
+        Ok(list
+            .into_iter()
+            .map(|(b, _)| UiSecret {
+                provider: b
+                    .name
+                    .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+                    .filter(|_| is_provider_secret(&b.name))
+                    .map(|id| {
+                        reg.name(id)
+                            .unwrap_or_else(|| crate::mcp::config::shown(id).to_string())
+                    }),
+                header: b
+                    .auths
+                    .iter()
+                    .map(|a| a.header.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                name: b.name,
+                origin_paths: b
+                    .origins
+                    .iter()
+                    .map(|o| {
+                        url::Url::parse(o)
+                            .ok()
+                            .and_then(|u| crate::broker::path::net_origin(&u).ok())
+                            .map(|p| p.as_str().to_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
+                origins: b.origins,
+            })
+            .collect())
+    }
+
+    /// Removes secret `name`; egress stops using it from its next hop. A provider's credential
+    /// (`provider-<id>`) is refused (`provider_key`): only Settings → Providers removes it
+    /// ([`App::remove_provider_credential`]).
+    pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
+        if let Some(id) = name
+            .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+            .filter(|_| is_provider_secret(name))
+        {
+            return Err(crate::ui::providers::provider_key_refusal(id));
+        }
+        {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .secrets()
+                .remove(name)
+                .map_err(crate::agent::AgentError::from)?;
+        }
+        // An MCP server's token (`mcp-<name>`): Settings → MCP servers shows it needed now.
+        if name.starts_with("mcp-") {
+            if let Err(e) = self.mcp_servers().await {
+                log::warn!(target: LOG, "republishing the MCP servers: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's standing instructions (`<data>/config/instructions.md`); `""` when none are
+    /// set. Works whether or not the agent runs.
+    pub async fn instructions(&self) -> Result<String, AppError> {
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || read_instructions(&root))
+            .await
+            .map_err(|e| AppError::Io(format!("reading the instructions: {e}")))?
+            .map_err(|e| AppError::Io(format!("reading the instructions: {e}")))
+    }
+
+    /// Replaces the user's standing instructions with `text`, atomically (F1: only this trusted
+    /// path writes them; the runtime reads them on its next request). Over
+    /// [`MAX_INSTRUCTIONS_BYTES`] (32 KiB of UTF-8) is [`AppError::Invalid`] and changes
+    /// nothing. Works whether or not the agent runs.
+    pub async fn set_instructions(&self, text: &str) -> Result<(), AppError> {
+        if text.len() > MAX_INSTRUCTIONS_BYTES {
+            return Err(AppError::Invalid(format!(
+                "the instructions are {} bytes, over the 32 KiB cap",
+                text.len()
+            )));
+        }
+        let root = self.cfg.agent.data_dir.clone();
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || write_instructions(&root, &text))
+            .await
+            .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))?
+            .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))
+    }
+
+    /// Whether a copy of the conversations from before a Pi Durable update exists
+    /// ([`crate::backup::preupdate_copy`]): Settings → Backup shows "Restore the copy from
+    /// before the update" only then.
+    pub fn has_preupdate_copy(&self) -> bool {
+        crate::backup::preupdate_copy(&self.cfg.agent.data_dir).is_some()
+    }
+
+    /// Settings → Backup → "Restore the copy from before the update" (trusted UI only; no host
+    /// function reaches this, R3): closes the agent ([`App::shutdown`]), puts the pre-update
+    /// copy back as `harness.db` ([`crate::backup::restore_preupdate_copy`]) and boots again
+    /// ([`App::app_opened`]), which backs the restored database up again before Durable opens
+    /// it, so the copy stays. Only the conversations change; settings, grants and files stay.
+    /// With no copy it is [`AppError::Invalid`] and changes nothing; a close that fails leaves
+    /// the data as it was.
+    pub async fn restore_preupdate_copy(self: &Arc<Self>) -> Result<AppStatus, AppError> {
+        if !self.has_preupdate_copy() {
+            return Err(AppError::Invalid(
+                "there is no copy from before the update".into(),
+            ));
+        }
+        self.shutdown().await?;
+        let root = self.cfg.agent.data_dir.clone();
+        let restored =
+            tokio::task::spawn_blocking(move || crate::backup::restore_preupdate_copy_in(&root))
+                .await
+                .map_err(|e| AppError::Io(format!("restoring the copy: {e}")))?;
+        let status = self.app_opened().await;
+        restored?;
+        Ok(status)
+    }
+
+    /// Answers extension proposal `id` (trusted UI only; no host function reaches this): `install`
+    /// installs its staged snapshot (exactly the files on its card, never the newer draft) and
+    /// hot-activates it ([`crate::agent::Agent::activate`]); otherwise it is rejected and its
+    /// staged files removed. Both are audited. When the new version fails to load it stays
+    /// installed but off, with its error in Settings and an `ExtensionFailed` notice, the
+    /// previous version stays active, and this is [`AppError::Failed`] with the reason. An
+    /// unknown or answered proposal is [`AppError::Invalid`].
+    pub async fn answer_extension_proposal(
+        &self,
+        id: String,
+        install: bool,
+    ) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        let store = agent.extensions().clone();
+        let answered = tokio::task::spawn_blocking(move || {
+            if install {
+                store.install(&id).map(Some)
+            } else {
+                store.reject(&id).map(|()| None)
+            }
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("answering the proposal: {e}")))?
+        .map_err(ext_error)?;
+        match answered {
+            Some(v) => agent
+                .activate(&v.name, &v.version)
+                .await
+                .map_err(activation_error),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes `version` the active version of installed extension `name`, hot (a rollback or an
+    /// enable), or with `None` turns `name` off: its tools are gone from the next model request.
+    /// Trusted UI only, and audited. A version that fails to load is [`AppError::Failed`] and
+    /// the active version stays.
+    pub async fn set_extension_active(
+        &self,
+        name: String,
+        version: Option<String>,
+    ) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        match version {
+            Some(v) => agent.activate(&name, &v).await,
+            None => agent.deactivate(&name).await,
+        }
+        .map_err(activation_error)
+    }
+
+    /// The installed extensions, by name, each with its versions in install order.
+    pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
+        let slot = self.slot().await;
+        let store = self.running(&slot)?.extensions().clone();
+        let versions = tokio::task::spawn_blocking(move || store.versions())
+            .await
+            .map_err(|e| AppError::Failed(format!("reading the extensions: {e}")))?
+            .map_err(ext_error)?;
+        Ok(extension_views(&versions))
+    }
+
+    /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
+    pub fn watch_extensions(&self) -> watch::Receiver<Arc<Vec<UiExtension>>> {
+        self.installed.subscribe()
+    }
+
+    /// The skills for Settings → Skills (plan 2d): the `skills` built-in's last index merged
+    /// with the review record, then each change. The list stays while the agent is stopped.
+    pub fn watch_skills(&self) -> watch::Receiver<Arc<Vec<UiSkill>>> {
+        self.skills.subscribe()
+    }
+
+    /// The skills now ([`App::watch_skills`]'s current list).
+    pub async fn skills(&self) -> Result<Vec<UiSkill>, AppError> {
+        Ok((**self.skills.borrow()).clone())
+    }
+
+    /// The skills the built-in found but does not list, each `<path>: <why>` (untrusted plain
+    /// text), then each change. The list stays while the agent is stopped.
+    pub fn watch_skill_problems(&self) -> watch::Receiver<Arc<Vec<String>>> {
+        self.skill_problems.subscribe()
+    }
+
+    /// The running agent's skills ([`crate::agent::Agent::skills`]).
+    async fn running_skills(&self) -> Result<Arc<crate::skills::Skills>, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.skills().clone())
+    }
+
+    /// Runs `f` on the running agent's skills on a blocking thread; a refusal is the
+    /// [`crate::skills::SkillsError`] itself (its text is the user's). With `refresh`, the
+    /// `skills` built-in then pushes Settings' rows again ([`crate::agent::Agent::skills_changed`]).
+    async fn on_skills<T: Send + 'static>(
+        &self,
+        refresh: bool,
+        f: impl FnOnce(&crate::skills::Skills) -> Result<T, crate::skills::SkillsError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let skills = self.running_skills().await?;
+        let out = tokio::task::spawn_blocking(move || f(&skills))
+            .await
+            .map_err(|e| AppError::Failed(format!("skills: {e}")))?
+            .map_err(|e| AppError::Agent(e.into()))?;
+        if refresh {
+            let slot = self.slot().await;
+            if let Some(agent) = slot.as_ref() {
+                agent.skills_changed().await;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stages user skill `key` (`user/<dir>`) as its files are now, for the review screen
+    /// (Settings → Skills; trusted UI only). Needs a running agent.
+    pub async fn review_skill(&self, key: &str) -> Result<UiSkillReview, AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(false, move |s| s.review(&key)).await
+    }
+
+    /// Reads the file Kotlin staged at `path` (directly inside the attachments staging
+    /// directory, as [`App::import_attachment`] takes; at most
+    /// [`crate::pi_package::MAX_IMPORT_PACKAGE_BYTES`] + 1 bytes are read, so a larger file is
+    /// refused as over 16 MiB) as a single skill or a Pi package and stages its review, in
+    /// memory ([`crate::skills::Skills::import`]). The staged file is removed whether or not it
+    /// is importable, and the archive's bytes are dropped once the review is staged. Trusted UI
+    /// only. Refusals are the user's text (`Not a skill: <reason>`, `Not a skill or Pi package:
+    /// <reason>`, a package refusal).
+    pub async fn import_skill(&self, path: &str) -> Result<UiImport, AppError> {
+        let Some(staging) = self.cfg.attachments_staging.clone() else {
+            return Err(AppError::Invalid("no staging directory".into()));
+        };
+        let skills = self.running_skills().await?;
+        let src = std::path::PathBuf::from(path);
+        let bytes = tokio::task::spawn_blocking(move || {
+            let (file, _) = attachments::open_staged(&staging, &src)?;
+            let mut bytes = Vec::new();
+            let read = std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, crate::pi_package::MAX_IMPORT_PACKAGE_BYTES + 1),
+                &mut bytes,
+            );
+            let _ = std::fs::remove_file(&src);
+            read.map_err(|e| AppError::Io(format!("reading the archive: {e}")))?;
+            Ok::<_, AppError>(bytes)
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("import: {e}")))??;
+        let review = tokio::task::spawn_blocking(move || skills.import(&bytes))
+            .await
+            .map_err(|e| AppError::Failed(format!("import: {e}")))?
+            .map_err(|e| AppError::Agent(e.into()))?;
+        Ok(match review {
+            crate::skills::ImportReview::Skill(r) => UiImport {
+                skill: Some(r),
+                package: None,
+            },
+            crate::skills::ImportReview::Package(p) => UiImport {
+                skill: None,
+                package: Some(p),
+            },
+        })
+    }
+
+    /// Turn on for review `review_id` ([`crate::skills::Skills::approve_review`]): `Changed
+    /// while reviewing; review again` when the files differ from the ones shown. Trusted UI
+    /// only.
+    pub async fn approve_skill(&self, review_id: &str) -> Result<(), AppError> {
+        let id = review_id.to_owned();
+        self.on_skills(true, move |s| s.approve_review(&id)).await
+    }
+
+    /// Import for package review `review_id` ([`crate::skills::Skills::approve_package`]):
+    /// writes each item, never over one the user has, and returns each one's result; then
+    /// Settings → Skills refreshes, as after [`App::approve_skill`]. Trusted UI only.
+    pub async fn approve_package(&self, review_id: &str) -> Result<Vec<UiImportResult>, AppError> {
+        let id = review_id.to_owned();
+        self.on_skills(true, move |s| s.approve_package(&id)).await
+    }
+
+    /// Answers skill proposal `id` from the Inbox (plan 2d Task 6; trusted UI only, no host
+    /// function reaches this): `add` writes exactly the snapshot on its card to
+    /// `/files/skills/<name>`, replacing the folder there, and records it reviewed and on
+    /// ([`crate::skills::Skills::answer_proposal`]); otherwise it is dropped. A proposal no
+    /// longer waiting is refused.
+    pub async fn answer_skill_proposal(&self, id: String, add: bool) -> Result<(), AppError> {
+        self.on_skills(add, move |s| s.answer_proposal(&id, add))
+            .await
+    }
+
+    /// Turns skill `key` on or off (it must have been reviewed). Trusted UI only.
+    pub async fn set_skill_on(&self, key: &str, on: bool) -> Result<(), AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(true, move |s| s.set_on(&key, on)).await
+    }
+
+    /// Deletes user skill `key` (`user/<dir>`): its folder and its record entry. An extension's
+    /// skill is not deleted (it goes away with its extension). Trusted UI only.
+    pub async fn delete_skill(&self, key: &str) -> Result<(), AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(true, move |s| s.delete(&key)).await
+    }
+
+    /// Test-only (plan 2d F7): approves the user skill `key` (`user/<dir>`) with its files as
+    /// they are now, as the review screen will, and returns their hash. Needs a running agent.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_approve_skill(&self, key: &str) -> Result<[u8; 32], AppError> {
+        let key: crate::skills::SkillKey = key.parse().map_err(AppError::Invalid)?;
+        let skills = {
+            let slot = self.slot().await;
+            self.running(&slot)?.skills().clone()
+        };
+        tokio::task::spawn_blocking(move || skills.debug_approve_current(&key))
+            .await
+            .map_err(|e| AppError::Failed(format!("approving the skill: {e}")))?
+            .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Spawns the tasks that forward a booted agent's skills view ([`App::watch_skills`]) and
+    /// problems ([`App::watch_skill_problems`]); they end with that agent's
+    /// [`crate::skills::Skills`].
+    pub(crate) fn forward_skills(
+        &self,
+        rx: watch::Receiver<Arc<Vec<UiSkill>>>,
+        problems: watch::Receiver<Arc<Vec<String>>>,
+    ) {
+        forward(self.me.clone(), rx, |a, list| {
+            a.skills.send_replace(list);
+        });
+        forward(self.me.clone(), problems, |a, list| {
+            a.skill_problems.send_replace(list);
+        });
+    }
+
+    /// Spawns the task that recomputes the Inbox on every change of the running agent's
+    /// approvals or notices, or of its secret bindings (a notice's key note, C22), and reloads Home on every change of its pinned surfaces
+    /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
+    /// updates). It ends once the agent's broker, policy store or surface store is gone.
+    pub(crate) fn spawn_inbox(
+        &self,
+        mut approvals: watch::Receiver<u64>,
+        mut notices: watch::Receiver<u64>,
+        mut surfaces: watch::Receiver<u64>,
+        mut extensions: watch::Receiver<u64>,
+        mut skills: watch::Receiver<u64>,
+        mut secrets: watch::Receiver<u64>,
+    ) {
+        let app: Weak<App> = self.me.clone();
+        tokio::spawn(async move {
+            // Both at first: a change made before this task first ran is not missed.
+            let (mut inbox, mut home) = (true, true);
+            loop {
+                let Some(a) = app.upgrade() else { return };
+                if inbox {
+                    approvals.borrow_and_update();
+                    notices.borrow_and_update();
+                    extensions.borrow_and_update();
+                    skills.borrow_and_update();
+                    secrets.borrow_and_update();
+                    a.refresh_inbox().await;
+                }
+                if home {
+                    // A pin, unpin or `pidroid:surface` data update.
+                    surfaces.borrow_and_update();
+                    a.reload_home();
+                }
+                drop(a);
+                (inbox, home) = (false, false);
+                tokio::select! {
+                    r = approvals.changed() => if r.is_err() { return } else { inbox = true },
+                    r = notices.changed() => if r.is_err() { return } else { inbox = true },
+                    r = surfaces.changed() => if r.is_err() { return } else { home = true },
+                    // A proposal staged or answered, or a version's state changed.
+                    r = extensions.changed() => if r.is_err() { return } else { inbox = true },
+                    // A skill proposal staged or answered (plan 2d Task 6).
+                    r = skills.changed() => if r.is_err() { return } else { inbox = true },
+                    // A saved key added or removed: a notice's key note follows it (C22).
+                    r = secrets.changed() => if r.is_err() { return } else { inbox = true },
+                }
+            }
+        });
+    }
+
+    /// Reads the Inbox from the running agent and publishes it, telling the platform when the
+    /// pending approvals changed. Does nothing unless the agent runs (leaving `Running`
+    /// publishes an empty Inbox, [`App::clear_inbox`]); a read error keeps the last Inbox.
+    async fn refresh_inbox(&self) {
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref() else { return };
+        let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.status() != AppStatus::Running {
+            return;
+        }
+        let read = agent
+            .approvals()
+            .pending()
+            .and_then(|p| Ok((p, agent.notices()?)));
+        let (pending, notices) = match read {
+            Ok(r) => r,
+            Err(e) => {
+                log::error!(target: LOG, "reading the Inbox: {e}");
+                return;
+            }
+        };
+        let proposals = self.extension_views(agent.extensions());
+        let bindings = agent.secret_bindings();
+        let inbox = UiInbox {
+            approvals: pending.iter().map(approval_view).collect(),
+            notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
+            extensions: proposals,
+            skills: agent.skills().proposals(),
+        };
+        self.inbox.send_replace(Arc::new(inbox));
+        let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
+        if last.as_ref() != Some(&ids) {
+            self.cfg.platform.approvals(&pending);
+            *last = Some(ids);
+        }
+    }
+
+    /// The proposal cards of `store`, and the installed list published: read again only when
+    /// the store changed since the last read (an approval or notice change reuses them, since
+    /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
+    /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
+    /// boot (they got the built-ins' alone while the agent was down).
+    fn extension_views(&self, store: &Arc<ExtensionStore>) -> Vec<UiExtensionProposal> {
+        let key = (Arc::as_ptr(store) as usize, store.generation());
+        let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ptr, generation, cards)) = cache.as_ref() {
+            if (*ptr, *generation) == key {
+                return cards.clone();
+            }
+        }
+        let cards: Vec<UiExtensionProposal> = match store.proposals() {
+            Ok(p) => p
+                .iter()
+                .filter_map(|(id, card)| proposal_view(id, card))
+                .collect(),
+            Err(e) => {
+                log::error!(target: LOG, "reading the extension proposals: {e}");
+                return Vec::new();
+            }
+        };
+        match store.versions() {
+            Ok(versions) => {
+                self.installed
+                    .send_replace(Arc::new(extension_views(&versions)));
+            }
+            Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
+        }
+        *cache = Some((key.0, key.1, cards.clone()));
+        cards
+    }
+
+    /// Publishes an empty Inbox and tells the platform no approval is pending (the agent left
+    /// `Running`).
+    pub(crate) fn clear_inbox(&self) {
+        *self.proposals.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // A new agent's store may reuse the old one's address.
+        *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.inbox.send_if_modified(|cur| {
+            let empty = cur.approvals.is_empty()
+                && cur.notices.is_empty()
+                && cur.extensions.is_empty()
+                && cur.skills.is_empty();
+            if !empty {
+                *cur = Arc::new(UiInbox::default());
+            }
+            !empty
+        });
+        if last.as_ref().is_none_or(|ids| !ids.is_empty()) {
+            self.cfg.platform.approvals(&[]);
+            *last = Some(Vec::new());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The agent's push sender dropping (the agent stopped) clears the live state: no busy
+    /// run, streamed text or slot stays on screen.
+    #[tokio::test]
+    async fn live_cleared_when_agent_gone() {
+        let feed = Arc::new(ConvFeed::default());
+        let mut live = feed.live.subscribe();
+        let push = UiPush::parse(
+            r#"{"conversationId":"1","before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
+                {"callId":"c1","name":"read","status":"running"}]}}"#,
+        )
+        .unwrap();
+        let (tx, rx) = watch::channel(Some(Arc::new(push)));
+        feed.forward(rx, feed.next_generation(), None);
+        live.wait_for(|l| l.busy).await.unwrap();
+        drop(tx);
+        let cleared = live.wait_for(|l| !l.busy).await.unwrap().clone();
+        assert_eq!(*cleared, UiLive::default());
+    }
+
+    fn live_push(busy: bool) -> Arc<UiPush> {
+        let json = format!(
+            r#"{{"conversationId":"1","before":null,"live":{{"busy":{busy},"slots":[]}}}}"#
+        );
+        Arc::new(UiPush::parse(&json).unwrap())
+    }
+
+    /// 1c carry-over: an old agent's forwarding task ending (its sender dropped after a newer
+    /// agent started forwarding) must not blank the newer agent's live state.
+    #[tokio::test]
+    async fn old_forward_does_not_blank_new_live() {
+        let feed = Arc::new(ConvFeed::default());
+        let mut live = feed.live.subscribe();
+        let (tx1, rx1) = watch::channel(Some(live_push(false)));
+        feed.forward(rx1, 1, None);
+        let (tx2, rx2) = watch::channel(None);
+        feed.forward(rx2, 2, None);
+        tx2.send_replace(Some(live_push(true)));
+        live.wait_for(|l| l.busy).await.unwrap();
+        drop(tx1);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(feed.live.borrow().busy);
+        // The current forward's end still clears it.
+        drop(tx2);
+        live.wait_for(|l| !l.busy).await.unwrap();
+    }
+
+    /// Pushes of another conversation are dropped while one is asked for, until it arrives.
+    #[tokio::test]
+    async fn request_drops_other_pushes() {
+        let feed = ConvFeed::default();
+        let window = |conv: &str, id: &str| {
+            let json = format!(
+                r#"{{"conversationId":"{conv}","before":null,"entries":[{{"id":"{id}","role":"user","text":"t{id}"}}],"live":{{"busy":true,"slots":[]}}}}"#
+            );
+            UiPush::parse(&json).unwrap()
+        };
+        feed.apply(&window("1", "10"));
+        assert_eq!(feed.conversation.borrow().items.len(), 1);
+        feed.request("2");
+        assert!(feed.conversation.borrow().items.is_empty());
+        assert_eq!(feed.conversation.borrow().conversation_id, "2");
+        assert!(!feed.live.borrow().busy);
+        feed.apply(&window("1", "11"));
+        assert!(feed.conversation.borrow().items.is_empty());
+        assert!(!feed.live.borrow().busy);
+        feed.apply(&window("2", "20"));
+        let c = feed.conversation.borrow().clone();
+        assert_eq!((c.items.len(), c.items[0].text.as_str()), (1, "t20"));
+        assert_eq!(feed.lock().shown.as_deref(), Some("2"));
+        // A push the runtime sent before the switch, landing after the first of "2": dropped.
+        feed.apply(&window("1", "12"));
+        assert_eq!(feed.conversation.borrow().items[0].text, "t20");
+        assert_eq!(feed.lock().shown.as_deref(), Some("2"));
+    }
+
+    /// Review fix I1: a push of the conversation shown, dropped while a failing open asked for
+    /// another, shows once the open is withdrawn; the entries held before stay.
+    #[test]
+    fn failed_request_keeps_dropped_push() {
+        let feed = ConvFeed::default();
+        let push = |ids: &[u32], busy: bool| {
+            let entries: Vec<String> = ids
+                .iter()
+                .map(|i| format!(r#"{{"id":"{i}","role":"user","text":"t{i}"}}"#))
+                .collect();
+            let json = format!(
+                r#"{{"conversationId":"1","before":null,"entries":[{}],"live":{{"busy":{busy},"slots":[]}}}}"#,
+                entries.join(",")
+            );
+            Arc::new(UiPush::parse(&json).unwrap())
+        };
+        feed.apply(&push(&[10], true));
+        let before = feed.request("7");
+        // The turn in "1" ends while "7" is asked for: dropped for now.
+        let last = push(&[10, 11], false);
+        feed.apply(&last);
+        assert!(feed.conversation.borrow().items.is_empty());
+        feed.cancel_request("7", before, Some(last));
+        let c = feed.conversation.borrow().clone();
+        let texts: Vec<&str> = c.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["t10", "t11"]);
+        assert_eq!(c.conversation_id, "1");
+        assert!(!feed.live.borrow().busy, "shown busy forever");
+    }
+
+    /// Only an `Unanswered: …` runtime error is a failed run; a refusal, or `Unanswered` inside
+    /// another error's text, is not.
+    #[test]
+    fn run_failure_by_prefix() {
+        let js = |m: &str| AppError::Agent(AgentError::Runtime(RuntimeError::Js(m.into())));
+        assert_eq!(
+            run_failure(&js("Error: Unanswered: model_error: Server Busy")).as_deref(),
+            Some("model_error: Server Busy")
+        );
+        assert_eq!(
+            run_failure(&js("Unanswered: faulted")).as_deref(),
+            Some("faulted")
+        );
+        assert_eq!(run_failure(&js("Error: Busy: Unanswered: x")), None);
+        assert_eq!(run_failure(&js("Error: NotFound: no conversation 7")), None);
+        assert_eq!(
+            run_failure(&AppError::Invalid("Unanswered: x".into())),
+            None
+        );
+    }
+
+    /// Only the JS error's leading text names a refusal: provider text inside another error
+    /// (`Unanswered: model_error: Server Busy: …`) does not.
+    #[test]
+    fn retry_refusals_by_prefix() {
+        assert!(js_message("Error: Busy: the conversation is busy").starts_with("Busy:"));
+        assert!(js_message("Busy: x").starts_with("Busy:"));
+        let other = "Error: Unanswered: model_error: Server Busy: Nothing to retry";
+        assert!(!js_message(other).starts_with("Busy:"));
+        assert!(!js_message(other).starts_with(NOTHING_TO_RETRY));
+    }
+
+    /// Only a leading `NotFound:` is an unlisted conversation.
+    #[test]
+    fn not_found_by_prefix() {
+        let js = |m: &str| AgentError::Runtime(RuntimeError::Js(m.into()));
+        assert!(matches!(
+            not_found(js("Error: NotFound: no conversation 7")),
+            AppError::Invalid(_)
+        ));
+        assert!(matches!(
+            not_found(js("NotFound: no conversation 7")),
+            AppError::Invalid(_)
+        ));
+        let other = "Error: Unanswered: faulted: provider said NotFound: model";
+        assert!(matches!(not_found(js(other)), AppError::Agent(_)));
+    }
+}
+
+/// Sends `rx`'s value, then each change, to `send` with the app, while both are there.
+fn forward<T: Clone + Send + Sync + 'static>(
+    app: Weak<App>,
+    mut rx: watch::Receiver<T>,
+    send: impl Fn(&App, T) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        loop {
+            let v = rx.borrow_and_update().clone();
+            let Some(a) = app.upgrade() else { return };
+            send(&a, v);
+            drop(a);
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}

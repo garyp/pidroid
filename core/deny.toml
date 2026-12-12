@@ -1,0 +1,16 @@
+# Supply-chain gates for `scripts/test.sh` (`cargo deny check advisories bans sources`).
+# Licenses are deliberately not checked (Phase 4 Decision 24).
+
+[advisories]
+# The default RustSec advisory database.
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

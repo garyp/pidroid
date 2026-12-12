@@ -1,0 +1,12 @@
+{
+  "name": "fs-search",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "grep": { "displayName": "Search files", "icon": "search", "summary": "{args.pattern} in {args.path}" },
+      "find": { "displayName": "Find files", "icon": "search", "summary": "{args.pattern}" },
+      "ls": { "displayName": "List folder", "icon": "search", "summary": "{args.path}" }
+    }
+  }
+}

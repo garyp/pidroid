@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CalendarEvent",
+  "$comment": "One occurrence or event of /device/calendar: an RFC 8984 (JSCalendar) Event with JMAP Calendars' CalendarEvent properties id, baseEventId, calendarIds, utcStart, utcEnd, mayInviteOthers and hideAttendees (Phase 6 design \"The calendar source\", B41; plan P16, P35). Every Android column with no standard property is a pidroid.app: vendor property (B44). It describes, it does not filter: additional properties are allowed everywhere and no string is capped. An occurrence (an object with recurrenceId, RFC 8984 section 4.3.1) carries its series' rules as pidroid.app:series* properties, never recurrenceRules, excludedRecurrenceRules or recurrenceOverrides, and always recurrenceIdTimeZone (section 4.3.2).",
+  "type": "object",
+  "properties": {
+    "@type": { "const": "Event" },
+    "id": { "type": "string" },
+    "baseEventId": { "type": "string" },
+    "calendarIds": { "$ref": "#/$defs/IdSet" },
+    "uid": { "type": "string" },
+    "title": { "type": "string" },
+    "description": { "type": "string" },
+    "start": { "$ref": "#/$defs/LocalDateTime" },
+    "timeZone": { "$ref": "#/$defs/TimeZoneId" },
+    "duration": { "$ref": "#/$defs/Duration" },
+    "showWithoutTime": { "type": "boolean" },
+    "utcStart": { "$ref": "#/$defs/UTCDateTime" },
+    "utcEnd": { "$ref": "#/$defs/UTCDateTime" },
+    "locations": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Location" }
+    },
+    "recurrenceRules": { "$ref": "#/$defs/RecurrenceRules" },
+    "excludedRecurrenceRules": { "$ref": "#/$defs/RecurrenceRules" },
+    "pidroid.app:seriesRecurrenceRules": { "$ref": "#/$defs/RecurrenceRules" },
+    "pidroid.app:seriesExcludedRecurrenceRules": { "$ref": "#/$defs/RecurrenceRules" },
+    "pidroid.app:seriesRecurrenceDates": { "$ref": "#/$defs/LocalDateTimes" },
+    "pidroid.app:seriesExcludedDates": { "$ref": "#/$defs/LocalDateTimes" },
+    "recurrenceOverrides": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/LocalDateTime" },
+      "additionalProperties": { "type": "object" }
+    },
+    "recurrenceId": { "$ref": "#/$defs/LocalDateTime" },
+    "recurrenceIdTimeZone": { "$ref": "#/$defs/TimeZoneId" },
+    "status": { "enum": ["confirmed", "cancelled", "tentative"] },
+    "freeBusyStatus": { "enum": ["free", "busy"] },
+    "privacy": { "enum": ["public", "private", "secret"] },
+    "color": { "type": "string" },
+    "replyTo": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "participants": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Participant" }
+    },
+    "alerts": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Alert" }
+    },
+    "mayInviteOthers": { "type": "boolean" },
+    "hideAttendees": { "type": "boolean" }
+  },
+  "required": ["@type", "uid", "start"],
+  "dependentRequired": {
+    "recurrenceId": ["recurrenceIdTimeZone"],
+    "recurrenceIdTimeZone": ["recurrenceId"]
+  },
+  "if": { "required": ["recurrenceId"] },
+  "then": {
+    "$comment": "An occurrence carries its series' recurrence as pidroid.app:series* (P16, controller ruling in Task 3's fix round): its rules, or for a series of RDATEs only its dates, or for a rule the parser cannot read the vendor text pidroid.app:rrule.",
+    "properties": {
+      "recurrenceRules": false,
+      "excludedRecurrenceRules": false,
+      "recurrenceOverrides": false
+    },
+    "anyOf": [
+      { "required": ["pidroid.app:seriesRecurrenceRules"] },
+      { "required": ["pidroid.app:seriesRecurrenceDates"] },
+      { "required": ["pidroid.app:rrule"] }
+    ]
+  },
+  "$defs": {
+    "LocalDateTime": {
+      "description": "RFC 8984 section 1.4.5: a date-time with no offset.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]*[1-9])?$"
+    },
+    "LocalDateTimes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/LocalDateTime" }
+    },
+    "UTCDateTime": {
+      "description": "RFC 8984 section 1.4.4: a date-time in UTC, ending in Z.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]*[1-9])?Z$"
+    },
+    "Duration": {
+      "description": "RFC 8984 section 1.4.6.",
+      "type": "string",
+      "pattern": "^P(([0-9]+W([0-9]+D)?|[0-9]+D)(T([0-9]+H([0-9]+M([0-9]+(\\.[0-9]+)?S)?)?|[0-9]+M([0-9]+(\\.[0-9]+)?S)?|[0-9]+(\\.[0-9]+)?S))?|T([0-9]+H([0-9]+M([0-9]+(\\.[0-9]+)?S)?)?|[0-9]+M([0-9]+(\\.[0-9]+)?S)?|[0-9]+(\\.[0-9]+)?S))$"
+    },
+    "SignedDuration": {
+      "description": "RFC 8984 section 1.4.7.",
+      "type": "string",
+      "pattern": "^[+-]?P(([0-9]+W([0-9]+D)?|[0-9]+D)(T([0-9]+H([0-9]+M([0-9]+(\\.[0-9]+)?S)?)?|[0-9]+M([0-9]+(\\.[0-9]+)?S)?|[0-9]+(\\.[0-9]+)?S))?|T([0-9]+H([0-9]+M([0-9]+(\\.[0-9]+)?S)?)?|[0-9]+M([0-9]+(\\.[0-9]+)?S)?|[0-9]+(\\.[0-9]+)?S))$"
+    },
+    "TimeZoneId": {
+      "description": "RFC 8984 section 1.4.8; null is a floating time.",
+      "type": ["string", "null"]
+    },
+    "IdSet": {
+      "description": "A set of ids: each key's value is true.",
+      "type": "object",
+      "additionalProperties": { "const": true }
+    },
+    "RecurrenceRules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/RecurrenceRule" }
+    },
+    "RecurrenceRule": {
+      "description": "RFC 8984 section 4.3.3.",
+      "type": "object",
+      "properties": {
+        "@type": { "const": "RecurrenceRule" },
+        "frequency": {
+          "enum": ["yearly", "monthly", "weekly", "daily", "hourly", "minutely", "secondly"]
+        },
+        "interval": { "type": "integer", "minimum": 1 },
+        "rscale": { "type": "string" },
+        "skip": { "enum": ["omit", "backward", "forward"] },
+        "firstDayOfWeek": { "$ref": "#/$defs/Weekday" },
+        "byDay": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "@type": { "const": "NDay" },
+              "day": { "$ref": "#/$defs/Weekday" },
+              "nthOfPeriod": { "type": "integer" }
+            },
+            "required": ["@type", "day"]
+          }
+        },
+        "byMonthDay": { "type": "array", "items": { "type": "integer" } },
+        "byMonth": { "type": "array", "items": { "type": "string" } },
+        "byYearDay": { "type": "array", "items": { "type": "integer" } },
+        "byWeekNo": { "type": "array", "items": { "type": "integer" } },
+        "byHour": { "type": "array", "items": { "type": "integer" } },
+        "byMinute": { "type": "array", "items": { "type": "integer" } },
+        "bySecond": { "type": "array", "items": { "type": "integer" } },
+        "bySetPosition": { "type": "array", "items": { "type": "integer" } },
+        "count": { "type": "integer", "minimum": 0 },
+        "until": { "$ref": "#/$defs/LocalDateTime" }
+      },
+      "required": ["@type", "frequency"]
+    },
+    "Weekday": { "enum": ["mo", "tu", "we", "th", "fr", "sa", "su"] },
+    "Location": {
+      "description": "RFC 8984 section 4.2.5; the end time zone is a Location with relativeTo \"end\" (P35).",
+      "type": "object",
+      "properties": {
+        "@type": { "const": "Location" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "relativeTo": { "type": "string" },
+        "timeZone": { "type": "string" },
+        "coordinates": { "type": "string" }
+      },
+      "required": ["@type"]
+    },
+    "Participant": {
+      "description": "RFC 8984 section 4.4.6.",
+      "type": "object",
+      "properties": {
+        "@type": { "const": "Participant" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "description": { "type": "string" },
+        "sendTo": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "kind": { "type": "string" },
+        "roles": { "$ref": "#/$defs/IdSet" },
+        "participationStatus": { "type": "string" },
+        "expectReply": { "type": "boolean" }
+      },
+      "required": ["@type", "roles"]
+    },
+    "Alert": {
+      "description": "RFC 8984 section 4.5.2. An Android reminder whose method has no JSCalendar action (SMS) keeps action \"display\" and its method as pidroid.app:method.",
+      "type": "object",
+      "properties": {
+        "@type": { "const": "Alert" },
+        "trigger": { "$ref": "#/$defs/Trigger" },
+        "action": { "type": "string" },
+        "acknowledged": { "$ref": "#/$defs/UTCDateTime" }
+      },
+      "required": ["@type", "trigger"]
+    },
+    "Trigger": {
+      "description": "An OffsetTrigger, an AbsoluteTrigger, or a trigger of another @type (RFC 8984's UnknownTrigger).",
+      "type": "object",
+      "properties": {
+        "@type": { "type": "string" }
+      },
+      "required": ["@type"],
+      "if": {
+        "properties": { "@type": { "const": "OffsetTrigger" } },
+        "required": ["@type"]
+      },
+      "then": { "$ref": "#/$defs/OffsetTrigger" },
+      "else": {
+        "if": {
+          "properties": { "@type": { "const": "AbsoluteTrigger" } },
+          "required": ["@type"]
+        },
+        "then": {
+          "properties": { "when": { "$ref": "#/$defs/UTCDateTime" } },
+          "required": ["when"]
+        }
+      }
+    },
+    "OffsetTrigger": {
+      "type": "object",
+      "properties": {
+        "@type": { "const": "OffsetTrigger" },
+        "offset": { "$ref": "#/$defs/SignedDuration" },
+        "relativeTo": { "enum": ["start", "end"] }
+      },
+      "required": ["@type", "offset"]
+    }
+  }
+}

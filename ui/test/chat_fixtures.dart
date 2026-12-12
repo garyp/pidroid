@@ -1,0 +1,386 @@
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+/// Shared values for the conversation, overlay and Inbox tests.
+UiItem userItem(String key, String text, {String? skill, String? template}) =>
+    UiItem(
+      key: key,
+      kind: UiItemKind.user,
+      text: text,
+      skill: skill,
+      template: template,
+      redacted: false,
+      truncatedBytes: 0,
+    );
+
+/// The thinking item of assistant entry [entry] (`thinking:<entry>`).
+UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>
+    UiItem(
+      key: 'thinking:$entry',
+      kind: UiItemKind.thinking,
+      text: text,
+      redacted: redacted,
+      truncatedBytes: 0,
+    );
+
+UiItem assistantItem(String key, String text, {String? error}) => UiItem(
+  key: key,
+  kind: UiItemKind.assistant,
+  text: text,
+  error: error,
+  redacted: false,
+  truncatedBytes: 0,
+);
+
+UiItem toolItem(
+  String callId, {
+  String name = 'write',
+  String? argsJson,
+  bool done = true,
+  bool isError = false,
+  String text = '',
+  String? detailsJson,
+  int truncatedBytes = 0,
+  String? key,
+  String? resultId,
+}) => UiItem(
+  key: key ?? 'tool:$callId',
+  kind: UiItemKind.tool,
+  text: text,
+  tool: UiToolCall(
+    callId: callId,
+    name: name,
+    argsJson: argsJson,
+    done: done,
+    resultId: resultId,
+    isError: isError,
+    detailsJson: detailsJson,
+  ),
+  redacted: false,
+  truncatedBytes: truncatedBytes,
+);
+
+UiSlot slot(
+  String callId, {
+  String? taskId,
+  String name = 'write',
+  String status = 'running',
+  String? output,
+  String? detailsJson,
+  int truncatedBytes = 0,
+  List<String> nestedTaskIds = const [],
+}) => UiSlot(
+  callId: callId,
+  taskId: taskId,
+  nestedTaskIds: nestedTaskIds,
+  name: name,
+  status: status,
+  output: output,
+  detailsJson: detailsJson,
+  truncatedBytes: truncatedBytes,
+);
+
+UiConversation conversation(
+  List<UiItem> items, {
+  bool hasEarlier = false,
+  bool canLoadEarlier = false,
+  String conversationId = '1',
+}) => UiConversation(
+  rev: 1,
+  items: items,
+  hasEarlier: hasEarlier,
+  canLoadEarlier: canLoadEarlier,
+  conversationId: conversationId,
+);
+
+UiLive live({
+  List<UiSlot> slots = const [],
+  String? streaming,
+  String? streamingThinking,
+  int? retryAtMs,
+  String? failure,
+  UiChatAgent? agent,
+}) => UiLive(
+  busy: slots.isNotEmpty || streaming != null,
+  streaming: streaming,
+  streamingThinking: streamingThinking,
+  retryAtMs: retryAtMs,
+  failure: failure,
+  slots: slots,
+  agent: agent,
+);
+
+UiApproval fsApproval({
+  String id = 'apr_1',
+  String taskId = 'task_1',
+  bool onceAllowed = true,
+  bool conversationAllowed = false,
+}) => UiApproval(
+  id: id,
+  taskId: taskId,
+  tool: 'write',
+  what: 'write wants to write files at /files/notes.md',
+  whatTool: 'write',
+  whatToolAt: 0,
+  whatHostAt: 0,
+  fields: const [],
+  agentSays: 'I am saving the meeting notes you dictated.',
+  createdMs: 1764200000000,
+  onceAllowed: onceAllowed,
+  conversationAllowed: conversationAllowed,
+  siteAllowed: false,
+  localNetwork: false,
+  usesKeys: const [],
+  choices: const [],
+  covered: const [],
+  maxPick: 0,
+);
+
+/// A page card's line as Rust writes it, with the host's place (UTF-16) Rust gives.
+UiApproval pageApproval({
+  required String id,
+  required String tool,
+  required String url,
+  String? domain,
+  String method = 'GET',
+  bool localNetwork = false,
+  bool pinned = false,
+  String? agentSays,
+  List<String> usesKeys = const [],
+  String? keysNote,
+  String? siteLabel,
+  String? domainLabel,
+}) {
+  final host = Uri.parse(url).hasPort
+      ? '${Uri.parse(url).host}:${Uri.parse(url).port}'
+      : Uri.parse(url).host;
+  final action = method == 'GET'
+      ? 'open a page on'
+      : 'send a $method request to';
+  final place = localNetwork || pinned
+      ? ' a device on your local network:'
+      : '';
+  final lead = '$tool wants to $action$place ';
+  return UiApproval(
+    id: id,
+    taskId: 'task_$id',
+    tool: tool,
+    what: '$lead$host',
+    whatTool: tool,
+    whatToolAt: 0,
+    whatHost: host,
+    whatHostAt: lead.length,
+    fields: [UiField(name: 'url', value: url)],
+    agentSays: agentSays,
+    createdMs: 1764200000000,
+    onceAllowed: true,
+    conversationAllowed: false,
+    siteAllowed: method == 'GET' && !localNetwork,
+    localNetwork: localNetwork,
+    domain: domain,
+    siteLabel: siteLabel,
+    domainLabel: domainLabel,
+    usesKeys: usesKeys,
+    keysNote: keysNote,
+    choices: const [],
+    covered: const [],
+    maxPick: 0,
+  );
+}
+
+/// A look-alike origin with a 2,000-character URL (Review Focus 2).
+const evilHost = 'api.anthropic.com.evil.example';
+const evilOrigin = 'https://$evilHost';
+final longUrl = '$evilOrigin/${'a' * (2000 - evilOrigin.length - 1)}';
+
+UiApproval netApproval() => pageApproval(
+  id: 'apr_net',
+  tool: 'fetch',
+  url: longUrl,
+  domain: 'evil.example',
+);
+
+/// The owner's example (app-test fix-ups Task 6): a search page on www.google.com.
+const googleUrl = 'https://www.google.com/search?q=x';
+
+UiApproval googleApproval({
+  String? domain = 'google.com',
+  String? siteLabel,
+  String? domainLabel,
+}) => pageApproval(
+  id: 'apr_google',
+  tool: 'web_fetch',
+  url: googleUrl,
+  domain: domain,
+  siteLabel: siteLabel,
+  domainLabel: domainLabel,
+);
+
+/// Rust's site-button texts while the selector shows Once (Task 6): those buttons grant 1 hour.
+UiApproval googleHourApproval() => googleApproval(
+  siteLabel: 'Allow site for 1 hour',
+  domainLabel: 'Allow site and subdomains for 1 hour',
+);
+
+/// An MCP call with an integer past 2^53, as Rust shows it: its source text, as sent (C4).
+const hugeArguments = '{"n":1000000000000000000000000000001}';
+
+UiApproval hugeIntegerApproval() => UiApproval(
+  id: 'apr_huge',
+  taskId: 'task_huge',
+  tool: 'docs_echo',
+  what: 'docs_echo wants to call the tool echo on the MCP server docs',
+  whatTool: 'docs_echo',
+  whatToolAt: 0,
+  whatHostAt: 0,
+  fields: const [UiField(name: 'arguments', value: hugeArguments)],
+  createdMs: 1764200000000,
+  onceAllowed: true,
+  conversationAllowed: false,
+  siteAllowed: false,
+  localNetwork: false,
+  usesKeys: const [],
+  choices: const [],
+  covered: const [],
+  maxPick: 0,
+);
+
+/// A redirect hop egress pinned to a device on the local network, as Rust builds its card: the
+/// host and the URL name the pinned address (C4).
+UiApproval pinnedIpApproval() {
+  const lead =
+      'web_fetch wants to open a page on a device on your local network: ';
+  const host = 'nas.example (192.168.1.5)';
+  return UiApproval(
+    id: 'apr_pinned_ip',
+    taskId: 'task_pinned_ip',
+    tool: 'web_fetch',
+    what: '$lead$host',
+    whatTool: 'web_fetch',
+    whatToolAt: 0,
+    whatHost: host,
+    whatHostAt: lead.length,
+    fields: const [
+      UiField(name: 'url', value: 'http://nas.example/admin (192.168.1.5)'),
+    ],
+    createdMs: 1764200000000,
+    onceAllowed: true,
+    conversationAllowed: false,
+    siteAllowed: false,
+    localNetwork: true,
+    usesKeys: const [],
+    choices: const [],
+    covered: const [],
+    maxPick: 0,
+  );
+}
+
+/// A POST: no site options.
+UiApproval postApproval() => pageApproval(
+  id: 'apr_post',
+  tool: 'web_fetch',
+  url: 'https://api.example.com/v1',
+  method: 'POST',
+);
+
+/// A redirect hop to a device on the local network, as Rust builds its card.
+UiApproval localApproval() => pageApproval(
+  id: 'apr_local',
+  tool: 'web_fetch',
+  url: 'http://192.168.1.10/admin',
+  localNetwork: true,
+);
+
+/// A same-origin redirect hop inside a pinned device, as Rust builds its card: not
+/// `localNetwork` (it keeps the page and site options, but never subdomains), and its line
+/// names the device.
+UiApproval pinnedSameOriginApproval() => pageApproval(
+  id: 'apr_pinned',
+  tool: 'web_fetch',
+  url: 'http://192.168.1.10/next',
+  pinned: true,
+);
+
+/// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
+UiExtensionProposal updateProposal({
+  String? description =
+      'Greets someone by name and saves the greeting to a file.',
+  String? diff,
+  int diffTruncated = 0,
+  List<UiExtensionSkill> skills = const [],
+  List<String> skillNotes = const [],
+}) => UiExtensionProposal(
+  id: 'prop_1',
+  name: 'greeter',
+  version: '1.0.1',
+  previous: '1.0.0',
+  description: description,
+  digest12: '0123456789ab',
+  capabilities: const [
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Write files at {args.path}',
+      change: 'same',
+    ),
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Connect to https://api.example.com',
+      change: 'added',
+    ),
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Read files at {args.path}',
+      change: 'removed',
+    ),
+  ],
+  files: const [
+    UiExtensionFile(path: 'index.ts', bytes: 420),
+    UiExtensionFile(path: 'package.json', bytes: 380),
+    UiExtensionFile(path: 'test.ts', bytes: 40),
+  ],
+  diff:
+      diff ??
+      '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
+          ' import { defineExtension } from "@earendil-works/pi-durable";\n'
+          '-const GREETING = "Hello";\n'
+          '+const GREETING = "Hi";\n'
+          ' export const E = defineExtension({ name: "greeter" });',
+  diffTruncated: diffTruncated,
+  tests: 'passed: 2 tests in 1.4 s',
+  skills: skills,
+  skillNotes: skillNotes,
+);
+
+/// pi-ai's models as the picker tests list them: Haiku takes `off`, Sonnet does not.
+const haikuModel = UiModel(
+  provider: 'anthropic',
+  providerName: 'Anthropic',
+  id: 'claude-haiku-5-5',
+  name: 'Claude Haiku 5.5',
+  contextWindow: 1000000,
+  thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'],
+);
+const sonnetModel = UiModel(
+  provider: 'anthropic',
+  providerName: 'Anthropic',
+  id: 'claude-sonnet-5-5',
+  name: 'Claude Sonnet 5.5',
+  contextWindow: 1000000,
+  thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+);
+
+/// The shown conversation's agent as the feed pushes it.
+UiChatAgent chatAgent({
+  String modelId = 'claude-haiku-5-5',
+  String modelName = 'Claude Haiku 5.5',
+  String thinkingLevel = 'off',
+  int? contextTokens = 12345,
+  int? contextWindow = 1000000,
+}) => UiChatAgent(
+  provider: 'anthropic',
+  providerName: 'Anthropic',
+  modelId: modelId,
+  modelName: modelName,
+  thinkingLevel: thinkingLevel,
+  contextTokens: contextTokens,
+  contextWindow: contextWindow,
+);

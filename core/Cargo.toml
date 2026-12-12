@@ -1,0 +1,142 @@
+[workspace]
+resolver = "2"
+members = ["pidroid-core", "pidroid-cli", "convert", "convert-wire", "codemode", "runtime", "test-support"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+rquickjs = { version = "=0.14.0", features = ["parallel", "futures", "loader", "macro"] }
+rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits", "backup"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "=1.0.12"
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+async-trait = "=0.1.92"
+libc = "=0.2.191"
+log = "=0.4.35"
+android_logger = "=0.15.1"
+tempfile = "=3.27.0"
+proptest = "=1.12.0"
+typify = { version = "=0.10.1", default-features = false }
+schemars = "=0.8.22"
+thiserror = "=2.0.21"
+futures = "=0.3.34"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+sha2 = "=0.11.1"
+getrandom = "=0.4.3"
+url = "=2.5.9"
+psl = "=2.1.270"
+base64 = "=0.23.1"
+bytes = "=1.12.2"
+jni = "=0.22.4"
+hyper = { version = "=1.13.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+http-body-util = "=0.1.5"
+globset = "=0.4.22"
+html2text = "=0.17.4"
+# Waits for the converter child with a deadline (pidroid-core convert.rs).
+wait-timeout = "=0.2.1"
+ignore = "=0.4.35"
+regex = "=1.13.2"
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = { version = "=1.9.2", features = ["serde"] }
+notify = { version = "=8.2.2", default-features = false }
+age = "=0.13.0"
+tar = "=0.4.46"
+# Default features: the pure-Rust miniz_oxide backend.
+flate2 = "=1.1.11"
+# Skill import (plan 2d Task 5): reads `.zip`/`.skill` archives; only the `deflate` method.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+unicode-general-category = "=1.1.0"
+rustix = { version = "=1.1.6", features = ["fs", "process", "time"] }
+ipnet = "=2.12.2"
+walkdir = "=2.5.1"
+# Parses MCP `tools/list` answers sent as `text/event-stream` (plan 2e Task 4, egress observation).
+# Unified source diffs on the extension install card (plan 2a Task 8).
+similar = "=3.2.1"
+form_urlencoded = "=1.2.3"
+# Encodes a non-http(s) link's text into one `/device/open/<scheme>/…` path segment (broker::path);
+# already in the tree through `url`.
+percent-encoding = "=2.3.2"
+# No `rev-mappings`: only extension -> type is used.
+mime_guess = { version = "=2.0.5", default-features = false }
+# Image prepare, only in the converter crate (pidroid-convert, Task 11b): pure-Rust decoders for
+# the formats providers take, plus BMP; no rayon.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+time = { version = "=0.3.55", default-features = false }
+clap = { version = "=4.6.10", features = ["derive"] }
+rpassword = "=7.5.5"
+# Strips TypeScript from installed extensions (plan 2a Task 5), in the converter only
+# (convert/src/transpile.rs); libpidroid_core.so never links it (scripts/test.sh checks).
+# 0.158.0, as the plan pins: 0.159.0 and later (to 0.161.0, 2026-11-30) need rustc 1.98, and the
+# toolchain here is 1.97.
+oxc = { version = "=0.158.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }
+# oxc's printer, without its default `sourcemap` feature (oxc's own `codegen` feature turns it on):
+# oxc_sourcemap is also built as a cdylib, which cargo-ndk would copy into the APK unused.
+oxc_codegen = { version = "=0.158.0", default-features = false }
+# The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "log", "portable-atomic", "rust-async", "thread-pool"] }
+
+# QuickJS is C compiled by rquickjs-sys's build script, which follows the profile's opt-level.
+# Unoptimised, parsing and evaluating the 3.4 MB agent bundle takes ~1.8 s, close to the 2 s
+# CPU slice, so debug test runs would trip the watchdog under load.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
+# Exports use a fixed scrypt work factor (2^18, export.rs); unoptimised, each export or restore
+# would spend about 30 s in scrypt in debug builds and tests.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+
+# The converter (pidroid-convert) runs under a deadline; unoptimised, html5ever and html2text
+# are several times slower, so debug test runs would time out on ordinary pages.
+[profile.dev.package.pidroid-convert]
+opt-level = 3
+[profile.dev.package.html2text]
+opt-level = 3
+[profile.dev.package.html5ever]
+opt-level = 3
+[profile.dev.package.markup5ever]
+opt-level = 3
+[profile.dev.package.tendril]
+opt-level = 3
+
+# A codemode script's VM runs under a compute-time limit (plan 2c Task 1b), as the converter
+# does under its deadline; the VM is measured optimised (rquickjs-sys is already at 3 above).
+[profile.dev.package.pidroid-codemode]
+opt-level = 3
+
+# The converter decodes, scales and re-encodes photos of up to 50 MP; unoptimised, a 12 MP
+# photo takes many seconds, so the attachment tests would time out.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+
+# Every test agent start unpacks the 7.8 MB gzip tar of /resources (miniz_oxide, flate2, tar,
+# sha2 for the stamp) and then runs on SQLite (libsqlite3-sys compiles the C with the profile's
+# opt-level): unoptimised, those dominate a start. Optimised once, they are cheap on every start.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.rusqlite]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.tar]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

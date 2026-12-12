@@ -1,0 +1,534 @@
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import 'agent_frame.dart';
+import 'src/rust/ui/api.dart' show UiError;
+import 'src/rust/ui/api/types.dart';
+
+/// A file imported into `/inbox/attachments/` and waiting for Send: [name] is the sanitized
+/// name Rust gave it (the last segment of [vfsPath]), [mime] the picker's type.
+class StagedAttachment {
+  const StagedAttachment({
+    required this.name,
+    required this.vfsPath,
+    required this.mime,
+  });
+
+  final String name;
+  final String vfsPath;
+  final String mime;
+}
+
+/// What the composer holds, owned by the shell (lifted state), so it outlives the composer
+/// (which Settings hides) and tab switches.
+class ComposerState {
+  final TextEditingController text = TextEditingController();
+  final ValueNotifier<List<StagedAttachment>> attachments = ValueNotifier(
+    const [],
+  );
+
+  /// The skill chosen in the picker (plan 2d Task 4), sent with the text; null when none.
+  final ValueNotifier<String?> skill = ValueNotifier(null);
+
+  /// The prompt template chosen in the `/` sheet (plan 2f Task 3), sent with the text (its
+  /// arguments); null when none.
+  final ValueNotifier<String?> template = ValueNotifier(null);
+
+  /// The chosen template's argument hint, shown as the field's hint text; null for the default.
+  final ValueNotifier<String?> templateHint = ValueNotifier(null);
+
+  /// A send's turn is running (its `onSend` future has not completed): Send is **Stop** then.
+  /// Here, so a tab switch (Settings hides the composer) keeps it.
+  final ValueNotifier<bool> running = ValueNotifier(false);
+
+  void dispose() {
+    running.dispose();
+    text.dispose();
+    attachments.dispose();
+    skill.dispose();
+    template.dispose();
+    templateHint.dispose();
+  }
+}
+
+/// The message box under Home, Inbox and Chat: text (system dictation included), an
+/// **Attach** menu (the photo picker or the document picker), a removable chip per staged
+/// file, and a `/` button, **Prompts and skills** (or `/` typed first in an empty field), that
+/// opens one sheet: the prompt templates in `/files/prompts` (plan 2f Task 3), then the skills
+/// that are on (plan 2d Task 4, owner answer 6; v1's `/skill:<name>`). A chosen prompt shows as
+/// a removable `Prompt: <name>` chip and its argument hint becomes the field's hint; a chosen
+/// skill as a `Skill: <name>` chip; both may be set, and both are sent with the text.
+///
+/// Upstream pi-coding-agent's interactive mode offers templates and skills in one `/`
+/// autocomplete, templates (name, description, argument hint) before skills (`/skill:<name>`)
+/// (`dist/modes/interactive/interactive-mode.js` L384-413, `createBaseAutocompleteProvider`);
+/// PiDroid keeps that single entry point and order as a bottom sheet with two sections.
+///
+/// Upstream (Flutter 3.50.1, the latest stable, checked 2026-12-04): Material's [InputChip]
+/// ("a complex piece of information … in a compact form", deletable with [InputChip.onDeleted]
+/// and [InputChip.deleteButtonTooltipMessage]; api.flutter.dev/flutter/material/InputChip-class.html)
+/// for the chip, as the attachment chips already are, and [showModalBottomSheet] (which
+/// completes with the value passed to `Navigator.pop`;
+/// api.flutter.dev/flutter/material/showModalBottomSheet.html) for the picker.
+class Composer extends StatefulWidget {
+  const Composer({
+    super.key,
+    required this.state,
+    required this.onSend,
+    required this.onAttach,
+    required this.skills,
+    required this.templates,
+    this.onStop,
+  });
+
+  final ComposerState state;
+
+  /// Sends the text and files; the future may last as long as the turn. It completes when the
+  /// input was admitted (whatever became of its run); it throws when nothing was admitted
+  /// (the caller shows the error), and then the text and files are put back unless something
+  /// new was composed meanwhile.
+  final Future<void> Function(
+    String text,
+    List<StagedAttachment> attachments,
+    String? skill,
+    String? template,
+  )
+  onSend;
+
+  /// **Stop**, the send button while a turn runs ([ComposerState.running]): asks for the
+  /// running turn to end (its `onSend` future then completes). Null: no Stop (the button
+  /// shows disabled).
+  final Future<void> Function()? onStop;
+
+  /// The skills as Settings lists them; the picker offers those whose state is `on`.
+  final Future<List<UiSkill>> Function() skills;
+
+  /// The prompt templates the sheet's Prompts section lists; throws [UiError] `not_running`
+  /// while PiDroid starts (the section then reads `Starting…`).
+  final Future<List<UiTemplate>> Function() templates;
+
+  /// Shows the photo picker ([media]) or the document picker and stages what was picked in
+  /// [state].
+  final Future<void> Function({required bool media}) onAttach;
+
+  @override
+  State<Composer> createState() => _ComposerWidgetState();
+}
+
+class _ComposerWidgetState extends State<Composer> {
+  ComposerState get _state => widget.state;
+
+  /// The field's text before its latest change: `/` opens the picker only when typed into an
+  /// empty field.
+  String _before = '';
+  bool _picking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _before = _state.text.text;
+    _state.text.addListener(_typed);
+  }
+
+  @override
+  void didUpdateWidget(Composer old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.state, widget.state)) {
+      old.state.text.removeListener(_typed);
+      _before = _state.text.text;
+      _state.text.addListener(_typed);
+    }
+  }
+
+  @override
+  void dispose() {
+    _state.text.removeListener(_typed);
+    super.dispose();
+  }
+
+  void _typed() {
+    final now = _state.text.text;
+    final before = _before;
+    _before = now;
+    if (before.isEmpty && now == '/' && !_picking) _pick(slash: true);
+  }
+
+  /// Shows the `/` sheet (the prompt templates, then the skills that are on) and chooses the
+  /// row tapped. Opened by `/` ([slash]), the `/` goes when a row is chosen and stays when the
+  /// sheet is dismissed.
+  Future<void> _pick({bool slash = false}) async {
+    _picking = true;
+    try {
+      final (templates, on) = await (_loadTemplates(), _loadSkills()).wait;
+      if (!mounted) return;
+      final chosen = await showModalBottomSheet<_Pick>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (context) => _SlashSheet(templates: templates, skills: on),
+      );
+      if (chosen == null) return;
+      switch (chosen) {
+        case (_PickKind.prompt, final name, final hint):
+          _state.template.value = name;
+          _state.templateHint.value = hint == null || hint.isEmpty
+              ? null
+              : hint;
+        case (_PickKind.skill, final name, _):
+          _state.skill.value = name;
+      }
+      if (slash && _state.text.text == '/') _state.text.clear();
+    } finally {
+      _picking = false;
+    }
+  }
+
+  /// The templates, or null while PiDroid starts (`not_running`); empty on another error.
+  Future<List<UiTemplate>?> _loadTemplates() async {
+    try {
+      return await widget.templates();
+    } on UiError catch (e) {
+      return e.code == 'not_running' ? null : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<UiSkill>> _loadSkills() async {
+    try {
+      return [
+        for (final s in await widget.skills())
+          if (s.state == 'on') s,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  void _clearTemplate() {
+    _state.template.value = null;
+    _state.templateHint.value = null;
+  }
+
+  Future<void> _send() async {
+    final text = _state.text.text.trim();
+    final files = _state.attachments.value;
+    final skill = _state.skill.value;
+    final template = _state.template.value;
+    final hint = _state.templateHint.value;
+    if (text.isEmpty && files.isEmpty && skill == null && template == null) {
+      return;
+    }
+    _state.text.clear();
+    _state.attachments.value = const [];
+    _state.skill.value = null;
+    _clearTemplate();
+    _state.running.value = true;
+    try {
+      await widget.onSend(text, files, skill, template);
+    } catch (_) {
+      // Nothing was admitted: put it back for another try, unless something new is there.
+      if (_state.text.text.isEmpty &&
+          _state.attachments.value.isEmpty &&
+          _state.skill.value == null &&
+          _state.template.value == null) {
+        _state.text.text = text;
+        _state.attachments.value = files;
+        _state.skill.value = skill;
+        _state.template.value = template;
+        _state.templateHint.value = hint;
+      }
+    } finally {
+      _state.running.value = false;
+    }
+  }
+
+  /// A Stop already asked for and not yet answered: the button is disabled meanwhile.
+  bool _stopping = false;
+
+  Future<void> _stop() async {
+    final onStop = widget.onStop;
+    if (onStop == null || _stopping) return;
+    setState(() => _stopping = true);
+    try {
+      await onStop();
+    } finally {
+      if (mounted) setState(() => _stopping = false);
+    }
+  }
+
+  void _remove(StagedAttachment a) => _state.attachments.value = [
+    for (final f in _state.attachments.value)
+      if (!identical(f, a)) f,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListenableBuilder(
+            listenable: Listenable.merge([_state.template, _state.skill]),
+            builder: (context, _) {
+              final template = _state.template.value;
+              final skill = _state.skill.value;
+              if (template == null && skill == null) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    if (template != null)
+                      InputChip(
+                        avatar: const Icon(Icons.short_text),
+                        label: Text(
+                          'Prompt: $template',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        deleteButtonTooltipMessage: 'Remove prompt',
+                        onDeleted: _clearTemplate,
+                      ),
+                    if (skill != null)
+                      InputChip(
+                        avatar: const Icon(Icons.auto_awesome_outlined),
+                        label: Text(
+                          'Skill: $skill',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        deleteButtonTooltipMessage: 'Remove skill',
+                        onDeleted: () => _state.skill.value = null,
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          ValueListenableBuilder(
+            valueListenable: _state.attachments,
+            builder: (context, files, _) => files.isEmpty
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final f in files)
+                              InputChip(
+                                avatar: const Icon(Icons.attach_file),
+                                label: Text(
+                                  f.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onDeleted: () => _remove(f),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+          Row(
+            children: [
+              MenuAnchor(
+                menuChildren: [
+                  MenuItemButton(
+                    leadingIcon: const Icon(Icons.photo_library_outlined),
+                    onPressed: () => widget.onAttach(media: true),
+                    child: const Text('Photos and videos'),
+                  ),
+                  MenuItemButton(
+                    leadingIcon: const Icon(Icons.description_outlined),
+                    onPressed: () => widget.onAttach(media: false),
+                    child: const Text('Files'),
+                  ),
+                ],
+                builder: (context, controller, _) => IconButton(
+                  tooltip: 'Attach',
+                  icon: const Icon(Icons.attach_file),
+                  onPressed: () => controller.isOpen
+                      ? controller.close()
+                      : controller.open(),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Prompts and skills',
+                icon: const Text(
+                  '/',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                ),
+                onPressed: _pick,
+              ),
+              Expanded(
+                child: ValueListenableBuilder(
+                  valueListenable: _state.templateHint,
+                  builder: (context, hint, _) => TextField(
+                    controller: _state.text,
+                    minLines: 1,
+                    maxLines: 5,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      // The chosen template's argument hint (untrusted, capped at 200
+                      // characters and cleaned by Rust): placeholder text in the field only.
+                      hintText: hint ?? 'Message PiDroid',
+                      hintMaxLines: 1,
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+              ),
+              // While a turn runs, Send becomes Stop; it returns when the turn ends.
+              ValueListenableBuilder(
+                valueListenable: _state.running,
+                builder: (context, running, _) => running
+                    ? IconButton(
+                        tooltip: 'Stop',
+                        icon: const Icon(Icons.stop),
+                        onPressed: widget.onStop == null || _stopping
+                            ? null
+                            : _stop,
+                      )
+                    : IconButton(
+                        tooltip: 'Send',
+                        icon: const Icon(Icons.send),
+                        onPressed: _send,
+                      ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _PickKind { prompt, skill }
+
+/// What the `/` sheet pops: the kind, the name, and (for a prompt) its argument hint.
+typedef _Pick = (_PickKind, String, String?);
+
+/// The `/` sheet: `Prompts and skills`, then the `Prompts` section (one row per template:
+/// name, description, argument hint), then the `Skills` section (one row per skill that is
+/// on: name, description). Every name, description and hint comes from a file, so each
+/// section's rows sit inside one [AgentContentFrame] (2e ruling 10); the titles and the empty
+/// texts are PiDroid's own. [templates] is null while PiDroid starts.
+class _SlashSheet extends StatelessWidget {
+  const _SlashSheet({required this.templates, required this.skills});
+
+  final List<UiTemplate>? templates;
+  final List<UiSkill> skills;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    Widget header(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+      child: Text(text, style: theme.textTheme.titleSmall),
+    );
+    Widget note(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Text(text),
+    );
+    Widget framed(List<Widget> rows) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: AgentContentFrame(
+        capped: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+      ),
+    );
+    final templates = this.templates;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text('Prompts and skills', style: theme.textTheme.titleMedium),
+        ),
+        Flexible(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [
+              header('Prompts'),
+              if (templates == null)
+                note('Starting…')
+              else if (templates.isEmpty)
+                note(
+                  'No prompts yet. Ask the agent to make one, or add a .md file to /files/prompts.',
+                )
+              else
+                framed([
+                  for (final t in templates)
+                    ListTile(
+                      title: Text(
+                        t.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            t.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (t.argumentHint case final hint?
+                              when hint.isNotEmpty)
+                            Text(
+                              hint,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                        ],
+                      ),
+                      onTap: () => Navigator.of(
+                        context,
+                      ).pop<_Pick>((_PickKind.prompt, t.name, t.argumentHint)),
+                    ),
+                ]),
+              header('Skills'),
+              if (skills.isEmpty)
+                note('No skills are on. Review them in Settings → Skills.')
+              else
+                framed([
+                  for (final s in skills)
+                    ListTile(
+                      title: Text(
+                        s.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        s.description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () =>
+                          Navigator.of(context)
+                              .pop<_Pick>((_PickKind.skill, s.name, null)),
+                    ),
+                ]),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

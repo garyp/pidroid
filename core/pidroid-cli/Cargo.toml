@@ -1,0 +1,23 @@
+[package]
+name = "pidroid-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+test-hooks = ["pidroid-core/test-hooks"]
+
+[dependencies]
+pidroid-core = { path = "../pidroid-core" }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+rpassword = { workspace = true }
+
+[dev-dependencies]
+# Tests drive the binary against a mock server through `--origin-rewrite`, which needs test-hooks.
+pidroid-core = { path = "../pidroid-core", features = ["test-hooks"] }
+test-support = { path = "../test-support" }
+tokio = { workspace = true }
+tempfile = { workspace = true }
+serde_json = { workspace = true }

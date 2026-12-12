@@ -1,0 +1,5 @@
+# flutter_rust_bridge_codegen generate (run from ui/); the output is committed and
+# scripts/test.sh fails when it is stale.
+rust_input: crate::ui::api
+rust_root: ../core/pidroid-core/
+dart_output: lib/src/rust

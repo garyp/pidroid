@@ -1,0 +1,10 @@
+{
+  "name": "greeter-badtest",
+  "version": "1.0.0",
+  "description": "Greets someone by name; its test expects the wrong greeting.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

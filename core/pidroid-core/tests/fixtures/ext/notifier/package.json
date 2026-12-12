@@ -1,0 +1,9 @@
+{
+  "name": "notifier",
+  "version": "1.0.0",
+  "description": "Posts an agent notification through its own pidroid:device instance.",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

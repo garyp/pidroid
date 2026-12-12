@@ -1,0 +1,10 @@
+{
+  "name": "skill-pack",
+  "version": "1.0.0",
+  "description": "Ships one skill, trip-notes, and no tools.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

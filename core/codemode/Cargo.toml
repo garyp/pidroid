@@ -1,0 +1,42 @@
+[package]
+name = "pidroid-codemode"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+# Codemode scripts' VMs (plan 2c Tasks 1, 1b): upstream pi-codemode's prelude on a native QuickJS
+# VM, run outside the security boundary in a process of its own per script, which the core kills
+# outright (QuickJS cannot be interrupted inside a C built-in, and a thread cannot be killed):
+# the `pidroid-codemode` binary on desktop, and Android's isolated `CodemodeService` (this
+# crate's `libpidroid_codemode.so`). It must never depend on pidroid-core. pidroid-core links
+# only `wire` (`default-features = false`): the frames and the VM's message types.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["vm"]
+# The VM and the child's serve loop.
+vm = ["dep:rquickjs", "dep:libc"]
+# The JNI entry of libpidroid_codemode.so. Only that library's own build enables it
+# (scripts/build-android-libs.sh builds it apart from pidroid-core), so the exported symbol
+# never reaches libpidroid_core.so.
+jni = ["vm", "dep:jni"]
+
+[[bin]]
+name = "pidroid-codemode"
+path = "src/bin/pidroid-codemode.rs"
+required-features = ["vm"]
+test = false
+doc = false
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+rquickjs = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# rquickjs ships no pregenerated bindings for Android targets (as pidroid-core).
+rquickjs = { workspace = true, features = ["bindgen"], optional = true }
+jni = { workspace = true, optional = true }

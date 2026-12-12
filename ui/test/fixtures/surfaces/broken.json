@@ -1,0 +1,8 @@
+{
+  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [
+    {"id": "root", "component": "Column", "children": ["marquee", "missing"]},
+    {"id": "marquee", "component": "Marquee", "text": "Not a basic component"}
+  ],
+  "data": {}
+}

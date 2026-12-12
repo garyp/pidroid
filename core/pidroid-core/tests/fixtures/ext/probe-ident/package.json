@@ -1,0 +1,9 @@
+{
+  "name": "probe-ident",
+  "version": "1.0.0",
+  "description": "Blocks greet from a hook on its own import of ToolTask.",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

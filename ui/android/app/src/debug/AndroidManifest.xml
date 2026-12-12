@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug build only: the self-test deep link, pidroid-debug://selftest/<suite>, the
+     recreate link (pidroid-debug://recreate: MainActivity recreates itself, so a new Flutter
+     engine attaches to the running core), the test documents provider behind the `saf`
+     self-tests and J47's fake Anytype bridge.
+     Safer Intents here also allow a null action (allowNullAction): run.cloud's `launch-app`
+     starts MainActivity from the shell with an explicit intent that has no action, which
+     enforceIntentFilter alone refuses ("Access blocked", result -92, seen on the API 36
+     emulator, Task 11). The device build keeps enforceIntentFilter alone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- debug seeder only (CalendarSeeder): the self-tests and journeys write their test
+         calendars; the release manifest never names it (scripts/release-check.sh). -->
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <application
+        android:intentMatchingFlags="enforceIntentFilter|allowNullAction"
+        tools:replace="android:intentMatchingFlags">
+        <!-- Merges into the main manifest's MainActivity. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pidroid-debug" android:host="recreate" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".debug.SelfTestActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <!-- Kept: run.cloud's `open-url` (no adb there) resolves only BROWSABLE
+                     activities; without it, it answers 422 "No Android app is registered". -->
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pidroid-debug" android:host="selftest" />
+                <!-- `pidroid-debug://resume`: starts the process (a pending self-test then
+                     continues) without opening MainActivity and without running a suite. -->
+                <data android:scheme="pidroid-debug" android:host="resume" />
+            </intent-filter>
+        </activity>
+        <!-- Journey J47: a fake Anytype bridge in this APK (app.pidroid.debug.anytype). Debug
+             only: the release manifest has no exported BIND component (scripts/test.sh). The
+             debug core pins this APK's own certificate (DebugHooks.anytypeTestPin), so
+             findInstalled finds it; the release pin never does. -->
+        <service
+            android:name=".debug.anytype.FakeBridgeService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.anytype.apibridge.BIND" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name=".debug.anytype.FakeApprovalActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.Dialog">
+            <intent-filter>
+                <action android:name="io.anytype.apibridge.APPROVE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- filesDir/testdocs as a documents provider (the picker lists it too). -->
+        <provider
+            android:name=".debug.TestDocumentsProvider"
+            android:authorities="${applicationId}.testdocs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

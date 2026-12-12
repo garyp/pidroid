@@ -1,0 +1,34 @@
+// The `pidroid:*` modules for `tsc`: what each built-in imports, as build-plugin.mjs binds it. Keep the exports in step
+// with `PIDROID_MODULES` there.
+declare module "pidroid:surface" {
+  type Surface = ReturnType<typeof import("./surface.ts").bind>;
+  export const ext: Surface["ext"];
+  export const update: Surface["update"];
+  export const apply: Surface["apply"];
+}
+declare module "pidroid:html" {
+  type Html = ReturnType<typeof import("./html.ts").bind>;
+  export const ext: Html["ext"];
+  export const toText: Html["toText"];
+}
+declare module "pidroid:device" {
+  type Device = ReturnType<typeof import("./device.ts").bind>;
+  export const ext: Device["ext"];
+  export const share: Device["share"];
+  export const notify: Device["notify"];
+  export const open: Device["open"];
+  export const calendar: Device["calendar"];
+}
+// The `vitest` subset an extension's `pidroid.test` imports in PiDroid's sandbox (src/ext-test.ts). `Mock` is a
+// `vi.fn()` spy, as vitest's own `Mock` type, so a test can read a mocked `pidroid:*` function's `mock.calls`.
+declare module "vitest" {
+  type Vitest = typeof import("../ext-test.ts").vitest;
+  export const describe: Vitest["describe"];
+  export const it: Vitest["it"];
+  export const test: Vitest["test"];
+  export const beforeEach: Vitest["beforeEach"];
+  export const afterEach: Vitest["afterEach"];
+  export const expect: Vitest["expect"];
+  export const vi: Vitest["vi"];
+  export type Mock = import("../expect.ts").Spy;
+}

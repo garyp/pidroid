@@ -1,0 +1,383 @@
+//! The path-based VFS operations. Each runs on the blocking pool (see [`Vfs::host_fns`]).
+//!
+//! Files are opened with `O_NOFOLLOW` as well, so a symlink planted on the final component
+//! after [`validated_path`](super::validated_path) checked it still fails.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::path::{normalize_lexical, DISK_MOUNTS};
+use super::{file_info, is_dir, parse_args, shared, FsError, PathArgs, Resolved, Vfs};
+use crate::boundary::Bufs;
+use crate::broker::capability::{FsOp, Mount};
+use crate::host_args::{lenient, safe_uint};
+
+/// Where `vfs_temp` creates its files and directories.
+const TEMP_DIR: &str = "/workspace/.tmp";
+
+/// Opens `p` with `opts` and `O_NOFOLLOW`; a symlink there is `permission_denied`.
+pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Result<File, FsError> {
+    open_nofollow_with(opts, 0, p, vfs)
+}
+
+/// [`open_nofollow`] plus `extra` open(2) flags (`custom_flags` replaces, so they are combined here).
+/// With `O_DIRECTORY` in `extra`, Linux fails a symlink on the final component with `ENOTDIR`, not
+/// `ELOOP`, so it comes back `not_directory` rather than `permission_denied`.
+fn open_nofollow_with(
+    opts: &mut OpenOptions,
+    extra: i32,
+    p: &Path,
+    vfs: &str,
+) -> Result<File, FsError> {
+    opts.custom_flags(libc::O_NOFOLLOW | extra)
+        .open(p)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                FsError::permission_denied(format!("{vfs}: symbolic links are refused"))
+            } else {
+                FsError::io(vfs, &e)
+            }
+        })
+}
+
+fn lstat(r: &Resolved) -> Result<std::fs::Metadata, FsError> {
+    std::fs::symlink_metadata(r.disk()?).map_err(|e| FsError::io(&r.vfs, &e))
+}
+
+/// `true` if the lexical form of `path` is the VFS root.
+pub(super) fn is_root(path: &str) -> Result<bool, FsError> {
+    Ok(normalize_lexical(path)? == "/")
+}
+
+pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    if is_root(&a.path)? {
+        return Ok(json!({"name": "", "path": "/", "kind": "directory", "size": 0, "mtimeMs": 0}));
+    }
+    let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
+    if r.shared().is_some() {
+        return shared::info(vfs, &r);
+    }
+    file_info(&r.vfs, &lstat(&r)?)
+}
+
+pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    if is_root(&a.path)? {
+        let shared = vfs.shared.is_some().then_some(Mount::Shared);
+        let mounts: Vec<Value> = DISK_MOUNTS
+            .iter()
+            .chain(shared.iter())
+            .map(|m| {
+                json!({"name": &m.as_str()[1..], "path": m.as_str(), "kind": "directory",
+                       "size": 0, "mtimeMs": 0})
+            })
+            .collect();
+        return Ok(Value::Array(mounts));
+    }
+    let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
+    if r.shared().is_some() {
+        return shared::list(vfs, &r);
+    }
+    let dir = std::fs::read_dir(r.disk()?).map_err(|e| FsError::io(&r.vfs, &e))?;
+    let mut out = Vec::new();
+    for entry in dir {
+        let entry = entry.map_err(|e| FsError::io(&r.vfs, &e))?;
+        // A name that is not UTF-8 cannot be named through the VFS.
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let path = format!("{}/{name}", r.vfs);
+        match std::fs::symlink_metadata(entry.path()) {
+            // Removed since it was listed, or of an unsupported kind: not part of the listing.
+            Ok(meta) => out.extend(file_info(&path, &meta).ok().map(|v| (name, v))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(FsError::io(&path, &e)),
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
+}
+
+#[derive(Deserialize)]
+struct WriteArgs {
+    #[serde(flatten)]
+    at: PathArgs,
+    #[serde(default, deserialize_with = "lenient")]
+    append: bool,
+}
+
+/// The whole content of one `writeFile`/`appendFile` (at most `MAX_CALL_BYTES`, the bridge's
+/// cap), written under one authorization. The buffer is read, not taken: a write that asks runs
+/// again once answered ([`Vfs::host_fns`]).
+pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
+    let data = args
+        .get("data")
+        .and_then(|v| bufs.get(v))
+        .ok_or_else(|| FsError::invalid("data must be an attached buffer"))?;
+    let WriteArgs { at, append } = parse_args(args)?;
+    let call = at.call.as_deref();
+    let r = vfs.resolve_unchecked(&at.path)?;
+    if r.shared().is_some() {
+        return shared::write(vfs, &r, data, append, call);
+    }
+    vfs.authorize(&r, FsOp::Write, call)?;
+    let disk = r.disk()?;
+    if let Some(parent) = disk.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| FsError::io(&r.vfs, &e))?;
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true);
+    if append {
+        opts.append(true);
+    } else {
+        opts.write(true).truncate(true);
+    }
+    let mut file = open_nofollow(&mut opts, disk, &r.vfs)?;
+    file.write_all(data).map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+struct TruncateArgs {
+    #[serde(flatten)]
+    at: PathArgs,
+    #[serde(deserialize_with = "safe_uint")]
+    size: u64,
+}
+
+pub(super) fn truncate(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let TruncateArgs { at, size } = parse_args(args)?;
+    let r = vfs.resolve(&at.path, FsOp::Write, at.call.as_deref())?;
+    let file = open_nofollow(OpenOptions::new().write(true), r.disk()?, &r.vfs)?;
+    file.set_len(size).map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+pub(super) fn flush(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    let r = vfs.resolve(&a.path, FsOp::Write, a.call.as_deref())?;
+    // Opening a directory for writing fails with EISDIR.
+    let file = open_nofollow(OpenOptions::new().read(true).write(true), r.disk()?, &r.vfs)?;
+    file.sync_all().map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+/// `vfs_flush_dir`: fsync a directory so entries created, renamed or removed in it are durable.
+/// [`Vfs::resolve`] refuses a symlink anywhere on the path (`permission_denied`). The directory is
+/// then opened with `O_NOFOLLOW | O_DIRECTORY`: a file is `not_directory`, and `O_NOFOLLOW` only
+/// guards a symlink planted after `resolve` checked the path, which also fails `not_directory`
+/// (`ENOTDIR`).
+pub(super) fn flush_dir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    let r = vfs.resolve(&a.path, FsOp::Write, a.call.as_deref())?;
+    let dir = open_nofollow_with(
+        OpenOptions::new().read(true),
+        libc::O_DIRECTORY,
+        r.disk()?,
+        &r.vfs,
+    )?;
+    dir.sync_all().map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+fn refuse_mount_root(r: &Resolved) -> Result<(), FsError> {
+    if r.is_mount_root() {
+        Err(FsError::permission_denied(format!(
+            "{}: a mount root cannot be removed or renamed",
+            r.vfs
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct RenameArgs {
+    from: String,
+    to: String,
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
+}
+
+pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: RenameArgs = parse_args(args)?;
+    let call = a.call.as_deref();
+    // Mount roots are refused before anything is authorized, and `to` before `from`.
+    let from = vfs.resolve_unchecked(&a.from)?;
+    let to = vfs.resolve_unchecked(&a.to)?;
+    let (from_disk, to_disk) = (from.disk()?, to.disk()?);
+    refuse_mount_root(&from)?;
+    refuse_mount_root(&to)?;
+    vfs.authorize(&to, FsOp::Write, call)?;
+    vfs.authorize(&from, FsOp::Write, call)?;
+    std::fs::rename(from_disk, to_disk).map_err(|e| FsError::io(&from.vfs, &e))?;
+    Ok(json!({}))
+}
+
+/// `{path, call?, recursive?, force?}` (`force` only for `remove`).
+#[derive(Deserialize)]
+struct TreeArgs {
+    #[serde(flatten)]
+    at: PathArgs,
+    #[serde(default, deserialize_with = "lenient")]
+    recursive: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    force: bool,
+}
+
+pub(super) fn mkdir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let TreeArgs { at, recursive, .. } = parse_args(args)?;
+    let call = at.call.as_deref();
+    let r = vfs.resolve_unchecked(&at.path)?;
+    if r.shared().is_some() {
+        return shared::mkdir(vfs, &r, recursive, call);
+    }
+    let disk = r.disk()?;
+    if recursive && is_dir(disk) {
+        vfs.authorize(&r, FsOp::Read, call)?;
+        return Ok(json!({}));
+    }
+    vfs.authorize(&r, FsOp::Write, call)?;
+    let res = if recursive {
+        std::fs::create_dir_all(disk)
+    } else {
+        std::fs::create_dir(disk)
+    };
+    res.map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let TreeArgs {
+        at,
+        recursive,
+        force,
+    } = parse_args(args)?;
+    let call = at.call.as_deref();
+    let r = vfs.resolve_unchecked(&at.path)?;
+    if r.shared().is_some() {
+        return shared::remove(vfs, &r, recursive, force, call);
+    }
+    let disk = r.disk()?;
+    refuse_mount_root(&r)?;
+    vfs.authorize(&r, FsOp::Write, call)?;
+    let meta = match lstat(&r) {
+        Ok(meta) => meta,
+        Err(e) if force && e.code == "not_found" => return Ok(json!({})),
+        Err(e) => return Err(e),
+    };
+    let res = if !meta.is_dir() {
+        std::fs::remove_file(disk)
+    } else if recursive {
+        // Does not follow symlinks inside the tree.
+        std::fs::remove_dir_all(disk)
+    } else {
+        return Err(FsError::new(
+            "is_directory",
+            format!("{}: is a directory (remove it with recursive)", r.vfs),
+        ));
+    };
+    match res {
+        Err(e) if force && e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        res => res.map(|_| json!({})).map_err(|e| FsError::io(&r.vfs, &e)),
+    }
+}
+
+pub(super) fn canonical(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    if is_root(&a.path)? {
+        return Ok(json!("/"));
+    }
+    // Symlinks are refused, so the normalized path of an existing entry is canonical.
+    let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
+    if r.shared().is_some() {
+        return shared::canonical(vfs, &r);
+    }
+    lstat(&r)?;
+    Ok(json!(r.vfs))
+}
+
+pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    if is_root(&a.path)? {
+        return Ok(json!(true));
+    }
+    let r = match vfs.resolve(&a.path, FsOp::Read, a.call.as_deref()) {
+        // `/shared` without a provider.
+        Err(e) if e.code == "not_found" => return Ok(json!(false)),
+        r => r?,
+    };
+    if r.shared().is_some() {
+        return shared::exists(vfs, &r);
+    }
+    match lstat(&r) {
+        Ok(_) => Ok(json!(true)),
+        Err(e) if e.code == "not_found" => Ok(json!(false)),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TempArgs {
+    kind: String,
+    #[serde(default, deserialize_with = "lenient")]
+    prefix: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    suffix: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
+}
+
+/// The optional string argument `name` (`value`) used as part of a file name: no `/` or NUL.
+fn name_part<'a>(name: &str, value: Option<&'a str>, default: &'a str) -> Result<&'a str, FsError> {
+    let s = value.unwrap_or(default);
+    if s.contains(['/', '\0']) || s.len() > 200 {
+        return Err(FsError::invalid(format!(
+            "{name} must be at most 200 bytes without '/' or NUL"
+        )));
+    }
+    Ok(s)
+}
+
+pub(super) fn temp(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: TempArgs = parse_args(args)?;
+    let dir = match a.kind.as_str() {
+        "dir" => true,
+        "file" => false,
+        k => return Err(FsError::invalid(format!("unknown temp kind {k:?}"))),
+    };
+    let prefix = name_part("prefix", a.prefix.as_deref(), "tmp-")?;
+    let suffix = if dir {
+        ""
+    } else {
+        name_part("suffix", a.suffix.as_deref(), "")?
+    };
+    let mut rand = [0u8; 8];
+    getrandom::fill(&mut rand).map_err(|e| FsError::new("unknown", format!("random: {e}")))?;
+    let rand: String = rand.iter().map(|b| format!("{b:02x}")).collect();
+    let r = vfs.resolve(
+        &format!("{TEMP_DIR}/{prefix}{rand}{suffix}"),
+        FsOp::Write,
+        a.call.as_deref(),
+    )?;
+    let disk = r.disk()?;
+    if let Some(parent) = disk.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| FsError::io(TEMP_DIR, &e))?;
+    }
+    if dir {
+        std::fs::create_dir(disk).map_err(|e| FsError::io(&r.vfs, &e))?;
+    } else {
+        open_nofollow(
+            OpenOptions::new().write(true).create_new(true),
+            disk,
+            &r.vfs,
+        )?;
+    }
+    Ok(json!(r.vfs))
+}

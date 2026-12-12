@@ -1,0 +1,385 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'chat_fixtures.dart';
+import 'fake_gateway.dart';
+
+Future<void> pumpCard(
+  WidgetTester tester,
+  UiExtensionProposal proposal,
+  FakeGateway gateway, {
+  FakeHost? host,
+}) async {
+  tester.view.physicalSize = const Size(400, 1000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(colorSchemeSeed: Colors.indigo),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: ExtensionCard(
+            proposal: proposal,
+            gateway: gateway,
+            host: host ?? FakeHost(),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  // Past the arming delay (W3 C2).
+  await tester.pump(Arming.delay);
+  await tester.pumpAndSettle();
+}
+
+/// Whether `f` (one widget) sits inside an [AgentContentFrame].
+bool framed(Finder f) => find
+    .ancestor(of: f, matching: find.byType(AgentContentFrame))
+    .evaluate()
+    .isNotEmpty;
+
+Finder inCard(Finder f) =>
+    find.descendant(of: find.byType(ExtensionCard), matching: f);
+
+void main() {
+  testWidgets('install_calls_the_trusted_answer', (tester) async {
+    final gateway = FakeGateway()..hold = Completer<void>();
+    final proposal = updateProposal();
+    await pumpCard(tester, proposal, gateway);
+    expect(inCard(find.byType(TrustedFrame)), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pump();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('reject_calls_the_trusted_answer', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(), gateway);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, false)']);
+  });
+
+  testWidgets('install_failure_shows_and_reenables', (tester) async {
+    final gateway = FakeGateway()
+      ..failWith = UiError(
+        code: 'failed',
+        message: 'greeter 1.0.1: it failed to load: boom',
+      );
+    await pumpCard(tester, updateProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(find.text('greeter 1.0.1: it failed to load: boom'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Install'))
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('untrusted_text_is_plain', (tester) async {
+    const md = '**bold** [x](http://e)';
+    final gateway = FakeGateway();
+    await pumpCard(
+      tester,
+      updateProposal(description: md, diff: '+$md'),
+      gateway,
+    );
+    expect(inCard(find.text('The extension says')), findsOneWidget);
+    // Literal text, as one plain Text: no Markdown, no link.
+    expect(inCard(find.text(md)), findsOneWidget);
+    expect(inCard(find.text('+$md')), findsOneWidget);
+    expect(inCard(find.text('bold')), findsNothing);
+    final says = tester.widget<Text>(inCard(find.text(md)));
+    expect(says.data, md);
+    expect(says.textSpan, isNull);
+    for (final t in tester.widgetList<RichText>(
+      inCard(find.byType(RichText)),
+    )) {
+      t.text.visitChildren((span) {
+        expect(span is TextSpan ? span.recognizer : null, isNull);
+        return true;
+      });
+    }
+    await tester.tap(inCard(find.text(md)));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('update_title_and_diff_markers', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(), gateway);
+    expect(inCard(find.text('Update greeter 1.0.0 → 1.0.1?')), findsOneWidget);
+    expect(inCard(find.text('Capabilities')), findsOneWidget);
+    expect(
+      inCard(find.text('  greet: Write files at {args.path}')),
+      findsOneWidget,
+    );
+    expect(
+      inCard(find.text('+ greet: Connect to https://api.example.com')),
+      findsOneWidget,
+    );
+    expect(
+      inCard(find.text('− greet: Read files at {args.path}')),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('Files: 3')), findsOneWidget);
+    expect(inCard(find.text('Source changes')), findsOneWidget);
+    expect(
+      inCard(find.text('Tests: passed: 2 tests in 1.4 s')),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('Digest: 0123456789ab')), findsOneWidget);
+    final diff = tester.widget<Text>(
+      inCard(find.byKey(const ValueKey('extension-diff'))),
+    );
+    expect(diff.style?.fontFamily, 'monospace');
+    expect(diff.data, contains('-const GREETING = "Hello";'));
+    expect(diff.data, contains('+const GREETING = "Hi";'));
+    await expectLater(
+      find.byType(ExtensionCard),
+      matchesGoldenFile('goldens/extension_card.png'),
+    );
+  });
+
+  testWidgets('install_title', (tester) async {
+    final p = updateProposal();
+    await pumpCard(
+      tester,
+      UiExtensionProposal(
+        id: p.id,
+        name: p.name,
+        version: '1.0.0',
+        description: null,
+        digest12: p.digest12,
+        capabilities: const [],
+        files: p.files,
+        diff: p.diff,
+        diffTruncated: 0,
+        tests: p.tests,
+        skills: const [],
+        skillNotes: const [],
+      ),
+      FakeGateway(),
+    );
+    expect(inCard(find.text('Install greeter 1.0.0?')), findsOneWidget);
+    expect(inCard(find.text('The extension says')), findsNothing);
+    expect(inCard(find.text('None')), findsOneWidget);
+  });
+
+  testWidgets('long_diff_collapses_then_shows_all', (tester) async {
+    final lines = [for (var i = 0; i < 100; i++) '+line $i'];
+    await pumpCard(
+      tester,
+      updateProposal(diff: lines.join('\n')),
+      FakeGateway(),
+    );
+    Text diff() => tester.widget<Text>(
+      inCard(find.byKey(const ValueKey('extension-diff'))),
+    );
+    expect(diff().data!.split('\n'), lines.take(collapsedDiffLines).toList());
+    await tester.ensureVisible(find.text('Show all (100 lines)'));
+    await tester.tap(find.text('Show all (100 lines)'));
+    await tester.pumpAndSettle();
+    expect(diff().data!.split('\n'), lines);
+    expect(find.textContaining('Show all'), findsNothing);
+  });
+
+  // Plan 2d Task 7: the skills an extension ships, a binary file's one diff line (as Rust
+  // writes it), and the count of diff lines Rust left out.
+  testWidgets('extension_card_lists_skills_and_binaries', (tester) async {
+    final diff = [
+      '--- /dev/null',
+      '+++ b/skills/pics/SKILL.md',
+      '@@ -0,0 +1,4 @@',
+      '+---',
+      '+name: pics',
+      '+description: Pictures.',
+      '+---',
+      'Binary file skills/pics/logo.png, 2048 bytes',
+    ].join('\n');
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: diff,
+        skills: const [
+          UiExtensionSkill(
+            name: 'pics',
+            description: 'Pictures.',
+            shownInFull: true,
+          ),
+        ],
+        skillNotes: const [
+          'skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(
+      inCard(
+        find.textContaining('Binary file skills/pics/logo.png, 2048 bytes'),
+      ),
+      findsOneWidget,
+    );
+    // The extension's text (skill rows, notes) is framed; the app's wording is not.
+    for (final text in [
+      'pics: Pictures.',
+      'skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
+    ]) {
+      final f = inCard(find.text(text));
+      expect(f, findsOneWidget, reason: text);
+      expect(framed(f), isTrue, reason: text);
+    }
+    for (final text in [
+      'Skills',
+      'Installing adds these skills. Their files are shown above.',
+      'Left out',
+    ]) {
+      final f = inCard(find.text(text));
+      expect(f, findsOneWidget, reason: text);
+      expect(framed(f), isFalse, reason: text);
+    }
+    expect(inCard(find.textContaining('more lines not shown')), findsNothing);
+
+    // A skill the diff cut: Install leaves it for review in Settings → Skills.
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: diff,
+        diffTruncated: 12,
+        skills: const [
+          UiExtensionSkill(
+            name: 'pics',
+            description: 'Pictures.',
+            shownInFull: true,
+          ),
+          UiExtensionSkill(
+            name: 'long',
+            description: 'Long.',
+            shownInFull: false,
+          ),
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(inCard(find.text('12 more lines not shown')), findsOneWidget);
+    expect(inCard(find.text('Installing adds these skills.')), findsOneWidget);
+    final note = inCard(
+      find.text(
+        'Too long to show here; review these in Settings → Skills after installing:',
+      ),
+    );
+    expect(note, findsOneWidget);
+    expect(framed(note), isFalse);
+    final long = inCard(find.text('long'));
+    expect(long, findsOneWidget);
+    expect(framed(long), isTrue);
+  });
+
+  // W14: Install with lines Rust left out of the diff takes two taps, the second within 5 s.
+  testWidgets('cut_diff_needs_two_taps', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    final install = find.widgetWithText(
+      FilledButton,
+      'Install without seeing 120 lines',
+    );
+    expect(install, findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsNothing);
+    await tester.tap(install);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    expect(again, findsOneWidget);
+    // Too late: the confirm state ends after 5 s, and the next tap starts it again.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(install, findsOneWidget);
+    await tester.tap(install);
+    await tester.pump(const Duration(seconds: 4));
+    expect(gateway.calls, isEmpty);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('whole_diff_installs_in_one_tap', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(), gateway);
+    expect(find.textContaining('without seeing'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('extension_card_armed_and_shielded', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ExtensionCard(
+              proposal: updateProposal(),
+              gateway: gateway,
+              host: host,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pump();
+    expect(gateway.calls, isEmpty, reason: 'not armed yet');
+    await tester.pump(Arming.delay);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+    await tester.pumpWidget(const SizedBox());
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
+  });
+
+  // Review M3: a quick double tap does not confirm; the second tap must come after Arming.delay.
+  testWidgets('cut_diff_double_tap_does_not_install', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, updateProposal(diffTruncated: 120), gateway);
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Install without seeing 120 lines'),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    await tester.tap(again);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(again);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    expect(again, findsOneWidget, reason: 'still waiting for the second tap');
+    await tester.pump(Arming.delay);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+}

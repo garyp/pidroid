@@ -1,0 +1,630 @@
+import 'dart:async';
+
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../agent_frame.dart';
+import '../catalog.dart';
+import '../gateway/gateway.dart';
+import '../host.dart';
+import '../safe_markdown.dart';
+import '../shell.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import '../trusted/approval_card.dart';
+import '../trusted/notice_card.dart' show retryFailure;
+import 'inline_surface.dart';
+import 'model_picker.dart';
+import 'overlay.dart';
+import 'thinking_row.dart';
+import 'tool_row.dart';
+
+/// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
+/// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
+/// under the call's row; a codemode script's nested calls ask under the script's row.
+///
+/// Every feed row is runtime-reported (Rust's `UiItem`, `UiSlot` and `UiLive`), and the
+/// runtime can forge any of them, user rows included. So all feed content (user bubbles,
+/// assistant and streamed text, tool rows, the failure line) sits inside an
+/// [AgentContentFrame]; only PiDroid's own chrome (approval cards, status icons, the
+/// composer, "Load earlier", **Pin to Home**, the [ThinkingRow] header and redacted note) is
+/// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
+/// answer; while an answer streams, its thinking so far is one above the streamed text.
+///
+/// A done `render_ui` call shows each surface it created as an [InlineSurface], with every
+/// later update to it folded in ([surfaceTracks]: a conversation is a canvas, Task 4), unless a
+/// later call created that surface again: then it shows `Replaced below`. A surface a later
+/// call deleted shows `Removed` ([InlineSurface]). A call that updated a surface shows
+/// `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
+///
+/// The shell's app bar shows the conversation's title; its drawer lists the conversations.
+/// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
+/// model picker.
+class ConversationPage extends StatefulWidget {
+  const ConversationPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+  });
+
+  final Gateway gateway;
+
+  /// Reaches Providers' sign-in from the model picker.
+  final Host host;
+
+  @override
+  State<ConversationPage> createState() => _ConversationPageState();
+}
+
+class _ConversationPageState extends State<ConversationPage> {
+  UiConversation? _conv;
+  UiLive _live = const UiLive(busy: false, slots: []);
+  List<UiApproval> _approvals = const [];
+  String? _error;
+  bool _loading = false;
+
+  /// A Retry is in flight.
+  bool _retrying = false;
+
+  /// The tool views (the built-ins' and the installed versions'), read again on each
+  /// [Gateway.watchExtensions] event.
+  List<UiToolView> _views = const [];
+
+  /// The installed extensions' active versions (`<ext>@<ver>`), for [ToolRow.active].
+  Set<String> _active = const {};
+  final _subs = <StreamSubscription<Object>>[];
+
+  Gateway get _gateway => widget.gateway;
+
+  @override
+  void initState() {
+    super.initState();
+    void failed(Object e) =>
+        setState(() => _error = e is UiError ? e.message : '$e');
+    _subs
+      ..add(
+        _gateway.conversation().listen(
+          (c) => setState(() {
+            _conv = c;
+            _error = null;
+          }),
+          onError: failed,
+        ),
+      )
+      ..add(
+        _gateway.live().listen(
+          (l) => setState(() => _live = l),
+          onError: (Object _) {},
+        ),
+      )
+      ..add(
+        _gateway.inbox().listen(
+          (i) => setState(() => _approvals = i.approvals),
+          onError: (Object _) {},
+        ),
+      );
+    _loadViews();
+    // An install, rollback or removal can change the installed versions' views, and which
+    // of them may send actions.
+    _subs.add(
+      _gateway.watchExtensions().listen((l) {
+        setState(
+          () => _active = {
+            for (final e in l)
+              if (e.active case final v?) '${e.name}@$v',
+          },
+        );
+        _loadViews();
+      }, onError: (Object _) {}),
+    );
+  }
+
+  void _loadViews() {
+    _gateway.toolViews().then(
+      (v) {
+        if (mounted) setState(() => _views = v);
+      },
+      // No views: every row is the fallback row.
+      onError: (Object _) {},
+    );
+  }
+
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadEarlier() async {
+    setState(() => _loading = true);
+    try {
+      await _gateway.loadEarlier();
+    } on UiError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Retries the shown conversation's failed run; a model pi-ai no longer lists asks for
+  /// another first ([withModelPick]); a failure shows [retryFailure].
+  Future<void> _retry(String conversationId) async {
+    setState(() => _retrying = true);
+    try {
+      await withModelPick(
+        context,
+        _gateway,
+        () => _gateway.retryConversation(conversationId),
+        conversationId: conversationId,
+        host: widget.host,
+      );
+    } on UiError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(retryFailure(e))));
+      }
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
+
+  Future<void> _answer(String id, bool allow, UiScope scope, UiReach reach) =>
+      _gateway.answerApproval(id, allow: allow, scope: scope, reach: reach);
+
+  Widget _row(
+    ChatRow row,
+    UiConversation conv,
+    Map<String, SurfaceTrack> tracks,
+  ) {
+    if (row.streaming case final text?) {
+      final thinking = row.streamingThinking;
+      if (thinking == null) {
+        return _Assistant(key: const ValueKey('streaming'), text: text);
+      }
+      return Column(
+        key: const ValueKey('streaming'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ThinkingRow(text: thinking, redacted: false, streaming: true),
+          if (text.isNotEmpty) _Assistant(text: text),
+        ],
+      );
+    }
+    final item = row.item;
+    if (item != null && item.kind == UiItemKind.user) {
+      return _UserBubble(
+        key: ValueKey(item.key),
+        text: item.text,
+        origin: item.origin,
+        skill: item.skill,
+        template: item.template,
+      );
+    }
+    if (item != null && item.kind == UiItemKind.thinking) {
+      return ThinkingRow(
+        key: ValueKey(item.key),
+        text: item.text,
+        redacted: item.redacted,
+      );
+    }
+    if (item != null && item.kind == UiItemKind.assistant) {
+      return _Assistant(
+        key: ValueKey(item.key),
+        text: item.text,
+        error: item.error,
+      );
+    }
+    if (item != null && row.slot == null) {
+      if (renderUiCall(item) case final call?) {
+        return _Surfaces(
+          key: ValueKey(item.key),
+          itemKey: item.key,
+          call: call,
+          tracks: tracks,
+          conversationId: conv.conversationId,
+          gateway: _gateway,
+        );
+      }
+    }
+    // A script's `tools.render_ui` surfaces show under its row, as a direct call's show alone.
+    final drawn = item != null && row.slot == null
+        ? codemodeRenders(item)
+        : null;
+    return Column(
+      key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ToolRow(
+          row: row,
+          views: _views,
+          active: _active,
+          conversationId: conv.conversationId.isEmpty
+              ? null
+              : conv.conversationId,
+        ),
+        for (final approval in row.approvals)
+          Padding(
+            key: ValueKey('approval:${approval.id}'),
+            padding: const EdgeInsets.only(top: 8),
+            child: ApprovalCard(
+              key: ValueKey(approval.id),
+              approval: approval,
+              host: widget.host,
+              onAnswer: (allow, scope, reach) =>
+                  _answer(approval.id, allow, scope, reach),
+              onPick: (scope, ids) => _gateway.answerPickedApproval(
+                approval.id,
+                scope: scope,
+                ids: ids,
+              ),
+            ),
+          ),
+        if (drawn != null && item != null)
+          _Surfaces(
+            key: ValueKey('drawn:${item.key}'),
+            itemKey: item.key,
+            call: drawn,
+            tracks: tracks,
+            conversationId: conv.conversationId,
+            gateway: _gateway,
+          ),
+      ],
+    );
+  }
+
+  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
+  /// catalogs across rebuilds.
+  Future<void> _openLink(Uri url) =>
+      openSurfaceLink(context, widget.gateway, widget.host, url);
+
+  @override
+  Widget build(BuildContext context) {
+    return SurfaceServices(
+      gateway: widget.gateway,
+      host: widget.host,
+      openUrl: _openLink,
+      child: _page(context),
+    );
+  }
+
+  Widget _page(BuildContext context) {
+    final theme = Theme.of(context);
+    final conv = _conv;
+    if (_error case final error?) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: SelectableText(error, textAlign: TextAlign.center),
+        ),
+      );
+    }
+    if (conv == null) return const SizedBox.shrink();
+    final rows = overlay(conv, _live, _approvals);
+    final tracks = surfaceTracks(conv);
+    final status = theme.textTheme.bodySmall;
+    final entries = <Widget>[
+      if (conv.canLoadEarlier)
+        Center(
+          key: const ValueKey('earlier'),
+          child: TextButton(
+            onPressed: _loading ? null : _loadEarlier,
+            child: const Text('Load earlier'),
+          ),
+        ),
+      for (final r in rows) _row(r, conv, tracks),
+      if (_live.retryAtMs case final at?)
+        Text(
+          key: const ValueKey('retry'),
+          'Retrying at ${DateFormat.Hms().format(DateTime.fromMillisecondsSinceEpoch(at))}',
+          style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      // A run the user stopped (Stop: Durable's `aborted`) is no failure: a calm line.
+      if (_live.failure case final failure? when isStopped(failure))
+        Text(
+          key: const ValueKey('stopped'),
+          'Stopped.',
+          style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        )
+      else if (_live.failure case final failure?)
+        AgentContentFrame(
+          key: const ValueKey('failure'),
+          capped: false,
+          child: SelectableText(
+            'Last run failed: $failure',
+            style: status?.copyWith(color: theme.colorScheme.error),
+          ),
+        ),
+      // PiDroid's own button; the runtime's `pi.live` check decides whether there is anything
+      // to retry.
+      if (_live.failure != null && !_live.busy)
+        Align(
+          key: const ValueKey('retry-run'),
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: _retrying ? null : () => _retry(conv.conversationId),
+            child: const Text('Retry'),
+          ),
+        ),
+    ];
+    final agent = _live.agent;
+    return Column(
+      children: [
+        ChatStatsLine(
+          agent: agent,
+          onTap: () => showModelPicker(
+            context,
+            _gateway,
+            widget.host,
+            conv.conversationId,
+            agent,
+          ),
+        ),
+        Expanded(child: _feed(entries)),
+      ],
+    );
+  }
+
+  Widget _feed(List<Widget> entries) {
+    return ListView.separated(
+      reverse: true,
+      padding: const EdgeInsets.all(12),
+      itemCount: entries.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, i) => entries[entries.length - 1 - i],
+      // Keep each row's State when rows are added: a row's index shifts, its key does not
+      // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).
+      findItemIndexCallback: (key) {
+        final i = entries.indexWhere((e) => e.key == key);
+        return i < 0 ? null : entries.length - 1 - i;
+      },
+    );
+  }
+}
+
+/// A done `render_ui` call: each surface it created, with its later updates ([surfaceTracks]),
+/// or `Replaced below` for one a later call created again (`Removed` for one a later call
+/// deleted, [InlineSurface]); then `Updated "<id>" above` for each surface it updated in place.
+class _Surfaces extends StatelessWidget {
+  const _Surfaces({
+    super.key,
+    required this.itemKey,
+    required this.call,
+    required this.tracks,
+    required this.conversationId,
+    required this.gateway,
+  });
+
+  /// The call's item key, which a track's `homeKey` names.
+  final String itemKey;
+  final ({
+    List<Map<String, Object?>> messages,
+    List<String> surfaceIds,
+    List<String> updatedIds,
+  })
+  call;
+  final Map<String, SurfaceTrack> tracks;
+  final String conversationId;
+  final Gateway gateway;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final note = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final id in call.surfaceIds)
+          if (tracks[id] case final track? when track.homeKey == itemKey)
+            InlineSurface(
+              key: ValueKey(id),
+              surfaceId: id,
+              renderId: track.renderId,
+              messages: track.messages,
+              conversationId: conversationId,
+              gateway: gateway,
+            )
+          else
+            Text('Replaced below', style: note),
+        // The id is agent-written: inside the agent's frame.
+        for (final id in call.updatedIds)
+          AgentContentFrame(
+            key: ValueKey('updated:$id'),
+            capped: false,
+            child: Text('Updated "$id" above', style: note),
+          ),
+      ],
+    );
+  }
+}
+
+class _UserBubble extends StatelessWidget {
+  const _UserBubble({
+    super.key,
+    required this.text,
+    this.origin,
+    this.skill,
+    this.template,
+  });
+
+  final String text;
+
+  /// `action` or `error` for a turn a surface made (its text is agent-written); null for
+  /// what the user typed.
+  final String? origin;
+
+  /// The skill the turn invoked from the composer (plan 2d Task 4): a `Skill: <name>` chip
+  /// above the typed text; the skill's body is never in [text]. Runtime-reported, so the chip
+  /// sits inside the agent box with the text.
+  final String? skill;
+
+  /// The prompt template the turn was sent with (plan 2f Task 3): a `Prompt: <name>` label
+  /// above [text], which is the template's expansion; inside the agent box like the skill chip.
+  final String? template;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    // PiDroid's own marker, outside the agent box: the text below was not typed by the user.
+    final marker = switch (origin) {
+      'action' => (Icons.touch_app_outlined, 'Action'),
+      'error' => (Icons.error_outline, 'Surface error'),
+      _ => null,
+    };
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (marker case (final icon, final label))
+              Padding(
+                key: const ValueKey('origin'),
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            // Runtime-reported like every row: the bubble sits in the agent box too.
+            AgentContentFrame(
+              capped: false,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: skill == null && template == null
+                      ? SafeMarkdown(text)
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: [
+                                if (template case final template?)
+                                  Chip(
+                                    key: const ValueKey('template'),
+                                    avatar: const Icon(
+                                      Icons.short_text,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Prompt: $template',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (skill case final skill?)
+                                  Chip(
+                                    key: const ValueKey('skill'),
+                                    avatar: const Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Skill: $skill',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ],
+                            ),
+                            if (text.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              SafeMarkdown(text),
+                            ],
+                          ],
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Whether a run failure (`UiLive.failure`: `<reason>[: <detail>]`) is a run the user stopped:
+/// Durable's reason `aborted`.
+bool isStopped(String failure) =>
+    failure == 'aborted' || failure.startsWith('aborted: ');
+
+/// An assistant entry's error when the user stopped it (`UiItem.error`, Rust's ui feed:
+/// `stopReason` `aborted`).
+const stoppedError = 'stopped';
+
+class _Assistant extends StatelessWidget {
+  const _Assistant({super.key, required this.text, this.error});
+
+  final String text;
+  final String? error;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // The agent's words sit in the agent box, like Home's surfaces and every other feed row.
+    return AgentContentFrame(
+      capped: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (text.isNotEmpty) SafeMarkdown(text),
+          // A reply the user stopped (Stop: the runtime's `stopped`) is no error: a calm line.
+          if (error == stoppedError)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Stopped.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            )
+          else if (error case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: SelectableText(
+                error,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

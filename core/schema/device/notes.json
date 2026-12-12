@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeviceNotes",
+  "$comment": "The shared notes of a list result (design \"The result contract\"): gone and hidden name allowed items no longer on the device or hidden by Android; invalid counts entries dropped by the entry schema. Every list result references this file.",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "kind": { "enum": ["gone", "hidden"] },
+          "items": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["kind", "items"]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "kind": { "const": "invalid" },
+          "count": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["kind", "count"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,194 @@
+{
+  "sources": [
+    {
+      "path": "/device/share",
+      "title": "Share",
+      "defaultMode": "ask",
+      "lasting": false,
+      "ops": {
+        "share": {
+          "verb": "call",
+          "args": {
+            "path": { "kind": "vfsFile", "mounts": ["/files", "/workspace", "/inbox"], "maxBytes": 67108864 },
+            "text": { "kind": "text", "maxBytes": 102400, "min": 1 },
+            "title": { "kind": "text", "max": 100, "cardTitle": true }
+          },
+          "rules": [
+            { "kind": "oneOf", "a": "path", "b": "text" },
+            { "kind": "together", "a": "title", "b": "text" }
+          ],
+          "resource": "root",
+          "card": { "line": "share a file or text with another app", "fields": ["path", "title", "text"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "launch",
+          "replyBytes": 4096
+        }
+      }
+    },
+    {
+      "path": "/device/notify",
+      "title": "Notifications",
+      "defaultMode": "allow",
+      "lasting": true,
+      "ratePerHour": 20,
+      "ops": {
+        "post": {
+          "verb": "call",
+          "args": {
+            "title": { "kind": "text", "max": 100, "min": 1, "cardTitle": true, "required": true },
+            "text": { "kind": "text", "max": 1000, "required": true },
+            "conversationId": { "kind": "conversationId" }
+          },
+          "resource": "root",
+          "card": { "line": "post a notification", "fields": ["title", "text"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "none",
+          "replyBytes": 4096
+        }
+      }
+    },
+    {
+      "path": "/device/open",
+      "title": "Links",
+      "defaultMode": "ask",
+      "lasting": true,
+      "ops": {
+        "open": {
+          "verb": "call",
+          "args": {
+            "url": { "kind": "uri", "maxBytes": 8192, "required": true }
+          },
+          "resource": { "path": "/device/open/{url}" },
+          "card": { "line": "open a link in another app", "fields": ["url"] },
+          "result": { "kind": "json", "schema": "shown.json" },
+          "androidUi": "launch",
+          "replyBytes": 4096
+        }
+      }
+    },
+    {
+      "path": "/device/calendar",
+      "title": "Calendar",
+      "defaultMode": "ask",
+      "lasting": true,
+      "androidPermission": {
+        "name": "android.permission.READ_CALENDAR",
+        "whenOff": "settings",
+        "disclosure": "PiDroid can let the agent read the calendars you choose. What it reads is sent to your model provider. The agent cannot change your calendar. Android will ask you next.",
+        "noticeText": "The agent tried to read your calendar, but Android's Calendar permission is off for PiDroid. Turn it on in Settings → Device access."
+      },
+      "ratePerHour": 60,
+      "excludeColumns": [
+        "cal_sync*",
+        "sync_data*",
+        "_sync_id",
+        "dirty",
+        "mutators",
+        "deleted",
+        "lastSynced",
+        "original_sync_id",
+        "canPartiallyUpdate"
+      ],
+      "choices": {
+        "op": "list",
+        "itemsArg": "calendars",
+        "itemPath": "/device/calendar/{id}",
+        "id": "/id",
+        "label": "/name",
+        "detail": "/pidroid.app:accountName",
+        "preselect": { "/isVisible": true, "/myRights/mayReadItems": true },
+        "title": "Calendars it may read",
+        "maxPick": 200,
+        "askArg": "askUser"
+      },
+      "ops": {
+        "list": {
+          "verb": "read",
+          "args": {
+            "askUser": { "kind": "bool", "default": false }
+          },
+          "resource": "items",
+          "card": { "line": "read your calendar", "fields": [] },
+          "result": {
+            "kind": "json",
+            "schema": "calendar/list.json",
+            "list": {
+              "pointer": "/calendars",
+              "maxRows": 200,
+              "item": { "pointer": "/id", "form": "value" },
+              "uncoveredCount": "/notAllowed"
+            }
+          },
+          "androidUi": "none",
+          "replyBytes": 1048576
+        },
+        "events": {
+          "verb": "read",
+          "args": {
+            "from": { "kind": "when", "required": true },
+            "to": { "kind": "when", "required": true },
+            "calendars": { "kind": "items", "max": 50 },
+            "limit": { "kind": "int", "min": 1, "max": 200, "default": 50 }
+          },
+          "rules": [{ "kind": "range", "from": "from", "to": "to", "maxDays": 366 }],
+          "resource": "items",
+          "card": { "line": "read your calendar", "fields": ["from", "to"] },
+          "result": {
+            "kind": "json",
+            "schema": "calendar/events.json",
+            "list": {
+              "pointer": "/events",
+              "maxRows": 200,
+              "limitArg": "limit",
+              "item": { "pointer": "/calendarIds", "form": "keys" }
+            }
+          },
+          "androidUi": "none",
+          "replyBytes": 1048576
+        },
+        "search": {
+          "verb": "read",
+          "args": {
+            "query": { "kind": "text", "min": 1, "max": 200, "cardSafe": true, "required": true },
+            "from": { "kind": "when" },
+            "to": { "kind": "when" },
+            "calendars": { "kind": "items", "max": 50 },
+            "limit": { "kind": "int", "min": 1, "max": 200, "default": 50 }
+          },
+          "rules": [{ "kind": "range", "from": "from", "to": "to", "maxDays": 366 }],
+          "resource": "items",
+          "card": { "line": "read your calendar", "fields": ["query", "from", "to"] },
+          "result": {
+            "kind": "json",
+            "schema": "calendar/events.json",
+            "list": {
+              "pointer": "/events",
+              "maxRows": 200,
+              "limitArg": "limit",
+              "item": { "pointer": "/calendarIds", "form": "keys" }
+            }
+          },
+          "androidUi": "none",
+          "replyBytes": 1048576
+        },
+        "event": {
+          "verb": "read",
+          "args": {
+            "calendarId": { "kind": "id", "required": true },
+            "eventId": { "kind": "id", "required": true },
+            "begin": { "kind": "when", "required": true }
+          },
+          "resource": { "path": "/device/calendar/{calendarId}/events/{eventId}" },
+          "card": { "line": "read your calendar", "fields": ["begin"] },
+          "result": {
+            "kind": "json",
+            "schema": "calendar/event.json",
+            "item": { "pointer": "/event/calendarIds", "form": "keys" }
+          },
+          "androidUi": "none",
+          "replyBytes": 1048576
+        }
+      }
+    }
+  ]
+}

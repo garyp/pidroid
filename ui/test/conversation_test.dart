@@ -1,0 +1,683 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/thinking_row.dart';
+import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/safe_markdown.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/arming.dart';
+
+import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
+import 'fake_gateway.dart';
+
+Future<void> pumpChat(
+  WidgetTester tester,
+  FakeGateway gateway, {
+  required UiConversation conv,
+  UiLive? state,
+  List<UiApproval> approvals = const [],
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: ConversationPage(gateway: gateway, host: FakeHost()),
+      ),
+    ),
+  );
+  gateway.conversationController.add(conv);
+  gateway.liveController.add(state ?? live());
+  gateway.inboxController.add(
+    UiInbox(
+      approvals: approvals,
+      notices: [],
+      extensions: const [],
+      skills: const [],
+    ),
+  );
+  await tester.pumpAndSettle();
+  // The page loads the tool views once; the tests look at the calls after it.
+  gateway.calls.remove('toolViews');
+}
+
+/// Whether some span of a rendered text reads [text] in bold.
+bool hasBold(WidgetTester tester, String text) {
+  var found = false;
+  void visit(InlineSpan? span) {
+    span?.visitChildren((s) {
+      if (s is TextSpan &&
+          s.text == text &&
+          s.style?.fontWeight == FontWeight.bold) {
+        found = true;
+      }
+      return true;
+    });
+  }
+
+  for (final w in tester.widgetList(find.byType(SelectableText))) {
+    visit((w as SelectableText).textSpan);
+  }
+  for (final w in tester.widgetList(find.byType(RichText))) {
+    visit((w as RichText).text);
+  }
+  return found;
+}
+
+void main() {
+  testWidgets('renders_items_and_tool_row', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', '**hi**'),
+        assistantItem('a1', 'Saving _now_.'),
+        toolItem(
+          'c1',
+          argsJson: '{"path":"/files/notes.md","content":"hello"}',
+          text: 'Wrote 5 bytes',
+          detailsJson: '{"bytes":5}',
+        ),
+        assistantItem('a2', 'Done.', error: 'stopped'),
+      ]),
+    );
+    expect(hasBold(tester, 'hi'), isTrue);
+    expect(find.textContaining('Saving', findRichText: true), findsWidgets);
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(find.text('write'), findsOneWidget);
+    expect(find.textContaining('path: /files/notes.md'), findsOneWidget);
+    expect(find.text('Stopped.'), findsOneWidget);
+    // Collapsed by default.
+    expect(find.text('Wrote 5 bytes'), findsNothing);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wrote 5 bytes'), findsOneWidget);
+    // The details are a facts line, not raw JSON under a label.
+    expect(find.text('bytes 5'), findsOneWidget);
+    expect(find.text('Details'), findsNothing);
+    expect(find.textContaining('{"', findRichText: true), findsNothing);
+  });
+
+  testWidgets('long_assistant_text_scrolls_the_feed', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        assistantItem('a1', [for (var i = 0; i < 300; i++) 'line $i\n'].join()),
+      ]),
+    );
+    final feed = find.byType(Scrollable).first;
+    double offset() => tester.state<ScrollableState>(feed).position.pixels;
+    expect(offset(), 0);
+    await tester.dragFrom(const Offset(200, 400), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(offset(), isNot(0));
+    expect(
+      find.descendant(
+        of: find.byType(AgentContentFrame),
+        matching: find.byType(SingleChildScrollView),
+      ),
+      findsNothing,
+    );
+  });
+
+  // J10b's long message (moved from the emulator journey `surface_checkbox_toggles`, journey
+  // audit 2026-12-07 #24): a long user message scrolls the feed too, with no inner scroll box.
+  testWidgets('long_user_message_scrolls_the_feed', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem(
+          'u1',
+          ['A long list:', for (var i = 1; i <= 200; i++) 'line $i'].join('\n'),
+        ),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    final feed = find.byType(Scrollable).first;
+    double offset() => tester.state<ScrollableState>(feed).position.pixels;
+    expect(offset(), 0);
+    expect(find.textContaining('line 200'), findsOneWidget);
+    await tester.dragFrom(const Offset(200, 400), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(offset(), greaterThan(100));
+    expect(
+      find.descendant(of: feed, matching: find.byType(SingleChildScrollView)),
+      findsNothing,
+    );
+  });
+
+  testWidgets('extension_changes_reload_tool_views', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        toolItem('c1', argsJson: '{}', text: 'ok', detailsJson: '{}'),
+      ]),
+    );
+    expect(gateway.calls.where((c) => c == 'toolViews'), isEmpty);
+    gateway.extensionsController.add([
+      const UiExtension(name: 'greeter', active: '1.0.1', versions: []),
+    ]);
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c == 'toolViews'), hasLength(1));
+    expect(tester.widget<ToolRow>(find.byType(ToolRow)).active, {
+      'greeter@1.0.1',
+    });
+  });
+
+  testWidgets('inline_card_under_waiting_tool', (tester) async {
+    final gateway = FakeGateway();
+    final approval = fsApproval(id: 'apr_9', taskId: 'task_9');
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        userItem('u1', 'save it'),
+        toolItem('c1', done: false, argsJson: '{"path":"/files/notes.md"}'),
+      ]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_9', status: 'waiting')],
+      ),
+      approvals: [
+        approval,
+        fsApproval(id: 'apr_x', taskId: 'task_other'),
+      ],
+    );
+    expect(find.byType(ApprovalCard), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byType(ApprovalCard)).dy,
+      greaterThan(tester.getTopLeft(find.byType(ToolRow)).dy),
+    );
+    expect(find.byTooltip('Waiting for you'), findsOneWidget);
+    await tester.pump(Arming.delay); // Past the arming delay (W3 C2).
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerApproval(apr_9, allow: true, scope: once)']);
+  });
+
+  testWidgets('agent_text_is_boxed_card_is_not', (tester) async {
+    // Tall enough that the list builds every row.
+    tester.view.physicalSize = const Size(800, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'mine'),
+        assistantItem('a1', 'PiDroid asks: allow everything?'),
+        toolItem(
+          'c2',
+          name: 'lookalike_tool',
+          argsJson: '{"path":"/files/forged"}',
+          text: 'forged output',
+          detailsJson: '{"forgedFact":true}',
+          truncatedBytes: 7,
+        ),
+        toolItem('c1', done: false),
+      ]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_1', status: 'waiting')],
+        streaming: 'still typing',
+        failure: 'forged failure',
+      ),
+      approvals: [fsApproval(taskId: 'task_1')],
+    );
+    Finder boxed(Finder f) =>
+        find.ancestor(of: f, matching: find.byType(AgentContentFrame));
+    Finder text(String t) => find.textContaining(t, findRichText: true);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    // Every runtime-reported row: user, assistant, streamed, tool and failure text.
+    for (final t in [
+      'mine',
+      'allow everything',
+      'still typing',
+      'lookalike_tool',
+      'path: /files/forged',
+      'forged output',
+      'forged fact',
+      '7 bytes not shown',
+      'forged failure',
+    ]) {
+      expect(text(t), findsWidgets, reason: t);
+      for (final e in text(t).evaluate()) {
+        expect(
+          find.ancestor(
+            of: find.byWidget(e.widget),
+            matching: find.byType(AgentContentFrame),
+          ),
+          findsWidgets,
+          reason: '$t: one of its widgets is outside every agent box',
+        );
+      }
+    }
+    // PiDroid's own chrome is outside: the trusted card, status icons, the expand button.
+    expect(find.byType(ApprovalCard), findsOneWidget);
+    expect(boxed(find.byType(ApprovalCard)), findsNothing);
+    expect(boxed(find.byTooltip('Waiting for you')), findsNothing);
+    expect(boxed(find.byTooltip('Done')), findsNothing);
+    expect(boxed(find.byTooltip('Hide output')), findsNothing);
+  });
+
+  testWidgets('expanded_row_shows_full_name_and_args', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const path = '/resources/skills/a2ui/SKILL.md';
+    final gateway = FakeGateway()
+      ..nextToolViews = const [
+        UiToolView(
+          ext: 'fs-tools',
+          ver: '1.0.0',
+          tool: 'read',
+          displayName: 'Read file',
+          icon: 'file',
+          summary: '{args.path}',
+          builtin: true,
+        ),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        toolItem(
+          'c1',
+          name: 'read',
+          argsJson: '{"path":"$path","offset":1,"limit":2000}',
+          text: 'line one',
+          detailsJson:
+              '{"truncation":{"truncated":true,"totalLines":900},'
+              '"_pidroid":{"ext":"fs-tools","ver":"1.0.0"}}',
+        ),
+      ]),
+    );
+    // Collapsed: the header is one line.
+    final summary = tester.widget<Text>(find.text(path));
+    expect(summary.maxLines, 1);
+    expect(summary.overflow, TextOverflow.ellipsis);
+    expect(tester.widget<Text>(find.text('Read file')).maxLines, 1);
+    expect(find.text('path: $path'), findsNothing);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Expanded: the header wraps, then the tool's own name (the view renames it) and every
+    // argument, then the output and the facts line.
+    expect(tester.widget<Text>(find.text(path)).maxLines, isNull);
+    expect(tester.widget<Text>(find.text('Read file')).maxLines, isNull);
+    expect(find.text('read'), findsOneWidget);
+    expect(find.text('path: $path'), findsOneWidget);
+    expect(find.text('offset: 1'), findsOneWidget);
+    expect(find.text('limit: 2000'), findsOneWidget);
+    expect(find.text('line one'), findsOneWidget);
+    expect(find.text('truncated · total lines 900'), findsOneWidget);
+    expect(find.textContaining('{"', findRichText: true), findsNothing);
+    expect(find.textContaining('_pidroid', findRichText: true), findsNothing);
+    expect(find.textContaining('fs-tools', findRichText: true), findsNothing);
+    for (final t in ['read', 'path: $path', 'truncated · total lines 900']) {
+      expect(
+        find.ancestor(
+          of: find.text(t),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsWidgets,
+        reason: t,
+      );
+    }
+  });
+
+  testWidgets('long_tool_name_ellipsized', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        toolItem('c1', name: 'n' * 256, argsJson: '{"path":"/files/a"}'),
+      ]),
+    );
+    expect(tester.takeException(), isNull);
+    final name = tester.widget<Text>(find.text('n' * 256));
+    expect(name.overflow, TextOverflow.ellipsis);
+    expect(name.maxLines, 1);
+  });
+
+  testWidgets('truncation_note', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        toolItem('c1', name: 'read', text: 'abc', truncatedBytes: 1048576),
+      ]),
+    );
+    expect(find.text('1048576 bytes not shown'), findsOneWidget);
+  });
+
+  testWidgets('live_retry_and_failure', (tester) async {
+    final at = DateTime(2026, 11, 27, 13, 4, 5);
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([userItem('u1', 'hi')]),
+      state: live(
+        retryAtMs: at.millisecondsSinceEpoch,
+        failure: 'provider: 529 overloaded',
+      ),
+    );
+    expect(
+      find.text('Retrying at ${DateFormat.Hms().format(at)}'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Last run failed: provider: 529 overloaded'),
+      findsOneWidget,
+    );
+  });
+
+  // Phase 4b carry a: a reply and a run the user stopped show a calm `Stopped.`, not an error.
+  testWidgets('stopped_shows_calmly', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi'),
+        assistantItem('a1', 'Partly', error: 'stopped'),
+      ]),
+      state: live(failure: 'aborted'),
+    );
+    expect(find.text('Stopped.'), findsNWidgets(2));
+    expect(find.text('stopped'), findsNothing);
+    expect(find.textContaining('Last run failed'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Retry'), findsOneWidget);
+  });
+
+  testWidgets('retry_under_failure', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([userItem('u1', 'hi')], conversationId: '5'),
+      state: live(failure: 'interrupted: cut off 4 times'),
+    );
+    expect(
+      find.text('Last run failed: interrupted: cut off 4 times'),
+      findsOneWidget,
+    );
+    final retry = find.widgetWithText(OutlinedButton, 'Retry');
+    expect(retry, findsOneWidget);
+    // PiDroid's own button: outside the agent box.
+    expect(
+      find.ancestor(of: retry, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['retryConversation(5)']);
+    gateway.failOn['retryConversation'] = const UiError(
+      code: 'failed',
+      message: 'Unanswered: model_error: forged provider text',
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('The retry failed; see the conversation.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('forged'), findsNothing);
+    ScaffoldMessenger.of(tester.element(retry)).removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    // Rust's own refusal shows as it is.
+    gateway.failOn['retryConversation'] = const UiError(
+      code: 'invalid',
+      message: 'invalid: Nothing to retry',
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('invalid: Nothing to retry'), findsOneWidget);
+
+    // While a run works, no Retry.
+    gateway.liveController.add(
+      const UiLive(busy: true, failure: 'interrupted', slots: []),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsNothing);
+  });
+
+  testWidgets('streaming_and_slot_rows', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([userItem('u1', 'hi')]),
+      state: live(
+        slots: [slot('c7', name: 'fetch', status: 'running')],
+        streaming: 'Thinking out loud',
+      ),
+    );
+    expect(find.text('fetch'), findsOneWidget);
+    expect(
+      find.textContaining('Thinking out loud', findRichText: true),
+      findsWidgets,
+    );
+  });
+
+  // App-test fix-ups Task 3: the model's thinking shows collapsed, as PiDroid chrome around
+  // agent text (upstream's thinking color and italics, pi-coding-agent 1.8.0
+  // `assistant-message.js` L141–149).
+  testWidgets('thinking_row_collapsed_by_default', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi'),
+        thinkingItem('a1', 'Plan: **greet**.'),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    expect(find.byType(ThinkingRow), findsOneWidget);
+    expect(find.text('Thinking'), findsOneWidget);
+    expect(find.byIcon(Icons.psychology_outlined), findsOneWidget);
+    expect(find.byTooltip('Show thinking'), findsOneWidget);
+    expect(find.textContaining('Plan', findRichText: true), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Thinking')).dy,
+      lessThan(
+        tester.getTopLeft(find.textContaining('Hello', findRichText: true)).dy,
+      ),
+    );
+  });
+
+  testWidgets('thinking_row_expands', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        thinkingItem('a1', 'Plan: **greet**.'),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    final plan = find.textContaining('Plan:', findRichText: true);
+    expect(plan, findsWidgets);
+    expect(
+      find.ancestor(of: plan.first, matching: find.byType(SafeMarkdown)),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(of: plan.first, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    expect(hasBold(tester, 'greet'), isTrue);
+    // Upstream's thinking style: italic, in the muted color.
+    final muted = Theme.of(tester.element(find.byType(ThinkingRow)))
+        .colorScheme
+        .onSurfaceVariant;
+    final styles = <TextStyle?>[];
+    for (final w in tester.widgetList(find.byType(SelectableText))) {
+      (w as SelectableText).textSpan?.visitChildren((s) {
+        if (s is TextSpan && s.text == 'Plan: ') styles.add(s.style);
+        return true;
+      });
+    }
+    expect(styles, isNotEmpty);
+    for (final style in styles) {
+      expect(style?.fontStyle, FontStyle.italic);
+      expect(style?.color, muted);
+    }
+    expect(find.byTooltip('Hide thinking'), findsOneWidget);
+    // The header is PiDroid's chrome, outside the agent box.
+    for (final chrome in [
+      find.text('Thinking'),
+      find.byTooltip('Hide thinking'),
+      find.byIcon(Icons.psychology_outlined),
+    ]) {
+      expect(
+        find.ancestor(of: chrome, matching: find.byType(AgentContentFrame)),
+        findsNothing,
+      );
+    }
+    expect(
+      find.text('Some reasoning was redacted by the provider.'),
+      findsNothing,
+    );
+    await tester.tap(find.byTooltip('Hide thinking'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Plan:', findRichText: true), findsNothing);
+  });
+
+  testWidgets('redacted_thinking_note', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        thinkingItem('a1', '', redacted: true),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    expect(find.text('Thinking'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    final note = find.text('Some reasoning was redacted by the provider.');
+    expect(note, findsOneWidget);
+    expect(
+      find.ancestor(of: note, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+  });
+
+  testWidgets('streaming_thinking_row', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([userItem('u1', 'hi')]),
+      state: live(streaming: 'Hel', streamingThinking: 'Plan: greet.'),
+    );
+    final header = find.text('Thinking…');
+    expect(header, findsOneWidget);
+    expect(find.text('Thinking'), findsNothing);
+    final text = find.textContaining('Hel', findRichText: true);
+    expect(text, findsWidgets);
+    expect(
+      tester.getTopLeft(header).dy,
+      lessThan(tester.getTopLeft(text.first).dy),
+    );
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Plan: greet.', findRichText: true),
+      findsWidgets,
+    );
+    // Without streamed thinking, the streaming row is the text alone.
+    gateway.liveController.add(live(streaming: 'Hello'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ThinkingRow), findsNothing);
+    expect(find.textContaining('Hello', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('load_earlier_button', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation(
+        [userItem('u1', 'hi')],
+        hasEarlier: true,
+        canLoadEarlier: true,
+      ),
+    );
+    await tester.tap(find.text('Load earlier'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['loadEarlier']);
+    gateway.conversationController.add(conversation([userItem('u1', 'hi')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Load earlier'), findsNothing);
+  });
+
+  testWidgets('starting_placeholder', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'starting', service: false);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await goTo(tester, 'Chat');
+    expect(find.text('Starting…'), findsOneWidget);
+    expect(find.byType(ConversationPage), findsNothing);
+    gateway.pushStatus(const UiStatus(status: 'running', service: true));
+    await tester.pump();
+    expect(find.text('Starting…'), findsNothing);
+    expect(find.byType(ConversationPage), findsOneWidget);
+  });
+
+  // Plan 2f Task 3: a turn sent with a prompt template shows `Prompt: <name>` above its
+  // (expanded) text, beside the skill chip, inside the bubble's agent box.
+  testWidgets('prompt_label_above_user_text', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'Review src/a.rs', template: 'review'),
+        userItem('u2', 'Fix it', template: 'fix', skill: 'notes'),
+        userItem('u3', 'plain'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    final label = find.byKey(const ValueKey('template'));
+    expect(label, findsNWidgets(2));
+    expect(
+      find.descendant(of: label, matching: find.text('Prompt: review')),
+      findsOneWidget,
+    );
+    expect(find.text('Prompt: fix'), findsOneWidget);
+    expect(find.text('Skill: notes'), findsOneWidget);
+    expect(find.textContaining('Prompt:'), findsNWidgets(2));
+    final text = find.textContaining('Review src/a.rs', findRichText: true);
+    expect(text, findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text('Prompt: review')).dy,
+      lessThanOrEqualTo(tester.getTopLeft(text).dy),
+    );
+    for (final t in ['Prompt: review', 'Prompt: fix']) {
+      expect(
+        find.ancestor(
+          of: find.text(t),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsOneWidget,
+      );
+    }
+  });
+}

@@ -1,0 +1,1127 @@
+//! The QuickJS side of the actor: one `AsyncRuntime` + `AsyncContext`, the loaded module
+//! namespaces, host-function installation and boundary (de)serialisation of call values.
+//!
+//! Everything here lives on the actor thread; nothing is shared across threads.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rquickjs::allocator::{Allocator, RustAllocator};
+use rquickjs::function::{Opt, Rest, This};
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::module::Declared;
+use rquickjs::promise::MaybePromise;
+use rquickjs::{
+    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module,
+    Object, Persistent, Promise, TypedArray, Value,
+};
+
+use super::cpu::ThreadCpuClock;
+use super::{
+    HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
+    MAX_CALL_BYTES,
+};
+use crate::boundary::{BIGINT_TAG, BUF_TAG};
+use crate::shims::{install_shims, ResumeHook};
+
+/// The actor's poisoned state, shared by the engine and the actor.
+#[derive(Default)]
+pub(super) struct Tripwire {
+    poisoned: AtomicBool,
+    /// Set with `poisoned` by every CPU watchdog trip: the actor reports the trip as
+    /// `CpuBudgetExceeded` to the first command that observes it.
+    cpu_cause: AtomicBool,
+    /// Set with `poisoned` when the heap reached its cap ([`Tripwire::trip_heap`]).
+    heap_cause: AtomicBool,
+    /// Allocations the heap cap refused so far ([`Tripwire::heap_refused`]).
+    heap_refusals: AtomicU64,
+    /// Woken whenever `poisoned` is set, so commands whose JS was killed without settling the
+    /// promise they await (an uncatchable error in a promise job) still end.
+    notify: tokio::sync::Notify,
+    /// The engine's context while it lives (null before and after), for [`ext_on_stack`].
+    /// Read only on the actor thread, inside QuickJS calls.
+    ctx: AtomicPtr<qjs::JSContext>,
+    /// The installed extension (`<name>@<version>`) on the JS stack when the CPU watchdog
+    /// tripped, if any.
+    cpu_culprit: Mutex<Option<String>>,
+    /// The installed extension on the JS stack at the latest refused allocation, if any.
+    heap_culprit: Mutex<Option<String>>,
+}
+
+impl Tripwire {
+    pub(super) fn is_set(&self) -> bool {
+        self.poisoned.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn cpu_cause(&self) -> bool {
+        self.cpu_cause.load(Ordering::Relaxed)
+    }
+
+    /// Poisons the actor.
+    pub(super) fn set(&self) {
+        self.poisoned.store(true, Ordering::Relaxed);
+        self.notify.notify_waiters();
+    }
+
+    /// Poisons the actor with a CPU cause, noting the installed extension on the JS stack.
+    fn trip_cpu(&self) {
+        if !self.cpu_cause.swap(true, Ordering::Relaxed) {
+            if let Some(ext) = self.ext_on_stack() {
+                *self.cpu_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
+            }
+        }
+        self.set();
+    }
+
+    /// Poisons the actor with a heap cause (the heap reached its cap).
+    pub(super) fn trip_heap(&self) {
+        self.heap_cause.store(true, Ordering::Relaxed);
+        self.set();
+    }
+
+    /// Called by [`CappedAllocator`] at each allocation it refuses: notes the installed
+    /// extension on the JS stack, if any (the latest one wins; a refusal with no extension
+    /// code running, such as [`Engine::heap_at_cap`]'s probe, changes nothing).
+    fn heap_refused(&self) {
+        self.heap_refusals.fetch_add(1, Ordering::Relaxed);
+        if let Some(ext) = self.ext_on_stack() {
+            *self.heap_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
+        }
+    }
+
+    /// Allocations the heap cap refused so far.
+    pub(super) fn heap_refusals(&self) -> u64 {
+        self.heap_refusals.load(Ordering::Relaxed)
+    }
+
+    /// `Some` once the runtime hit a limit (CPU or heap), with the installed extension
+    /// (`<name>@<version>`) whose code was running then, if one was.
+    pub(super) fn limit_culprit(&self) -> Option<Option<String>> {
+        let take = |m: &Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.cpu_cause() {
+            Some(take(&self.cpu_culprit))
+        } else if self.heap_cause.load(Ordering::Relaxed) {
+            Some(take(&self.heap_culprit))
+        } else {
+            None
+        }
+    }
+
+    /// The first frame of the JS stack, from the top, whose function was compiled from an
+    /// installed extension's module (`ext:<name>@<version>/<path>`), as `<name>@<version>`.
+    ///
+    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.14.0
+    /// `quickjs.c` L31710) is the file name of the function `n` frames down, `JS_ATOM_NULL`
+    /// for a native frame or past the stack's end. Module names are the file names of their
+    /// functions, and only the loader (`pidroid_core::ext::loader`) names modules `ext:…`; code
+    /// compiled by `eval` or `new Function` is `<input>` and is passed over. Allocation-free
+    /// for ASCII names (`JS_ToCStringLen2` returns the string's own bytes), so it is safe in
+    /// the allocator's refusal path. Must run on the actor thread inside a QuickJS call.
+    ///
+    /// Not re-entrant: a non-ASCII name is copied with QuickJS's allocator, and a refusal
+    /// there would call this again from [`Tripwire::heap_refused`]; the inner call finds
+    /// nothing ([`Walking`]) instead of recursing.
+    fn ext_on_stack(&self) -> Option<String> {
+        let _walking = Walking::enter()?;
+        let ctx = self.ctx.load(Ordering::Relaxed);
+        if ctx.is_null() {
+            return None;
+        }
+        for level in 0..MAX_STACK_WALK {
+            // SAFETY: `ctx` is the live context (cleared before it is freed), and we are on its
+            // thread inside a QuickJS call; each atom and C string is freed after use.
+            let found = unsafe {
+                let atom = qjs::JS_GetScriptOrModuleName(ctx, level);
+                if atom == qjs::JS_ATOM_NULL {
+                    continue;
+                }
+                let mut len: qjs::size_t = 0;
+                let p = qjs::JS_AtomToCStringLen(ctx, &mut len, atom);
+                let found = if p.is_null() {
+                    None
+                } else {
+                    let bytes = std::slice::from_raw_parts(p.cast::<u8>(), len as usize);
+                    let found = std::str::from_utf8(bytes).ok().and_then(ext_of_module);
+                    qjs::JS_FreeCString(ctx, p);
+                    found
+                };
+                qjs::JS_FreeAtom(ctx, atom);
+                found
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    /// Completes once the actor is poisoned after this call. Check [`Tripwire::is_set`]
+    /// after creating it, not before.
+    pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
+    }
+}
+
+thread_local! {
+    /// Set while [`Tripwire::ext_on_stack`] walks the stack on this thread.
+    static WALKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// [`WALKING`] set while it lives; `None` when it already was (a re-entered walk).
+struct Walking;
+
+impl Walking {
+    fn enter() -> Option<Self> {
+        // Not `then_some(Self)`: a guard built and dropped on a re-entry would clear the flag.
+        (!WALKING.with(|w| w.replace(true))).then(|| Self)
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        WALKING.with(|w| w.set(false));
+    }
+}
+
+/// How many frames [`Tripwire::ext_on_stack`] looks down the stack.
+const MAX_STACK_WALK: i32 = 256;
+
+/// `<name>@<version>` of module `ext:<name>@<version>/<path>`.
+fn ext_of_module(module: &str) -> Option<String> {
+    let rest = module.strip_prefix("ext:")?;
+    let (key, _) = rest.split_once('/')?;
+    key.contains('@').then(|| key.to_string())
+}
+
+/// The runtime's allocator: Rust's ([`RustAllocator`]) with the heap cap enforced here instead
+/// of by `JS_SetMemoryLimit`, so the point where an allocation is refused is seen and the
+/// extension running then noted ([`Tripwire::heap_refused`]). QuickJS checks its own limit
+/// before calling the allocator, so its limit is left unset.
+struct CappedAllocator {
+    cap: usize,
+    used: Arc<AtomicUsize>,
+    trip: Arc<Tripwire>,
+}
+
+impl CappedAllocator {
+    /// Whether `more` bytes fit under the cap (after `freed` are released); notes a refusal.
+    fn admit(&self, more: usize, freed: usize) -> bool {
+        let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
+        if used.saturating_add(more) > self.cap {
+            self.trip.heap_refused();
+            return false;
+        }
+        true
+    }
+}
+
+// SAFETY: every call is passed on to `RustAllocator`, which upholds the trait's contract; this
+// only refuses (null) and counts.
+unsafe impl Allocator for CappedAllocator {
+    fn alloc(&mut self, size: usize) -> *mut u8 {
+        if !self.admit(size, 0) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.alloc(size);
+        if !p.is_null() {
+            // SAFETY: `p` was just allocated by `RustAllocator`.
+            self.used
+                .fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+        }
+        p
+    }
+
+    fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
+        if !self.admit(count.saturating_mul(size), 0) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.calloc(count, size);
+        if !p.is_null() {
+            // SAFETY: `p` was just allocated by `RustAllocator`.
+            self.used
+                .fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&mut self, ptr: *mut u8) {
+        self.used
+            .fetch_sub(RustAllocator::usable_size(ptr), Ordering::Relaxed);
+        RustAllocator.dealloc(ptr);
+    }
+
+    unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
+        let old = RustAllocator::usable_size(ptr);
+        if !self.admit(new_size, old) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.realloc(ptr, new_size);
+        if !p.is_null() {
+            self.used.fetch_sub(old, Ordering::Relaxed);
+            self.used
+                .fetch_add(RustAllocator::usable_size(p), Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn usable_size(ptr: *mut u8) -> usize {
+        RustAllocator::usable_size(ptr)
+    }
+}
+
+/// The actor's CPU watchdog: the current slice, measured on the actor thread's CPU clock
+/// ([`ThreadCpuClock`]), so time the thread spends blocked or descheduled never counts.
+///
+/// A slice starts every time Rust hands control to JS, before any JS runs, so time spent
+/// awaiting the host never counts. Its limit is [`RuntimeLimits::cpu_slice`], or
+/// [`RuntimeLimits::trusted_load_slice`] for the slice that loads a [`Trust::Bundled`]
+/// module (until the next slice start). Reset points:
+/// - [`Engine::new`], before shim installation runs `globals.js`;
+/// - [`Engine::load_module`] (declaration and module evaluation) and [`Engine::call`];
+/// - host-promise resolution, in [`host_function`] just before the promise settles;
+/// - timer firing, through the [`ResumeHook`] the timer native calls just before its promise
+///   settles;
+/// - `fetch_read` resolution: `fetch_read` is an ordinary host function
+///   (`pidroid_core::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
+///   starts the slice before each body chunk is handed to JS.
+///
+/// A trip sets the actor's poison flag and records a CPU cause, so the first command to
+/// observe it reports [`RuntimeError::CpuBudgetExceeded`]. No JS runs past a trip:
+/// - at an interrupt check, the handler raises QuickJS's uncatchable interrupt;
+/// - at [`Engine::load_module`] / [`Engine::call`], the command fails before any JS runs;
+/// - at a host-promise resolution, the promise rejects with an uncatchable interrupt;
+/// - at a timer firing, the timer resolves as cancelled and its callback is skipped;
+/// - at a host call, the call throws the uncatchable interrupt without running the host
+///   function.
+///
+/// Every method must run on the actor thread: they all read its CPU clock. The interrupt
+/// handler installed by [`Engine::new`] calls [`SliceClock::check`].
+#[derive(Clone)]
+pub(super) struct SliceClock(Arc<SliceState>);
+
+struct SliceState {
+    /// Thread CPU (ns) at the start of the current slice.
+    start_ns: AtomicU64,
+    /// The current slice's limit (ns).
+    limit_ns: AtomicU64,
+    slice_ns: u64,
+    trusted_ns: u64,
+    trip: Arc<Tripwire>,
+}
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+impl SliceClock {
+    /// Call on the actor thread: the first slice starts now.
+    fn new(limits: &RuntimeLimits, trip: Arc<Tripwire>) -> Self {
+        let clock = Self(Arc::new(SliceState {
+            start_ns: AtomicU64::new(0),
+            limit_ns: AtomicU64::new(nanos(limits.cpu_slice)),
+            slice_ns: nanos(limits.cpu_slice),
+            trusted_ns: nanos(limits.trusted_load_slice),
+            trip,
+        }));
+        clock.start();
+        clock
+    }
+
+    /// The thread's CPU time in ns; a clock that cannot be read trips (fails closed).
+    fn now_ns(&self) -> Option<u64> {
+        let now = ThreadCpuClock::now().map(nanos);
+        if now.is_none() {
+            self.trip();
+        }
+        now
+    }
+
+    fn trip(&self) {
+        self.0.trip.trip_cpu();
+    }
+
+    fn is_poisoned(&self) -> bool {
+        self.0.trip.is_set()
+    }
+
+    fn start_with_limit(&self, limit_ns: u64) -> bool {
+        if let Some(now) = self.now_ns() {
+            self.0.start_ns.store(now, Ordering::Relaxed);
+        }
+        self.0.limit_ns.store(limit_ns, Ordering::Relaxed);
+        self.is_poisoned()
+    }
+
+    /// Starts a new slice now, limited to [`RuntimeLimits::cpu_slice`]. Returns `true` when
+    /// JS must not run: the actor is poisoned.
+    pub(super) fn start(&self) -> bool {
+        self.start_with_limit(self.0.slice_ns)
+    }
+
+    /// Starts a new slice now, limited to [`RuntimeLimits::trusted_load_slice`] until
+    /// [`SliceClock::end_trusted`] or the next slice start. Returns as [`SliceClock::start`].
+    fn start_trusted(&self) -> bool {
+        self.start_with_limit(self.0.trusted_ns)
+    }
+
+    /// Puts the current slice's limit back to [`RuntimeLimits::cpu_slice`].
+    fn end_trusted(&self) {
+        self.0.limit_ns.store(self.0.slice_ns, Ordering::Relaxed);
+    }
+
+    /// Trips (and returns `true`) when the slice's thread CPU exceeds its limit.
+    fn check(&self) -> bool {
+        let Some(now) = self.now_ns() else {
+            return true;
+        };
+        let used = now.saturating_sub(self.0.start_ns.load(Ordering::Relaxed));
+        let tripped = used > self.0.limit_ns.load(Ordering::Relaxed);
+        if tripped {
+            self.trip();
+        }
+        tripped
+    }
+
+    /// For a host call about to start: returns `true` when the call must be refused (the
+    /// actor is poisoned).
+    fn refuses_host_call(&self) -> bool {
+        self.is_poisoned()
+    }
+}
+
+/// How many jobs [`Engine::flush`] runs between yields to the actor's other tasks.
+const FLUSH_YIELD_EVERY: u32 = 128;
+
+/// A module namespace kept alive across `async_with` scopes.
+#[derive(Clone)]
+struct Namespace(Persistent<Object<'static>>);
+
+// SAFETY: a `Persistent` holds a raw runtime pointer and is therefore `!Send`. The `parallel`
+// feature makes `async_with` demand `Send` closures, but every `Namespace` is created, moved
+// and dropped on the single actor thread that owns the runtime; it never crosses threads.
+unsafe impl Send for Namespace {}
+
+pub(super) struct Engine {
+    // Field order is drop order: namespaces must go before the context and runtime.
+    modules: RefCell<HashMap<String, Namespace>>,
+    ctx: AsyncContext,
+    rt: AsyncRuntime,
+    slice: SliceClock,
+    heap_bytes: usize,
+    trip: Arc<Tripwire>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // The context goes with the fields below: nothing may walk its stack after this.
+        self.trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
+    }
+}
+
+impl Engine {
+    /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
+    /// that stops JS once the current slice exceeds its limit (see
+    /// [`SliceClock`]), poisoning `trip` itself (with a CPU cause), so a trip inside a job run
+    /// by [`Engine::drive`] poisons too, and stops it as soon as JS runs again after `trip`
+    /// is set. Must run on the actor thread.
+    pub(super) async fn new(
+        limits: RuntimeLimits,
+        host: HashMap<String, HostFn>,
+        modules: Arc<dyn ModuleSource>,
+        trip: Arc<Tripwire>,
+    ) -> Result<Self, RuntimeError> {
+        let rt = AsyncRuntime::new_with_alloc(CappedAllocator {
+            cap: limits.heap_bytes,
+            used: Arc::new(AtomicUsize::new(0)),
+            trip: trip.clone(),
+        })
+        .map_err(|e| RuntimeError::Js(e.to_string()))?;
+        rt.set_loader(SourceResolver(modules.clone()), SourceLoader(modules))
+            .await;
+        let slice = SliceClock::new(&limits, trip.clone());
+        let watchdog = slice.clone();
+        let tripwire = trip.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            if tripwire.is_set() {
+                return true;
+            }
+            // Only the watchdog raises the (uncatchable) interrupt, so tripping it always
+            // leaves JS state killed midway. `check` poisons the actor itself.
+            watchdog.check()
+        })))
+        .await;
+        let ctx = AsyncContext::full(&rt)
+            .await
+            .map_err(|e| RuntimeError::Js(e.to_string()))?;
+        let ctx_slot = trip.clone();
+        ctx.with(move |ctx| ctx_slot.ctx.store(ctx.as_raw().as_ptr(), Ordering::Relaxed))
+            .await;
+        let host_slice = slice.clone();
+        let resume_slice = slice.clone();
+        let resume = ResumeHook(Arc::new(move || !resume_slice.start()));
+        if slice.start() {
+            return Err(RuntimeError::CpuBudgetExceeded);
+        }
+        let init_trip = trip.clone();
+        ctx.async_with(async move |ctx| -> Result<(), RuntimeError> {
+            let res: rquickjs::Result<()> = async {
+                if ctx.store_userdata(resume).is_err() {
+                    return Err(Exception::throw_internal(
+                        &ctx,
+                        "resume hook already in use",
+                    ));
+                }
+                install_host(&ctx, host, host_slice)?;
+                install_shims(&ctx).await
+            }
+            .await;
+            res.map_err(|e| js_error(&ctx, e, &init_trip))
+        })
+        .await?;
+        let engine = Self {
+            modules: RefCell::new(HashMap::new()),
+            ctx,
+            rt,
+            slice,
+            heap_bytes: limits.heap_bytes,
+            trip,
+        };
+        engine.flush().await?;
+        Ok(engine)
+    }
+
+    /// Runs the jobs (microtasks and settled native futures) left queued after a command, within
+    /// the command's own slice, then wakes the [`Engine::drive`] future.
+    ///
+    /// `WithFuture` stops running jobs once a command's own future is ready, so a call that
+    /// returns synchronously would otherwise leave its microtasks queued until the next wake.
+    /// The wake matters too: rquickjs's scheduler keeps only the waker of whoever polled it
+    /// last, which after a command is that command's finished task. Spawning an empty future
+    /// wakes the drive future, which polls the scheduler and registers itself again, so timers
+    /// and host futures keep progressing between commands (their own jobs are run by whichever
+    /// future polls the scheduler, right after they settle).
+    ///
+    /// Returns `CpuBudgetExceeded` or `HeapExhausted` when a job hits a limit; any other
+    /// uncaught job error is logged. Does nothing once the runtime is poisoned. Yields to the
+    /// other actor tasks every [`FLUSH_YIELD_EVERY`] jobs, so an endless chain of jobs that
+    /// each settle at once (a JS loop over an instant host call) cannot starve them.
+    pub(super) async fn flush(&self) -> Result<(), RuntimeError> {
+        // Poisoned: running jobs is pointless, and nothing needs the drive future re-woken.
+        if self.trip.is_set() {
+            return Ok(());
+        }
+        // No slice reset: the flush continues the command's own turn of JS (no host wait in
+        // between), so its jobs share the slice the command started.
+        let mut ran = 0u32;
+        loop {
+            match self.rt.execute_pending_job().await {
+                Ok(true) => {
+                    ran = ran.wrapping_add(1);
+                    if ran.is_multiple_of(FLUSH_YIELD_EVERY) {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                Ok(false) => break,
+                Err(exc) => {
+                    // `AsyncJobException` is not exported; its context is the job's context.
+                    let trip = self.trip.clone();
+                    let err = exc
+                        .0
+                        .with(move |ctx| js_error(&ctx, rquickjs::Error::Exception, &trip))
+                        .await;
+                    match err {
+                        RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
+                            return Err(err)
+                        }
+                        other => log::error!(target: "pidroid::js", "uncaught in job: {other}"),
+                    }
+                }
+            }
+        }
+        self.ctx.with(|ctx| ctx.spawn(async {})).await;
+        Ok(())
+    }
+
+    /// Flushes jobs after a command (see [`Engine::flush`]). A limit hit by the flush replaces
+    /// the command's result unless that result is itself a limit error.
+    pub(super) async fn settle<T>(&self, res: Result<T, RuntimeError>) -> Result<T, RuntimeError> {
+        let flushed = self.flush().await;
+        match flushed {
+            Err(e)
+                if !matches!(
+                    res,
+                    Err(RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted)
+                ) =>
+            {
+                Err(e)
+            }
+            _ => res,
+        }
+    }
+
+    /// Whether the heap is at or near the cap: QuickJS cannot allocate another 1/16 of it.
+    /// QuickJS's "out of memory" is a catchable `InternalError` and can also be raised inside
+    /// a job run by [`Engine::drive`], so the actor checks this around every command instead
+    /// of relying on the error reaching a command result. The check is a single probe
+    /// allocation through QuickJS's accounting (O(1)); `memory_usage()` walks the whole heap.
+    pub(super) async fn heap_at_cap(&self) -> bool {
+        let probe = (self.heap_bytes / 16).max(1);
+        self.ctx
+            .with(move |ctx| {
+                // SAFETY: we hold the runtime lock inside `with`; the probe is freed at once
+                // and never touched.
+                unsafe {
+                    let rt = qjs::JS_GetRuntime(ctx.as_raw().as_ptr());
+                    let ptr = qjs::js_malloc_rt(rt, probe as _);
+                    if ptr.is_null() {
+                        return true;
+                    }
+                    qjs::js_free_rt(rt, ptr);
+                    false
+                }
+            })
+            .await
+    }
+
+    /// Future that drives spawned JS futures (host promises, timers) between calls.
+    pub(super) fn drive(&self) -> rquickjs::runtime::DriveFuture {
+        self.rt.drive()
+    }
+
+    pub(super) async fn load_module(
+        &self,
+        name: String,
+        code: ModuleCode,
+        trust: Trust,
+    ) -> Result<(), RuntimeError> {
+        if let ModuleCode::Bytecode(bytes) = &code {
+            admit_bytecode(&name, bytes).map_err(RuntimeError::Js)?;
+        }
+        let refused = match trust {
+            Trust::Bundled => self.slice.start_trusted(),
+            Trust::Untrusted => self.slice.start(),
+        };
+        if refused {
+            return Err(RuntimeError::CpuBudgetExceeded);
+        }
+        let key = name.clone();
+        let trip = self.trip.clone();
+        let ns = self
+            .ctx
+            .async_with(async move |ctx| -> Result<Namespace, RuntimeError> {
+                let res: rquickjs::Result<Namespace> = async {
+                    let declared = match code {
+                        ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source)?,
+                        // SAFETY: `admit_bytecode` passed them (checked above).
+                        ModuleCode::Bytecode(bytes) => unsafe { Module::load(ctx.clone(), bytes)? },
+                    };
+                    let (module, done) = declared.eval()?;
+                    done.into_future::<Value>().await?;
+                    Ok(Namespace(Persistent::save(&ctx, module.namespace()?)))
+                }
+                .await;
+                res.map_err(|e| js_error(&ctx, e, &trip))
+            })
+            .await;
+        if trust == Trust::Bundled {
+            self.slice.end_trusted();
+        }
+        self.modules.borrow_mut().insert(key, ns?);
+        Ok(())
+    }
+
+    pub(super) async fn call(
+        &self,
+        module: &str,
+        export: &str,
+        args: Message,
+    ) -> Result<Message, RuntimeError> {
+        let ns = self
+            .modules
+            .borrow()
+            .get(module)
+            .cloned()
+            .ok_or_else(|| RuntimeError::Js(format!("module not loaded: {module}")))?;
+        let export = export.to_string();
+        if self.slice.start() {
+            return Err(RuntimeError::CpuBudgetExceeded);
+        }
+        let trip = self.trip.clone();
+        self.ctx
+            .async_with(async move |ctx| -> Result<Message, RuntimeError> {
+                // Capture the whole `Send` wrapper, not just its `!Send` field.
+                let ns = ns;
+                let res: rquickjs::Result<Message> = async {
+                    let ns = ns.0.restore(&ctx)?;
+                    let f: Function = ns.get(export.as_str())?;
+                    let args = decode_json(&ctx, &args.json, args.bufs)?;
+                    let args = args.into_array().ok_or_else(|| {
+                        Exception::throw_type(&ctx, "call arguments must be a JSON array")
+                    })?;
+                    let args: Vec<Value> = args.iter().collect::<rquickjs::Result<_>>()?;
+                    let ret: Value = f.call((Rest(args),))?;
+                    let ret: Value = MaybePromise::from_value(ret).into_future().await?;
+                    encode_json(&ctx, ret)
+                }
+                .await;
+                res.map_err(|e| js_error(&ctx, e, &trip))
+            })
+            .await
+    }
+
+    /// Drops module namespaces while holding the runtime lock, before the runtime goes away.
+    pub(super) async fn shutdown(&self) {
+        self.trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
+        let modules = std::mem::take(&mut *self.modules.borrow_mut());
+        let modules: Vec<Namespace> = modules.into_values().collect();
+        self.ctx.with(move |_ctx| drop(modules)).await;
+    }
+}
+
+/// The bytecode guard. QuickJS does not verify bytecode, so crafted bytes could corrupt memory:
+/// only the bytecode this crate's build script wrote is ever read, byte for byte, and only under
+/// the name it was compiled as: [`crate::bundle::BUNDLE_BYTECODE`] as `agent`, each
+/// [`crate::bundle::BUNDLE_CHUNKS`] entry under its manifest name. The name inside the bytecode is
+/// the one QuickJS registers, so loading it under another would not rename it. A refusal's text
+/// becomes the load's error.
+///
+/// Bytes it admits may be given to `Module::load`: they were written by `build.rs` with this
+/// crate's pinned rquickjs (same QuickJS source and BC_VERSION, which the reader checks), and
+/// they are `'static` because QuickJS keeps pointing into them.
+pub(super) fn admit_bytecode(name: &str, bytes: &[u8]) -> Result<(), String> {
+    use crate::bundle::{BUNDLE_BYTECODE, BUNDLE_CHUNKS};
+    let own = if name == super::AGENT_MODULE {
+        Some(BUNDLE_BYTECODE)
+    } else {
+        BUNDLE_CHUNKS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, b)| *b)
+    };
+    if own == Some(bytes) {
+        return Ok(());
+    }
+    if bytes == BUNDLE_BYTECODE {
+        Err("the agent bundle bytecode loads only as module \"agent\"".into())
+    } else if BUNDLE_CHUNKS.iter().any(|(_, b)| *b == bytes) {
+        Err("an agent chunk's bytecode loads only under its own name".into())
+    } else {
+        Err("only the embedded agent bundle bytecode can be loaded".into())
+    }
+}
+
+/// Runs a [`ModuleSource`] call for QuickJS's module hooks: import attributes are refused, a
+/// refusal throws its text as an `Error`, and a panic throws "module source failed" (the hooks
+/// are called from C, so a panic must not unwind out of them).
+fn source_call<'js, S, T>(
+    ctx: &Ctx<'js>,
+    attributes: Option<ImportAttributes<'js>>,
+    f: impl FnOnce() -> Result<S, String>,
+    then: impl FnOnce(S) -> rquickjs::Result<T>,
+) -> rquickjs::Result<T> {
+    if attributes.is_some() {
+        return Err(Exception::throw_message(
+            ctx,
+            "import attributes are not supported",
+        ));
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(out)) => then(out),
+        Ok(Err(msg)) => Err(Exception::throw_message(ctx, &msg)),
+        Err(_) => Err(Exception::throw_message(ctx, "module source failed")),
+    }
+}
+
+/// QuickJS's module-name hook over a [`ModuleSource`]. QuickJS calls it for every import, before
+/// it looks the resolved name up among the loaded modules (quickjs-ng
+/// `js_host_resolve_imported_module`).
+struct SourceResolver(Arc<dyn ModuleSource>);
+
+impl Resolver for SourceResolver {
+    fn resolve<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        source_call(ctx, attributes, || self.0.resolve(base, name), Ok)
+    }
+}
+
+/// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
+/// yet: it declares the source under that name, or reads bytecode that [`admit_bytecode`] admits
+/// under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
+/// `src/loader/bundle.rs`); QuickJS links and evaluates it.
+struct SourceLoader(Arc<dyn ModuleSource>);
+
+impl Loader for SourceLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js, Declared>> {
+        source_call(
+            ctx,
+            attributes,
+            || self.0.load(name),
+            |code| match code {
+                ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source),
+                ModuleCode::Bytecode(bytes) => {
+                    admit_bytecode(name, bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
+                    // SAFETY: `admit_bytecode` passed them.
+                    unsafe { Module::load(ctx.clone(), bytes) }
+                }
+            },
+        )
+    }
+}
+
+/// Installs `globalThis.__host` with one
+/// `(json: string, bufs?: Uint8Array[]) => Promise<[string, Uint8Array[]]>` per host function.
+/// The table has no prototype: a lookup of a missing name is `undefined`, never something
+/// (such as a getter) planted on `Object.prototype` that would run with the table as `this`.
+fn install_host<'js>(
+    ctx: &Ctx<'js>,
+    host: HashMap<String, HostFn>,
+    slice: SliceClock,
+) -> rquickjs::Result<()> {
+    let obj = Object::new(ctx.clone())?;
+    obj.set_prototype(None)?;
+    for (name, f) in host {
+        obj.set(name, host_function(ctx, f, slice.clone())?)?;
+    }
+    ctx.globals().set("__host", obj)
+}
+
+fn host_function<'js>(
+    ctx: &Ctx<'js>,
+    f: HostFn,
+    slice: SliceClock,
+) -> rquickjs::Result<Function<'js>> {
+    Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>,
+              json: String,
+              bufs: Opt<Array<'js>>|
+              -> rquickjs::Result<Promise<'js>> {
+            // Nothing runs on the host's side once the runtime is poisoned.
+            if slice.refuses_host_call() {
+                return Err(interrupted(&ctx));
+            }
+            let bufs = match bufs.0.map(|list| copy_bufs(&ctx, &list)) {
+                Some(Ok(bufs)) => bufs,
+                None => Vec::new(),
+                // Reading the list can run JS (getters), which the watchdog may have stopped.
+                Some(Err(_)) if slice.refuses_host_call() => return Err(interrupted(&ctx)),
+                // Refused before the host function runs; like its own errors, a rejection.
+                Some(Err(e)) => return rejected(&ctx, e),
+            };
+            let fut = f(Message { json, bufs });
+            let slice = slice.clone();
+            let rctx = ctx.clone();
+            Promise::wrap_future(&ctx, async move {
+                let res = fut.await;
+                // Resolving the promise hands control back to JS: a new slice starts. Past a
+                // trip, the awaiting JS gets the uncatchable interrupt instead of the result.
+                if slice.start() {
+                    return Err(interrupted(&rctx));
+                }
+                let reply = res.map_err(|msg| Exception::throw_message(&rctx, &msg))?;
+                reply_value(&rctx, reply)
+            })
+        },
+    )
+}
+
+/// A promise rejected with the exception `e` threw (or `e`'s message, for any other error).
+fn rejected<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> rquickjs::Result<Promise<'js>> {
+    let reason = if e.is_exception() {
+        ctx.catch()
+    } else {
+        Exception::from_message(ctx.clone(), &e.to_string())?.into_value()
+    };
+    let (promise, _resolve, reject) = ctx.promise()?;
+    reject.call::<_, ()>((reason,))?;
+    Ok(promise)
+}
+
+fn limit_exceeded(ctx: &Ctx<'_>, bytes: usize) -> rquickjs::Error {
+    Exception::throw_message(
+        ctx,
+        &format!(
+            "LimitExceeded: {bytes} bytes of buffers; one message carries at most {MAX_CALL_BYTES}"
+        ),
+    )
+}
+
+/// Copies the bytes of each `Uint8Array` in `list` (any other element is a `TypeError`). More
+/// than [`MAX_CALL_BUFS`] buffers, or over [`MAX_CALL_BYTES`] in total, throws `LimitExceeded`
+/// before copying (the rest).
+fn copy_bufs<'js>(ctx: &Ctx<'js>, list: &Array<'js>) -> rquickjs::Result<Vec<Vec<u8>>> {
+    // Not `Array::len`: JS sets `length` (up to 2^32 - 1), and that asserts an int. Nothing is
+    // allocated from it.
+    let count: f64 = list.as_object().get("length")?;
+    if !(0.0..=MAX_CALL_BUFS as f64).contains(&count) {
+        return Err(Exception::throw_message(
+            ctx,
+            &format!(
+                "LimitExceeded: {count} buffers; one host call carries at most {MAX_CALL_BUFS}"
+            ),
+        ));
+    }
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for i in 0..count as usize {
+        let v: Value = list.get(i)?;
+        let arr = v
+            .as_object()
+            .and_then(|o| TypedArray::<u8>::from_object(o.clone()).ok())
+            .ok_or_else(|| Exception::throw_type(ctx, "host call buffers must be Uint8Arrays"))?;
+        // SAFETY: the slice is copied before any JS runs again.
+        let bytes = unsafe { arr.as_bytes() }
+            .ok_or_else(|| Exception::throw_type(ctx, "host call buffer is detached"))?;
+        total = total.saturating_add(bytes.len());
+        if total > MAX_CALL_BYTES {
+            return Err(limit_exceeded(ctx, total));
+        }
+        out.push(bytes.to_vec());
+    }
+    Ok(out)
+}
+
+/// `[json, Uint8Array[]]` for a host reply. Each buffer is copied once into memory QuickJS
+/// allocates, so it counts against the heap cap (`TypedArray::new` would adopt the `Vec`
+/// outside it). Over [`MAX_CALL_BYTES`], throws `LimitExceeded`.
+fn reply_value<'js>(ctx: &Ctx<'js>, reply: Message) -> rquickjs::Result<Value<'js>> {
+    let total = reply.buf_bytes();
+    if total > MAX_CALL_BYTES {
+        return Err(limit_exceeded(ctx, total));
+    }
+    let bufs = Array::new(ctx.clone())?;
+    for (i, b) in reply.bufs.into_iter().enumerate() {
+        bufs.set(i, TypedArray::<u8>::new_copy(ctx.clone(), b)?)?;
+    }
+    let out = Array::new(ctx.clone())?;
+    out.set(0, reply.json)?;
+    out.set(1, bufs)?;
+    Ok(out.into_value())
+}
+
+/// `JSON.parse` with a reviver that turns `$buf` / `$bigint` tags into `Uint8Array` (a copy of
+/// `bufs[i]`, each index taken at most once) / `bigint`.
+fn decode_json<'js>(
+    ctx: &Ctx<'js>,
+    text: &str,
+    bufs: Vec<Vec<u8>>,
+) -> rquickjs::Result<Value<'js>> {
+    let slots = Mutex::new(bufs.into_iter().map(Some).collect::<Vec<_>>());
+    let reviver = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, _key: Value<'js>, v: Value<'js>| revive(&ctx, v, &slots),
+    )?;
+    let parse: Function = ctx.globals().get::<_, Object>("JSON")?.get("parse")?;
+    parse.call((text, reviver))
+}
+
+fn revive<'js>(
+    ctx: &Ctx<'js>,
+    v: Value<'js>,
+    slots: &Mutex<Vec<Option<Vec<u8>>>>,
+) -> rquickjs::Result<Value<'js>> {
+    let Some(obj) = v.as_object().filter(|_| !v.is_array()) else {
+        return Ok(v);
+    };
+    let keys: Vec<String> = obj.keys().collect::<rquickjs::Result<_>>()?;
+    let [key] = keys.as_slice() else {
+        return Ok(v);
+    };
+    let inner: Value = obj.get(key.as_str())?;
+    match key.as_str() {
+        BUF_TAG => {
+            let index = inner
+                .as_number()
+                .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n < usize::MAX as f64)
+                .map(|n| n as usize);
+            let bytes = index.and_then(|i| {
+                let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                slots.get_mut(i)?.take()
+            });
+            match bytes {
+                Some(b) => Ok(TypedArray::<u8>::new_copy(ctx.clone(), b)?.into_value()),
+                None => Ok(v),
+            }
+        }
+        BIGINT_TAG if inner.is_string() => {
+            ctx.globals().get::<_, Function>("BigInt")?.call((inner,))
+        }
+        _ => Ok(v),
+    }
+}
+
+/// `JSON.stringify` with a replacer that turns `bigint` into a tag and each `Uint8Array` /
+/// `ArrayBuffer` into a `$buf` tag whose bytes it attaches. A top-level `undefined` encodes as
+/// `null`.
+fn encode_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Message> {
+    let bufs = Arc::new(Mutex::new(Attached::default()));
+    let attached = bufs.clone();
+    let replacer = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>,
+              holder: This<Value<'js>>,
+              key: String,
+              v: Value<'js>|
+              -> rquickjs::Result<Value<'js>> {
+            // Like boundary.ts: inspect the raw value, before any toJSON conversion.
+            let raw: Value = match holder.0.as_object() {
+                Some(h) => h.get(key.as_str())?,
+                None => v.clone(),
+            };
+            replace(&ctx, raw, v, &attached)
+        },
+    )?;
+    let json = match ctx.json_stringify_replacer(value, replacer)? {
+        Some(s) => s.to_string()?,
+        None => "null".to_string(),
+    };
+    let bufs = std::mem::take(&mut bufs.lock().unwrap_or_else(|e| e.into_inner()).bufs);
+    Ok(Message { json, bufs })
+}
+
+/// The buffers [`encode_json`] has attached, and their total size.
+#[derive(Default)]
+struct Attached {
+    bufs: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+/// Each reference to a buffer is attached (copied) on its own, so the running total of
+/// `attached` is checked before every copy: over [`MAX_CALL_BYTES`] throws `LimitExceeded`.
+fn replace<'js>(
+    ctx: &Ctx<'js>,
+    raw: Value<'js>,
+    v: Value<'js>,
+    attached: &Mutex<Attached>,
+) -> rquickjs::Result<Value<'js>> {
+    if raw.type_of() == rquickjs::Type::BigInt {
+        let text = Coerced::<String>::from_js(ctx, raw)?.0;
+        let o = Object::new(ctx.clone())?;
+        o.set(BIGINT_TAG, text)?;
+        return Ok(o.into_value());
+    }
+    let Some(obj) = raw.as_object() else {
+        return Ok(v);
+    };
+    let mut attached = attached.lock().unwrap_or_else(|e| e.into_inner());
+    let mut attach = |bytes: &[u8]| -> rquickjs::Result<usize> {
+        let total = attached.bytes.saturating_add(bytes.len());
+        if total > MAX_CALL_BYTES {
+            return Err(limit_exceeded(ctx, total));
+        }
+        attached.bytes = total;
+        attached.bufs.push(bytes.to_vec());
+        Ok(attached.bufs.len() - 1)
+    };
+    // SAFETY (both arms): the slice is copied before any JS runs again.
+    let index = if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
+        attach(unsafe { arr.as_bytes() }.unwrap_or_default())?
+    // `ArrayBuffer::from_object` on anything else leaves QuickJS's "ArrayBuffer object expected"
+    // TypeError pending (it calls `JS_GetArrayBuffer`), which the next caught error would then
+    // report instead of its own: check the class first.
+    // SAFETY: `obj` is a live value of this context; this only reads its class.
+    } else if let Some(buf) = unsafe { qjs::JS_IsArrayBuffer(obj.as_raw()) }
+        .then(|| rquickjs::ArrayBuffer::from_object(obj.clone()))
+        .flatten()
+    {
+        attach(unsafe { buf.as_bytes() }.unwrap_or_default())?
+    } else {
+        return Ok(v);
+    };
+    drop(attached);
+    let o = Object::new(ctx.clone())?;
+    o.set(BUF_TAG, index)?;
+    Ok(o.into_value())
+}
+
+/// Throws QuickJS's `InternalError: interrupted`, marked uncatchable as the interrupt handler's
+/// own is: `try`/`catch` and `finally` in the JS it unwinds through do not run, and the
+/// command reports it as [`RuntimeError::CpuBudgetExceeded`].
+fn interrupted(ctx: &Ctx<'_>) -> rquickjs::Error {
+    let _ = Exception::throw_internal(ctx, "interrupted");
+    let exc = ctx.catch();
+    // SAFETY: `exc` is a live value of this context; this only sets a flag on the object.
+    unsafe { qjs::JS_SetUncatchableError(ctx.as_raw().as_ptr(), exc.as_raw()) };
+    ctx.throw(exc)
+}
+
+/// The message of QuickJS's `InternalError` for an allocation over the memory limit.
+const OUT_OF_MEMORY: &str = "out of memory";
+
+/// Converts an rquickjs error into a [`RuntimeError`], taking the pending exception if any.
+///
+/// Limits are classified by state, never by text JS controls: an uncatchable exception (only
+/// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`, except
+/// that an interrupt of a runtime poisoned otherwise (shut down) is `Poisoned`. An
+/// out-of-memory `InternalError` object is `HeapExhausted`; JS could construct a lookalike,
+/// but that only poisons its own runtime, as exhausting the heap itself would. So is a `null`
+/// exception once the heap cap has refused an allocation: QuickJS throws `null` when it cannot
+/// allocate its "out of memory" error (`throw null` after a refusal poisons only its own
+/// runtime too). Everything else is `Js`, with the exception's text.
+fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError {
+    if matches!(e, rquickjs::Error::Allocation) {
+        return RuntimeError::HeapExhausted;
+    }
+    if !e.is_exception() {
+        return RuntimeError::Js(e.to_string());
+    }
+    let exc = ctx.catch();
+    // SAFETY: `exc` is a live value of this context; this only reads a flag on the object.
+    let uncatchable = unsafe { qjs::JS_IsUncatchableError(exc.as_raw()) };
+    // Poisoned by something else than the watchdog (`RuntimeHandle::shutdown`, a heap trip):
+    // the interrupt that stopped this JS is no CPU limit.
+    if uncatchable && trip.is_set() && !trip.cpu_cause() {
+        return RuntimeError::Poisoned;
+    }
+    if uncatchable || trip.cpu_cause() {
+        return RuntimeError::CpuBudgetExceeded;
+    }
+    let oom = exc
+        .as_object()
+        .and_then(|o| Exception::from_object(o.clone()))
+        .is_some_and(|x| x.message().as_deref() == Some(OUT_OF_MEMORY));
+    if oom || (exc.is_null() && trip.heap_refusals() > 0) {
+        return RuntimeError::HeapExhausted;
+    }
+    let text = match Coerced::<String>::from_js(ctx, exc) {
+        Ok(s) => s.0,
+        Err(_) => "<unprintable exception>".to_string(),
+    };
+    RuntimeError::Js(text)
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A walk re-entered on its thread (an allocation refused while the first one copies a
+    /// name) returns `None` at once, touching no context; the guard clears on the way out.
+    #[test]
+    fn ext_on_stack_is_not_reentered() {
+        let trip = Tripwire::default();
+        // Never dereferenced: the re-entered walk returns before reading it.
+        trip.ctx
+            .store(std::ptr::NonNull::dangling().as_ptr(), Ordering::Relaxed);
+        {
+            let _outer = Walking::enter().unwrap();
+            assert!(Walking::enter().is_none());
+            assert_eq!(trip.ext_on_stack(), None);
+        }
+        trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
+        assert!(Walking::enter().is_some(), "cleared after the walk");
+        assert_eq!(trip.ext_on_stack(), None);
+    }
+}

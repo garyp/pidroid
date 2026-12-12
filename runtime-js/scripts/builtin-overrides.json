@@ -1,0 +1,16 @@
+{
+  "amazon-bedrock": { "skip": "account settings in a later phase" },
+  "anthropic": { "keyHint": "console.anthropic.com", "env": "ANTHROPIC_API_KEY" },
+  "azure": { "skip": "account settings in a later phase" },
+  "cloudflare-workers-ai": { "skip": "account settings in a later phase" },
+  "github-copilot": { "skip": "sign-in flow in Phase 2j" },
+  "google": { "keyHint": "aistudio.google.com" },
+  "google-vertex": { "skip": "account settings in a later phase" },
+  "groq": { "keyHint": "console.groq.com" },
+  "mistral": { "keyHint": "console.mistral.ai" },
+  "openai": { "keyHint": "platform.openai.com", "oauth": ["CHATGPT"] },
+  "openai-codex": { "skip": "sign-in flow in Phase 2j" },
+  "openrouter": { "keyHint": "openrouter.ai/keys", "oauth": ["OPENROUTER_OAUTH"] },
+  "radius": { "skip": "sign-in flow in Phase 2j" },
+  "xai": { "keyHint": "console.x.ai" }
+}

@@ -1,0 +1,1077 @@
+//! Encrypted export and validated restore (spec §7.4; Global Constraints, "Export format").
+//!
+//! An export is an `age` passphrase (scrypt) file around a `tar` archive:
+//!
+//! ```text
+//! manifest.json        {"format":2,"createdMs":…,"pidroidCore":"<crate version>",
+//!                       "durable":"<Pi Durable version that last opened harness.db>"}
+//!                      (`durable` optional: absent when the data directory had no stamp)
+//! db/**.db             a backup-API snapshot of every facade database
+//! policy/policy.db     a backup-API snapshot of the policy database
+//! vfs/files/**         regular files and directories; symlinks are skipped
+//! vfs/extensions/**
+//! vfs/inbox/**         the attachments, `inbox/attachments/<conversation id>/…` (format 2)
+//! config/instructions.md   the user's instructions, when set (at most 32 KiB)
+//! config/skills.json       the skills' review record, when any (at most 1 MiB; crate::skills)
+//! config/mcp.json          the MCP servers, when any (at most 2 MiB; crate::mcp); their
+//!                          tokens are secrets, so a restored server needs its token again,
+//!                          and their read-only auto-allow is not restored
+//! config/providers.json    the custom providers, when any (at most 256 KiB;
+//!                          crate::providers::custom); their keys are secrets, so a restored
+//!                          provider that takes a key needs it again
+//! ```
+//!
+//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
+//! Attachments are part of backups (owner 2026-11-28, plan 2a Task 0): format 2 added
+//! `vfs/inbox`, and a format 1 archive is refused (no migration before release).
+//!
+//! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
+//! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
+//! files and directories under the allowed roots, opens every database read-only in defensive
+//! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
+//! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
+//! within the pin limits), keeps only `always` grants (but none under `/fs/shared`
+//! grant: the trees are install state) and drops pending or
+//! undelivered approvals and pending extension proposals (installed versions keep their pins,
+//! checked against the restored files at each load). Only then does it swap the directories in
+//! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before
+//! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files) and
+//! `backups/` (the pre-update copy of the replaced data, [`crate::backup`]). The restored `db/`
+//! gets the archive's Durable stamp and a restored-export marker. `keys/` and `backups/` are
+//! never exported; `keys/` is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
+//! UI can show the grants a restore would bring back before the user confirms. Both hash the
+//! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
+//! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
+//! inspection is refused.
+
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use age::secrecy::SecretString;
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use walkdir::WalkDir;
+
+use crate::broker::capability::Defaults;
+use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
+use crate::datadir::{
+    roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX, EXT_STAGING,
+    INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, MCP_CONFIG, PROVIDERS_CONFIG, REPLACED, REPLACED_DONE,
+    RESTORE_STAGING, SKILLS_RECORD, SWAPPED,
+};
+use crate::mcp::config::MAX_CONFIG_BYTES;
+use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
+use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
+use crate::skills::MAX_RECORD_BYTES;
+
+/// The archive format this build writes and restores.
+pub const FORMAT: u64 = 2;
+const MANIFEST: &str = "manifest.json";
+const POLICY_DB: &str = "policy/policy.db";
+const SURFACES_DB: &str = "db/surfaces.db";
+/// The VFS mounts that are exported.
+const VFS_EXPORTED: [&str; 3] = ["vfs/files", "vfs/extensions", "vfs/inbox"];
+/// How long a snapshot waits between tries while its database is busy.
+const BUSY_PAUSE: Duration = Duration::from_millis(20);
+/// How long a snapshot keeps retrying a busy database before the export fails.
+const BUSY_DEADLINE: Duration = Duration::from_secs(30);
+/// The scrypt work factor (`log2 N`) every export uses: N = 2^18, 256 MiB, about a second.
+/// Fixed rather than age's per-machine calibration, so an export always stays within
+/// [`MAX_WORK_FACTOR`] and the user's own backup is never refused.
+const EXPORT_WORK_FACTOR: u8 = 18;
+/// The largest work factor a restore accepts: N = 2^20, 1 GiB and a few seconds. It bounds what
+/// a crafted archive can cost (age's own cap is its calibration + 4, about 16 s and up to 16×
+/// the memory).
+const MAX_WORK_FACTOR: u8 = 20;
+const _: () = assert!(EXPORT_WORK_FACTOR <= MAX_WORK_FACTOR);
+
+/// Test-only override of [`EXPORT_WORK_FACTOR`]; 0 keeps it.
+static TEST_WORK_FACTOR: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportSummary {
+    /// The databases in the archive (`db/harness.db`, `policy/policy.db`, …).
+    pub databases: Vec<String>,
+    /// Regular files under `vfs/files`, `vfs/extensions` and `vfs/inbox`.
+    pub files: u64,
+    /// Size of the archive written.
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestoreSummary {
+    pub databases: Vec<String>,
+    pub files: u64,
+    /// The `always` grants the restore brings back (none under `/fs/shared`); every other
+    /// grant is dropped. Pin checks
+    /// arrive with pins (Phase 2).
+    pub grants_restored: Vec<Grant>,
+    /// Lowercase hex SHA-256 of every byte of the archive file that was read (all of it).
+    pub digest: String,
+    /// The installed extension versions the restore brings back, by name then install order
+    /// (plan 2a ruling M4: the confirmation lists them, so the user sees extension code coming
+    /// back). Each row was checked ([`crate::ext::store::check_row`]): name and version are
+    /// valid, so plain text.
+    pub extensions: Vec<RestoredExtension>,
+    /// The Pi Durable version that last opened the archive's `harness.db` (its manifest's
+    /// `durable`, when valid): [`restore`] writes it as the restored data's stamp.
+    pub durable: Option<String>,
+}
+
+/// One installed extension version in a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredExtension {
+    pub name: String,
+    pub version: String,
+    /// It is the name's active version (it loads after the restore); otherwise it is off.
+    pub active: bool,
+}
+
+/// The trusted UI's "replace all data" answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreConfirm {
+    /// The [`RestoreSummary::digest`] of the inspection the user saw. [`restore`] refuses an
+    /// archive whose bytes no longer have it ([`ExportError::ArchiveChanged`]).
+    Digest(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error("data directory is locked")]
+    Locked,
+    #[error("wrong passphrase")]
+    BadPassphrase,
+    #[error("corrupt archive: {0}")]
+    Corrupt(String),
+    #[error("unsafe archive: {0}")]
+    UnsafeArchive(String),
+    #[error("archive format {0}, but this build reads only format {FORMAT}")]
+    UnsupportedFormat(u32),
+    #[error("io: {0}")]
+    Io(String),
+    #[error("the archive changed after it was checked")]
+    ArchiveChanged,
+    /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
+    #[error("the archive's data was saved by Pi Durable {0}, newer than this build's")]
+    NewerDurable(String),
+}
+
+impl ExportError {
+    /// The error as the trusted UI shows it to the user (the `Display` text is for logs).
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Locked => "PiDroid is still using its data. Close it and try again.".into(),
+            Self::BadPassphrase => "The passphrase is wrong.".into(),
+            Self::Corrupt(_) => "This file is not a PiDroid backup, or it is damaged.".into(),
+            Self::UnsafeArchive(_) => {
+                "This backup contains entries PiDroid will not restore.".into()
+            }
+            Self::UnsupportedFormat(n) => {
+                format!("This backup was made by a different version of PiDroid (format {n}).")
+            }
+            Self::Io(e) => format!("The file could not be read or written ({e})."),
+            Self::ArchiveChanged => {
+                "The backup file changed after it was checked. Check it again.".into()
+            }
+            Self::NewerDurable(_) => {
+                "This backup was made by a newer version of PiDroid. Update PiDroid, then \
+                 restore it."
+                    .into()
+            }
+        }
+    }
+}
+
+impl From<DataDirError> for ExportError {
+    fn from(e: DataDirError) -> Self {
+        match e {
+            DataDirError::Locked => Self::Locked,
+            DataDirError::Io(e) => Self::Io(e),
+        }
+    }
+}
+
+fn io_err(what: &Path) -> impl Fn(io::Error) -> ExportError + '_ {
+    move |e| ExportError::Io(format!("{}: {e}", what.display()))
+}
+
+fn corrupt(e: impl std::fmt::Display) -> ExportError {
+    ExportError::Corrupt(e.to_string())
+}
+
+/// An error reading the decrypted stream: bad or missing data is a corrupt archive, anything
+/// else (a full disk, say) is I/O.
+fn read_err(e: io::Error) -> ExportError {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => corrupt(e),
+        _ => ExportError::Io(e.to_string()),
+    }
+}
+
+fn age_err(e: age::DecryptError) -> ExportError {
+    match e {
+        age::DecryptError::DecryptionFailed | age::DecryptError::KeyDecryptionFailed => {
+            ExportError::BadPassphrase
+        }
+        age::DecryptError::NoMatchingKeys => corrupt("not a passphrase-encrypted archive"),
+        age::DecryptError::Io(e) => read_err(e),
+        e => corrupt(e),
+    }
+}
+
+/// Removes a directory when dropped (unless disarmed). For restore's fixed-name staging
+/// directory, which must survive a test-hook stop; random-named ones use `tempfile`.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// Test-only: export with scrypt work factor `2^log_n` (`None`: [`EXPORT_WORK_FACTOR`]), so
+/// tests stay fast. Process-wide.
+#[cfg(feature = "test-hooks")]
+pub fn debug_set_work_factor(log_n: Option<u8>) {
+    TEST_WORK_FACTOR.store(log_n.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Exports the data directory `root`, taking its lock (it fails with [`ExportError::Locked`]
+/// while an agent runs there; use [`Agent::export`](crate::agent::Agent::export) then).
+pub fn export_dir(root: &Path, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError> {
+    let dir = Arc::new(DataDir::open(root.to_path_buf())?);
+    // Opening creates policy.db in a fresh directory, so there is always one to export.
+    let policy =
+        PolicyStore::in_data_dir(dir.clone()).map_err(|e| ExportError::Io(e.to_string()))?;
+    let summary = export_locked(&dir, out, passphrase)?;
+    record_export(&policy);
+    Ok(summary)
+}
+
+pub(crate) fn record_export(policy: &PolicyStore) {
+    policy.record(AuditEvent {
+        ext: None,
+        kind: AuditKind::Export,
+    });
+}
+
+/// Writes the archive of the open data directory `dir` to `out`. Databases are copied with the
+/// SQLite backup API, so the agent may keep writing meanwhile. On failure `out` is removed.
+pub(crate) fn export_locked(
+    dir: &DataDir,
+    out: &Path,
+    passphrase: &str,
+) -> Result<ExportSummary, ExportError> {
+    // `.export-<random>`, created 0700; removed when `snapshots` drops.
+    let snapshots = private_dir(EXPORT_STAGING_PREFIX)
+        .tempdir_in(dir.root())
+        .map_err(|e| ExportError::Io(format!("creating the export staging directory: {e}")))?;
+    let res = write_archive(dir, snapshots.path(), out, passphrase);
+    if res.is_err() {
+        let _ = std::fs::remove_file(out);
+    }
+    res
+}
+
+fn write_archive(
+    dir: &DataDir,
+    snapshots: &Path,
+    out: &Path,
+    passphrase: &str,
+) -> Result<ExportSummary, ExportError> {
+    let root = dir.root();
+    // Snapshot every database first, then write the archive from the snapshots.
+    let mut databases = vec![];
+    let restore_leftover = format!("db/{}", crate::backup::RESTORE_PREFIX);
+    walk(&root.join("db"), "db", &mut |_, rel, is_dir| {
+        // A crashed restore's staging copy is never part of the user's data.
+        if !is_dir && rel.ends_with(".db") && !rel.starts_with(&restore_leftover) {
+            databases.push(rel.to_string());
+        }
+        Ok(())
+    })?;
+    databases.push(POLICY_DB.to_string());
+    for rel in &databases {
+        let dst = snapshots.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(io_err(parent))?;
+        }
+        snapshot_db(&root.join(rel), &dst)
+            .map_err(|e| ExportError::Io(format!("snapshot of {rel}: {e}")))?;
+    }
+
+    let file = File::create(out).map_err(io_err(out))?;
+    let mut recipient = age::scrypt::Recipient::new(SecretString::from(passphrase.to_owned()));
+    recipient.set_work_factor(match TEST_WORK_FACTOR.load(Ordering::Relaxed) {
+        0 => EXPORT_WORK_FACTOR,
+        log_n => log_n,
+    });
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(|e| ExportError::Io(e.to_string()))?;
+    let stream = encryptor
+        .wrap_output(BufWriter::new(file))
+        .map_err(io_err(out))?;
+    let mut tar = tar::Builder::new(stream);
+    tar.follow_symlinks(false);
+    let tar_err = io_err(out);
+
+    let created_ms = SystemClock.now_ms();
+    let mut manifest = json!({
+        "format": FORMAT,
+        "createdMs": created_ms,
+        "pidroidCore": env!("CARGO_PKG_VERSION"),
+    });
+    // The Durable version that last opened `harness.db` (its stamp), so a restore knows how old
+    // the archive's database is (crate::backup). An optional field: format 2 still.
+    if let Some(durable) = crate::backup::current_stamp(&root.join("db")) {
+        manifest["durable"] = Value::String(durable);
+    }
+    let manifest = manifest.to_string();
+    append(
+        &mut tar,
+        MANIFEST,
+        Some((manifest.as_bytes(), manifest.len() as u64)),
+    )
+    .map_err(&tar_err)?;
+    for rel in &databases {
+        let path = snapshots.join(rel);
+        let f = File::open(&path).map_err(io_err(&path))?;
+        let len = f.metadata().map_err(io_err(&path))?.len();
+        append(&mut tar, rel, Some((f, len))).map_err(&tar_err)?;
+    }
+    let mut files = 0;
+    for mount in VFS_EXPORTED {
+        append(&mut tar, mount, None::<(&[u8], u64)>).map_err(&tar_err)?;
+        walk(&root.join(mount), mount, &mut |path, rel, is_dir| {
+            if is_dir {
+                return append(&mut tar, rel, None::<(&[u8], u64)>).map_err(&tar_err);
+            }
+            let f = File::open(path).map_err(io_err(path))?;
+            let len = f.metadata().map_err(io_err(path))?.len();
+            files += 1;
+            append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
+        })?;
+    }
+    // The user's instructions: replaced atomically, so the file read is one whole version. One
+    // over the cap (changed outside PiDroid) is exported cut, as the agent sees it and as a
+    // restore accepts it.
+    let path = root.join(INSTRUCTIONS);
+    let mut config = vec![];
+    match exported_instructions(&path) {
+        Ok(Some(bytes)) => config.push((INSTRUCTIONS, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    // The skills' review record, as the pins in `policy.db` are (plan 2d F3): also replaced
+    // atomically. One over the cap (changed outside PiDroid) is left out: its skills then
+    // restore as Needs review.
+    let path = root.join(SKILLS_RECORD);
+    match exported_record(&path, MAX_RECORD_BYTES) {
+        Ok(Some(bytes)) => config.push((SKILLS_RECORD, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    // The MCP servers (plan 2e decision 1), replaced atomically too; their tokens are secrets
+    // and stay behind. One over the cap (changed outside PiDroid) is left out.
+    let path = root.join(MCP_CONFIG);
+    match exported_record(&path, MAX_CONFIG_BYTES) {
+        Ok(Some(bytes)) => config.push((MCP_CONFIG, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    // The custom providers, as the MCP servers: their keys are secrets and stay behind.
+    let path = root.join(PROVIDERS_CONFIG);
+    match exported_record(&path, MAX_PROVIDERS_BYTES) {
+        Ok(Some(bytes)) => config.push((PROVIDERS_CONFIG, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    if !config.is_empty() {
+        append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
+    }
+    for (rel, bytes) in config {
+        let len = bytes.len() as u64;
+        append(&mut tar, rel, Some((&bytes[..], len))).map_err(&tar_err)?;
+    }
+    let stream = tar.into_inner().map_err(&tar_err)?;
+    let mut writer = stream.finish().map_err(&tar_err)?;
+    writer.flush().map_err(&tar_err)?;
+    let file = writer.into_inner().map_err(|e| tar_err(e.into_error()))?;
+    file.sync_all().map_err(&tar_err)?;
+    let bytes = file.metadata().map_err(&tar_err)?.len();
+    Ok(ExportSummary {
+        databases,
+        files,
+        bytes,
+    })
+}
+
+/// The bytes to archive for the instructions file at `path`: `None` when it is absent, the
+/// file as is up to [`MAX_INSTRUCTIONS_BYTES`], or else its text (invalid UTF-8 replaced) cut
+/// on a character boundary to at most that many bytes, with a warning logged.
+fn exported_instructions(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    f.take(2 * MAX_INSTRUCTIONS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() <= MAX_INSTRUCTIONS_BYTES {
+        return Ok(Some(bytes));
+    }
+    log::warn!(
+        target: "pidroid::export",
+        "instructions over the cap (at least {} bytes) exported cut to 32 KiB",
+        bytes.len()
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    let mut end = MAX_INSTRUCTIONS_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(Some(text.as_bytes()[..end].to_vec()))
+}
+
+/// The bytes to archive for the config record at `path` (the skills' record, the MCP servers,
+/// the custom providers): `None` when it is absent or over `max` bytes (a warning logged).
+fn exported_record(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    f.take(max as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max {
+        log::warn!(
+            target: "pidroid::export",
+            "{} is over {max} bytes; not exported",
+            path.display()
+        );
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+/// Appends a directory (`data` is `None`) or a regular file of exactly `len` bytes, with fixed
+/// modes and no timestamps. A file that shrinks while it is read is padded with zeros and one
+/// that grows is cut at `len`, so the archive stays well formed.
+fn append<W: Write, R: Read>(
+    tar: &mut tar::Builder<W>,
+    rel: &str,
+    data: Option<(R, u64)>,
+) -> io::Result<()> {
+    let mut h = tar::Header::new_gnu();
+    h.set_mtime(0);
+    match data {
+        None => {
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_mode(0o755);
+            h.set_size(0);
+            tar.append_data(&mut h, rel, io::empty())
+        }
+        Some((r, len)) => {
+            h.set_entry_type(tar::EntryType::Regular);
+            h.set_mode(0o644);
+            h.set_size(len);
+            tar.append_data(&mut h, rel, r.take(len).chain(io::repeat(0)).take(len))
+        }
+    }
+}
+
+/// Calls `f(path, rel, is_dir)` for every directory and regular file below `dir` (whose
+/// archive path is `rel`), parents first, in name order. Symlinks below `dir` are never
+/// followed (entry types come from `lstat`) and, like other file types, are skipped; a missing
+/// `dir` holds nothing.
+fn walk(
+    dir: &Path,
+    rel: &str,
+    f: &mut dyn FnMut(&Path, &str, bool) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    let mut entries = WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(false)
+        .sort_by_file_name()
+        .into_iter();
+    while let Some(e) = entries.next() {
+        let e = match e {
+            Ok(e) => e,
+            Err(e)
+                if e.depth() == 0
+                    && e.io_error().map(io::Error::kind) == Some(io::ErrorKind::NotFound) =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(walk_err(dir, e)),
+        };
+        let path = e.path();
+        let t = e.file_type();
+        // Names below `dir` were each checked on the way down, so only the last can fail.
+        let Some(sub) = path.strip_prefix(dir).ok().and_then(Path::to_str) else {
+            log::warn!(target: "pidroid::export", "skipping non-UTF-8 name {path:?}");
+            if t.is_dir() {
+                entries.skip_current_dir();
+            }
+            continue;
+        };
+        let child = format!("{rel}/{sub}");
+        if t.is_dir() {
+            f(path, &child, true)?;
+        } else if t.is_file() {
+            f(path, &child, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// A walk error as [`ExportError::Io`], naming the path it concerns.
+fn walk_err(dir: &Path, e: walkdir::Error) -> ExportError {
+    let path = e.path().unwrap_or(dir).to_path_buf();
+    let e = e
+        .into_io_error()
+        .unwrap_or_else(|| io::Error::other("filesystem loop"));
+    ExportError::Io(format!("{}: {e}", path.display()))
+}
+
+/// Copies the database at `src` to a new file `dst` in one backup step (a consistent snapshot,
+/// even while another connection writes), in rollback-journal mode.
+pub(crate) fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    let from = Connection::open_with_flags(
+        src,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(e)?;
+    let mut to = Connection::open(dst).map_err(e)?;
+    {
+        let backup = Backup::new(&from, &mut to).map_err(e)?;
+        let deadline = std::time::Instant::now() + BUSY_DEADLINE;
+        while backup.step(-1).map_err(e)? != StepResult::Done {
+            if std::time::Instant::now() > deadline {
+                return Err(format!("still busy after {BUSY_DEADLINE:?}"));
+            }
+            std::thread::sleep(BUSY_PAUSE);
+        }
+    }
+    // The copy holds the source's schema; nothing in it may run with trust.
+    to.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(e)?;
+    to.execute_batch("PRAGMA trusted_schema=OFF").map_err(e)?;
+    to.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+        .map_err(e)?;
+    Ok(())
+}
+
+/// Checks `archive` as [`restore`] would and returns what it would restore, changing nothing.
+/// It unpacks into a private (0700) temporary directory in the OS temp dir ([`private_staging`]),
+/// removed before it returns; never beside the archive, where others could read the decrypted
+/// data.
+pub fn inspect_archive(archive: &Path, passphrase: &str) -> Result<RestoreSummary, ExportError> {
+    let staging = private_staging()?;
+    let (summary, policy) = stage(archive, passphrase, staging.path())?;
+    drop(policy);
+    Ok(summary)
+}
+
+/// A fresh directory only its owner can enter (0700), so every file staged in it is private
+/// whatever mode the archive gives it. Removed when dropped.
+fn private_staging() -> Result<tempfile::TempDir, ExportError> {
+    private_dir("pidroid-inspect-")
+        .tempdir()
+        .map_err(|e| ExportError::Io(format!("creating a private staging directory: {e}")))
+}
+
+/// A builder for a directory named `<prefix><random>` that is created with mode 0700 in the
+/// `mkdir` call itself, so there is no moment when others could open it.
+fn private_dir(prefix: &str) -> tempfile::Builder<'_, 'static> {
+    let mut b = tempfile::Builder::new();
+    b.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    b
+}
+
+/// Replaces the data in `root` with `archive`'s, after checking it (see the module docs).
+/// Takes the lock: fails with [`ExportError::Locked`] while an agent runs there. Any failure
+/// leaves the data as it was; `keys/` is never touched. `vfs/inbox` is replaced by the
+/// archive's; `vfs/workspace` is emptied.
+pub fn restore(
+    root: &Path,
+    archive: &Path,
+    passphrase: &str,
+    confirm: RestoreConfirm,
+) -> Result<RestoreSummary, ExportError> {
+    restore_inner(root, archive, passphrase, &confirm, None)
+}
+
+/// Test-only: [`restore`] that stops, as a crash would, right after its `moves`-th directory
+/// move, leaving `.replaced` and `.restore-staging` for the next [`DataDir::open`] to roll back.
+#[cfg(feature = "test-hooks")]
+pub fn debug_restore_interrupted(
+    root: &Path,
+    archive: &Path,
+    passphrase: &str,
+    confirm: RestoreConfirm,
+    moves: usize,
+) -> Result<RestoreSummary, ExportError> {
+    restore_inner(root, archive, passphrase, &confirm, Some(moves))
+}
+
+fn restore_inner(
+    root: &Path,
+    archive: &Path,
+    passphrase: &str,
+    confirm: &RestoreConfirm,
+    stop_after: Option<usize>,
+) -> Result<RestoreSummary, ExportError> {
+    // 1. The lock (opening also rolls back an interrupted restore).
+    let _dir = DataDir::open(root.to_path_buf())?;
+    let staging = root.join(RESTORE_STAGING);
+    let mut cleanup = RemoveOnDrop(Some(staging.clone()));
+    // 2, 3. Unpack and check.
+    let (summary, policy) = stage(archive, passphrase, &staging)?;
+    // The bytes just unpacked and checked must be the ones the user saw inspected; on a
+    // mismatch `cleanup` removes the staging directory and nothing was moved.
+    let RestoreConfirm::Digest(confirmed) = confirm;
+    if summary.digest != *confirmed {
+        return Err(ExportError::ArchiveChanged);
+    }
+    policy
+        .try_record(&AuditEvent {
+            ext: None,
+            kind: AuditKind::Restore {
+                grants_restored: u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+            },
+        })
+        .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
+    drop(policy);
+    for rel in SWAPPED {
+        let d = staging.join(rel);
+        std::fs::create_dir_all(&d).map_err(io_err(&d))?;
+    }
+    // The restored `harness.db` keeps the exporting install's stamp, marked as restored: the
+    // next start backs up nothing (the archive is the copy) and refuses nothing older
+    // (crate::backup).
+    let staged_db = staging.join("db");
+    if let Some(durable) = &summary.durable {
+        crate::backup::write_stamp(
+            &staged_db,
+            &crate::backup::OpenedBy {
+                durable: durable.clone(),
+            },
+        )
+        .map_err(io_err(&staged_db))?;
+    }
+    let marker = staged_db.join(crate::backup::RESTORED_MARKER);
+    File::create(&marker).map_err(io_err(&marker))?;
+    // Everything staged reaches the disk before the swap points the data directory at it.
+    sync_tree(&staging).map_err(io_err(&staging))?;
+    // 4. Swap: each live directory to `.replaced`, then the staged one in.
+    let replaced = root.join(REPLACED);
+    let mut moves = 0;
+    let swapped = (|| -> io::Result<bool> {
+        std::fs::create_dir_all(replaced.join("vfs"))?;
+        for rel in SWAPPED {
+            for (from, to) in [
+                (root.join(rel), replaced.join(rel)),
+                (staging.join(rel), root.join(rel)),
+            ] {
+                std::fs::rename(from, to)?;
+                moves += 1;
+                if stop_after == Some(moves) {
+                    return Ok(false);
+                }
+            }
+        }
+        sync_dir(root)?;
+        sync_dir(&root.join("vfs"))?;
+        Ok(true)
+    })();
+    match swapped {
+        Ok(true) => {}
+        Ok(false) => {
+            cleanup.0 = None;
+            return Err(ExportError::Io("restore stopped by test hook".into()));
+        }
+        Err(e) => {
+            let rollback = roll_back_restore(root);
+            return Err(ExportError::Io(format!(
+                "moving the restored data in: {e} (rollback: {rollback:?})"
+            )));
+        }
+    }
+    // 5. Commit (one rename), then delete what was replaced.
+    let done = root.join(REPLACED_DONE);
+    std::fs::rename(&replaced, &done).map_err(io_err(&replaced))?;
+    sync_dir(root).map_err(io_err(root))?;
+    let _ = std::fs::remove_dir_all(&done);
+    // The live proposals' rows were replaced by the archive's (none, see `stage`): their
+    // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
+    let ext_staging = root.join(EXT_STAGING);
+    let _ = std::fs::remove_dir_all(&ext_staging);
+    let _ = std::fs::create_dir_all(&ext_staging);
+    // The pre-update copy was of the data just replaced: it goes too.
+    let _ = std::fs::remove_dir_all(crate::backup::backups_dir(root));
+    Ok(summary)
+}
+
+/// Decrypts and unpacks `archive` into `staging` (steps 2 and 3), checks it, and filters the
+/// grants and approvals of the staged `policy.db`, which it returns open.
+fn stage(
+    archive: &Path,
+    passphrase: &str,
+    staging: &Path,
+) -> Result<(RestoreSummary, Arc<PolicyStore>), ExportError> {
+    std::fs::create_dir_all(staging).map_err(io_err(staging))?;
+    let mut hashed = HashingReader {
+        file: File::open(archive).map_err(io_err(archive))?,
+        hasher: Sha256::new(),
+    };
+    let decryptor = age::Decryptor::new(BufReader::new(&mut hashed)).map_err(age_err)?;
+    let mut identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
+    identity.set_max_work_factor(MAX_WORK_FACTOR);
+    let reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(age_err)?;
+    let mut tar = tar::Archive::new(reader);
+    let mut databases = vec![];
+    let mut files = 0;
+    for entry in tar.entries().map_err(read_err)? {
+        let mut entry = entry.map_err(read_err)?;
+        let path = entry.path().map_err(read_err)?.into_owned();
+        // `entry.path()` and `entry.size()` are what `unpack_in` writes: they honour GNU long
+        // names and PAX `path` and `size` records, which the raw header fields do not.
+        let (rel, is_dir) = check_entry(&path, entry.header(), entry.size())?;
+        if !is_dir && rel.starts_with("vfs/") {
+            files += 1;
+        } else if !is_dir && rel.ends_with(".db") {
+            databases.push(rel);
+        }
+        if !entry.unpack_in(staging).map_err(read_err)? {
+            return Err(ExportError::UnsafeArchive(format!("{path:?} escapes")));
+        }
+    }
+    // Read to the end, so the stream's final chunk is authenticated too.
+    io::copy(&mut tar.into_inner(), &mut io::sink()).map_err(read_err)?;
+    // And the file to its end, so the digest covers every byte, trailing ones included.
+    io::copy(&mut hashed, &mut io::sink()).map_err(io_err(archive))?;
+    let digest: String = hashed
+        .hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let manifest =
+        std::fs::read(staging.join(MANIFEST)).map_err(|_| corrupt("no manifest.json"))?;
+    let manifest: Value =
+        serde_json::from_slice(&manifest).map_err(|e| corrupt(format!("manifest.json: {e}")))?;
+    let format = manifest["format"]
+        .as_u64()
+        .ok_or_else(|| corrupt("manifest.json has no format"))?;
+    if format != FORMAT {
+        return Err(ExportError::UnsupportedFormat(
+            u32::try_from(format).unwrap_or(u32::MAX),
+        ));
+    }
+    // The Durable version whose `harness.db` this is (optional, untrusted): a malformed one is
+    // ignored (the restore then has no stamp, and the next start makes no backup of an archive);
+    // a newer one than this build's is refused, since this build's Durable could break it.
+    let durable = manifest["durable"]
+        .as_str()
+        .filter(|v| crate::backup::valid_version(v))
+        .map(str::to_string);
+    if let Some(v) = &durable {
+        if crate::backup::is_newer(v, pidroid_runtime::bundle::DURABLE_VERSION) {
+            return Err(ExportError::NewerDurable(v.clone()));
+        }
+    }
+    if !databases.iter().any(|d| d == POLICY_DB) {
+        return Err(corrupt("no policy/policy.db"));
+    }
+    for rel in &databases {
+        let c = open_untrusted(&staging.join(rel)).map_err(|e| corrupt(format!("{rel}: {e}")))?;
+        let check: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(|e| corrupt(format!("{rel}: {e}")))?;
+        if check != "ok" {
+            return Err(corrupt(format!("{rel}: integrity check: {check}")));
+        }
+        if rel == POLICY_DB {
+            crate::policy::check_schema(&c).map_err(corrupt)?;
+        }
+        if rel == SURFACES_DB {
+            crate::surfaces::check_archived(&c).map_err(corrupt)?;
+        }
+    }
+
+    // The skills' review record must be one this build reads (its version, every key and
+    // hash), as `policy.db`'s schema must.
+    match std::fs::read(staging.join(SKILLS_RECORD)) {
+        Ok(bytes) => crate::skills::check_record(&bytes)
+            .map_err(|e| corrupt(format!("{SKILLS_RECORD}: {e}")))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(SKILLS_RECORD))(e)),
+    }
+    // So must the MCP servers. Read-only auto-allow is not restored (Task 4 fix round 1, M5):
+    // its pins are digests of what a server showed the user on the device that exported, and
+    // an archive is untrusted, so each restored server asks until the user allows it here.
+    match std::fs::read(staging.join(MCP_CONFIG)) {
+        Ok(bytes) => {
+            crate::mcp::config::check_config(&bytes)
+                .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+            let mut store = crate::mcp::McpStore::open(&staging.join(CONFIG))
+                .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+            for s in store.servers() {
+                if s.read_only_auto || s.pins.is_some() {
+                    store
+                        .set_read_only_auto(&s.name, None)
+                        .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?;
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(MCP_CONFIG))(e)),
+    }
+    // And the custom providers.
+    match std::fs::read(staging.join(PROVIDERS_CONFIG)) {
+        Ok(bytes) => crate::providers::custom::check_config(&bytes)
+            .map_err(|e| corrupt(format!("{PROVIDERS_CONFIG}: {e}")))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(PROVIDERS_CONFIG))(e)),
+    }
+
+    // Only now is the staged policy.db trusted enough to open as a PolicyStore.
+    let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
+    policy
+        .with_tx(|tx| {
+            tx.execute("DELETE FROM grants WHERE scope <> 'always'", [])?;
+            // `/shared` grants name trees whose map (Kotlin prefs) and URI permissions are
+            // install state, not in the archive: a restored grant would attach to whatever
+            // tree has that name on this device. The user picks trees again.
+            tx.execute(
+                "DELETE FROM grants WHERE path = '/fs/shared' OR path LIKE '/fs/shared/%'",
+                [],
+            )?;
+            tx.execute(
+                "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
+                [],
+            )?;
+            // Spending caps change only from the trusted UI: the archive's limits and counts
+            // are reset to a fresh database's (none stored: the defaults apply).
+            tx.execute("DELETE FROM settings", [])?;
+            tx.execute("DELETE FROM budget_usage", [])?;
+            // Pending proposals are not restored (their files are in `ext-staging`, which is
+            // not exported). Installed versions keep their pins, checked against the restored
+            // files when each is loaded (`ExtensionStore::verify`).
+            tx.execute("DELETE FROM ext_proposals", [])?;
+            Ok(())
+        })
+        .map_err(corrupt)?;
+    // The kept rows name installed directories: each must be a valid, self-consistent version
+    // before anything builds a path from it.
+    // A `tests_stamp` that is not text (a crafted archive) is refused here rather than failing
+    // later, when the store lists the versions.
+    let bad_stamps: i64 = policy
+        .with_tx(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*) FROM extensions WHERE typeof(tests_stamp) NOT IN ('text', 'null')",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .map_err(corrupt)?;
+    if bad_stamps > 0 {
+        return Err(corrupt("an extension's tests_stamp is not text"));
+    }
+    let rows: Vec<(String, String, String, String, bool)> = policy
+        .with_tx(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT name, version, digest, manifest_json, active FROM extensions \
+                 ORDER BY name, seq",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .map_err(corrupt)?;
+    let mut extensions = Vec::with_capacity(rows.len());
+    for (name, version, digest, manifest_json, active) in rows {
+        crate::ext::store::check_row(&name, &version, &digest, &manifest_json)
+            .map_err(|e| corrupt(format!("extension {name:?} {version:?}: {e}")))?;
+        extensions.push(RestoredExtension {
+            name,
+            version,
+            active,
+        });
+    }
+    let broker = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock));
+    let grants_restored = broker.admin().list().map_err(corrupt)?;
+    for g in &grants_restored {
+        // A lease is checked as the lasting grant of the same path would be.
+        let scope = match g.scope {
+            GrantScope::Once => GrantScope::Always,
+            s => s,
+        };
+        validate_spec(&GrantSpec {
+            verb: g.verb,
+            path: g.path.clone(),
+            matching: g.matching,
+            mode: g.mode,
+            scope,
+            conversation: g.conversation.clone(),
+            label: g.label.clone(),
+        })
+        .map_err(|e| corrupt(format!("grant {}: {e}", g.id)))?;
+    }
+    Ok((
+        RestoreSummary {
+            databases,
+            files,
+            grants_restored,
+            digest,
+            extensions,
+            durable,
+        },
+        policy,
+    ))
+}
+
+/// The archive file, hashing every byte read from it.
+struct HashingReader {
+    file: File,
+    hasher: Sha256,
+}
+
+impl Read for HashingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+/// Checks one archive entry against the unpacking rules and returns its path (`/`-joined)
+/// and whether it is a directory. `path` and `size` are the entry's own (`Entry::path`,
+/// `Entry::size`), never the raw header's: tar 0.4.46 lets a PAX record override both
+/// (`archive.rs` `next_entry_raw`, `entry.rs` `path`). The other fields checked here are read
+/// from the header as unpacking reads them: the entry type, and the mode (a PAX record
+/// changes only size, path, link path, uid and gid, and ownership is not restored).
+fn check_entry(
+    path: &Path,
+    header: &tar::Header,
+    size: u64,
+) -> Result<(String, bool), ExportError> {
+    let unsafe_ = |why: &str| Err(ExportError::UnsafeArchive(format!("{path:?}: {why}")));
+    // Only regular files and directories. There is no size cap: neither age nor tar
+    // compresses, so the unpacked bytes never exceed the archive's. A cap must come back if
+    // compression is ever added to the format.
+    let is_dir = match header.entry_type() {
+        tar::EntryType::Regular => false,
+        tar::EntryType::Directory => true,
+        t => return unsafe_(&format!("entry type {t:?}")),
+    };
+    // Unpacking applies the mode's permission bits; refuse modes that would lock us out.
+    let need = if is_dir { 0o700 } else { 0o600 };
+    if header.mode().map_err(read_err)? & need != need {
+        return unsafe_("mode lacks owner access");
+    }
+    let mut parts = vec![];
+    for c in path.components() {
+        match c {
+            Component::Normal(p) => match p.to_str() {
+                Some(p) => parts.push(p),
+                None => return unsafe_("non-UTF-8 path"),
+            },
+            _ => return unsafe_("not a plain relative path"),
+        }
+    }
+    let rel = parts.join("/");
+    let allowed = match parts.as_slice() {
+        [MANIFEST] => !is_dir,
+        ["policy"] => is_dir,
+        ["policy", "policy.db"] => !is_dir,
+        // A directory named like a database would slip past the database checks.
+        ["db", ..] => is_dir != rel.ends_with(".db"),
+        ["vfs", "files" | "extensions" | "inbox", ..] => true,
+        [CONFIG] => is_dir,
+        ["config", "instructions.md"] => !is_dir,
+        ["config", "skills.json"] => !is_dir,
+        ["config", "mcp.json"] => !is_dir,
+        ["config", "providers.json"] => !is_dir,
+        _ => false,
+    };
+    if !allowed {
+        return unsafe_("outside the archive's roots");
+    }
+    if rel == INSTRUCTIONS && size > MAX_INSTRUCTIONS_BYTES as u64 {
+        return unsafe_("instructions over 32 KiB");
+    }
+    if rel == SKILLS_RECORD && size > MAX_RECORD_BYTES as u64 {
+        return unsafe_("the skills record is over 1 MiB");
+    }
+    if rel == MCP_CONFIG && size > MAX_CONFIG_BYTES as u64 {
+        return unsafe_("mcp.json is over 2 MiB");
+    }
+    if rel == PROVIDERS_CONFIG && size > MAX_PROVIDERS_BYTES as u64 {
+        return unsafe_("providers.json is over 256 KiB");
+    }
+    Ok((rel, is_dir))
+}
+
+/// fsyncs every file and directory under `dir`, `dir` included, children before their
+/// directory.
+pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
+    for e in WalkDir::new(dir).follow_links(false).contents_first(true) {
+        let e = e?;
+        if e.file_type().is_dir() {
+            sync_dir(e.path())?;
+        } else {
+            File::open(e.path())?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+/// Opens an archive's database for checking: read-only, defensive, untrusted schema.
+fn open_untrusted(path: &Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    c.execute_batch("PRAGMA trusted_schema=OFF")?;
+    Ok(c)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn inspect_staging_is_private() {
+        let dir = private_staging().unwrap();
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(dir.path().starts_with(std::env::temp_dir()));
+    }
+}

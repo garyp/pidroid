@@ -1,0 +1,20 @@
+{
+  "name": "codemode",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "codemode": {
+        "displayName": "Run script",
+        "icon": "code",
+        "summary": "{details.callSummary}",
+        "components": [
+          { "id": "root", "component": "List", "children": { "componentId": "call", "path": "/details/calls" } },
+          { "id": "call", "component": "Row", "children": ["name", "status"] },
+          { "id": "name", "component": "Text", "text": { "@path": "name" } },
+          { "id": "status", "component": "Text", "text": { "@path": "status" } }
+        ]
+      }
+    }
+  }
+}

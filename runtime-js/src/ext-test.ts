@@ -1,0 +1,199 @@
+// The test runner, `pidroid:*` mocks and test-only modules an extension's `pidroid.test` gets in the sandbox (spec
+// §7.8; plan 2b Task 4). Rust serves `import … from "vitest"` (and the pi-ai test specs) as modules re-exporting
+// `testModules["<spec>"]`, and `pidroid:<m>` as `pidroidMock("<m>", "<ext>")`; build.mjs writes their names to
+// `dist/import-map.json` (`test`). The test entry is evaluated once; then `runTests()` runs what it registered.
+//
+// Upstream: vitest needs Node, so this is a vitest-shaped subset (owner answer 2): `describe`, `it`/`test` with an
+// optional `timeoutMs` (default 5,000 ms, vitest 5.1.2's `testTimeout`), `beforeEach`, `afterEach`, `expect`, `vi.fn`,
+// and full names joined with " > " (vitest's `ancestorSeparator`). `{ describe, it, expect }` is also pi-durable's
+// `StorageConformanceRunner` (`dist/testing/runner.d.ts`). The pi-ai specs are the packages' own `./models` and
+// `./providers/faux` (pi-ai README "Faux Provider for Tests").
+import * as piAiModels from "@earendil-works/pi-ai/models";
+import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
+import { bind as bindDevice, DeviceError } from "./pidroid/device.ts";
+import { bind as bindSurface } from "./pidroid/surface.ts";
+import { bind as bindHtml } from "./pidroid/html.ts";
+import { expect, vi } from "./expect.ts";
+
+/** A case's timeout when `it` is given none (vitest's `testTimeout`). */
+const CASE_TIMEOUT_MS = 5_000;
+/** Most characters of a name or error in the report (Rust shows at most 300 and refuses a report over 1 MiB). */
+const TEXT_CHARS = 300;
+
+/** `s` cut to `TEXT_CHARS` UTF-16 units, never inside a surrogate pair (a lone surrogate's JSON escape is refused by
+ * Rust's serde, which would turn the report into a spurious load failure). */
+function cut(s: string): string {
+  const t = s.slice(0, TEXT_CHARS);
+  return /[\uD800-\uDBFF]$/.test(t) && s.length > TEXT_CHARS ? t.slice(0, -1) : t;
+}
+
+type Fn = () => unknown;
+type Suite = { names: string[]; parent?: Suite; before: Fn[]; after: Fn[] };
+type Case = { name: string; suite: Suite; fn: Fn; timeoutMs: number };
+
+const root: Suite = { names: [], before: [], after: [] };
+let current = root;
+const cases: Case[] = [];
+
+function describe(name: string, fn: () => void): void {
+  const suite: Suite = { names: [...current.names, name], parent: current, before: [], after: [] };
+  const parent = current;
+  current = suite;
+  let body: unknown;
+  try {
+    body = fn();
+  } finally {
+    current = parent;
+  }
+  // Cases an async body registers after its first `await` would land outside the suite, or after the run started.
+  if (typeof (body as { then?: unknown } | null)?.then === "function") {
+    throw new Error(`describe(${JSON.stringify(name)}) must not be async: register its cases synchronously`);
+  }
+}
+
+function it(name: string, fn: Fn, timeoutMs?: number): void {
+  cases.push({ name: [...current.names, name].join(" > "), suite: current, fn, timeoutMs: timeoutMs ?? CASE_TIMEOUT_MS });
+}
+
+function beforeEach(fn: Fn): void {
+  current.before.push(fn);
+}
+
+function afterEach(fn: Fn): void {
+  current.after.push(fn);
+}
+
+/** The `vitest` module: the subset of vitest's API the sandbox offers (`src/pidroid/modules.d.ts` types it). */
+export const vitest = Object.freeze({ describe, it, test: it, beforeEach, afterEach, expect, vi });
+
+/**
+ * The modules tests import by spec, beside the 2a `virtualModules`. Their names are build.mjs's `VITEST_EXPORTS` and
+ * `TEST_SPECS` (test/extensions.test.mjs compares them).
+ */
+export const testModules: Record<string, object> = Object.freeze({
+  vitest,
+  "@earendil-works/pi-ai/models": piAiModels,
+  "@earendil-works/pi-ai/providers/faux": piAiFaux,
+});
+
+const mocks = new Map<string, object>();
+
+/** What each mocked `pidroid:device` op settles with: a minimal valid value, or (`event`) a typed refusal. */
+const DEVICE_MOCK_RESULTS: Record<string, () => Promise<unknown>> = {
+  share: async () => ({ shown: "activity" }),
+  notify: async () => ({ shown: "activity" }),
+  open: async () => ({ shown: "activity" }),
+  "calendar.list": async () => ({ calendars: [], notAllowed: 0, truncated: false, notes: [] }),
+  "calendar.events": async () => ({ events: [], truncated: false, notes: [] }),
+  "calendar.search": async () => ({ events: [], truncated: false, notes: [] }),
+  "calendar.event": async () => {
+    throw new DeviceError({ code: "device_error", detail: "mock" });
+  },
+};
+
+/** `real`'s op `name` as a `vi.fn` settling as `DEVICE_MOCK_RESULTS` says, keeping its real `request`, `schema` and
+ * `toolSchema`. */
+function mockDeviceOp(
+  name: string,
+  real: { request: unknown; schema: unknown; toolSchema: unknown; listPointer?: string },
+): object {
+  const result = DEVICE_MOCK_RESULTS[name];
+  if (result === undefined) throw new Error(`pidroid:device ${name} has no mock result`);
+  const { request, schema, toolSchema, listPointer } = real;
+  return Object.assign(vi.fn(result), { request, schema, toolSchema, ...(listPointer === undefined ? {} : { listPointer }) });
+}
+
+/**
+ * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
+ * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
+ * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html). A device op settles as `DEVICE_MOCK_RESULTS` says
+ * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
+ */
+export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
+  const key = `${module}@${ext}`;
+  const found = mocks.get(key);
+  if (found !== undefined) return found;
+  let mock: object;
+  switch (module) {
+    case "surface":
+      mock = mockAll(bindSurface(ext), ext, () => ({ updated: 0 }));
+      break;
+    case "device":
+      mock = Object.fromEntries(
+        Object.entries(bindDevice(ext)).map(([k, v]) => [
+          k,
+          k === "ext"
+            ? ext
+            : typeof v === "function"
+              ? mockDeviceOp(k, v)
+              : Object.freeze(Object.fromEntries(Object.entries(v).map(([op, f]) => [op, mockDeviceOp(`${k}.${op}`, f)]))),
+        ]),
+      );
+      break;
+    case "html":
+      mock = mockAll(bindHtml(ext), ext, () => ({ text: "", cut: false }));
+      break;
+    default:
+      throw new Error(`unknown module pidroid:${String(module)}`);
+  }
+  const frozen = Object.freeze(mock);
+  mocks.set(key, frozen);
+  return frozen;
+}
+
+/** `real`'s keys: `ext`, and a `vi.fn` per function resolving `result()`. */
+function mockAll(real: object, ext: string, result: () => object): object {
+  return Object.fromEntries(Object.keys(real).map(k => [k, k === "ext" ? ext : vi.fn(async () => result())]));
+}
+
+/** `fn()` raced against `ms`; rejects `timed out after <ms> ms`. */
+async function within(ms: number, fn: () => Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+  });
+  try {
+    await Promise.race([fn(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.name === "Error" ? error.message : `${error.name}: ${error.message}`;
+  return String(error);
+}
+
+/**
+ * Runs the registered cases in registration order. Each case runs its enclosing describes' `beforeEach` (outermost
+ * first), then itself, raced against its timeout; then their `afterEach` (innermost first), raced again, even when it
+ * failed. A throwing hook fails the case. Names and errors are cut to 300 characters.
+ */
+export async function runTests(): Promise<{ passed: string[]; failed: { name: string; error: string }[] }> {
+  const passed: string[] = [];
+  const failed: { name: string; error: string }[] = [];
+  for (const c of cases) {
+    const chain: Suite[] = [];
+    for (let s: Suite | undefined = c.suite; s !== undefined; s = s.parent) chain.unshift(s);
+    let error: { e: unknown } | undefined;
+    try {
+      await within(c.timeoutMs, async () => {
+        for (const s of chain) for (const hook of s.before) await hook();
+        await c.fn();
+      });
+    } catch (e) {
+      error = { e };
+    }
+    try {
+      await within(c.timeoutMs, async () => {
+        for (const s of [...chain].reverse()) for (const hook of [...s.after].reverse()) await hook();
+      });
+    } catch (e) {
+      error ??= { e };
+    }
+    const name = cut(c.name);
+    if (error === undefined) passed.push(name);
+    else failed.push({ name, error: cut(errorText(error.e)) });
+  }
+  return { passed, failed };
+}

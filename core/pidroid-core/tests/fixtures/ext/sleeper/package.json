@@ -1,0 +1,10 @@
+{
+  "name": "sleeper",
+  "version": "1.0.0",
+  "description": "Naps in the background: a durable task of its own kind, sleeper.nap.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts"
+  }
+}

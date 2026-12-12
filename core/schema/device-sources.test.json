@@ -1,0 +1,100 @@
+{
+  "sources": [
+    {
+      "path": "/device/test-items",
+      "title": "Test items",
+      "defaultMode": "ask",
+      "lasting": true,
+      "androidPermission": {
+        "name": "app.pidroid.permission.TEST_ITEMS",
+        "whenOff": "settings",
+        "disclosure": "Test items disclosure.",
+        "noticeText": "Test items are off in Android."
+      },
+      "ratePerHour": 3,
+      "excludeColumns": ["secret", "sync_*"],
+      "choices": {
+        "op": "list",
+        "itemsArg": "items",
+        "itemPath": "/device/test-items/{id}",
+        "id": "/id",
+        "label": "/name",
+        "detail": "/group",
+        "preselect": { "/visible": true },
+        "title": "Items it may read",
+        "maxPick": 5,
+        "askArg": "ask"
+      },
+      "ops": {
+        "list": {
+          "verb": "read",
+          "args": {
+            "ask": { "kind": "bool", "default": false }
+          },
+          "resource": "items",
+          "card": { "line": "read test items", "fields": [] },
+          "result": {
+            "kind": "json",
+            "schema": "test-items/list.json",
+            "list": {
+              "pointer": "/items",
+              "maxRows": 50,
+              "item": { "pointer": "/id", "form": "value" },
+              "uncoveredCount": "/notAllowed"
+            }
+          },
+          "androidUi": "none",
+          "replyBytes": 65536
+        },
+        "items": {
+          "verb": "read",
+          "args": {
+            "items": { "kind": "items", "max": 3 }
+          },
+          "resource": "items",
+          "card": { "line": "read test items", "fields": ["items"] },
+          "result": { "kind": "json", "schema": "test-items/items.json" },
+          "androidUi": "none",
+          "replyBytes": 65536
+        },
+        "entry": {
+          "verb": "read",
+          "args": {
+            "item": { "kind": "id", "required": true },
+            "entry": { "kind": "id", "required": true }
+          },
+          "resource": { "path": "/device/test-items/{item}/entries/{entry}" },
+          "card": { "line": "read test items", "fields": ["item", "entry"] },
+          "result": {
+            "kind": "json",
+            "schema": "test-items/entry.json",
+            "item": { "pointer": "/item", "form": "value" }
+          },
+          "androidUi": "none",
+          "replyBytes": 65536
+        },
+        "rows": {
+          "verb": "read",
+          "args": {
+            "items": { "kind": "items", "max": 3 },
+            "limit": { "kind": "int", "min": 1, "max": 50, "default": 50 }
+          },
+          "resource": "items",
+          "card": { "line": "read test items", "fields": ["items"] },
+          "result": {
+            "kind": "json",
+            "schema": "test-items/rows.json",
+            "list": {
+              "pointer": "/rows",
+              "maxRows": 50,
+              "limitArg": "limit",
+              "item": { "pointer": "/item", "form": "value" }
+            }
+          },
+          "androidUi": "none",
+          "replyBytes": 65536
+        }
+      }
+    }
+  ]
+}

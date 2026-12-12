@@ -1,0 +1,830 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+// Flutter 3.47 deprecated this library for package:material_ui, a separate copy of Material.
+// a2ui_flutter 0.6.0 and flutter_markdown_plus 1.0.12 build on this one, and one Theme must
+// reach both, so the app stays on it.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+import 'composer.dart';
+import 'conversation/conversation_list_page.dart' show ConversationTitle;
+import 'conversation/conversation_page.dart';
+import 'conversation/model_picker.dart'
+    show newConversationWithPick, withModelPick;
+import 'gateway/gateway.dart';
+import 'home/home_page.dart';
+import 'host.dart';
+import 'host_facts.dart';
+import 'inbox/inbox_page.dart';
+import 'settings/backup_page.dart';
+import 'settings/settings_page.dart';
+import 'shell_drawer.dart';
+import 'src/rust/ui/api.dart';
+import 'src/rust/ui/api/types.dart';
+import 'trusted/approval_card.dart';
+
+/// The app: Material 3, light and dark from the system.
+class PidroidApp extends StatelessWidget {
+  const PidroidApp({super.key, required this.gateway, required this.host});
+
+  final Gateway gateway;
+  final Host host;
+
+  @override
+  Widget build(BuildContext context) {
+    const seed = Colors.indigo;
+    return MaterialApp(
+      title: 'PiDroid',
+      theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
+      darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
+      themeMode: ThemeMode.system,
+      // Material, Cupertino and widget strings (the date and time pickers of a surface's
+      // DateTimeInput among them) follow the device's language, for every language Material
+      // ships (Flutter docs, "Internationalizing Flutter apps"); the app's own text stays
+      // English. Both are deprecated with this Material library in favour of
+      // package:material_ui, which the app does not use (see the import above).
+      // ignore: deprecated_member_use
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: [
+        // ignore: deprecated_member_use
+        for (final l in kMaterialSupportedLanguages) Locale(l),
+      ],
+      home: PidroidShell(gateway: gateway, host: host),
+    );
+  }
+}
+
+/// Most files staged for one message (Rust refuses more).
+const maxAttachments = 8;
+
+/// A refused submission's snackbar: Rust's message for the refusals it words for the user
+/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else
+/// (Task 12's rule).
+String sendFailure(Object e) => switch (e) {
+  UiError(code: 'invalid' || 'not_running' || 'limit' || 'model_unavailable') =>
+    e.message,
+  _ => "Couldn't send that; try again.",
+};
+
+/// The type of a conversation's Markdown export (the host saves no other).
+const markdownMime = 'text/markdown';
+
+/// The type of a conversation's bug report.
+const bugReportMime = 'application/zip';
+
+/// What the bug report's confirmation says about the file.
+const bugReportNote =
+    'This file contains the full conversation as raw data, including anything tools '
+    'returned. Saved keys and sign-ins are blanked out, but keys that were changed '
+    'or removed, or text you pasted yourself, may still appear. Share it only with '
+    'people you trust.';
+
+/// Now in the phone's local time as `yyyy-mm-dd hh:mm` (a Markdown export's time).
+String exportedAt([DateTime? at]) {
+  final t = at ?? DateTime.now();
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year.toString().padLeft(4, '0')}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}';
+}
+
+/// A conversation id in a `chat:<id>` route (as Kotlin's `Routes` accepts it).
+final _conversationId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+/// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
+/// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
+/// Settings.
+class PidroidShell extends StatefulWidget {
+  const PidroidShell({super.key, required this.gateway, required this.host});
+
+  final Gateway gateway;
+  final Host host;
+
+  @override
+  State<PidroidShell> createState() => _PidroidShellState();
+}
+
+class _PidroidShellState extends State<PidroidShell> {
+  ShellTab _tab = ShellTab.home;
+
+  /// Its state closes the drawer when a route arrives ([_route]).
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// The drawer is open (`Scaffold.onDrawerChanged`).
+  bool _drawerOpen = false;
+
+  /// The conversations (for Chat's title) and the one Rust shows last (`null`: none yet).
+  List<UiConversationMeta> _conversations = const [];
+  String? _current;
+
+  /// The composer's text and staged files: here, so they survive Settings and tab switches.
+  final _composer = ComposerState();
+  late UiStatus _status;
+
+  /// Whether a core is attached; while not, each resume subscribes again.
+  bool _attached = false;
+
+  /// Bumped on each resubscription, so the pages subscribe again too.
+  int _generation = 0;
+  int _approvals = 0;
+  StreamSubscription<UiStatus>? _statusSub;
+  StreamSubscription<UiInbox>? _inboxSub;
+  StreamSubscription<String>? _routeSub;
+  StreamSubscription<UiConversation>? _conversationSub;
+  StreamSubscription<List<UiConversationMeta>>? _conversationsSub;
+
+  /// The conversation Rust shows (`null` before its first value): attachments are imported
+  /// for it, and staged ones are dropped when it changes (they belong to their conversation).
+  String? _shown;
+
+  /// Rust's last push showed no conversation (an empty id): with no default model stored, boot
+  /// creates none (spec C5), so the first send starts one ([_send]).
+  bool _noneShown = false;
+
+  /// **Stop** was asked for the running send's turn: however it then ends (a discarded runtime
+  /// throws, reported as `Stopped.`), it is not reported as a failure.
+  bool _stopAsked = false;
+  late final AppLifecycleListener _lifecycle;
+
+  Gateway get _gateway => widget.gateway;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+    _lifecycle = AppLifecycleListener(onResume: _resubscribeIfDetached);
+    unawaited(widget.host.takeRoute().then(_route, onError: (Object _) {}));
+    _routeSub = widget.host.routes().listen(_route);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _statusSub?.cancel();
+    _inboxSub?.cancel();
+    _routeSub?.cancel();
+    _conversationSub?.cancel();
+    _conversationsSub?.cancel();
+    _composer.dispose();
+    super.dispose();
+  }
+
+  static UiStatus _detached(Object e) => UiStatus(
+    status: 'failed',
+    error: e is UiError ? e.message : '$e',
+    service: false,
+  );
+
+  void _subscribe() {
+    _statusSub?.cancel();
+    _inboxSub?.cancel();
+    _conversationSub?.cancel();
+    _conversationsSub?.cancel();
+    try {
+      _status = _gateway.statusNow();
+      _attached = true;
+    } on UiError catch (e) {
+      _status = _detached(e);
+      _attached = false;
+    }
+    _statusSub = _gateway.status().listen(
+      (s) {
+        if (kDebugMode) debugPrint('PidroidUi status=${s.status}');
+        setState(() {
+          _status = s;
+          _attached = true;
+        });
+      },
+      onError: (Object e) {
+        if (kDebugMode) debugPrint('PidroidUi status error: $e');
+        setState(() {
+          _status = _detached(e);
+          _attached = false;
+        });
+      },
+    );
+    _inboxSub = _gateway.inbox().listen(
+      (inbox) => setState(() => _approvals = inbox.approvals.length),
+      onError: (Object _) {},
+    );
+    _conversationSub = _gateway.conversation().listen((c) {
+      if (c.conversationId.isNotEmpty && c.conversationId != _current) {
+        setState(() => _current = c.conversationId);
+      }
+      _noneShown = c.conversationId.isEmpty;
+      _showing(c.conversationId);
+    }, onError: (Object _) {});
+    _conversationsSub = _gateway.conversations().listen(
+      (rows) => setState(() => _conversations = rows),
+      onError: (Object _) {},
+    );
+  }
+
+  /// The files [_requesting] took out of the composer, with the conversation they belong to,
+  /// until the request fails ([_requestFailed]) or another conversation is shown.
+  ({String conversation, List<StagedAttachment> files})? _parked;
+
+  /// Another conversation ([id]; `null`: a new one) is asked for: files staged for the one shown
+  /// are taken out of the composer at once, before any send can carry them, and nothing is
+  /// imported until Rust shows a conversation again (its push, or the one before when the
+  /// request fails: [_requestFailed]).
+  void _requesting(String? id) {
+    if (id != null && id == _shown) return;
+    if (_shown case final shown?) {
+      _parked = (conversation: shown, files: _composer.attachments.value);
+    }
+    _composer.attachments.value = const [];
+    _shown = null;
+  }
+
+  /// The request failed (`chat:<id>` refused, or no new conversation): Rust still shows the
+  /// conversation before, so its files go back into the composer and attaching works again,
+  /// unless another conversation was shown meanwhile.
+  void _requestFailed() {
+    final parked = _parked;
+    _parked = null;
+    if (parked == null || (_shown != null && _shown != parked.conversation)) {
+      return;
+    }
+    _shown = parked.conversation;
+    final kept = _composer.attachments.value;
+    _composer.attachments.value = [
+      ...parked.files,
+      for (final f in kept)
+        if (!parked.files.any((p) => p.vfsPath == f.vfsPath)) f,
+    ].take(maxAttachments).toList();
+  }
+
+  /// Another conversation is shown: files staged for the one before are dropped (Rust refuses
+  /// them in any other conversation's submission).
+  void _showing(String id) {
+    if (id.isEmpty || id == _shown) return;
+    if (_shown != null) _composer.attachments.value = const [];
+    if (_parked?.conversation != id) _parked = null;
+    _shown = id;
+  }
+
+  void _resubscribeIfDetached() {
+    if (_attached) return;
+    setState(() {
+      _generation++;
+      _subscribe();
+    });
+  }
+
+  /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell, and the
+  /// drawer: a local-history entry of the first route, which `popUntil` leaves open);
+  /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat on
+  /// conversation `<id>` (only a selection; an unknown one is ignored);
+  /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
+  /// passphrase prompt for that target.
+  void _route(String? route) {
+    if (route == null || !mounted) return;
+    if (route == 'inbox') {
+      _closeAll();
+      setState(() => _tab = ShellTab.inbox);
+    } else if (route.startsWith('chat:')) {
+      final id = route.substring('chat:'.length);
+      if (!_conversationId.hasMatch(id)) return;
+      _closeAll();
+      setState(() => _tab = ShellTab.chat);
+      // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
+      _requesting(id);
+      _gateway
+          .openConversation(id)
+          .then((_) {}, onError: (Object _) => _requestFailed());
+    } else if (route.startsWith('export:')) {
+      final target = route.substring('export:'.length);
+      if (target.isEmpty) return;
+      setState(() => _tab = ShellTab.settings);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BackupPage(
+            gateway: widget.gateway,
+            host: widget.host,
+            resumeTarget: target,
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Closes every page, sheet and dialog over the shell, and its drawer.
+  void _closeAll() {
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _scaffoldKey.currentState?.closeDrawer();
+  }
+
+  void _tell(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Submits [text], [files], [skill] and [template] (chosen in the composer) to the conversation Rust shows. The turn may run for a long
+  /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
+  /// rethrown, so the composer puts the text and files back. A run that failed after its
+  /// input was admitted returns normally (nothing to send again: no duplicate) and is
+  /// reported with fixed text: its reason is runtime text, shown in the feed inside an
+  /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
+  /// for another for the conversation shown first, then sends again ([withModelPick]). With no
+  /// conversation shown at all (first run, spec C5), the send starts one first, through the
+  /// required picker when no default is stored ([newConversationWithPick]), and goes to it.
+  Future<void> _send(
+    String text,
+    List<StagedAttachment> files,
+    String? skill,
+    String? template,
+  ) async {
+    setState(() => _tab = ShellTab.chat);
+    _stopAsked = false;
+    var shown = _shown;
+    Future<UiSubmitResult> submit() => _gateway.submit(
+      text,
+      attachments: [for (final f in files) f.vfsPath],
+      skill: skill,
+      template: template,
+    );
+    final UiSubmitResult result;
+    try {
+      if (shown == null && _noneShown) {
+        shown = await newConversationWithPick(
+          context,
+          _gateway,
+          host: widget.host,
+        );
+        _showing(shown);
+        if (!mounted) return;
+      }
+      result = shown == null
+          ? await submit()
+          : await withModelPick(
+              context,
+              _gateway,
+              submit,
+              conversationId: shown,
+              host: widget.host,
+            );
+    } catch (e) {
+      // A stopped turn whose runtime was discarded throws; its input was admitted, and the
+      // user ended it: it reads `Stopped.`, and nothing is put back.
+      final stopped = _stopAsked;
+      _stopAsked = false;
+      if (stopped) {
+        _tell('Stopped.');
+        return;
+      }
+      _tell(sendFailure(e));
+      rethrow;
+    }
+    // `stopped` (Stop) is no failure: the conversation shows `Stopped.`.
+    final stopped = _stopAsked;
+    _stopAsked = false;
+    if (result.status == UiSubmitStatus.failed && !stopped) {
+      _tell('The turn failed; see the conversation.');
+    }
+  }
+
+  /// **Stop** in the composer: asks Rust to end the running send's turn ([Gateway.stopTurn]:
+  /// Rust stops the conversation it submitted to, so no id is guessed here); the send then
+  /// completes. A refusal is reported, and the send is no longer treated as stopped: a real
+  /// failure later shows its error and puts the text back.
+  Future<void> _stop() async {
+    _stopAsked = true;
+    try {
+      await _gateway.stopTurn();
+    } catch (e) {
+      _stopAsked = false;
+      _tell(switch (e) {
+        UiError(code: 'not_running') => e.message,
+        _ => "Couldn't stop the reply; try again.",
+      });
+    }
+  }
+
+  /// Shows a picker (Task 11's `Host.pickAttachments`), then imports each picked file into
+  /// `/inbox/attachments/<conversation shown>/` and stages it in the composer. A file Rust
+  /// refuses is reported and left out; the rest are staged.
+  Future<void> _attach({required bool media}) async {
+    final conversation = _shown;
+    if (conversation == null) {
+      _tell('Open a conversation first.');
+      return;
+    }
+    final List<StagedFile> picked;
+    try {
+      picked = await widget.host.pickAttachments(media: media);
+    } on HostError catch (e) {
+      if (!e.cancelled) _tell(e.message);
+      return;
+    }
+    for (final f in picked) {
+      if (_composer.attachments.value.length >= maxAttachments) {
+        _tell('At most $maxAttachments attachments per message.');
+        return;
+      }
+      try {
+        final path = await _gateway.importAttachment(
+          'attachments',
+          conversation,
+          f.name,
+          f.path,
+        );
+        // Another conversation was opened meanwhile: this file belongs to the one before.
+        if (_shown != conversation) continue;
+        _composer.attachments.value = [
+          ..._composer.attachments.value,
+          StagedAttachment(
+            name: path.substring(path.lastIndexOf('/') + 1),
+            vfsPath: path,
+            mime: f.mime,
+          ),
+        ];
+      } catch (e) {
+        _tell(e is UiError ? e.message : '$e');
+      }
+    }
+  }
+
+  /// The conversation menu's Save as Markdown… (plan 2f): Rust exports the conversation shown
+  /// and stages the file; the system save picker (suggesting its name) picks where it goes,
+  /// then the host copies it there. Cancelling the picker does nothing.
+  Future<void> _saveMarkdown(String conversation) async {
+    try {
+      final file = await _gateway.exportMarkdown(conversation, exportedAt());
+      final target = await widget.host.pickSaveTarget(markdownMime, file.name);
+      if (target == null) return;
+      await widget.host.copyToTarget(target, file.path);
+      _tell('Saved ${file.name}');
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
+  /// The conversation menu's Share as Markdown (plan 2f): Rust exports the conversation shown
+  /// and stages the file; the host shows the share chooser for it.
+  Future<void> _shareMarkdown(String conversation) async {
+    try {
+      final file = await _gateway.exportMarkdown(conversation, exportedAt());
+      await widget.host.shareFile(file.path, markdownMime);
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
+  /// The conversation menu's Export for a bug report: after the user confirms what the file
+  /// holds, Rust builds the `.zip` of the conversation's stored rows and the host shows the
+  /// share chooser for it, its subject `PiDroid bug report: <title>`.
+  Future<void> _shareBugReport(String conversation) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Export for a bug report'),
+        content: const Text(bugReportNote),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Export'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final facts = await hostFacts(widget.host);
+      final file = await _gateway.exportBugReport(
+        conversation,
+        exportedAt(),
+        versionName: facts.versionName,
+        versionCode: facts.versionCode,
+        platform: facts.platform,
+      );
+      // The subject is Rust's, built from the title with saved keys redacted.
+      await widget.host.shareFile(
+        file.path,
+        bugReportMime,
+        subject: file.subject,
+      );
+    } catch (e) {
+      _exportFailed(e);
+    }
+  }
+
+  /// A failed export's snackbar: a [UiError] as [sendFailure] words it (Rust's own texts
+  /// shown, a runtime error's never), a host error's message unless the user cancelled.
+  void _exportFailed(Object e) => switch (e) {
+    UiError() => _tell(sendFailure(e)),
+    HostError(cancelled: true) => null,
+    HostError(:final message) => _tell(message),
+    _ => _tell('$e'),
+  };
+
+  /// The app bar's conversation menu while Chat shows a conversation: Share and Save as
+  /// Markdown, or a disabled `Starting…` while the runtime is not running.
+  List<Widget>? _actions() {
+    final current = _current;
+    if (_tab != ShellTab.chat || current == null) return null;
+    final running = _status.status == 'running';
+    return [
+      PopupMenuButton<String>(
+        tooltip: 'Conversation options',
+        onSelected: (item) => switch (item) {
+          'share' => _shareMarkdown(current),
+          'save' => _saveMarkdown(current),
+          'bug' => _shareBugReport(current),
+          _ => null,
+        },
+        itemBuilder: (_) => running
+            ? const [
+                PopupMenuItem(value: 'share', child: Text('Share as Markdown')),
+                PopupMenuItem(value: 'save', child: Text('Save as Markdown…')),
+                PopupMenuItem(
+                  value: 'bug',
+                  child: Text('Export for a bug report'),
+                ),
+              ]
+            : const [PopupMenuItem(enabled: false, child: Text('Starting…'))],
+      ),
+    ];
+  }
+
+  Widget _page(ShellTab tab) => switch (tab) {
+    ShellTab.home => HomePage(gateway: _gateway, host: widget.host),
+    ShellTab.inbox => InboxPage(gateway: _gateway, host: widget.host),
+    ShellTab.chat =>
+      _status.status != 'running'
+          ? _StatusPlaceholder(status: _status)
+          : ConversationPage(gateway: _gateway, host: widget.host),
+    ShellTab.settings => SettingsPage(
+      gateway: _gateway,
+      host: widget.host,
+      running: _status.status == 'running',
+      shown: _tab == ShellTab.settings,
+    ),
+  };
+
+  /// The app bar's title: the tab's name; on Chat, the conversation's title, which is
+  /// runtime-reported: a [ConversationTitle] (F14), `Untitled` when empty.
+  Widget _title() {
+    final current = _current;
+    if (_tab != ShellTab.chat || current == null) {
+      return Text(switch (_tab) {
+        ShellTab.home => 'Home',
+        ShellTab.inbox => 'Inbox',
+        ShellTab.chat => 'Chat',
+        ShellTab.settings => 'Settings',
+      });
+    }
+    final title =
+        _conversations.where((m) => m.id == current).firstOrNull?.title ?? '';
+    return title.isEmpty ? const Text('Untitled') : ConversationTitle(title);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // System and predictive Back: an open drawer closes first, then another tab returns to
+    // Home, and Home leaves the app. A PopScope that cannot pop vetoes the route's pop before
+    // its local history (the drawer's entry) is asked (`ModalRoute.popDisposition`), so it
+    // can pop while the drawer is open.
+    return PopScope(
+      canPop: _tab == ShellTab.home || _drawerOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _tab = ShellTab.home);
+      },
+      child: _scaffold(context),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
+    return Scaffold(
+      key: _scaffoldKey,
+      onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+      appBar: AppBar(
+        leading: Badge(
+          isLabelVisible: _approvals > 0,
+          label: Text('$_approvals'),
+          child: const DrawerButton(),
+        ),
+        title: _title(),
+        actions: _actions(),
+      ),
+      drawer: ShellDrawer(
+        gateway: _gateway,
+        host: widget.host,
+        selected: _tab,
+        approvals: _approvals,
+        shownId: _current,
+        onDestination: (tab) => setState(() => _tab = tab),
+        onOpen: (_) => setState(() => _tab = ShellTab.chat),
+        onRequest: _requesting,
+        onRequestFailed: _requestFailed,
+      ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: KeyedSubtree(
+                key: ValueKey(_generation),
+                child: IndexedStack(
+                  index: _tab.index,
+                  children: [for (final t in ShellTab.values) _page(t)],
+                ),
+              ),
+            ),
+            // The composer sends to the conversation Rust shows: not from Settings.
+            if (_tab != ShellTab.settings)
+              Composer(
+                state: _composer,
+                onSend: _send,
+                onStop: _stop,
+                onAttach: _attach,
+                skills: _gateway.skills,
+                templates: _gateway.promptTemplates,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Chat while the runtime is not running (spec §7.6: conversations after it starts):
+/// `Starting…`, or the status and its error; `missing_key` adds where to set up a provider.
+class _StatusPlaceholder extends StatelessWidget {
+  const _StatusPlaceholder({required this.status});
+
+  final UiStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            status.status == 'starting'
+                ? 'Starting…'
+                : 'PiDroid: ${status.status}',
+            style: theme.textTheme.titleMedium,
+          ),
+          // C14: `missing_key` means no provider is set up yet.
+          if (status.status == 'missing_key')
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('Add a provider in Settings → Providers.'),
+            ),
+          if (status.error case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SelectableText(
+                error,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A surface's `openUrl` (Task 15, G2): asks Rust to open [url] exactly as a2ui_core passed it
+/// (`Gateway.openLink`, `device:intents.open`). On `ask` it shows the pending approval's
+/// trusted [ApprovalCard] at once in a dialog on the root navigator, the card's every text
+/// from Rust's pending approvals (the Inbox and the notification show it too); `denied` and
+/// errors (such as no app opening the link) show in a snackbar. Never throws: a surface
+/// reports nothing.
+Future<void> openSurfaceLink(
+  BuildContext context,
+  Gateway gateway,
+  Host host,
+  Uri url,
+) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void tell(String text) =>
+      messenger?.showSnackBar(SnackBar(content: Text(text)));
+  final UiOpenLink result;
+  try {
+    result = await gateway.openLink(url.toString());
+  } on UiError catch (e) {
+    tell(e.message);
+    return;
+  } catch (e) {
+    tell('$e');
+    return;
+  }
+  if (result.status == 'denied') {
+    tell('PiDroid is not allowed to open links.');
+    return;
+  }
+  final id = result.approvalId;
+  if (result.status != 'ask' || id == null || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    useRootNavigator: true,
+    builder: (_) =>
+        _LinkApproval(gateway: gateway, host: host, id: id, tell: tell),
+  );
+}
+
+/// The dialog of one pending link approval: its [ApprovalCard] while Rust lists it; it closes
+/// once the approval leaves the pending list (answered here, in the Inbox or from the
+/// notification).
+class _LinkApproval extends StatefulWidget {
+  const _LinkApproval({
+    required this.gateway,
+    required this.host,
+    required this.id,
+    required this.tell,
+  });
+
+  final Gateway gateway;
+  final Host host;
+  final String id;
+  final void Function(String text) tell;
+
+  @override
+  State<_LinkApproval> createState() => _LinkApprovalState();
+}
+
+class _LinkApprovalState extends State<_LinkApproval> {
+  StreamSubscription<UiInbox>? _sub;
+  UiApproval? _approval;
+  bool _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.gateway.inbox().listen((inbox) {
+      final found = inbox.approvals.where((a) => a.id == widget.id).firstOrNull;
+      if (found == null) {
+        if (_approval != null) _close();
+        return;
+      }
+      setState(() => _approval = found);
+    }, onError: (Object _) {});
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  void _close() {
+    if (_closed || !mounted) return;
+    _closed = true;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _answer(bool allow, UiScope scope, UiReach reach) async {
+    try {
+      await widget.gateway.answerApproval(
+        widget.id,
+        allow: allow,
+        scope: scope,
+        reach: reach,
+      );
+    } on UiError catch (e) {
+      // The answer is recorded; opening failed (no app for the link).
+      if (e.code != 'failed') rethrow;
+      widget.tell(e.message);
+    }
+    _close();
+  }
+
+  Future<void> _pick(UiScope scope, List<String> ids) async {
+    await widget.gateway.answerPickedApproval(
+      widget.id,
+      scope: scope,
+      ids: ids,
+    );
+    _close();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final approval = _approval;
+    return Dialog(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: approval == null
+            ? const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : ApprovalCard(
+                approval: approval,
+                host: widget.host,
+                onAnswer: _answer,
+                onPick: _pick,
+              ),
+      ),
+    );
+  }
+}

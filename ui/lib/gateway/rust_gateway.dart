@@ -1,0 +1,371 @@
+import '../src/rust/ui/api.dart' as api;
+import '../src/rust/ui/api.dart' show UiStatus, UiSubmitResult;
+import '../src/rust/ui/api/approval.dart' as approval;
+import '../src/rust/ui/api/types.dart';
+import 'gateway.dart';
+
+/// The [Gateway] onto the Rust core through flutter_rust_bridge: one line per method.
+class RustGateway implements Gateway {
+  @override
+  UiStatus statusNow() => api.uiStatus();
+
+  @override
+  Stream<UiStatus> status() => api.watchStatus();
+
+  @override
+  Stream<UiConversation> conversation() => api.watchConversation();
+
+  @override
+  Stream<List<UiConversationMeta>> conversations() => api.watchConversations();
+
+  @override
+  Future<String> newConversation({UiAgentChoice? agent}) =>
+      api.newConversation(agent: agent);
+
+  @override
+  Future<List<UiModel>> models() => api.models();
+
+  @override
+  Future<void> configureConversation(
+    String id, {
+    required String provider,
+    required String modelId,
+    required String thinkingLevel,
+  }) => api.configureConversation(
+    conversationId: id,
+    provider: provider,
+    modelId: modelId,
+    thinkingLevel: thinkingLevel,
+  );
+
+  @override
+  Future<UiAgentChoice> defaultAgent() => api.defaultAgent();
+
+  @override
+  Future<void> setDefaultAgent({
+    required String provider,
+    required String modelId,
+    required String thinkingLevel,
+  }) => api.setDefaultAgent(
+    provider: provider,
+    modelId: modelId,
+    thinkingLevel: thinkingLevel,
+  );
+
+  @override
+  Future<void> openConversation(String id) => api.openConversation(id: id);
+
+  @override
+  Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
+      api.setConversationMeta(id: id, title: title, pinned: pinned);
+
+  @override
+  Stream<UiLive> live() => api.watchLive();
+
+  @override
+  Stream<UiInbox> inbox() => api.watchInbox();
+
+  @override
+  Stream<List<UiSurface>> home() => api.watchHome();
+
+  @override
+  Future<bool> loadEarlier() => api.loadEarlier();
+
+  @override
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+    String? skill,
+    String? template,
+  }) => api.submit(
+    text: text,
+    attachments: attachments,
+    skill: skill,
+    template: template,
+  );
+
+  @override
+  Future<List<UiTemplate>> promptTemplates() => api.promptTemplates();
+
+  @override
+  Future<UiExportFile> exportMarkdown(
+    String conversationId,
+    String exportedAt,
+  ) => api.exportMarkdown(
+    conversationId: conversationId,
+    exportedAt: exportedAt,
+  );
+
+  @override
+  Future<UiBugReportFile> exportBugReport(
+    String conversationId,
+    String exportedAt, {
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => api.exportBugReport(
+    conversationId: conversationId,
+    exportedAt: exportedAt,
+    versionName: versionName,
+    versionCode: versionCode,
+    platform: platform,
+  );
+
+  @override
+  UiDebugInfo debugInfo({
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => api.debugInfo(
+    versionName: versionName,
+    versionCode: versionCode,
+    platform: platform,
+  );
+
+  @override
+  Future<List<UiSkill>> skills() => api.skills();
+
+  @override
+  Stream<List<UiSkill>> watchSkills() => api.watchSkills();
+
+  @override
+  Stream<List<String>> watchSkillProblems() => api.watchSkillProblems();
+
+  @override
+  Future<UiSkillReview> reviewSkill(String key) => api.reviewSkill(key: key);
+
+  @override
+  Future<UiImport> importSkill(String path) => api.importSkill(path: path);
+
+  @override
+  Future<List<UiImportResult>> approvePackage(String reviewId) =>
+      api.approvePackage(reviewId: reviewId);
+
+  @override
+  Future<void> approveSkill(String reviewId) =>
+      api.approveSkill(reviewId: reviewId);
+
+  @override
+  Future<void> setSkillOn(String key, bool on) =>
+      api.setSkillOn(key: key, on_: on);
+
+  @override
+  Future<void> deleteSkill(String key) => api.deleteSkill(key: key);
+
+  @override
+  Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) =>
+      api.submitUiMessage(m: message);
+
+  @override
+  Future<String> importAttachment(
+    String kind,
+    String conversationId,
+    String name,
+    String path,
+  ) => api.importAttachment(
+    kind: kind,
+    conversationId: conversationId,
+    name: name,
+    src: path,
+  );
+
+  @override
+  Future<List<UiProvider>> providers() => api.providers();
+
+  @override
+  Future<UiStatus> setProviderKey(String provider, String key) =>
+      api.setProviderKey(provider: provider, key: key);
+
+  @override
+  Future<void> removeProviderCredential(String provider) =>
+      api.removeProviderCredential(provider: provider);
+
+  @override
+  Future<UiStatus> saveCustomProvider(
+    UiCustomProviderInput input, {
+    String? key,
+  }) => api.saveCustomProvider(input: input, key: key);
+
+  @override
+  Future<void> deleteCustomProvider(String name) =>
+      api.deleteCustomProvider(name: name);
+
+  @override
+  Future<UiFetchedModels> fetchProviderModels(String name) =>
+      api.fetchProviderModels(name: name);
+
+  @override
+  Future<int> addProviderModels(String name, List<String> ids) =>
+      api.addProviderModels(name: name, ids: ids);
+
+  @override
+  Future<UiSignIn> startSignIn(String provider, String method) =>
+      api.startSignIn(provider: provider, method: method);
+
+  @override
+  Stream<UiSignInState> watchSignIn(String id) => api.watchSignIn(id: id);
+
+  @override
+  Future<void> finishSignIn(String id, String callbackUrl) =>
+      api.finishSignIn(id: id, callbackUrl: callbackUrl);
+
+  @override
+  void cancelSignIn(String id, {bool noBrowser = false}) =>
+      api.cancelSignIn(id: id, noBrowser: noBrowser);
+
+  @override
+  Future<UiSignIn> startMcpSignIn(String server) =>
+      api.startMcpSignIn(server: server);
+
+  @override
+  void cancelMcpSignInStart() => api.cancelMcpSignInStart();
+
+  @override
+  Future<void> signOutMcpServer(String server) =>
+      api.signOutMcpServer(server: server);
+
+  @override
+  Future<String> pinSurface(UiSurfaceInput input) =>
+      api.pinSurface(input: input);
+
+  @override
+  Future<void> unpinSurface(String id) => api.unpinSurface(id: id);
+
+  @override
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+    UiReach reach = UiReach.page,
+  }) =>
+      approval.answerApproval(id: id, allow: allow, scope: scope, reach: reach);
+
+  @override
+  Future<void> answerPickedApproval(
+    String id, {
+    required UiScope scope,
+    required List<String> ids,
+  }) => approval.answerPickedApproval(id: id, scope: scope, ids: ids);
+
+  @override
+  Future<void> dismissNotice(int id) => api.dismissNotice(id: id);
+
+  @override
+  Future<void> retryNotice(int id) => api.retryNotice(id: id);
+
+  @override
+  Future<void> stopBlockedTasks(int id) => api.stopBlockedTasks(id: id);
+
+  @override
+  Future<void> stopTurn() => api.stopTurn();
+
+  @override
+  Future<void> retryConversation(String conversationId) =>
+      api.retryConversation(conversationId: conversationId);
+
+  @override
+  Future<void> grantFromNotice(int id, UiScope scope) =>
+      api.grantFromNotice(id: id, scope: scope);
+
+  @override
+  Future<List<UiGrant>> grants() => api.grants();
+
+  @override
+  Future<List<UiDeviceSource>> deviceAccess() => api.deviceAccess();
+
+  @override
+  Future<void> revokeGrant(int id) => api.revokeGrant(id: id);
+
+  @override
+  Future<void> revokeThreadGrants(String thread) =>
+      api.revokeThreadGrants(thread: thread);
+
+  @override
+  Future<List<UiAudit>> activity({int limit = 200}) =>
+      api.activity(limit: limit);
+
+  @override
+  Future<UiBudget> budget() => api.budget();
+
+  @override
+  Future<void> setBudgetLimits({int? requests, int? bytes}) =>
+      api.setBudgetLimits(requests: requests, bytes: bytes);
+
+  @override
+  Future<List<UiSecret>> secrets() => api.secrets();
+
+  @override
+  Future<void> removeSecret(String name) => api.removeSecret(name: name);
+
+  @override
+  Future<List<UiMcpServer>> mcpServers() => api.mcpServers();
+
+  @override
+  Stream<List<UiMcpServer>> watchMcpServers() => api.watchMcpServers();
+
+  @override
+  Future<void> saveMcpServer(UiMcpServerInput input) =>
+      api.saveMcpServer(input: input);
+
+  @override
+  Future<void> saveAnytypeServer(UiAnytypeServerInput input) =>
+      api.saveAnytypeServer(input: input);
+
+  @override
+  Future<void> removeMcpServer(String name) => api.removeMcpServer(name: name);
+
+  @override
+  Future<void> reconnectMcpServer(String name) =>
+      api.reconnectMcpServer(name: name);
+
+  @override
+  Future<UiAnytypeFind> anytypeFind() => api.anytypeFind();
+
+  @override
+  Future<void> anytypeApprovalDone(String server, bool ok) =>
+      api.anytypeApprovalDone(server: server, ok: ok);
+
+  @override
+  Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown) =>
+      api.setMcpReadOnlyAuto(name: name, on_: on, shown: shown);
+
+  @override
+  Future<List<UiToolView>> toolViews() => api.toolViews();
+
+  @override
+  Future<void> answerExtensionProposal(String id, bool install) =>
+      api.answerExtensionProposal(id: id, install: install);
+
+  @override
+  Future<void> answerSkillProposal(String id, bool add) =>
+      api.answerSkillProposal(id: id, add: add);
+
+  @override
+  Future<void> setExtensionActive(String name, String? version) =>
+      api.setExtensionActive(name: name, version: version);
+
+  @override
+  Future<List<UiExtension>> extensions() => api.extensions();
+
+  @override
+  Stream<List<UiExtension>> watchExtensions() => api.watchExtensions();
+
+  @override
+  Future<String> instructions() => api.instructions();
+
+  @override
+  Future<void> setInstructions(String text) => api.setInstructions(text: text);
+
+  @override
+  Future<bool> hasPreupdateCopy() => api.hasPreupdateCopy();
+
+  @override
+  Future<UiStatus> restorePreupdateCopy() => api.restorePreupdateCopy();
+
+  @override
+  Future<UiMedia> media(String src, UiMediaKind kind) =>
+      api.media(src: src, kind: kind);
+
+  @override
+  Future<UiOpenLink> openLink(String url) => api.openLink(url: url);
+}

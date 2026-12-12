@@ -1,0 +1,740 @@
+//! The module source of installed extensions (plan 2a Task 7): the files of each loaded version,
+//! transpiled, and the modules Rust generates for them.
+//!
+//! Module names:
+//!
+//! ```text
+//! agent                          the bundle (loaded at boot; only generated modules import it)
+//! ext:<name>@<version>/<path>    a file of an installed version (transpiled JS)
+//! install:<name>@<version>       generated: imports the entries, exports install(caps)
+//! pidroid:<m>@<name>             generated: export const { <keys> } = pidroidBind("<m>", "<name>")
+//! <spec>                         generated per import-map spec: re-exports virtualModules["<spec>"]
+//! ```
+//!
+//! A sandbox test run ([`ExtModules::sandbox`], plan 2b Task 5) has no `install:` module; it adds:
+//!
+//! ```text
+//! test:<name>@<version>          generated: imports the test file, exports run() = runTests()
+//! <test spec>                    generated per import-map `test` spec (vitest, pi-ai's test helpers):
+//!                                re-exports testModules["<spec>"]
+//! pidroid:<m>@<name>             generated: export const { <keys> } = pidroidMock("<m>", "<name>")
+//! ```
+//!
+//! The agent runtime ([`ExtModules::new`]) refuses the test specs like any unmapped package.
+//!
+//! Like pi-coding-agent's `VIRTUAL_MODULES` (1.8.0 `dist/core/extensions/virtual-modules.js`),
+//! an extension's package imports resolve to the host's bundled module instances, never to
+//! copies: its `ToolTask` is the Harness's own. Its `pidroid:*` instances are bound to the name
+//! of the verified manifest, which Rust writes into the generated module. Everything else is
+//! refused, naming the import: paths out of the version's directory, the bundle, other
+//! extensions' instances, Node built-ins, unmapped packages. Code compiled by `eval` or `new
+//! Function` (base `<input>`) gets nothing.
+//!
+//! The files are transpiled ([`TranspileCache`], in the isolated converter) when a version is
+//! [`add`](ExtModules::add)ed, before its load starts (P12): [`ModuleSource::load`] only returns
+//! JS already in memory, and the loader never reads the disk after the pin check.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use serde::Deserialize;
+
+use super::snapshot::snapshot_key;
+use super::{builtin_extensions, Manifest, Snapshot, TranspileCache, TranspileError};
+use crate::runtime::{imports_core_module, ModuleCode, ModuleSource};
+
+/// `runtime-js/dist/import-map.json`, written by `build.mjs`: the package specs the bundle serves
+/// installed extensions (`virtualModules`) with their export names, the `pidroid:*` modules'
+/// keys, the specs only tests import (`testModules`), and the API stamp.
+pub const IMPORT_MAP: &str = include_str!("../../../../runtime-js/dist/import-map.json");
+
+#[derive(Debug, Default, Deserialize)]
+struct ImportMap {
+    #[serde(rename = "virtual")]
+    specs: BTreeMap<String, Vec<String>>,
+    pidroid: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    test: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    stamp: String,
+}
+
+/// [`IMPORT_MAP`], parsed once; empty (every import refused, logged) if it does not parse, which
+/// `tests/ext_loader.rs` rules out.
+fn import_map() -> &'static ImportMap {
+    static PARSED: OnceLock<ImportMap> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        let mut m: ImportMap = serde_json::from_str(IMPORT_MAP).unwrap_or_else(|e| {
+            log::error!(target: "pidroid::ext", "import-map.json: {e}");
+            ImportMap::default()
+        });
+        // Only names that can be bindings go into a generated `export const { … }`.
+        for names in m
+            .specs
+            .values_mut()
+            .chain(m.pidroid.values_mut())
+            .chain(m.test.values_mut())
+        {
+            names.retain(|n| is_identifier(n) && n != "default");
+        }
+        m
+    })
+}
+
+/// The API stamp (`import-map.json` `"stamp"`): the bundled packages' versions and a hash of the
+/// import map. An installed version whose tests passed under another stamp is tested again. `""`
+/// if the map has none, so every version is stale.
+pub fn api_stamp() -> &'static str {
+    &import_map().stamp
+}
+
+/// `^[A-Za-z_$][A-Za-z0-9_$]*$`.
+fn is_identifier(s: &str) -> bool {
+    let mut b = s.bytes();
+    b.next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'$')
+        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+}
+
+/// The specs an extension may import (in the sandbox, its tests too), for the refusal text.
+fn available(sandbox: bool) -> String {
+    let m = import_map();
+    let tests = m.test.keys().filter(|_| sandbox);
+    m.specs
+        .keys()
+        .chain(tests)
+        .cloned()
+        .chain(m.pidroid.keys().map(|k| format!("pidroid:{k}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One loaded version: its modules' JS by snapshot path, and its entries.
+struct Version {
+    name: String,
+    version: String,
+    js: BTreeMap<String, String>,
+    entries: Vec<String>,
+    /// The `pidroid.test` file run by `test:<name>@<version>` ([`ExtModules::add_test`]).
+    test: Option<String>,
+}
+
+/// An installed version's files as JS, ready for [`ExtModules::add`].
+pub struct Prepared(Version);
+
+/// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap` outside its skill directories,
+/// whose manifest is `m`, through
+/// `cache`. Blocking: run it on a blocking thread, outside the runtime's CPU slice (P12). The
+/// error names the file.
+pub fn prepare(
+    snap: &Snapshot,
+    m: &Manifest,
+    cache: &TranspileCache,
+) -> Result<Prepared, TranspileError> {
+    // Skill files are not extension code (plan 2d Task 7): nothing under a skill directory is
+    // transpiled, binary or not, so the loader cannot import one, and an entry or import naming
+    // one is refused like any other non-module file.
+    let roots: Vec<String> = super::skills::extension_skills(snap, m)
+        .map_err(TranspileError::Refused)?
+        .roots()
+        .into_iter()
+        .map(|r| format!("{r}/"))
+        .collect();
+    let mut js = BTreeMap::new();
+    for (path, bytes) in &snap.files {
+        if ![".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e))
+            || roots.iter().any(|r| path.starts_with(r.as_str()))
+        {
+            continue;
+        }
+        let source = std::str::from_utf8(bytes)
+            .map_err(|_| TranspileError::Refused(format!("{path}: not UTF-8")))?;
+        js.insert(path.clone(), cache.get(path, source)?);
+    }
+    let entries = m
+        .entries
+        .iter()
+        .map(|e| snapshot_key(e).to_string())
+        .collect::<Vec<_>>();
+    if let Some(e) = entries.iter().find(|e| !js.contains_key(*e)) {
+        return Err(TranspileError::Refused(format!(
+            "entry {e} is not a .ts, .js or .mjs file of the extension"
+        )));
+    }
+    Ok(Prepared(Version {
+        name: m.name.clone(),
+        version: m.version.clone(),
+        js,
+        entries,
+        test: None,
+    }))
+}
+
+/// The [`ModuleSource`] of one runtime: the versions added to it, the generated modules, and
+/// (test hooks only) the core's debug probes ([`imports_core_module`]).
+#[derive(Default)]
+pub struct ExtModules {
+    /// By `<name>@<version>`.
+    versions: Mutex<BTreeMap<String, Arc<Version>>>,
+    /// A sandbox test run's ([`ExtModules::sandbox`]): test specs, mocks and `test:` modules.
+    sandbox: bool,
+}
+
+impl ExtModules {
+    /// The module source of the agent runtime.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The module source of one sandbox test run: like [`new`](Self::new), plus the import map's
+    /// `test` specs; `pidroid:<m>@<name>` is
+    /// `import { pidroidMock } from "agent"; export const { <keys> } = pidroidMock("<m>", "<name>");`.
+    pub fn sandbox() -> Self {
+        Self {
+            sandbox: true,
+            ..Self::default()
+        }
+    }
+
+    /// Adds `p` (in a [`sandbox`](Self::sandbox) source) and returns `test:<name>@<version>`, a
+    /// generated module
+    /// `import { runTests } from "agent"; import "ext:<key>/<test>"; export function run() { return runTests(); }`.
+    /// Err (naming the file) if `test` is not a .ts, .js or .mjs file of `p`.
+    pub fn add_test(&self, mut p: Prepared, test: &str) -> Result<String, String> {
+        if !self.sandbox {
+            return Err("tests run only in the sandbox".into());
+        }
+        let test = snapshot_key(test);
+        if !p.0.js.contains_key(test) {
+            return Err(format!(
+                "test {test} is not a .ts, .js or .mjs file of the extension"
+            ));
+        }
+        p.0.test = Some(test.to_string());
+        let key = format!("{}@{}", p.0.name, p.0.version);
+        self.lock().insert(key.clone(), Arc::new(p.0));
+        Ok(format!("test:{key}"))
+    }
+
+    /// Adds a prepared version; returns the name of its install module, `install:<name>@<version>`.
+    pub fn add(&self, p: Prepared) -> String {
+        let key = format!("{}@{}", p.0.name, p.0.version);
+        self.lock().insert(key.clone(), Arc::new(p.0));
+        format!("install:{key}")
+    }
+
+    /// Whether no version was added (no installed extension loaded or loading).
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Version>>> {
+        self.versions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn version(&self, key: &str) -> Option<Arc<Version>> {
+        self.lock().get(key).cloned()
+    }
+
+    /// Whether any added version is named `name`.
+    fn has_name(&self, name: &str) -> bool {
+        self.lock().values().any(|v| v.name == name)
+    }
+
+    /// The module `install:<key>` (key `<name>@<version>`).
+    fn install_source(&self, key: &str) -> Option<String> {
+        let v = self.version(key)?;
+        let q = |s: &str| serde_json::to_string(s).expect("a string serializes");
+        let mut src = String::from("import { installExtension } from \"agent\";\n");
+        for (i, e) in v.entries.iter().enumerate() {
+            src += &format!("import * as e{i} from {};\n", q(&format!("ext:{key}/{e}")));
+        }
+        let list = (0..v.entries.len())
+            .map(|i| format!("e{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        src += &format!(
+            "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities); }}\n",
+            q(&v.name),
+            q(&v.version)
+        );
+        Some(src)
+    }
+
+    /// The module `test:<key>` (key `<name>@<version>`).
+    fn test_source(&self, key: &str) -> Option<String> {
+        let test = self.version(key)?.test.clone()?;
+        let q = serde_json::to_string(&format!("ext:{key}/{test}")).expect("a string serializes");
+        Some(format!(
+            "import {{ runTests }} from \"agent\";\nimport {q};\nexport function run() {{ return runTests(); }}\n"
+        ))
+    }
+
+    /// Whether `spec` is a test spec this source serves (sandbox only).
+    fn is_test_spec(&self, spec: &str) -> bool {
+        self.sandbox && import_map().test.contains_key(spec)
+    }
+}
+
+/// `ext:<name>@<version>/<path>` split into `(<name>@<version>, <path>)`.
+fn split_ext(module: &str) -> Option<(&str, &str)> {
+    let rest = module.strip_prefix("ext:")?;
+    let (name, rest) = rest.split_once('@')?;
+    let (version, path) = rest.split_once('/')?;
+    (super::manifest::is_name(name) && super::manifest::is_version(version))
+        .then(|| (&module[4..4 + name.len() + 1 + version.len()], path))
+}
+
+/// `pidroid:<m>@<name>` split into `(<m>, <name>)`.
+fn split_pidroid(module: &str) -> Option<(&str, &str)> {
+    module.strip_prefix("pidroid:")?.split_once('@')
+}
+
+/// The snapshot path `spec` (`./…` or `../…`) names from the file at `from`; `None` if it climbs
+/// out of the version's directory.
+fn join(from: &str, spec: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for seg in spec.split('/') {
+        match seg {
+            "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+impl ModuleSource for ExtModules {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        let map = import_map();
+        if let Some((key, path)) = split_ext(base) {
+            let v = self.version(key).ok_or("imports are not available")?;
+            if name.starts_with("./") || name.starts_with("../") {
+                let joined = join(path, name)
+                    .ok_or_else(|| format!("import {name} escapes the extension"))?;
+                return ["", ".ts", ".js", "/index.ts", "/index.js"]
+                    .iter()
+                    .map(|ext| format!("{joined}{ext}"))
+                    .find(|p| v.js.contains_key(p))
+                    .map(|p| format!("ext:{key}/{p}"))
+                    .ok_or_else(|| format!("import {name}: no such file in the extension"));
+            }
+            if map.specs.contains_key(name) || self.is_test_spec(name) {
+                return Ok(name.to_string());
+            }
+            if let Some(m) = name.strip_prefix("pidroid:") {
+                if map.pidroid.contains_key(m) {
+                    return Ok(format!("pidroid:{m}@{}", v.name));
+                }
+            }
+            return Err(format!(
+                "unknown import {name} (available: {})",
+                available(self.sandbox)
+            ));
+        }
+        if let Some(key) = base.strip_prefix("install:") {
+            if let Some(v) = self.version(key) {
+                let entry = name
+                    .strip_prefix("ext:")
+                    .and_then(|n| n.strip_prefix(key))
+                    .and_then(|n| n.strip_prefix('/'));
+                if name == "agent" || entry.is_some_and(|e| v.entries.iter().any(|x| x == e)) {
+                    return Ok(name.to_string());
+                }
+            }
+            return Err("imports are not available".into());
+        }
+        if let Some(key) = base.strip_prefix("test:").filter(|_| self.sandbox) {
+            if let Some(test) = self.version(key).and_then(|v| v.test.clone()) {
+                if name == "agent" || name == format!("ext:{key}/{test}") {
+                    return Ok(name.to_string());
+                }
+            }
+            return Err("imports are not available".into());
+        }
+        let generated = map.specs.contains_key(base)
+            || self.is_test_spec(base)
+            || split_pidroid(base)
+                .is_some_and(|(m, n)| map.pidroid.contains_key(m) && self.has_name(n));
+        if generated && name == "agent" {
+            return Ok(name.to_string());
+        }
+        // The core's own test probes (test hooks only; nothing in release builds).
+        if !generated && imports_core_module(base, name) {
+            return Ok(name.to_string());
+        }
+        Err("imports are not available".into())
+    }
+
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
+        self.source(name).map(ModuleCode::Source)
+    }
+}
+
+impl ExtModules {
+    /// The ES module source of resolved module `name` ([`ModuleSource::load`]).
+    fn source(&self, name: &str) -> Result<String, String> {
+        let map = import_map();
+        if let Some((key, path)) = split_ext(name) {
+            if let Some(js) = self.version(key).and_then(|v| v.js.get(path).cloned()) {
+                return Ok(js);
+            }
+        } else if let Some(key) = name.strip_prefix("install:") {
+            if let Some(src) = self.install_source(key) {
+                return Ok(src);
+            }
+        } else if let Some(key) = name.strip_prefix("test:").filter(|_| self.sandbox) {
+            if let Some(src) = self.test_source(key) {
+                return Ok(src);
+            }
+        } else if let Some((m, ext)) = split_pidroid(name) {
+            if let Some(keys) = map.pidroid.get(m).filter(|_| self.has_name(ext)) {
+                // The sandbox gets the mock, which makes no host call.
+                let bind = if self.sandbox {
+                    "pidroidMock"
+                } else {
+                    "pidroidBind"
+                };
+                return Ok(format!(
+                    "import {{ {bind} }} from \"agent\";\nexport const {{ {} }} = {bind}({}, {});\n",
+                    keys.join(", "),
+                    serde_json::to_string(m).expect("a string serializes"),
+                    serde_json::to_string(ext).expect("a string serializes"),
+                ));
+            }
+        } else if let Some(names) = map.specs.get(name) {
+            return Ok(reexport("virtualModules", name, names));
+        } else if let Some(names) = map.test.get(name).filter(|_| self.sandbox) {
+            return Ok(reexport("testModules", name, names));
+        }
+        Err(format!("no module {name}"))
+    }
+}
+
+/// A generated module re-exporting `names` of the bundle's `<table>["<spec>"]`.
+fn reexport(table: &str, spec: &str, names: &[String]) -> String {
+    format!(
+        "import {{ {table} }} from \"agent\";\nconst m = {table}[{}];\nexport const {{ {} }} = m;\n",
+        serde_json::to_string(spec).expect("a string serializes"),
+        names.join(", "),
+    )
+}
+
+/// The names `pidroid:*` host functions accept as `ext` (plan 2a "Lease and identity binding"):
+/// the built-ins and the extensions the current runtime loaded. Shared by every runtime's host
+/// functions; each runtime's load replaces the loaded set.
+#[derive(Clone, Default)]
+pub struct KnownExtensions(Arc<RwLock<BTreeSet<String>>>);
+
+impl KnownExtensions {
+    /// Replaces the loaded set with `names`.
+    pub fn set(&self, names: BTreeSet<String>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = names;
+    }
+
+    /// Adds loaded extension `name`.
+    pub fn insert(&self, name: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string());
+    }
+
+    /// Whether the current runtime loaded installed extension `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(name)
+    }
+
+    /// Removes extension `name` (turned off by the user).
+    pub fn remove(&self, name: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+    }
+
+    /// `ext` if it names a built-in or a loaded extension, else
+    /// `BadHandle: unknown extension <ext>`.
+    pub fn check<'a>(&self, ext: Option<&'a str>) -> Result<&'a str, String> {
+        let known = ext.filter(|e| {
+            builtin_extensions().contains_key(*e)
+                || self
+                    .0
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(*e)
+        });
+        known.ok_or_else(|| {
+            let shown: String = ext
+                .unwrap_or("(none)")
+                .chars()
+                .take(64)
+                .map(|c| {
+                    if crate::broker::capability::card_unsafe(c) {
+                        '\u{FFFD}'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            format!("BadHandle: unknown extension {shown}")
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modules() -> ExtModules {
+        let m = ExtModules::new();
+        let js = |p: &str| (p.to_string(), String::new());
+        m.add(Prepared(Version {
+            name: "greeter".into(),
+            version: "1.0.0".into(),
+            js: [
+                js("index.ts"),
+                js("lib/a.ts"),
+                js("lib/b/index.js"),
+                js("c.js"),
+            ]
+            .into_iter()
+            .collect(),
+            entries: vec!["index.ts".into()],
+            test: None,
+        }));
+        m
+    }
+
+    const BASE: &str = "ext:greeter@1.0.0/index.ts";
+
+    #[test]
+    fn relative_imports_stay_inside() {
+        let m = modules();
+        assert_eq!(
+            m.resolve(BASE, "./lib/a.ts").unwrap(),
+            "ext:greeter@1.0.0/lib/a.ts"
+        );
+        assert_eq!(
+            m.resolve(BASE, "./lib/a").unwrap(),
+            "ext:greeter@1.0.0/lib/a.ts"
+        );
+        assert_eq!(
+            m.resolve(BASE, "./lib/b").unwrap(),
+            "ext:greeter@1.0.0/lib/b/index.js"
+        );
+        assert_eq!(
+            m.resolve("ext:greeter@1.0.0/lib/a.ts", "../c").unwrap(),
+            "ext:greeter@1.0.0/c.js"
+        );
+        for escape in [
+            "../x.ts",
+            "./../../greeter/1.0.0/index.ts",
+            "../pidroid-debug-eval-0",
+        ] {
+            assert_eq!(
+                m.resolve(BASE, escape).unwrap_err(),
+                format!("import {escape} escapes the extension")
+            );
+        }
+        assert!(m
+            .resolve(BASE, "./missing")
+            .unwrap_err()
+            .contains("no such file"));
+    }
+
+    #[test]
+    fn only_mapped_names_resolve() {
+        let m = modules();
+        assert_eq!(
+            m.resolve(BASE, "@earendil-works/pi-durable").unwrap(),
+            "@earendil-works/pi-durable"
+        );
+        assert_eq!(
+            m.resolve(BASE, "pidroid:device").unwrap(),
+            "pidroid:device@greeter"
+        );
+        for refused in [
+            "agent",
+            "pidroid:device@other",
+            "pidroid:nope",
+            "fs",
+            "left-pad",
+            "pidroid-debug-shown-x",
+            "pidroid-host-check",
+            "ext:greeter@1.0.0/index.ts",
+            "install:greeter@1.0.0",
+            "",
+        ] {
+            let e = m.resolve(BASE, refused).unwrap_err();
+            assert!(
+                e.starts_with(&format!("unknown import {refused} (available: ")),
+                "{e}"
+            );
+        }
+        // Generated modules import the bundle; nothing else does.
+        assert_eq!(
+            m.resolve("install:greeter@1.0.0", "agent").unwrap(),
+            "agent"
+        );
+        assert_eq!(
+            m.resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
+                .unwrap(),
+            "ext:greeter@1.0.0/index.ts"
+        );
+        assert!(m
+            .resolve("install:greeter@1.0.0", "ext:greeter@1.0.0/c.js")
+            .is_err());
+        assert_eq!(
+            m.resolve("pidroid:device@greeter", "agent").unwrap(),
+            "agent"
+        );
+        assert_eq!(m.resolve("@a2ui/agent", "agent").unwrap(), "agent");
+        assert!(m.resolve("pidroid:device@other", "agent").is_err());
+        for base in ["<input>", "null", "", "agent", "ext:other@1.0.0/index.ts"] {
+            assert!(m.resolve(base, "agent").is_err(), "{base}");
+            assert!(m.resolve(base, "./index.ts").is_err(), "{base}");
+        }
+    }
+
+    #[test]
+    fn generated_modules() {
+        let m = modules();
+        let install = m.source("install:greeter@1.0.0").unwrap();
+        assert!(
+            install.contains("import * as e0 from \"ext:greeter@1.0.0/index.ts\";"),
+            "{install}"
+        );
+        assert!(install.contains("installExtension(\"greeter\", \"1.0.0\", [e0], capabilities)"));
+        let device = m.source("pidroid:device@greeter").unwrap();
+        assert!(
+            device.contains("pidroidBind(\"device\", \"greeter\")"),
+            "{device}"
+        );
+        assert!(
+            device.contains("export const { ext, share, notify, open, calendar }"),
+            "{device}"
+        );
+        assert!(m.source("pidroid:device@other").is_err());
+        let durable = m.source("@earendil-works/pi-durable").unwrap();
+        assert!(
+            durable.contains("ToolTask") && durable.contains("defineExtension"),
+            "{durable}"
+        );
+        for refused in [
+            "agent",
+            "pidroid-host-check",
+            "ext:greeter@1.0.0/missing.ts",
+            "fs",
+            "install:x@1",
+        ] {
+            assert!(m.source(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn sandbox_serves_tests() {
+        let version = || {
+            let js = |p: &str| (p.to_string(), String::new());
+            Prepared(Version {
+                name: "greeter".into(),
+                version: "1.0.0".into(),
+                js: [js("index.ts"), js("test.ts")].into_iter().collect(),
+                entries: vec!["index.ts".into()],
+                test: None,
+            })
+        };
+        // The agent runtime refuses test specs and test modules.
+        let agent = ExtModules::new();
+        assert_eq!(
+            agent.add_test(version(), "./test.ts").unwrap_err(),
+            "tests run only in the sandbox"
+        );
+        agent.add(version());
+        let e = agent.resolve(BASE, "vitest").unwrap_err();
+        assert!(e.starts_with("unknown import vitest (available: "), "{e}");
+        assert!(!e.contains("vitest,"), "{e}");
+        assert!(agent.source("vitest").is_err());
+        assert!(agent.source("test:greeter@1.0.0").is_err());
+
+        let m = ExtModules::sandbox();
+        assert_eq!(
+            m.add_test(version(), "./README.md").unwrap_err(),
+            "test README.md is not a .ts, .js or .mjs file of the extension"
+        );
+        assert_eq!(
+            m.add_test(version(), "./test.ts").unwrap(),
+            "test:greeter@1.0.0"
+        );
+        let run = m.source("test:greeter@1.0.0").unwrap();
+        assert_eq!(
+            run,
+            "import { runTests } from \"agent\";\nimport \"ext:greeter@1.0.0/test.ts\";\nexport function run() { return runTests(); }\n"
+        );
+        assert_eq!(m.resolve("test:greeter@1.0.0", "agent").unwrap(), "agent");
+        assert_eq!(
+            m.resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/test.ts")
+                .unwrap(),
+            "ext:greeter@1.0.0/test.ts"
+        );
+        assert!(m
+            .resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
+            .is_err());
+        assert!(m.resolve("test:other@1.0.0", "agent").is_err());
+        for spec in [
+            "vitest",
+            "@earendil-works/pi-ai/models",
+            "@earendil-works/pi-ai/providers/faux",
+        ] {
+            assert_eq!(m.resolve("ext:greeter@1.0.0/test.ts", spec).unwrap(), spec);
+            assert_eq!(m.resolve(spec, "agent").unwrap(), "agent");
+            assert!(m.resolve(spec, "./x").is_err());
+            assert!(m.resolve(spec, "vitest").is_err());
+        }
+        let vitest = m.source("vitest").unwrap();
+        assert!(vitest.contains("testModules[\"vitest\"]"), "{vitest}");
+        assert!(
+            vitest
+                .contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"),
+            "{vitest}"
+        );
+        let device = m.source("pidroid:device@greeter").unwrap();
+        assert!(
+            device.contains("pidroidMock(\"device\", \"greeter\")"),
+            "{device}"
+        );
+        assert!(!device.contains("pidroidBind"), "{device}");
+        let e = m
+            .resolve("ext:greeter@1.0.0/test.ts", "left-pad")
+            .unwrap_err();
+        assert!(e.contains("vitest"), "{e}");
+    }
+
+    #[test]
+    fn api_stamp_is_the_maps() {
+        let s = api_stamp();
+        assert!(s.starts_with("@earendil-works/pi-durable@"), "{s}");
+        assert!(s.contains(" map:"), "{s}");
+    }
+
+    #[test]
+    fn known_extensions() {
+        let k = KnownExtensions::default();
+        assert_eq!(k.check(Some("device")), Ok("device"));
+        assert_eq!(
+            k.check(Some("ghost")),
+            Err("BadHandle: unknown extension ghost".into())
+        );
+        assert!(k.check(None).is_err());
+        k.insert("ghost");
+        assert_eq!(k.check(Some("ghost")), Ok("ghost"));
+        k.set(BTreeSet::new());
+        assert!(k.check(Some("ghost")).is_err());
+    }
+}

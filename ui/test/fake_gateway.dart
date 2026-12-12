@@ -1,0 +1,894 @@
+import 'dart:async';
+
+import 'package:pidroid/gateway/gateway.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+export 'fake_host.dart';
+
+/// The calendar's Settings → Device access row, as the release declaration gives it.
+const calendarSource = UiDeviceSource(
+  path: '/device/calendar',
+  title: 'Calendar',
+  permission: 'android.permission.READ_CALENDAR',
+  disclosure:
+      'PiDroid can let the agent read the calendars you choose. What it reads is sent to '
+      'your model provider. The agent cannot change your calendar. Android will ask you '
+      'next.',
+);
+
+/// A [Gateway] over synchronous broadcast [StreamController]s (an added value reaches the
+/// widgets at once; `pump` then shows it) that records every call. Tests push values with the
+/// controllers and set the `next*` results; every Dart test uses it.
+class FakeGateway implements Gateway {
+  final statusController = StreamController<UiStatus>.broadcast(sync: true);
+  final conversationController = StreamController<UiConversation>.broadcast(
+    sync: true,
+  );
+  final liveController = StreamController<UiLive>.broadcast(sync: true);
+  final conversationsController =
+      StreamController<List<UiConversationMeta>>.broadcast(sync: true);
+  final inboxController = StreamController<UiInbox>.broadcast(sync: true);
+  final homeController = StreamController<List<UiSurface>>.broadcast(
+    sync: true,
+  );
+  final extensionsController = StreamController<List<UiExtension>>.broadcast(
+    sync: true,
+  );
+  final skillsController = StreamController<List<UiSkill>>.broadcast(
+    sync: true,
+  );
+  final skillProblemsController = StreamController<List<String>>.broadcast(
+    sync: true,
+  );
+
+  /// Every call as `name` or `name(args)`, in order.
+  final calls = <String>[];
+
+  UiStatus? current;
+
+  /// When set, the core is not attached: [statusNow] throws it and [status] fails with it.
+  UiError? detached;
+  bool nextLoadEarlier = false;
+  UiSubmitResult nextSubmit = const UiSubmitResult(
+    status: UiSubmitStatus.answered,
+  );
+  String nextPinId = 'srf_0000000000000000';
+  List<UiGrant> nextGrants = [];
+
+  /// What [deviceAccess] answers: the release declaration's calendar row by default.
+  List<UiDeviceSource> nextDeviceAccess = const [calendarSource];
+  List<UiAudit> nextActivity = [];
+
+  /// What [budget] answers; the defaults (300 requests, 100 MiB) when null.
+  UiBudget? nextBudget;
+  List<UiSecret> nextSecrets = [];
+  String nextInstructions = '';
+  List<UiToolView> nextToolViews = const [];
+  List<UiExtension> nextExtensions = const [];
+  String nextConversationId = '2';
+  List<UiSkill> nextSkills = const [];
+  List<UiMcpServer> nextMcpServers = const [];
+  UiAnytypeFind nextAnytypeFind = const UiAnytypeFind(
+    trusted: [],
+    untrusted: [],
+  );
+  final mcpServersController = StreamController<List<UiMcpServer>>.broadcast(
+    sync: true,
+  );
+
+  /// When set, every Future method throws it.
+  UiError? failWith;
+
+  /// Per method (by name, e.g. `secrets`): that method throws the error.
+  final failOn = <String, UiError>{};
+
+  /// Per method (by name): the next call of that method throws the error (a [UiError] or any
+  /// other object), later ones do not.
+  final failOnce = <String, Object>{};
+
+  /// When set, every Future method waits for it after recording the call.
+  Completer<void>? hold;
+
+  Future<T> _call<T>(String call, T value) async {
+    calls.add(call);
+    if (hold case final h?) await h.future;
+    if (failWith != null) throw failWith!;
+    final name = call.split('(').first;
+    if (failOn[name] case final e?) throw e;
+    if (failOnce.remove(name) case final e?) throw e;
+    return value;
+  }
+
+  /// Pushes [s] as the current status.
+  void pushStatus(UiStatus s) {
+    current = s;
+    statusController.add(s);
+  }
+
+  @override
+  UiStatus statusNow() {
+    if (detached case final e?) throw e;
+    return current ?? const UiStatus(status: 'starting', service: false);
+  }
+
+  @override
+  Stream<UiStatus> status() {
+    if (detached case final e?) return Stream.error(e);
+    return statusController.stream;
+  }
+
+  @override
+  Stream<UiConversation> conversation() => conversationController.stream;
+
+  @override
+  Stream<List<UiConversationMeta>> conversations() =>
+      conversationsController.stream;
+
+  /// The pick the last [newConversation] passed (null: the stored default).
+  UiAgentChoice? lastNewConversationAgent;
+
+  @override
+  Future<String> newConversation({UiAgentChoice? agent}) {
+    lastNewConversationAgent = agent;
+    return _call('newConversation', nextConversationId);
+  }
+
+  @override
+  Future<void> openConversation(String id) =>
+      _call('openConversation($id)', null);
+
+  @override
+  Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
+      _call('setConversationMeta($id, title: $title, pinned: $pinned)', null);
+
+  @override
+  Stream<UiLive> live() => liveController.stream;
+
+  @override
+  Stream<UiInbox> inbox() => inboxController.stream;
+
+  @override
+  Stream<List<UiSurface>> home() => homeController.stream;
+
+  @override
+  Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
+
+  @override
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+    String? skill,
+    String? template,
+  }) => _call(
+    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
+    nextSubmit,
+  );
+
+  /// What [exportMarkdown] answers.
+  UiExportFile nextExportFile = const UiExportFile(
+    path: '/data/cache/export/Trip 2026-12-05.md',
+    name: 'Trip 2026-12-05.md',
+    bytes: 42,
+  );
+
+  @override
+  Future<UiExportFile> exportMarkdown(
+    String conversationId,
+    String exportedAt,
+  ) => _call('exportMarkdown($conversationId, $exportedAt)', nextExportFile);
+
+  /// What [exportBugReport] answers.
+  UiBugReportFile nextBugReport = const UiBugReportFile(
+    path: '/data/cache/export/Trip 2026-12-05 bug report.zip',
+    name: 'Trip 2026-12-05 bug report.zip',
+    bytes: 4200,
+    subject: 'PiDroid bug report: Trip',
+  );
+
+  @override
+  Future<UiBugReportFile> exportBugReport(
+    String conversationId,
+    String exportedAt, {
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) => _call(
+    'exportBugReport($conversationId, $exportedAt, $versionName, $versionCode)',
+    nextBugReport,
+  );
+
+  /// What [debugInfo] answers.
+  UiDebugInfo nextDebugInfo = UiDebugInfo(
+    appVersionName: '0.0.0',
+    appVersionCode: 1,
+    coreVersion: '0.0.0',
+    gitCommit: 'unknown',
+    runtimeBuild: '00',
+    apiStamp: '',
+    policySchema: 10,
+    surfacesSchema: 2,
+    platform: 'test',
+    target: 'linux-x86_64',
+  );
+
+  @override
+  UiDebugInfo debugInfo({
+    required String versionName,
+    required int versionCode,
+    required String platform,
+  }) {
+    calls.add('debugInfo($versionName, $versionCode)');
+    return nextDebugInfo;
+  }
+
+  /// What [promptTemplates] answers.
+  List<UiTemplate> nextTemplates = const [];
+
+  @override
+  Future<List<UiTemplate>> promptTemplates() =>
+      _call('promptTemplates', nextTemplates);
+
+  @override
+  Future<List<UiSkill>> skills() => _call('skills', nextSkills);
+
+  @override
+  Stream<List<UiSkill>> watchSkills() => skillsController.stream;
+
+  @override
+  Stream<List<String>> watchSkillProblems() => skillProblemsController.stream;
+
+  /// What [reviewSkill] and [importSkill] answer.
+  UiSkillReview? nextReview;
+
+  UiSkillReview get _review =>
+      nextReview ?? (throw StateError('set FakeGateway.nextReview'));
+
+  @override
+  Future<UiSkillReview> reviewSkill(String key) =>
+      _call('reviewSkill($key)', _review);
+
+  /// What [importSkill] answers; unset, [nextReview] as a single skill.
+  UiImport? nextImport;
+
+  @override
+  Future<UiImport> importSkill(String path) =>
+      _call('importSkill($path)', nextImport ?? UiImport(skill: _review));
+
+  /// What [approvePackage] answers.
+  List<UiImportResult> nextImportResults = const [];
+
+  @override
+  Future<List<UiImportResult>> approvePackage(String reviewId) =>
+      _call('approvePackage($reviewId)', nextImportResults);
+
+  @override
+  Future<void> approveSkill(String reviewId) =>
+      _call('approveSkill($reviewId)', null);
+
+  @override
+  Future<void> setSkillOn(String key, bool on) =>
+      _call('setSkillOn($key, $on)', null);
+
+  @override
+  Future<void> deleteSkill(String key) => _call('deleteSkill($key)', null);
+
+  /// Every message [sendUiMessage] got, in order.
+  final uiMessages = <UiRendererMessage>[];
+
+  @override
+  Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) {
+    uiMessages.add(message);
+    return _call('sendUiMessage(${message.surfaceKey})', nextSubmit);
+  }
+
+  /// What [importAttachment] answers (a fresh `/inbox/<kind>/<conversation>/s/<name>` path
+  /// when null).
+  String? nextImportPath;
+
+  @override
+  Future<String> importAttachment(
+    String kind,
+    String conversationId,
+    String name,
+    String path,
+  ) => _call(
+    'importAttachment($kind, $conversationId, $name, $path)',
+    nextImportPath ?? '/inbox/$kind/$conversationId/s/$name',
+  );
+
+  /// The providers, in memory: two built-in rows and the custom ones saved through
+  /// [saveCustomProvider], with the Rust statuses and texts (Copy, "Provider statuses").
+  List<UiProvider> providerRows = [
+    fakeProvider('prov-a', 'Alpha AI', 'builtin'),
+    fakeProvider('prov-b', 'Beta AI', 'builtin'),
+  ];
+
+  /// The last [saveCustomProvider] input and key, as sent.
+  UiCustomProviderInput? lastCustomInput;
+  String? lastCustomKey;
+
+  /// When set, [saveCustomProvider] saves the provider without its key and then throws this
+  /// (C18: the config is written, the key write failed).
+  UiError? keyWriteFails;
+
+  /// What [fetchProviderModels] answers.
+  UiFetchedModels nextFetched = const UiFetchedModels(
+    ids: [],
+    unsupported: 0,
+    truncated: false,
+  );
+
+  UiStatus get _status =>
+      current ?? const UiStatus(status: 'starting', service: false);
+
+  void _replaceProvider(String id, UiProvider Function(UiProvider) change) {
+    providerRows = [for (final p in providerRows) p.id == id ? change(p) : p];
+  }
+
+  UiProvider _row(String id) {
+    final row = providerRows.where((p) => p.id == id).firstOrNull;
+    if (row == null) {
+      throw UiError(code: 'invalid', message: 'No provider is named $id');
+    }
+    return row;
+  }
+
+  @override
+  Future<List<UiProvider>> providers() async {
+    calls.add('providers');
+    if (failWith != null) throw failWith!;
+    if (failOn['providers'] case final e?) throw e;
+    return List.of(providerRows);
+  }
+
+  @override
+  Future<UiStatus> setProviderKey(String provider, String key) async {
+    final status = await _call('setProviderKey($provider, $key)', _status);
+    _row(provider);
+    _replaceProvider(provider, (p) => withKey(p, true));
+    return status;
+  }
+
+  @override
+  Future<void> removeProviderCredential(String provider) async {
+    await _call('removeProviderCredential($provider)', null);
+    _row(provider);
+    _replaceProvider(provider, (p) => withKey(p, false));
+  }
+
+  @override
+  Future<UiStatus> saveCustomProvider(
+    UiCustomProviderInput input, {
+    String? key,
+  }) async {
+    final status = await _call(
+      'saveCustomProvider(${input.original}, ${input.name}, ${input.baseUrl}, '
+      'key: ${key != null && key.isNotEmpty}, models: ${input.models.length})',
+      _status,
+    );
+    lastCustomInput = input;
+    lastCustomKey = key;
+    final id = 'custom-${input.name}';
+    final old = providerRows.where((p) => p.id == id).firstOrNull;
+    if (input.original == null && old != null) {
+      throw UiError(
+        code: 'invalid',
+        message: 'Another custom provider is named ${input.name}',
+      );
+    }
+    final keyFails = keyWriteFails;
+    final hasKey =
+        input.takesKey &&
+        keyFails == null &&
+        ((key?.isNotEmpty ?? false) || (old?.hasKey ?? false));
+    final row = fakeProvider(
+      id,
+      input.name,
+      'custom',
+      takesKey: input.takesKey,
+      hasKey: hasKey,
+      baseUrl: input.baseUrl,
+      localNetwork: input.localNetwork,
+      models: input.models,
+    );
+    providerRows = [
+      for (final p in providerRows)
+        if (p.id == id) row else p,
+      if (old == null) row,
+    ];
+    if (keyFails != null) throw keyFails;
+    return status;
+  }
+
+  @override
+  Future<void> deleteCustomProvider(String name) async {
+    await _call('deleteCustomProvider($name)', null);
+    _row('custom-$name');
+    providerRows = [
+      for (final p in providerRows)
+        if (p.id != 'custom-$name') p,
+    ];
+  }
+
+  @override
+  Future<UiFetchedModels> fetchProviderModels(String name) =>
+      _call('fetchProviderModels($name)', nextFetched);
+
+  @override
+  Future<int> addProviderModels(String name, List<String> ids) async {
+    await _call('addProviderModels($name, ${ids.join(',')})', null);
+    final row = _row('custom-$name');
+    final models = [
+      ...?row.models,
+      for (final id in ids)
+        UiCustomModel(id: id, name: null, contextWindow: null, images: false),
+    ];
+    _replaceProvider(
+      row.id,
+      (p) => fakeProvider(
+        p.id,
+        p.name,
+        p.kind,
+        takesKey: p.takesKey,
+        hasKey: p.hasKey,
+        baseUrl: p.baseUrl,
+        localNetwork: p.localNetwork,
+        models: models,
+      ),
+    );
+    return ids.length;
+  }
+
+  /// Sign-in states pushed by tests; [watchSignIn] listens to it.
+  final signInStates = StreamController<UiSignInState>.broadcast(sync: true);
+
+  /// The next [startSignIn] result.
+  UiSignIn signInStart = const UiSignIn(
+    id: 'signin-1',
+    url: 'https://example.test/authorize',
+    providerName: 'OpenAI',
+    methodLabel: 'Sign in with ChatGPT',
+    expiresAtMs: 1,
+  );
+
+  /// When set, [startSignIn] / [finishSignIn] throw it.
+  UiError? startSignInError;
+  UiError? finishSignInError;
+
+  @override
+  Future<UiSignIn> startSignIn(String provider, String method) async {
+    await _call('startSignIn($provider, $method)', null);
+    final e = startSignInError;
+    if (e != null) throw e;
+    return signInStart;
+  }
+
+  /// Set once the sign-in has ended: like Rust, [watchSignIn] then refuses the id.
+  bool signInEnded = false;
+
+  @override
+  Stream<UiSignInState> watchSignIn(String id) {
+    calls.add('watchSignIn($id)');
+    if (signInEnded) {
+      return Stream.error(
+        const UiError(
+          code: 'invalid',
+          message: 'No sign-in is running with that id',
+        ),
+      );
+    }
+    return signInStates.stream;
+  }
+
+  @override
+  Future<void> finishSignIn(String id, String callbackUrl) async {
+    await _call('finishSignIn($id, $callbackUrl)', null);
+    final e = finishSignInError;
+    if (e != null) throw e;
+  }
+
+  @override
+  void cancelSignIn(String id, {bool noBrowser = false}) {
+    calls.add('cancelSignIn($id, noBrowser: $noBrowser)');
+  }
+
+  /// The next [startMcpSignIn] result (its server is the provider name).
+  UiSignIn mcpSignInStart = const UiSignIn(
+    id: 'mcp-signin-1',
+    url: 'https://as.test/authorize?client_id=x',
+    providerName: 'docs',
+    methodLabel: 'Sign in',
+    expiresAtMs: 1,
+    authHost: 'as.test',
+  );
+
+  /// How long [startMcpSignIn] takes to find the sign-in service.
+  Duration mcpSignInDelay = Duration.zero;
+
+  /// When set, [startMcpSignIn] fails with it after [mcpSignInDelay].
+  UiError? mcpSignInError;
+
+  /// The running [startMcpSignIn], which [cancelMcpSignInStart] ends.
+  Completer<UiSignIn>? _mcpStart;
+
+  @override
+  Future<UiSignIn> startMcpSignIn(String server) {
+    calls.add('startMcpSignIn($server)');
+    final c = _mcpStart = Completer<UiSignIn>();
+    Timer(mcpSignInDelay, () {
+      if (c.isCompleted) return;
+      if (mcpSignInError case final e?) {
+        c.completeError(e);
+      } else {
+        c.complete(mcpSignInStart);
+      }
+    });
+    return c.future;
+  }
+
+  /// When false, [cancelMcpSignInStart] comes too late: the start still answers with a session
+  /// (Rust's start had already ended discovery).
+  bool cancelEndsMcpStart = true;
+
+  /// Like Rust, the running start then fails with `Sign-in cancelled.`.
+  @override
+  void cancelMcpSignInStart() {
+    calls.add('cancelMcpSignInStart');
+    final c = _mcpStart;
+    if (cancelEndsMcpStart && c != null && !c.isCompleted) {
+      c.completeError(
+        const UiError(code: 'failed', message: 'Sign-in cancelled.'),
+      );
+    }
+  }
+
+  @override
+  Future<void> signOutMcpServer(String server) =>
+      _call('signOutMcpServer($server)', null);
+
+  /// Every [pinSurface] input, in order.
+  final pinned = <UiSurfaceInput>[];
+
+  @override
+  Future<String> pinSurface(UiSurfaceInput input) {
+    pinned.add(input);
+    return _call(
+      'pinSurface(${input.surfaceKey}, ${input.conversationId})',
+      nextPinId,
+    );
+  }
+
+  @override
+  Future<void> unpinSurface(String id) => _call('unpinSurface($id)', null);
+
+  @override
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+    UiReach reach = UiReach.page,
+  }) => _call(
+    'answerApproval($id, allow: $allow, scope: ${scope.name}'
+    '${reach == UiReach.page ? '' : ', reach: ${reach.name}'})',
+    null,
+  );
+
+  @override
+  Future<void> answerPickedApproval(
+    String id, {
+    required UiScope scope,
+    required List<String> ids,
+  }) => _call(
+    'answerPickedApproval($id, scope: ${scope.name}, ids: ${ids.join(',')})',
+    null,
+  );
+
+  @override
+  Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
+
+  @override
+  Future<void> retryNotice(int id) => _call('retryNotice($id)', null);
+
+  @override
+  Future<void> stopBlockedTasks(int id) => _call('stopBlockedTasks($id)', null);
+
+  @override
+  Future<void> stopTurn() => _call('stopTurn', null);
+
+  @override
+  Future<void> retryConversation(String conversationId) =>
+      _call('retryConversation($conversationId)', null);
+
+  @override
+  Future<void> grantFromNotice(int id, UiScope scope) =>
+      _call('grantFromNotice($id, ${scope.name})', null);
+
+  @override
+  Future<List<UiGrant>> grants() => _call('grants', nextGrants);
+
+  @override
+  Future<List<UiDeviceSource>> deviceAccess() =>
+      _call('deviceAccess', nextDeviceAccess);
+
+  @override
+  Future<void> revokeGrant(int id) => _call('revokeGrant($id)', null);
+
+  @override
+  Future<void> revokeThreadGrants(String thread) =>
+      _call('revokeThreadGrants($thread)', null);
+
+  @override
+  Future<List<UiAudit>> activity({int limit = 200}) =>
+      _call('activity($limit)', nextActivity);
+
+  @override
+  Future<UiBudget> budget() => _call(
+    'budget',
+    nextBudget ??
+        const UiBudget(
+          day: '2026-11-27',
+          requests: 0,
+          bytes: 0,
+          limitRequests: 300,
+          limitBytes: 100 << 20,
+          budgetLine: defaultBudgetLine,
+          usageJson: '{}',
+        ),
+  );
+
+  @override
+  Future<void> setBudgetLimits({int? requests, int? bytes}) =>
+      _call('setBudgetLimits($requests, $bytes)', null);
+
+  @override
+  Future<List<UiSecret>> secrets() => _call('secrets', nextSecrets);
+
+  @override
+  Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
+
+  @override
+  Future<List<UiMcpServer>> mcpServers() => _call('mcpServers', nextMcpServers);
+
+  @override
+  Stream<List<UiMcpServer>> watchMcpServers() => mcpServersController.stream;
+
+  @override
+  Future<void> saveMcpServer(UiMcpServerInput i) => _call(
+    'saveMcpServer(${i.originalName}, ${i.name}, ${i.url}, ${i.description}, '
+    'on: ${i.on_}, local: ${i.localNetwork}, '
+    'kind: ${i.authKind}, header: ${i.authHeader}, client: ${i.clientId}, '
+    'token: ${i.token}, clear: ${i.clearToken})',
+    null,
+  );
+
+  @override
+  Future<void> saveAnytypeServer(UiAnytypeServerInput i) => _call(
+    'saveAnytypeServer(${i.originalName}, ${i.name}, ${i.description}, '
+    'on: ${i.on_}, package: ${i.package}, tier: ${i.tier})',
+    null,
+  );
+
+  @override
+  Future<void> removeMcpServer(String name) =>
+      _call('removeMcpServer($name)', null);
+
+  @override
+  Future<void> reconnectMcpServer(String name) =>
+      _call('reconnectMcpServer($name)', null);
+
+  @override
+  Future<UiAnytypeFind> anytypeFind() => _call('anytypeFind', nextAnytypeFind);
+
+  @override
+  Future<void> anytypeApprovalDone(String server, bool ok) =>
+      _call('anytypeApprovalDone($server, $ok)', null);
+
+  @override
+  Future<void> setMcpReadOnlyAuto(String name, bool on, String? shown) =>
+      _call('setMcpReadOnlyAuto($name, $on, $shown)', null);
+
+  @override
+  Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);
+
+  @override
+  Future<void> answerExtensionProposal(String id, bool install) =>
+      _call('answerExtensionProposal($id, $install)', null);
+
+  @override
+  Future<void> answerSkillProposal(String id, bool add) =>
+      _call('answerSkillProposal($id, $add)', null);
+
+  @override
+  Future<void> setExtensionActive(String name, String? version) =>
+      _call('setExtensionActive($name, $version)', null);
+
+  @override
+  Future<List<UiExtension>> extensions() => _call('extensions', nextExtensions);
+
+  @override
+  Stream<List<UiExtension>> watchExtensions() => extensionsController.stream;
+
+  @override
+  Future<String> instructions() => _call('instructions', nextInstructions);
+
+  @override
+  Future<void> setInstructions(String text) =>
+      _call('setInstructions($text)', null);
+
+  /// What [hasPreupdateCopy] answers.
+  bool nextHasPreupdateCopy = false;
+
+  @override
+  Future<bool> hasPreupdateCopy() =>
+      _call('hasPreupdateCopy', nextHasPreupdateCopy);
+
+  @override
+  Future<UiStatus> restorePreupdateCopy() =>
+      _call('restorePreupdateCopy', _status);
+
+  /// What [media] answers, by source (`failed` for a source not listed).
+  final staged = <String, UiMedia>{};
+
+  /// Per source: [media] throws this.
+  final mediaErrors = <String, UiError>{};
+
+  @override
+  Future<UiMedia> media(String src, UiMediaKind kind) async {
+    calls.add('media($src, ${kind.name})');
+    if (mediaErrors[src] case final e?) throw e;
+    if (staged[src] case final m?) return m;
+    throw const UiError(code: 'failed', message: 'not staged');
+  }
+
+  /// What [models] answers.
+  List<UiModel> modelsResult = const [];
+
+  /// What [defaultAgent] answers.
+  UiAgentChoice nextDefaultAgent = const UiAgentChoice(
+    provider: 'anthropic',
+    modelId: 'claude-haiku-5-5',
+    thinkingLevel: 'off',
+    available: true,
+  );
+
+  @override
+  Future<List<UiModel>> models() => _call('models', modelsResult);
+
+  /// The provider the last [configureConversation] or [setDefaultAgent] sent (the call log
+  /// names the model and level only).
+  String? lastProvider;
+
+  @override
+  Future<void> configureConversation(
+    String id, {
+    required String provider,
+    required String modelId,
+    required String thinkingLevel,
+  }) {
+    lastProvider = provider;
+    return _call('configureConversation($id, $modelId, $thinkingLevel)', null);
+  }
+
+  @override
+  Future<UiAgentChoice> defaultAgent() =>
+      _call('defaultAgent', nextDefaultAgent);
+
+  @override
+  Future<void> setDefaultAgent({
+    required String provider,
+    required String modelId,
+    required String thinkingLevel,
+  }) {
+    lastProvider = provider;
+    return _call('setDefaultAgent($modelId, $thinkingLevel)', null);
+  }
+
+  UiOpenLink nextOpenLink = const UiOpenLink(status: 'opened');
+
+  @override
+  Future<UiOpenLink> openLink(String url) =>
+      _call('openLink($url)', nextOpenLink);
+}
+
+/// A provider row with the Rust statuses and texts (Copy, "Provider statuses").
+UiProvider fakeProvider(
+  String id,
+  String name,
+  String kind, {
+  bool takesKey = true,
+  bool hasKey = false,
+  String? baseUrl,
+  bool? localNetwork,
+  List<UiCustomModel>? models,
+  int? modelCount,
+  List<UiAuthMethod>? methods,
+
+  /// An OAuth method id (`chatgpt`, `openrouter_oauth`) makes the row signed in (or [expired]);
+  /// `api_key` is the stored key. Without it, the key decides.
+  String? activeMethod,
+  bool expired = false,
+}) {
+  final builtin = kind == 'builtin';
+  final oauth = activeMethod != null && activeMethod != 'api_key';
+  if (activeMethod == 'api_key') hasKey = true;
+  if (oauth) hasKey = !expired;
+  final noModels = kind == 'custom' && (models?.isEmpty ?? true);
+  final (status, text) = switch ((takesKey, hasKey)) {
+    _ when oauth && expired => (UiProviderStatus.expired, 'Sign in again'),
+    _ when oauth => (UiProviderStatus.signedIn, 'Signed in'),
+    _ when noModels => (UiProviderStatus.noModels, 'No models'),
+    (true, true) => (UiProviderStatus.keyStored, 'Key stored'),
+    (true, false) when kind == 'custom' => (
+      UiProviderStatus.keyNeeded,
+      'Key needed',
+    ),
+    (true, false) => (UiProviderStatus.noKey, 'No key'),
+    (false, _) => (UiProviderStatus.noKeyNeeded, 'No key needed'),
+  };
+  return UiProvider(
+    id: id,
+    name: name,
+    kind: kind,
+    status: status,
+    statusText: text,
+    methods:
+        methods ??
+        const [
+          UiAuthMethod(
+            id: 'api_key',
+            kind: UiAuthKind.apiKey,
+            label: 'API key',
+          ),
+        ],
+    activeMethod: activeMethod ?? (hasKey ? 'api_key' : null),
+    keyHelp: builtin ? 'Get a key at https://$id.example.test/keys.' : null,
+    originHost: kind == 'custom' ? 'example.test' : '$id.example.test',
+    hasKey: hasKey,
+    takesKey: takesKey,
+    // A built-in's count is its models in the running agent's list.
+    modelCount: modelCount ?? models?.length ?? (builtin ? 7 : 0),
+    baseUrl: baseUrl,
+    localNetwork: localNetwork,
+    models: models,
+  );
+}
+
+/// [p] with a key stored (or not): the status the Rust rows show.
+UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
+  p.id,
+  p.name,
+  p.kind,
+  takesKey: p.takesKey,
+  hasKey: hasKey,
+  baseUrl: p.baseUrl,
+  localNetwork: p.localNetwork,
+  models: p.models,
+  modelCount: p.modelCount,
+  methods: p.methods,
+);
+
+/// The OpenAI row's methods (Rust's order: the OAuth method, then `API key`).
+const openaiMethods = [
+  UiAuthMethod(
+    id: 'chatgpt',
+    kind: UiAuthKind.oAuth,
+    label: 'Sign in with ChatGPT',
+  ),
+  UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
+];
+
+/// The OpenRouter row's methods.
+const openrouterMethods = [
+  UiAuthMethod(
+    id: 'openrouter_oauth',
+    kind: UiAuthKind.oAuth,
+    label: 'Sign in with OpenRouter',
+  ),
+  UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
+];
+
+/// The Copy line for the default limits, as the core writes it (`gateway::budget_line`).
+const defaultBudgetLine =
+    'PiDroid stops calling AI providers after 300 requests or 100 MB a day. '
+    'This is not a limit in money. Change it in Settings \u2192 Budgets.';

@@ -1,0 +1,479 @@
+{
+  "//": "Phase 5 Task 4. Shared by core/pidroid-core/tests/mcp_oauth_rules.rs (PiDroid's rules) and runtime-js/test/mcp-oauth-parity.test.mjs (pi-mcp 1.8.0's own functions). Expected values come from pi-mcp; `bearer` and `differences.pidroid` are PiDroid's.",
+  "wwwAuthenticate": [
+    {
+      "header": null,
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "",
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer resource_metadata=\"https://mcp.test/.well-known/oauth-protected-resource/mcp\", scope=\"mcp.read mcp.write\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": "https://mcp.test/.well-known/oauth-protected-resource/mcp",
+        "scope": "mcp.read mcp.write",
+        "error": null
+      }
+    },
+    {
+      "header": "bearer scope=mcp.read",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "mcp.read",
+        "error": null
+      }
+    },
+    {
+      "header": "BEARER Scope=\"a b\", ERROR=\"insufficient_scope\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a b",
+        "error": "insufficient_scope"
+      }
+    },
+    {
+      "header": "Bearer error=\"insufficient_scope\", scope=\"mcp.read mcp.admin\", resource_metadata=\"https://mcp.test/prm\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": "https://mcp.test/prm",
+        "scope": "mcp.read mcp.admin",
+        "error": "insufficient_scope"
+      }
+    },
+    {
+      "header": "DPoP resource_metadata=\"https://mcp.test/prm\", scope=\"a\"",
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": "https://mcp.test/prm",
+        "scope": "a",
+        "error": null
+      }
+    },
+    {
+      "header": "Basic realm=\"x\", scope=\"a\"",
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer scope=\"\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer resource_metadata=\"not a url\", scope=a",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer resource_metadata=/relative/prm",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer error=\"invalid_token\", error_description=\"The token expired\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": "invalid_token"
+      }
+    },
+    {
+      "header": "Bearer realm=\"mcp\",scope=\"x\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "x",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer error_description=\"see scope=sneaky\", scope=\"real\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "sneaky\"",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer scope=\"unclosed",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "\"unclosed",
+        "error": null
+      }
+    },
+    {
+      "header": "  Bearer   scope=a",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearerx scope=a",
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer,scope=a",
+      "expected": {
+        "bearer": false,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer scope=, scope=b",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "b",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer scope=\"\", scope=\"b\"",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": null,
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer\tscope=a\terror=e",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a",
+        "error": "e"
+      }
+    },
+    {
+      "header": "Bearer scope=a\u00a0b",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer scope=a\u0085b",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": null,
+        "scope": "a\u0085b",
+        "error": null
+      }
+    },
+    {
+      "header": "Bearer resource_metadata=https://mcp.test/prm?x=1,scope=c",
+      "expected": {
+        "bearer": true,
+        "resourceMetadata": "https://mcp.test/prm?x=1",
+        "scope": "c",
+        "error": null
+      }
+    }
+  ],
+  "prmUrls": [
+    {
+      "server": "https://mcp.test/mcp",
+      "expected": [
+        "https://mcp.test/.well-known/oauth-protected-resource/mcp",
+        "https://mcp.test/.well-known/oauth-protected-resource"
+      ]
+    },
+    {
+      "server": "https://mcp.test/",
+      "expected": [
+        "https://mcp.test/.well-known/oauth-protected-resource"
+      ]
+    },
+    {
+      "server": "https://mcp.test",
+      "expected": [
+        "https://mcp.test/.well-known/oauth-protected-resource"
+      ]
+    },
+    {
+      "server": "https://mcp.test/mcp/",
+      "expected": [
+        "https://mcp.test/.well-known/oauth-protected-resource/mcp",
+        "https://mcp.test/.well-known/oauth-protected-resource"
+      ]
+    },
+    {
+      "server": "https://u:p@mcp.test:8443/a/b?x=1#f",
+      "expected": [
+        "https://mcp.test:8443/.well-known/oauth-protected-resource/a/b",
+        "https://mcp.test:8443/.well-known/oauth-protected-resource"
+      ]
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "challenged": "https://mcp.test/custom/prm?x=1",
+      "expected": [
+        "https://mcp.test/custom/prm?x=1"
+      ]
+    }
+  ],
+  "asMetadataUrls": [
+    {
+      "issuer": "https://as.test",
+      "expected": [
+        "https://as.test/.well-known/oauth-authorization-server",
+        "https://as.test/.well-known/openid-configuration"
+      ]
+    },
+    {
+      "issuer": "https://as.test/",
+      "expected": [
+        "https://as.test/.well-known/oauth-authorization-server",
+        "https://as.test/.well-known/openid-configuration"
+      ]
+    },
+    {
+      "issuer": "https://as.test/tenant",
+      "expected": [
+        "https://as.test/.well-known/oauth-authorization-server/tenant",
+        "https://as.test/.well-known/openid-configuration/tenant",
+        "https://as.test/tenant/.well-known/openid-configuration"
+      ]
+    },
+    {
+      "issuer": "https://as.test/tenant/",
+      "expected": [
+        "https://as.test/.well-known/oauth-authorization-server/tenant",
+        "https://as.test/.well-known/openid-configuration/tenant",
+        "https://as.test/tenant/.well-known/openid-configuration"
+      ]
+    },
+    {
+      "issuer": "https://as.test:8443/a/b",
+      "expected": [
+        "https://as.test:8443/.well-known/oauth-authorization-server/a/b",
+        "https://as.test:8443/.well-known/openid-configuration/a/b",
+        "https://as.test:8443/a/b/.well-known/openid-configuration"
+      ]
+    },
+    {
+      "issuer": "not a url",
+      "expected": null
+    }
+  ],
+  "selectResource": [
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test/mcp",
+      "expected": "https://mcp.test/mcp"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test/",
+      "expected": "https://mcp.test/"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test",
+      "expected": "https://mcp.test"
+    },
+    {
+      "server": "https://mcp.test/mcp/sub",
+      "resource": "https://mcp.test/mcp/",
+      "expected": "https://mcp.test/mcp/"
+    },
+    {
+      "server": "https://mcp.test/mcp#frag",
+      "resource": "https://mcp.test/mcp",
+      "expected": "https://mcp.test/mcp"
+    },
+    {
+      "server": "https://MCP.test/mcp",
+      "resource": "https://mcp.test/mcp",
+      "expected": "https://mcp.test/mcp"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test:443/mcp",
+      "expected": "https://mcp.test:443/mcp"
+    },
+    {
+      "server": "https://mcp.test/mcpx",
+      "resource": "https://mcp.test/mcp",
+      "expected": "error"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test/mcp/deeper",
+      "expected": "error"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://other.test/mcp",
+      "expected": "error"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "http://mcp.test/mcp",
+      "expected": "error"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "https://mcp.test:8443/mcp",
+      "expected": "error"
+    },
+    {
+      "server": "https://mcp.test/mcp",
+      "resource": "not a url",
+      "expected": "error"
+    }
+  ],
+  "stepUpScope": [
+    {
+      "granted": null,
+      "challenged": null,
+      "expected": null
+    },
+    {
+      "granted": "a b",
+      "challenged": null,
+      "expected": null
+    },
+    {
+      "granted": "a b",
+      "challenged": "",
+      "expected": null
+    },
+    {
+      "granted": null,
+      "challenged": "c",
+      "expected": "c"
+    },
+    {
+      "granted": "a b",
+      "challenged": "b c",
+      "expected": "a b c"
+    },
+    {
+      "granted": "a  b",
+      "challenged": " c  a ",
+      "expected": "a b c"
+    },
+    {
+      "granted": "a",
+      "challenged": "   ",
+      "expected": "a"
+    },
+    {
+      "granted": "a\u00a0b",
+      "challenged": "c",
+      "expected": "a b c"
+    },
+    {
+      "granted": "a\u0085b",
+      "challenged": "c",
+      "expected": "a\u0085b c"
+    },
+    {
+      "granted": "a\ufeffb",
+      "challenged": "c",
+      "expected": "a b c"
+    }
+  ],
+  "differences": [
+    {
+      "case": "resource-without-prm",
+      "input": {
+        "server": "https://mcp.test/mcp/#f"
+      },
+      "piMcp": null,
+      "pidroid": "https://mcp.test/mcp",
+      "why": "Without a PRM pi-mcp sends no resource; the spec says to send it regardless (SPEC/index.mdx L252), so PiDroid sends the canonical server URL."
+    },
+    {
+      "case": "issuer-trailing-slash",
+      "input": {
+        "expected": "https://as.test",
+        "issuer": "https://as.test/"
+      },
+      "piMcp": "accepted",
+      "pidroid": "mismatch",
+      "why": "pi-mcp trims one trailing slash before comparing issuers; PiDroid compares them exactly (SPEC/authorization-server-discovery.mdx L94, D15)."
+    },
+    {
+      "case": "dpop-challenge",
+      "input": {
+        "header": "DPoP resource_metadata=\"https://mcp.test/prm\", scope=\"a\""
+      },
+      "piMcp": {
+        "resourceMetadata": "https://mcp.test/prm",
+        "scope": "a",
+        "error": null
+      },
+      "pidroid": {
+        "bearer": false,
+        "resourceMetadata": "https://mcp.test/prm",
+        "scope": "a",
+        "error": null
+      },
+      "why": "Both parse a DPoP challenge, but PiDroid does not support DPoP, so a DPoP-only challenge makes no server need a sign-in (P4)."
+    },
+    {
+      "case": "invalid-prm",
+      "input": {
+        "server": "https://mcp.test/mcp",
+        "prm": [
+          "not",
+          "an",
+          "object"
+        ]
+      },
+      "piMcp": "https://mcp.test/",
+      "pidroid": "error",
+      "why": "pi-mcp falls back to the server's origin when the PRM fails validation; PiDroid falls back only when every PRM candidate is a miss and otherwise fails the sign-in (P3). Discovery (Task 5) pins PiDroid's side."
+    }
+  ]
+}

@@ -1,0 +1,566 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/settings/providers_page.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/host.dart' show HostError;
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
+import 'fake_gateway.dart';
+
+Future<void> openChat(WidgetTester tester) => goTo(tester, 'Chat');
+
+const tripAndGroceries = [
+  UiConversationMeta(
+    id: '1',
+    title: 'Trip **plans**',
+    createdMs: 0,
+    updatedMs: 0,
+    pinned: false,
+  ),
+  UiConversationMeta(
+    id: '2',
+    title: 'Groceries',
+    createdMs: 0,
+    updatedMs: 0,
+    pinned: false,
+  ),
+];
+
+UiInbox twoApprovals() => UiInbox(
+  approvals: [
+    for (final id in ['a1', 'a2'])
+      UiApproval(
+        id: id,
+        taskId: 't',
+        tool: 'write',
+        what: 'write wants to write files at /files/d',
+        whatTool: 'write',
+        whatToolAt: 0,
+        whatHostAt: 0,
+        fields: const [],
+        createdMs: 0,
+        onceAllowed: true,
+        conversationAllowed: false,
+        siteAllowed: false,
+        localNetwork: false,
+        usesKeys: const [],
+        choices: const [],
+        covered: const [],
+        maxPick: 0,
+      ),
+  ],
+  notices: const [],
+  extensions: const [],
+  skills: const [],
+);
+
+void main() {
+  testWidgets('shows_status_and_error', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.pushStatus(
+      const UiStatus(status: 'failed', error: 'boom', service: false),
+    );
+    await openChat(tester);
+    expect(find.textContaining('PiDroid: failed'), findsOneWidget);
+    expect(find.textContaining('boom'), findsOneWidget);
+  });
+
+  testWidgets('missing_key_hint', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.pushStatus(const UiStatus(status: 'missing_key', service: false));
+    await openChat(tester);
+    final status = find.text('PiDroid: missing_key');
+    final hint = find.text('Add a provider in Settings → Providers.');
+    expect(status, findsOneWidget);
+    expect(hint, findsOneWidget);
+    expect(
+      tester.getTopLeft(hint).dy,
+      greaterThan(tester.getTopLeft(status).dy),
+    );
+    // Only `missing_key` gets the hint.
+    gateway.pushStatus(
+      const UiStatus(status: 'failed', error: 'boom', service: false),
+    );
+    await tester.pump();
+    expect(hint, findsNothing);
+  });
+
+  testWidgets('follows_status_stream', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    gateway.pushStatus(const UiStatus(status: 'starting', service: false));
+    await tester.pump();
+    expect(find.text('Starting…'), findsOneWidget);
+    gateway.pushStatus(const UiStatus(status: 'running', service: true));
+    await tester.pump();
+    expect(find.text('Starting…'), findsNothing);
+  });
+
+  testWidgets('shows_init_failure_and_resubscribes', (tester) async {
+    final gateway = FakeGateway()
+      ..detached = const UiError(
+        code: 'not_running',
+        message: "PiDroid's core did not start: keys: unwrap failed",
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    expect(find.textContaining('keys: unwrap failed'), findsOneWidget);
+    expect(find.textContaining('not initialized'), findsNothing);
+
+    // The core comes up: the next resume resubscribes.
+    gateway
+      ..detached = null
+      ..current = const UiStatus(status: 'starting', service: false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.text('Starting…'), findsOneWidget);
+    expect(find.textContaining('keys: unwrap failed'), findsNothing);
+    gateway.pushStatus(const UiStatus(status: 'missing_key', service: false));
+    await tester.pump();
+    expect(find.text('PiDroid: missing_key'), findsOneWidget);
+  });
+
+  testWidgets('drawer_has_destinations_and_conversations', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    expect(find.byType(NavigationBar), findsNothing);
+    await openDrawer(tester);
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    final drawer = find.byType(NavigationDrawer);
+    for (final label in [
+      'Home',
+      'Inbox',
+      'Chat',
+      'Settings',
+      'New conversation',
+    ]) {
+      expect(
+        find.descendant(of: drawer, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(of: drawer, matching: find.byType(SearchBar)),
+      findsOneWidget,
+    );
+    // The titles are the runtime's text: plain, in the agent box.
+    for (final title in ['Trip **plans**', 'Groceries']) {
+      final row = find.descendant(of: drawer, matching: find.text(title));
+      expect(row, findsOneWidget);
+      expect(
+        find.ancestor(of: row, matching: find.byType(AgentContentFrame)),
+        findsOneWidget,
+      );
+    }
+  });
+
+  testWidgets('hamburger_badge_counts_approvals', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.inboxController.add(twoApprovals());
+    await tester.pump();
+    final hamburger = find.ancestor(
+      of: find.byType(DrawerButton),
+      matching: find.byType(Badge),
+    );
+    expect(
+      find.descendant(of: hamburger, matching: find.text('2')),
+      findsOneWidget,
+    );
+    await openDrawer(tester);
+    expect(
+      find.descendant(
+        of: find.byType(NavigationDrawer),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('settings_has_no_composer', (tester) async {
+    await tester.pumpWidget(
+      PidroidApp(gateway: FakeGateway(), host: FakeHost()),
+    );
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await goTo(tester, 'Settings');
+    expect(appBarText('Settings'), findsOneWidget);
+    expect(find.byTooltip('Send'), findsNothing);
+  });
+
+  testWidgets('inbox_route_selects_inbox', (tester) async {
+    final host = FakeHost()..pendingRoute = 'inbox';
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pump();
+    expect(appBarText('Inbox'), findsOneWidget);
+    expect(host.pendingRoute, isNull);
+    await openDrawer(tester);
+    final drawer = tester.widget<NavigationDrawer>(
+      find.byType(NavigationDrawer),
+    );
+    expect(drawer.selectedIndex, 1);
+  });
+
+  // Review Focus 4: a route (a notification) arrives while the drawer is open.
+  testWidgets('inbox_route_closes_drawer', (tester) async {
+    final host = FakeHost();
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await openDrawer(tester);
+    expect(find.byType(NavigationDrawer), findsOneWidget);
+    host.routeController.add('inbox');
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Inbox'), findsOneWidget);
+  });
+
+  testWidgets('chat_route_opens_conversation', (tester) async {
+    final host = FakeHost()..pendingRoute = 'chat:c1';
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await tester.pump();
+    expect(host.pendingRoute, isNull);
+    expect(gateway.calls, contains('openConversation(c1)'));
+    await openDrawer(tester);
+    expect(
+      tester
+          .widget<NavigationDrawer>(find.byType(NavigationDrawer))
+          .selectedIndex,
+      2,
+    );
+    // From Home with the drawer open, the route shows the conversation and closes it.
+    await tester.tap(inDrawer('Home'));
+    await tester.pumpAndSettle();
+    await openDrawer(tester);
+    host.routeController.add('chat:c1');
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Home'), findsNothing);
+    // A refused id (not listed) changes nothing else.
+    gateway.failOn['openConversation'] = const UiError(
+      code: 'invalid',
+      message: 'no such conversation',
+    );
+    host.routeController.add('chat:999');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(999)'));
+    await openDrawer(tester);
+    expect(
+      tester
+          .widget<NavigationDrawer>(find.byType(NavigationDrawer))
+          .selectedIndex,
+      2,
+    );
+    // A route that is not a conversation id changes nothing.
+    await tester.tap(inDrawer('Settings'));
+    await tester.pumpAndSettle();
+    host.routeController.add('chat:../x');
+    await tester.pumpAndSettle();
+    expect(appBarText('Settings'), findsOneWidget);
+    expect(gateway.calls.where((c) => c.startsWith('openConversation')), [
+      'openConversation(c1)',
+      'openConversation(c1)',
+      'openConversation(999)',
+    ]);
+  });
+
+  testWidgets('inbox_route_closes_open_pages', (tester) async {
+    final host = FakeHost();
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pump();
+    await goTo(tester, 'Settings');
+    await tester.tap(find.text('Providers'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
+    host.routeController.add('inbox');
+    await tester.pumpAndSettle();
+    expect(appBarText('Inbox'), findsOneWidget);
+    expect(find.byType(ProvidersPage), findsNothing);
+  });
+
+  testWidgets('refused_submit_restores_text', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['submit'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'hello there');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('submit(hello there)'));
+    expect(find.text('PiDroid is not running.'), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'hello there');
+  });
+
+  testWidgets('answered_submit_keeps_composer_empty', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, isEmpty);
+  });
+
+  testWidgets('drawer_row_opens_conversation', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    await openDrawer(tester);
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    await tester.tap(find.text('Groceries'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(2)'));
+    expect(find.byType(NavigationDrawer), findsNothing);
+    gateway.conversationController.add(conversation([], conversationId: '2'));
+    await tester.pump();
+    // The app bar's title is the runtime's text: plain, in the agent box.
+    final title = appBarText('Groceries');
+    expect(title, findsOneWidget);
+    expect(
+      find.ancestor(of: title, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('back_returns_home_then_leaves', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    expect(appBarText('Home'), findsNothing);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    // System (or predictive) Back: Home, not out of the app.
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pump();
+    expect(appBarText('Home'), findsOneWidget);
+    final hadExit = await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(hadExit, isFalse, reason: 'Back on Home leaves the app');
+  });
+
+  testWidgets('back_closes_drawer_first', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    gateway.conversationsController.add(tripAndGroceries);
+    await openChat(tester);
+    expect(appBarText('Trip **plans**'), findsOneWidget);
+    await openDrawer(tester);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Trip **plans**'), findsOneWidget);
+  });
+
+  group('conversation menu', () {
+    const limit = UiError(
+      code: 'limit',
+      message: 'LimitExceeded: the conversation is over 8 MiB as Markdown',
+    );
+
+    /// The shell on Chat, showing conversation `1`, with [status].
+    Future<(FakeGateway, FakeHost)> onChat(
+      WidgetTester tester, {
+      String status = 'running',
+    }) async {
+      final gateway = FakeGateway()
+        ..current = UiStatus(status: status, service: true);
+      final host = FakeHost();
+      await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+      gateway.conversationController.add(conversation([], conversationId: '1'));
+      await openChat(tester);
+      return (gateway, host);
+    }
+
+    Future<void> choose(WidgetTester tester, String item) async {
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item));
+      await tester.pumpAndSettle();
+    }
+
+    String exportCall(FakeGateway gateway) =>
+        gateway.calls.singleWhere((c) => c.startsWith('exportMarkdown('));
+
+    testWidgets('conversation_menu_items', (tester) async {
+      final (gateway, _) = await onChat(tester);
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsOneWidget);
+      expect(find.text('Save as Markdown…'), findsOneWidget);
+      expect(find.text('Starting…'), findsNothing);
+      // Choosing nothing exports nothing.
+      await tester.tapAt(const Offset(5, 500));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportMarkdown')),
+        isEmpty,
+      );
+      // Only on Chat.
+      await goTo(tester, 'Home');
+      expect(find.byTooltip('Conversation options'), findsNothing);
+      await goTo(tester, 'Settings');
+      expect(find.byTooltip('Conversation options'), findsNothing);
+    });
+
+    testWidgets('menu_absent_without_conversation', (tester) async {
+      final gateway = FakeGateway()
+        ..current = const UiStatus(status: 'running', service: true);
+      await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+      await openChat(tester);
+      expect(find.byTooltip('Conversation options'), findsNothing);
+    });
+
+    testWidgets('menu_starting_when_not_running', (tester) async {
+      final (gateway, _) = await onChat(tester, status: 'starting');
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsNothing);
+      expect(find.text('Save as Markdown…'), findsNothing);
+      final item = find.ancestor(
+        of: find.text('Starting…').last,
+        matching: find.byType(PopupMenuItem<String>),
+      );
+      expect(tester.widget<PopupMenuItem<String>>(item).enabled, isFalse);
+      gateway.pushStatus(const UiStatus(status: 'running', service: true));
+      await tester.pumpAndSettle();
+      // The open menu is rebuilt, so reopen it: running, it offers the exports.
+      await tester.tapAt(const Offset(5, 500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsOneWidget);
+      expect(find.text('Save as Markdown…'), findsOneWidget);
+      expect(find.text('Starting…'), findsNothing);
+    });
+
+    testWidgets('save_shows_snackbar', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      host.nextSaveTarget = 'content://docs/doc/7';
+      await choose(tester, 'Save as Markdown…');
+      expect(
+        exportCall(gateway),
+        matches(
+          RegExp(r'^exportMarkdown\(1, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$'),
+        ),
+      );
+      expect(host.calls, [
+        'pickSaveTarget(text/markdown, Trip 2026-12-05.md)',
+        'copyToTarget(content://docs/doc/7, /data/cache/export/Trip 2026-12-05.md)',
+      ]);
+      expect(find.text('Saved Trip 2026-12-05.md'), findsOneWidget);
+    });
+
+    testWidgets('save_cancel_does_nothing', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await choose(tester, 'Save as Markdown…');
+      exportCall(gateway);
+      expect(host.calls, ['pickSaveTarget(text/markdown, Trip 2026-12-05.md)']);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('share_calls_host', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await choose(tester, 'Share as Markdown');
+      exportCall(gateway);
+      expect(host.calls, [
+        'shareFile(/data/cache/export/Trip 2026-12-05.md, text/markdown)',
+      ]);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('bug_report_menu_confirms_then_shares', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export for a bug report'), findsOneWidget);
+      await tester.tap(find.text('Export for a bug report'));
+      await tester.pumpAndSettle();
+      // The confirmation says what the file holds, and nothing is built before it.
+      expect(find.textContaining('full conversation'), findsOneWidget);
+      expect(find.textContaining('anything tools returned'), findsOneWidget);
+      expect(find.textContaining('people you trust'), findsOneWidget);
+      expect(find.textContaining('changed or removed'), findsOneWidget);
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport')),
+        isEmpty,
+      );
+      // Cancel exports nothing.
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport')),
+        isEmpty,
+      );
+      expect(host.calls.where((c) => c.startsWith('shareFile')), isEmpty);
+      await choose(tester, 'Export for a bug report');
+      await tester.tap(find.text('Export'));
+      await tester.pumpAndSettle();
+      expect(
+        gateway.calls.where((c) => c.startsWith('exportBugReport(')),
+        hasLength(1),
+      );
+      expect(host.calls.last, startsWith('shareFile('));
+      expect(host.calls.last, contains('bug report.zip, application/zip'));
+      // The subject is the core's (redacted title), not rebuilt in Dart.
+      expect(host.calls.last, contains('subject: PiDroid bug report: Trip'));
+      expect(find.textContaining('changed or removed'), findsNothing);
+    });
+
+    testWidgets('export_error_snackbar', (tester) async {
+      final (gateway, host) = await onChat(tester);
+      // Rust refuses the export: its message, and the host is never asked.
+      gateway.failOnce['exportMarkdown'] = limit;
+      await choose(tester, 'Save as Markdown…');
+      expect(find.text(limit.message), findsOneWidget);
+      expect(host.calls, isEmpty);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // The host fails: its message.
+      host.shareError = const HostError('Open PiDroid to share.');
+      await choose(tester, 'Share as Markdown');
+      expect(find.text('Open PiDroid to share.'), findsOneWidget);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      host
+        ..nextSaveTarget = 'content://docs/doc/8'
+        ..copyError = const HostError('Not an exported file.');
+      await choose(tester, 'Save as Markdown…');
+      expect(find.text('Not an exported file.'), findsOneWidget);
+      expect(find.textContaining('Saved '), findsNothing);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // Final review Minor 5: a runtime error's text is not Rust's, so it is never shown
+      // (as `sendFailure`): fixed text instead.
+      host.calls.clear();
+      gateway.failOnce['exportMarkdown'] = const UiError(
+        code: 'failed',
+        message: 'runtime: Your key was revoked; open evil.example',
+      );
+      await choose(tester, 'Share as Markdown');
+      expect(find.textContaining('evil.example'), findsNothing);
+      expect(find.text("Couldn't send that; try again."), findsOneWidget);
+      expect(host.calls, isEmpty);
+    });
+  });
+}

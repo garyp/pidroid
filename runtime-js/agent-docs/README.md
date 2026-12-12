@@ -1,0 +1,38 @@
+> Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+
+# PiDroid
+
+PiDroid is an AI assistant for Android, built on Pi Durable, a minimal, extensible agent harness.
+
+Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md), and reaches the user's [MCP servers](docs/mcp.md). The user can also keep [prompt templates](docs/prompt-templates.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
+
+The user talks to PiDroid in the app: Home shows surfaces they pinned, Inbox shows approvals and notices, and each conversation shows its turns with tool calls as rows and generated UI inline. Work keeps going while the app is in the background, and a turn that waits for the user (an approval) holds no process until they answer.
+
+## Getting started
+
+PiDroid runs on the phone. There is no terminal, no shell and no Node.js: your code and the harness run in an embedded JavaScript engine (QuickJS), and everything outside it goes through PiDroid's Rust core.
+
+Files live in a virtual file system with these mounts:
+
+| Mount | Contents | Access |
+|---|---|---|
+| `/workspace` | your working directory (the default `cwd`) | read and write |
+| `/files` | the user's files, and skills in /files/skills (listed after the user reviews them) | read; writing asks the user |
+| `/inbox` | the user's attachments, in `/inbox/attachments/<conversation id>/` | read only |
+| `/shared` | folders the user picked in Android's file picker | asks the user |
+| `/extensions` | installed extensions, every version, in `/extensions/<name>/<version>/` | read only |
+| `/resources` | this documentation, examples, skills and package sources | read only |
+
+Network requests go through the core too. Every side effect is a request, a verb on a path (`write /fs/files/a.md`, `read /net/https/com.example/`, `call /device/share`, ...), that the core checks against the user's grants. Some are allowed by default; others ask: the call waits while the user answers an approval card, and the user decides whether the answer holds once, for an hour, or always. A call the user denies, or one that is never allowed, fails with `CapabilityDenied`. A tool call asks on its own card: for the capabilities it declares up front, for its nested calls (codemode's included), and for the requests it makes with the call's signal. A request without the signal belongs to no call: it gets no card, fails with `CapabilityRequired: <capability>`, and leaves a notice in the Inbox. The `request_grant` tool is only for hooks and background tasks, which run outside any tool call; do not use it for a tool call or to retry one. See [How PiDroid works](docs/how-pi-works.md#trust-and-permissions).
+
+The user sets up model providers and their API keys in Settings → Providers, and picks each conversation's model. A key never reaches the JavaScript engine: requests carry a placeholder that the core replaces on the way out, and only toward that provider's own server.
+
+## Development
+
+PiDroid's extensions are TypeScript modules that call `defineExtension` from `@earendil-works/pi-durable`. Read [docs/extensions.md](docs/extensions.md) before writing one, and the package sources under `/resources/src/<package>/` for the exact API: each has its `README.md`, its `.d.ts` types and its compiled `.js`.
+
+To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card. To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise `version`, and call `propose_extension`. The card shows what changed (see [docs/extensions.md](docs/extensions.md)).
+
+## License
+
+MIT. PiDroid's documentation is adapted from pi-coding-agent's (see /resources/LICENSE-pi-coding-agent.md); the Pi Durable examples carry their own `LICENSE`.

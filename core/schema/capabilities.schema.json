@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Name every enum as a shared definition (as Verb is). typify names an inline enum after its parent and property, and two inline enums of the same name collide.",
+  "description": "A request: what one use of a resource does (verb) and where (path), with the use's own arguments (Phase 6 design \"Requests\"). Rust owns the path grammar and refuses any path its builders would not write.",
+  "$ref": "#/definitions/Request",
+  "definitions": {
+    "Request": {
+      "title": "Request",
+      "type": "object",
+      "properties": {
+        "verb": {
+          "$ref": "#/definitions/Verb"
+        },
+        "path": {
+          "description": "A canonical resource path: /fs/<VFS path>, /net/<scheme>[:<port>]/<reversed host>/<url path>, /mcp/<server>/<tool>, /model/<provider>, /ui/surfaces or /device/<source>.",
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "description": "The use's own arguments, per root: none for fs, model and ui; {method, url} for a net page request (none for an origin path); the tool call's arguments for mcp; the source's declared arguments, op included, for device.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "verb",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "Verb": {
+      "description": "What a request does at its path: read looks, write changes data read can see back, call triggers an action. The set is closed; no verb implies another.",
+      "enum": [
+        "read",
+        "write",
+        "call"
+      ]
+    }
+  }
+}

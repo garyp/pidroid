@@ -1,0 +1,620 @@
+// src/ui-feed.ts: shaping Durable entries and live state into the compact feed, with the caps applied before anything
+// is serialized (ruling R1).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
+const out = path.join(dir, "ui-feed.mjs");
+await build({
+  entryPoints: ["src/ui-feed.ts"],
+  outfile: out,
+  format: "esm",
+  bundle: true,
+  platform: "neutral",
+  mainFields: ["module", "main"],
+});
+const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID, MAX_NESTED_TASKS } = await import(
+  pathToFileURL(out).href
+);
+
+import { estimateMessageTokens, estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+
+const KIB = 1024;
+
+function user(id, content) {
+  return { id, conversationId: "c", kind: "pi.user", model: [{ role: "user", content, timestamp: 1 }] };
+}
+
+function assistant(id, content, extra = {}) {
+  return {
+    id,
+    conversationId: "c",
+    kind: "pi.assistant",
+    model: [{ role: "assistant", content, stopReason: "stop", api: "a", provider: "p", model: "m", usage: {}, timestamp: 1, ...extra }],
+  };
+}
+
+function toolResult(id, content, extra = {}) {
+  return {
+    id,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    data: { diagnostics: [] },
+    model: [{ role: "toolResult", toolCallId: "toolu_1", toolName: "write", content, isError: false, timestamp: 1, ...extra }],
+  };
+}
+
+test("shapes_user_assistant_tool", () => {
+  const entries = [
+    user("e1", [{ type: "text", text: "write " }, { type: "text", text: "it" }]),
+    assistant("e2", [
+      { type: "thinking", thinking: "hmm" },
+      { type: "text", text: "On it." },
+      { type: "toolCall", id: "toolu_1", name: "write", arguments: { path: "/files/notes.md", content: "hi" } },
+    ]),
+    toolResult("e3", [{ type: "text", text: "Wrote 2 bytes" }, { type: "image", data: "AA==", mimeType: "image/png" }], {
+      details: { n: 2 },
+    }),
+    { id: "e4", conversationId: "c", kind: "pi.system", model: [{ role: "system", content: "" }] },
+    { id: "e5", conversationId: "c", kind: "app.note", data: { x: 1 } },
+  ];
+  assert.deepEqual(shapeEntries(entries), [
+    { id: "e1", role: "user", text: "write it" },
+    {
+      id: "e2",
+      role: "assistant",
+      text: "On it.",
+      thinking: "hmm",
+      toolCalls: [{ id: "toolu_1", name: "write", args: { path: "/files/notes.md", content: "hi" } }],
+    },
+    {
+      id: "e3",
+      role: "toolResult",
+      callId: "toolu_1",
+      name: "write",
+      text: "Wrote 2 bytes[image]",
+      details: { n: 2 },
+      isError: false,
+    },
+  ]);
+  assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain" }]);
+});
+
+/** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
+test("image_references_hidden", () => {
+  const userInput = {
+    id: "u1",
+    conversationId: "c",
+    kind: "pidroid.user-input",
+    data: { attachments: ["/inbox/attachments/2/s/p.jpg"] },
+    model: [
+      {
+        role: "user",
+        timestamp: 1,
+        content: [
+          { type: "text", text: "look\nAttached image: /inbox/attachments/2/s/p.jpg (3 bytes)" },
+          { type: "text", text: "[PiDroid image: /inbox/attachments/2/s/p.jpg]" },
+        ],
+      },
+    ],
+  };
+  const tool = toolResult("t1", [
+    { type: "text", text: "Read image" },
+    { type: "text", text: "[PiDroid image: tool:abc:0:toolu_1]" },
+  ]);
+  const [u, t] = shapeEntries([userInput, tool]);
+  assert.equal(u.text, "look\nAttached image: /inbox/attachments/2/s/p.jpg (3 bytes)");
+  assert.equal(t.text, "Read image[image]");
+});
+
+/** A surface's action and error turns (Task 16): the feed shows their entry data, never the framed message. */
+test("ui_action_entry_shaped", () => {
+  const turn = (id, kind, data) => ({
+    id,
+    conversationId: "c",
+    kind,
+    data,
+    model: [{ role: "user", timestamp: 1, content: '<ui_action>{"a2ui":{"messages":[]}}</ui_action>' }],
+  });
+  assert.deepEqual(
+    shapeEntries([
+      turn("a1", "pidroid.ui-action", { surfaceKey: "form", name: "save", userMessage: "Saved it" }),
+      turn("a2", "pidroid.ui-action", { surfaceKey: "form", name: "save" }),
+      turn("a3", "pidroid.ui-action", { surfaceKey: "form", name: "save", userMessage: "" }),
+      turn("e1", "pidroid.ui-error", { surfaceKey: "form", code: "VALIDATION_FAILED" }),
+      turn("x1", "pidroid.ui-action", { surfaceKey: "form" }),
+    ]),
+    [
+      { id: "a1", role: "user", text: "Saved it", origin: "action" },
+      { id: "a2", role: "user", text: "Action: save", origin: "action" },
+      { id: "a3", role: "user", text: "Action: save", origin: "action" },
+      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED", origin: "error" },
+    ],
+  );
+});
+
+test("aborted_and_error_assistant", () => {
+  const [aborted, failed] = shapeEntries([
+    assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),
+    assistant("b", [], { stopReason: "error", errorMessage: "BudgetExceeded: today's cap" }),
+  ]);
+  assert.equal(aborted.error, "stopped");
+  assert.equal(aborted.text, "partial");
+  assert.equal(failed.error, "BudgetExceeded: today's cap");
+  assert.deepEqual(failed.toolCalls, []);
+});
+
+/**
+ * Thinking as pi-coding-agent 1.8.0 shows it (`assistant-message.js` L119–141): the trimmed, non-empty thinking blocks
+ * joined with a blank line; a redacted block (pi-ai `anthropic-messages.js` L633–641, `redacted: true`) only sets
+ * `thinkingRedacted`. The text is cut like any text field and made well-formed.
+ */
+test("assistant_thinking_shaped", () => {
+  const [both, redactedOnly, none, empty] = shapeEntries([
+    assistant("a", [
+      { type: "thinking", thinking: "  Plan: greet.\n", thinkingSignature: "s1" },
+      { type: "thinking", thinking: "[Reasoning redacted]", thinkingSignature: "opaque", redacted: true },
+      { type: "text", text: "Hello " },
+      { type: "thinking", thinking: "   " },
+      { type: "thinking", thinking: "Then sign off." },
+      { type: "text", text: "there." },
+    ]),
+    assistant("b", [{ type: "thinking", thinking: "[Reasoning redacted]", redacted: true }, { type: "text", text: "Hi." }]),
+    assistant("c", [{ type: "text", text: "Hi." }]),
+    assistant("d", [{ type: "thinking", thinking: " \n " }, { type: "text", text: "Hi." }]),
+  ]);
+  assert.equal(both.text, "Hello there.");
+  assert.equal(both.thinking, "Plan: greet.\n\nThen sign off.");
+  assert.equal(both.thinkingRedacted, true);
+  assert.equal(both.truncatedBytes, undefined);
+  assert.deepEqual(redactedOnly, { id: "b", role: "assistant", text: "Hi.", thinkingRedacted: true, toolCalls: [] });
+  assert.deepEqual(none, { id: "c", role: "assistant", text: "Hi.", toolCalls: [] });
+  assert.deepEqual(empty, { id: "d", role: "assistant", text: "Hi.", toolCalls: [] });
+
+  // Over MAX_UI_TEXT: cut at a character boundary and counted; lone surrogates become U+FFFD (P13).
+  const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
+  const [cut] = shapeEntries([assistant("e", [{ type: "thinking", thinking: big }, { type: "text", text: "ok" }])]);
+  assert.equal(Buffer.byteLength(cut.thinking), MAX_UI_TEXT);
+  assert.equal(cut.truncatedBytes, 2 * KIB * KIB - MAX_UI_TEXT);
+  assert.equal(cut.text, "ok");
+  const [lone] = shapeEntries([assistant("f", [{ type: "thinking", thinking: "a\uD800b\uDC00c‮" }])]);
+  assert.equal(lone.thinking, "a�b�c‮");
+});
+
+/** The streaming partial's thinking, joined as an entry's; a redacted block adds nothing while streaming. */
+test("live_thinking_shaped", () => {
+  const live = (content) => ({ run: { taskId: 1, inputs: [], turns: 1 }, generation: { attempt: 1, message: { role: "assistant", content } } });
+  assert.deepEqual(shapeLive(live([{ type: "thinking", thinking: "Plan: " }])), {
+    busy: true,
+    streaming: "",
+    thinking: "Plan:",
+    slots: [],
+  });
+  assert.deepEqual(
+    shapeLive(live([{ type: "thinking", thinking: "Plan: greet." }, { type: "thinking", thinking: "x", redacted: true }, { type: "text", text: "Hel" }])),
+    { busy: true, streaming: "Hel", thinking: "Plan: greet.", slots: [] },
+  );
+  assert.deepEqual(shapeLive(live([{ type: "thinking", thinking: "" }])), { busy: true, streaming: "", slots: [] });
+  const big = shapeLive(live([{ type: "thinking", thinking: "x".repeat(MAX_UI_TEXT + 10) + "\uD800" }]));
+  assert.equal(big.thinking.length, MAX_UI_TEXT);
+});
+
+test("shape_live_slots", () => {
+  const live = {
+    run: { taskId: 7, inputs: ["s1"], turns: 1 },
+    generation: { attempt: 1, message: { role: "assistant", content: [{ type: "text", text: "Hel" }] }, retry: { at: 1234, error: "529" } },
+    tools: [{ callId: "toolu_1", name: "write", status: "running", taskId: 42, output: "so far", details: { k: 1 } }],
+    runFailure: { taskId: 3, inputs: [], reason: "model_error", detail: "overloaded" },
+  };
+  const shaped = shapeLive(live);
+  assert.deepEqual(shaped, {
+    busy: true,
+    streaming: "Hel",
+    retryAt: 1234,
+    failure: "model_error: overloaded",
+    slots: [{ callId: "toolu_1", taskId: "42", name: "write", status: "running", output: "so far", details: { k: 1 }, nestedTaskIds: [] }],
+  });
+  assert.equal(typeof shaped.slots[0].taskId, "string");
+  assert.deepEqual(shapeLive(undefined), { busy: false, slots: [] });
+  assert.deepEqual(shapeLive({ runFailure: { taskId: 1, inputs: [], reason: "aborted" } }), {
+    busy: false,
+    failure: "aborted",
+    slots: [],
+  });
+});
+
+test("stamp_lifted", () => {
+  const stamp = { _pidroid: { ext: "fs-tools", ver: "1.0.0" } };
+  const [entry] = shapeEntries([toolResult("e1", [{ type: "text", text: "ok" }], { details: { n: 2, ...stamp } })]);
+  assert.equal(entry.ext, "fs-tools");
+  assert.equal(entry.ver, "1.0.0");
+  const live = shapeLive({ tools: [{ callId: "c", name: "write", status: "running", details: stamp }] });
+  assert.equal(live.slots[0].ext, "fs-tools");
+  assert.equal(live.slots[0].ver, "1.0.0");
+  // Unstamped, or a stamp that is not two strings: no fields.
+  for (const details of [{ n: 1 }, { _pidroid: { ext: 1, ver: "1.0.0" } }, undefined]) {
+    const [e] = shapeEntries([toolResult("e2", "ok", { details })]);
+    assert.ok(!("ext" in e) && !("ver" in e), JSON.stringify(details));
+  }
+});
+
+// App-test item 2: the feed lifts the stamp into `ext`/`ver` and drops it from `details` (PiDroid internals).
+test("result_details_drop_stamp", () => {
+  const stamp = { _pidroid: { ext: "web-fetch", ver: "1.0.0" } };
+  const facts = { status: 200, contentType: "text/html", bytes: 10 };
+  const [entry] = shapeEntries([toolResult("e1", "ok", { toolName: "web_fetch", details: { ...facts, ...stamp } })]);
+  assert.deepEqual(entry.details, facts);
+  assert.deepEqual([entry.ext, entry.ver], ["web-fetch", "1.0.0"]);
+  // Details that are only the stamp leave nothing.
+  const [bare] = shapeEntries([toolResult("e2", "ok", { toolName: "web_fetch", details: stamp })]);
+  assert.ok(!("details" in bare));
+  assert.deepEqual([bare.ext, bare.ver], ["web-fetch", "1.0.0"]);
+  // Slots too.
+  const [slot] = shapeLive({ tools: [{ callId: "c", name: "web_fetch", status: "running", details: { ...facts, ...stamp } }] }).slots;
+  assert.deepEqual(slot.details, facts);
+  assert.deepEqual([slot.ext, slot.ver], ["web-fetch", "1.0.0"]);
+  const [bareSlot] = shapeLive({ tools: [{ callId: "c", name: "web_fetch", status: "running", details: stamp }] }).slots;
+  assert.ok(!("details" in bareSlot));
+});
+
+test("stamp_survives_cut", () => {
+  const details = { blob: "x".repeat(100 * KIB), _pidroid: { ext: "fs-tools", ver: "1.0.0" } };
+  const [entry] = shapeEntries([toolResult("e1", "ok", { details })]);
+  assert.equal(entry.details, undefined, "dropped by the cap");
+  assert.ok(entry.truncatedBytes > 100 * KIB);
+  assert.equal(entry.ext, "fs-tools");
+  assert.equal(entry.ver, "1.0.0");
+  const live = shapeLive({ tools: [{ callId: "c", name: "write", status: "running", details }] });
+  assert.equal(live.slots[0].details, undefined);
+  assert.deepEqual([live.slots[0].ext, live.slots[0].ver], ["fs-tools", "1.0.0"]);
+});
+
+test("caps_before_serializing", () => {
+  const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
+  const [cut, dropped] = shapeEntries([
+    toolResult("t1", [{ type: "text", text: big }]),
+    toolResult("t2", [{ type: "text", text: "ok" }], { details: { blob: "x".repeat(100 * KIB) } }),
+  ]);
+  assert.equal(MAX_UI_TEXT, 256 * KIB);
+  assert.equal(Buffer.byteLength(cut.text), 256 * KIB);
+  assert.equal(cut.truncatedBytes, 2 * KIB * KIB - 256 * KIB);
+  assert.equal(dropped.details, undefined);
+  assert.equal(dropped.truncatedBytes, JSON.stringify({ blob: "x".repeat(100 * KIB) }).length);
+
+  // A cut never splits a character: 4-byte characters around the boundary.
+  const [emoji] = shapeEntries([user("u", "a" + "😀".repeat(100 * KIB))]);
+  assert.equal(Buffer.byteLength(emoji.text), 256 * KIB - 3);
+  assert.equal(emoji.truncatedBytes, 1 + 400 * KIB - (256 * KIB - 3));
+  assert.ok(!emoji.text.endsWith("\uD83D"));
+
+  const slots = shapeLive({ tools: [{ callId: "c", name: "read", status: "running", output: big, details: { b: "y".repeat(70 * KIB) } }] }).slots;
+  assert.equal(Buffer.byteLength(slots[0].output), 256 * KIB);
+  assert.equal(slots[0].details, undefined);
+  assert.ok(slots[0].truncatedBytes > 2 * KIB * KIB - 256 * KIB);
+
+  // Lone surrogates become U+FFFD, so Rust's JSON parser accepts the push.
+  const [lone] = shapeEntries([user("l", "a\uD800b")]);
+  assert.equal(lone.text, "a�b");
+});
+
+test("bounds_calls_slots_and_ids", () => {
+  const calls = Array.from({ length: 200 }, (_, i) => ({ type: "toolCall", id: `c${i}`, name: "n".repeat(1000), arguments: {} }));
+  const [a] = shapeEntries([assistant("a", calls)]);
+  assert.equal(a.toolCalls.length, MAX_TOOL_CALLS);
+  assert.equal(a.toolCalls[0].name.length, MAX_UI_ID);
+  assert.equal(a.truncatedBytes, MAX_TOOL_CALLS * (1000 - MAX_UI_ID));
+  const tools = Array.from({ length: 100 }, (_, i) => ({ callId: `c${i}`, name: "read", status: "running" }));
+  assert.equal(shapeLive({ tools }).slots.length, MAX_SLOTS);
+});
+
+// F11 (plan 1d Task 10): a conversation is parked from its own `pi.live`, never from the Harness-wide wake.
+test("is_parked_cases", () => {
+  const run = { taskId: 7 };
+  const slot = status => ({ callId: `c-${status}`, name: "write", status });
+  // A gate-parked call (`sleeping`) with no generation: parked; `waiting` too.
+  assert.equal(isParked({ run, tools: [slot("sleeping")] }), true);
+  assert.equal(isParked({ run, tools: [slot("waiting"), slot("done")] }), true);
+  // A running or pending slot can still go on.
+  assert.equal(isParked({ run, tools: [slot("sleeping"), slot("running")] }), false);
+  assert.equal(isParked({ run, tools: [slot("sleeping"), slot("pending")] }), false);
+  // A live generation (streaming, or waiting to retry) is not a park.
+  assert.equal(isParked({ run, generation: { taskId: 8 }, tools: [slot("sleeping")] }), false);
+  // No run: idle, not parked.
+  assert.equal(isParked({ tools: [slot("sleeping")] }), false);
+  assert.equal(isParked(undefined), false);
+  // A run with nothing parked (between rounds) is not parked.
+  assert.equal(isParked({ run, tools: [] }), false);
+  assert.equal(isParked({ run, tools: [slot("done")] }), false);
+});
+
+// Plan 2c Task 6 (preflight F6): a `running` tool slot counts as parked when it waits only on the user: it is
+// blocked (a host call waits on a card, Rust's `waitingChanged` set), or it has at least one live nested descendant
+// (pi-durable `LiveState.nestedTools`, related by `parentTaskId`) and every one of them waits.
+const run = { taskId: 7 };
+const top = (status, taskId = 10) => ({ callId: "toolu_1", name: "codemode", status, taskId });
+const nested = (taskId, parentTaskId, status) => ({
+  callId: `toolu_1/c${taskId}`,
+  name: "web_fetch",
+  status,
+  taskId,
+  parentTaskId,
+  parentCallId: "toolu_1",
+  arguments: {},
+});
+
+test("isParked_running_slot_with_sleeping_nested", () => {
+  const blocked = new Set();
+  // A script's nested call parked at its gate: the script awaits it.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "sleeping")] }, blocked), true);
+  // Fan-out: every live nested call parked (`waiting` too); finished ones do not count.
+  const fan = [nested(11, 10, "sleeping"), nested(12, 10, "waiting"), nested(13, 10, "done")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: fan }, blocked), true);
+  // A nested call that runs only while its own nested call parks waits too (descendants, by `parentTaskId`).
+  const deep = [nested(11, 10, "running"), nested(12, 11, "sleeping")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), true);
+  // A parked nested call whose own nested calls wait too (a `waiting` park on a blocked fetch) waits.
+  const parkedOnBlocked = [nested(11, 10, "waiting"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: parkedOnBlocked }, new Set(["12"])), true);
+  assert.equal(isParked({ run, tools: [top("waiting")], nestedTools: [nested(11, 10, "sleeping")] }, blocked), true);
+  // A nested call blocked on a card (a redirect hop asked inside its fetch) waits too.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["11"])), true);
+});
+
+test("isParked_running_slot_blocked_on_card", () => {
+  // A fetch whose redirect hop waits on a card: the slot runs, its task is in Rust's set (string ids).
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set(["10"])), true);
+  // Another task's card does not park this slot.
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set(["99"])), false);
+  // With another slot pending, the round can still go on.
+  assert.equal(isParked({ run, tools: [top("running"), { callId: "toolu_2", name: "read", status: "pending" }] }, new Set(["10"])), false);
+  // Still not a park while a generation is live.
+  assert.equal(isParked({ run, generation: { attempt: 1 }, tools: [top("running")] }, new Set(["10"])), false);
+});
+
+test("isParked_false_while_a_nested_call_runs", () => {
+  const blocked = new Set();
+  // One nested call parked, another running: the script's work goes on.
+  const mixed = [nested(11, 10, "sleeping"), nested(12, 10, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: mixed }, blocked), false);
+  // A nested call not started yet.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "pending")] }, blocked), false);
+  // A running nested call whose own child runs.
+  const deep = [nested(11, 10, "running"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), false);
+  // A slot blocked on a card while one of its nested calls runs does not wait only on the user.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["10"])), false);
+  // Review I1: a parked nested call (`waiting` on children it started with `wait: false`, pi-durable README
+  // "Parallel children") whose own nested call still runs does not wait only on the user.
+  const parkedOnRunning = [nested(11, 10, "waiting"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: parkedOnRunning }, blocked), false);
+  // The same for a top-level `waiting` slot with a running nested call.
+  assert.equal(isParked({ run, tools: [top("waiting")], nestedTools: [nested(11, 10, "running")] }, blocked), false);
+  // Another slot's parked nested call does not park this one.
+  const two = [top("running", 10), { ...top("running", 20), callId: "toolu_2" }];
+  assert.equal(isParked({ run, tools: two, nestedTools: [nested(11, 10, "sleeping")] }, blocked), false);
+});
+
+test("isParked_false_for_running_slot_without_nested", () => {
+  // No nested call and no card: a running fetch or a spinning script is working (F6: never vacuously parked).
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set()), false);
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [] }, new Set()), false);
+  // Only finished nested calls.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "done")] }, new Set()), false);
+  // The set omitted: no slot is blocked.
+  assert.equal(isParked({ run, tools: [top("running")] }), false);
+});
+
+// Plan 2c Task 8: each slot lists its unfinished nested descendants' task ids (the overlay attaches their cards to the
+// slot's row), in task order.
+test("nested_task_ids_list_unfinished_descendants", () => {
+  const nestedTools = [
+    nested(11, 10, "running"),
+    nested(12, 10, "done"),
+    nested(13, 11, "sleeping"),
+    nested(14, 20, "running"),
+    nested(15, 13, "waiting"),
+  ];
+  const two = [top("running", 10), { ...top("running", 20), callId: "toolu_2" }, { callId: "toolu_3", name: "read", status: "pending" }];
+  const slots = shapeLive({ run, tools: two, nestedTools }).slots;
+  assert.deepEqual(slots[0].nestedTaskIds, ["11", "13", "15"]);
+  assert.deepEqual(slots[1].nestedTaskIds, ["14"]);
+  assert.deepEqual(slots[2].nestedTaskIds, [], "a slot with no task has none");
+  // Bounded like the slots.
+  const many = Array.from({ length: 200 }, (_, i) => nested(100 + i, 10, "running"));
+  assert.equal(shapeLive({ run, tools: [top("running")], nestedTools: many }).slots[0].nestedTaskIds.length, MAX_NESTED_TASKS);
+});
+
+// Plan 2c Task 8: upstream's codemode writes its `details.calls` only with its result (pi-durable 1.8.0
+// `codemode.d.ts` `CodemodeToolDetails`), so a running codemode slot gets them from its nested calls, shaped as
+// upstream's rows (`args` compact JSON cut to 200 characters, `codemode.js` L49–50, L53–56), and a `callSummary`.
+test("codemode_slot_details_synthesized_from_nested", () => {
+  const long = "x".repeat(300);
+  const nestedTools = [
+    { ...nested(11, 10, "done"), name: "read", arguments: { path: "/files/a" }, summary: { isError: false } },
+    { ...nested(12, 10, "done"), name: "write", arguments: { path: "/files/b" }, summary: { isError: true } },
+    { ...nested(13, 10, "sleeping"), arguments: { url: long } },
+    // A descendant of a nested call is not one of the script's calls.
+    nested(14, 13, "running"),
+  ];
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+  const args = JSON.stringify({ url: long });
+  assert.deepEqual(slot.details, {
+    calls: [
+      { name: "read", args: '{"path":"/files/a"}', status: "ok" },
+      { name: "write", args: '{"path":"/files/b"}', status: "error" },
+      { name: "web_fetch", args: `${args.slice(0, 197)}...`, status: "sleeping" },
+    ],
+    callSummary: "3 tool calls",
+  });
+  assert.equal(slot.details.calls[2].args.length, 200);
+  const [one] = shapeLive({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }).slots;
+  assert.equal(one.details.callSummary, "1 tool call");
+  const [none] = shapeLive({ run, tools: [top("running")] }).slots;
+  assert.deepEqual(none.details, { calls: [], callSummary: "0 tool calls" });
+  // Details the slot reported itself are kept (without the stamp); other tools get nothing synthesized.
+  const own = { calls: [], _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  assert.deepEqual(shapeLive({ run, tools: [{ ...top("running"), details: own }], nestedTools }).slots[0].details, { calls: [] });
+  const fetch = shapeLive({ run, tools: [{ ...top("running"), name: "web_fetch" }], nestedTools }).slots[0];
+  assert.equal(fetch.details, undefined);
+});
+
+// Task 8 review Minor 1: a cut at 197 units that would end on the high half of an emoji backs off one unit, so the
+// details hold no lone surrogate (which `Cut.json` would drop with the whole details).
+test("codemode_args_cut_keeps_surrogate_pairs", () => {
+  // `{"url":"` is 8 units: 188 x's put an emoji's high half at unit 196, the last one the cut keeps.
+  const url = "x".repeat(188) + "😀".repeat(10);
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url } }] }).slots;
+  assert.ok(slot.details, "details kept");
+  const args = slot.details.calls[0].args;
+  assert.equal(args, `${JSON.stringify({ url }).slice(0, 196)}...`);
+  assert.equal(args.length, 199);
+  // One unit later, the pair fits whole.
+  const later = "x".repeat(187) + "😀".repeat(10);
+  const [s2] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url: later } }] }).slots;
+  assert.equal(s2.details.calls[0].args.length, 200);
+  // A done result whose upstream rows were cut mid-pair keeps its details: lone surrogates become U+FFFD.
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const calls = [{ id: 1, name: "web_fetch", args: `${'{"url":"' + "x".repeat(188)}\uD83D...`, status: "ok", error: "bad \uDE00" }];
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  assert.ok(done.details, "details kept");
+  assert.equal(done.details.calls[0].args, `${'{"url":"' + "x".repeat(188)}�...`);
+  assert.equal(done.details.calls[0].error, "bad �");
+  assert.equal(done.details.callSummary, "1 tool call");
+});
+
+// Task 8 review Minor 3: a codemode result whose details are over the cap keeps its call count.
+test("codemode_result_over_cap_keeps_summary", () => {
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const calls = Array.from({ length: 400 }, (_, i) => ({ id: i, name: "read", args: "a".repeat(200), status: "ok" }));
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  assert.deepEqual(done.details, { callSummary: "400 tool calls" });
+  assert.ok(done.truncatedBytes > 64 * KIB);
+  assert.deepEqual([done.ext, done.ver], ["codemode", "1.0.0"]);
+});
+
+test("codemode_result_gets_call_summary", () => {
+  const calls = [
+    { id: 1, name: "read", args: "{}", status: "ok" },
+    { id: 2, name: "write", args: "{}", status: "error" },
+  ];
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const result = (details, toolName = "codemode") => toolResult("e1", "ok", { toolName, details });
+  const [done] = shapeEntries([result({ calls, ...stamp })]);
+  assert.deepEqual(done.details, { calls, callSummary: "2 tool calls" });
+  assert.equal(shapeEntries([result({ calls: [calls[0]], ...stamp })])[0].details.callSummary, "1 tool call");
+  // Another tool's result, or details without a calls list, are left as they are, less the stamp.
+  assert.deepEqual(shapeEntries([result({ calls, ...stamp }, "write")])[0].details, { calls });
+  assert.equal(shapeEntries([result(stamp)])[0].details, undefined);
+});
+
+const describe = (provider, modelId) =>
+  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000 } : undefined;
+const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } };
+
+test("agent_stats_from_docs_and_usage", () => {
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: { totalTokens: 1234 } })];
+  assert.deepEqual(shapeAgent({ docs, entries }, describe), {
+    provider: "anthropic",
+    modelId: "claude-haiku-5-5",
+    modelName: "Claude Haiku 5.5",
+    thinkingLevel: "off",
+    contextTokens: 1234,
+    contextWindow: 1000000,
+  });
+});
+
+const U = (total) => ({ input: total, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total, cost: {} });
+const BIG = "x".repeat(35000);
+const tok = (m) => estimateMessageTokens(m);
+
+test("agent_context_counts_messages_after_the_last_reply", () => {
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: U(1234) })];
+  const base = shapeAgent({ docs, entries }, describe).contextTokens;
+  assert.equal(base, 1234);
+  const big = toolResult("e3", [{ type: "text", text: BIG }]);
+  const more = shapeAgent({ docs, entries: [...entries, big] }, describe).contextTokens;
+  assert.equal(more, 1234 + tok(big.model[0]));
+  assert.ok(more > base + 9000);
+});
+
+test("agent_context_skips_a_newest_reply_without_usage", () => {
+  const a2 = assistant("e4", [{ type: "text", text: "partial ".repeat(200) }], { usage: U(0), stopReason: "aborted" });
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: U(500) }), user("e3", "again"), a2];
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, 500 + tok(entries[2].model[0]));
+});
+
+test("agent_context_after_compaction_counts_only_the_post_head_reply", () => {
+  const summary = { id: "e5", conversationId: "c", kind: "pi.compaction", head: "e3", model: [{ role: "user", content: "summary", timestamp: 1 }] };
+  const entries = [
+    user("e1", "old"),
+    assistant("e2", [{ type: "text", text: "old" }], { usage: U(9000) }),
+    user("e3", "kept"),
+    assistant("e4", [{ type: "text", text: "kept" }], { usage: U(8000) }),
+    summary,
+  ];
+  // No reply after the head yet: estimates of the summary and the kept entries only.
+  const kept = tok(summary.model[0]) + tok(entries[2].model[0]) + tok(entries[3].model[0]);
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, kept);
+  const after = [...entries, user("e6", "next"), assistant("e7", [{ type: "text", text: "ok" }], { usage: U(300) }), user("e8", "more")];
+  assert.equal(shapeAgent({ docs, entries: after }, describe).contextTokens, 300 + tok(after[7].model[0]));
+});
+
+test("agent_context_matches_durable_estimate_context", () => {
+  const entries = [
+    user("e1", "q"),
+    assistant("e2", [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "a" } }], { usage: U(700), stopReason: "toolUse" }),
+    toolResult("e3", [{ type: "text", text: "file contents ".repeat(50) }], { toolCallId: "t1" }),
+    assistant("e4", [{ type: "text", text: "done" }], { usage: U(1500) }),
+    user("e5", "and then?"),
+  ];
+  const messages = entries.flatMap(e => e.model);
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, estimateContextTokens(messages).tokens);
+  assert.equal(estimateContextTokens(messages).tokens, 1500 + tok(messages[4]));
+});
+
+test("agent_stats_absent_without_model", () => {
+  assert.equal(shapeAgent({ docs: {}, entries: [] }, describe), undefined);
+});
+
+/** Plan 2f Task 2: a turn from a prompt template shows the expansion as its text and the template's name. */
+test("user_entry_carries_template", () => {
+  const input = (id, data, text) => ({
+    id,
+    conversationId: "c",
+    kind: "pidroid.user-input",
+    data,
+    model: [{ role: "user", timestamp: 1, content: [{ type: "text", text }] }],
+  });
+  const block = '<skill name="notes" location="/files/skills/notes/SKILL.md">\nReferences are relative to /files/skills/notes.\n\nBODY\n</skill>';
+  const [t, both, odd] = shapeEntries([
+    input("1", { attachments: [], template: { name: "t" } }, "Do x then y"),
+    input("2", { attachments: [], skill: { name: "notes" }, template: { name: "t" } }, `${block}\n\nDo x then y`),
+    input("3", { attachments: [], template: { name: "n".repeat(MAX_UI_ID + 10) } }, "z"),
+  ]);
+  assert.deepEqual(t, { id: "1", role: "user", text: "Do x then y", template: "t" });
+  assert.deepEqual(both, { id: "2", role: "user", text: "Do x then y", skill: "notes", template: "t" });
+  assert.equal(odd.template.length, MAX_UI_ID);
+  // A template name that is not a string is not shown.
+  const [bad] = shapeEntries([input("4", { attachments: [], template: { name: 7 } }, "z")]);
+  assert.deepEqual(bad, { id: "4", role: "user", text: "z" });
+});
+
+// A script's `tools.render_ui` surfaces ride in its result's `details.renders`: when the call rows push the details over
+// the cap, the row keeps its summary and the renders (what the chat shows), not the summary alone.
+test("codemode_renders_survive_the_details_cap", () => {
+  const calls = Array.from({ length: 2000 }, (_, i) => ({ id: i, name: "web_fetch", args: "x".repeat(150), status: "ok" }));
+  const renders = [{ messages: [{ version: "1.0", deleteSurface: { surfaceId: "s" } }], surfaceIds: ["s"], updatedIds: [] }];
+  const entry = {
+    id: 7,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    model: [{ role: "toolResult", toolCallId: "t", toolName: "codemode", content: [{ type: "text", text: "ok" }], isError: false, details: { calls, renders }, timestamp: 1 }],
+  };
+  const [shaped] = shapeEntries([entry]);
+  assert.deepEqual(shaped.details, { callSummary: "2000 tool calls", renders });
+});

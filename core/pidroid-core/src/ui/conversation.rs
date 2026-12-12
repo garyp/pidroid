@@ -1,0 +1,2050 @@
+//! The conversation feed (plan 1c Task 3): the runtime pushes its view of the selected
+//! conversation through host function `ui_conversation` (`runtime-js/src/ui-feed.ts`), each push
+//! naming its conversation (plan 1d Task 10). Rust
+//! parses it strictly, caps every field (the authority; the runtime caps first too, ruling R1),
+//! merges the window into the entries it holds ([`ConvHolder`]) and assembles the items the UI
+//! shows, tool calls joined to their results.
+//!
+//! The runtime is untrusted: a push only changes what the conversation view shows. It never
+//! touches the broker, grants or approvals.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::host_args::{self, lenient};
+use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
+
+/// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+use crate::broker::capability::card_unsafe;
+use crate::ui::api::types::{
+    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall,
+};
+
+/// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
+pub const MAX_UI_TEXT: usize = 256 * 1024;
+/// Longest serialized `args`/`details`; larger ones are dropped.
+pub const MAX_UI_JSON: usize = 64 * 1024;
+/// Most entries in one push or page; more is refused `LimitExceeded`.
+pub const MAX_PUSH_ENTRIES: usize = 200;
+/// Most entries the app holds; the oldest drop past it.
+pub const MAX_HELD: usize = 1_000;
+/// Most bytes the held entries may take, counted once per entry ([`FeedEntry::held_bytes`]):
+/// the oldest drop past it.
+pub const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
+/// Most items one [`UiConversation`] carries before "Load earlier" shows more: every commit
+/// copies the snapshot (the watch, the pump, frb's encoding), so it shows only the newest held
+/// entries. Older held entries stay held and show on "Load earlier".
+pub const MAX_SNAPSHOT_ITEMS: usize = 200;
+/// Most bytes ([`FeedEntry::held_bytes`]) of the entries one [`UiConversation`] shows before
+/// "Load earlier" shows more.
+pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+/// Entries one "Load earlier" asks for.
+pub const EARLIER_PAGE: usize = 50;
+/// Most live tool slots in one push; more is refused `LimitExceeded`.
+pub const MAX_SLOTS: usize = 64;
+/// Most nested task ids of one live slot; more is refused `LimitExceeded`.
+pub const MAX_NESTED_TASKS: usize = 128;
+/// Most tool calls in one assistant entry; more is refused `LimitExceeded`.
+pub const MAX_TOOL_CALLS: usize = 128;
+/// Longest call id, tool name, task id or status, in UTF-8 bytes; longer ones are cut.
+pub const MAX_UI_ID: usize = 256;
+/// Most digits of an entry id (a Durable entry id: a safe integer in decimal).
+const MAX_ENTRY_ID_DIGITS: usize = 16;
+/// Most rows of one `ui_conversations` push; more is refused `LimitExceeded`.
+pub const MAX_CONVERSATIONS: usize = 500;
+/// Longest conversation title, in UTF-8 bytes; longer ones are cut at a character boundary.
+pub const MAX_TITLE_BYTES: usize = 200;
+/// A title that is empty once cleaned.
+pub const DEFAULT_TITLE: &str = "New conversation";
+
+/// A tool call of an assistant entry.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedToolCall {
+    pub id: String,
+    pub name: String,
+    /// `Null` when absent (the runtime dropped it over `MAX_UI_JSON`).
+    #[serde(default)]
+    pub args: Value,
+}
+
+/// One conversation entry as the runtime shapes it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    tag = "role",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum FeedEntry {
+    User {
+        id: String,
+        text: String,
+        /// `action` or `error` for a surface's action or error turn (plan 1d Task 16); any
+        /// other value is dropped by [`FeedEntry::cap`].
+        #[serde(default)]
+        origin: Option<String>,
+        /// The skill a composer turn invoked (plan 2d Task 4); `text` is then the typed text
+        /// only. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
+        #[serde(default)]
+        skill: Option<String>,
+        /// The prompt template a composer turn was made from (plan 2f Task 2); `text` is its
+        /// expansion. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
+        #[serde(default)]
+        template: Option<String>,
+        /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    Assistant {
+        id: String,
+        text: String,
+        /// The entry's reasoning: its non-redacted thinking blocks, trimmed and joined with a
+        /// blank line, as pi-coding-agent shows them (`assistant-message.js` L119–141).
+        #[serde(default)]
+        thinking: Option<String>,
+        /// Some of its reasoning was redacted by the provider (a thinking block with
+        /// `redacted: true`).
+        #[serde(default)]
+        thinking_redacted: bool,
+        tool_calls: Vec<FeedToolCall>,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+    ToolResult {
+        id: String,
+        call_id: String,
+        name: String,
+        text: String,
+        #[serde(default)]
+        details: Option<Value>,
+        is_error: bool,
+        /// The built-in stamp the runtime read from `details._pidroid` (kept when the cap
+        /// drops `details`).
+        #[serde(default)]
+        ext: Option<String>,
+        #[serde(default)]
+        ver: Option<String>,
+        #[serde(default, deserialize_with = "truncated")]
+        truncated_bytes: u64,
+    },
+}
+
+/// One tool call of the current round, live.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedSlot {
+    pub call_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    /// The task ids of the call's unfinished nested descendants (plan 2c Task 8).
+    #[serde(default)]
+    pub nested_task_ids: Vec<String>,
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub details: Option<Value>,
+    /// As [`FeedEntry::ToolResult`]'s.
+    #[serde(default)]
+    pub ext: Option<String>,
+    #[serde(default)]
+    pub ver: Option<String>,
+    #[serde(default, deserialize_with = "truncated")]
+    pub truncated_bytes: u64,
+}
+
+/// The conversation's live state as the runtime shapes it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedLive {
+    pub busy: bool,
+    #[serde(default)]
+    pub streaming: Option<String>,
+    /// The streaming partial's reasoning, joined as [`FeedEntry::Assistant`]'s `thinking`.
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub retry_at: Option<f64>,
+    #[serde(default)]
+    pub failure: Option<String>,
+    pub slots: Vec<FeedSlot>,
+    #[serde(default)]
+    pub agent: Option<FeedAgent>,
+}
+
+/// The shown conversation's model and context use as the runtime shapes it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedAgent {
+    /// The provider id `pi.agent` names (untrusted: shown only by the name Rust resolves).
+    #[serde(default)]
+    pub provider: String,
+    /// Rust's: the provider's display name when the id is a shipped built-in's or a saved
+    /// custom provider's ([`crate::providers::registry::Registry::name`]); never from the runtime.
+    #[serde(skip)]
+    pub provider_name: Option<String>,
+    pub model_id: String,
+    pub model_name: String,
+    pub thinking_level: String,
+    /// A wrong-typed or negative value counts as absent.
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_window: Option<u64>,
+}
+
+/// One parsed, capped `ui_conversation` call.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiPush {
+    /// The conversation the push shows (a decimal Durable conversation id).
+    #[serde(rename = "conversationId")]
+    pub conversation_id: String,
+    /// The newest message entry before the window; `None` when the window starts the
+    /// conversation.
+    pub before: Option<String>,
+    /// The window's entries, oldest first; absent when unchanged since the last push. Shared,
+    /// so a live-only push can carry the previous window on without copying it.
+    #[serde(default, deserialize_with = "shared_entries")]
+    pub entries: Option<Arc<Vec<FeedEntry>>>,
+    pub live: FeedLive,
+}
+
+/// A runtime-reported `truncatedBytes`: a wrong-typed value counts as 0, and a value past
+/// `Number.MAX_SAFE_INTEGER` counts as that.
+fn truncated<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    lenient::<D, u64>(d).map(|n| n.min(MAX_SAFE_INTEGER))
+}
+
+fn shared_entries<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Arc<Vec<FeedEntry>>>, D::Error> {
+    Option::<Vec<FeedEntry>>::deserialize(d).map(|o| o.map(Arc::new))
+}
+
+/// A page of [`crate::agent::Agent::entries_before`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FeedPage {
+    pub entries: Vec<FeedEntry>,
+    pub more: bool,
+}
+
+impl UiPush {
+    /// Parses `ui_conversation` arguments: unknown fields are refused, more than
+    /// [`MAX_PUSH_ENTRIES`] entries is `LimitExceeded`, and every field is capped.
+    pub(crate) fn parse(json: &str) -> Result<Self, String> {
+        let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversation arguments: {e}");
+        let v: Value = serde_json::from_str(json).map_err(bad)?;
+        // Counted before anything is deserialized.
+        check_counts(&v)?;
+        if let Some(slots) = v["live"]["slots"].as_array() {
+            let n = slots.len();
+            if n > MAX_SLOTS {
+                return Err(format!(
+                    "LimitExceeded: {n} slots; one push carries at most {MAX_SLOTS}"
+                ));
+            }
+            for s in slots {
+                if let Some(n) = s["nestedTaskIds"].as_array().map(Vec::len) {
+                    if n > MAX_NESTED_TASKS {
+                        return Err(format!(
+                            "LimitExceeded: {n} nested task ids; one slot carries at most {MAX_NESTED_TASKS}"
+                        ));
+                    }
+                }
+            }
+        }
+        let mut push: Self = host_args::parse(&v).map_err(bad)?;
+        if !valid_conversation_id(&push.conversation_id) {
+            return Err(format!(
+                "BadHandle: conversation id {:?} is not a decimal conversation id",
+                cut_for_error(&push.conversation_id)
+            ));
+        }
+        if let Some(before) = &push.before {
+            check_entry_id(before)?;
+        }
+        // Just parsed, so not shared yet.
+        let entries = push.entries.as_mut().and_then(Arc::get_mut);
+        for e in entries.into_iter().flatten() {
+            check_entry_id(e.id())?;
+            e.cap();
+        }
+        push.live.cap();
+        Ok(push)
+    }
+}
+
+impl FeedPage {
+    /// Parses an `entriesBefore` result as [`UiPush::parse`] does its entries.
+    pub(crate) fn parse(v: &Value) -> Result<Self, String> {
+        check_counts(v)?;
+        let mut page: Self = host_args::parse(v).map_err(|e| format!("entriesBefore: {e}"))?;
+        for e in &mut page.entries {
+            check_entry_id(e.id())?;
+            e.cap();
+        }
+        Ok(page)
+    }
+}
+
+/// One row of a `ui_conversations` push.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationRow {
+    id: String,
+    title: String,
+    created_ms: i64,
+    updated_ms: i64,
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationsPush {
+    items: Vec<ConversationRow>,
+}
+
+/// `s`'s first 64 characters, for an error text.
+fn cut_for_error(s: &str) -> String {
+    s.chars().take(64).collect()
+}
+
+/// A runtime-reported title as the UI may show it (F14): card-unsafe characters (controls, line
+/// breaks, bidi and other format characters, line and paragraph separators) removed, trimmed,
+/// cut to [`MAX_TITLE_BYTES`] at a character boundary; [`DEFAULT_TITLE`] when nothing is left.
+pub(crate) fn clean_title(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars().filter(|c| !card_unsafe(*c)) {
+        if out.len() + c.len_utf8() > MAX_TITLE_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    let t = out.trim();
+    if t.is_empty() {
+        DEFAULT_TITLE.to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
+/// unknown fields are refused, more than [`MAX_CONVERSATIONS`] rows is `LimitExceeded` (counted
+/// before anything is deserialized), a malformed id is `BadHandle`, titles are cleaned
+/// ([`clean_title`]) and a repeated id keeps its first row. Sorted pinned first, then the most
+/// recently updated (then the newest id).
+pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>, String> {
+    let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversations arguments: {e}");
+    let v: Value = serde_json::from_str(json).map_err(bad)?;
+    if let Some(n) = v["items"].as_array().map(Vec::len) {
+        if n > MAX_CONVERSATIONS {
+            return Err(format!(
+                "LimitExceeded: {n} conversations; one push carries at most {MAX_CONVERSATIONS}"
+            ));
+        }
+    }
+    let push: ConversationsPush = host_args::parse(&v).map_err(bad)?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(push.items.len());
+    for row in push.items {
+        if !valid_conversation_id(&row.id) {
+            return Err(format!(
+                "BadHandle: conversation id {:?} is not a decimal conversation id",
+                cut_for_error(&row.id)
+            ));
+        }
+        if !seen.insert(row.id.clone()) {
+            continue;
+        }
+        out.push(UiConversationMeta {
+            title: clean_title(&row.title),
+            id: row.id,
+            created_ms: row.created_ms,
+            updated_ms: row.updated_ms,
+            pinned: row.pinned,
+        });
+    }
+    let num = |id: &str| id.parse::<u64>().unwrap_or(0);
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.updated_ms.cmp(&a.updated_ms))
+            .then(num(&b.id).cmp(&num(&a.id)))
+    });
+    Ok(out)
+}
+
+/// Refuses more than [`MAX_PUSH_ENTRIES`] entries in `v["entries"]`, or more than
+/// [`MAX_TOOL_CALLS`] tool calls in one of them, with `LimitExceeded`.
+fn check_counts(v: &Value) -> Result<(), String> {
+    let Some(entries) = v["entries"].as_array() else {
+        return Ok(());
+    };
+    let n = entries.len();
+    if n > MAX_PUSH_ENTRIES {
+        return Err(format!(
+            "LimitExceeded: {n} entries; one push or page carries at most {MAX_PUSH_ENTRIES}"
+        ));
+    }
+    for e in entries {
+        if let Some(n) = e["toolCalls"].as_array().map(Vec::len) {
+            if n > MAX_TOOL_CALLS {
+                return Err(format!(
+                    "LimitExceeded: {n} tool calls; one entry carries at most {MAX_TOOL_CALLS}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id` can be a Durable entry id: a decimal safe integer.
+pub(crate) fn valid_entry_id(id: &str) -> bool {
+    (1..=MAX_ENTRY_ID_DIGITS).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u64>().is_ok_and(|n| n <= MAX_SAFE_INTEGER)
+}
+
+/// Durable's root conversation (`ROOT_CONVERSATION_ID`): a hidden system conversation that is
+/// never listed, selected or submitted to (owner 2026-11-28, plan 2a Task 0).
+pub(crate) const ROOT_CONVERSATION_ID: &str = "1";
+
+/// Whether `id` can be a Durable conversation id: a positive decimal safe integer, written as
+/// JavaScript's `String(n)` writes it (no sign, no leading zero).
+pub(crate) fn valid_conversation_id(id: &str) -> bool {
+    valid_entry_id(id) && !id.starts_with('0')
+}
+
+/// Whether `id` can be a conversation the user sees: a conversation id ([`valid_conversation_id`])
+/// other than root's.
+pub(crate) fn visible_conversation_id(id: &str) -> bool {
+    valid_conversation_id(id) && id != ROOT_CONVERSATION_ID
+}
+
+fn check_entry_id(id: &str) -> Result<(), String> {
+    if valid_entry_id(id) {
+        Ok(())
+    } else {
+        Err(format!(
+            "BadHandle: entry id {id:?} is not a decimal entry id"
+        ))
+    }
+}
+
+/// Cuts `s` to `max` bytes at a character boundary, adding the cut bytes to `cut`.
+fn cap_to(s: &mut String, max: usize, cut: &mut u64) {
+    if s.len() > max {
+        let end = s.floor_char_boundary(max);
+        *cut = cut.saturating_add((s.len() - end) as u64);
+        s.truncate(end);
+    }
+}
+
+/// Cuts `s` to [`MAX_UI_TEXT`] bytes.
+fn cap_text(s: &mut String, cut: &mut u64) {
+    cap_to(s, MAX_UI_TEXT, cut);
+}
+
+/// Cuts an id, name or status to [`MAX_UI_ID`] bytes.
+fn cap_id(s: &mut String, cut: &mut u64) {
+    cap_to(s, MAX_UI_ID, cut);
+}
+
+fn cap_opt_text(s: &mut Option<String>, cut: &mut u64) {
+    if let Some(s) = s {
+        cap_text(s, cut);
+    }
+}
+
+/// Drops `v` (to `Null`) when its JSON is over [`MAX_UI_JSON`] bytes, adding them to `cut`.
+fn cap_json(v: &mut Value, cut: &mut u64) {
+    if v.is_null() {
+        return;
+    }
+    let n = serde_json::to_string(v).map_or(usize::MAX, |s| s.len());
+    if n > MAX_UI_JSON {
+        *cut = cut.saturating_add(n as u64);
+        *v = Value::Null;
+    }
+}
+
+fn cap_opt_id(s: &mut Option<String>, cut: &mut u64) {
+    if let Some(s) = s {
+        cap_id(s, cut);
+    }
+}
+
+fn cap_opt_json(v: &mut Option<Value>, cut: &mut u64) {
+    if let Some(x) = v {
+        cap_json(x, cut);
+        if x.is_null() {
+            *v = None;
+        }
+    }
+}
+
+/// `v` as JSON text; `None` for `Null`.
+fn json_text(v: &Value) -> Option<String> {
+    (!v.is_null()).then(|| v.to_string())
+}
+
+/// The length of `v` as JSON text, without building it; 0 for `Null`.
+fn json_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    if v.is_null() {
+        return 0;
+    }
+    let mut n = Count(0);
+    serde_json::to_writer(&mut n, v).map_or(0, |()| n.0)
+}
+
+impl FeedEntry {
+    /// What this entry counts against [`MAX_HELD_BYTES`]: its id, texts (thinking included),
+    /// tool-call ids, names and arguments, and result details (JSON as text).
+    pub(crate) fn held_bytes(&self) -> usize {
+        match self {
+            Self::User { id, text, .. } => id.len() + text.len(),
+            Self::Assistant {
+                id,
+                text,
+                thinking,
+                tool_calls,
+                error,
+                ..
+            } => {
+                id.len()
+                    + text.len()
+                    + thinking.as_ref().map_or(0, String::len)
+                    + error.as_ref().map_or(0, String::len)
+                    + tool_calls
+                        .iter()
+                        .map(|c| c.id.len() + c.name.len() + json_len(&c.args))
+                        .sum::<usize>()
+            }
+            Self::ToolResult {
+                id,
+                call_id,
+                name,
+                text,
+                details,
+                ext,
+                ver,
+                ..
+            } => {
+                id.len()
+                    + call_id.len()
+                    + name.len()
+                    + text.len()
+                    + details.as_ref().map_or(0, json_len)
+                    + ext.as_ref().map_or(0, String::len)
+                    + ver.as_ref().map_or(0, String::len)
+            }
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::User { id, .. } | Self::Assistant { id, .. } | Self::ToolResult { id, .. } => id,
+        }
+    }
+
+    fn truncated(&self) -> u64 {
+        match self {
+            Self::User {
+                truncated_bytes, ..
+            }
+            | Self::Assistant {
+                truncated_bytes, ..
+            }
+            | Self::ToolResult {
+                truncated_bytes, ..
+            } => *truncated_bytes,
+        }
+    }
+
+    /// Applies the caps to every field, adding the cut bytes to `truncated_bytes`. The id is
+    /// checked instead ([`valid_entry_id`]).
+    pub(crate) fn cap(&mut self) {
+        match self {
+            Self::User {
+                text,
+                origin,
+                skill,
+                template,
+                truncated_bytes: cut,
+                ..
+            } => {
+                cap_text(text, cut);
+                if !matches!(origin.as_deref(), None | Some("action" | "error")) {
+                    *origin = None;
+                }
+                if let Some(name) = skill {
+                    *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
+                }
+                if let Some(name) = template {
+                    *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
+                }
+            }
+            Self::Assistant {
+                text,
+                thinking,
+                tool_calls,
+                error,
+                truncated_bytes: cut,
+                ..
+            } => {
+                cap_text(text, cut);
+                cap_opt_text(thinking, cut);
+                cap_opt_text(error, cut);
+                for c in tool_calls {
+                    cap_id(&mut c.id, cut);
+                    cap_id(&mut c.name, cut);
+                    cap_json(&mut c.args, cut);
+                }
+            }
+            Self::ToolResult {
+                call_id,
+                name,
+                text,
+                details,
+                ext,
+                ver,
+                truncated_bytes: cut,
+                ..
+            } => {
+                cap_id(call_id, cut);
+                cap_id(name, cut);
+                cap_text(text, cut);
+                cap_opt_json(details, cut);
+                cap_opt_id(ext, cut);
+                cap_opt_id(ver, cut);
+            }
+        }
+    }
+}
+
+impl FeedSlot {
+    fn cap(&mut self) {
+        let cut = &mut self.truncated_bytes;
+        cap_id(&mut self.call_id, cut);
+        if let Some(t) = &mut self.task_id {
+            cap_id(t, cut);
+        }
+        for t in &mut self.nested_task_ids {
+            cap_id(t, cut);
+        }
+        cap_id(&mut self.name, cut);
+        cap_id(&mut self.status, cut);
+        cap_opt_text(&mut self.output, cut);
+        cap_opt_json(&mut self.details, cut);
+        cap_opt_id(&mut self.ext, cut);
+        cap_opt_id(&mut self.ver, cut);
+    }
+}
+
+impl FeedLive {
+    fn cap(&mut self) {
+        let mut cut = 0;
+        cap_opt_text(&mut self.streaming, &mut cut);
+        cap_opt_text(&mut self.thinking, &mut cut);
+        cap_opt_text(&mut self.failure, &mut cut);
+        for s in &mut self.slots {
+            s.cap();
+        }
+    }
+}
+
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// The agent stats as the UI shows them; `None` for an invalid model id or level. The provider
+/// and its name are empty unless Rust resolved the name (a provider that is gone, or an id the
+/// runtime made up).
+fn agent_from(a: FeedAgent) -> Option<UiChatAgent> {
+    if !valid_model_id(&a.model_id) || !THINKING_LEVELS.contains(&a.thinking_level.as_str()) {
+        return None;
+    }
+    let count = |n: u64| to_i64(n.min(MAX_SAFE_INTEGER));
+    let (provider, provider_name) = match a.provider_name {
+        Some(name) => (a.provider, name),
+        None => (String::new(), String::new()),
+    };
+    Some(UiChatAgent {
+        provider,
+        provider_name,
+        model_id: a.model_id,
+        model_name: clean_model_name(&a.model_name),
+        thinking_level: a.thinking_level,
+        context_tokens: a.context_tokens.map(count),
+        context_window: a.context_window.map(count),
+    })
+}
+
+/// The live state as the UI shows it; caps applied.
+pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
+    feed.cap();
+    UiLive {
+        busy: feed.busy,
+        streaming: feed.streaming,
+        streaming_thinking: feed.thinking,
+        retry_at_ms: feed
+            .retry_at
+            .filter(|t| t.is_finite())
+            .map(|t| t.clamp(i64::MIN as f64, i64::MAX as f64) as i64),
+        failure: feed.failure,
+        slots: feed
+            .slots
+            .into_iter()
+            .map(|s| UiSlot {
+                call_id: s.call_id,
+                task_id: s.task_id,
+                nested_task_ids: s.nested_task_ids,
+                name: s.name,
+                status: s.status,
+                output: s.output,
+                details_json: s.details.as_ref().and_then(json_text),
+                ext: s.ext,
+                ver: s.ver,
+                truncated_bytes: to_i64(s.truncated_bytes),
+            })
+            .collect(),
+        agent: feed.agent.and_then(agent_from),
+    }
+}
+
+/// The entries the app holds (at most [`MAX_HELD`] taking at most [`MAX_HELD_BYTES`], oldest
+/// first), whether older ones exist, and a revision that grows on every change. Outlives agent
+/// restarts in the process.
+#[derive(Debug, Default)]
+pub(crate) struct ConvHolder {
+    entries: Vec<FeedEntry>,
+    ids: HashSet<String>,
+    /// The held entries' [`FeedEntry::held_bytes`], summed.
+    bytes: usize,
+    /// The last page fit none of its entries in [`MAX_HELD_BYTES`]: no page can add more until
+    /// the held entries are replaced.
+    pages_full: bool,
+    has_earlier: bool,
+    rev: i64,
+    /// Items and bytes "Load earlier" added to the snapshot's budget
+    /// ([`MAX_SNAPSHOT_ITEMS`], [`MAX_SNAPSHOT_BYTES`]); reset when the held entries are
+    /// replaced.
+    extra_items: usize,
+    extra_bytes: usize,
+}
+
+impl ConvHolder {
+    /// Makes the revision grow past `rev` (a holder put back after another was shown).
+    pub fn rev_after(&mut self, rev: i64) {
+        self.rev = self.rev.max(rev.saturating_add(1));
+    }
+
+    /// The revision.
+    pub fn rev(&self) -> i64 {
+        self.rev
+    }
+
+    /// Drops every held entry (another conversation is shown); the revision keeps growing.
+    pub fn clear(&mut self) {
+        *self = Self {
+            rev: self.rev + 1,
+            ..Self::default()
+        };
+    }
+
+    /// Merges a pushed window (`before`: the newest message entry before it). Returns whether
+    /// the items changed.
+    ///
+    /// An empty window changes nothing while entries are held (ruling R2). With nothing held,
+    /// the window is taken. A window that continues what is held (it holds a held id, or
+    /// `before` is the newest held id) appends its entries after the last held one; any other
+    /// (a new runtime, a stall) replaces what is held.
+    pub fn merge_window(&mut self, before: Option<String>, entries: Vec<FeedEntry>) -> bool {
+        if entries.is_empty() && !self.entries.is_empty() {
+            return false;
+        }
+        if self.entries.is_empty() {
+            let has_earlier = before.is_some();
+            if entries.is_empty() && has_earlier == self.has_earlier {
+                return false;
+            }
+            self.replace(entries, has_earlier);
+            return true;
+        }
+        let after_held = entries
+            .iter()
+            .rposition(|e| self.ids.contains(e.id()))
+            .map(|i| i + 1);
+        let newest = self.entries.last().map(FeedEntry::id);
+        let start = after_held.or((before.as_deref() == newest).then_some(0));
+        let Some(start) = start else {
+            self.replace(entries, before.is_some());
+            return true;
+        };
+        let mut added = false;
+        for e in entries.into_iter().skip(start) {
+            if self.ids.insert(e.id().to_owned()) {
+                self.bytes += e.held_bytes();
+                self.entries.push(e);
+                added = true;
+            }
+        }
+        if added {
+            self.drop_oldest();
+            self.rev += 1;
+        }
+        added
+    }
+
+    /// Puts a page of older entries (oldest first) before the held ones; `more`: older ones
+    /// still exist. Past [`MAX_HELD`] or [`MAX_HELD_BYTES`] only the newest of the page that
+    /// fit are kept. Returns whether entries were added.
+    pub fn prepend_page(&mut self, entries: Vec<FeedEntry>, more: bool) -> bool {
+        let mut seen = HashSet::new();
+        let page: Vec<FeedEntry> = entries
+            .into_iter()
+            .filter(|e| !self.ids.contains(e.id()) && seen.insert(e.id().to_owned()))
+            .collect();
+        let room = MAX_HELD.saturating_sub(self.entries.len());
+        let mut byte_room = MAX_HELD_BYTES.saturating_sub(self.bytes);
+        // The newest of the page that fit both budgets.
+        let fit = page
+            .iter()
+            .rev()
+            .take(room)
+            .take_while(|e| {
+                let b = e.held_bytes();
+                let fits = b <= byte_room;
+                if fits {
+                    byte_room -= b;
+                }
+                fits
+            })
+            .count();
+        let skip = page.len() - fit;
+        let has_earlier = more || skip > 0;
+        let added = page.len() > skip;
+        if !added {
+            let full = skip > 0;
+            if self.has_earlier != has_earlier || self.pages_full != full {
+                self.has_earlier = has_earlier;
+                self.pages_full = full;
+                self.rev += 1;
+            }
+            return false;
+        }
+        let kept: Vec<FeedEntry> = page.into_iter().skip(skip).collect();
+        self.ids.extend(kept.iter().map(|e| e.id().to_owned()));
+        self.bytes += kept.iter().map(FeedEntry::held_bytes).sum::<usize>();
+        self.entries.splice(0..0, kept);
+        // The page is shown: the snapshot's budget grows to take it.
+        self.show_from(0);
+        self.has_earlier = has_earlier;
+        self.rev += 1;
+        true
+    }
+
+    /// Walks the held entries newest first, calling `go(i, items, bytes)` with entry `i` and
+    /// the items ([`ConvHolder::snapshot`]) and bytes ([`FeedEntry::held_bytes`]) of the
+    /// entries from `i` to the newest; stops before the first entry `go` refuses (never the
+    /// newest) and returns the index of the oldest one taken. A result counts one item until
+    /// its call's entry is taken.
+    fn walk_back(&self, mut go: impl FnMut(usize, usize, usize) -> bool) -> usize {
+        let (mut items, mut bytes) = (0usize, 0usize);
+        // Call ids with a result taken since the last call with that id: the nearest earlier
+        // call joins the first result after it ([`ConvHolder::snapshot`]).
+        let mut results: HashSet<&str> = HashSet::new();
+        let mut start = self.entries.len();
+        for (i, e) in self.entries.iter().enumerate().rev() {
+            let n = match e {
+                FeedEntry::User { .. } => 1,
+                FeedEntry::ToolResult { call_id, .. } => {
+                    results.insert(call_id);
+                    1
+                }
+                FeedEntry::Assistant {
+                    text,
+                    thinking,
+                    thinking_redacted,
+                    tool_calls,
+                    error,
+                    ..
+                } => {
+                    let own = !(text.is_empty() && error.is_none() && !tool_calls.is_empty());
+                    let shown = shows_thinking(thinking.as_deref(), *thinking_redacted);
+                    let calls: HashSet<&str> = tool_calls.iter().map(|c| c.id.as_str()).collect();
+                    let joined = calls.iter().filter(|c| results.remove(*c)).count();
+                    usize::from(shown) + usize::from(own) + calls.len() - joined
+                }
+            };
+            let b = e.held_bytes();
+            if !go(i, items + n, bytes + b) && start < self.entries.len() {
+                break;
+            }
+            items += n;
+            bytes += b;
+            start = i;
+        }
+        start
+    }
+
+    /// The index of the oldest held entry the snapshot shows: the newest entries within
+    /// [`MAX_SNAPSHOT_ITEMS`] items and [`MAX_SNAPSHOT_BYTES`] bytes (plus what "Load earlier"
+    /// added), and always the newest one.
+    fn shown_from(&self) -> usize {
+        let max_items = MAX_SNAPSHOT_ITEMS.saturating_add(self.extra_items);
+        let max_bytes = MAX_SNAPSHOT_BYTES.saturating_add(self.extra_bytes);
+        self.walk_back(|_, items, bytes| items <= max_items && bytes <= max_bytes)
+    }
+
+    /// Grows the snapshot's budget so that it shows the held entries from index `from` on.
+    fn show_from(&mut self, from: usize) {
+        let (mut items, mut bytes) = (0, 0);
+        self.walk_back(|i, it, by| {
+            if i < from {
+                return false;
+            }
+            (items, bytes) = (it, by);
+            true
+        });
+        self.extra_items = self
+            .extra_items
+            .max(items.saturating_sub(MAX_SNAPSHOT_ITEMS));
+        self.extra_bytes = self
+            .extra_bytes
+            .max(bytes.saturating_sub(MAX_SNAPSHOT_BYTES));
+    }
+
+    /// Shows up to [`EARLIER_PAGE`] more held entries that the snapshot leaves out. Returns
+    /// `false` when it shows every held entry already (a page must come from the runtime).
+    pub fn reveal_earlier(&mut self) -> bool {
+        let start = self.shown_from();
+        if start == 0 {
+            return false;
+        }
+        self.show_from(start.saturating_sub(EARLIER_PAGE));
+        self.rev += 1;
+        true
+    }
+
+    /// The oldest held entry's id.
+    pub fn oldest(&self) -> Option<&str> {
+        self.entries.first().map(FeedEntry::id)
+    }
+
+    #[cfg(test)]
+    pub fn has_earlier(&self) -> bool {
+        self.has_earlier
+    }
+
+    /// Whether [`ConvHolder::prepend_page`] could add anything: earlier entries exist, an
+    /// entry is held to page back from, the held entries are under [`MAX_HELD`] and
+    /// [`MAX_HELD_BYTES`], and the last page was not refused for want of bytes.
+    pub fn can_load_earlier(&self) -> bool {
+        self.has_earlier
+            && !self.entries.is_empty()
+            && self.entries.len() < MAX_HELD
+            && self.bytes < MAX_HELD_BYTES
+            && !self.pages_full
+    }
+
+    /// Replaces the held entries with `entries` (duplicate ids dropped).
+    fn replace(&mut self, entries: Vec<FeedEntry>, has_earlier: bool) {
+        self.ids.clear();
+        self.entries = entries
+            .into_iter()
+            .filter(|e| self.ids.insert(e.id().to_owned()))
+            .collect();
+        self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
+        self.pages_full = false;
+        self.has_earlier = has_earlier;
+        self.extra_items = 0;
+        self.extra_bytes = 0;
+        self.drop_oldest();
+        self.rev += 1;
+    }
+
+    /// Past [`MAX_HELD`] entries or [`MAX_HELD_BYTES`], drops the oldest entries until under
+    /// both, and marks earlier ones.
+    fn drop_oldest(&mut self) {
+        let mut n = self.entries.len().saturating_sub(MAX_HELD);
+        let mut bytes = self.bytes;
+        for e in &self.entries[..n] {
+            bytes -= e.held_bytes();
+        }
+        while bytes > MAX_HELD_BYTES && n < self.entries.len() {
+            bytes -= self.entries[n].held_bytes();
+            n += 1;
+        }
+        if n == 0 {
+            return;
+        }
+        for e in self.entries.drain(..n) {
+            self.ids.remove(e.id());
+        }
+        self.bytes = bytes;
+        self.has_earlier = true;
+    }
+
+    /// The items of the shown entries ([`ConvHolder::shown_from`]): one per user and
+    /// assistant entry, each tool call a [`UiItemKind::Tool`] item right after its assistant
+    /// entry, completed by the first later result with the same call id that no nearer call
+    /// took. Call ids can repeat across turns (pi-ai's openai-completions writes
+    /// `toolCall.id || ""`), so a tool item is keyed `tool:<assistant entry id>:<call id>`, as
+    /// pi-durable keys tool tasks per assistant entry (`harness/generation.js`
+    /// `createToolTask`); a repeated id within one entry is one call, as upstream's
+    /// `readCalls` takes the first. A result no shown call takes is a tool item without
+    /// arguments, keyed by its own entry id. An assistant entry with no text, no error and only
+    /// tool calls yields only its tool items. An assistant entry with reasoning, or with some
+    /// redacted, yields a [`UiItemKind::Thinking`] item keyed `thinking:<entry id>` before its
+    /// other items. Held entries left out count as earlier ones.
+    pub fn snapshot(&self) -> UiConversation {
+        let start = self.shown_from();
+        let shown = &self.entries[start..];
+        // Each result's call: the nearest earlier assistant entry with its id, if it is still
+        // open (by index into `shown`).
+        let mut open: HashMap<&str, usize> = HashMap::new();
+        let mut results: HashMap<(usize, &str), &FeedEntry> = HashMap::new();
+        let mut joined: HashSet<usize> = HashSet::new();
+        for (i, e) in shown.iter().enumerate() {
+            match e {
+                FeedEntry::ToolResult { call_id, .. } => {
+                    if let Some(a) = open.remove(call_id.as_str()) {
+                        results.insert((a, call_id), e);
+                        joined.insert(i);
+                    }
+                }
+                FeedEntry::Assistant { tool_calls, .. } => {
+                    for c in tool_calls {
+                        open.insert(&c.id, i);
+                    }
+                }
+                FeedEntry::User { .. } => {}
+            }
+        }
+        let mut items = Vec::with_capacity(shown.len());
+        for (i, e) in shown.iter().enumerate() {
+            match e {
+                FeedEntry::User {
+                    id,
+                    text,
+                    origin,
+                    skill,
+                    template,
+                    ..
+                } => items.push(UiItem {
+                    key: id.clone(),
+                    kind: UiItemKind::User,
+                    text: text.clone(),
+                    error: None,
+                    tool: None,
+                    origin: origin.clone(),
+                    skill: skill.clone(),
+                    template: template.clone(),
+                    redacted: false,
+                    truncated_bytes: to_i64(e.truncated()),
+                }),
+                FeedEntry::Assistant {
+                    id,
+                    text,
+                    thinking,
+                    thinking_redacted,
+                    tool_calls,
+                    error,
+                    ..
+                } => {
+                    if shows_thinking(thinking.as_deref(), *thinking_redacted) {
+                        items.push(UiItem {
+                            key: format!("thinking:{id}"),
+                            kind: UiItemKind::Thinking,
+                            text: thinking.clone().unwrap_or_default(),
+                            error: None,
+                            tool: None,
+                            origin: None,
+                            skill: None,
+                            template: None,
+                            redacted: *thinking_redacted,
+                            truncated_bytes: 0,
+                        });
+                    }
+                    let mut own = e.truncated();
+                    if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
+                        items.push(UiItem {
+                            key: id.clone(),
+                            kind: UiItemKind::Assistant,
+                            text: text.clone(),
+                            error: error.clone(),
+                            tool: None,
+                            origin: None,
+                            skill: None,
+                            template: None,
+                            redacted: false,
+                            truncated_bytes: to_i64(own),
+                        });
+                        own = 0;
+                    }
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for c in tool_calls {
+                        if !seen.insert(&c.id) {
+                            continue;
+                        }
+                        let result = results.get(&(i, c.id.as_str())).copied();
+                        let mut item = tool_item(id, &c.id, &c.name, json_text(&c.args), result);
+                        // An assistant entry without an item of its own reports its cuts on
+                        // its first tool item.
+                        item.truncated_bytes = item.truncated_bytes.saturating_add(to_i64(own));
+                        own = 0;
+                        items.push(item);
+                    }
+                }
+                FeedEntry::ToolResult {
+                    id, call_id, name, ..
+                } => {
+                    if !joined.contains(&i) {
+                        items.push(tool_item(id, call_id, name, None, Some(e)));
+                    }
+                }
+            }
+        }
+        UiConversation {
+            rev: self.rev,
+            items,
+            has_earlier: start > 0 || self.has_earlier,
+            can_load_earlier: start > 0 || self.can_load_earlier(),
+            // Set by the feed, which knows the conversation.
+            conversation_id: String::new(),
+        }
+    }
+}
+
+/// A tool item for call `call_id` of entry `entry_id` (its assistant entry, or for a result
+/// without a shown call the result's own), completed by `result` (a
+/// [`FeedEntry::ToolResult`]) if any.
+fn tool_item(
+    entry_id: &str,
+    call_id: &str,
+    name: &str,
+    args_json: Option<String>,
+    result: Option<&FeedEntry>,
+) -> UiItem {
+    let result_id = match result {
+        Some(FeedEntry::ToolResult { id, .. }) => Some(id.clone()),
+        _ => None,
+    };
+    let (text, done, is_error, details_json, ext, ver, cut) = match result {
+        Some(FeedEntry::ToolResult {
+            text,
+            details,
+            is_error,
+            ext,
+            ver,
+            truncated_bytes,
+            ..
+        }) => (
+            text.clone(),
+            true,
+            *is_error,
+            details.as_ref().and_then(json_text),
+            ext.clone(),
+            ver.clone(),
+            *truncated_bytes,
+        ),
+        _ => (String::new(), false, false, None, None, None, 0),
+    };
+    UiItem {
+        key: tool_key(entry_id, call_id),
+        kind: UiItemKind::Tool,
+        text,
+        error: None,
+        tool: Some(UiToolCall {
+            call_id: call_id.to_owned(),
+            name: name.to_owned(),
+            args_json,
+            done,
+            result_id,
+            is_error,
+            details_json,
+            ext,
+            ver,
+        }),
+        origin: None,
+        skill: None,
+        template: None,
+        redacted: false,
+        truncated_bytes: to_i64(cut),
+    }
+}
+
+/// Whether an assistant entry has a [`UiItemKind::Thinking`] item: it has reasoning to show,
+/// or some was redacted.
+fn shows_thinking(thinking: Option<&str>, redacted: bool) -> bool {
+    redacted || thinking.is_some_and(|t| !t.is_empty())
+}
+
+/// A tool item's key, which is also its tool view's surface key: `tool:`, the entry id (decimal
+/// digits), `:` and the call id.
+fn tool_key(entry_id: &str, call_id: &str) -> String {
+    format!("tool:{entry_id}:{call_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const KIB: usize = 1024;
+
+    fn user(id: u32, text: &str) -> FeedEntry {
+        FeedEntry::User {
+            id: id.to_string(),
+            text: text.into(),
+            origin: None,
+            skill: None,
+            template: None,
+            truncated_bytes: 0,
+        }
+    }
+
+    fn answer(id: u32, text: &str) -> FeedEntry {
+        FeedEntry::Assistant {
+            id: id.to_string(),
+            text: text.into(),
+            thinking: None,
+            thinking_redacted: false,
+            tool_calls: vec![],
+            error: None,
+            truncated_bytes: 0,
+        }
+    }
+
+    fn call(id: u32, text: &str, call_id: &str) -> FeedEntry {
+        FeedEntry::Assistant {
+            id: id.to_string(),
+            text: text.into(),
+            thinking: None,
+            thinking_redacted: false,
+            tool_calls: vec![FeedToolCall {
+                id: call_id.into(),
+                name: "write".into(),
+                args: json!({"path": "/files/notes.md"}),
+            }],
+            error: None,
+            truncated_bytes: 0,
+        }
+    }
+
+    fn result(id: u32, call_id: &str, text: &str) -> FeedEntry {
+        FeedEntry::ToolResult {
+            id: id.to_string(),
+            call_id: call_id.into(),
+            name: "write".into(),
+            text: text.into(),
+            details: Some(json!({"n": 2})),
+            is_error: false,
+            ext: None,
+            ver: None,
+            truncated_bytes: 0,
+        }
+    }
+
+    fn ids(h: &ConvHolder) -> Vec<String> {
+        h.entries.iter().map(|e| e.id().to_owned()).collect()
+    }
+
+    fn keys(c: &UiConversation) -> Vec<&str> {
+        c.items.iter().map(|i| i.key.as_str()).collect()
+    }
+
+    #[test]
+    fn merge_appends_only_new() {
+        let mut h = ConvHolder::default();
+        assert!(h.merge_window(None, vec![user(1, "a"), answer(2, "b")]));
+        let rev = h.snapshot().rev;
+        assert!(!h.merge_window(None, vec![user(1, "a"), answer(2, "b")]));
+        assert_eq!(h.snapshot().rev, rev);
+        // The window moved on: overlapping ids, then new ones.
+        assert!(h.merge_window(
+            Some("1".into()),
+            vec![answer(2, "b"), user(3, "c"), answer(4, "d")]
+        ));
+        assert_eq!(ids(&h), ["1", "2", "3", "4"]);
+        assert!(!h.snapshot().has_earlier);
+        // A window right after the newest held entry continues it too.
+        assert!(h.merge_window(Some("4".into()), vec![user(5, "e")]));
+        assert_eq!(ids(&h), ["1", "2", "3", "4", "5"]);
+        assert!(h.snapshot().rev > rev);
+    }
+
+    #[test]
+    fn gap_replaces_held() {
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![user(1, "a"), answer(2, "b")]);
+        assert!(h.merge_window(Some("7".into()), vec![user(8, "x"), answer(9, "y")]));
+        assert_eq!(ids(&h), ["8", "9"]);
+        assert!(h.snapshot().has_earlier);
+    }
+
+    #[test]
+    fn held_cap_drops_oldest() {
+        let mut h = ConvHolder::default();
+        let all: Vec<FeedEntry> = (0..1_001).map(|i| user(i, "t")).collect();
+        for (i, chunk) in all.chunks(100).enumerate() {
+            let before = (i > 0).then(|| (i * 100 - 1).to_string());
+            assert!(h.merge_window(before, chunk.to_vec()));
+        }
+        assert_eq!(h.entries.len(), MAX_HELD);
+        assert_eq!(h.oldest(), Some("1"));
+        assert_eq!(h.entries.last().unwrap().id(), "1000");
+        let snap = h.snapshot();
+        assert!(snap.has_earlier);
+        assert_eq!(snap.items.len(), MAX_SNAPSHOT_ITEMS);
+        // A full page is refused once the cap is reached: nothing fits.
+        assert!(!h.prepend_page(vec![user(0, "t")], false));
+        assert!(h.has_earlier());
+    }
+
+    /// Entries of `MAX_UI_TEXT` bytes each: past [`MAX_HELD_BYTES`] the oldest drop, and a
+    /// page prepends only what fits.
+    #[test]
+    fn held_bytes_drop_oldest() {
+        let big = "x".repeat(MAX_UI_TEXT);
+        let per = user(0, &big).held_bytes();
+        let fit = MAX_HELD_BYTES / per;
+        assert!(fit < MAX_HELD, "the byte budget binds first");
+        let mut h = ConvHolder::default();
+        let total = fit as u32 + 20;
+        let all: Vec<u32> = (1..=total).collect();
+        for (i, chunk) in all.chunks(100).enumerate() {
+            let before = (i > 0).then(|| (i * 100).to_string());
+            let window = chunk.iter().map(|&n| user(n, &big)).collect();
+            assert!(h.merge_window(before, window));
+        }
+        assert_eq!(h.entries.len(), fit);
+        assert!(h.bytes <= MAX_HELD_BYTES);
+        assert_eq!(
+            h.bytes,
+            h.entries.iter().map(FeedEntry::held_bytes).sum::<usize>()
+        );
+        assert_eq!(h.entries.last().unwrap().id(), total.to_string());
+        assert_eq!(
+            h.oldest(),
+            Some((total - fit as u32 + 1).to_string().as_str())
+        );
+        assert!(h.snapshot().has_earlier);
+        // No room for another big entry: a page adds nothing, and nothing more loads.
+        assert!(!h.prepend_page(vec![user(1, &big)], true));
+        assert!(h.has_earlier());
+        assert!(!h.can_load_earlier());
+        // The snapshot shows only part of the held entries; once it shows them all, nothing
+        // more loads.
+        assert!(h.snapshot().can_load_earlier);
+        while h.reveal_earlier() {}
+        assert_eq!(h.snapshot().items.len(), fit);
+        assert!(!h.snapshot().can_load_earlier);
+        // Room for one small entry: only the page's newest that fits is kept.
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("10".into()),
+            (11..11 + fit as u32 - 1).map(|n| user(n, &big)).collect(),
+        );
+        assert!(h.can_load_earlier());
+        assert!(h.prepend_page(vec![user(8, &big), user(9, &big), user(10, &big)], false));
+        assert_eq!(h.oldest(), Some("10"));
+        assert!(h.bytes <= MAX_HELD_BYTES);
+        assert!(h.has_earlier());
+    }
+
+    #[test]
+    fn prepend_page_orders_older_first() {
+        let mut h = ConvHolder::default();
+        h.merge_window(Some("4".into()), vec![user(5, "c"), answer(6, "d")]);
+        assert!(h.has_earlier());
+        assert!(h.prepend_page(vec![user(3, "b"), answer(4, "bb")], true));
+        assert_eq!(ids(&h), ["3", "4", "5", "6"]);
+        assert!(h.has_earlier());
+        assert!(h.prepend_page(vec![user(1, "a"), answer(2, "aa")], false));
+        assert_eq!(ids(&h), ["1", "2", "3", "4", "5", "6"]);
+        assert!(!h.has_earlier());
+        assert_eq!(h.oldest(), Some("1"));
+        // Held ids are not added twice.
+        assert!(!h.prepend_page(vec![user(1, "a")], false));
+    }
+
+    #[test]
+    fn tool_call_joined_to_result() {
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![
+                user(1, "write it"),
+                call(2, "", "toolu_1"),
+                result(3, "toolu_1", "Wrote 2 bytes"),
+                answer(4, "Done."),
+            ],
+        );
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["1", "tool:2:toolu_1", "4"]);
+        let tool = &c.items[1];
+        assert_eq!(tool.kind, UiItemKind::Tool);
+        assert_eq!(tool.text, "Wrote 2 bytes");
+        let t = tool.tool.as_ref().unwrap();
+        assert_eq!(t.name, "write");
+        assert_eq!(
+            t.args_json.as_deref(),
+            Some(r#"{"path":"/files/notes.md"}"#)
+        );
+        assert!(t.done && !t.is_error);
+        // The result's own entry (a render_ui result's names its render).
+        assert_eq!(t.result_id.as_deref(), Some("3"));
+        assert_eq!(t.details_json.as_deref(), Some(r#"{"n":2}"#));
+        // With text, the assistant entry keeps its own item; the call waits for its result.
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![call(1, "Let me write.", "toolu_9")]);
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["1", "tool:1:toolu_9"]);
+        assert_eq!(c.items[0].kind, UiItemKind::Assistant);
+        assert!(!c.items[1].tool.as_ref().unwrap().done);
+        assert_eq!(c.items[1].tool.as_ref().unwrap().result_id, None);
+    }
+
+    /// Call ids repeat across turns (openai-completions writes `""` for a missing id): each
+    /// call keeps its own row and result, and a second `render_ui` with a reused id shows.
+    #[test]
+    fn repeated_call_ids_keep_their_rows() {
+        for id in ["toolu_1", ""] {
+            let mut h = ConvHolder::default();
+            h.merge_window(
+                None,
+                vec![
+                    user(1, "a"),
+                    call(2, "", id),
+                    result(3, id, "first"),
+                    user(4, "b"),
+                    call(5, "", id),
+                    result(6, id, "second"),
+                ],
+            );
+            let c = h.snapshot();
+            assert_eq!(
+                keys(&c),
+                [
+                    "1".to_string(),
+                    format!("tool:2:{id}"),
+                    "4".into(),
+                    format!("tool:5:{id}")
+                ]
+            );
+            assert_eq!(
+                (c.items[1].text.as_str(), c.items[3].text.as_str()),
+                ("first", "second")
+            );
+            // The newer call still running: its row waits, the older keeps its result.
+            let mut h = ConvHolder::default();
+            h.merge_window(
+                None,
+                vec![call(1, "", id), result(2, id, "first"), call(3, "", id)],
+            );
+            let c = h.snapshot();
+            assert_eq!(keys(&c), [format!("tool:1:{id}"), format!("tool:3:{id}")]);
+            assert!(c.items[0].tool.as_ref().unwrap().done);
+            assert!(!c.items[1].tool.as_ref().unwrap().done);
+        }
+        // Two render_ui calls under one id: both rows, each with its own surfaces.
+        let render = |id: u32, call_id: &str, surface: &str| FeedEntry::ToolResult {
+            id: id.to_string(),
+            call_id: call_id.into(),
+            name: "render_ui".into(),
+            text: "ok".into(),
+            details: Some(json!({"surfaceIds": [surface]})),
+            is_error: false,
+            ext: None,
+            ver: None,
+            truncated_bytes: 0,
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![
+                call(1, "", "c"),
+                render(2, "c", "a"),
+                call(3, "", "c"),
+                render(4, "c", "b"),
+            ],
+        );
+        let c = h.snapshot();
+        let details: Vec<_> = c
+            .items
+            .iter()
+            .map(|i| i.tool.as_ref().unwrap().details_json.clone().unwrap())
+            .collect();
+        assert_eq!(
+            details,
+            [r#"{"surfaceIds":["a"]}"#, r#"{"surfaceIds":["b"]}"#]
+        );
+        // The walk counts what the snapshot shows, two calls and two results under one id
+        // included (the newer call joins the first result; the second is a row of its own).
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![
+                call(1, "", "c"),
+                call(2, "", "c"),
+                result(3, "c", "x"),
+                result(4, "c", "y"),
+            ],
+        );
+        let mut counted = 0;
+        h.walk_back(|_, items, _| {
+            counted = items;
+            true
+        });
+        assert_eq!((counted, h.snapshot().items.len()), (3, 3));
+        // A result whose call is not shown keys by its own entry.
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("1".into()),
+            vec![result(2, "c", "x"), call(3, "", "c")],
+        );
+        assert_eq!(keys(&h.snapshot()), ["tool:2:c", "tool:3:c"]);
+    }
+
+    #[test]
+    fn orphan_result_has_no_args() {
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("1".into()),
+            vec![result(2, "toolu_1", "ok"), answer(3, "Done.")],
+        );
+        let c = h.snapshot();
+        assert_eq!(keys(&c), ["tool:2:toolu_1", "3"]);
+        let t = c.items[0].tool.as_ref().unwrap();
+        assert_eq!(t.args_json, None);
+        assert!(t.done);
+        assert_eq!(c.items[0].text, "ok");
+    }
+
+    #[test]
+    fn empty_window_keeps_held() {
+        let mut h = ConvHolder::default();
+        h.merge_window(None, vec![user(1, "a"), answer(2, "b")]);
+        let before = h.snapshot();
+        assert!(!h.merge_window(Some("9".into()), vec![]));
+        assert!(!h.merge_window(None, vec![]));
+        assert_eq!(h.snapshot(), before);
+        // Nothing held: an empty window still records whether earlier entries exist.
+        let mut h = ConvHolder::default();
+        assert!(!h.merge_window(None, vec![]));
+        assert!(h.merge_window(Some("3".into()), vec![]));
+        assert!(h.snapshot().has_earlier);
+    }
+
+    #[test]
+    fn agent_stats_capped() {
+        let push = json!({
+            "conversationId": "1", "before": null,
+            "live": {"busy": false, "slots": [], "agent": {
+                "modelId": "claude-haiku-5-5", "modelName": format!("\u{202E}{}", "x".repeat(10 * KIB)),
+                "thinkingLevel": "off", "contextTokens": -5, "contextWindow": 1e300}},
+        });
+        let live = live_from(UiPush::parse(&push.to_string()).unwrap().live);
+        let a = live.agent.unwrap();
+        assert!(a.model_name.chars().count() <= 256);
+        assert!(!a.model_name.contains('\u{202E}'));
+        assert_eq!(a.context_tokens, None);
+        assert_eq!(a.context_window, None);
+        let bad = json!({"busy": false, "slots": [], "agent": {
+            "modelId": "a b", "modelName": "n", "thinkingLevel": "off"}});
+        let feed: FeedLive = serde_json::from_value(bad).unwrap();
+        assert_eq!(live_from(feed).agent, None);
+    }
+
+    #[test]
+    fn caps_long_fields() {
+        let output = "é".repeat(KIB * KIB); // 2 MiB
+        let details = json!({"blob": "x".repeat(100 * KIB)});
+        let details_len = details.to_string().len();
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [
+                {"id": "1", "role": "assistant", "text": "", "toolCalls": [
+                    {"id": "c1", "name": "read", "args": {"path": "/files/big"}},
+                    {"id": "c2", "name": "read", "args": {"path": "/files/x"}},
+                ]},
+                {"id": "2", "role": "toolResult", "callId": "c1", "name": "read", "text": output, "isError": false},
+                {"id": "3", "role": "toolResult", "callId": "c2", "name": "read", "text": "ok",
+                 "details": details, "isError": false, "truncatedBytes": 5},
+            ],
+            "live": {"busy": true, "streaming": "y".repeat(300 * KIB), "thinking": "t".repeat(300 * KIB), "slots": [
+                {"callId": "c3", "taskId": "42", "name": "read", "status": "running",
+                 "output": output, "details": {"blob": "z".repeat(70 * KIB)}},
+            ]},
+        });
+        let push = UiPush::parse(&push.to_string()).unwrap();
+        let mut h = ConvHolder::default();
+        h.merge_window(push.before, push.entries.unwrap().to_vec());
+        let c = h.snapshot();
+        let big = &c.items[0];
+        assert_eq!(big.text.len(), MAX_UI_TEXT);
+        assert_eq!(big.truncated_bytes, (2 * KIB * KIB - 256 * KIB) as i64);
+        let small = &c.items[1];
+        assert_eq!(small.tool.as_ref().unwrap().details_json, None);
+        assert_eq!(small.truncated_bytes, (details_len + 5) as i64);
+
+        let live = live_from(push.live);
+        assert_eq!(live.streaming.unwrap().len(), MAX_UI_TEXT);
+        assert_eq!(live.streaming_thinking.unwrap().len(), MAX_UI_TEXT);
+        let slot = &live.slots[0];
+        assert_eq!(slot.output.as_ref().unwrap().len(), MAX_UI_TEXT);
+        assert_eq!(slot.details_json, None);
+        assert!(slot.truncated_bytes > (2 * KIB * KIB - 256 * KIB) as i64);
+        assert_eq!(slot.task_id.as_deref(), Some("42"));
+
+        // A cut never splits a character.
+        let mut s = format!("a{}", "😀".repeat(100 * KIB));
+        let mut cut = 0;
+        cap_text(&mut s, &mut cut);
+        assert_eq!(s.len(), MAX_UI_TEXT - 3);
+        assert_eq!(cut, (1 + 400 * KIB - (MAX_UI_TEXT - 3)) as u64);
+    }
+
+    #[test]
+    fn parse_is_strict() {
+        let ok =
+            json!({"conversationId": "1", "before": "3", "live": {"busy": false, "slots": []}});
+        let p = UiPush::parse(&ok.to_string()).unwrap();
+        assert_eq!(p.before.as_deref(), Some("3"));
+        assert!(p.entries.is_none());
+        for bad in [
+            json!({"conversationId": "1", "before": null, "live": {"busy": false, "slots": []}, "extra": 1}),
+            json!({"conversationId": "1", "before": null, "live": {"busy": false, "slots": [], "x": 1}}),
+            json!({"conversationId": "1", "before": null, "entries": [{"id": "1", "role": "system", "text": ""}], "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "1", "before": null, "entries": [{"id": "1", "role": "user", "text": "", "x": 1}], "live": {"busy": false, "slots": []}}),
+            json!([null, null, {"busy": false, "slots": []}]),
+            json!({"before": null, "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "c1", "before": null, "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "", "before": null, "live": {"busy": false, "slots": []}}),
+        ] {
+            let e = UiPush::parse(&bad.to_string()).unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{e}");
+        }
+        let many: Vec<Value> = (0..=MAX_PUSH_ENTRIES)
+            .map(|i| json!({"id": i.to_string(), "role": "user", "text": "t"}))
+            .collect();
+        let e = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "entries": many, "live": {"busy": false, "slots": []}})
+                .to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+    }
+
+    fn live_json() -> Value {
+        json!({"busy": false, "slots": []})
+    }
+
+    #[test]
+    fn slot_carries_stamp() {
+        let push = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "entries": [
+                {"role": "assistant", "id": "1", "text": "", "toolCalls": [{"id": "c1", "name": "write"}]},
+                {"role": "toolResult", "id": "2", "callId": "c1", "name": "write", "text": "ok",
+                 "isError": false, "ext": "fs-tools", "ver": "1.0.0"},
+            ], "live": {"busy": true, "slots": [
+                {"callId": "c2", "name": "write", "status": "running", "ext": "fs-tools", "ver": "1.0.0"},
+                {"callId": "c3", "name": "debug", "status": "running"},
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        let live = live_from(push.live);
+        assert_eq!(
+            (live.slots[0].ext.as_deref(), live.slots[0].ver.as_deref()),
+            (Some("fs-tools"), Some("1.0.0"))
+        );
+        assert_eq!(
+            (live.slots[1].ext.as_deref(), live.slots[1].ver.as_deref()),
+            (None, None)
+        );
+        let mut h = ConvHolder::default();
+        h.merge_window(None, push.entries.unwrap().to_vec());
+        let t = h.snapshot().items[0].tool.clone().unwrap();
+        assert_eq!(
+            (t.ext.as_deref(), t.ver.as_deref()),
+            (Some("fs-tools"), Some("1.0.0"))
+        );
+    }
+
+    #[test]
+    fn bounds_slots_calls_and_ids() {
+        let slots: Vec<Value> = (0..=MAX_SLOTS)
+            .map(|i| json!({"callId": format!("c{i}"), "name": "read", "status": "running"}))
+            .collect();
+        let e = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": slots}})
+                .to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let calls: Vec<Value> = (0..=MAX_TOOL_CALLS)
+            .map(|i| json!({"id": format!("c{i}"), "name": "read"}))
+            .collect();
+        let entry = json!({"id": "1", "role": "assistant", "text": "", "toolCalls": calls});
+        let e = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "entries": [entry], "live": live_json()}).to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let e = FeedPage::parse(&json!({"entries": [entry], "more": false})).unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+
+        let long = "n".repeat(1000);
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [{"id": "1", "role": "assistant", "text": "", "toolCalls": [{"id": long, "name": long}]}],
+            "live": {"busy": true, "slots": [{"callId": long, "taskId": long, "name": long, "status": long}]},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        match &p.entries.as_ref().unwrap()[0] {
+            FeedEntry::Assistant {
+                tool_calls,
+                truncated_bytes,
+                ..
+            } => {
+                assert_eq!(
+                    (tool_calls[0].id.len(), tool_calls[0].name.len()),
+                    (MAX_UI_ID, MAX_UI_ID)
+                );
+                assert_eq!(*truncated_bytes, 2 * (1000 - MAX_UI_ID) as u64);
+            }
+            e => panic!("{e:?}"),
+        }
+        let slot = &p.live.slots[0];
+        assert_eq!(slot.call_id.len(), MAX_UI_ID);
+        assert_eq!(slot.task_id.as_ref().unwrap().len(), MAX_UI_ID);
+        assert_eq!(slot.name.len(), MAX_UI_ID);
+        assert_eq!(slot.status.len(), MAX_UI_ID);
+        assert_eq!(slot.truncated_bytes, 4 * (1000 - MAX_UI_ID) as u64);
+    }
+
+    /// Plan 2c Task 8: a slot's nested task ids reach the UI, each cut like an id, and more
+    /// than [`MAX_NESTED_TASKS`] of them is refused.
+    #[test]
+    fn nested_task_ids_carried_and_bounded() {
+        let long = "1".repeat(1000);
+        let slot = json!({"callId": "c", "taskId": "10", "nestedTaskIds": ["11", long], "name": "codemode", "status": "running"});
+        let push =
+            json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}});
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let s = &p.live.slots[0];
+        assert_eq!(s.nested_task_ids[0], "11");
+        assert_eq!(s.nested_task_ids[1].len(), MAX_UI_ID);
+        assert_eq!(s.truncated_bytes, (1000 - MAX_UI_ID) as u64);
+        let live = live_from(p.live);
+        assert_eq!(live.slots[0].nested_task_ids[0], "11");
+        // Absent: none.
+        let bare = json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [{"callId": "c", "name": "read", "status": "running"}]}});
+        assert!(UiPush::parse(&bare.to_string()).unwrap().live.slots[0]
+            .nested_task_ids
+            .is_empty());
+        let many: Vec<String> = (0..=MAX_NESTED_TASKS).map(|i| i.to_string()).collect();
+        let slot =
+            json!({"callId": "c", "nestedTaskIds": many, "name": "codemode", "status": "running"});
+        let e = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}})
+                .to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+    }
+
+    /// Plan 2d Task 4: a composer turn that invoked a skill shows its name (cleaned, at most
+    /// 64 characters) and the typed text; other items have none.
+    #[test]
+    fn user_item_carries_skill() {
+        let long = "n".repeat(70);
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [
+                {"id": "1", "role": "user", "text": "go", "skill": "notes"},
+                {"id": "2", "role": "user", "text": "", "skill": format!("a\u{202e}b\n{long}")},
+                {"id": "3", "role": "user", "text": "plain"},
+            ],
+            "live": {"busy": false, "slots": []},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, p.entries.unwrap().to_vec());
+        let items = h.snapshot().items;
+        assert_eq!(items[0].skill.as_deref(), Some("notes"));
+        assert_eq!(items[0].text, "go");
+        let odd = items[1].skill.clone().unwrap();
+        assert_eq!(odd.chars().count(), 64);
+        assert!(odd.starts_with("a\u{FFFD}b "), "{odd:?}");
+        assert_eq!(items[2].skill, None);
+    }
+
+    /// Plan 2f Task 2: a turn made from a prompt template shows its name (cleaned, at most 64
+    /// characters), with or without a skill; other items have none.
+    #[test]
+    fn user_item_carries_template() {
+        let long = "n".repeat(70);
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [
+                {"id": "1", "role": "user", "text": "Do it", "template": "t"},
+                {"id": "2", "role": "user", "text": "Do it", "skill": "notes", "template": format!("a\u{202e}b\n{long}")},
+                {"id": "3", "role": "user", "text": "plain"},
+            ],
+            "live": {"busy": false, "slots": []},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, p.entries.unwrap().to_vec());
+        let items = h.snapshot().items;
+        assert_eq!(items[0].template.as_deref(), Some("t"));
+        assert_eq!(items[0].skill, None);
+        assert_eq!(items[1].skill.as_deref(), Some("notes"));
+        let odd = items[1].template.clone().unwrap();
+        assert_eq!(odd.chars().count(), 64);
+        assert!(odd.starts_with("a\u{FFFD}b "), "{odd:?}");
+        assert_eq!(items[2].template, None);
+    }
+
+    #[test]
+    fn runtime_truncated_bytes_clamped() {
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [{"id": "1", "role": "user", "text": "x".repeat(MAX_UI_TEXT + 10), "truncatedBytes": u64::MAX}],
+            "live": {"busy": false, "slots": [{"callId": "c", "name": "n", "status": "s",
+                "output": "y".repeat(MAX_UI_TEXT + 1), "truncatedBytes": u64::MAX}]},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        assert_eq!(
+            p.entries.as_ref().unwrap()[0].truncated(),
+            MAX_SAFE_INTEGER + 10
+        );
+        assert_eq!(p.live.slots[0].truncated_bytes, MAX_SAFE_INTEGER + 1);
+        // The cut itself never overflows.
+        let mut cut = u64::MAX;
+        let mut s = "z".repeat(MAX_UI_TEXT + 5);
+        cap_text(&mut s, &mut cut);
+        assert_eq!(cut, u64::MAX);
+    }
+
+    #[test]
+    fn entry_ids_are_decimal() {
+        for bad in [
+            "",
+            "x1",
+            "1.5",
+            "-1",
+            "01a",
+            " 1",
+            "12345678901234567",
+            "9007199254740992",
+        ] {
+            let push = json!({"conversationId": "1", "before": null, "entries": [{"id": bad, "role": "user", "text": "t"}], "live": live_json()});
+            let e = UiPush::parse(&push.to_string()).unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{bad:?}: {e}");
+            assert!(!valid_entry_id(bad), "{bad:?}");
+        }
+        assert!(valid_entry_id("0") && valid_entry_id("9007199254740991"));
+        for bad in ["0", "00", "01", "", "-1", "1.0", "c1", "9007199254740992"] {
+            assert!(!valid_conversation_id(bad), "{bad:?}");
+        }
+        assert!(valid_conversation_id("1") && valid_conversation_id("9007199254740991"));
+        // `before` names an entry too.
+        let push =
+            json!({"conversationId": "1", "before": "x".repeat(10_000), "live": live_json()});
+        let e = UiPush::parse(&push.to_string()).unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{e}");
+        let e = FeedPage::parse(
+            &json!({"entries": [{"id": "a", "role": "user", "text": "t"}], "more": false}),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{e}");
+    }
+
+    #[test]
+    fn can_load_earlier() {
+        let mut h = ConvHolder::default();
+        // Nothing held but earlier entries exist: nothing to page back from.
+        h.merge_window(Some("3".into()), vec![]);
+        let c = h.snapshot();
+        assert!(c.has_earlier && !c.can_load_earlier);
+        h.merge_window(Some("3".into()), vec![user(4, "a")]);
+        assert!(h.snapshot().can_load_earlier);
+        h.prepend_page(vec![user(2, "b")], false);
+        assert!(!h.snapshot().can_load_earlier);
+        // At the cap.
+        let mut h = ConvHolder::default();
+        let all: Vec<FeedEntry> = (0..1_001).map(|i| user(i, "t")).collect();
+        for (i, chunk) in all.chunks(100).enumerate() {
+            h.merge_window((i > 0).then(|| (i * 100 - 1).to_string()), chunk.to_vec());
+        }
+        // Held entries the snapshot leaves out still load; once all show, nothing does.
+        assert!(h.snapshot().can_load_earlier);
+        while h.reveal_earlier() {}
+        let c = h.snapshot();
+        assert_eq!(c.items.len(), MAX_HELD);
+        assert!(c.has_earlier && !c.can_load_earlier);
+    }
+
+    /// Many small entries: the snapshot carries only the newest [`MAX_SNAPSHOT_ITEMS`] items;
+    /// "Load earlier" shows the held ones a page at a time, and a page from the runtime once
+    /// every held entry shows.
+    #[test]
+    fn snapshot_bounded_by_items() {
+        let mut h = ConvHolder::default();
+        // 150 rounds of a user entry, a call and its result: 450 entries, 450 items.
+        let mut all = Vec::new();
+        for r in 0..150u32 {
+            let call_id = format!("c{r}");
+            all.push(user(3 * r + 1, "go"));
+            all.push(call(3 * r + 2, "", &call_id));
+            all.push(result(3 * r + 3, &call_id, "ok"));
+        }
+        for (i, chunk) in all.chunks(150).enumerate() {
+            let before = (i > 0).then(|| (i * 150).to_string());
+            assert!(h.merge_window(before, chunk.to_vec()));
+        }
+        assert_eq!(h.entries.len(), 450);
+        let c = h.snapshot();
+        // Two items a round (the result joins its call): the newest 100 rounds.
+        assert_eq!(c.items.len(), MAX_SNAPSHOT_ITEMS);
+        assert_eq!(c.items[0].key, "151");
+        assert_eq!(c.items.last().unwrap().key, "tool:449:c149");
+        assert!(c.has_earlier && c.can_load_earlier);
+        let rev = c.rev;
+        assert!(h.reveal_earlier());
+        let more = h.snapshot();
+        assert!(more.rev > rev);
+        assert!(more.items.len() > c.items.len());
+        assert!(more.items.len() <= c.items.len() + EARLIER_PAGE);
+        // The shown entries continue right before the earlier oldest: no gap.
+        let old_first = c.items[0].key.clone();
+        assert!(more.items.iter().any(|i| i.key == old_first));
+        // A new entry does not grow the shown window past its budget.
+        let newest = h.entries.last().unwrap().id().to_owned();
+        assert!(h.merge_window(Some(newest), vec![user(451, "more")]));
+        assert!(h.snapshot().items.len() <= more.items.len() + 1);
+        while h.reveal_earlier() {}
+        let all_shown = h.snapshot();
+        assert_eq!(all_shown.items.len(), 451 - 150, "one tool item per call");
+        assert!(!all_shown.has_earlier && !all_shown.can_load_earlier);
+        // A replaced window starts from the default budget again.
+        let big: Vec<FeedEntry> = (1000..1200).map(|i| user(i, "x")).collect();
+        h.merge_window(Some("900".into()), big);
+        let window: Vec<FeedEntry> = (1200..1300).map(|i| user(i, "x")).collect();
+        h.merge_window(Some("1199".into()), window);
+        assert_eq!(h.snapshot().items.len(), MAX_SNAPSHOT_ITEMS);
+    }
+
+    /// Big entries: the snapshot carries at most [`MAX_SNAPSHOT_BYTES`] of them (always the
+    /// newest one), while more stay held.
+    #[test]
+    fn snapshot_bounded_by_bytes() {
+        let big = "x".repeat(MAX_UI_TEXT);
+        let per = user(0, &big).held_bytes();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, (1..=50).map(|n| user(n, &big)).collect());
+        assert_eq!(h.entries.len(), 50, "all held: {} bytes", 50 * per);
+        let c = h.snapshot();
+        assert_eq!(c.items.len(), MAX_SNAPSHOT_BYTES / per);
+        let shown: usize = c.items.iter().map(|i| i.key.len() + i.text.len()).sum();
+        assert!(shown <= MAX_SNAPSHOT_BYTES);
+        assert_eq!(c.items.last().unwrap().key, "50");
+        assert!(!h.has_earlier() && c.has_earlier && c.can_load_earlier);
+        assert!(h.reveal_earlier());
+        assert_eq!(h.snapshot().items.len(), 50);
+        assert!(!h.reveal_earlier());
+        assert!(!h.snapshot().can_load_earlier);
+        // One entry over the budget on its own still shows.
+        let mut h = ConvHolder::default();
+        let calls: Vec<FeedToolCall> = (0..MAX_TOOL_CALLS)
+            .map(|i| FeedToolCall {
+                id: format!("c{i}"),
+                name: "w".into(),
+                args: json!({"a": "y".repeat(MAX_UI_JSON - 16)}),
+            })
+            .collect();
+        let huge = FeedEntry::Assistant {
+            id: "1".into(),
+            text: big.clone(),
+            thinking: None,
+            thinking_redacted: false,
+            tool_calls: calls,
+            error: None,
+            truncated_bytes: 0,
+        };
+        assert!(huge.held_bytes() > MAX_SNAPSHOT_BYTES);
+        h.merge_window(None, vec![huge]);
+        assert_eq!(h.snapshot().items.len(), 1 + MAX_TOOL_CALLS);
+    }
+
+    fn row(id: &str, title: &str, updated: i64, pinned: bool) -> Value {
+        json!({"id": id, "title": title, "createdMs": 1, "updatedMs": updated, "pinned": pinned})
+    }
+
+    #[test]
+    fn conversations_sorted_and_cleaned() {
+        let push = json!({"items": [
+            row("1", "Root", 10, false),
+            row("2", "Hi\u{202E}there\nnext", 30, false),
+            row("3", "Pinned", 5, true),
+            row("2", "duplicate", 99, false),
+            row("4", "\u{200B}\r\n", 20, false),
+            row("5", &"é".repeat(300), 1, false),
+        ]});
+        let list = parse_conversations(&push.to_string()).unwrap();
+        let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["3", "2", "4", "1", "5"]);
+        assert_eq!(list[1].title, "Hitherenext");
+        assert_eq!(list[2].title, DEFAULT_TITLE);
+        assert_eq!(list[4].title.len(), MAX_TITLE_BYTES);
+        assert!(list.iter().all(|r| !r.title.chars().any(card_unsafe)));
+    }
+
+    #[test]
+    fn conversations_bounded_and_strict() {
+        let many: Vec<Value> = (1..=MAX_CONVERSATIONS + 1)
+            .map(|i| row(&i.to_string(), "t", 1, false))
+            .collect();
+        let e = parse_conversations(&json!({ "items": many }).to_string()).unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        for bad in [
+            json!({"items": [row("c1", "t", 1, false)]}),
+            json!({"items": [row("1", "t", 1, false)], "x": 1}),
+            json!({"items": [{"id": "1", "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false, "x": 1}]}),
+            json!({"items": [{"id": "1", "title": "t"}]}),
+        ] {
+            let e = parse_conversations(&bad.to_string()).unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{e}");
+        }
+    }
+}

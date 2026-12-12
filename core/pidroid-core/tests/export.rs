@@ -1,0 +1,1649 @@
+//! Encrypted export and validated restore (Phase 1a Task 17).
+
+mod common;
+
+use common::within;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
+use pidroid_core::agent::{store_provider_key, Agent, AgentError};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::export::{self, ExportError, RestoreConfirm};
+use pidroid_core::gateway::{BudgetLimits, ModelBudget};
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::{builtin, builtin_binding};
+use pidroid_core::secrets::{
+    ApiPreset, CredentialKind, CredentialState, SecretStore, KEY_FILE, SECRETS_FILE,
+};
+use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
+use std::sync::Arc;
+use test_support::{ScriptedServer, Step};
+
+const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
+/// Test passphrase only.
+const PASS: &str = "test-passphrase";
+/// A second secret's value; a test value, never a real key.
+const OTHER_VALUE: &str = "test-other-secret-value-5f3a9c";
+const FILE_TEXT: &str = "a distinctive note body 7c1e4b";
+const ALWAYS_ORIGIN: &str = "https://always.example.com";
+const HOUR_ORIGIN: &str = "https://hour.example.com";
+
+fn hello_script() -> Vec<Step> {
+    let mut steps: Vec<Step> = FIXTURE
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+async fn hello_server(turns: usize) -> ScriptedServer {
+    ScriptedServer::start(vec![(
+        "/v1/messages",
+        (0..turns).map(|_| hello_script()).collect(),
+    )])
+    .await
+}
+
+/// Keeps scrypt cheap in tests (the default targets about a second per use).
+fn cheap_scrypt() {
+    export::debug_set_work_factor(Some(10));
+}
+
+fn grant_spec(origin: &str, scope: GrantScope) -> GrantSpec {
+    common::spec(Verb::Read, common::net(origin), Mode::Allow, scope)
+}
+
+/// A data directory with a finished turn, `/files/a.md`, an `Always` and a `OneHour` grant
+/// and two secrets, exported to `<tmp>/out.age` by the running agent. The agent is closed.
+struct Source {
+    tmp: tempfile::TempDir,
+    _server: ScriptedServer,
+}
+
+impl Source {
+    fn root(&self) -> PathBuf {
+        self.tmp.path().join("data")
+    }
+    fn archive(&self) -> PathBuf {
+        self.tmp.path().join("out.age")
+    }
+}
+
+async fn source() -> Source {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(1).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    std::fs::write(root.join("vfs/files/a.md"), FILE_TEXT).unwrap();
+    agent
+        .grants()
+        .set(grant_spec(ALWAYS_ORIGIN, GrantScope::Always))
+        .unwrap();
+    agent
+        .grants()
+        .set(grant_spec(HOUR_ORIGIN, GrantScope::OneHour))
+        .unwrap();
+    let other =
+        ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
+    agent.secrets().set(other, OTHER_VALUE).unwrap();
+    // Archived spending caps and counts must not come back (only the trusted UI sets caps).
+    agent
+        .budget()
+        .set_limits(BudgetLimits {
+            daily_requests: None,
+            daily_bytes: None,
+        })
+        .unwrap();
+    assert_eq!(agent.budget().status().requests, 1);
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert!(summary.databases.contains(&"db/harness.db".to_string()));
+    assert!(summary.databases.contains(&"policy/policy.db".to_string()));
+    assert_eq!(summary.files, 1);
+    assert_eq!(summary.bytes, std::fs::metadata(&out).unwrap().len());
+    within("close", agent.close()).await.unwrap();
+    Source {
+        tmp,
+        _server: server,
+    }
+}
+
+/// Every file under `root` (relative path to contents).
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let rel = e.path().strip_prefix(root).unwrap().to_path_buf();
+                let bytes = if t.is_symlink() {
+                    std::fs::read_link(e.path())
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes()
+                } else {
+                    std::fs::read(e.path()).unwrap()
+                };
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn decrypt(archive: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(archive).unwrap();
+    let d = age::Decryptor::new(&bytes[..]).unwrap();
+    let id = age::scrypt::Identity::new(PASS.to_string().into());
+    let mut r = d
+        .decrypt(std::iter::once(&id as &dyn age::Identity))
+        .unwrap();
+    let mut out = vec![];
+    r.read_to_end(&mut out).unwrap();
+    out
+}
+
+fn encrypt(tar: &[u8], out: &Path) {
+    let mut r = age::scrypt::Recipient::new(PASS.to_string().into());
+    r.set_work_factor(10);
+    let e = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap();
+    let mut w = e.wrap_output(std::fs::File::create(out).unwrap()).unwrap();
+    std::io::Write::write_all(&mut w, tar).unwrap();
+    w.finish().unwrap();
+}
+
+/// The archive's entries: path, type and contents.
+fn entries(tar_bytes: &[u8]) -> Vec<(String, tar::EntryType, Vec<u8>)> {
+    let mut a = tar::Archive::new(tar_bytes);
+    a.entries()
+        .unwrap()
+        .map(|e| {
+            let mut e = e.unwrap();
+            let path = e.path().unwrap().to_string_lossy().into_owned();
+            let t = e.header().entry_type();
+            let mut data = vec![];
+            e.read_to_end(&mut data).unwrap();
+            (path, t, data)
+        })
+        .collect()
+}
+
+/// A raw header whose name is written byte for byte, unchecked.
+fn raw_header(name: &str, t: tar::EntryType, size: u64, link: Option<&str>) -> tar::Header {
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+    if let Some(l) = link {
+        h.as_old_mut().linkname[..l.len()].copy_from_slice(l.as_bytes());
+    }
+    h.set_entry_type(t);
+    h.set_size(size);
+    h.set_mode(0o644);
+    h.set_cksum();
+    h
+}
+
+/// Re-encrypts `src`'s archive to `out` with its entries passed through `edit` (which may
+/// change or drop each), then `extra` raw entries appended.
+fn rebuild(
+    src: &Path,
+    out: &Path,
+    mut edit: impl FnMut(&str, Vec<u8>) -> Option<Vec<u8>>,
+    extra: &[(tar::Header, Vec<u8>)],
+) {
+    let mut b = tar::Builder::new(Vec::new());
+    for (path, t, data) in entries(&decrypt(src)) {
+        let data = if t == tar::EntryType::Regular {
+            match edit(&path, data) {
+                Some(d) => d,
+                None => continue,
+            }
+        } else {
+            data
+        };
+        let mut h = raw_header(&path, t, data.len() as u64, None);
+        h.set_mode(if t.is_dir() { 0o755 } else { 0o644 });
+        h.set_cksum();
+        b.append(&h, &data[..]).unwrap();
+    }
+    for (h, data) in extra {
+        b.append(h, &data[..]).unwrap();
+    }
+    encrypt(&b.into_inner().unwrap(), out);
+}
+
+/// `policy.db` bytes changed by `sql`.
+fn edit_db(bytes: Vec<u8>, sql: &str) -> Vec<u8> {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("policy.db");
+    std::fs::write(&p, bytes).unwrap();
+    let c = rusqlite::Connection::open(&p).unwrap();
+    c.execute_batch(sql).unwrap();
+    drop(c);
+    std::fs::read(&p).unwrap()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Lowercase hex SHA-256 of `archive`'s bytes: what `inspect_archive` reports.
+fn digest_of(archive: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The digest the user confirmed: the file's own, as `inspect_archive` would report it (also
+/// for archives that fail before inspect could report one).
+fn confirmed(archive: &Path) -> RestoreConfirm {
+    RestoreConfirm::Digest(digest_of(archive))
+}
+
+fn restore(root: &Path, archive: &Path) -> Result<export::RestoreSummary, ExportError> {
+    export::restore(root, archive, PASS, confirmed(archive))
+}
+
+/// Asserts that `res` failed as `matches` and nothing under `root` changed.
+#[track_caller]
+fn assert_untouched(
+    what: &str,
+    root: &Path,
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    res: Result<export::RestoreSummary, ExportError>,
+    matches: impl Fn(&ExportError) -> bool,
+) {
+    match &res {
+        Err(e) if matches(e) => {}
+        other => panic!("{what}: unexpected {:?}", other.as_ref().map(|_| "Ok")),
+    }
+    assert!(&snapshot(root) == before, "{what}: files changed");
+    assert!(
+        !root.join(".restore-staging").exists(),
+        "{what}: staging left"
+    );
+    assert!(!root.join(".replaced").exists(), "{what}: .replaced left");
+}
+
+fn always_only(grants: &[pidroid_core::broker::Grant]) {
+    let caps: Vec<_> = grants.iter().map(|g| (g.verb, g.path.clone())).collect();
+    assert_eq!(
+        caps,
+        vec![(Verb::Read, common::net(ALWAYS_ORIGIN))],
+        "{grants:?}"
+    );
+    assert_eq!(grants[0].scope, GrantScope::Always);
+}
+
+#[tokio::test]
+async fn roundtrip() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    let summary = restore(&dest, &src.archive()).unwrap();
+    always_only(&summary.grants_restored);
+    assert_eq!(summary.files, 1);
+    assert!(summary.databases.contains(&"db/harness.db".to_string()));
+
+    assert!(!dest.join("keys").join(SECRETS_FILE).exists());
+    assert_eq!(
+        std::fs::read_to_string(dest.join("vfs/files/a.md")).unwrap(),
+        FILE_TEXT
+    );
+    {
+        let dir = DataDir::open(dest.clone()).unwrap();
+        let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+        let secrets = SecretStore::open(dir.secrets_file(), test_cipher(&dest), policy.clone());
+        assert!(secrets.list().unwrap().is_empty());
+        let kinds: Vec<_> = policy
+            .audit_tail(100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.kind, r.detail))
+            .collect();
+        assert_eq!(
+            kinds[0],
+            (
+                "Restore".to_string(),
+                serde_json::json!({"grants_restored": 1})
+            )
+        );
+        assert!(kinds.iter().any(|(k, _)| k == "GrantSet"), "{kinds:?}");
+        assert!(kinds.iter().any(|(k, _)| k == "SecretChanged"), "{kinds:?}");
+        let budget = ModelBudget::new(policy, Arc::new(SystemClock)).status();
+        assert_eq!(budget.limits, BudgetLimits::default());
+        assert_eq!((budget.requests, budget.bytes), (0, 0));
+    }
+
+    let server = hello_server(1).await;
+    let res = Agent::start(config_without_key(&dest, &server.origin())).await;
+    assert!(
+        matches!(&res, Err(AgentError::MissingSecret)),
+        "{:?}",
+        res.err()
+    );
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        vec![
+            ("user".to_string(), "hello".to_string()),
+            ("assistant".to_string(), "Hello there.".to_string())
+        ]
+    );
+    always_only(&agent.grants().list().unwrap());
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_is_encrypted() {
+    let src = source().await;
+    let bytes = std::fs::read(src.archive()).unwrap();
+    assert!(!contains(&bytes, b"SQLite format 3\0"));
+    assert!(!contains(&bytes, FILE_TEXT.as_bytes()));
+    // The plaintext does hold both.
+    let plain = decrypt(&src.archive());
+    assert!(contains(&plain, b"SQLite format 3\0"));
+    assert!(contains(&plain, FILE_TEXT.as_bytes()));
+}
+
+#[tokio::test]
+async fn bad_restores_change_nothing() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let dir = src.tmp.path();
+    let corrupt = |e: &ExportError| matches!(e, ExportError::Corrupt(_));
+    let unsafe_ = |e: &ExportError| matches!(e, ExportError::UnsafeArchive(_));
+
+    let res = export::restore(&root, &src.archive(), "wrong", confirmed(&src.archive()));
+    assert_untouched("wrong passphrase", &root, &before, res, |e| {
+        matches!(e, ExportError::BadPassphrase)
+    });
+
+    let truncated = dir.join("truncated.age");
+    let bytes = std::fs::read(src.archive()).unwrap();
+    std::fs::write(&truncated, &bytes[..bytes.len() - 100]).unwrap();
+    assert_untouched(
+        "truncated",
+        &root,
+        &before,
+        restore(&root, &truncated),
+        corrupt,
+    );
+
+    // Format 1 (before `vfs/inbox` was archived, Task 0) and a later one are refused.
+    for format in [1, 3] {
+        let other = dir.join(format!("format{format}.age"));
+        rebuild(
+            &src.archive(),
+            &other,
+            |p, d| {
+                Some(if p == "manifest.json" {
+                    format!(r#"{{"format":{format},"createdMs":1,"pidroidCore":"0.0.0"}}"#)
+                        .into_bytes()
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(
+            "other format",
+            &root,
+            &before,
+            restore(&root, &other),
+            |e| matches!(e, ExportError::UnsupportedFormat(n) if *n == format),
+        );
+    }
+
+    let unsafe_entries = [
+        (
+            "dotdot",
+            raw_header("../escape", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "dotdot inside",
+            raw_header("vfs/files/../../escape", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "absolute",
+            raw_header("/abs", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "symlink",
+            raw_header("vfs/files/l", tar::EntryType::Symlink, 0, Some("/etc")),
+        ),
+        (
+            "hard link",
+            raw_header(
+                "vfs/files/h",
+                tar::EntryType::Link,
+                0,
+                Some("db/harness.db"),
+            ),
+        ),
+        (
+            "outside roots",
+            raw_header("keys/secret.key", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "fifo",
+            raw_header("vfs/files/f", tar::EntryType::Fifo, 0, None),
+        ),
+    ];
+    for (what, h) in unsafe_entries {
+        let out = dir.join("unsafe.age");
+        let data = vec![b'x'; h.size().unwrap() as usize];
+        rebuild(&src.archive(), &out, |_, d| Some(d), &[(h, data)]);
+        assert_untouched(what, &root, &before, restore(&root, &out), unsafe_);
+    }
+
+    let crafted = [
+        (
+            "audit trigger",
+            "CREATE TRIGGER mint AFTER INSERT ON audit BEGIN \
+             INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('read', '/net/https/com.example.evil/', 'prefix', 'allow', 'always', 0); \
+             END;",
+        ),
+        ("extra view", "CREATE VIEW v AS SELECT 1;"),
+        ("version 99", "PRAGMA user_version = 99;"),
+        (
+            "narrow deny grant",
+            "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('write', '/fs/files/a', 'prefix', 'deny', 'always', 0);",
+        ),
+        (
+            "source-wide allow of links, which are allowed only per origin",
+            "INSERT INTO grants(verb, path, match_kind, mode, scope, created_ms) \
+             VALUES ('call', '/device/open', 'prefix', 'allow', 'always', 0);",
+        ),
+    ];
+    for (what, sql) in crafted {
+        let out = dir.join("crafted.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(what, &root, &before, restore(&root, &out), corrupt);
+    }
+
+    let corrupt_db = dir.join("corrupt-db.age");
+    rebuild(
+        &src.archive(),
+        &corrupt_db,
+        |p, mut d| {
+            if p == "db/harness.db" {
+                let n = d.len();
+                d[n / 2..].fill(0xa5);
+            }
+            Some(d)
+        },
+        &[],
+    );
+    assert_untouched(
+        "corrupt harness.db",
+        &root,
+        &before,
+        restore(&root, &corrupt_db),
+        corrupt,
+    );
+}
+
+#[tokio::test]
+async fn other_version_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    for version in [2, 99] {
+        let out = src.tmp.path().join("version.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, &format!("PRAGMA user_version = {version};"))
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        let res = restore(&root, &out);
+        if let Err(ExportError::Corrupt(msg)) = &res {
+            assert!(msg.contains(&format!("version {version}")), "{msg}");
+        }
+        assert_untouched(&format!("version {version}"), &root, &before, res, |e| {
+            matches!(e, ExportError::Corrupt(_))
+        });
+    }
+}
+
+#[tokio::test]
+async fn interrupted_restore_rolled_back() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    // 1: the live db/ moved away only; 2: and the staged db/ moved in.
+    for moves in [1, 2] {
+        let res = export::debug_restore_interrupted(
+            &root,
+            &src.archive(),
+            PASS,
+            confirmed(&src.archive()),
+            moves,
+        );
+        assert!(res.is_err());
+        assert!(root.join(".replaced/db").exists());
+        assert_eq!(root.join("db").exists(), moves == 2, "moves {moves}");
+        assert!(root.join(".restore-staging").exists());
+
+        drop(DataDir::open(root.clone()).unwrap());
+        assert!(!root.join(".replaced").exists());
+        assert!(!root.join(".restore-staging").exists());
+        assert!(snapshot(&root) == before, "moves {moves}: files changed");
+    }
+}
+
+#[tokio::test]
+async fn no_secrets_in_archive() {
+    let src = source().await;
+    let plain = decrypt(&src.archive());
+    let list = entries(&plain);
+    assert!(
+        list.iter().all(|(p, _, _)| !p.starts_with("keys")),
+        "{:?}",
+        list.iter().map(|e| &e.0).collect::<Vec<_>>()
+    );
+    assert!(!contains(&plain, OTHER_VALUE.as_bytes()));
+    assert!(!contains(&plain, TEST_KEY.as_bytes()));
+    // The key file, and each sealed entry of the secrets file: the entries' names are not
+    // secret (the audit names a changed secret), so the JSON around them does not count.
+    let key_file = std::fs::read(src.root().join("keys").join(KEY_FILE)).unwrap();
+    let sealed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(src.root().join("keys").join(SECRETS_FILE)).unwrap())
+            .unwrap();
+    let mut files = vec![(KEY_FILE, key_file)];
+    for e in sealed["secrets"].as_object().unwrap().values() {
+        files.push((SECRETS_FILE, e.as_str().unwrap().as_bytes().to_vec()));
+    }
+    assert_eq!(files.len(), 3, "{sealed}");
+    for (f, sealed) in files {
+        assert!(sealed.len() >= 16, "{f}");
+        for w in sealed.windows(16) {
+            assert!(
+                !contains(&plain, w),
+                "a 16-byte window of {f} is in the archive"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn restore_keeps_device_secrets() {
+    let src = source().await;
+    let dest = src.tmp.path().join("device");
+    let cipher = test_cipher(&dest);
+    let Some(row) = keyed_row() else { return };
+    let binding = builtin_binding(builtin(&row.id).unwrap()).unwrap();
+    store_provider_key(&dest, cipher.clone(), &row.id, "test-device-key").unwrap();
+    let sealed = std::fs::read(dest.join("keys").join(SECRETS_FILE)).unwrap();
+
+    restore(&dest, &src.archive()).unwrap();
+
+    assert_eq!(
+        std::fs::read(dest.join("keys").join(SECRETS_FILE)).unwrap(),
+        sealed
+    );
+    let dir = DataDir::open(dest.clone()).unwrap();
+    let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+    let secrets = SecretStore::open(dir.secrets_file(), cipher, policy);
+    assert_eq!(
+        secrets.list().unwrap(),
+        vec![(
+            binding,
+            CredentialState {
+                kind: CredentialKind::ApiKey,
+                expired: false
+            }
+        )]
+    );
+}
+
+/// Task 0 (owner 2026-11-28): attachments are part of backups. `vfs/inbox` round-trips byte for
+/// byte, and an image reference in its conversation is fitted again from the restored file.
+#[tokio::test]
+async fn export_includes_inbox() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(1).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    let conv = within("new", agent.create_conversation(None))
+        .await
+        .unwrap();
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([x as u8 * 4, y as u8 * 5, 90])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let rel = format!("inbox/attachments/{conv}/20261128-120000-abcd/photo.jpg");
+    let on_disk = root.join("vfs").join(&rel);
+    std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+    std::fs::write(&on_disk, &jpeg).unwrap();
+    let paths = [format!("/{rel}")];
+    within(
+        "submit",
+        agent.submit_with("what is this", "r1", Some(&conv), &paths),
+    )
+    .await
+    .unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert_eq!(summary.files, 1);
+    within("close", agent.close()).await.unwrap();
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(names.contains(&format!("vfs/{rel}")), "{names:?}");
+
+    let dest = tmp.path().join("restored");
+    let restored = restore(&dest, &out).unwrap();
+    assert_eq!(restored.files, 1);
+    assert_eq!(std::fs::read(dest.join("vfs").join(&rel)).unwrap(), jpeg);
+    // A fresh runtime has no fitted image cached: the next request fits it again from the file.
+    let server = hello_server(1).await;
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    within("submit", agent.submit("and now?", "r2", Some(&conv)))
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+    let first = &body["messages"][0]["content"];
+    let images: Vec<_> = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "image")
+        .collect();
+    assert_eq!(images.len(), 1, "{first}");
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_skips_symlinks() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    drop(DataDir::open(root.clone()).unwrap());
+    std::fs::write(root.join("vfs/files/real.txt"), "real").unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", root.join("vfs/files/link")).unwrap();
+    std::os::unix::fs::symlink("/etc", root.join("vfs/extensions/dirlink")).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = export::export_dir(&root, &out, PASS).unwrap();
+    assert_eq!(summary.files, 1);
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(
+        names.contains(&"vfs/files/real.txt".to_string()),
+        "{names:?}"
+    );
+    assert!(names.iter().all(|n| !n.contains("link")), "{names:?}");
+}
+
+#[tokio::test]
+async fn inspect_shows_grants() {
+    let src = source().await;
+    let before_root = snapshot(&src.root());
+    let before_tmp = snapshot(src.tmp.path());
+    let summary = export::inspect_archive(&src.archive(), PASS).unwrap();
+    always_only(&summary.grants_restored);
+    assert_eq!(summary.files, 1);
+    assert!(snapshot(&src.root()) == before_root);
+    assert!(snapshot(src.tmp.path()) == before_tmp);
+}
+
+#[tokio::test]
+async fn restore_refused_while_running() {
+    let src = source().await;
+    let server = hello_server(1).await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    assert!(matches!(
+        export::export_dir(&src.root(), &src.tmp.path().join("x.age"), PASS),
+        Err(ExportError::Locked)
+    ));
+    agent.close().await.unwrap();
+}
+
+/// A grant handle kept after the agent closes holds the data directory's lock, so a restore
+/// cannot swap `policy/` under it (its writes would land in the replaced file); dropping it
+/// releases the directory.
+#[tokio::test]
+async fn kept_grant_handle_blocks_restore() {
+    let src = source().await;
+    let server = hello_server(1).await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    let grants = agent.grants();
+    let budget = agent.budget();
+    within("close", agent.close()).await.unwrap();
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    drop(grants);
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    drop(budget);
+    restore(&src.root(), &src.archive()).unwrap();
+}
+
+#[tokio::test]
+async fn live_export_consistent() {
+    cheap_scrypt();
+    // The reply streams slowly, so exports run while Durable writes.
+    let mut slow: Vec<Step> = vec![];
+    for ev in FIXTURE.split_inclusive("\n\n") {
+        slow.push(Step::Chunk(ev.as_bytes().to_vec()));
+        slow.push(Step::Sleep(Duration::from_millis(150)));
+    }
+    slow.push(Step::End);
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![slow])]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = std::sync::Arc::new(
+        within("start", Agent::start(test_config(&root, &server.origin())))
+            .await
+            .unwrap(),
+    );
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
+    let mut archives = vec![];
+    for i in 0..5 {
+        let out = tmp.path().join(format!("live{i}.age"));
+        within("export", agent.export(&out, PASS)).await.unwrap();
+        archives.push(out);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    within("turn", turn).await.unwrap().unwrap();
+    std::sync::Arc::try_unwrap(agent)
+        .ok()
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+
+    for (i, archive) in archives.iter().enumerate() {
+        let dest = tmp.path().join(format!("restored{i}"));
+        restore(&dest, archive).unwrap();
+        let c = rusqlite::Connection::open(dest.join("db/harness.db")).unwrap();
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        drop(c);
+        let server = hello_server(1).await;
+        let agent = within("reopen", Agent::start(test_config(&dest, &server.origin())))
+            .await
+            .unwrap();
+        within("transcript", agent.transcript()).await.unwrap();
+        agent.close().await.unwrap();
+    }
+}
+
+/// `/shared` grants are install state (the tree map and URI permissions stay on the device),
+/// so a restore drops them and inspect does not list them; other `always` grants come back.
+#[tokio::test]
+async fn shared_grants_not_restored() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(0).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    for verb in [Verb::Read, Verb::Write] {
+        agent
+            .grants()
+            .set(common::spec(
+                verb,
+                path::parse("/fs/shared/docs").unwrap(),
+                Mode::Allow,
+                GrantScope::Always,
+            ))
+            .unwrap();
+    }
+    agent
+        .grants()
+        .set(grant_spec(ALWAYS_ORIGIN, GrantScope::Always))
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+
+    always_only(&export::inspect_archive(&out, PASS).unwrap().grants_restored);
+    let dest = tmp.path().join("restored");
+    always_only(&restore(&dest, &out).unwrap().grants_restored);
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    always_only(&agent.grants().list().unwrap());
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn inspect_reports_digest() {
+    let src = source().await;
+    let summary = export::inspect_archive(&src.archive(), PASS).unwrap();
+    assert_eq!(summary.digest, digest_of(&src.archive()));
+    assert_eq!(summary.digest.len(), 64);
+    assert!(summary
+        .digest
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+}
+
+/// A second valid export of `src`'s data with the same passphrase (a different archive: new
+/// age salt and nonce).
+fn second_export(src: &Source) -> PathBuf {
+    let out = src.tmp.path().join("second.age");
+    export::export_dir(&src.root(), &out, PASS).unwrap();
+    out
+}
+
+#[tokio::test]
+async fn restore_needs_the_inspected_digest() {
+    let src = source().await;
+    let root = src.root();
+    let archive = src.archive();
+    let old = export::inspect_archive(&archive, PASS).unwrap().digest;
+    let second = second_export(&src);
+    std::fs::rename(&second, &archive).unwrap();
+    assert_ne!(digest_of(&archive), old);
+    let before = snapshot(&root);
+    let res = export::restore(&root, &archive, PASS, RestoreConfirm::Digest(old));
+    assert_untouched("replaced archive", &root, &before, res, |e| {
+        matches!(e, ExportError::ArchiveChanged)
+    });
+}
+
+#[tokio::test]
+async fn appended_byte_changes_nothing() {
+    let src = source().await;
+    let root = src.root();
+    let archive = src.archive();
+    let old = export::inspect_archive(&archive, PASS).unwrap().digest;
+    let mut bytes = std::fs::read(&archive).unwrap();
+    bytes.push(0);
+    std::fs::write(&archive, bytes).unwrap();
+    let before = snapshot(&root);
+    let res = export::restore(&root, &archive, PASS, RestoreConfirm::Digest(old));
+    assert_untouched("appended byte", &root, &before, res, |e| {
+        matches!(e, ExportError::Corrupt(_) | ExportError::ArchiveChanged)
+    });
+}
+
+#[tokio::test]
+async fn restore_with_matching_digest() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    let inspected = export::inspect_archive(&src.archive(), PASS).unwrap();
+    let summary = export::restore(
+        &dest,
+        &src.archive(),
+        PASS,
+        RestoreConfirm::Digest(inspected.digest.clone()),
+    )
+    .unwrap();
+    assert_eq!(summary, inspected);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("vfs/files/a.md")).unwrap(),
+        FILE_TEXT
+    );
+}
+
+#[test]
+fn user_messages() {
+    let cases = [
+        (
+            ExportError::Locked,
+            "PiDroid is still using its data. Close it and try again.",
+        ),
+        (ExportError::BadPassphrase, "The passphrase is wrong."),
+        (
+            ExportError::Corrupt("x".into()),
+            "This file is not a PiDroid backup, or it is damaged.",
+        ),
+        (
+            ExportError::UnsafeArchive("x".into()),
+            "This backup contains entries PiDroid will not restore.",
+        ),
+        (
+            ExportError::UnsupportedFormat(2),
+            "This backup was made by a different version of PiDroid (format 2).",
+        ),
+        (
+            ExportError::Io("disk full".into()),
+            "The file could not be read or written (disk full).",
+        ),
+        (
+            ExportError::ArchiveChanged,
+            "The backup file changed after it was checked. Check it again.",
+        ),
+    ];
+    for (e, want) in cases {
+        assert_eq!(e.user_message(), want, "{e:?}");
+    }
+}
+
+/// Plan 1c Task 2: `surfaces.db` is exported like every `db/**.db`, and a restore brings the
+/// pinned surfaces back.
+#[tokio::test]
+async fn export_includes_surfaces() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let pinned = SurfaceInput {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components_json: r#"[{"id":"root","component":"Text","text":"hi"}]"#.into(),
+        data_json: "{}".into(),
+        surface_key: "hello".into(),
+        conversation_id: Some("c1".into()),
+    };
+    let id = agent.surfaces().pin(&pinned, 1_000).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert!(
+        summary.databases.contains(&"db/surfaces.db".to_string()),
+        "{:?}",
+        summary.databases
+    );
+    within("close", agent.close()).await.unwrap();
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    let home = surfaces::read_home(&dest.join("db")).unwrap();
+    assert_eq!(home.len(), 1, "{home:?}");
+    assert_eq!(home[0].id, id);
+    assert_eq!(home[0].components_json, pinned.components_json);
+    assert_eq!(home[0].data_json, pinned.data_json);
+    assert_eq!(home[0].updated_ms, 1_000);
+    assert_eq!(home[0].surface_key, "hello");
+    assert_eq!(home[0].conversation_id.as_deref(), Some("c1"));
+}
+
+/// An archive whose `surfaces.db` is not this build's version 2 or schema is refused up front,
+/// instead of restoring a directory the next start refuses.
+#[tokio::test]
+async fn surfaces_other_schema_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    for (what, sql) in [
+        ("version 1", "PRAGMA user_version = 1;"),
+        ("version 3", "PRAGMA user_version = 3;"),
+        (
+            "extra trigger",
+            "CREATE TRIGGER t AFTER DELETE ON surfaces BEGIN SELECT 1; END;",
+        ),
+        (
+            "51 rows",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 51) \
+             INSERT INTO surfaces SELECT 'srf_' || i, i, 'c', '[]', '{}', 0, 'k', NULL FROM n;",
+        ),
+        (
+            "oversized row",
+            "INSERT INTO surfaces VALUES ('srf_big', 1, 'c', hex(zeroblob(131073)), '{}', 0, 'k', NULL);",
+        ),
+    ] {
+        let out = src.tmp.path().join("surfaces.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "db/surfaces.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(what, &root, &before, restore(&root, &out), |e| {
+            matches!(e, ExportError::Corrupt(_))
+        });
+    }
+}
+
+/// A directory entry under `db/` named like a database is refused: the database checks look
+/// only at files, so it would slip a `*.db` name past them.
+#[tokio::test]
+async fn db_named_directory_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let mut h = raw_header("db/x.db", tar::EntryType::Directory, 0, None);
+    h.set_mode(0o755);
+    h.set_cksum();
+    let out = src.tmp.path().join("dir.age");
+    rebuild(&src.archive(), &out, |_, d| Some(d), &[(h, vec![])]);
+    assert_untouched("db/x.db dir", &root, &before, restore(&root, &out), |e| {
+        matches!(e, ExportError::UnsafeArchive(_))
+    });
+}
+
+/// Plan 1d Task 6: the user's instructions (`config/instructions.md`, outside the VFS) are
+/// exported and restored with the rest of the user's data. An archive whose instructions are
+/// over the 32 KiB cap is refused.
+#[tokio::test]
+async fn export_includes_instructions() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let text = "Answer in French. 7d2a";
+    std::fs::write(root.join("config/instructions.md"), text).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert_eq!(summary.files, 0, "the instructions are not VFS files");
+    within("close", agent.close()).await.unwrap();
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p.starts_with("config"))
+        .collect();
+    assert_eq!(
+        archived,
+        vec![
+            ("config".to_string(), tar::EntryType::Directory, vec![]),
+            (
+                "config/instructions.md".to_string(),
+                tar::EntryType::Regular,
+                text.as_bytes().to_vec()
+            ),
+        ]
+    );
+
+    let dest = tmp.path().join("restored");
+    std::fs::create_dir_all(dest.join("config")).unwrap();
+    std::fs::write(dest.join("config/instructions.md"), "replaced").unwrap();
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.join("config/instructions.md")).unwrap(),
+        text
+    );
+
+    let before = snapshot(&dest);
+    let big = tmp.path().join("big.age");
+    rebuild(
+        &out,
+        &big,
+        |p, d| {
+            Some(if p == "config/instructions.md" {
+                vec![b'a'; 32 * 1024 + 1]
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "big instructions",
+        &dest,
+        &before,
+        restore(&dest, &big),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+    let mut h = raw_header("config/other.md", tar::EntryType::Regular, 1, None);
+    h.set_mode(0o644);
+    h.set_cksum();
+    let other = tmp.path().join("other.age");
+    rebuild(&out, &other, |_, d| Some(d), &[(h, b"x".to_vec())]);
+    assert_untouched(
+        "config/other.md",
+        &dest,
+        &before,
+        restore(&dest, &other),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}
+
+/// Task 6 review I1: tar honours a PAX `size` record over the header's size, so the cap on
+/// `config/instructions.md` must check the size unpacking writes. A header saying 0 bytes
+/// with a PAX record saying 40,000 is refused.
+#[tokio::test]
+async fn pax_size_instructions_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let mut b = tar::Builder::new(Vec::new());
+    for (path, t, data) in entries(&decrypt(&src.archive())) {
+        let mut h = raw_header(&path, t, data.len() as u64, None);
+        h.set_mode(if t.is_dir() { 0o755 } else { 0o644 });
+        h.set_cksum();
+        b.append(&h, &data[..]).unwrap();
+    }
+    let mut dir = raw_header("config", tar::EntryType::Directory, 0, None);
+    dir.set_mode(0o755);
+    dir.set_cksum();
+    b.append(&dir, &[][..]).unwrap();
+    // "14 size=40000\n" is 14 bytes long, its own length included.
+    let record = b"14 size=40000\n";
+    let pax = raw_header("pax", tar::EntryType::XHeader, record.len() as u64, None);
+    b.append(&pax, &record[..]).unwrap();
+    let file = raw_header("config/instructions.md", tar::EntryType::Regular, 0, None);
+    let body = vec![b'a'; 40_000];
+    let raw = b.get_mut();
+    raw.extend_from_slice(file.as_bytes());
+    raw.extend_from_slice(&body);
+    raw.resize(raw.len().div_ceil(512) * 512, 0);
+    let tar_bytes = b.into_inner().unwrap();
+    // The archive really is read as a 40,000-byte file.
+    let read: Vec<_> = entries(&tar_bytes)
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/instructions.md")
+        .map(|(_, _, d)| d.len())
+        .collect();
+    assert_eq!(read, vec![40_000]);
+    let out = src.tmp.path().join("pax.age");
+    encrypt(&tar_bytes, &out);
+    assert_untouched(
+        "PAX size",
+        &root,
+        &before,
+        restore(&root, &out),
+        |e| matches!(e, ExportError::UnsafeArchive(m) if m.contains("over 32 KiB")),
+    );
+}
+
+/// Task 6 review M2: an instructions file over the cap (changed outside PiDroid) is exported
+/// cut to 32 KiB on a character boundary, as the agent sees it, and the archive restores.
+#[tokio::test]
+async fn oversized_instructions_exported_cut() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    // One byte, then three-byte characters: 32 KiB falls inside one.
+    let text = format!("x{}", "€".repeat(12_000));
+    std::fs::write(root.join("config/instructions.md"), &text).unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let kept = format!("x{}", "€".repeat((32 * 1024 - 1) / 3));
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/instructions.md")
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(archived, vec![kept.as_bytes().to_vec()]);
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.join("config/instructions.md")).unwrap(),
+        kept
+    );
+}
+
+/// Plan 2a Task 6: a restore keeps the installed versions and their pins, drops pending
+/// proposals and empties `ext-staging` (P10); the pin is checked against the restored files.
+#[test]
+fn restore_keeps_pins_and_checks_them() {
+    use pidroid_core::ext::{read_draft, ExtError, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    let pending = {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store
+            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .unwrap();
+        store.install(&id).unwrap();
+        store.set_active("greeter", Some("1.0.0")).unwrap();
+        let mut other = greeter.clone();
+        other.files.insert(
+            "package.json".into(),
+            String::from_utf8(other.files["package.json"].clone())
+                .unwrap()
+                .replace("\"greeter\"", "\"other\"")
+                .into_bytes(),
+        );
+        store
+            .stage(&other, "{}", pidroid_core::ext::api_stamp())
+            .unwrap()
+    };
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("ext-staging")),
+        "{names:?}"
+    );
+    // Task 9 (ruling M4): the confirmation lists the extensions the backup brings back.
+    let shown = export::inspect_archive(&out, PASS).unwrap().extensions;
+    assert_eq!(
+        shown,
+        vec![export::RestoredExtension {
+            name: "greeter".into(),
+            version: "1.0.0".into(),
+            active: true,
+        }]
+    );
+
+    // Restored over the same directory: its staged proposal goes, with its row.
+    restore(&root, &out).unwrap();
+    assert!(!root.join("ext-staging").join(&pending).exists());
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    assert!(matches!(
+        store.install(&pending),
+        Err(ExtError::NotFound(_))
+    ));
+    let versions = store.versions().unwrap();
+    assert_eq!(versions.len(), 1);
+    let v = &versions[0];
+    assert_eq!(
+        (v.name.as_str(), v.version.as_str(), v.active),
+        ("greeter", "1.0.0", true)
+    );
+    assert_eq!(store.verify(v).unwrap(), greeter);
+    let file = root.join("vfs/extensions/greeter/1.0.0/test.ts");
+    std::fs::write(&file, b"// changed\n").unwrap();
+    assert!(matches!(store.verify(v), Err(ExtError::PinMismatch { .. })));
+}
+
+/// Review I1: a restored `extensions` row whose name or version would leave
+/// `vfs/extensions`, or that does not match its manifest, or whose digest is not hex, refuses
+/// the restore and changes nothing.
+#[test]
+fn restore_refuses_bad_extension_rows() {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store
+            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .unwrap();
+        store.install(&id).unwrap();
+    }
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let before = snapshot(&root);
+    for sql in [
+        "UPDATE extensions SET name = '../workspace/x';",
+        "UPDATE extensions SET version = '../../files/y';",
+        "UPDATE extensions SET version = '2.0.0';",
+        "UPDATE extensions SET digest = 'zz';",
+    ] {
+        let bad = tmp.path().join("bad.age");
+        rebuild(
+            &out,
+            &bad,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(
+            sql,
+            &root,
+            &before,
+            restore(&root, &bad),
+            |e| matches!(e, ExportError::Corrupt(m) if m.contains("extension")),
+        );
+    }
+    // The unedited archive restores.
+    restore(&root, &out).unwrap();
+}
+
+/// Plan 2b Task 6: a restore keeps each version's tests stamp; an archive whose `policy.db` is
+/// the previous version (4) is refused and changes nothing.
+#[test]
+fn restore_keeps_stamps() {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store.stage(&greeter, "{}", "stamp-1").unwrap();
+        store.install(&id).unwrap();
+    }
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let before = snapshot(&root);
+    let v4 = tmp.path().join("v4.age");
+    rebuild(
+        &out,
+        &v4,
+        |p, d| {
+            Some(if p == "policy/policy.db" {
+                edit_db(d, "PRAGMA user_version = 4;")
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "version 4",
+        &root,
+        &before,
+        restore(&root, &v4),
+        |e| matches!(e, ExportError::Corrupt(m) if m.contains("version 4")),
+    );
+    restore(&root, &out).unwrap();
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    let versions = store.versions().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].tests_stamp.as_deref(), Some("stamp-1"));
+}
+
+/// Plan 2g Task 4: `config/providers.json` (the custom providers) is exported and restored as
+/// `config/mcp.json` is; a custom provider's key is a secret and stays behind. An archive whose
+/// `providers.json` is another version, or over 256 KiB, is refused and changes nothing.
+#[tokio::test]
+async fn providers_json_round_trips() {
+    use pidroid_core::providers::custom::{CustomModel, CustomProvider, CustomStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let mut store = CustomStore::open(&root.join("config")).unwrap();
+    let lan = CustomProvider {
+        name: "lan".into(),
+        base_url: "http://192.168.1.20:11434/v1".into(),
+        local_network: true,
+        key: false,
+        models: vec![CustomModel {
+            id: "library/llava@q4".into(),
+            name: Some("LLaVA".into()),
+            context_window: Some(32768),
+            input: Some(vec!["text".into(), "image".into()]),
+        }],
+    };
+    let prepared = store.prepare(lan, None, &[], &[]).unwrap();
+    store.commit_prepared(prepared).unwrap();
+    let written = std::fs::read(root.join("config/providers.json")).unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/providers.json")
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(archived, vec![written.clone()]);
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("config/providers.json")).unwrap(),
+        written
+    );
+    assert_eq!(
+        CustomStore::open(&dest.join("config")).unwrap().providers(),
+        CustomStore::open(&root.join("config")).unwrap().providers()
+    );
+
+    let before = snapshot(&dest);
+    let v2 = tmp.path().join("v2.age");
+    rebuild(
+        &out,
+        &v2,
+        |p, d| {
+            Some(if p == "config/providers.json" {
+                br#"{"version":2,"providers":[]}"#.to_vec()
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "providers.json version 2",
+        &dest,
+        &before,
+        restore(&dest, &v2),
+        |e| matches!(e, ExportError::Corrupt(m) if m.contains("version 2 is not supported")),
+    );
+    let big = tmp.path().join("big.age");
+    rebuild(
+        &out,
+        &big,
+        |p, d| {
+            Some(if p == "config/providers.json" {
+                vec![b' '; 256 * 1024 + 1]
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "providers.json over 256 KiB",
+        &dest,
+        &before,
+        restore(&dest, &big),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}
+
+/// Task 4 fix round 1, M5: `config/mcp.json` is restored with each server's read-only
+/// auto-allow off and its pins gone (they are digests of what a server showed the user on the
+/// exporting device, and an archive is untrusted); the rest of the server is kept.
+#[tokio::test]
+async fn mcp_restore_drops_read_only_auto() {
+    use pidroid_core::mcp::{McpPins, McpServer, McpStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let server = McpServer {
+        name: "docs".into(),
+        url: Some("https://mcp.example.com/mcp".into()),
+        description: "The docs".into(),
+        on: true,
+        local_network: false,
+        read_only_auto: true,
+        pins: Some(McpPins {
+            tools: [("search".to_string(), [7u8; 32])].into(),
+            instructions: Some([9u8; 32]),
+        }),
+        auth: None,
+    };
+    McpStore::open(&root.join("config"))
+        .unwrap()
+        .save(server.clone(), None)
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let archived = entries(&decrypt(&out))
+        .into_iter()
+        .find(|(p, _, _)| p == "config/mcp.json")
+        .map(|(_, _, d)| d)
+        .unwrap();
+    let archived: serde_json::Value = serde_json::from_slice(&archived).unwrap();
+    assert_eq!(archived["servers"][0]["readOnlyAuto"], true, "{archived}");
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    let restored = McpStore::open(&dest.join("config")).unwrap().servers();
+    assert_eq!(
+        restored,
+        vec![McpServer {
+            read_only_auto: false,
+            pins: None,
+            ..server
+        }]
+    );
+}
+
+/// Phase 5 (D10): an MCP sign-in is exported as "this server signs in" only. The archive's
+/// `mcp.json` holds `"kind":"oauth"`; the sealed `mcp_oauth` credential stays behind, so no
+/// token of it is anywhere in the archive.
+#[tokio::test]
+async fn export_mcp_oauth_has_no_token() {
+    use pidroid_core::mcp::{self, McpAuth, McpServer, McpStore};
+    use pidroid_core::secrets::{Credential, OAuthCredential};
+    use zeroize::Zeroizing;
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let server = McpServer {
+        name: "sentry".into(),
+        url: Some("https://mcp.sentry.example/mcp".into()),
+        description: String::new(),
+        on: false,
+        local_network: false,
+        read_only_auto: false,
+        pins: None,
+        auth: Some(McpAuth::OAuth {
+            client_id: Some("test-client".into()),
+        }),
+    };
+    McpStore::open(&root.join("config"))
+        .unwrap()
+        .save(server.clone(), None)
+        .unwrap();
+    // Test values only.
+    agent
+        .secrets()
+        .put_credential(
+            mcp::binding(&server).unwrap(),
+            Credential::Oauth(OAuthCredential {
+                method: mcp::oauth::MCP_OAUTH_METHOD.into(),
+                access: Zeroizing::new("mcp-access-test-4b1e".into()),
+                refresh: Zeroizing::new("mcp-refresh-test-9c2d".into()),
+                expires_ms: i64::MAX,
+                account: None,
+                scopes: Some(vec!["mcp.read".into()]),
+                meta: Some(BTreeMap::from([(
+                    "issuer".to_string(),
+                    "https://as.example".to_string(),
+                )])),
+            }),
+        )
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let plain = decrypt(&out);
+    let mcp_json: Vec<_> = entries(&plain)
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/mcp.json")
+        .map(|(_, _, d)| String::from_utf8(d).unwrap())
+        .collect();
+    assert_eq!(mcp_json.len(), 1);
+    assert!(
+        mcp_json[0].contains(r#""auth":{"kind":"oauth","clientId":"test-client"}"#),
+        "{}",
+        mcp_json[0]
+    );
+    assert!(!contains(&plain, b"mcp-access-"));
+    assert!(!contains(&plain, b"mcp-refresh-"));
+}

@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DeviceErrorData",
+  "$comment": "A device call's typed error (Rust device::result::DeviceError, B46; preflight H8): code and its fields, the eight codes of the result contract. A device tool's structuredOutput is its result or {error: this} (the generated toolSchema). Other properties pass.",
+  "type": "object",
+  "oneOf": [
+    {
+      "properties": {
+        "code": { "const": "capability_required" },
+        "verb": { "type": "string" },
+        "path": { "type": "string" }
+      },
+      "required": ["code", "verb", "path"]
+    },
+    {
+      "properties": {
+        "code": { "const": "capability_denied" },
+        "verb": { "type": "string" },
+        "path": { "type": "string" }
+      },
+      "required": ["code", "verb", "path"]
+    },
+    {
+      "properties": {
+        "code": { "const": "none_allowed" },
+        "items": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["code", "items"]
+    },
+    {
+      "properties": {
+        "code": { "const": "permission_off" },
+        "source": { "type": "string" },
+        "permission": { "type": "string" }
+      },
+      "required": ["code", "source", "permission"]
+    },
+    {
+      "properties": {
+        "code": { "const": "rate_limited" },
+        "source": { "type": "string" },
+        "retryAfterMs": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["code", "source", "retryAfterMs"]
+    },
+    {
+      "properties": {
+        "code": { "const": "invalid_args" },
+        "arg": { "type": "string" },
+        "rule": { "type": "string" }
+      },
+      "required": ["code", "arg", "rule"]
+    },
+    {
+      "properties": {
+        "code": { "const": "unsupported" },
+        "source": { "type": "string" }
+      },
+      "required": ["code", "source"]
+    },
+    {
+      "properties": {
+        "code": { "const": "device_error" },
+        "detail": { "type": "string" }
+      },
+      "required": ["code", "detail"]
+    }
+  ]
+}

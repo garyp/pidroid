@@ -1,0 +1,44 @@
+name: pidroid
+description: PiDroid's Flutter UI. The Rust core (core/pidroid-core) is the only security boundary.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ">=3.14.0 <4.0.0"
+  flutter: 3.50.1
+
+dependencies:
+  a2ui_core: 0.10.0
+  a2ui_flutter: 0.6.0
+  flutter:
+    sdk: flutter
+  # Material's own strings (DateTimeInput's date and time pickers among them) in the device's
+  # language (Flutter's "Internationalizing Flutter apps").
+  flutter_localizations:
+    sdk: flutter
+  flutter_markdown_plus: 1.0.12
+  flutter_rust_bridge: 2.13.0
+  intl: 0.20.3
+  # The PiDroid media player (lib/media/pidroid_media_player.dart): the version a2ui_flutter's
+  # MediaPlayer already brings, made direct.
+  video_player: 2.14.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+  integration_test:
+    sdk: flutter
+  # Reads the vendored upstream A2UI conformance YAML (core/schema/a2ui/upstream).
+  yaml: 3.1.4
+  # The host channel's Dart and Kotlin (pigeons/host.dart); output committed, checked by scripts/test.sh.
+  pigeon: 30.0.4
+  # A fake video player platform for the media tests (as a2ui_flutter's own tests do).
+  video_player_platform_interface: 6.9.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    # Written by scripts/gen-notices.mjs; `--check` keeps them current.
+    - assets/notices/third_party.txt
+    - assets/about/known-limits.md

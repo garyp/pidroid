@@ -1,0 +1,1 @@
+{"verb": "read", "path": "/net/https/example.a/x", "args": {"method": "POST", "url": "https://a.example/x"}}

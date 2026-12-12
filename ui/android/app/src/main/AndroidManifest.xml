@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Egress to the model provider (and, in the debug build, the in-app mock on 127.0.0.1). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The lifecycle (spec §7.1): the specialUse foreground service, the wakelock, the exact
+         heartbeat alarm, re-arming it after boot, and the service's notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The overlay shield (W3 C3): Window.setHideOverlayWindows while a trusted card or a
+         granting Settings page shows. A normal permission. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- /device/calendar (CalendarSource): read only, the calendars the user picks, asked for
+         after PiDroid's disclosure (Settings → Device access). Never WRITE_CALENDAR
+         (scripts/release-check.sh). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+
+    <!-- Package visibility (targetSdk 37) for the sign-in Custom Tab: CustomTabsClient.getPackageName
+         finds a Custom Tabs browser only if these are visible (developer.chrome.com, "Custom Tabs
+         and package visibility"). Not permissions. -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
+    <!-- No backup and no device transfer: the data key is wrapped by this device's Keystore,
+         and an old secrets.sealed must not come back through a restore.
+         enforceIntentFilter (Android 16 "Safer Intents", P1-4): explicit intents from other
+         apps must match the component's filters, and intents with no action are refused. -->
+    <application
+        android:name=".PidroidApp"
+        android:intentMatchingFlags="enforceIntentFilter"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:label="${appLabel}">
+        <!-- The Flutter UI. Flutter handles these configuration changes itself, so a
+             rotation keeps the activity and its engine. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:exported="true"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Flutter's Android embedding version (the Flutter Gradle plugin checks it). -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+        <!-- Restore (O12): its own process, started only by Restore.begin after the main
+             process shut its core down; that process never inits the core (PidroidApp). -->
+        <activity
+            android:name=".restore.RestoreActivity"
+            android:exported="false"
+            android:process=":restore" />
+        <!-- Provider sign-in (plan 2h Task 10): a short foreground service that keeps the process
+             alive while the browser is up; started by HostChannel.openSignIn. -->
+        <service
+            android:name=".signin.SignInService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+        <!-- The success page's "Return to PiDroid" link. Exported because a browser opens it; it
+             has no UI and ignores the incoming intent (SignInReturn). -->
+        <activity
+            android:name=".signin.SignInReturnActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="pidroid"
+                    android:host="sign-in-done" />
+            </intent-filter>
+        </activity>
+        <!-- Started and stopped only by the wake plan Rust computes (Waker). -->
+        <service
+            android:name=".lifecycle.AgentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the user's on-device AI agent tasks while they are active or due within 2 minutes" />
+        </service>
+        <!-- The heartbeat alarm (an explicit PendingIntent), BOOT_COMPLETED and
+             MY_PACKAGE_REPLACED (an update may drop the app's alarms; both are sent by the system,
+             which reaches a receiver that is not exported). -->
+        <receiver
+            android:name=".lifecycle.PlatformReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- Untrusted content conversion (plan 1d Tasks 8b, 11b): web_fetch's HTML to text and
+             every image decode for the model, in an isolated process (no permissions, no app
+             data, only the Service API), its own native library, bound only by ConvertClient. -->
+        <service
+            android:name=".convert.ConvertService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":convert" />
+        <!-- Codemode scripts (plan 2c Task 1b): each script's VM in an isolated process of its own
+             (CodemodeClient binds a new instance per script; no permissions, no app data, only
+             the Service API), its own native library, killed by unbinding. -->
+        <service
+            android:name=".codemode.CodemodeService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":codemode" />
+        <!-- The JS runtime (Phase 4): Pi Durable and pi-ai on QuickJS in an isolated process
+             (no permissions, no app data, only the Service API), bound only by RuntimeClient,
+             without BIND_NOT_PERCEPTIBLE (Decision 2). One instance per child (runtime_<n>,
+             sandbox_<n>): it serves the agent's runtime (the default since Task 12), sandbox jobs
+             (extension tests and proposals) and the debug lifecycle probe. -->
+        <service
+            android:name=".runtime.RuntimeService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":runtime" />
+        <!-- pidroid:device `share` (DeviceProvider) and the conversation menu's Share as Markdown
+             (HostChannel.shareFile): content URIs for files under vfs/files, vfs/workspace,
+             vfs/inbox and the cache's staged export directory only (res/xml/file_paths.xml), each
+             readable only by the app the user picks, through the share intent's per-URI grant. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+        <!-- An approval notification's "Allow once" / "Allow site for 1 hour" / "Deny" (explicit,
+             immutable PendingIntents only; ApprovalNotifier). -->
+        <receiver
+            android:name=".notify.ApprovalReceiver"
+            android:exported="false" />
+        <!-- The awake cap notification's "Keep going" (an explicit, immutable PendingIntent
+             only; AwakeNotifier). -->
+        <receiver
+            android:name=".notify.AwakeReceiver"
+            android:exported="false" />
+        <!-- Class D (Phase 4b Task 1): the only exported components are MainActivity and
+             SignInReturnActivity (scripts/release-check.sh). androidx.profileinstaller's receiver
+             (exported, behind android.permission.DUMP) serves adb and benchmark tools only; the
+             profile is still installed at start by its InitializationProvider entry. -->
+        <receiver
+            android:name="androidx.profileinstaller.ProfileInstallReceiver"
+            tools:node="remove" />
+    </application>
+</manifest>

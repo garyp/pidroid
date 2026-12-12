@@ -1,0 +1,58 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/settings/budget_page.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
+import 'settings_test.dart' show pumpPage;
+
+void main() {
+  testWidgets('budget_line_shown', (tester) async {
+    await pumpPage(
+      tester,
+      BudgetPage(gateway: FakeGateway(), host: FakeHost()),
+    );
+    expect(find.text(defaultBudgetLine), findsOneWidget);
+  });
+
+  testWidgets('bytes_field_in_mb', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, BudgetPage(gateway: gateway, host: FakeHost()));
+    final requests = find.widgetWithText(TextField, 'Requests per day');
+    final mb = find.widgetWithText(TextField, 'MB per day');
+    // Filled from the limits: 100 MiB shows as 100.
+    expect(tester.widget<TextField>(requests).controller!.text, '300');
+    expect(tester.widget<TextField>(mb).controller!.text, '100');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setBudgetLimits(300, 104857600)'));
+    await tester.enterText(mb, '2048');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setBudgetLimits(300, 2147483648)'));
+  });
+
+  testWidgets('mb_over_i64_refused', (tester) async {
+    final gateway = FakeGateway()
+      ..nextBudget = const UiBudget(
+        day: '2026-11-27',
+        requests: 0,
+        bytes: 0,
+        budgetLine: defaultBudgetLine,
+        usageJson: '{}',
+      );
+    await pumpPage(tester, BudgetPage(gateway: gateway, host: FakeHost()));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'MB per day'),
+      '9999999999999',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter at most'), findsOneWidget);
+    expect(
+      gateway.calls.where((c) => c.startsWith('setBudgetLimits')),
+      isEmpty,
+    );
+  });
+}

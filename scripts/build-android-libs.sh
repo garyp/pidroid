@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b),
+# libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) and
+# libpidroid_runtime.so (the JS runtime's isolated processes, Phase 4 Task 7) for the Android app
+# (called by the Gradle tasks buildRustDebug and buildRustRelease; see ui/android/README.md).
+#
+#   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
+#
+# <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so,
+# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# With `test-hooks` the library is built with that feature (the debug APK); without it, with
+# no features (the device build). Both are --release builds.
+set -euo pipefail
+
+if [ $# -lt 2 ] || [ $# -gt 3 ] || { [ $# -eq 3 ] && [ "$3" != test-hooks ]; }; then
+  echo "usage: $0 <outDir> <abis> [test-hooks]" >&2
+  exit 2
+fi
+OUT="$1"
+ABIS="$2"
+FEATURES=()
+if [ $# -eq 3 ]; then
+  FEATURES=(--features test-hooks)
+fi
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the NDK (r30, 30.0.16248370)}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+
+# The agent bundle (runtime-js/dist/agent/: the entry and the chunks its manifest.json lists) is embedded at compile
+# time in libpidroid_runtime.so, and, with test hooks only, in libpidroid_core.so too (`in-process-runtime`, Phase 4
+# Task 12: the device build's core runs the agent's runtime in the isolated RuntimeService and holds only the chunks'
+# names).
+cd "$ROOT/runtime-js"
+# scripts/test.sh exports PIDROID_JS_BUILT=1 after its own build, so each Gradle Rust task does not repeat it.
+# (A repeat is harmless anyway: build.mjs rewrites a file only when its content changed.)
+if [ -z "${PIDROID_JS_BUILT:-}" ]; then
+  if [ ! -d node_modules ]; then
+    npm ci
+  fi
+  npm run build
+  npm run build:conformance
+fi
+
+# Bindgen (rquickjs on Android) needs the NDK's libclang and an API-versioned target: NDK r30's
+# sys/cdefs.h refuses unversioned triples, and cargo-ndk 4.1.2 passes unversioned ones. The
+# dashed variables take precedence over cargo-ndk's, so they repeat its --sysroot and -I.
+HOST_TAG="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
+if [ ! -d "$LLVM" ]; then
+  # Most NDKs ship x86_64 host tools only (emulated on arm64 hosts).
+  LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64"
+fi
+SYSROOT="$LLVM/sysroot"
+export LIBCLANG_PATH="${LIBCLANG_PATH:-$LLVM/lib}"
+
+TARGETS=()
+IFS=, read -r -a ABI_LIST <<<"$ABIS"
+for abi in "${ABI_LIST[@]}"; do
+  TARGETS+=(-t "$abi")
+done
+
+# From core/, so core/.cargo/config.toml applies (SQLite without load_extension); cargo-ndk
+# 4.1.2 ignores --manifest-path.
+cd "$ROOT/core"
+# The variable names contain dashes, so they are set with env rather than export.
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core --lib "${FEATURES[@]}"
+# pidroid-runtime is a cdylib too, so the core's build also writes a libpidroid_runtime.so, built with the core's
+# features (no JNI entry; with test hooks, the hostile modes). Removed at once: the APK's copy is only ever the one
+# its own build below writes.
+for abi in "${ABI_LIST[@]}"; do
+  rm -f "$OUT/$abi/libpidroid_runtime.so"
+done
+# The converter's library in its own build: its `jni` feature (the exported JNI entries) must not
+# be unified into pidroid-core's build, so libpidroid_core.so never contains them.
+cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-convert --lib --features jni
+# Codemode's VM library, likewise apart: pidroid-core links only the crate's wire format (no
+# features), and only this build enables `vm` and `jni`. rquickjs needs bindgen here as well.
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-codemode --lib --features jni
+# The JS runtime's child library, likewise apart: pidroid-core links pidroid-runtime without its
+# `jni` feature, and only this build enables it. Never `test-hooks`, in either APK: the hostile
+# modes stay desktop-only (preflight F9).
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni

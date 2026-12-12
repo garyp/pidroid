@@ -1,0 +1,72 @@
+{
+  "messages": [
+    {
+      "version": "1.0",
+      "createSurface": {
+        "surfaceId": "pidroid-inline-modal",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": [
+              "title",
+              "details"
+            ]
+          },
+          {
+            "id": "title",
+            "component": "Text",
+            "text": "## Order 1042"
+          },
+          {
+            "id": "details",
+            "component": "Modal",
+            "trigger": "openButton",
+            "content": "sheet"
+          },
+          {
+            "id": "openButton",
+            "component": "Button",
+            "child": "openButton_child",
+            "variant": "primary",
+            "action": {
+              "event": {
+                "name": "open_details"
+              }
+            }
+          },
+          {
+            "id": "sheet",
+            "component": "Column",
+            "children": [
+              "sheet_children_0",
+              "sheet_children_1"
+            ]
+          },
+          {
+            "id": "openButton_child",
+            "component": "Text",
+            "text": "Show details"
+          },
+          {
+            "id": "sheet_children_0",
+            "component": "Text",
+            "text": "Shipped on 2026-11-20"
+          },
+          {
+            "id": "sheet_children_1",
+            "component": "Text",
+            "text": "Two items, 1.4 kg"
+          }
+        ]
+      }
+    }
+  ],
+  "expectText": [
+    "Order 1042",
+    "Show details",
+    "Shipped on 2026-11-20"
+  ],
+  "tap": "Show details"
+}

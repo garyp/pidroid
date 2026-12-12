@@ -1,0 +1,457 @@
+//! Requests (Phase 6 design "Requests", P2, P3, B12): what one use of a resource does, where,
+//! and with which arguments.
+//!
+//! A [`Request`] is `{verb, path, args}`. Its fields are private, so every request went through
+//! [`Request::new`] (or a builder that calls it): the path is canonical ([`path::parse`]), the
+//! verb fits the path's root, and the arguments are the root's closed set:
+//!
+//! | Root | Verbs | `args` |
+//! |---|---|---|
+//! | `fs` | read, write | none |
+//! | `net` | read (`GET`, `HEAD`), call (any other method) | `{method, url}`, `path` = the path of `url`; none on an origin path |
+//! | `mcp` | call | the tool call's arguments (any object) |
+//! | `model` | call | none |
+//! | `ui` | write | none |
+//! | `device` | the op's | the source's declared arguments, `op` included ([`decl::validate_args`]) |
+//!
+//! Every request keeps the text of its `args` ([`Request::args_text`]): what the card shows and a
+//! Once lease pins (B12). For `mcp` it is the source text, compact, with no repeated key and
+//! reading as the value (a `tools/call` body's raw `arguments`, or the gate declaration's); for
+//! every other root it is the canonical serialization (keys sorted, compact, P3), so the gate's
+//! declaration and the host call compare equal. Rust is the only normalizer: a `net` URL is
+//! normalized and its method uppercased here, and a request that does not survive validation
+//! unchanged is refused where it is decided ([`super::Broker`]'s `evaluate`).
+
+use std::fmt;
+
+use serde_json::value::RawValue;
+use serde_json::{Map, Value};
+
+use super::capability::{compact_json, is_identifier, parse_http_url};
+use super::path::{self, ResourcePath, Root, Verb};
+use super::wire;
+use crate::device::decl;
+
+/// A validated request. Built only by [`Request::new`] and the builders that call it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    verb: Verb,
+    path: ResourcePath,
+    args: Map<String, Value>,
+    /// The text of `args`: compact; canonical except for `mcp` (module docs).
+    args_text: String,
+    /// The path grants are matched against ([`Request::target`]).
+    target: ResourcePath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid request: {0}")]
+pub struct RequestError(pub String);
+
+fn bad(msg: impl Into<String>) -> RequestError {
+    RequestError(msg.into())
+}
+
+/// The text of an object no request writes arguments into.
+const NO_ARGS: &str = "{}";
+
+/// Whether `m` is an HTTP method token (RFC 9110 `token`).
+fn is_method_token(m: &str) -> bool {
+    !m.is_empty()
+        && m.len() <= 32
+        && m.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+impl Request {
+    /// Validates and normalizes a request (the module's table). `args` `None` and `{}` are the
+    /// same: no arguments.
+    pub fn new(verb: Verb, path: ResourcePath, args: Option<Value>) -> Result<Self, RequestError> {
+        let args = match args {
+            None => Map::new(),
+            Some(Value::Object(m)) => m,
+            Some(_) => return Err(bad("args must be an object")),
+        };
+        match path.root() {
+            Root::Fs => Self::plain(verb, path, args, &[Verb::Read, Verb::Write]),
+            Root::Net => Self::net_checked(verb, path, args),
+            Root::Mcp => {
+                let text = serde_json::to_string(&args).expect("a map serializes");
+                Self::mcp_checked(verb, path, args, text)
+            }
+            Root::Model => Self::plain(verb, path, args, &[Verb::Call]),
+            Root::Ui => Self::plain(verb, path, args, &[Verb::Write]),
+            Root::Device => Self::device_checked(verb, path, args),
+        }
+    }
+
+    /// A request of a root whose uses take no arguments.
+    fn plain(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+        verbs: &[Verb],
+    ) -> Result<Self, RequestError> {
+        if !verbs.contains(&verb) {
+            return Err(bad(format!("{verb} does not apply to {path}")));
+        }
+        if let Some(k) = args.keys().next() {
+            return Err(bad(format!(
+                "{path} takes no arguments, not {:?}",
+                k.chars().take(64).collect::<String>()
+            )));
+        }
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text: NO_ARGS.into(),
+        })
+    }
+
+    fn net_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        if verb == Verb::Write {
+            return Err(bad(format!("write does not apply to {path}")));
+        }
+        if args.is_empty() {
+            // Origin scope: decided for the whole origin, as `request_grant` asks for it.
+            if path.family_root() != path {
+                return Err(bad(format!(
+                    "{path} is not an origin path: a page request gives its method and url"
+                )));
+            }
+            return Self::plain(verb, path, args, &[Verb::Read, Verb::Call]);
+        }
+        if let Some(k) = args
+            .keys()
+            .find(|k| !matches!(k.as_str(), "method" | "url"))
+        {
+            return Err(bad(format!(
+                "a net request's args are method and url, not {:?}",
+                k.chars().take(64).collect::<String>()
+            )));
+        }
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad(format!("a net request's {k} must be a string")))
+        };
+        let method = text("method")?;
+        if !is_method_token(method) {
+            return Err(bad(format!(
+                "bad HTTP method {:?}",
+                method.chars().take(32).collect::<String>()
+            )));
+        }
+        // Methods are classified case-insensitively: `get` reads.
+        let method = method.to_ascii_uppercase();
+        let url = parse_http_url("url", text("url")?).map_err(|e| bad(e.0))?;
+        let page = path::net(&url).map_err(|e| bad(e.0))?;
+        if page != path {
+            return Err(bad(format!("{path} is not the path of {url}")));
+        }
+        let want = Verb::for_method(&method);
+        if want != verb {
+            return Err(bad(format!("{method} is {want}, not {verb}")));
+        }
+        let mut args = Map::new();
+        args.insert("method".into(), Value::String(method));
+        args.insert("url".into(), Value::String(url.to_string()));
+        let args_text = serde_json::to_string(&args).expect("a map serializes");
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text,
+        })
+    }
+
+    /// An `mcp` request whose arguments `args` have the source text `text` (any spacing).
+    fn mcp_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+        text: String,
+    ) -> Result<Self, RequestError> {
+        if verb != Verb::Call {
+            return Err(bad(format!("{verb} does not apply to {path}")));
+        }
+        // The card shows the text: it must read one way only, and as `args`.
+        let compact = compact_json(&text);
+        let value = Value::Object(args);
+        if crate::egress::mcp::parse_unique(compact.as_bytes()).as_ref() != Some(&value) {
+            return Err(bad(format!(
+                "{path} arguments repeat a key or do not match their text"
+            )));
+        }
+        let Value::Object(args) = value else {
+            unreachable!("built as an object")
+        };
+        Ok(Self {
+            verb,
+            target: path.clone(),
+            path,
+            args,
+            args_text: compact,
+        })
+    }
+
+    fn device_checked(
+        verb: Verb,
+        path: ResourcePath,
+        args: Map<String, Value>,
+    ) -> Result<Self, RequestError> {
+        let src = decl::sources()
+            .get(path.as_str())
+            .ok_or_else(|| bad(format!("{path} is not a device source")))?;
+        let value = Value::Object(args);
+        let (name, op) = decl::validate_args(src, &value).map_err(|e| bad(e.message))?;
+        if op.verb != verb {
+            return Err(bad(format!("{path} op {name} is {}, not {verb}", op.verb)));
+        }
+        let target = decl::templated_path(src, op, &value)
+            .map_err(bad)?
+            .unwrap_or_else(|| path.clone());
+        let args_text = serde_json::to_string(&value).expect("a value serializes");
+        let Value::Object(args) = value else {
+            unreachable!("built as an object")
+        };
+        Ok(Self {
+            verb,
+            path,
+            args,
+            args_text,
+            target,
+        })
+    }
+
+    /// `call /mcp/<server>/<tool>` with arguments whose source text is `args_text` (a
+    /// `tools/call` body's raw `arguments`): kept compact, as written (W3 C4).
+    pub fn mcp(server: &str, tool: &str, args_text: &RawValue) -> Result<Self, RequestError> {
+        let path = path::mcp(server, tool).map_err(|e| bad(e.0))?;
+        let compact = compact_json(args_text.get());
+        let args = match crate::egress::mcp::parse_unique(compact.as_bytes()) {
+            Some(Value::Object(m)) => m,
+            Some(_) => return Err(bad(format!("{path} arguments must be an object"))),
+            None => {
+                return Err(bad(format!(
+                    "{path} arguments repeat a key or are not JSON"
+                )))
+            }
+        };
+        Self::mcp_checked(Verb::Call, path, args, compact)
+    }
+
+    /// `<verb> /fs/<vfs>`: `vfs` normalized, inside a mount.
+    pub fn fs(verb: Verb, vfs: &str) -> Result<Self, RequestError> {
+        let path = path::fs(vfs).map_err(|e| bad(e.0))?;
+        Self::new(verb, path, None)
+    }
+
+    /// The page request `method url`: `read` for `GET`/`HEAD`, else `call`, on the path of `url`.
+    pub fn net(method: &str, url: &str) -> Result<Self, RequestError> {
+        let upper = method.to_ascii_uppercase();
+        let parsed = parse_http_url("url", url).map_err(|e| bad(e.0))?;
+        let path = path::net(&parsed).map_err(|e| bad(e.0))?;
+        let mut args = Map::new();
+        args.insert("method".into(), Value::String(method.to_owned()));
+        args.insert("url".into(), Value::String(url.to_owned()));
+        Self::new(Verb::for_method(&upper), path, Some(Value::Object(args)))
+    }
+
+    /// `<verb>` on the origin path of `origin` (canonical, `scheme://host[:port]`): a request
+    /// decided for the whole origin.
+    pub fn net_origin(verb: Verb, origin: &str) -> Result<Self, RequestError> {
+        let url = parse_http_url("origin", &format!("{origin}/")).map_err(|e| bad(e.0))?;
+        if url.origin().ascii_serialization() != origin {
+            return Err(bad(format!("{origin:?} is not a canonical origin")));
+        }
+        let path = path::net_origin(&url).map_err(|e| bad(e.0))?;
+        Self::new(verb, path, None)
+    }
+
+    /// `call /model/<provider>`.
+    pub fn model(provider: &str) -> Result<Self, RequestError> {
+        if !is_identifier(provider) {
+            return Err(bad(format!("bad model provider {provider:?}")));
+        }
+        Self::new(
+            Verb::Call,
+            path::model(provider).map_err(|e| bad(e.0))?,
+            None,
+        )
+    }
+
+    /// `write /ui/surfaces`.
+    pub fn surface() -> Self {
+        Self::new(Verb::Write, path::surfaces(), None).expect("write /ui/surfaces is valid")
+    }
+
+    /// A request on device source `source` (its root, `/device/<name>`) with `args` (`op`
+    /// included); the verb is the op's. The arguments are validated once, by
+    /// [`Request::new`] (an unknown or missing op is refused there).
+    pub fn device(source: &str, args: Value) -> Result<Self, RequestError> {
+        let path = path::parse(source).map_err(|e| bad(e.0))?;
+        let src = decl::sources()
+            .get(path.as_str())
+            .ok_or_else(|| bad(format!("{path} is not a device source")))?;
+        let verb = args
+            .get("op")
+            .and_then(Value::as_str)
+            .and_then(|name| src.ops.get(name))
+            .map_or(Verb::Call, |op| op.verb);
+        Self::new(verb, path, Some(args))
+    }
+
+    pub fn verb(&self) -> Verb {
+        self.verb
+    }
+
+    pub fn path(&self) -> &ResourcePath {
+        &self.path
+    }
+
+    /// The path grants are matched against: [`Request::path`], or a templated device op's
+    /// filled path (`/device/open/https/com.example/`).
+    pub fn target(&self) -> &ResourcePath {
+        &self.target
+    }
+
+    pub fn args(&self) -> &Map<String, Value> {
+        &self.args
+    }
+
+    /// The text of [`Request::args`] (module docs): `{}` when there are none.
+    pub fn args_text(&self) -> &str {
+        &self.args_text
+    }
+
+    /// A `net` page request's method (uppercase).
+    pub fn method(&self) -> Option<&str> {
+        self.net_arg("method")
+    }
+
+    /// A `net` page request's URL (normalized; the query included).
+    pub fn url(&self) -> Option<&str> {
+        self.net_arg("url")
+    }
+
+    fn net_arg(&self, key: &str) -> Option<&str> {
+        (self.path.root() == Root::Net)
+            .then(|| self.args.get(key).and_then(Value::as_str))
+            .flatten()
+    }
+
+    /// The stored form (grants' pins, approvals, notices): `{"verb", "path", "args"}`, `args`
+    /// the [`Request::args_text`] as a JSON string, keys sorted. Two requests store the same
+    /// text exactly when they are equal.
+    pub(crate) fn to_json(&self) -> String {
+        serde_json::json!({
+            "verb": self.verb.as_str(),
+            "path": self.path.as_str(),
+            "args": self.args_text,
+        })
+        .to_string()
+    }
+
+    /// A request from its stored form ([`Request::to_json`]), validated again.
+    pub(crate) fn from_json(s: &str) -> Result<Self, RequestError> {
+        let v: Value =
+            serde_json::from_str(s).map_err(|e| bad(format!("bad request JSON: {e}")))?;
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad(format!("stored request has no {k}")))
+        };
+        let verb = Verb::parse(field("verb")?).ok_or_else(|| bad("stored request's verb"))?;
+        let path = path::parse(field("path")?).map_err(|e| bad(e.0))?;
+        let text = field("args")?;
+        let req = Self::from_parts(verb, path, text)?;
+        if req.args_text != text {
+            return Err(bad("stored request's args are not in stored form"));
+        }
+        Ok(req)
+    }
+
+    /// A request from its verb, path and the source text of its arguments: an `mcp` request
+    /// keeps the text; every other root reads the value.
+    fn from_parts(verb: Verb, path: ResourcePath, text: &str) -> Result<Self, RequestError> {
+        let args = match crate::egress::mcp::parse_unique(compact_json(text).as_bytes()) {
+            Some(Value::Object(m)) => m,
+            _ => return Err(bad("args must be an object with no repeated key")),
+        };
+        if path.root() == Root::Mcp {
+            return Self::mcp_checked(verb, path, args, text.to_owned());
+        }
+        Self::new(verb, path, Some(Value::Object(args)))
+    }
+
+    /// A request from its wire JSON text `text` (the gate's declaration, as the runtime wrote
+    /// it), as [`TryFrom`] converts it, except that an `mcp` request's text is the
+    /// declaration's raw `args` (`{}` when absent), so its card shows them as written.
+    pub(crate) fn from_wire_text(text: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct RawArgs {
+            args: Option<Box<RawValue>>,
+        }
+        let w: wire::Request = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let path = path::parse(&w.path).map_err(|e| e.to_string())?;
+        if path.root() != Root::Mcp {
+            return Self::try_from(w).map_err(|e| e.to_string());
+        }
+        let raw: RawArgs = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let raw = raw.args.as_ref().map_or(NO_ARGS, |t| t.get());
+        Self::from_parts(verb_of(w.verb), path, raw).map_err(|e| e.to_string())
+    }
+}
+
+fn verb_of(v: wire::Verb) -> Verb {
+    match v {
+        wire::Verb::Read => Verb::Read,
+        wire::Verb::Write => Verb::Write,
+        wire::Verb::Call => Verb::Call,
+    }
+}
+
+impl TryFrom<wire::Request> for Request {
+    type Error = RequestError;
+
+    /// The wire shape (the schema's `Request`): the path parsed canonical, then
+    /// [`Request::new`].
+    fn try_from(w: wire::Request) -> Result<Self, Self::Error> {
+        let path = path::parse(&w.path).map_err(|e| bad(e.0))?;
+        Self::new(verb_of(w.verb), path, Some(Value::Object(w.args)))
+    }
+}
+
+/// `<verb> <target>`: how refusals, notices and audit rows name a request (P13). A `net`
+/// request's path never holds its query.
+impl fmt::Display for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.verb, self.target)
+    }
+}

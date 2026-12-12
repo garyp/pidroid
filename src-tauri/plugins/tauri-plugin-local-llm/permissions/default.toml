@@ -1,6 +1,0 @@
-[default]
-description = "Default permissions for the local-llm plugin"
-permissions = [
-  "allow-load-model", "allow-generate", "allow-cancel-generation",
-  "allow-unload-model", "allow-status", "allow-get-device-soc",
-]

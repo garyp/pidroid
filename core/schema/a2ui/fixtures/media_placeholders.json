@@ -1,0 +1,49 @@
+{
+  "messages": [
+    {
+      "version": "1.0",
+      "createSurface": {
+        "surfaceId": "pidroid-media",
+        "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": [
+              "caption",
+              "photo",
+              "clip",
+              "track"
+            ]
+          },
+          {
+            "id": "caption",
+            "component": "Text",
+            "text": "Holiday media"
+          },
+          {
+            "id": "photo",
+            "component": "Image",
+            "url": "/files/photos/beach.jpg",
+            "description": "A beach at sunset",
+            "variant": "mediumFeature"
+          },
+          {
+            "id": "clip",
+            "component": "Video",
+            "url": "https://media.example.org/clip.mp4"
+          },
+          {
+            "id": "track",
+            "component": "AudioPlayer",
+            "url": "/files/audio/waves.ogg",
+            "description": "Waves"
+          }
+        ]
+      }
+    }
+  ],
+  "expectText": [
+    "Holiday media"
+  ]
+}

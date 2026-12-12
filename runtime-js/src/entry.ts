@@ -1,0 +1,205 @@
+import "./intl-polyfill.ts";
+import * as durable from "@earendil-works/pi-durable";
+import { Harness, createRegistry, AssistantEntry } from "@earendil-works/pi-durable";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { BUILTIN_FACTORIES } from "./providers.ts";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import * as durableTools from "@earendil-works/pi-durable/tools";
+import * as schema from "@earendil-works/pi-schema";
+import * as chordContext from "@earendil-works/chord/context";
+import * as a2uiAgent from "@a2ui/agent";
+import { bind as bindSurface } from "./pidroid/surface.ts";
+import { bind as bindDevice } from "./pidroid/device.ts";
+import { bind as bindHtml } from "./pidroid/html.ts";
+import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
+import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
+import type { AgentToRendererMessage } from "@a2ui/agent";
+
+export {
+  boot,
+  submit,
+  resume,
+  setPaused,
+  debugSchedulingPaused,
+  debugExtensions,
+  transcript,
+  restartCount,
+  usage,
+  close,
+  debugToolResults,
+  debugToolDetails,
+  debugToolErrors,
+  debugAbort,
+  debugHangClose,
+  settingsForTest,
+  entriesBefore,
+  exportMarkdown,
+  createConversation,
+  models,
+  checkAgent,
+  configureConversation,
+  conversationAgent,
+  debugConfigureModel,
+  debugCreateModelless,
+  setProviders,
+  debugFailSetProviders,
+  debugBootConfig,
+  debugConfiguredModel,
+  selectConversation,
+  setConversationMeta,
+  debugFork,
+  debugCreateTaskOwned,
+  debugSetConversationRows,
+  retryConversation,
+  stopConversation,
+  abortAfterDiscard,
+  submitUiMessage,
+  debugReport,
+  blockedTasks,
+  abortBlockedTasks,
+  debugTaskStatus,
+  waitingChanged,
+  wakeReport,
+  deliverApproval,
+} from "./harness-adapter.ts";
+export { installExtension, uninstallExtension } from "./extensions.ts";
+// Rust calls it when Settings → Skills changes the review record (`Agent::skills_changed`).
+export { skillsChanged } from "./builtins/skills/index.ts";
+// Rust lists the composer's prompt templates (`Agent::prompt_templates`, plan 2f Task 2).
+export { promptTemplates } from "./builtins/prompt-templates/index.ts";
+// Rust calls them when Settings changes the MCP servers or reconnects one (`Agent::mcp_changed`, `Agent::mcp_reconnect`).
+export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
+export { testModules, pidroidMock, runTests } from "./ext-test.ts";
+
+/**
+ * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as
+ * pi-coding-agent 1.8.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
+ * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
+ * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. build.mjs writes each
+ * spec's export names to `dist/import-map.json`, which Rust embeds.
+ */
+export const virtualModules: Record<string, object> = Object.freeze({
+  "@earendil-works/pi-durable": durable,
+  "@earendil-works/pi-durable/tools": durableTools,
+  "@earendil-works/pi-schema": schema,
+  "@earendil-works/chord/context": chordContext,
+  "@a2ui/agent": a2uiAgent,
+});
+
+/**
+ * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting
+ * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
+ * build-plugin.mjs).
+ */
+export function pidroidBind(module: "surface" | "device" | "html", ext: string): object {
+  switch (module) {
+    case "surface":
+      return bindSurface(ext);
+    case "device":
+      return bindDevice(ext);
+    case "html":
+      return bindHtml(ext);
+    default:
+      throw new Error(`unknown module pidroid:${String(module)}`);
+  }
+}
+/** Test-only: one `pidroid:surface` update, as the `a2ui` built-in's instance makes it outside any tool call. */
+export function debugSurfaceUpdate(
+  surfaceId: string,
+  path: string,
+  value: unknown,
+  opts?: { conversationId?: string },
+): Promise<{ updated: number }> {
+  return bindSurface("a2ui").update(surfaceId, path, value, opts);
+}
+/** Test-only: one `pidroid:surface` `apply`, as the `a2ui` built-in's instance makes it outside any tool call. */
+export function debugSurfaceApply(messages: unknown[], opts: { conversationId: string }): Promise<{ updated: number }> {
+  return bindSurface("a2ui").apply(messages, opts);
+}
+/** Test-only: `render_ui`'s parse (`compileUi`) of `ui`, timed inside the runtime (the `renderUiProbe` measurement). */
+export function debugCompileUi(ui: string): { ms: number; messages?: number; error?: string } {
+  const t0 = Date.now();
+  try {
+    const { messages } = compileUi(ui);
+    return { ms: Date.now() - t0, messages: messages.length };
+  } catch (e) {
+    return { ms: Date.now() - t0, error: String(e).slice(0, 200) };
+  }
+}
+/**
+ * Test-only (P9, the `renderHistoryProbe` measurement): what one `render_ui` call costs with `renders` earlier renders
+ * in its conversation, each about 64 KiB of component-dense messages (a `Column` of short `Text`s, under
+ * `MAX_RENDER_DETAILS`): the canvas rebuild (`rebuildState`, wall time, its pauses for new CPU slices included) and
+ * then the parse of a 32 KiB component-dense input against it, in a slice of its own, as `render_ui` runs them. The
+ * renders are built before the clock starts.
+ */
+export async function debugRenderHistoryProbe(renders: number): Promise<{
+  renders: number;
+  bytes: number;
+  rebuildMs: number;
+  parseMs: number;
+  error?: string;
+}> {
+  const catalogId = runtimeCatalog().transformedCatalog.id;
+  const history: AgentToRendererMessage[][] = [];
+  let bytes = 0;
+  for (let r = 0; r < renders; r++) {
+    const components: Record<string, unknown>[] = [];
+    const ids: string[] = [];
+    const message = () => ({
+      version: "1.0",
+      createSurface: { surfaceId: `h${r}`, catalogId, components: [{ id: "root", component: "Column", children: ids }, ...components] },
+    });
+    // Counted as it grows (one stringify per component, not per render), so building stays cheap: it runs in the
+    // same CPU slice as what is timed.
+    let size = JSON.stringify([message()]).length;
+    for (let i = 0; ; i++) {
+      const component = { id: `t${i}`, component: "Text", text: `item ${i}` };
+      const grows = JSON.stringify(component).length + JSON.stringify(`t${i}`).length + 2;
+      if (size + grows > MAX_RENDER_DETAILS - 512) break;
+      size += grows;
+      ids.push(`t${i}`);
+      components.push(component);
+    }
+    const messages = [message()] as unknown as AgentToRendererMessage[];
+    bytes += JSON.stringify(messages).length;
+    history.push(messages);
+  }
+  // The `renderUiProbe` 32 KiB input: a `Column` of `Text`s.
+  const lines: string[] = [];
+  const ids: string[] = [];
+  let length = 0;
+  for (let i = 0; ; i++) {
+    const line = `t${i} = Text("item ${i}")`;
+    // Room for the root line: about 7 bytes per child id.
+    if (length + line.length + 1 + (ids.length + 1) * 7 + 64 > 32 * 1024) break;
+    length += line.length + 1;
+    lines.push(line);
+    ids.push(`t${i}`);
+  }
+  const ui = `<a2ui>\nsurface("big")\nroot = Column([${ids.join(", ")}])\n${lines.join("\n")}\n</a2ui>`;
+  const t0 = Date.now();
+  const { state } = await rebuildState(history);
+  const t1 = Date.now();
+  try {
+    compileUi(ui, state);
+    return { renders, bytes, rebuildMs: t1 - t0, parseMs: Date.now() - t1 };
+  } catch (e) {
+    return { renders, bytes, rebuildMs: t1 - t0, parseMs: Date.now() - t1, error: String(e).slice(0, 200) };
+  }
+}
+export { encode as boundaryEncode, decode as boundaryDecode } from "./boundary.ts";
+export * as a2ui from "@a2ui/agent";
+
+// Referenced so the bundler keeps these in the output.
+export const upstream = {
+  durable,
+  Harness,
+  createRegistry,
+  AssistantEntry,
+  SqliteStorage,
+  createModels,
+  BUILTIN_FACTORIES,
+  BACKGROUND_CONTEXT,
+};

@@ -1,0 +1,515 @@
+[package]
+name = "pidroid-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+# flutter_rust_bridge_codegen expands the crate with `--cfg frb_expand` (see `frb_hidden!`).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
+
+[features]
+# The agent's runtime runs in a child process (`runtime_child::RemoteFactory`, Phase 4 Task 12):
+# the release library has no JS engine, no shims and no bundle bytes (scripts/test.sh checks).
+default = []
+# The JS engine in this library (pidroid-runtime's `engine`: QuickJS, the shims and the agent
+# bundle's bytes), for running the agent runtime in process (`runtime::QuickJsFactory`). Only
+# `test-hooks` turns it on: tests and the debug build may still run the runtime in process.
+in-process-runtime = ["pidroid-runtime/engine"]
+# Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
+# C25), which the debug JNI starts. A release build links neither.
+test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runtime"]
+
+# The converter's child process (convert.rs `ChildRunner`): it links only the converter crate,
+# never this library. Tests find it through `CARGO_BIN_EXE_pidroid-convert`, the CLI next to its
+# own binary.
+[[bin]]
+name = "pidroid-convert"
+path = "src/bin/pidroid-convert.rs"
+test = false
+doc = false
+
+[dependencies]
+# The JS runtime, its shims, the boundary encoding and the agent bundle (Phase 4 Task 3), re-exported
+# as `runtime`, `shims`, `boundary` and in `agent`. It never depends on this crate.
+pidroid-runtime = { path = "../runtime", default-features = false }
+tokio = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+log = { workspace = true }
+url = { workspace = true }
+psl = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
+bytes = { workspace = true }
+rusqlite = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+libc = { workspace = true }
+ignore = { workspace = true }
+# fs-search globs (vfs_list_files `glob`, vfs_glob_match): linear time, on `regex`.
+globset = { workspace = true }
+# HTML to text and image prepare: run only in a child process (the `pidroid-convert` binary,
+# the only user of pidroid-convert) or Android's isolated service; the library itself uses only
+# the wire format, so libpidroid_core.so never contains html2text or an image decoder.
+pidroid-convert-wire = { path = "../convert-wire" }
+pidroid-convert = { path = "../convert" }
+# Codemode scripts run in a child process per script (plan 2c Task 1b: the `pidroid-codemode`
+# binary, or Android's isolated CodemodeService); the library links only the crate's frames and
+# message types, never its VM (scripts/test.sh checks libpidroid_core.so).
+pidroid-codemode = { path = "../codemode", default-features = false }
+wait-timeout = { workspace = true }
+# fs-search `grep` patterns (vfs_grep_file): linear time, ripgrep's engine.
+regex = { workspace = true }
+aes-gcm = { workspace = true }
+zeroize = { workspace = true }
+notify = { workspace = true }
+age = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+zip = { workspace = true }
+tempfile = { workspace = true }
+unicode-general-category = { workspace = true }
+rustix = { workspace = true }
+ipnet = { workspace = true }
+walkdir = { workspace = true }
+similar = { workspace = true }
+form_urlencoded = { workspace = true }
+percent-encoding = { workspace = true }
+# Device results are checked against their declared JSON Schemas (2020-12; Phase 6 design B43).
+# No default features: no HTTP or file resolver, so a remote or file `$ref` cannot compile.
+jsonschema = { version = "=0.65.0", default-features = false }
+# The type of a shared file, from its name (pidroid:device `share`).
+mime_guess = { workspace = true }
+time = { workspace = true }
+# The `text/event-stream` form of an MCP `tools/list` answer egress observes (plan 2e Task 4).
+flutter_rust_bridge = { workspace = true }
+# The sign-in loopback callback listener (plan 2h Task 4, spec C23).
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+http-body-util = { workspace = true }
+# The debug mock model server, started by the debug JNI (`test-hooks` only; spec C25).
+test-support = { path = "../test-support", optional = true }
+
+# The wire types are generated from the capability schema in build.rs, so typify and its
+# dependency tree stay out of the runtime graph.
+[build-dependencies]
+typify = { workspace = true }
+schemars = { workspace = true }
+serde_json = { workspace = true }
+# Packs and hashes the resources archive (build.rs, src/resources_pack.rs).
+tar = { workspace = true }
+flate2 = { workspace = true }
+sha2 = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { workspace = true }
+android_logger = { workspace = true }
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+# Runs transpiled extension code in a bare QuickJS (tests/ext_transpile.rs).
+rquickjs = { workspace = true }
+# Builds test images (tests/attachments.rs); never linked into the library.
+image = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+futures = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+proptest = { workspace = true }
+age = { workspace = true }
+tar = { workspace = true }
+sha2 = { workspace = true }
+
+# The in-process QuickJS runtime itself (`runtime::RuntimeHandle`), which only a build with the
+# engine has.
+[[test]]
+name = "runtime_basic"
+required-features = ["in-process-runtime"]
+
+[[test]]
+name = "runtime_limits"
+required-features = ["in-process-runtime"]
+
+[[test]]
+name = "egress"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "egress_routes"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "storage_facade"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "turn"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_runtime"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "lazy_chunks"
+required-features = ["test-hooks"]
+
+# Load the agent bundle from its embedded source (`agent::BUNDLE`, test hooks only).
+[[test]]
+name = "shims"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "intl"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "agent_lifecycle"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "policy"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "broker"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "vfs"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "env_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "mcp_egress"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "mcp_http"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "mcp_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "codemode_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "codemode"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "storage_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "secrets"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "approvals"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "conversation_grants"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "gateway"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "diag"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_sql"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_secrets"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "anytype"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_mcp"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_approvals"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_exfil"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_spend"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_oauth"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_boundary"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_egress"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "export"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "mcp_config"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "app"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "surfaces"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ui_conversation"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ui_inbox"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "actions"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "pidroid_surface"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "render_ui"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "resources"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "user_instructions"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "fs_search"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "web_fetch"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "device"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "device_sources"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "device_lists"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "calendar_source"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "picker"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "conversations"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "attachments"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "retry"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "tool_views"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "media"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "open_url"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_transpile"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_store"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_loader"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_propose"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_web_fetch_copy"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "sandbox"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "sandbox_process"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "runtime_remote"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "runtime_teardown"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_tests"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_retest"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_blocked"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "models"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "skills"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "skills_import"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "skills_propose"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_skills"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_edit"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "templates"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "export_markdown"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "export_bug_report"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "package_import"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "provider_spike"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_table"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_config"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_fetch"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "key_notes"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_listener"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_exchange"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_mcp_http"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_app"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "signin_refresh"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "backup"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "adversarial_persist"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "device_decl"
+required-features = ["test-hooks"]

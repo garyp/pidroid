@@ -1,0 +1,75 @@
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+/// The box around everything an agent draws (an A2UI surface, a feed row): clipped, inset
+/// 8 dp, with an `outlineVariant` border. Agent content cannot paint outside it, so it can
+/// never draw over a trusted frame's edge or badge.
+///
+/// The cap applies to boxes that forward actions (an A2UI surface; 1d-R8): their height is
+/// at most [agentFrameMaxHeight] (`min(560 dp, 60 % of the screen height)`); taller content
+/// scrolls inside the box, so the box's border and the trusted chrome around it stay on
+/// screen (a bounded [SingleChildScrollView], api.flutter.dev `SingleChildScrollView`).
+/// Text rows pass `capped: false`: the box sizes to its content and the feed scrolls.
+class AgentContentFrame extends StatefulWidget {
+  const AgentContentFrame({super.key, required this.child, this.capped = true});
+
+  final Widget child;
+
+  /// Whether the height is capped and the content scrolls inside the box.
+  final bool capped;
+
+  @override
+  State<AgentContentFrame> createState() => _AgentContentFrameState();
+}
+
+/// The tallest an [AgentContentFrame] gets in [context]: `min(560, 0.6 × screen height)`.
+double agentFrameMaxHeight(BuildContext context) {
+  final screen = MediaQuery.sizeOf(context).height;
+  return screen * 0.6 < 560 ? screen * 0.6 : 560;
+}
+
+class _AgentContentFrameState extends State<AgentContentFrame> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const radius = BorderRadius.all(Radius.circular(12));
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+        borderRadius: radius,
+      ),
+      child: widget.capped
+          ? ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: agentFrameMaxHeight(context),
+              ),
+              child: ClipRRect(
+                borderRadius: radius,
+                child: Scrollbar(
+                  controller: _scroll,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(8),
+                    child: widget.child,
+                  ),
+                ),
+              ),
+            )
+          : ClipRRect(
+              borderRadius: radius,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: widget.child,
+              ),
+            ),
+    );
+  }
+}

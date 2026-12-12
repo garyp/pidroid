@@ -1,0 +1,34 @@
+[
+  {
+    "id": "amazon-bedrock",
+    "reason": "account settings in a later phase"
+  },
+  {
+    "id": "azure",
+    "reason": "account settings in a later phase"
+  },
+  {
+    "id": "cloudflare-ai-gateway",
+    "reason": "account settings in a later phase"
+  },
+  {
+    "id": "cloudflare-workers-ai",
+    "reason": "account settings in a later phase"
+  },
+  {
+    "id": "github-copilot",
+    "reason": "sign-in flow in Phase 2j"
+  },
+  {
+    "id": "google-vertex",
+    "reason": "account settings in a later phase"
+  },
+  {
+    "id": "openai-codex",
+    "reason": "sign-in flow in Phase 2j"
+  },
+  {
+    "id": "radius",
+    "reason": "sign-in flow in Phase 2j"
+  }
+]

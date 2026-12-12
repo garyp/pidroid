@@ -1,0 +1,8 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    # flutter_rust_bridge_codegen output (committed; scripts/test.sh checks it is fresh).
+    - lib/src/rust/**
+    - build/**
+    - android/**

@@ -1,0 +1,1209 @@
+//! The backup before a Pi Durable upgrade (W10, Phase 4b Task 5: F15, F32, G19, G22, R3, R4), the
+//! format inventory and the 2.0.0 data-dir fixture.
+//!
+//! The fixture (`tests/fixtures/datadir-2.0.0/`) is what a 2.0.0 install leaves: `data/` is a
+//! data directory captured by `capture_release_fixture` (run by `scripts/capture-datadir-fixture.sh`)
+//! after the stamp exists, and `export.age` an export of it, made by that version (passphrase
+//! [`FIXTURE_PASSPHRASE`]). Later releases add fixtures beside it and never overwrite it.
+
+mod common;
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::{script, test_cipher, test_config, within};
+use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::backup::{
+    self, backup_before_upgrade, BackupError, BackupOutcome, OpenedBy, RESTORED_MARKER, STAMP,
+};
+use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::path::{self, Verb};
+use pidroid_core::broker::{GrantScope, GrantSpec};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::export::{self, RestoreConfirm};
+use pidroid_core::mcp::{AnytypeTier, McpAuth, McpServer, McpStore, ANYTYPE_DEFAULT_PACKAGE};
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::custom::{CustomModel, CustomProvider};
+use pidroid_core::providers::oauth::CHATGPT;
+use pidroid_core::providers::{builtin, oauth_binding};
+use pidroid_core::secrets::{Credential, OAuthCredential, SecretStore};
+use pidroid_core::skills::SkillKey;
+use pidroid_core::surfaces::BASIC_CATALOG_V1;
+use pidroid_core::ui::api::types::UiSurfaceInput;
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::ScriptedServer;
+use zeroize::Zeroizing;
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_READ: &str = include_str!("fixtures/anthropic_tool_read_resources.sse");
+/// No request reaches it.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+/// The 2.0.0 release fixture.
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/datadir-2.0.0");
+/// The fixture export's passphrase (test only).
+const FIXTURE_PASSPHRASE: &str = "fixture-passphrase-test-only";
+/// What the capture puts in the fixture, and `release_fixture_opens` finds there.
+const FIXTURE_PROMPT: &str = "Read the PiDroid README.";
+const FIXTURE_GRANT_ORIGIN: &str = "https://fixture.example.org";
+/// The path of the fixture's `conversation` grant (`write`, prefix), granted in its one
+/// conversation so a later build reads every lasting scope back.
+const FIXTURE_CONVERSATION_PATH: &str = "/fs/files/notes";
+const FIXTURE_MCP: &str = "fixture-docs";
+const FIXTURE_ANYTYPE: &str = "anytype";
+const FIXTURE_SIGN_IN: &str = "fixture-signin";
+const FIXTURE_SKILL: &str = "fixture-skill";
+const FIXTURE_EXTENSION: &str = "greeter";
+const FIXTURE_PROVIDER: &str = "fixture-llm";
+const FIXTURE_SURFACE_TEXT: &str = "Pinned in the 2.0.0 fixture";
+/// The saved budget limits: 250 requests and 50 MiB a day.
+const FIXTURE_LIMITS: (i64, i64) = (250, 50 << 20);
+/// What every failure about the fixture says.
+const RECAPTURE: &str = "re-capture the fixture with scripts/capture-datadir-fixture.sh at every \
+                         format bump before the tag (a later release adds a fixture beside this \
+                         one and never overwrites it)";
+
+/// Plenty of free space.
+fn plenty(_: &Path) -> io::Result<u64> {
+    Ok(u64::MAX)
+}
+
+/// `db/harness.db` under `root` with table `t` holding `rows` rows, in WAL mode (left open: its
+/// WAL holds the rows, as a live Durable database's does).
+fn make_db(root: &Path, rows: i64) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(root.join("db/harness.db")).unwrap();
+    c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+        .unwrap();
+    c.execute_batch("PRAGMA wal_autocheckpoint=0; CREATE TABLE t(x INTEGER);")
+        .unwrap();
+    for i in 0..rows {
+        c.execute("INSERT INTO t VALUES (?1)", [i]).unwrap();
+    }
+    c
+}
+
+fn rows(db: &Path) -> Vec<i64> {
+    let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap();
+    let mut s = c.prepare("SELECT x FROM t ORDER BY x").unwrap();
+    s.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn stamp(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join("db").join(STAMP)).ok()
+}
+
+fn stamp_of(v: &str) -> String {
+    serde_json::to_string(&OpenedBy { durable: v.into() }).unwrap()
+}
+
+fn set_stamp(root: &Path, v: &str) {
+    std::fs::write(root.join("db").join(STAMP), stamp_of(v)).unwrap();
+}
+
+fn backups(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = match std::fs::read_dir(root.join("backups")) {
+        Ok(d) => d
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => vec![],
+    };
+    names.sort();
+    names
+}
+
+fn audit_kinds(root: &Path, kind: &str) -> Vec<Value> {
+    PolicyStore::open(&root.join("policy/policy.db"))
+        .unwrap()
+        .audit_tail(100)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| r.detail)
+        .collect()
+}
+
+fn sha256(path: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(path).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A fresh directory (no `harness.db`) is only stamped.
+#[test]
+fn fresh_dir_stamps_no_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    assert_eq!(
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+        BackupOutcome::Fresh
+    );
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+    assert_eq!(backups(tmp.path()), Vec::<String>::new());
+}
+
+/// F32: a missing or unreadable stamp next to an existing `harness.db` (after the release, a
+/// real state) backs up first.
+#[test]
+fn missing_stamp_with_db_backs_up() {
+    for broken in [None, Some("{not json"), Some(r#"{"durable":"../x"}"#)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+        let _db = make_db(tmp.path(), 3);
+        if let Some(text) = broken {
+            std::fs::write(tmp.path().join("db").join(STAMP), text).unwrap();
+        }
+        match backup_before_upgrade(&dir, "1.8.0", plenty).unwrap() {
+            BackupOutcome::BackedUp {
+                from: None, path, ..
+            } => {
+                assert_eq!(
+                    path,
+                    tmp.path().join("backups/pre-durable-1.8.0/harness.db")
+                );
+                assert_eq!(rows(&path), vec![0, 1, 2], "{broken:?}");
+            }
+            other => panic!("{broken:?}: {other:?}"),
+        }
+        assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+        assert_eq!(
+            audit_kinds(tmp.path(), "BackupMade")[0]["from"],
+            json!(""),
+            "{broken:?}"
+        );
+    }
+}
+
+/// A stamp that names the bundled version changes nothing.
+#[test]
+fn same_version_no_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let _db = make_db(tmp.path(), 1);
+    set_stamp(tmp.path(), "1.8.0");
+    assert_eq!(
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+        BackupOutcome::Unchanged
+    );
+    assert_eq!(backups(tmp.path()), Vec::<String>::new());
+    assert!(audit_kinds(tmp.path(), "BackupMade").is_empty());
+}
+
+/// A version change copies `harness.db` (WAL included) with the backup API: the copy opens,
+/// its rows equal the source's, `BackupMade` is audited, and only then is the stamp written.
+#[test]
+fn version_change_backs_up_then_stamps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let db = make_db(tmp.path(), 50);
+    assert!(
+        std::fs::metadata(tmp.path().join("db/harness.db-wal"))
+            .unwrap()
+            .len()
+            > 0,
+        "the rows are in the WAL"
+    );
+    set_stamp(tmp.path(), "1.7.0");
+    let outcome = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+    let BackupOutcome::BackedUp { from, path, bytes } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(from.as_deref(), Some("1.7.0"));
+    assert_eq!(
+        path,
+        tmp.path().join("backups/pre-durable-1.8.0/harness.db")
+    );
+    assert_eq!(bytes, std::fs::metadata(&path).unwrap().len());
+    assert_eq!(rows(&path), (0..50).collect::<Vec<_>>());
+    assert_eq!(rows(&tmp.path().join("db/harness.db")), rows(&path));
+    let made = audit_kinds(tmp.path(), "BackupMade");
+    assert_eq!(
+        made,
+        vec![json!({"from": "1.7.0", "to": "1.8.0", "bytes": bytes})]
+    );
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+    assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"]);
+    drop(db);
+}
+
+/// Putting the pre-update copy back removes the stamp last (review I1): a crash before the copy
+/// is renamed into place, or after it but before the stamp goes, leaves the stamp naming the
+/// bundled version, so the next start makes no backup and the only pre-update copy is never
+/// overwritten by the migrated live database. Once the restore finishes, the next start backs
+/// the restored database up again, and the copy still holds the pre-update rows.
+#[test]
+fn restore_preupdate_copy_crash_keeps_the_copy() {
+    use pidroid_core::backup::{debug_restore_preupdate_stop, restore_preupdate_copy, RestoreStop};
+    for stop in [RestoreStop::BeforeRename, RestoreStop::BeforeStamp] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+        let db = make_db(tmp.path(), 3);
+        set_stamp(tmp.path(), "1.7.0");
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        let copy = tmp.path().join("backups/pre-durable-1.8.0/harness.db");
+        let copy_hash = sha256(&copy);
+        // The update's changes to the live database (as a migration would make).
+        db.execute("INSERT INTO t VALUES (100)", []).unwrap();
+        drop(db);
+
+        assert!(
+            debug_restore_preupdate_stop(&dir, stop).unwrap(),
+            "{stop:?}"
+        );
+        assert_eq!(
+            stamp(tmp.path()).as_deref(),
+            Some(&*stamp_of("1.8.0")),
+            "{stop:?}: the stamp went before the copy was in place"
+        );
+        // The next start: no backup, the copy untouched.
+        let outcome = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        assert_eq!(outcome, BackupOutcome::Unchanged, "{stop:?}");
+        assert_eq!(
+            sha256(&copy),
+            copy_hash,
+            "{stop:?}: the copy was overwritten"
+        );
+        assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"], "{stop:?}");
+
+        // Trying again finishes the restore: the live rows are the copy's, the stamp is gone.
+        assert!(restore_preupdate_copy(&dir).unwrap());
+        assert_eq!(
+            rows(&tmp.path().join("db/harness.db")),
+            vec![0, 1, 2],
+            "{stop:?}"
+        );
+        assert!(!tmp.path().join("db/harness.db-wal").exists(), "{stop:?}");
+        assert_eq!(stamp(tmp.path()), None, "{stop:?}");
+        assert_eq!(sha256(&copy), copy_hash, "{stop:?}");
+        // The next start backs the restored database up again; the copy keeps the same rows.
+        let outcome = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        assert!(
+            matches!(outcome, BackupOutcome::BackedUp { from: None, .. }),
+            "{stop:?}: {outcome:?}"
+        );
+        assert_eq!(rows(&copy), vec![0, 1, 2], "{stop:?}");
+        assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+    }
+}
+
+/// One generation: a second upgrade's copy replaces the first.
+#[test]
+fn one_generation_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let db = make_db(tmp.path(), 2);
+    set_stamp(tmp.path(), "1.7.0");
+    backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+    db.execute("INSERT INTO t VALUES (2)", []).unwrap();
+    let outcome = backup_before_upgrade(&dir, "1.9.0", plenty).unwrap();
+    assert!(
+        matches!(&outcome, BackupOutcome::BackedUp { from: Some(f), .. } if f == "1.8.0"),
+        "{outcome:?}"
+    );
+    assert_eq!(backups(tmp.path()), ["pre-durable-1.9.0"]);
+    assert_eq!(
+        rows(&tmp.path().join("backups/pre-durable-1.9.0/harness.db")),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        backup::preupdate_copy(tmp.path()),
+        Some(tmp.path().join("backups/pre-durable-1.9.0/harness.db"))
+    );
+}
+
+/// Review Focus 5: on a nearly full disk the backup fails, the upgrade does not run (the stamp
+/// stays), the refusal names the space needed, and the original is untouched.
+#[test]
+fn backup_enospc_refuses_upgrade() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let db = make_db(tmp.path(), 1);
+    // About 3 MiB of rows, so the space needed is a few MB.
+    db.execute_batch(
+        "CREATE TABLE big(b BLOB);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 48)
+         INSERT INTO big SELECT randomblob(65536) FROM n;",
+    )
+    .unwrap();
+    drop(db);
+    set_stamp(tmp.path(), "1.7.0");
+    let db_path = tmp.path().join("db/harness.db");
+    let wal = tmp.path().join("db/harness.db-wal");
+    let size = std::fs::metadata(&db_path).unwrap().len()
+        + std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    let needed = size + size.div_ceil(10);
+    let needed_mb = needed.div_ceil(1 << 20);
+    let (before_db, before_wal) = (sha256(&db_path), std::fs::read(&wal).ok());
+    let free = |_: &Path| Ok(needed - 1);
+    let err = backup_before_upgrade(&dir, "1.8.0", free).unwrap_err();
+    assert_eq!(err, BackupError::NoSpace { needed_mb });
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "PiDroid needs {needed_mb} MB free to back up your conversations before updating \
+             them. Free some space and open PiDroid again."
+        )
+    );
+    assert!(needed_mb >= 3, "{needed_mb}");
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.7.0")));
+    assert_eq!(sha256(&db_path), before_db);
+    assert_eq!(std::fs::read(&wal).ok(), before_wal);
+    assert!(backup::preupdate_copy(tmp.path()).is_none());
+    assert!(audit_kinds(tmp.path(), "BackupMade").is_empty());
+    // Exactly enough space goes ahead.
+    let free = |_: &Path| Ok(needed);
+    assert!(matches!(
+        backup_before_upgrade(&dir, "1.8.0", free).unwrap(),
+        BackupOutcome::BackedUp { .. }
+    ));
+}
+
+/// Final review Important 1: an interrupted backup's leftover `.partial-*` copy is removed before
+/// the free-space check, so its space counts as free and it cannot lock the user out.
+#[test]
+fn backup_stale_partial_does_not_count_against_space() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let db = make_db(tmp.path(), 4);
+    drop(db);
+    set_stamp(tmp.path(), "1.7.0");
+    let size = std::fs::metadata(tmp.path().join("db/harness.db"))
+        .unwrap()
+        .len()
+        + std::fs::metadata(tmp.path().join("db/harness.db-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+    let needed = size + size.div_ceil(10);
+    // A crash after the copy leaves a partial of about the database's size.
+    assert!(backup::debug_backup_stop_after_copy(&dir, "1.8.0", plenty).is_err());
+    let left = backups(tmp.path());
+    assert!(
+        left.len() == 1 && left[0].starts_with(".partial-"),
+        "{left:?}"
+    );
+    let partial = tmp.path().join("backups").join(&left[0]);
+    // The disk reports exactly enough only once the partial is gone (as it would be).
+    let free =
+        |_: &Path| -> io::Result<u64> { Ok(if partial.exists() { needed - 1 } else { needed }) };
+    assert!(matches!(
+        backup_before_upgrade(&dir, "1.8.0", free).unwrap(),
+        BackupOutcome::BackedUp { .. }
+    ));
+    assert!(!partial.exists());
+    assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"]);
+}
+
+/// Final review Minor 3: a restore staging folder left in `db/` by a crash is removed at the next
+/// start (and by the next restore), and never exported.
+#[test]
+fn stale_restore_staging_removed_and_not_exported() {
+    export::debug_set_work_factor(Some(10));
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let leftover = root.join("db/.harness-restore-crashed");
+    let plant = || {
+        std::fs::create_dir_all(&leftover).unwrap();
+        rusqlite::Connection::open(leftover.join("harness.db"))
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x INTEGER);")
+            .unwrap();
+    };
+    {
+        let dir = DataDir::open(root.clone()).unwrap();
+        make_db(&root, 2);
+        set_stamp(&root, "0.0.1");
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+        plant();
+        // Exported before any start removes it: the archive leaves it out.
+        drop(dir);
+        let archive = tmp.path().join("out.age");
+        export::export_dir(&root, &archive, "pass").unwrap();
+        let names = archive_names(&archive, "pass");
+        assert!(
+            names.iter().all(|n| !n.contains(".harness-restore-")),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n == "db/harness.db"), "{names:?}");
+        // The next start (stamp unchanged) removes it.
+        let dir = DataDir::open(root.clone()).unwrap();
+        assert_eq!(
+            backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+            BackupOutcome::Unchanged
+        );
+        assert!(!leftover.exists());
+        // So does the next restore of the pre-update copy.
+        plant();
+        assert!(backup::restore_preupdate_copy(&dir).unwrap());
+        assert!(!leftover.exists());
+        let left: Vec<_> = std::fs::read_dir(root.join("db"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".harness-restore-"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+/// R4: a stamp newer than the bundled version (a restored newer export) refuses: no backup,
+/// no new stamp, and the agent does not open the database.
+#[tokio::test]
+async fn newer_than_bundled_stamp_refuses() {
+    let tmp = tempfile::tempdir().unwrap();
+    {
+        let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+        make_db(tmp.path(), 2);
+        set_stamp(tmp.path(), "1.9.0");
+        let err = backup_before_upgrade(&dir, "1.8.0", plenty).unwrap_err();
+        assert_eq!(
+            err,
+            BackupError::Newer {
+                stamp: "1.9.0".into(),
+                bundled: "1.8.0".into()
+            }
+        );
+        // A restored export from a newer version refuses the same way.
+        std::fs::write(tmp.path().join("db").join(RESTORED_MARKER), b"").unwrap();
+        assert!(matches!(
+            backup_before_upgrade(&dir, "1.8.0", plenty),
+            Err(BackupError::Newer { .. })
+        ));
+        assert_eq!(backups(tmp.path()), Vec::<String>::new());
+        assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.9.0")));
+    }
+    // Through the agent, with this build's own version.
+    let newer = format!("{}.0.0", 1000);
+    set_stamp(tmp.path(), &newer);
+    let before = sha256(&tmp.path().join("db/harness.db"));
+    let res = within("start", Agent::start(test_config(tmp.path(), NO_SERVER))).await;
+    assert!(
+        matches!(res, Err(AgentError::Backup(BackupError::Newer { .. }))),
+        "{:?}",
+        res.err()
+    );
+    assert_eq!(sha256(&tmp.path().join("db/harness.db")), before);
+    assert_eq!(backups(tmp.path()), Vec::<String>::new());
+}
+
+/// R4: the copy is synced and renamed into place before the stamp is written. A crash after
+/// the copy (before the rename) leaves only a partial copy: no pre-update copy is offered, the
+/// stamp is the old one, and the next start backs up again and removes the partial one.
+#[test]
+fn backup_synced_and_renamed_before_stamp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let _db = make_db(tmp.path(), 4);
+    set_stamp(tmp.path(), "1.7.0");
+    assert!(backup::debug_backup_stop_after_copy(&dir, "1.8.0", plenty).is_err());
+    let left = backups(tmp.path());
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(".partial-"), "{left:?}");
+    assert!(
+        tmp.path()
+            .join("backups")
+            .join(&left[0])
+            .join("harness.db")
+            .is_file(),
+        "the copy was written"
+    );
+    assert!(backup::preupdate_copy(tmp.path()).is_none());
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.7.0")));
+    assert!(audit_kinds(tmp.path(), "BackupMade").is_empty());
+
+    assert!(matches!(
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+        BackupOutcome::BackedUp { .. }
+    ));
+    assert_eq!(backups(tmp.path()), ["pre-durable-1.8.0"]);
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+}
+
+/// F32's departure: a restored export from an older version is not backed up (the archive is
+/// the copy); the stamp is written and the marker removed.
+#[test]
+fn restored_older_export_not_backed_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = DataDir::open(tmp.path().to_path_buf()).unwrap();
+    let _db = make_db(tmp.path(), 1);
+    set_stamp(tmp.path(), "1.7.0");
+    std::fs::write(tmp.path().join("db").join(RESTORED_MARKER), b"").unwrap();
+    assert_eq!(
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap(),
+        BackupOutcome::RestoredExport {
+            from: Some("1.7.0".into())
+        }
+    );
+    assert_eq!(backups(tmp.path()), Vec::<String>::new());
+    assert!(!tmp.path().join("db").join(RESTORED_MARKER).exists());
+    assert_eq!(stamp(tmp.path()).as_deref(), Some(&*stamp_of("1.8.0")));
+}
+
+/// `backups/` is never exported, a restore empties it, and the restored data keeps the
+/// exporting install's stamp, marked as restored.
+#[tokio::test]
+async fn backups_not_exported() {
+    export::debug_set_work_factor(Some(10));
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    {
+        let dir = DataDir::open(root.clone()).unwrap();
+        make_db(&root, 3);
+        set_stamp(&root, "0.0.1");
+        backup_before_upgrade(&dir, "1.8.0", plenty).unwrap();
+    }
+    assert_eq!(backups(&root), ["pre-durable-1.8.0"]);
+    let archive = tmp.path().join("out.age");
+    export::export_dir(&root, &archive, "pass").unwrap();
+    let names = archive_names(&archive, "pass");
+    assert!(names.iter().all(|n| !n.starts_with("backups")), "{names:?}");
+    assert!(!names.iter().any(|n| n.ends_with(STAMP)), "{names:?}");
+    assert_eq!(manifest(&archive, "pass")["durable"], json!("1.8.0"));
+
+    let summary = export::inspect_archive(&archive, "pass").unwrap();
+    assert_eq!(summary.durable.as_deref(), Some("1.8.0"));
+    export::restore(
+        &root,
+        &archive,
+        "pass",
+        RestoreConfirm::Digest(summary.digest),
+    )
+    .unwrap();
+    assert_eq!(backups(&root), Vec::<String>::new());
+    assert!(backup::preupdate_copy(&root).is_none());
+    assert_eq!(stamp(&root).as_deref(), Some(&*stamp_of("1.8.0")));
+    assert!(root.join("db").join(RESTORED_MARKER).exists());
+}
+
+/// The member names of an export.
+fn archive_names(archive: &Path, pass: &str) -> Vec<String> {
+    let mut a = tar::Archive::new(decrypt(archive, pass));
+    a.entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn manifest(archive: &Path, pass: &str) -> Value {
+    let mut a = tar::Archive::new(decrypt(archive, pass));
+    for e in a.entries().unwrap() {
+        let mut e = e.unwrap();
+        if e.path().unwrap().to_str() == Some("manifest.json") {
+            let mut s = String::new();
+            e.read_to_string(&mut s).unwrap();
+            return serde_json::from_str(&s).unwrap();
+        }
+    }
+    panic!("no manifest")
+}
+
+fn decrypt(archive: &Path, pass: &str) -> std::io::Cursor<Vec<u8>> {
+    let bytes = std::fs::read(archive).unwrap();
+    let d = age::Decryptor::new(&bytes[..]).unwrap();
+    let id = age::scrypt::Identity::new(pass.to_string().into());
+    let mut r = d
+        .decrypt(std::iter::once(&id as &dyn age::Identity))
+        .unwrap();
+    let mut out = vec![];
+    r.read_to_end(&mut out).unwrap();
+    std::io::Cursor::new(out)
+}
+
+fn app_on(root: &Path, origin: &str) -> Arc<App> {
+    App::new(AppConfig::new(
+        test_config(root, origin),
+        RecordingPlatform::new(),
+    ))
+}
+
+/// R3: Settings → Backup offers "Restore the copy from before the update" only when a copy
+/// exists; with one, it puts the conversations back as they were before the upgrade, and the
+/// copy stays.
+#[tokio::test]
+async fn restore_preupdate_copy_only_when_present() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        (0..4).map(|_| script(HELLO)).collect(),
+    )])
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let app = app_on(root, &server.origin());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    assert!(!app.has_preupdate_copy());
+    assert!(matches!(
+        within("restore", app.restore_preupdate_copy()).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert_eq!(app.status(), AppStatus::Running, "nothing was stopped");
+    within("first", app.submit("before the update", "r1"))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+
+    // An older Durable opened it last: the next start backs it up.
+    set_stamp(root, "0.0.1");
+    let app = app_on(root, &server.origin());
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    assert!(app.has_preupdate_copy());
+    let before = transcript(&app).await;
+    assert_eq!(before.len(), 2, "{before:?}");
+    within("second", app.submit("after the update", "r2"))
+        .await
+        .unwrap();
+    assert_eq!(transcript(&app).await.len(), 4);
+
+    let status = within("restore", app.restore_preupdate_copy())
+        .await
+        .unwrap();
+    assert_eq!(status, AppStatus::Running);
+    assert_eq!(transcript(&app).await, before);
+    assert!(app.has_preupdate_copy(), "the copy stays");
+    assert_eq!(
+        stamp(root).as_deref(),
+        Some(&*stamp_of(pidroid_runtime_version()))
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+fn pidroid_runtime_version() -> &'static str {
+    pidroid_core::agent::DURABLE_VERSION
+}
+
+async fn transcript(app: &App) -> Vec<(String, String)> {
+    app.with_agent(async |a| a.transcript().await.unwrap())
+        .await
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The 2.0.0 release fixture (G22) and the format inventory (G19).
+// ---------------------------------------------------------------------------------------------
+
+/// Copies `from` into `to`, recursively.
+/// Copies a tree with the modes PiDroid gives its data directory (0700 directories, 0600
+/// files): git keeps neither, and the key directory refuses group or other access.
+fn copy_tree(from: &Path, to: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dst = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &dst);
+        } else {
+            std::fs::copy(e.path(), &dst).unwrap();
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+/// Every file under `root`, relative.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.path().strip_prefix(root).unwrap().to_path_buf())
+        .collect()
+}
+
+fn fixture_data() -> PathBuf {
+    let data = Path::new(FIXTURE).join("data");
+    assert!(
+        data.is_dir(),
+        "no fixture at {}: {RECAPTURE}",
+        data.display()
+    );
+    data
+}
+
+/// The fixture's data directory, copied to a fresh temporary directory.
+fn fixture_copy() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    copy_tree(&fixture_data(), tmp.path());
+    tmp
+}
+
+/// The fixture holds no key but the test wrapper's: the key file is wrapped by `PlainKey` (a
+/// test wrapper, never the Keystore), `keys/` holds only it and the sealed file, and every
+/// stored credential is a test value.
+#[test]
+fn fixture_holds_no_key_but_test_wrapper() {
+    let data = fixture_data();
+    let mut keys: Vec<String> = std::fs::read_dir(data.join("keys"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["secret.key", "secrets.sealed"], "{RECAPTURE}");
+    let head = std::fs::read(data.join("keys/secret.key")).unwrap();
+    assert_eq!(
+        head[0],
+        pidroid_core::secrets::KEY_FILE_FORMAT,
+        "key file format: {RECAPTURE}"
+    );
+    assert_eq!(
+        head[1], 0,
+        "the key file is not PlainKey-wrapped: {RECAPTURE}"
+    );
+    for f in files_under(&data) {
+        let name = f.to_string_lossy().to_lowercase();
+        assert!(
+            !(name.ends_with(".jks") || name.ends_with(".keystore") || name.contains("private")),
+            "{name}: {RECAPTURE}"
+        );
+    }
+    let tmp = fixture_copy();
+    let dir = Arc::new(DataDir::open(tmp.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let secrets = SecretStore::open(dir.secrets_file(), test_cipher(tmp.path()), policy);
+    let names: Vec<String> = secrets
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|(b, _)| b.name)
+        .collect();
+    assert!(names.len() >= 3, "{names:?}: {RECAPTURE}");
+    for name in names {
+        let (_, credential) = secrets.credential_for_test(&name).unwrap().unwrap();
+        let values = match credential {
+            Credential::ApiKey { key } => vec![key.to_string()],
+            Credential::Oauth(o) => vec![o.access.to_string(), o.refresh.to_string()],
+        };
+        for v in values {
+            assert!(
+                v.starts_with("test"),
+                "{name} holds a non-test value: {RECAPTURE}"
+            );
+        }
+    }
+}
+
+/// A later build opens the 2.0.0 fixture: the agent starts (with no backup, since the
+/// fixture's stamp is this build's Durable until Durable changes, and with one after), and the
+/// conversation, grants (the `conversation` one too), servers, skill, extension, custom provider,
+/// surface and budget limits are all there.
+#[tokio::test]
+async fn release_fixture_opens() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let tmp = fixture_copy();
+    let root = tmp.path();
+    let app = App::new(AppConfig::new(
+        common::config_without_key(root, &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::Running,
+        "{RECAPTURE}"
+    );
+    let fixture_stamp: OpenedBy =
+        serde_json::from_slice(&std::fs::read(fixture_data().join("db").join(STAMP)).unwrap())
+            .unwrap();
+    assert_eq!(
+        backup::preupdate_copy(root).is_some(),
+        fixture_stamp.durable != pidroid_runtime_version(),
+        "a Durable change backs the fixture up"
+    );
+    let transcript = transcript(&app).await;
+    assert_eq!(
+        transcript.first().map(|(r, t)| (r.as_str(), t.as_str())),
+        Some(("user", FIXTURE_PROMPT)),
+        "{transcript:?}"
+    );
+    assert!(transcript.len() >= 2, "{transcript:?}");
+    let grants = app.grants().await.unwrap();
+    assert!(
+        grants.iter().any(|g| g.verb == "read"
+            && g.path == common::net(FIXTURE_GRANT_ORIGIN).as_str()
+            && g.scope == "always"),
+        "{grants:?}"
+    );
+    let conversations = app.watch_conversations().borrow().clone();
+    assert!(
+        grants.iter().any(|g| g.verb == "write"
+            && g.path == FIXTURE_CONVERSATION_PATH
+            && g.mode == "allow"
+            && g.scope == "conversation"
+            && g.conversation
+                .as_ref()
+                .is_some_and(|c| conversations.iter().any(|v| &v.id == c))),
+        "the conversation grant: {grants:?}; {RECAPTURE}"
+    );
+    let shown = app.mcp_servers().await.unwrap();
+    let signed_in = shown.iter().find(|s| s.name == FIXTURE_SIGN_IN);
+    assert!(
+        signed_in.is_some_and(|s| s.auth_kind == "oauth"
+            && s.has_token
+            && s.sign_in_need.is_none()
+            && s.auth_host.as_deref() == Some("auth.fixture.example.org")),
+        "the fixture's MCP sign-in: {signed_in:?}; {RECAPTURE}"
+    );
+    let servers: Vec<String> = shown.into_iter().map(|s| s.name).collect();
+    assert!(
+        servers.contains(&FIXTURE_MCP.to_string())
+            && servers.contains(&FIXTURE_ANYTYPE.to_string())
+            && servers.contains(&FIXTURE_SIGN_IN.to_string()),
+        "{servers:?}"
+    );
+    let skills = pidroid_core::skills::SkillRecord::open(&root.join("config")).unwrap();
+    let key: SkillKey = format!("user/{FIXTURE_SKILL}").parse().unwrap();
+    assert!(skills.has_review(&key), "{RECAPTURE}");
+    let extensions = app.extensions().await.unwrap();
+    assert!(
+        extensions
+            .iter()
+            .any(|e| e.name == FIXTURE_EXTENSION && e.active.is_some()),
+        "{extensions:?}"
+    );
+    let providers = app.providers().await.unwrap();
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.id == format!("custom-{FIXTURE_PROVIDER}")),
+        "{providers:?}"
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.id == "openai" && p.active_method.as_deref() == Some("chatgpt")),
+        "the sign-in credential: {RECAPTURE}"
+    );
+    let home = app.watch_home().borrow().clone();
+    assert_eq!(home.len(), 1, "{RECAPTURE}");
+    assert!(home[0].components_json.contains(FIXTURE_SURFACE_TEXT));
+    let budget = app.budget().await.unwrap();
+    assert_eq!(
+        (budget.limit_requests, budget.limit_bytes),
+        (Some(FIXTURE_LIMITS.0), Some(FIXTURE_LIMITS.1)),
+        "{RECAPTURE}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The export archive made by 2.0.0 restores in a later build: the conversation comes back.
+#[tokio::test]
+async fn export_archive_2_0_0_restores() {
+    let archive = Path::new(FIXTURE).join("export.age");
+    assert!(archive.is_file(), "{RECAPTURE}");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let summary = export::inspect_archive(&archive, FIXTURE_PASSPHRASE).unwrap();
+    assert!(
+        summary
+            .grants_restored
+            .iter()
+            .any(|g| g.verb == Verb::Read && g.path == common::net(FIXTURE_GRANT_ORIGIN)),
+        "{:?}",
+        summary.grants_restored
+    );
+    export::restore(
+        &root,
+        &archive,
+        FIXTURE_PASSPHRASE,
+        RestoreConfirm::Digest(summary.digest.clone()),
+    )
+    .unwrap();
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(HELLO)])]).await;
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    let transcript = agent.transcript().await.unwrap();
+    assert_eq!(
+        transcript.first().map(|(r, t)| (r.as_str(), t.as_str())),
+        Some(("user", FIXTURE_PROMPT)),
+        "{transcript:?}: {RECAPTURE}"
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The format inventory (`datadir.rs`, "Stored formats") pinned to the 2.0.0 fixture: each
+/// stored format's version in the fixture is this build's constant. A bump after the tag fails
+/// here instead of refusing a user's data.
+#[test]
+fn format_versions_pinned() {
+    let data = fixture_data();
+    let user_version = |p: &Path| -> i64 {
+        rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let json_field = |rel: &str, field: &str| -> Value {
+        let v: Value = serde_json::from_slice(&std::fs::read(data.join(rel)).unwrap())
+            .unwrap_or_else(|e| panic!("{rel}: {e}: {RECAPTURE}"));
+        v[field].clone()
+    };
+    let checks: Vec<(&str, Value, Value)> = vec![
+        (
+            "policy/policy.db",
+            json!(user_version(&data.join("policy/policy.db"))),
+            json!(pidroid_core::policy::SCHEMA_VERSION),
+        ),
+        (
+            "keys/secrets.sealed",
+            json_field("keys/secrets.sealed", "format"),
+            json!(pidroid_core::secrets::SECRETS_FORMAT),
+        ),
+        (
+            "keys/secret.key",
+            json!(std::fs::read(data.join("keys/secret.key")).unwrap()[0]),
+            json!(pidroid_core::secrets::KEY_FILE_FORMAT),
+        ),
+        (
+            "config/skills.json",
+            json_field("config/skills.json", "version"),
+            json!(pidroid_core::skills::RECORD_VERSION),
+        ),
+        (
+            "config/providers.json",
+            json_field("config/providers.json", "version"),
+            json!(pidroid_core::providers::custom::CONFIG_VERSION),
+        ),
+        (
+            "config/mcp.json",
+            json_field("config/mcp.json", "version"),
+            json!(pidroid_core::mcp::config::CONFIG_VERSION),
+        ),
+        (
+            "db/surfaces.db",
+            json!(user_version(&data.join("db/surfaces.db"))),
+            json!(pidroid_core::surfaces::SURFACES_VERSION),
+        ),
+        (
+            "export.age",
+            manifest(&Path::new(FIXTURE).join("export.age"), FIXTURE_PASSPHRASE)["format"].clone(),
+            json!(pidroid_core::export::FORMAT),
+        ),
+    ];
+    for (what, stored, constant) in checks {
+        assert_eq!(stored, constant, "{what}: {RECAPTURE}");
+    }
+    // The stamp has no number: its shape is its format.
+    let stamp: OpenedBy =
+        serde_json::from_slice(&std::fs::read(data.join("db").join(STAMP)).unwrap())
+            .unwrap_or_else(|e| panic!("db/{STAMP}: {e}: {RECAPTURE}"));
+    assert!(!stamp.durable.is_empty());
+}
+
+/// Captures the release fixture (F15, G22): drives an `App` on the mock model through one
+/// conversation with a tool call, then adds three grants (one of them a `conversation` grant), one MCP
+/// server and an Anytype entry,
+/// one skill, one installed extension, a custom provider with a key, a sign-in credential, a
+/// pinned surface and saved budget limits, and exports it. Run by
+/// `scripts/capture-datadir-fixture.sh`, which sets `PIDROID_FIXTURE_DIR` (the data
+/// directory to fill) and `PIDROID_FIXTURE_ARCHIVE` (the export to write).
+#[tokio::test]
+#[ignore = "captures the release fixture; run by scripts/capture-datadir-fixture.sh"]
+async fn capture_release_fixture() {
+    let root = PathBuf::from(std::env::var("PIDROID_FIXTURE_DIR").expect("PIDROID_FIXTURE_DIR"));
+    let archive =
+        PathBuf::from(std::env::var("PIDROID_FIXTURE_ARCHIVE").expect("PIDROID_FIXTURE_ARCHIVE"));
+    assert!(!root.exists(), "{} exists", root.display());
+    export::debug_set_work_factor(Some(10));
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_READ), script(HELLO), script(HELLO)],
+    )])
+    .await;
+    // Before any agent: the extension, the MCP servers, a sign-in credential.
+    let cfg = test_config(&root, &server.origin());
+    common::install(
+        &root,
+        &[pidroid_core::ext::read_draft(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"),
+        )
+        .unwrap()],
+    );
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let mut mcp = McpStore::open(&dir.config_dir()).unwrap();
+        mcp.save(
+            McpServer {
+                name: FIXTURE_MCP.into(),
+                url: Some("https://mcp.fixture.example.org/mcp".into()),
+                description: "The 2.0.0 fixture's server".into(),
+                on: false,
+                local_network: false,
+                read_only_auto: false,
+                pins: None,
+                auth: Some(McpAuth::for_header(None)),
+            },
+            None,
+        )
+        .unwrap();
+        let sign_in = McpServer {
+            name: FIXTURE_SIGN_IN.into(),
+            url: Some("https://mcp-signin.fixture.example.org/mcp".into()),
+            description: "The 2.0.0 fixture's sign-in server".into(),
+            on: false,
+            local_network: false,
+            read_only_auto: false,
+            pins: None,
+            auth: Some(McpAuth::OAuth {
+                client_id: Some("fixture-client".into()),
+            }),
+        };
+        mcp.save(sign_in.clone(), None).unwrap();
+        mcp.save(
+            McpServer {
+                name: FIXTURE_ANYTYPE.into(),
+                url: None,
+                description: pidroid_core::mcp::ANYTYPE_DESCRIPTION.into(),
+                on: false,
+                local_network: false,
+                read_only_auto: false,
+                pins: None,
+                auth: Some(McpAuth::Anytype {
+                    package: ANYTYPE_DEFAULT_PACKAGE.into(),
+                    tier: AnytypeTier::Small,
+                }),
+            },
+            None,
+        )
+        .unwrap();
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let secrets = SecretStore::open(dir.secrets_file(), cfg.cipher.clone(), policy);
+        secrets
+            .put_credential(
+                oauth_binding(builtin("openai").unwrap(), &CHATGPT),
+                Credential::Oauth(OAuthCredential {
+                    method: "chatgpt".into(),
+                    access: Zeroizing::new("test-fixture-access".into()),
+                    refresh: Zeroizing::new("test-fixture-refresh".into()),
+                    expires_ms: i64::MAX,
+                    account: None,
+                    scopes: None,
+                    meta: None,
+                }),
+            )
+            .unwrap();
+        // The sign-in server's MCP sign-in (Phase 5 Task 8), with its stored client.
+        secrets
+            .put_credential(
+                pidroid_core::mcp::config::binding(&sign_in).unwrap(),
+                Credential::Oauth(OAuthCredential {
+                    method: pidroid_core::mcp::oauth::MCP_OAUTH_METHOD.into(),
+                    access: Zeroizing::new("test-fixture-mcp-access".into()),
+                    refresh: Zeroizing::new("test-fixture-mcp-refresh".into()),
+                    expires_ms: i64::MAX,
+                    account: None,
+                    scopes: Some(vec!["mcp.read".into()]),
+                    meta: Some(
+                        pidroid_core::mcp::oauth::McpMeta {
+                            issuer: "https://auth.fixture.example.org".into(),
+                            token_endpoint: "https://auth.fixture.example.org/token".into(),
+                            client_id: "fixture-client".into(),
+                            registration: pidroid_core::mcp::oauth::Registration::Preset,
+                            redirect_uri: "http://127.0.0.1:41234/callback".into(),
+                            resource: "https://mcp-signin.fixture.example.org/mcp".into(),
+                            server_url: "https://mcp-signin.fixture.example.org/mcp".into(),
+                            shown_host: "auth.fixture.example.org".into(),
+                        }
+                        .to_map(),
+                    ),
+                }),
+            )
+            .unwrap();
+    }
+    let skill = root.join("vfs/files/skills").join(FIXTURE_SKILL);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!(
+            "---\nname: {FIXTURE_SKILL}\ndescription: The 2.0.0 fixture's skill.\n---\nSay hello.\n"
+        ),
+    )
+    .unwrap();
+
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    app.set_ui_visible(true);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let outcome = within("submit", app.submit(FIXTURE_PROMPT, "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let t = transcript(&app).await;
+    assert!(t.len() >= 2, "{t:?}");
+    app.with_agent(async |a| {
+        common::set_origin(
+            &a.grants(),
+            FIXTURE_GRANT_ORIGIN,
+            Mode::Allow,
+            GrantScope::Always,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let conversation = app.watch_conversations().borrow()[0].id.clone();
+    app.with_agent(async |a| {
+        a.grants().set(GrantSpec {
+            conversation: Some(conversation),
+            ..common::spec(
+                Verb::Write,
+                path::parse(FIXTURE_CONVERSATION_PATH).unwrap(),
+                Mode::Allow,
+                GrantScope::Conversation,
+            )
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    app.debug_approve_skill(&format!("user/{FIXTURE_SKILL}"))
+        .await
+        .unwrap();
+    app.save_custom_provider(
+        CustomProvider {
+            name: FIXTURE_PROVIDER.into(),
+            base_url: "https://llm.fixture.example.org/v1".into(),
+            local_network: false,
+            key: true,
+            models: vec![CustomModel {
+                id: "fixture-model".into(),
+                name: None,
+                context_window: None,
+                input: None,
+            }],
+        },
+        None,
+        Some(Zeroizing::new("test-fixture-custom-key".into())),
+    )
+    .await
+    .unwrap();
+    let components = json!([
+        {"id": "root", "component": "Column", "children": ["t"]},
+        {"id": "t", "component": "Text", "text": FIXTURE_SURFACE_TEXT},
+    ]);
+    app.pin_surface(UiSurfaceInput {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components_json: components.to_string(),
+        data_json: "{}".into(),
+        surface_key: "main".into(),
+        conversation_id: "1".into(),
+    })
+    .await
+    .unwrap();
+    app.set_budget_limits(Some(FIXTURE_LIMITS.0 as u64), Some(FIXTURE_LIMITS.1 as u64))
+        .await
+        .unwrap();
+    within("export", app.export(&archive, FIXTURE_PASSPHRASE))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    // The stamp a 2.0.0 install leaves.
+    assert_eq!(
+        stamp(&root).as_deref(),
+        Some(&*stamp_of(pidroid_runtime_version()))
+    );
+    drop(server);
+}

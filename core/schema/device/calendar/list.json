@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CalendarListResult",
+  "$comment": "/device/calendar list: the calendars the call covers, and how many others there are (P6). Rust writes notAllowed, and truncated and notes when Kotlin left them out (P10, preflight H1).",
+  "type": "object",
+  "properties": {
+    "calendars": { "type": "array", "items": { "$ref": "jmap-calendar.json" } },
+    "notAllowed": { "type": "integer", "minimum": 0 },
+    "truncated": { "type": "boolean" },
+    "notes": { "$ref": "../notes.json" }
+  },
+  "required": ["calendars", "notAllowed", "truncated", "notes"]
+}
