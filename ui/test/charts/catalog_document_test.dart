@@ -12,6 +12,8 @@ import 'package:pidroid/charts/charts_catalog.dart';
 const documentPath = '../runtime-js/src/builtins/a2ui/charts/catalog.json';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('the_bundled_asset_is_the_document', () async {
     // The asset is a symlink to the document; rootBundle must serve the document's own bytes.
     expect(

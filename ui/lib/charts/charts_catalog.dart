@@ -134,9 +134,15 @@ CatalogImplementation? _chartsCatalog;
 /// Loads the charts catalog from its asset, once. Call it (and await it) at startup, before a
 /// surface is shown. A missing or invalid asset throws.
 Future<void> loadChartsCatalog([AssetBundle? bundle]) async {
-  _chartsCatalog = chartsCatalogFrom(
+  installChartsCatalog(
     await (bundle ?? rootBundle).loadString(chartsCatalogAsset),
   );
+}
+
+/// Builds the charts catalog from its [document] and installs it as [chartsCatalog]. Tests use it
+/// to load the catalog without a binding (and so without an asset bundle).
+void installChartsCatalog(String document) {
+  _chartsCatalog = chartsCatalogFrom(document);
 }
 
 /// PiDroid's charts catalog, built from the document by [loadChartsCatalog].
