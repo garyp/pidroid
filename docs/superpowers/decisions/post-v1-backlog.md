@@ -188,3 +188,16 @@ third-party one can replace.
   secret that is a common word redacts unrelated text.
 - **Robolectric move (6e7e51a, 4111ef1):** the silent re-post (`fixSilentGroup`) and the `foreground()` wiring are
   proven only by the `ui` journeys; `keep_going_resumes` could move to Robolectric.
+
+## PR garyp/pidroid#111 review comments (owner, 2026-12-12)
+
+- **GitHub workflows:** add CI workflows like v1 had (see `.github/workflows` at tag `v1-final`).
+- **`core/pidroid-core` layout:** the folder structure is repetitive; reorganize it for clarity.
+- **`core/schema`:** test files and production files are mixed together; separate them.
+- **`egm-review/`:** move it under `docs/`.
+- **Vendored upstream material:** refresh the vendored tests, examples, sample extensions and agent docs to the
+  latest versions, matching the upstream versions PiDroid depends on.
+- **`scripts/` vs `runtime-js/scripts/`:** the root folder holds repo-wide shell tooling (build, test, emulator,
+  release); `runtime-js/scripts` holds the JS build's Node generators and parity checks. Decide whether to keep the split
+  (and document it) or merge them.
+- **`CLAUDE.md` → `AGENTS.md`:** switch the agent instructions file.
