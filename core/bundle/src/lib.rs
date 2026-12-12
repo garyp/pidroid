@@ -1,0 +1,272 @@
+//! PiDroid's JS build (Phase 7): a Rolldown build of the `runtime-js` tree, the ported esbuild plugins
+//! (`pidroid:*` modules, the codemode prelude) and the build checks, run on the phone (in the isolated
+//! converter) and on the host (cache prefill).
+//!
+//! Rolldown lives only in `libpidroid_convert.so` (Phase 7 Global Constraints), so everything that bundles
+//! sits behind the `build` feature, off by default. Without it this crate is the data model, which
+//! pidroid-core can share without linking Rolldown: [`Tree`] (the files of a build, with a tar form and a
+//! hash), [`BuildOutput`], [`BuildError`], [`StaticDerived`] and [`ROLLDOWN_VERSION`]. With it,
+//! [`build_agent`], [`build_node_module`] and [`derive_static`] are added. It must never depend on
+//! pidroid-core.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::{self, Read};
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+#[cfg(feature = "build")]
+mod build;
+#[cfg(feature = "build")]
+mod checks;
+#[cfg(feature = "build")]
+mod config;
+#[cfg(feature = "build")]
+mod plugins;
+#[cfg(feature = "build")]
+mod treefs;
+
+#[cfg(feature = "build")]
+pub use build::{build_agent, build_node_module, derive_static};
+
+/// The Rolldown version this crate builds with (`=1.5.0` in Cargo.toml).
+pub const ROLLDOWN_VERSION: &str = "1.5.0";
+
+/// The files of a build: `src/**`, `node_modules/**` and `build-config.json`, by relative `/`-separated path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tree {
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Tree {
+    /// Reads `src/**`, `node_modules/**`, `build-config.json` and the config's `extraFiles` under `root`. With `closure`, only the
+    /// `node_modules` files it lists are read (the device holds only the closure, R2); `src` and the config
+    /// are always read whole. Dot-entries directly under `node_modules` (`.bin`, `.package-lock.json`) are
+    /// skipped, and so are symlinks to directories; a symlink to a file is read as that file.
+    pub fn from_dir(root: &Path, closure: Option<&[String]>) -> io::Result<Tree> {
+        let wanted: Option<BTreeSet<&str>> =
+            closure.map(|c| c.iter().map(String::as_str).collect());
+        let mut files = BTreeMap::new();
+        let config = root.join("build-config.json");
+        if config.is_file() {
+            let text = std::fs::read(&config)?;
+            // Files outside `src` and `node_modules` that the sources import (`dist/skills.json`, written by
+            // build.mjs): listed by the config so the tree holds them until the imports go.
+            if let Some(extra) = serde_json::from_slice::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("extraFiles").cloned())
+            {
+                for path in extra
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str())
+                {
+                    if !relative_inside(path) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("build-config.json extraFiles: {path:?} is not a relative path inside the tree")));
+                    }
+                    let data = std::fs::read(root.join(path)).map_err(|e| {
+                        io::Error::new(e.kind(), format!("build-config.json extraFiles: cannot read {path}: {e} (run `npm run build` in runtime-js first)"))
+                    })?;
+                    files.insert(path.to_string(), data);
+                }
+            }
+            files.insert("build-config.json".to_string(), text);
+        }
+        for top in ["src", "node_modules"] {
+            let dir = root.join(top);
+            if dir.is_dir() {
+                walk(
+                    &dir,
+                    top,
+                    top == "node_modules",
+                    wanted.as_ref(),
+                    &mut files,
+                )?;
+            }
+        }
+        Ok(Tree { files })
+    }
+
+    /// Reads a tar written by [`Tree::to_tar`]: regular files only, with relative paths that stay inside
+    /// the tree.
+    pub fn from_tar(bytes: &[u8]) -> Result<Tree, BuildError> {
+        let mut files = BTreeMap::new();
+        let mut archive = tar::Archive::new(bytes);
+        let entries = archive
+            .entries()
+            .map_err(|e| BuildError::Other(format!("the tree archive is unreadable: {e}")))?;
+        for entry in entries {
+            let mut entry = entry
+                .map_err(|e| BuildError::Other(format!("the tree archive is unreadable: {e}")))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let path = entry
+                .path()
+                .map_err(|e| BuildError::Other(format!("the tree archive has a bad path: {e}")))?
+                .to_str()
+                .ok_or_else(|| {
+                    BuildError::Other("the tree archive has a path that is not UTF-8".into())
+                })?
+                .to_string();
+            if !relative_inside(&path) {
+                return Err(BuildError::Other(format!("the tree archive has the path {path:?}, which is not a relative path inside the tree")));
+            }
+            let mut data = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut data).map_err(|e| {
+                BuildError::Other(format!("the tree archive entry {path} is unreadable: {e}"))
+            })?;
+            if files.insert(path.clone(), data).is_some() {
+                return Err(BuildError::Other(format!(
+                    "the tree archive lists {path} twice"
+                )));
+            }
+        }
+        Ok(Tree { files })
+    }
+
+    /// A deterministic tar: entries sorted by path, mode 0644, zero mtime, uid and gid, no directory entries.
+    pub fn to_tar(&self) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in &self.files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_entry_type(tar::EntryType::Regular);
+            // `append_data` writes a GNU long-name entry for a path over 100 bytes; writing to a Vec
+            // does not fail.
+            builder
+                .append_data(&mut header, path, data.as_slice())
+                .expect("writing a tar entry to memory");
+        }
+        builder.into_inner().expect("finishing a tar in memory")
+    }
+}
+
+fn relative_inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+fn walk(
+    dir: &Path,
+    rel: &str,
+    in_modules: bool,
+    wanted: Option<&BTreeSet<&str>>,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().into_string().map_err(|n| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{n:?} is not a UTF-8 file name"),
+            )
+        })?;
+        // `node_modules/.bin` and the like: not importable code.
+        if in_modules && rel == "node_modules" && name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let child = format!("{rel}/{name}");
+        let meta = std::fs::metadata(&path)?;
+        if meta.is_dir() {
+            if !entry.file_type()?.is_symlink() {
+                walk(&path, &child, in_modules, wanted, files)?;
+            }
+        } else if meta.is_file()
+            && (!in_modules || wanted.is_none_or(|w| w.contains(child.as_str())))
+        {
+            files.insert(child, std::fs::read(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// SHA-256 over the files in path order, each as `path NUL len-le8 bytes`.
+pub fn tree_hash(t: &Tree) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for (path, data) in &t.files {
+        h.update(path.as_bytes());
+        h.update([0u8]);
+        h.update((data.len() as u64).to_le_bytes());
+        h.update(data);
+    }
+    h.finalize().into()
+}
+
+/// What a build of the agent produced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildOutput {
+    /// The entry's name, `agent.mjs`.
+    pub entry: String,
+    /// The entry's source. The brief's `BuildOutput` has no place for it (`chunks` lists only
+    /// `chunks/<name>-<hash>.mjs`), so it is this added field.
+    pub entry_source: Vec<u8>,
+    /// `(chunks/<name>-<hash>.mjs, source)`, sorted by name.
+    pub chunks: Vec<(String, Vec<u8>)>,
+    /// Every tree file the build read (modules and the `package.json` files the resolver consulted), sorted:
+    /// the closure the phone must hold (R2).
+    pub inputs: Vec<String>,
+}
+
+/// The facts the Rust side needs from the tree that do not come from bundling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StaticDerived {
+    /// `{ "<name>@<version>": { "<tool>": view } }` from each built-in's `pidroid.toolViews`.
+    pub tool_views: serde_json::Value,
+    /// `<package>@<version>` of the packages whose versions stamp the API (`stampedPackages`).
+    pub versions: Vec<String>,
+}
+
+/// Why a build failed. Every message is written to be read by the agent that edited the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// `importer` imports `path`, which is not in the tree.
+    Missing {
+        path: String,
+        importer: String,
+    },
+    /// A specifier that cannot be resolved, or a `pidroid:*` import that is not allowed.
+    Resolve(String),
+    /// A syntax error at `file:line:col` (both 1-based).
+    Parse {
+        file: String,
+        line: usize,
+        col: usize,
+        msg: String,
+    },
+    /// Code that must stay out of the bundle is in it, or an import outside what an installed extension may use.
+    Banned(String),
+    /// The codemode prelude is in an output.
+    Prelude(String),
+    /// A package file the build needs is not in the closure shipped with the app.
+    NotInApk(String),
+    Other(String),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BuildError::Missing { path, importer } => write!(f, "{importer} imports {path}, which is not in the tree"),
+            BuildError::Resolve(m) | BuildError::Banned(m) | BuildError::Prelude(m) | BuildError::Other(m) => f.write_str(m),
+            BuildError::Parse { file, line, col, msg } => write!(f, "{file}:{line}:{col}: {msg}"),
+            BuildError::NotInApk(p) => write!(
+                f,
+                "{p} is not in this app's installed packages (only the files the built-in bundle uses are shipped); import something else"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
