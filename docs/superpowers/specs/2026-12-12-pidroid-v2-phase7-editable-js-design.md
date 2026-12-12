@@ -1,6 +1,6 @@
 # PiDroid v2 Phase 7: editing PiDroid's own JS on the phone (design)
 
-Status: draft for the owner, 2026-12-12. Numbering per `docs/superpowers/decisions/v2-list.md` (second pass).
+Status: for owner approval, 2026-12-12. Numbering per `docs/superpowers/decisions/v2-list.md` (second pass).
 
 ## Intent
 
@@ -27,7 +27,7 @@ through a pull request.
    - **Upgrading npm packages** (Pi Durable, pi-ai and the rest): a later phase, with npm resolution on the phone. The
      owner leans to Deno's `deno_npm`.
    - **Extension surfaces:** Phase 8.
-   - **The signed trusted side:** Phase 9. Its decisions are recorded at the end of this document.
+   - **The signed trusted side:** Phase 10. Its decisions are recorded at the end of this document.
 
 ## What exists today (recon 2026-12-12)
 
@@ -55,6 +55,11 @@ through a pull request.
 - **GitHub.** Nothing talks to it yet. Egress already injects sealed secrets bound to origins (`egress/secrets.rs`).
 
 ## Design
+
+**Prefilled cache (owner, 2026-12-12).** The APK build runs the same Rolldown build and the same QuickJS
+compilation on the APK's own source, and ships the result as the bytecode cache's first entry, keyed exactly as in
+A4. It is one loading path with a warm cache: only edits pay the on-phone build. The tests build the base on the
+phone's path on every run, so that path stays exercised.
 
 ### A. The source tree and the build
 
@@ -199,7 +204,7 @@ A restored overlay becomes active only if its base matches the installed APK; ot
 - The cache's eviction policy (keep the current and previous builds).
 - The exact smoke suite and its mock answers.
 
-## Decided for Phase 9 (the trusted side), recorded here so they are not lost
+## Decided for Phase 10 (the trusted side), recorded here so they are not lost
 
 - **The two-actor split.** The untrusted actor is the Durable harness, extensions and model output. The trusted actor
   is a separate JS process holding the permission logic. A thin Rust kernel sits underneath.

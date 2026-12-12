@@ -93,3 +93,25 @@ every phase after 6b.
 | 18 | Projects | 17 / 15 |
 
 Interactive charts are being built now as background work (design `../specs/2026-12-11-pidroid-v2-interactive-charts-design.md`).
+
+## Third pass (owner, 2026-12-12)
+
+The editable-JS phase was split: Phase 7 edits PiDroid's own JS; upgrading npm packages (Pi Durable, pi-ai and the
+rest, with npm resolution on the phone; the owner leans to Deno's `deno_npm`) is its own phase. This replaces the
+second-pass table from Phase 9 on.
+
+| New | Phase |
+|-----|-------|
+| 7 | Editing PiDroid's own JS on the phone (design `../specs/2026-12-12-pidroid-v2-phase7-editable-js-design.md`) |
+| 8 | Extension surfaces and UI slots |
+| 9 | Upgrading npm packages on the phone |
+| 10 | The signed trusted side |
+| 11 | Conversation profiles |
+| 12 | Conversation tree |
+| 13 | Sub-agents |
+| 14 | Per-message actions |
+| 15 | Scheduling tool |
+| 16 | UI design review |
+| 17 | A surface pane per conversation |
+| 18 | Binary files |
+| 19 | Projects |
