@@ -42,9 +42,13 @@ The owner wants sliders that change the math behind a curve, **with no agent tur
 
    Its limits: a formula holds at most 200 characters; evaluation runs in bounded time and never loops; a result that
    is not a number becomes a gap in the curve, never an error that breaks the surface.
-3. `Chart` kinds: line, area (a line with a fill) and scatter, plus bar for data the agent supplies. Pie and radar
-   are later additions (about half a day each). At most 4 series and 500 points per series.
-   Axes scale automatically, and the agent may set `yMin`/`yMax`. No log axes in v1.
+3. `Chart` kinds: every `fl_chart` type (owner, 2026-12-12): line, area (a line with a fill), scatter, bar, pie, radar,
+   candlestick and gauge. Formula-driven `sample` fits line, area, scatter and bar; pie, radar, candlestick and gauge
+   take data the agent supplies, which may be bound to the data model so sliders still work. A type that costs clearly
+   more than about half a day is deferred. At most 4 series and 500 points per series. Axes scale automatically, and
+   the agent may set `yMin`/`yMax`. Log axes (owner, 2026-12-12): `xScale`/`yScale` is `linear` (default) or `log` on
+   the axis kinds; `fl_chart` has no log axis, so the chart plots log10 of the values, draws ticks at powers of 10
+   labelled with the original values, and shows a value of 0 or less as a gap, which the table says.
 4. Accessibility: a required `description`, an expandable table of the sampled values, and our own `Semantics`
    summary, because `fl_chart` has no chart semantics.
 5. A pinned chart keeps whatever its pinned surface already keeps; no new behaviour. The agent sees slider values only
@@ -58,7 +62,7 @@ The owner wants sliders that change the math behind a curve, **with no agent tur
 
 ## Non-goals
 
-Agent functions, log axes, pie and other chart kinds, animation, exporting a chart as an image.
+Agent functions, animation, exporting a chart as an image.
 
 ## Size
 
