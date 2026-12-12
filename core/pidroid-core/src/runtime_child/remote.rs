@@ -56,7 +56,7 @@ pub fn remote_wall(slice: Duration) -> Duration {
 }
 
 /// Why a runtime could not start in a child.
-const NO_CHILD: &str = "the runtime child could not start";
+pub(crate) const NO_CHILD: &str = "the runtime child could not start";
 /// Most bytes of an error text the core sends the child.
 const MAX_ERROR_BYTES: usize = 32 << 10;
 /// Most bytes of a module or export name the core sends the child (it must fit a header).

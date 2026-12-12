@@ -75,7 +75,7 @@ pub fn decode(out: Vec<u8>, max_out: usize) -> Result<Text, ConvertError> {
 /// The model's message for a conversion that gave no text.
 pub fn message(e: &ConvertError) -> &'static str {
     match e {
-        ConvertError::Timeout | ConvertError::Crashed(_) => TOO_COMPLEX,
+        ConvertError::Timeout | ConvertError::Crashed(_) | ConvertError::Panicked(_) => TOO_COMPLEX,
         ConvertError::Failed(_) => NOT_CONVERTED,
         ConvertError::Busy => crate::convert::BUSY,
     }

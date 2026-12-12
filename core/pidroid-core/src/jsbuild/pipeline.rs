@@ -92,6 +92,30 @@ impl From<BundleError> for PipelineError {
     }
 }
 
+/// Why a [`BundleCompiler`] gave no bytecode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompileError {
+    /// The compiler read the sources and refused them (a syntax error, a limit): the same
+    /// sources give the same answer.
+    Rejected(String),
+    /// The compile did not run to an answer: the child did not start, died (the low-memory
+    /// killer) or passed its wall. The same sources may compile when asked again.
+    Unavailable(String),
+}
+
+/// What a runtime's error means for a compile: only the JavaScript engine's own error is the
+/// sources' fault. A child that did not start (a `Js` error that says so), a dead or silent one
+/// ([`RuntimeError::Poisoned`]) and a spent budget are not.
+pub fn compile_error(e: RuntimeError) -> CompileError {
+    match e {
+        RuntimeError::Js(m) if m.starts_with(crate::runtime_child::NO_CHILD) => {
+            CompileError::Unavailable(m)
+        }
+        RuntimeError::Js(m) => CompileError::Rejected(m),
+        other => CompileError::Unavailable(other.to_string()),
+    }
+}
+
 /// Compiles the build's sources to QuickJS bytecode, in a process that is not the core.
 #[async_trait::async_trait]
 pub trait BundleCompiler: Send + Sync {
@@ -101,7 +125,7 @@ pub trait BundleCompiler: Send + Sync {
         &self,
         entry: &str,
         chunks: &[(String, String)],
-    ) -> Result<Vec<(String, Vec<u8>)>, String>;
+    ) -> Result<Vec<(String, Vec<u8>)>, CompileError>;
 }
 
 /// A [`BundleCompiler`] that starts one runtime of `factory` (a child process, on a phone), asks
@@ -118,20 +142,17 @@ impl BundleCompiler for RuntimeCompiler {
         &self,
         entry: &str,
         chunks: &[(String, String)],
-    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+    ) -> Result<Vec<(String, Vec<u8>)>, CompileError> {
         let (factory, limits) = (self.factory.clone(), self.limits);
         let rt = tokio::task::spawn_blocking(move || {
             factory.spawn(limits, HostTable::new(), Arc::new(NoModules))
         })
         .await
-        .map_err(|e| format!("starting the compiler failed: {e}"))?
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| CompileError::Unavailable(format!("starting the compiler failed: {e}")))?
+        .map_err(compile_error)?;
         let out = rt.compile_bundle(entry, chunks).await;
         rt.shutdown().await;
-        out.map_err(|e| match e {
-            RuntimeError::Js(m) => m,
-            other => other.to_string(),
-        })
+        out.map_err(compile_error)
     }
 }
 
@@ -228,7 +249,10 @@ pub async fn load_effective(
         .compiler
         .compile(&entry, &chunks)
         .await
-        .map_err(PipelineError::Compile)?;
+        .map_err(|e| match e {
+            CompileError::Rejected(m) => PipelineError::Compile(m),
+            CompileError::Unavailable(m) => PipelineError::Unavailable(format!("the compile did not finish ({m})")),
+        })?;
     // The compile answers `agent` first, then the chunks as asked (the core checked that on the
     // way in; this keeps the pipeline honest about its own shape).
     let names_ok = compiled.len() == chunks.len() + 1
@@ -359,7 +383,7 @@ mod tests {
     /// what was compiled without an engine.
     struct Labelling {
         calls: AtomicUsize,
-        fail: Option<String>,
+        fail: Option<CompileError>,
     }
 
     #[async_trait::async_trait]
@@ -368,7 +392,7 @@ mod tests {
             &self,
             entry: &str,
             chunks: &[(String, String)],
-        ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        ) -> Result<Vec<(String, Vec<u8>)>, CompileError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if let Some(f) = &self.fail {
                 return Err(f.clone());
@@ -407,13 +431,13 @@ mod tests {
 
     fn rig_with(
         result: impl Fn() -> Result<BuildOutput, BundleError> + Send + 'static,
-        compile_fail: Option<&str>,
+        compile_fail: Option<CompileError>,
     ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let converter = Counting::new(result);
         let compiler = Arc::new(Labelling {
             calls: AtomicUsize::new(0),
-            fail: compile_fail.map(str::to_string),
+            fail: compile_fail,
         });
         let env = PipelineEnv {
             converter: converter.clone(),
@@ -512,7 +536,7 @@ mod tests {
         assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 0);
         assert!(r.env.cache.get(&r.env.key(&tree("x"))).is_none());
         // A compile failure is the compiler's text, and not retryable either.
-        let r = rig_with(|| Ok(small_build()), Some("compiling agent: SyntaxError: unexpected token"));
+        let r = rig_with(|| Ok(small_build()), Some(CompileError::Rejected("compiling agent: SyntaxError: unexpected token".into())));
         let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
         assert_eq!(
             err,
@@ -566,7 +590,7 @@ mod tests {
             let err = Fails(e).bundle(b"tar", Duration::from_secs(1)).unwrap_err();
             PipelineError::from(err)
         };
-        let panicked = map(ConvertError::Crashed(
+        let panicked = map(ConvertError::Panicked(
             "exit status: 101: thread 'main' panicked at rolldown/src/x.rs:1".into(),
         ));
         assert!(matches!(panicked, PipelineError::Build(_)), "{panicked:?}");
@@ -585,6 +609,65 @@ mod tests {
         }
         assert!(map(ConvertError::Timeout).retryable());
         assert!(map(ConvertError::Busy).retryable());
+        // Android: a panic its JNI entry caught arrives as the service's plain `Failed` (a
+        // refusal); a dead service is `Crashed` (retryable); the bridge's own upcall error is
+        // not the tree's fault.
+        let caught = map(ConvertError::Failed("convert failed: panicked at rolldown".into()));
+        assert!(matches!(caught, PipelineError::Build(_)) && !caught.retryable(), "{caught:?}");
+        let dead = map(ConvertError::Crashed("call: android.os.DeadObjectException".into()));
+        assert_eq!(dead, PipelineError::ConverterKilled);
+        let upcall = map(ConvertError::Failed("convert: JNI call failed".into()));
+        assert!(upcall.retryable(), "{upcall:?}");
+    }
+
+    /// The real child runner reports Rust's panic exit status as `Panicked`, from the exit code
+    /// and not the message, and any other exit as a crash.
+    #[cfg(unix)]
+    #[test]
+    fn child_runner_classifies_exit_codes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = |code: i32| {
+            let exe = dir.path().join(format!("exit{code}"));
+            std::fs::write(&exe, format!("#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::convert::ChildRunner::new(exe)
+                .bundle(b"tar", Duration::from_secs(10))
+                .unwrap_err()
+        };
+        let panicked = PipelineError::from(run(101));
+        assert!(matches!(panicked, PipelineError::Build(_)) && !panicked.retryable(), "{panicked:?}");
+        assert_eq!(PipelineError::from(run(137)), PipelineError::ConverterKilled);
+        assert_eq!(PipelineError::from(run(1)), PipelineError::ConverterKilled);
+    }
+
+    /// A compile child that did not start, died or passed its wall is retryable; only the
+    /// engine's own error is the sources' fault.
+    #[test]
+    fn compile_child_failures_are_retryable() {
+        use pidroid_runtime::runtime::RuntimeError;
+        let no_child = format!("{}: spawn failed", crate::runtime_child::NO_CHILD);
+        for e in [
+            RuntimeError::Js(no_child),
+            RuntimeError::Poisoned,
+            RuntimeError::HeapExhausted,
+            RuntimeError::CpuBudgetExceeded,
+        ] {
+            let c = compile_error(e.clone());
+            assert!(matches!(c, CompileError::Unavailable(_)), "{e:?}");
+        }
+        assert_eq!(
+            compile_error(RuntimeError::Js("SyntaxError: x".into())),
+            CompileError::Rejected("SyntaxError: x".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn compile_unavailable_is_retryable_and_rejected_is_not() {
+        let r = rig_with(|| Ok(small_build()), Some(CompileError::Unavailable("the child died".into())));
+        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        assert!(matches!(err, PipelineError::Unavailable(_)), "{err:?}");
+        assert!(err.retryable());
     }
 
     #[tokio::test]

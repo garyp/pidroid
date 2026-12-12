@@ -232,7 +232,7 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
         Err(e) => {
             let failure = match &e {
                 ConvertError::Timeout => "timeout",
-                ConvertError::Crashed(_) => "crashed",
+                ConvertError::Crashed(_) | ConvertError::Panicked(_) => "crashed",
                 ConvertError::Failed(_) => "failed",
                 ConvertError::Busy => "busy",
             };

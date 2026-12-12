@@ -50,6 +50,9 @@ pub enum ConvertError {
     Timeout,
     /// The converter died (a signal, running out of memory, the service process gone).
     Crashed(String),
+    /// The converter panicked (Rust's exit status 101 on a child, or a panic its JNI entry turned
+    /// into an error on Android): it fails the same way on the same input.
+    Panicked(String),
     /// The converter could not be run or reported an error.
     Failed(String),
     /// An earlier call held the converter until the deadline (Android's `ConvertClient` runs one
@@ -65,6 +68,7 @@ impl std::fmt::Display for ConvertError {
         match self {
             Self::Timeout => write!(f, "timed out"),
             Self::Crashed(e) => write!(f, "crashed: {e}"),
+            Self::Panicked(e) => write!(f, "panicked: {e}"),
             Self::Failed(e) => write!(f, "failed: {e}"),
             Self::Busy => write!(f, "waited for an earlier conversion"),
         }
@@ -131,11 +135,12 @@ pub trait Converter: Send + Sync {
             .map_err(|e| {
                 log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
                 match e {
-                    // A panic (exit 101) is the build tool failing on this very tree: asking
-                    // again gives the same answer, so it is a refusal, not a kill. A signal or
-                    // another exit (the allocator aborting under the cap, the low-memory killer)
-                    // may not repeat.
-                    ConvertError::Crashed(m) if m.starts_with(PANIC_EXIT) => {
+                    // A panic is the build tool failing on this very tree: asking again gives
+                    // the same answer, so it is a refusal, not a kill. A signal or another exit
+                    // (the allocator aborting under the cap, the low-memory killer) may not
+                    // repeat. On a child the exit code says so; on Android the JNI entry
+                    // catches the panic and throws, which arrives as `Failed` (a refusal).
+                    ConvertError::Panicked(m) => {
                         BundleError::Refused(format!(
                             "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
                         ))
@@ -145,7 +150,7 @@ pub trait Converter: Send + Sync {
                     ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
                     // The converter could not run at all: not the tree's fault.
                     ConvertError::Failed(m)
-                        if [CANNOT_START, "wait: ", "no converter"]
+                        if [CANNOT_START, "wait: ", "no converter", BRIDGE_ERROR]
                             .iter()
                             .any(|p| m.starts_with(p)) =>
                     {
@@ -163,8 +168,14 @@ pub trait Converter: Send + Sync {
     }
 }
 
-/// How a [`ConvertError::Crashed`] begins when the converter exited with Rust's panic status (101).
-const PANIC_EXIT: &str = "exit status: 101";
+/// The exit status of a Rust panic: a converter child that exits with it is [`ConvertError::Panicked`].
+const PANIC_EXIT_CODE: i32 = 101;
+
+/// How a [`ConvertError::Failed`] begins when the Android bridge's own call into the service
+/// failed (not the converter): not the tree's fault. A panic inside the Android converter is
+/// caught by its JNI entry and thrown as a `RuntimeException`, which the service reports as a
+/// plain `Failed` (a refusal, as on a child); an abort is a dead service, `Crashed`.
+const BRIDGE_ERROR: &str = "convert: ";
 
 /// How a [`ConvertError::Failed`] begins when the converter could not be started at all.
 const CANNOT_START: &str = "cannot start ";
@@ -309,6 +320,8 @@ impl Converter for ChildRunner {
                 // panic, 101, an allocation that failed under the cap) is a crash.
                 return Err(if matches!(status.code(), Some(2 | 3)) {
                     ConvertError::Failed(msg)
+                } else if status.code() == Some(PANIC_EXIT_CODE) {
+                    ConvertError::Panicked(msg)
                 } else {
                     ConvertError::Crashed(msg)
                 });

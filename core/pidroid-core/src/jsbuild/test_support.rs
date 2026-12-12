@@ -99,7 +99,7 @@ impl super::BundleCompiler for MemoCompiler {
         &self,
         entry: &str,
         chunks: &[(String, String)],
-    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+    ) -> Result<Vec<(String, Vec<u8>)>, super::CompileError> {
         use sha2::{Digest, Sha256};
         use std::collections::HashMap;
         use std::sync::Mutex;
@@ -121,7 +121,8 @@ impl super::BundleCompiler for MemoCompiler {
             pidroid_runtime::runtime::compile_modules(&entry, &chunks)
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| super::CompileError::Unavailable(e.to_string()))?
+        .map_err(super::CompileError::Rejected)?;
         memo.lock().unwrap().insert(key, done.clone());
         Ok(done)
     }
@@ -133,11 +134,23 @@ impl super::BundleCompiler for MemoCompiler {
 /// [`ChildRunner`](crate::convert::ChildRunner).
 pub struct BaseConverter {
     pub calls: std::sync::atomic::AtomicUsize,
+    /// How many of the next asks fail as `Unavailable` (a converter that could not answer).
+    pub fail_first: std::sync::atomic::AtomicUsize,
 }
 
 impl BaseConverter {
     pub fn new() -> Self {
-        Self { calls: std::sync::atomic::AtomicUsize::new(0) }
+        Self {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_first: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// A converter whose first `n` asks fail as `Unavailable`.
+    pub fn failing_first(n: usize) -> Self {
+        let c = Self::new();
+        c.fail_first.store(n, std::sync::atomic::Ordering::SeqCst);
+        c
     }
 }
 
@@ -165,7 +178,15 @@ impl crate::convert::Converter for BaseConverter {
         _: &[u8],
         _: std::time::Duration,
     ) -> Result<BuildOutput, crate::convert::BundleError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        if self
+            .fail_first
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(crate::convert::BundleError::Unavailable("timed out".into()));
+        }
         base_build().cloned().ok_or_else(|| {
             crate::convert::BundleError::Unavailable("the base tree cannot be built here".into())
         })

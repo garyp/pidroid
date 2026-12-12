@@ -366,10 +366,10 @@ pub fn js_build_status(sink: StreamSink<UiJsBuildStatus>) -> Result<(), UiError>
 }
 
 /// Tries the load of PiDroid's JavaScript again after a `Failed` one the status called
-/// retryable; the status after. Does nothing harmful while it is not failed.
+/// retryable; the status after. While the app is not `Failed` it changes nothing.
 pub async fn retry_js_build() -> Result<UiStatus, UiError> {
     run(|app| async move {
-        let status = app.app_opened().await;
+        let status = app.retry_boot().await;
         Ok(status_of(&app, &status))
     })
     .await
