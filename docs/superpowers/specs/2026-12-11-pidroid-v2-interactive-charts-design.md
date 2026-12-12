@@ -1,6 +1,6 @@
 # PiDroid v2: interactive charts (short design)
 
-Status: proposed 2026-12-11, background work alongside Phase 7. Research with citations:
+Status: approved by the owner 2026-12-12 ("Start with charts"); background work alongside Phase 7. Research with citations:
 the controller's research notes (summarised here; upstream sources are named inline).
 
 ## Intent
@@ -42,7 +42,8 @@ The owner wants sliders that change the math behind a curve, **with no agent tur
 
    Its limits: a formula holds at most 200 characters; evaluation runs in bounded time and never loops; a result that
    is not a number becomes a gap in the curve, never an error that breaks the surface.
-3. `Chart` kinds: line and scatter, plus bar for data the agent supplies. At most 4 series and 500 points per series.
+3. `Chart` kinds: line, area (a line with a fill) and scatter, plus bar for data the agent supplies. Pie and radar
+   are later additions (about half a day each). At most 4 series and 500 points per series.
    Axes scale automatically, and the agent may set `yMin`/`yMax`. No log axes in v1.
 4. Accessibility: a required `description`, an expandable table of the sampled values, and our own `Semantics`
    summary, because `fl_chart` has no chart semantics.
