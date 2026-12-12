@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pidroid.dev/a2ui/v1_0/catalogs/charts/catalog.json",
+  "catalogId": "https://pidroid.dev/a2ui/v1_0/catalogs/charts/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "PiDroid Charts Catalog",
+  "description": "Charts that follow data-bound formulas: the Chart component and the evaluate and sample functions.",
+  "instructions": "Charts draw points; formulas make them. A Slider bound to a data path changes a chart that reads that path, in the app, with no turn for you: put the slider's value in the data model, bind it into sample() or evaluate(), and the curve and the readout follow the user's finger.\n\n## Chart\nGive every Chart a description (what it shows, in a sentence): it is what a screen reader says, and the chart has a table of its values under it. At most 4 series, 500 points per series (12 slices in a pie, 3 to 12 axes in a radar); more is cut. A value that is not a number (null, or a formula's division by zero) is a gap. series is a list of {label, points}; points by kind:\n- line, area, scatter: [[x, y], ...]. Usually points: sample(...). area is a line with a fill.\n- bar: [[category, y], ...]; categories are text or numbers, in first-seen order, and series are grouped side by side.\n- pie: the first series only, [[label, value], ...].\n- radar: [[axis label, value], ...]; the axes come from the first series, the other series follow them by position.\n- candlestick: the first series only, [[x, open, high, low, close], ...].\n- gauge: the first series only, [[value]], on the scale yMin to yMax (default 0 to 100).\nAxes scale themselves; set yMin or yMax to fix an end. xScale and yScale are linear (default) or log (line, area and scatter: both axes; bar and candlestick: yScale). A log axis draws ticks at powers of ten, and a value of 0 or less is a gap.\n\n## Formulas\nevaluate and sample take a formula of at most 200 characters: numbers, names, + - * / ^, unary minus, parentheses, the constants pi and e, sin cos tan asin acos atan sqrt abs ln log exp min max floor ceil round (log is base 10), rad() and deg() (angles are radians), and if(a < b, then, else) with one comparison (< <= > >= == !=). Names come from vars; sample also gives x. An error in the formula (an unknown name, a syntax error) comes back to you as a ui_error; a result that is not a number is a gap.",
+  "components": {
+    "Chart": {
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Chart"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "line",
+            "area",
+            "scatter",
+            "bar",
+            "pie",
+            "radar",
+            "candlestick",
+            "gauge"
+          ],
+          "description": "The chart type."
+        },
+        "series": {
+          "$ref": "common_types.json#/$defs/DynamicValue",
+          "description": "A list of {label, points}; points depend on kind (see Chart above). Use sample(...) for a formula's points."
+        },
+        "description": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "What the chart shows, in one sentence. Required."
+        },
+        "xLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The x axis name."
+        },
+        "yLabel": {
+          "$ref": "common_types.json#/$defs/DynamicString",
+          "description": "The y axis name."
+        },
+        "xScale": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "log"
+          ],
+          "default": "linear",
+          "description": "linear or log."
+        },
+        "yScale": {
+          "type": "string",
+          "enum": [
+            "linear",
+            "log"
+          ],
+          "default": "linear",
+          "description": "linear or log."
+        },
+        "yMin": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Fixes the bottom of the y axis (the start of a gauge's scale)."
+        },
+        "yMax": {
+          "$ref": "common_types.json#/$defs/DynamicNumber",
+          "description": "Fixes the top of the y axis (the end of a gauge's scale)."
+        },
+        "height": {
+          "type": "number",
+          "description": "Height in pixels (80 to 600). Default 240."
+        }
+      },
+      "required": [
+        "component",
+        "kind",
+        "series",
+        "description"
+      ]
+    }
+  },
+  "functions": {
+    "evaluate": {
+      "type": "object",
+      "description": "The value of a formula, such as evaluate(\"a*sin(b)\", {a: $/a, b: $/b}). A result that is not a number is no value.",
+      "returnType": "number",
+      "properties": {
+        "@call": {
+          "const": "evaluate"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "The formula."
+            },
+            "vars": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "common_types.json#/$defs/DynamicNumber"
+              },
+              "description": "The numbers the formula names, usually bound to the data model."
+            }
+          },
+          "required": [
+            "expr"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    },
+    "sample": {
+      "type": "object",
+      "description": "Points [[x, y], ...] of a formula in x, for count values of x from from to to. The points of a line, area, scatter or bar series.",
+      "returnType": "array",
+      "properties": {
+        "@call": {
+          "const": "sample"
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "The formula in x."
+            },
+            "vars": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "common_types.json#/$defs/DynamicNumber"
+              },
+              "description": "The other numbers the formula names (not x), usually bound to the data model."
+            },
+            "from": {
+              "type": "number",
+              "description": "The first x."
+            },
+            "to": {
+              "type": "number",
+              "description": "The last x."
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 500,
+              "description": "How many points, 2 to 500."
+            }
+          },
+          "required": [
+            "expr",
+            "from",
+            "to",
+            "count"
+          ],
+          "unevaluatedProperties": false
+        }
+      },
+      "required": [
+        "@call",
+        "args"
+      ]
+    }
+  },
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Chart"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "component"
+      }
+    },
+    "anyFunction": {
+      "oneOf": [
+        {
+          "$ref": "#/functions/evaluate"
+        },
+        {
+          "$ref": "#/functions/sample"
+        }
+      ]
+    }
+  }
+}

@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
 import '../catalog.dart';
+import '../charts/charts_catalog.dart';
 import '../conversation/model_picker.dart' show withModelPick;
 import '../safe_markdown.dart';
 import '../src/rust/ui/api.dart' show UiError;
@@ -211,6 +212,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     _broken = false;
     _deleted = false;
     _model = null;
+    _sentExpressionErrors.clear();
     final stored = widget.surface;
     final services = _services!;
     _processor = MessageProcessor<ComponentImplementation>(
@@ -220,6 +222,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
           gateway: services.gateway,
           locale: _locale,
         ),
+        chartsCatalog(),
       ],
       // A stored surface is whole, so every graph check applies: a missing root, a
       // reference to no component, a cycle or an over-deep chain is an error. Wire messages
@@ -276,7 +279,21 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     if (kDebugMode) {
       debugPrint('PidroidUi surface $_name error: ${e.code}: ${e.message}');
     }
+    // A formula or function call the agent wrote that cannot run (a chart's `sample`) is the
+    // agent's to fix: send each distinct message once, so a slider drag does not repeat it, and
+    // at most [_maxExpressionErrors] per load, so an edited formula does not send one per change.
+    if (widget.forwardErrors &&
+        e.code == 'EXPRESSION_ERROR' &&
+        _sentExpressionErrors.length < _maxExpressionErrors &&
+        _sentExpressionErrors.add(e.message)) {
+      _outbound(ErrorMessage(version: '1.0', error: e));
+    }
   }
+
+  static const _maxExpressionErrors = 3;
+
+  /// The expression errors already sent to the agent for this load.
+  final _sentExpressionErrors = <String>{};
 
   /// Sends [message] to the agent when it is an action, or a renderer error with
   /// [SurfaceView.forwardErrors]; logs anything else in debug builds.

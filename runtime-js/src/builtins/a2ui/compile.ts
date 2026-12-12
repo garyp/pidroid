@@ -10,6 +10,7 @@ import { A2uiGenerator, CatalogConfig, InMemoryCatalogProvider } from "@a2ui/age
 import type { A2uiRequestProcessor, AgentToRendererMessage, RendererState } from "@a2ui/agent";
 // Written by `npm run build` (build.mjs), before the bundle that imports it (plan 1d, P8 order); run the build first.
 import catalogDocument from "../../../dist/a2ui-catalog.json";
+import { chartsDocument } from "./charts.ts";
 import { utf8Length } from "../../ui-feed.ts";
 
 /**
@@ -37,9 +38,50 @@ export function capErrorText(text: string): string {
   return text.slice(0, end) + CUT_MARKER;
 }
 
-/** The PiDroid catalog, loaded from its JSON document. */
+/** The PiDroid basic catalog, loaded from its JSON document. */
 export function runtimeCatalog(): CatalogConfig {
   return new CatalogConfig(new InMemoryCatalogProvider(catalogDocument as Record<string, unknown>).load());
+}
+
+/** The PiDroid charts catalog (charts.ts), loaded from its JSON document. */
+export function runtimeChartsCatalog(): CatalogConfig {
+  return new CatalogConfig(new InMemoryCatalogProvider(chartsDocument()).load());
+}
+
+/** Both catalogs, basic first: the first is the surface's default (see `normalizeCatalogs`). */
+export function runtimeCatalogs(): CatalogConfig[] {
+  return [runtimeCatalog(), runtimeChartsCatalog()];
+}
+
+/**
+ * Express with several catalogs names no catalog on `createSurface` and puts `@catalogId` on every component and
+ * `catalogId` on every function call (`@a2ui/agent` express `compiler.js`, `surfaceCatalogId`). PiDroid keeps one
+ * default catalog per surface, the basic one (Rust requires it on `createSurface`, `surfaces.rs`), and names a catalog
+ * only where a component or call leaves it: so this sets the default and drops each basic `@catalogId`/`catalogId`.
+ * A surface that uses only basic components then compiles to the same wire as before the charts catalog existed.
+ * Returns changed copies; the input is not touched.
+ */
+export function normalizeCatalogs(messages: AgentToRendererMessage[], basicId: string): AgentToRendererMessage[] {
+  const strip = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(strip);
+    } else if (value !== null && typeof value === "object") {
+      const o = value as Record<string, unknown>;
+      if (o["@catalogId"] === basicId) delete o["@catalogId"];
+      if ("@call" in o && o.catalogId === basicId) delete o.catalogId;
+      Object.values(o).forEach(strip);
+    }
+  };
+  return messages.map(message => {
+    const copy = structuredClone(message) as Record<string, unknown>;
+    const create = copy.createSurface as Record<string, unknown> | undefined;
+    if (create && create.catalogId === undefined) create.catalogId = basicId;
+    for (const key of ["createSurface", "updateComponents"]) {
+      const body = copy[key] as { components?: unknown } | undefined;
+      if (body?.components) strip(body.components);
+    }
+    return copy as unknown as AgentToRendererMessage;
+  });
 }
 
 let processor: A2uiRequestProcessor | undefined;
@@ -53,8 +95,10 @@ let processor: A2uiRequestProcessor | undefined;
  */
 function expressProcessor(): A2uiRequestProcessor {
   if (processor === undefined) {
-    const catalog = runtimeCatalog();
-    processor = new A2uiGenerator([catalog]).createProcessor({ supportedCatalogIds: [catalog.transformedCatalog.id] });
+    const catalogs = runtimeCatalogs();
+    processor = new A2uiGenerator(catalogs).createProcessor({
+      supportedCatalogIds: catalogs.map(c => c.transformedCatalog.id),
+    });
   }
   return processor;
 }
@@ -98,7 +142,7 @@ export function compileUi(
   const parts = expressProcessor().parseResponse(ui, state === undefined ? undefined : { state });
   const blocks = parts.flatMap(p => (p.type === "a2ui" ? [p.a2ui] : []));
   if (blocks.length === 0) throw new Error("No <a2ui> block found.");
-  const messages = blocks.flat();
+  const messages = normalizeCatalogs(blocks.flat(), runtimeCatalog().transformedCatalog.id);
   const surfaceIds: string[] = [];
   const created = new Set<string>();
   const updatedIds: string[] = [];

@@ -50,5 +50,6 @@
 49 mcp_sign_in_and_renew
 46 mcp_needs_sign_in_from_inbox
 14 allow_for_this_conversation
+9 chart_slider_live
 12 budget_limit_and_count
 107 export_restore

@@ -10,6 +10,7 @@ environment:
 dependencies:
   a2ui_core: 0.10.0
   a2ui_flutter: 0.6.0
+  fl_chart: 1.3.2
   flutter:
     sdk: flutter
   # Material's own strings (DateTimeInput's date and time pickers among them) in the device's
@@ -19,6 +20,8 @@ dependencies:
   flutter_markdown_plus: 1.0.12
   flutter_rust_bridge: 2.13.0
   intl: 0.20.3
+  # The schema type of a2ui_core's function and component APIs (already a dependency of both).
+  json_schema_builder: 0.1.7
   # The PiDroid media player (lib/media/pidroid_media_player.dart): the version a2ui_flutter's
   # MediaPlayer already brings, made direct.
   video_player: 2.14.1
@@ -42,3 +45,5 @@ flutter:
     # Written by scripts/gen-notices.mjs; `--check` keeps them current.
     - assets/notices/third_party.txt
     - assets/about/known-limits.md
+    # A symlink to runtime-js/src/builtins/a2ui/charts/catalog.json (one document, two readers).
+    - assets/a2ui/charts-catalog.json
