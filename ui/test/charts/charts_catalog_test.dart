@@ -16,21 +16,31 @@ import '../surfaces.dart';
 const basicId =
     'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
 
-Map<String, Object?> chartCall(String expr) => {
+Map<String, Object?> chartCall(
+  String expr, {
+  Object? vars,
+  Map<String, Object?> extra = const {},
+}) => {
   '@call': 'sample',
   'catalogId': chartsCatalogId,
   'args': {
     'expr': expr,
-    'vars': {
-      'a': {'@path': '/a'},
-    },
+    'vars':
+        vars ??
+        {
+          'a': {'@path': '/a'},
+        },
     'from': 0,
     'to': 4,
     'count': 5,
+    ...extra,
   },
 };
 
-List<Map<String, Object?>> messages({String expr = 'a*x'}) => [
+List<Map<String, Object?>> messages({
+  String expr = 'a*x',
+  Map<String, Object?>? call,
+}) => [
   {
     'version': '1.0',
     'createSurface': {
@@ -65,7 +75,7 @@ List<Map<String, Object?>> messages({String expr = 'a*x'}) => [
           'kind': 'line',
           'description': 'a times x',
           'series': [
-            {'label': 'y', 'points': chartCall(expr)},
+            {'label': 'y', 'points': call ?? chartCall(expr)},
           ],
         },
       ],
@@ -233,5 +243,52 @@ void main() {
     create['components'] = components;
     final gateway = await pump(tester, msgs, forwardErrors: true);
     expect(gateway.uiMessages.length, inInclusiveRange(1, 3));
+  });
+
+  group('vars_follow_the_catalog_schema', () {
+    // Through the catalog's function schema (DynamicNumber per entry, no extra args), as the
+    // agent's surface meets it, not evaluateCall directly.
+    testWidgets('a_literal_number_and_a_bound_number_work', (tester) async {
+      await pump(
+        tester,
+        messages(
+          call: chartCall(
+            'a*x+b',
+            vars: {
+              'a': {'@path': '/a'},
+              'b': 1,
+            },
+          ),
+        ),
+      );
+      expect(ys(tester), [1, 2, 3, 4, 5]);
+    });
+
+    for (final (name, call) in [
+      (
+        'a_missing_path',
+        chartCall(
+          'a*x',
+          vars: {
+            'a': {'@path': '/missing'},
+          },
+        ),
+      ),
+      ('a_string_entry', chartCall('a*x', vars: {'a': 'two'})),
+      ('an_extra_arg', chartCall('a*x', extra: {'bogus': 1})),
+    ]) {
+      testWidgets('${name}_is_a_surface_error_not_a_crash', (tester) async {
+        final gateway = await pump(
+          tester,
+          messages(call: call),
+          forwardErrors: true,
+        );
+        expect(tester.takeException(), isNull);
+        expect(find.byType(LineChart), findsNothing);
+        expect(gateway.uiMessages, hasLength(1));
+        expect(gateway.uiMessages.single.messageJson, contains('sample'));
+        expect(gateway.uiMessages.single.messageJson, contains('not match'));
+      });
+    }
   });
 }

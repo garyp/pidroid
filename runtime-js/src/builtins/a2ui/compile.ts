@@ -10,7 +10,7 @@ import { A2uiGenerator, CatalogConfig, InMemoryCatalogProvider } from "@a2ui/age
 import type { A2uiRequestProcessor, AgentToRendererMessage, RendererState } from "@a2ui/agent";
 // Written by `npm run build` (build.mjs), before the bundle that imports it (plan 1d, P8 order); run the build first.
 import catalogDocument from "../../../dist/a2ui-catalog.json";
-import chartsDocument from "../../../dist/a2ui-charts-catalog.json";
+import { chartsDocument } from "./charts.ts";
 import { utf8Length } from "../../ui-feed.ts";
 
 /**
@@ -45,7 +45,7 @@ export function runtimeCatalog(): CatalogConfig {
 
 /** The PiDroid charts catalog (charts.ts), loaded from its JSON document. */
 export function runtimeChartsCatalog(): CatalogConfig {
-  return new CatalogConfig(new InMemoryCatalogProvider(chartsDocument as Record<string, unknown>).load());
+  return new CatalogConfig(new InMemoryCatalogProvider(chartsDocument()).load());
 }
 
 /** Both catalogs, basic first: the first is the surface's default (see `normalizeCatalogs`). */

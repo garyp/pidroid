@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/charts/chart_functions.dart';
+import 'package:pidroid/charts/chart_spec.dart';
+import 'package:pidroid/charts/formula.dart';
 import 'package:pidroid/charts/charts_catalog.dart';
 import 'package:pidroid/charts/charts_catalog.g.dart';
 
@@ -54,5 +56,40 @@ void main() {
       catalog.functions.keys,
       unorderedEquals((doc['functions']! as Map).keys),
     );
+  });
+
+  Map<String, Object?> doc() => jsonDecode(
+    File('../runtime-js/src/builtins/a2ui/charts/catalog.json')
+        .readAsStringSync(),
+  ) as Map<String, Object?>;
+
+  test('the_built_catalog_writes_the_document', () {
+    // Upstream's strong check (a2ui_core basic_catalog_test.dart): toJson is the document.
+    expect(jsonDecode(jsonEncode(chartsCatalog().toJson())), equals(doc()));
+  });
+
+  test('the_document_matches_the_constants_that_enforce_it', () {
+    final d = doc();
+    final chart =
+        ((d['components']! as Map)['Chart']! as Map)['properties']! as Map;
+    expect((chart['kind'] as Map)['enum'], [
+      for (final k in ChartKind.values) k.name,
+    ]);
+    for (final axis in ['xScale', 'yScale']) {
+      expect((chart[axis] as Map)['enum'], [
+        for (final k in AxisScale.values) k.name,
+      ]);
+    }
+    final fns = d['functions']! as Map;
+    final sample =
+        ((fns['sample']! as Map)['properties']! as Map)['args']! as Map;
+    final props = sample['properties']! as Map;
+    expect((props['count'] as Map)['maximum'], maxSamples);
+    expect((props['expr'] as Map)['maxLength'], Formula.maxLength);
+    final evalProps =
+        ((((fns['evaluate']! as Map)['properties']! as Map)['args']!
+                as Map)['properties']!
+            as Map);
+    expect((evalProps['expr'] as Map)['maxLength'], Formula.maxLength);
   });
 }
