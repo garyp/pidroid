@@ -20,6 +20,8 @@ dependencies:
   flutter_markdown_plus: 1.0.12
   flutter_rust_bridge: 2.13.0
   intl: 0.20.3
+  # The schema type of a2ui_core's function and component APIs (already a dependency of both).
+  json_schema_builder: 0.1.7
   # The PiDroid media player (lib/media/pidroid_media_player.dart): the version a2ui_flutter's
   # MediaPlayer already brings, made direct.
   video_player: 2.14.1
