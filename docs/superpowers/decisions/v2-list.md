@@ -71,3 +71,25 @@ No per-extension isolation. Owner decision 13 (2026-11-24) stands: all untrusted
 shares one runtime, and per-extension permissions stay advisory (decision 14). This supersedes "isolation of untrusted
 extensions" in the Phase 6 design's "Later" list and the "+ extension isolation" in the renumbered Phase 7 row above.
 Extension surfaces (old Phase 12, now 14) are proposed to move up to Phase 8, after the trusted/untrusted split.
+
+## Renumbering, second pass (owner, 2026-12-12)
+
+Phase 7 was split in two, with extension surfaces between the halves. This table replaces the 2026-12-11 one for
+every phase after 6b.
+
+| New | Phase | Was (2026-12-11 / original) |
+|-----|-------|-----------------------------|
+| 7 | Editable JS without an APK: edit built-ins, update any untrusted JS (Pi Durable included), local edits tracked against a base version across APK updates, PRs back to git | 7 (first half) / 11 |
+| 8 | Extension surfaces and UI slots (A2UI additions, extension-owned surfaces, the `onAction` tap path) | 14 / 12 |
+| 9 | The signed trusted side: the two-actor split, fingerprint-signed trusted JS, the independent review, permission logic moved out of Rust onto the kernel floor; re-runs the old Phase 4 adversarial review | 7 (second half) / 11 |
+| 10 | Conversation profiles | 8 / 6c |
+| 11 | Conversation tree | 9 / 7-0 |
+| 12 | Sub-agents | 10 / 7 |
+| 13 | Per-message actions | 11 / 8 |
+| 14 | Scheduling tool | 12 / 9 |
+| 15 | UI design review | 13 / 10 |
+| 16 | A surface pane per conversation | 15 / 13 |
+| 17 | Binary files | 16 / 14 |
+| 18 | Projects | 17 / 15 |
+
+Interactive charts are being built now as background work (design `../specs/2026-12-11-pidroid-v2-interactive-charts-design.md`).
