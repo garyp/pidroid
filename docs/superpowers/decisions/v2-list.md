@@ -64,3 +64,10 @@ table.
 | 17 | 15 | Projects. |
 
 Unchanged: Phases 0–6b and Phase 3 (on-device models, deferred). Interactive charts stay unplaced.
+
+## Extension isolation dropped (owner, 2026-12-12)
+
+No per-extension isolation. Owner decision 13 (2026-11-24) stands: all untrusted JS, Pi Durable and every extension,
+shares one runtime, and per-extension permissions stay advisory (decision 14). This supersedes "isolation of untrusted
+extensions" in the Phase 6 design's "Later" list and the "+ extension isolation" in the renumbered Phase 7 row above.
+Extension surfaces (old Phase 12, now 14) are proposed to move up to Phase 8, after the trusted/untrusted split.
