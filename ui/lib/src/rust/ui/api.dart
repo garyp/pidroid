@@ -25,7 +25,7 @@ Stream<UiJsBuildStatus> jsBuildStatus() =>
     RustLib.instance.api.crateUiApiJsBuildStatus();
 
 /// Tries the load of PiDroid's JavaScript again after a `Failed` one the status called
-/// retryable; the status after. Does nothing harmful while it is not failed.
+/// retryable; the status after. While the app is not `Failed` it changes nothing.
 Future<UiStatus> retryJsBuild() =>
     RustLib.instance.api.crateUiApiRetryJsBuild();
 
