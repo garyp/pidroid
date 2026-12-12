@@ -110,6 +110,13 @@ pub use pidroid_runtime::bundle::*;
 pub const HARNESS_DB: &str = "harness.db";
 
 const MODULE: &str = "agent";
+
+/// The refusal when the loaded JavaScript's `interfaceVersion()` (`js`; `None` if it is no
+/// integer) is not this core's [`INTERFACE_VERSION`].
+fn interface_refusal(js: Option<u32>) -> String {
+    let n = js.map_or_else(|| "no".to_string(), |n| n.to_string());
+    format!("this JavaScript speaks interface {n}, but PiDroid {INTERFACE_VERSION}")
+}
 /// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
 /// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
 /// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
@@ -3482,6 +3489,13 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             }
         }
         boot_phase("load");
+        // The JavaScript must speak the core's interface (this refuses an edited overlay built for
+        // another one) before anything else of it runs.
+        let js = rt.call(MODULE, "interfaceVersion", "[]".into()).await?;
+        let js: Option<u32> = serde_json::from_str(&js.json).ok();
+        if js != Some(INTERFACE_VERSION) {
+            return Err(RuntimeError::Js(interface_refusal(js)).into());
+        }
         rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
             .await?;
         if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
@@ -4776,6 +4790,22 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod interface_tests {
+    #[test]
+    fn interface_refusal_names_both_versions() {
+        assert_eq!(
+            super::interface_refusal(Some(super::INTERFACE_VERSION + 1)),
+            format!(
+                "this JavaScript speaks interface {}, but PiDroid {}",
+                super::INTERFACE_VERSION + 1,
+                super::INTERFACE_VERSION
+            )
+        );
+        assert!(super::interface_refusal(None).contains("speaks interface no"));
+    }
 }
 
 #[cfg(all(test, not(feature = "test-hooks")))]

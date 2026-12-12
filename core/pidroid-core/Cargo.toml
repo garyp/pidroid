@@ -513,3 +513,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "device_decl"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "interface_pin"
+required-features = ["test-hooks"]

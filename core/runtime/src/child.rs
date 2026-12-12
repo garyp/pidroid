@@ -684,7 +684,7 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
 
 impl RuntimeShared {
     /// Answers `Start` (request 0): [`RuntimeChild::Started`] with this build's Durable version
-    /// and bundle digest, or the error as `CallReply { id: 0 }`.
+    /// and interface version, or the error as `CallReply { id: 0 }`.
     fn reply_start(&self, res: Result<(), RuntimeError>) {
         let msg = match res {
             Ok(()) => started(),
@@ -704,7 +704,7 @@ impl RuntimeShared {
 fn started() -> RuntimeChild {
     RuntimeChild::Started {
         durable: crate::bundle::DURABLE_VERSION.to_string(),
-        bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
+        interface: crate::bundle::INTERFACE_VERSION,
     }
 }
 
@@ -732,7 +732,7 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
         },
         "wrong-build" => RuntimeChild::Started {
             durable: "0.0.0-other".into(),
-            bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
+            interface: crate::bundle::INTERFACE_VERSION,
         },
         _ => started(),
     };

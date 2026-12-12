@@ -64,6 +64,12 @@ export {
   deliverApproval,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
+import { INTERFACE_VERSION } from "./interface-version.ts";
+
+/** The interface this JavaScript speaks (see `interface-version.ts`); the core refuses a boot when it differs from its own. */
+export function interfaceVersion(): number {
+  return INTERFACE_VERSION;
+}
 // Rust calls it when Settings → Skills changes the review record (`Agent::skills_changed`).
 export { skillsChanged } from "./builtins/skills/index.ts";
 // Rust lists the composer's prompt templates (`Agent::prompt_templates`, plan 2f Task 2).

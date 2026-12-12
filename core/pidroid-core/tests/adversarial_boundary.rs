@@ -43,7 +43,7 @@ use pidroid_core::runtime::{
 use pidroid_core::runtime_child::{
     ChildKind, ChildProcess, ProcessSandbox, RemoteFactory, RuntimeSpawner, STOPPED_UNEXPECTEDLY,
 };
-use pidroid_runtime::bundle::{BUNDLE_SHA256, DURABLE_VERSION};
+use pidroid_runtime::bundle::{DURABLE_VERSION, INTERFACE_VERSION};
 use pidroid_runtime::wire::{
     read_message, read_runtime, write_message, write_runtime, RuntimeChild, RuntimeCore,
     SandboxChild, SandboxCore, WireRuntimeError, WireSandboxError,
@@ -1621,13 +1621,10 @@ fn runtime_child() -> impl Strategy<Value = RuntimeChild> {
         Just(RuntimeChild::Alive),
         // A second answer to `Start`, the core's own build or not.
         prop_oneof![
-            Just((DURABLE_VERSION.to_string(), BUNDLE_SHA256.to_string())),
-            (text(), text()),
+            Just((DURABLE_VERSION.to_string(), INTERFACE_VERSION)),
+            (text(), any::<u32>()),
         ]
-        .prop_map(|(durable, bundle_sha256)| RuntimeChild::Started {
-            durable,
-            bundle_sha256
-        }),
+        .prop_map(|(durable, interface)| RuntimeChild::Started { durable, interface }),
     ]
 }
 
@@ -1664,7 +1661,7 @@ impl RuntimeSpawner for PlayedRuntime {
                 });
                 let started = RuntimeChild::Started {
                     durable: DURABLE_VERSION.into(),
-                    bundle_sha256: BUNDLE_SHA256.into(),
+                    interface: INTERFACE_VERSION,
                 };
                 if write_runtime(&mut output, started, &Message::json("null")).is_err() {
                     return;
@@ -1788,19 +1785,20 @@ impl RuntimeSpawner for PlayedStart {
 fn start_answer_names_this_build() {
     count_panics();
     let before = panics();
-    let own = |durable: &str, bundle: &str| RuntimeChild::Started {
+    let own = |durable: &str, interface: u32| RuntimeChild::Started {
         durable: durable.into(),
-        bundle_sha256: bundle.into(),
+        interface,
     };
     let long = "9".repeat(1 << 16);
     let answers = [
-        own("0.0.0-other", BUNDLE_SHA256),
-        own(DURABLE_VERSION, &"0".repeat(64)),
-        own(DURABLE_VERSION, ""),
-        own(&long, &long),
-        own(&"8".repeat(4096), &"8".repeat(4096)),
-        own(&format!("{DURABLE_VERSION}\u{0}"), BUNDLE_SHA256),
-        own("\u{202e}1.0.0", "\n"),
+        own("0.0.0-other", INTERFACE_VERSION),
+        own(DURABLE_VERSION, INTERFACE_VERSION + 1),
+        own(DURABLE_VERSION, 0),
+        own(DURABLE_VERSION, u32::MAX),
+        own(&long, INTERFACE_VERSION),
+        own(&"8".repeat(4096), INTERFACE_VERSION + 1),
+        own(&format!("{DURABLE_VERSION}\u{0}"), INTERFACE_VERSION),
+        own("\u{202e}1.0.0", INTERFACE_VERSION),
         RuntimeChild::CallReply {
             id: 0,
             result: Ok(()),
@@ -1840,7 +1838,7 @@ fn start_answer_names_this_build() {
     // This build's own answer starts.
     let kills = Arc::new(AtomicUsize::new(0));
     let factory = RemoteFactory::new(Arc::new(PlayedStart {
-        answer: own(DURABLE_VERSION, BUNDLE_SHA256),
+        answer: own(DURABLE_VERSION, INTERFACE_VERSION),
         kills,
     }));
     let rt = factory

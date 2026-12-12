@@ -444,14 +444,11 @@ pub enum RuntimeCore {
 /// `Load`) share one sequence, each larger than the last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeChild {
-    /// The answer to `Start` when the engine is up: the Pi Durable version and the bundle digest
-    /// the child was built with ([`crate::bundle::DURABLE_VERSION`],
-    /// [`crate::bundle::BUNDLE_SHA256`]). The core compares both with its own and refuses to start
-    /// on a difference; it never acts on the child's strings otherwise (Phase 4b G8).
-    Started {
-        durable: String,
-        bundle_sha256: String,
-    },
+    /// The answer to `Start` when the engine is up: the Pi Durable version and the interface
+    /// version the child was built with ([`crate::bundle::DURABLE_VERSION`],
+    /// [`crate::bundle::INTERFACE_VERSION`]). The core compares both with its own and refuses to
+    /// start on a difference; it never acts on the child's values otherwise (Phase 4b G8).
+    Started { durable: String, interface: u32 },
     /// The answer to core request `id`; an `Ok` reply is the frame's message (empty for a load).
     CallReply {
         id: u64,

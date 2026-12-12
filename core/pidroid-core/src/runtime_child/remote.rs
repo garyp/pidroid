@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
-use pidroid_runtime::bundle::{BUNDLE_SHA256, DURABLE_VERSION, MAX_DURABLE_VERSION_BYTES};
+use pidroid_runtime::bundle::{DURABLE_VERSION, INTERFACE_VERSION, MAX_DURABLE_VERSION_BYTES};
 use pidroid_runtime::runtime::{
     AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
     RuntimeLimits, Trust,
@@ -828,10 +828,7 @@ fn read_loop(
         inner.touch();
         if let Some(tx) = started.take() {
             let res = match msg {
-                RuntimeChild::Started {
-                    durable,
-                    bundle_sha256,
-                } => check_started(&durable, &bundle_sha256),
+                RuntimeChild::Started { durable, interface } => check_started(&durable, interface),
                 RuntimeChild::CallReply { id: 0, result } => match result {
                     Err(WireRuntimeError::Js(e)) => Err(RuntimeError::Js(e)),
                     Err(e) => Err(RuntimeError::Js(format!("{e:?}"))),
@@ -857,13 +854,19 @@ fn read_loop(
 }
 
 /// Checks a child's [`RuntimeChild::Started`] against this core's own build: the same Pi
-/// Durable version ([`DURABLE_VERSION`]) and bundle digest ([`BUNDLE_SHA256`]). A difference
-/// (an APK whose libraries come from two builds) refuses the start; there is no retry. The
-/// strings are compared only, never used otherwise: the backup before an upgrade keys on the
-/// core's own version ([`crate::backup`]), so a hostile child cannot choose it. The texts quoted
-/// in the error are cut to their caps.
-pub(crate) fn check_started(durable: &str, bundle_sha256: &str) -> Result<(), RuntimeError> {
-    if durable == DURABLE_VERSION && bundle_sha256 == BUNDLE_SHA256 {
+/// Durable version ([`DURABLE_VERSION`]) and interface version ([`INTERFACE_VERSION`]). A
+/// difference (an APK whose libraries come from two builds) refuses the start; there is no
+/// retry. The values are compared only, never used otherwise: the backup before an upgrade keys
+/// on the core's own version ([`crate::backup`]), so a hostile child cannot choose it. The
+/// Durable text quoted in the error is cut to its cap.
+pub(crate) fn check_started(durable: &str, interface: u32) -> Result<(), RuntimeError> {
+    if interface != INTERFACE_VERSION {
+        return Err(RuntimeError::Js(format!(
+            "the runtime child speaks interface {interface}, but this core {INTERFACE_VERSION}; \
+             reinstall PiDroid"
+        )));
+    }
+    if durable == DURABLE_VERSION {
         return Ok(());
     }
     let cut = |s: &str, max: usize| -> String {
@@ -877,10 +880,9 @@ pub(crate) fn check_started(durable: &str, bundle_sha256: &str) -> Result<(), Ru
         format!("{}…", s[..end].escape_debug())
     };
     Err(RuntimeError::Js(format!(
-        "the runtime was built with Pi Durable {} (bundle {}), but this core with {DURABLE_VERSION} \
-         (bundle {BUNDLE_SHA256}); reinstall PiDroid",
+        "the runtime was built with Pi Durable {}, but this core with {DURABLE_VERSION}; \
+         reinstall PiDroid",
         cut(durable, MAX_DURABLE_VERSION_BYTES),
-        cut(bundle_sha256, BUNDLE_SHA256.len()),
     )))
 }
 
@@ -1021,6 +1023,20 @@ impl Drop for RemoteRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_started_accepts_matching_and_refuses_other() {
+        assert!(check_started(DURABLE_VERSION, INTERFACE_VERSION).is_ok());
+        let e = check_started(DURABLE_VERSION, INTERFACE_VERSION + 1).unwrap_err();
+        assert!(
+            e.to_string().ends_with(&format!(
+                "the runtime child speaks interface {}, but this core {INTERFACE_VERSION}; reinstall PiDroid",
+                INTERFACE_VERSION + 1
+            )),
+            "{e}"
+        );
+        assert!(check_started("0.0.0-other", INTERFACE_VERSION).is_err());
+    }
 
     #[test]
     fn cancelled_set_is_capped() {
