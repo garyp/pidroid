@@ -136,6 +136,9 @@ echo "== core: workspace with test hooks =="
 # nextest runs each test in its own process, so tests of different binaries overlap; the few that
 # assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
 cargo nextest run --workspace --features pidroid-core/test-hooks
+# The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
+# above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
+PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run -p pidroid-bundle --features build
 # nextest does not run doctests.
 cargo test --workspace --doc --features pidroid-core/test-hooks
 

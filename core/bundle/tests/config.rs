@@ -8,7 +8,7 @@ mod common;
 fn config_matches_build_plugin() {
     let root = common::runtime_js();
     if !root.join("node_modules").is_dir() {
-        eprintln!("SKIPPED: runtime-js/node_modules is absent (run `npm ci` in runtime-js); build-plugin.mjs imports esbuild");
+        common::skip("runtime-js/node_modules is absent (run `npm ci` in runtime-js); build-plugin.mjs imports esbuild");
         return;
     }
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +18,7 @@ fn config_matches_build_plugin() {
         .current_dir(&root)
         .output();
     match out {
-        Err(e) => eprintln!("SKIPPED: node is not available: {e}"),
+        Err(e) => common::skip(&format!("node is not available: {e}")),
         Ok(out) => assert!(
             out.status.success(),
             "{}{}",

@@ -30,6 +30,10 @@ mod treefs;
 #[cfg(feature = "build")]
 pub use build::{build_agent, build_node_module, derive_static};
 
+/// Limits on a tree read from a tar (agent-editable data): one file, and all files together.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_TREE_BYTES: u64 = 512 * 1024 * 1024;
+
 /// The Rolldown version this crate builds with (`=1.5.0` in Cargo.toml).
 pub const ROLLDOWN_VERSION: &str = "1.5.0";
 
@@ -93,6 +97,7 @@ impl Tree {
     /// the tree.
     pub fn from_tar(bytes: &[u8]) -> Result<Tree, BuildError> {
         let mut files = BTreeMap::new();
+        let mut total = 0u64;
         let mut archive = tar::Archive::new(bytes);
         let entries = archive
             .entries()
@@ -114,10 +119,26 @@ impl Tree {
             if !relative_inside(&path) {
                 return Err(BuildError::Other(format!("the tree archive has the path {path:?}, which is not a relative path inside the tree")));
             }
-            let mut data = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut data).map_err(|e| {
-                BuildError::Other(format!("the tree archive entry {path} is unreadable: {e}"))
-            })?;
+            // The header is untrusted: its size is checked, never used to allocate.
+            let size = entry.size();
+            if size > MAX_FILE_BYTES || total.saturating_add(size) > MAX_TREE_BYTES {
+                return Err(BuildError::Other(format!(
+                    "the tree archive entry {path} claims {size} bytes, over the limit (a file {MAX_FILE_BYTES}, the tree {MAX_TREE_BYTES})"
+                )));
+            }
+            let mut data = Vec::new();
+            (&mut entry)
+                .take(size)
+                .read_to_end(&mut data)
+                .map_err(|e| {
+                    BuildError::Other(format!("the tree archive entry {path} is unreadable: {e}"))
+                })?;
+            if (data.len() as u64) != size {
+                return Err(BuildError::Other(format!(
+                    "the tree archive entry {path} is truncated"
+                )));
+            }
+            total += size;
             if files.insert(path.clone(), data).is_some() {
                 return Err(BuildError::Other(format!(
                     "the tree archive lists {path} twice"
