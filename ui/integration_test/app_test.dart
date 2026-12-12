@@ -4238,19 +4238,25 @@ void journeys() {
     await waitAnswer(tester, before, 'Tool result: Shown: wave.');
     final chart = find.byType(ChartView);
     await waitFor(tester, chart, timeout: const Duration(seconds: 10));
-    // The readout's finder below takes `.first` of an ancestor search, which throws (rather
-    // than matching nothing) while its text is not on screen yet.
-    await waitFor(tester, find.text('Peak height:'));
     final slider = find.byType(Slider).first;
     await tester.ensureVisible(slider);
     await tester.pump();
-    Finder readout(String value) => find.descendant(
-      of: find
-          .ancestor(of: find.text('Peak height:'), matching: find.byType(Row))
-          .first,
-      matching: find.text(value),
+    // The readout: the text after `Peak height:` in the tree (the surface's Row).
+    String? peak() {
+      final texts = [
+        for (final e in find.byType(RichText).evaluate())
+          (e.widget as RichText).text.toPlainText(),
+      ];
+      final i = texts.indexOf('Peak height:');
+      return i >= 0 && i + 1 < texts.length ? texts[i + 1] : null;
+    }
+
+    await waitUntil(
+      tester,
+      () => peak() == '2',
+      'the readout reads 2 (it reads ${peak()})',
+      timeout: const Duration(seconds: 10),
     );
-    await waitFor(tester, readout('2'), timeout: const Duration(seconds: 5));
     final summary = tester.widget<ChartView>(chart).spec.summary;
     if (!summary.contains('y from -2 to 2')) {
       throw StateError('the chart reads "$summary" at amplitude 2');
@@ -4263,7 +4269,12 @@ void journeys() {
     final text = value == value.roundToDouble()
         ? value.toInt().toString()
         : value.toString();
-    await waitFor(tester, readout(text), timeout: const Duration(seconds: 5));
+    await waitUntil(
+      tester,
+      () => peak() == text,
+      'the readout reads $text (it reads ${peak()})',
+      timeout: const Duration(seconds: 5),
+    );
     final after = tester.widget<ChartView>(chart).spec.summary;
     if (after == summary || !after.contains('y from -$text to $text')) {
       throw StateError('the chart reads "$after" at amplitude $text');

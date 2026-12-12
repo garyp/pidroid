@@ -205,11 +205,23 @@ void main() {
     final gateway = await pump(tester, wire);
     expect(find.byType(LineChart), findsOneWidget);
     expect(find.byType(Slider), findsNWidgets(2));
+    // The readout is the text after `Peak height:` (what the journey reads).
+    String? peak() {
+      final texts = [
+        for (final e in find.byType(RichText).evaluate())
+          (e.widget as RichText).text.toPlainText(),
+      ];
+      final i = texts.indexOf('Peak height:');
+      return i >= 0 && i + 1 < texts.length ? texts[i + 1] : null;
+    }
+
+    expect(peak(), '2');
     final before = ys(tester).reduce((a, b) => a > b ? a : b);
     expect(before, closeTo(2, 0.01));
     await tester.drag(find.byType(Slider).first, const Offset(100, 0));
     await tester.pumpAndSettle();
     expect(ys(tester).reduce((a, b) => a > b ? a : b), greaterThan(2.5));
+    expect(peak(), isNot('2'));
     expect(gateway.uiMessages.map((m) => m.messageJson), isEmpty);
   });
 
