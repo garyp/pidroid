@@ -39,6 +39,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
+import 'package:pidroid/charts/chart_view.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
@@ -4211,6 +4212,64 @@ void journeys() {
     if (used < startUsed + 2 || !line.contains('500')) {
       throw StateError(
         'Budgets reads "$line" (it read $startUsed at the start)',
+      );
+    }
+  });
+
+  pidroidTest('chart_slider_live', (tester) async {
+    // J54: a chart follows a slider with no model request. The model calls `render_ui` with
+    // the `a2ui` skill's worked example (a sine wave, a readout and two sliders); a drag on
+    // the amplitude slider changes the readout and the plotted curve, and the conversation
+    // gets no new item (no action, no model turn).
+    await startApp(tester);
+    await openNewConversation(tester);
+    const ui =
+        '<a2ui>\nsurface("wave")\n\$/a = 2\n\$/b = 1\n'
+        'ampSlider = Slider(label="Amplitude", min=0, max=5, value=\$/a)\n'
+        'freqSlider = Slider(label="Frequency", min=0.5, max=4, value=\$/b)\n'
+        'peakLabel = Text("Peak height:")\n'
+        'peakValue = Text(evaluate("a", {a: \$/a}))\n'
+        'readout = Row([peakLabel, peakValue])\n'
+        'chart = Chart("line", [{label: "y = a sin(bx)", points: '
+        'sample("a*sin(b*x)", {a: \$/a, b: \$/b}, 0, 6.28, 200)}], '
+        '"Sine wave", xLabel="x", yLabel="y", yMin=-5, yMax=5)\n'
+        'root = Column([ampSlider, freqSlider, readout, chart])\n</a2ui>';
+    final before = await callTool(tester, 'render_ui', {'ui': ui});
+    await waitAnswer(tester, before, 'Tool result: Shown: wave.');
+    final chart = find.byType(ChartView);
+    await waitFor(tester, chart, timeout: const Duration(seconds: 10));
+    final slider = find.byType(Slider).first;
+    await tester.ensureVisible(slider);
+    await tester.pump();
+    Finder readout(String value) => find.descendant(
+      of: find
+          .ancestor(of: find.text('Peak height:'), matching: find.byType(Row))
+          .first,
+      matching: find.text(value),
+    );
+    await waitFor(tester, readout('2'), timeout: const Duration(seconds: 5));
+    final summary = tester.widget<ChartView>(chart).spec.summary;
+    if (!summary.contains('y from -2 to 2')) {
+      throw StateError('the chart reads "$summary" at amplitude 2');
+    }
+    final items = _conv?.items.length;
+    await tester.drag(slider, const Offset(150, 0));
+    await tester.pump(const Duration(milliseconds: 300));
+    final value = tester.widget<Slider>(slider).value;
+    if (value <= 2) throw StateError('the slider read $value after the drag');
+    final text = value == value.roundToDouble()
+        ? value.toInt().toString()
+        : value.toString();
+    await waitFor(tester, readout(text), timeout: const Duration(seconds: 5));
+    final after = tester.widget<ChartView>(chart).spec.summary;
+    if (after == summary || !after.contains('y from -$text to $text')) {
+      throw StateError('the chart reads "$after" at amplitude $text');
+    }
+    // Give a stray turn time to start, then check there was none.
+    await tester.pump(const Duration(seconds: 2));
+    if (_conv?.items.length != items) {
+      throw StateError(
+        'the conversation changed: ${_conv?.items.length} items, was $items',
       );
     }
   });

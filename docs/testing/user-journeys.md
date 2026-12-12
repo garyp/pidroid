@@ -950,6 +950,18 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** JS (`calendar` built-in) → core broker (the item grant covers the occurrence's calendar) → core device →
   Android (`CalendarSource`: `Instances` search, the event with its attendees); UI (`GrantsPage`).
 
+### J54. A chart follows a slider, with no model request
+
+- **Preconditions:** key set; a new conversation.
+- **Steps:** a turn whose model calls `render_ui` with the `a2ui` skill's worked example: a `Slider`
+  (Amplitude, bound to `$/a`, starting at 2), a readout `Text(evaluate("a", {a: $/a}))` and a line `Chart`
+  over `sample("a*sin(b*x)", {a: $/a, b: $/b}, 0, 6.28, 200)`. Drag the Amplitude slider to the right.
+- **Expected:** before the drag the readout is `2` and the chart's spoken summary says `y from -2 to 2`; after
+  it the readout and the summary hold the slider's new value (the curve was redrawn), and the conversation has
+  no new item: no action message, no model turn.
+- **Crosses:** JS (`render_ui`, the charts catalog, `compileUi`) → core surface store → UI (`SurfaceView` with the
+  basic and charts catalogs, `@call` re-evaluating `sample` and `evaluate` on the data change, `fl_chart`).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -1156,6 +1168,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J50 Allow for this conversation | not (new in Phase 6a; desktop grant tests, widget tests `approval_card_test.dart`, `grants_page_test.dart`) | `ui:allow_for_this_conversation` |
 | J51 Turn on the calendar in Settings | not (new in Phase 6b; widget tests `device_access_page_test.dart`) | `ui:calendar_turn_on_in_settings` |
 | J52 A day of the calendar, through the picker | not (new in Phase 6b; desktop picker and device tests, widget tests `approval_card_test.dart`; `all/calendar`) | `ui:calendar_day_with_picker` |
+| J54 A chart follows a slider | not (new with the charts catalog; no native part) | `ui:chart_slider_live`; widget: `test/charts/charts_catalog_test.dart` `slider_drag_moves_the_curve_with_no_message_sent` |
 | J53 Search the calendar and read one event | not (new in Phase 6b; desktop device tests; `all/calendar`) | `ui:calendar_search_and_event` |
 
 ### Run notes

@@ -438,6 +438,7 @@ async fn skill_files_readable() {
     for name in [
         "SKILL.md",
         "core.md",
+        "charts.md",
         "components.md",
         "functions.md",
         "guidelines.md",
