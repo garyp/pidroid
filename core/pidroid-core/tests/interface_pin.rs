@@ -148,7 +148,10 @@ async fn smoke_host_groups_cover_the_host_table() {
     groups.dedup();
     let mut known: Vec<&str> = pidroid_core::jsbuild::candidate::HOST_GROUPS.to_vec();
     known.sort();
-    assert_eq!(groups, known, "the host table's groups and the smoke suite's differ (names: {names:?})");
+    assert_eq!(
+        groups, known,
+        "the host table's groups and the smoke suite's differ (names: {names:?})"
+    );
 }
 
 #[test]

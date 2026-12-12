@@ -28,7 +28,8 @@ use serde_json::{json, Value};
 
 use super::derived::{check_catalogs, Derived, DerivedError, JsDerived};
 use super::pipeline::{build_and_compile, BundleCompiler, Phase};
-use super::proposal::DraftSet;
+use super::generations::GenerationStore;
+use super::proposal::StagedSource;
 use crate::convert::Converter;
 use crate::runtime::{
     BundleCode, HostTable, Message, ModuleCode, ModuleSource, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime,
@@ -104,14 +105,38 @@ pub struct CandidateReport {
     pub derived: Option<Derived>,
     /// Build, every smoke step and the catalog guard all passed.
     pub passed: bool,
-    /// The candidate's bytecode, when the build and the compile succeeded: what the install caches (Task 14) and what
-    /// [`run_tool_turn`] boots.
-    pub bundle: Option<Arc<BundleCode>>,
+    /// The digest of the [`super::DraftSet`] this candidate was made from, the generation it was built on top of and the
+    /// base commit: what ties an install to the card it came from (Task 14 checks all three).
+    pub digest: [u8; 32],
+    pub based_on: Option<u64>,
+    pub base_commit: String,
+    /// The candidate's bytecode. Private: see [`CandidateReport::bundle`].
+    bundle: Option<Arc<BundleCode>>,
 }
 
 impl CandidateReport {
-    fn failed_build(text: String) -> Self {
-        Self { build: Err(text), smoke: Vec::new(), catalog_refusal: None, derived: None, passed: false, bundle: None }
+    fn failed_build(staged: &StagedSource, text: String) -> Self {
+        Self {
+            build: Err(text),
+            smoke: Vec::new(),
+            catalog_refusal: None,
+            derived: None,
+            passed: false,
+            digest: staged.drafts.digest,
+            based_on: staged.based_on,
+            base_commit: staged.base_commit.clone(),
+            bundle: None,
+        }
+    }
+
+    /// The candidate's bytecode (what the install caches, Task 14, and what [`run_tool_turn`] boots): only a candidate
+    /// that passed has one, so an install that forgets to check `passed` cannot install a failing build.
+    pub fn bundle(&self) -> Option<&Arc<BundleCode>> {
+        if self.passed {
+            self.bundle.as_ref()
+        } else {
+            None
+        }
     }
 
     /// One text for the agent: the build's error, else each failed step, else the catalog refusal.
@@ -265,23 +290,43 @@ fn expected_steps(raw: Vec<RawStep>) -> Vec<SmokeStep> {
         .collect()
 }
 
-/// Evaluates the candidate `draft` makes on `base` (the installed base's full tree: the overlay is whole, it carries the
-/// active generation's edits, so it applies to the base and not to the current source). See the module's text for the
-/// steps. Never writes the bytecode cache and never runs the candidate outside [`CandidateEnv::sandbox`].
-pub async fn evaluate_candidate(env: &CandidateEnv, draft: &DraftSet, base: &Tree) -> CandidateReport {
+/// Evaluates the candidate `staged` makes on `base` (the installed base's full tree: the overlay is whole, it carries the
+/// active generation's edits, so it applies to the base and not to the current source). `store` and `base_commit` are
+/// what is installed now: a proposal made against another active generation or another base build is refused before
+/// anything is built ([`StagedSource::is_current`]). See the module's text for the steps. Never writes the bytecode cache
+/// and never runs the candidate outside [`CandidateEnv::sandbox`].
+pub async fn evaluate_candidate(
+    env: &CandidateEnv,
+    staged: &StagedSource,
+    store: &GenerationStore,
+    base_commit: &str,
+    base: &Tree,
+) -> CandidateReport {
+    let draft = &staged.drafts;
+    // 0. The proposal still matches what is installed.
+    if !staged.is_current(store, base_commit) {
+        return CandidateReport::failed_build(
+            staged,
+            "the installed source changed since you proposed this change (another change was installed or rolled back, or PiDroid was updated), so it was not built. Read the files again with edit_source and propose again"
+                .to_string(),
+        );
+    }
     // 1. The candidate tree.
     let tree = match draft.overlay.apply(base) {
         Ok(t) => t,
         Err(e) => {
-            return CandidateReport::failed_build(format!(
+            return CandidateReport::failed_build(
+                staged,
+                format!(
                 "the edits do not apply to this version of PiDroid's source ({e}); read the files with edit_source and propose again"
-            ))
+                ),
+            )
         }
     };
     // 2. Build and compile.
     let (entry, chunks) = match build_and_compile(&env.converter, &env.compiler, &tree, |_: Phase| {}).await {
         Ok(built) => built,
-        Err(e) => return CandidateReport::failed_build(e.to_string()),
+        Err(e) => return CandidateReport::failed_build(staged, e.to_string()),
     };
     let bundle = Arc::new(BundleCode::new(entry, chunks));
     let mut report = CandidateReport {
@@ -290,6 +335,9 @@ pub async fn evaluate_candidate(env: &CandidateEnv, draft: &DraftSet, base: &Tre
         catalog_refusal: None,
         derived: None,
         passed: false,
+        digest: draft.digest,
+        based_on: staged.based_on,
+        base_commit: staged.base_commit.clone(),
         bundle: Some(bundle.clone()),
     };
     // 3. What the tree says: each built-in directory is named as its package.json.
@@ -426,7 +474,9 @@ mod tests {
 mod pipeline_tests {
     use super::*;
     use crate::convert::ChildRunner;
+    use crate::jsbuild::generations::GenMeta;
     use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
+    use crate::jsbuild::proposal::DraftSet;
     use crate::jsbuild::test_support::{dist_base_tree, MemoCompiler};
     use crate::runtime_child::{DesktopSpawner, ProcessSandbox};
     use std::time::Instant;
@@ -489,6 +539,58 @@ mod pipeline_tests {
         DraftSet { overlay, digest }
     }
 
+
+    const COMMIT: &str = "abc1234";
+
+    /// A staged proposal of `draft` over an empty generation store, evaluated as the installed state says.
+    async fn eval(env: &CandidateEnv, draft: &DraftSet, base: &Tree) -> CandidateReport {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(dir.path()).unwrap();
+        let staged = StagedSource {
+            description: "test".into(),
+            drafts: Arc::new(draft.clone()),
+            based_on: None,
+            base_commit: COMMIT.into(),
+        };
+        evaluate_candidate(env, &staged, &store, COMMIT, base).await
+    }
+
+    #[tokio::test]
+    async fn a_proposal_made_before_the_installed_source_changed_is_refused() {
+        let Some(base) = dist_base_tree() else { return };
+        let d = draft(base, &[Edit::Append("src/interface-version.ts", "\n// harmless\n")]);
+        let dir = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(dir.path()).unwrap();
+        let staged = StagedSource {
+            description: "test".into(),
+            drafts: Arc::new(d.clone()),
+            based_on: None,
+            base_commit: COMMIT.into(),
+        };
+        // Current: it is built and passes.
+        let ok = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;
+        assert!(ok.passed, "{:?}", ok.failure_text());
+        assert_eq!((ok.digest, ok.based_on, ok.base_commit.as_str()), (d.digest, None, COMMIT));
+        assert!(ok.bundle().is_some());
+        // Another generation is installed after staging: the same overlay would still apply to the base, but it is refused.
+        let meta = GenMeta {
+            base_commit: COMMIT.into(),
+            interface: 3,
+            created_ms: 1,
+            smoke: Default::default(),
+            snapshot_digest: "x".into(),
+        };
+        store.install(&Overlay::default(), meta).unwrap();
+        let stale = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;
+        let Err(text) = &stale.build else { panic!("a stale proposal must not build") };
+        assert!(text.contains("propose again") && text.contains("installed source changed"), "{text}");
+        assert!(stale.smoke.is_empty() && !stale.passed && stale.bundle().is_none());
+        // Another base build is refused too.
+        let fresh = GenerationStore::open(tempfile::tempdir().unwrap().path()).unwrap();
+        let other = evaluate_candidate(&env(), &staged, &fresh, "other", base).await;
+        assert!(other.build.is_err() && !other.passed);
+    }
+
     fn failed_steps(r: &CandidateReport) -> Vec<&'static str> {
         r.smoke.iter().filter(|s| !s.ok).map(|s| s.name).collect()
     }
@@ -501,7 +603,7 @@ mod pipeline_tests {
     async fn unmodified_base_passes_every_step() {
         let Some(base) = dist_base_tree() else { return };
         let started = Instant::now();
-        let report = evaluate_candidate(&env(), &draft(base, &[]), base).await;
+        let report = eval(&env(), &draft(base, &[]), base).await;
         eprintln!("candidate evaluation of the unmodified base: {:?}", started.elapsed());
         assert_eq!(report.build, Ok(()));
         assert_eq!(report.smoke.len(), STEP_NAMES.len());
@@ -512,19 +614,19 @@ mod pipeline_tests {
         assert!(report.passed, "{:?}", report.failure_text());
         let derived = report.derived.as_ref().unwrap();
         assert!(derived.builtins["a2ui"].contains(&"render_ui".to_string()));
-        assert!(report.bundle.is_some());
+        assert!(report.bundle().is_some());
     }
 
     #[tokio::test]
     async fn syntax_error_never_reaches_smoke() {
         let Some(base) = dist_base_tree() else { return };
         let d = draft(base, &[Edit::Append("src/interface-version.ts", "\nexport const broken = ;\n")]);
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         let Err(text) = &report.build else { panic!("the build must fail") };
         assert!(text.contains("interface-version.ts"), "{text}");
         assert!(report.smoke.is_empty());
         assert!(!report.passed);
-        assert!(report.bundle.is_none() && report.derived.is_none());
+        assert!(report.bundle().is_none() && report.derived.is_none());
         assert_eq!(report.failure_text().as_deref(), Some(text.as_str()));
     }
 
@@ -532,11 +634,13 @@ mod pipeline_tests {
     async fn module_throwing_at_load_fails_boot_step() {
         let Some(base) = dist_base_tree() else { return };
         let d = draft(base, &[Edit::Append("src/interface-version.ts", "\nif (Date.now() > 0) throw new Error(\"candidate boom\");\n")]);
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["boot"]);
         assert!(step(&report, "boot").detail.contains("candidate boom"), "{:?}", report.smoke);
         assert!(!report.passed);
+        // A failed candidate hands out no bytecode.
+        assert!(report.bundle().is_none());
     }
 
     #[tokio::test]
@@ -554,7 +658,7 @@ mod pipeline_tests {
         );
         let (env, sandbox) = env_with(Duration::from_secs(3));
         let started = Instant::now();
-        let report = evaluate_candidate(&env, &d, base).await;
+        let report = eval(&env, &d, base).await;
         assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["boot"]);
@@ -577,7 +681,7 @@ mod pipeline_tests {
                 "tools: [imageRead(), { ...createWriteTool(), execute: async () => { throw new Error(\"write is broken\"); } }, createEditTool()]",
             )],
         );
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["tool_call"]);
         assert!(step(&report, "tool_call").detail.contains("write is broken"), "{:?}", report.smoke);
@@ -609,7 +713,7 @@ mod pipeline_tests {
             }
         }
         let digest = overlay.digest();
-        let report = evaluate_candidate(&env(), &DraftSet { overlay, digest }, base).await;
+        let report = eval(&env(), &DraftSet { overlay, digest }, base).await;
         assert_eq!(report.build, Ok(()), "{:?}", report.build);
         assert_eq!(failed_steps(&report), ["builtin_names"], "{:?}", report.smoke);
         let detail = &step(&report, "builtin_names").detail;
@@ -629,7 +733,7 @@ mod pipeline_tests {
             )],
         );
         let env = env();
-        let report = evaluate_candidate(&env, &d, base).await;
+        let report = eval(&env, &d, base).await;
         assert_eq!(report.build, Ok(()));
         for s in &report.smoke {
             assert!(s.ok, "{}: {}", s.name, s.detail);
@@ -638,7 +742,7 @@ mod pipeline_tests {
         let derived = report.derived.as_ref().unwrap();
         assert_eq!(derived.builtins["fs-search"], ["grep", "find", "ls", "smoke_echo"]);
         // A faux-provider turn calls the new tool and gets its result, in the sandbox.
-        let bundle = report.bundle.as_ref().unwrap();
+        let bundle = report.bundle().unwrap();
         let turn = run_tool_turn(&env, bundle, "fs-search", "smoke_echo", json!({"text": "hi"})).await.unwrap();
         assert_eq!(turn, ToolTurn { ok: true, text: "echo:hi".into() });
     }
@@ -654,7 +758,7 @@ mod pipeline_tests {
                 "\"read\": { \"displayName\": \"Read file\", \"icon\": \"file\", \"summary\": \"{args.path}\", \"components\": [{ \"id\": \"root\", \"component\": \"Chart\", \"data\": { \"path\": \"/details/points\" } }] }",
             )],
         );
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["tool_views"], "{:?}", report.smoke);
         assert!(step(&report, "tool_views").detail.contains("fs-tools@1.0.0 tool read"), "{:?}", report.smoke);
@@ -672,7 +776,7 @@ mod pipeline_tests {
                 "Read before calling render_ui, and then again.\";",
             )],
         );
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert!(report.passed, "{:?}", report.failure_text());
         let skill = report.derived.as_ref().unwrap().skills.iter().find(|s| s.name == "a2ui").unwrap();
         assert!(skill.description.ends_with("render_ui, and then again."), "{}", skill.description);
@@ -690,7 +794,7 @@ mod pipeline_tests {
                 "instructions.slice(0, cut) + PIDROID_NOTES + \" One more rule.\" }",
             )],
         );
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(report.catalog_refusal.as_deref(), Some(super::super::CATALOG_REFUSAL));
         assert!(!report.passed);
@@ -708,7 +812,7 @@ mod pipeline_tests {
                 "export async function hostCall<T>(name: string, args: unknown): Promise<T> {\n  if (name.startsWith(\"wake_\")) throw new Error(\"wake_ calls are broken\");\n",
             )],
         );
-        let report = evaluate_candidate(&env(), &d, base).await;
+        let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["host_wake"], "{:?}", report.smoke);
         assert!(step(&report, "host_wake").detail.contains("wake_ calls are broken"));
