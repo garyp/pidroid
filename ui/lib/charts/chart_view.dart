@@ -95,7 +95,10 @@ class ChartView extends StatelessWidget {
       ChartKind.line || ChartKind.area => _line(context, colors),
       ChartKind.scatter => _scatter(context, colors),
       ChartKind.bar => _bar(context, colors),
-      _ => const SizedBox.shrink(),
+      ChartKind.pie => _pie(context),
+      ChartKind.radar => _radar(context, colors),
+      ChartKind.candlestick => _candlestick(context, colors),
+      ChartKind.gauge => _gauge(context, colors),
     };
   }
 
@@ -288,6 +291,147 @@ class ChartView extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+
+  Widget _pie(BuildContext context) {
+    final points = spec.series.first.points;
+    final base = HSLColor.fromColor(Theme.of(context).colorScheme.primary);
+    final style = Theme.of(context).textTheme.labelSmall;
+    return PieChart(
+      duration: Duration.zero,
+      PieChartData(
+        pieTouchData: PieTouchData(enabled: false),
+        sectionsSpace: 2,
+        centerSpaceRadius: 24,
+        sections: [
+          for (final (i, p) in points.indexed)
+            PieChartSectionData(
+              value: p[1]! as double,
+              color: base
+                  .withHue((base.hue + i * 360 / points.length) % 360)
+                  .toColor(),
+              radius: 70,
+              title: p[0] is String
+                  ? p[0]! as String
+                  : fmt(p[0] as double? ?? 0),
+              titleStyle: style?.copyWith(color: Colors.white),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _radar(BuildContext context, List<Color> colors) {
+    final axes = spec.series.first.points;
+    final style = Theme.of(context).textTheme.labelSmall;
+    return RadarChart(
+      duration: Duration.zero,
+      RadarChartData(
+        radarTouchData: RadarTouchData(enabled: false),
+        radarShape: RadarShape.polygon,
+        tickCount: 3,
+        titleTextStyle: style,
+        ticksTextStyle: const TextStyle(fontSize: 0, color: Colors.transparent),
+        getTitle: (i, angle) => RadarChartTitle(
+          text: axes[i][0] is String
+              ? axes[i][0]! as String
+              : fmt(axes[i][0] as double? ?? 0),
+        ),
+        dataSets: [
+          for (final (i, s) in spec.series.indexed)
+            RadarDataSet(
+              borderColor: colors[i],
+              fillColor: colors[i].withValues(alpha: 0.2),
+              entryRadius: 3,
+              // Every data set needs as many entries as the axes: a missing one is 0.
+              dataEntries: [
+                for (var a = 0; a < axes.length; a++)
+                  RadarEntry(
+                    value: a < s.points.length
+                        ? (s.points[a][1] as double? ?? 0)
+                        : 0,
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _candlestick(BuildContext context, List<Color> colors) {
+    final log = spec.yScale == AxisScale.log;
+    final spots = <CandlestickSpot>[];
+    for (final p in spec.series.first.points) {
+      final v = [for (var i = 1; i < 5; i++) plot(p[i], spec.yScale)];
+      if (p[0] is! double || v.any((e) => e == null)) continue;
+      spots.add(
+        CandlestickSpot(
+          x: p[0]! as double,
+          open: v[0]!,
+          high: v[1]!,
+          low: v[2]!,
+          close: v[3]!,
+        ),
+      );
+    }
+    final xr = axisRange([for (final s in spots) s.x], AxisScale.linear);
+    final yr = axisRange(
+      [
+        for (final s in spots) ...[s.high, s.low],
+      ],
+      spec.yScale,
+      min: spec.yMin,
+      max: spec.yMax,
+    );
+    return CandlestickChart(
+      duration: Duration.zero,
+      CandlestickChartData(
+        candlestickSpots: spots,
+        candlestickTouchData: CandlestickTouchData(enabled: false),
+        minX: xr.min,
+        maxX: xr.max,
+        minY: yr.min,
+        maxY: yr.max,
+        titlesData: _titles(
+          context,
+          xScale: AxisScale.linear,
+          yScale: log ? AxisScale.log : AxisScale.linear,
+        ),
+        borderData: FlBorderData(show: false),
+      ),
+    );
+  }
+
+  Widget _gauge(BuildContext context, List<Color> colors) {
+    final scheme = Theme.of(context).colorScheme;
+    final raw = spec.series.first.points.firstOrNull?[0] as double?;
+    final value = (raw ?? spec.gaugeMin)
+        .clamp(spec.gaugeMin, spec.gaugeMax)
+        .toDouble();
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        GaugeChart(
+          duration: Duration.zero,
+          GaugeChartData(
+            minValue: spec.gaugeMin,
+            maxValue: spec.gaugeMax,
+            defaultRingWidth: 16,
+            touchData: GaugeTouchData(enabled: false),
+            rings: [
+              GaugeProgressRing(
+                value: value,
+                color: colors[0],
+                backgroundColor: scheme.surfaceContainerHighest,
+                strokeCap: StrokeCap.round,
+              ),
+            ],
+          ),
+        ),
+        if (raw != null)
+          Text(fmt(raw), style: Theme.of(context).textTheme.headlineSmall),
+      ],
     );
   }
 }
