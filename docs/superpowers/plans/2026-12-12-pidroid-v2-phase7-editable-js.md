@@ -34,17 +34,27 @@
 - Commits: explicit paths, never `git add -A`; each message ends with the two attribution lines the session supplies. **No `git push`** unless the coordinator says so.
 - Native pieces allowed in this phase (spec): GitHub token field in Settings, the first-build progress screen, the rollback list. Nothing else native beyond the card.
 
-## Rulings the plan makes where the spec is silent (flagged to the controller)
+## Rulings (the plan's choices, with the controller's rulings of 2026-12-12 recorded on each)
 
-- **R1 Derived artifacts stay build-time.** `build.mjs` also writes `builtins.json`, `import-map.json`, `tool-views.json`, `a2ui-*.json`, `skills.json`, `dist/resources/` and `codemode-prelude.js`, which Rust embeds and which need Node. They are generated from the APK's source at APK build time (Node stays a development and CI tool; the phone has none). A phone edit that changes them (a built-in's name or tools, the import map, tool views, skills, the A2UI catalog) cannot take effect without an APK: the candidate build computes the same facts from the booted candidate (`describeBuiltins()` export, Task 12) and the card is refused with "this edit needs a new PiDroid version" when they differ from the embedded ones. Editing a built-in's behaviour is fully supported.
-- **R2 Which npm files ship.** Not the 494 MB production tree: the **input closure** of the base build, i.e. every file Rolldown read (module graph plus each `package.json` it consulted), recorded in the manifest at APK build time (about 10.7 MB from `dist/agent.meta.json` today). An edit importing a package file outside the closure fails to build with "not in the APK; npm upgrades come later". Task 1 measures the size.
-- **R3 oxc versions.** Rolldown 1.5.0 needs oxc 0.162.0; the converter's transpile uses `=0.158.0`. Preferred: bump the workspace oxc pins to `=0.162.0` and port `transpile.rs` to that release's `oxc_transformer/examples/transformer.rs` (one copy of oxc in `libpidroid_convert.so`). Task 1 measures the binary cost of keeping both and records which is chosen. A second oxc copy needs the controller's nod.
-- **R4 The converter has no files.** Android's `ConvertService` is isolated, so the tree travels as an in-memory tar and Rolldown uses `rolldown_fs` `memory`. If Task 1 shows that does not work, the fallback is an extraction into a private temp dir inside the converter process, and the plan's Task 5 says which.
-- **R5 Where QuickJS compiles.** In the runtime child (spec A.3), through two new wire messages (`CompileBundle`, answered with bytecode). The core, which already forwards bytes for `LoadModule`, stores them in the cache and later hands them back in `LoadBytecode`. The core checks each cache file's SHA-256 against the cache index before it hands it to the child.
-- **R6 Smoke needs a model with no test hooks.** The smoke suite is a JS export (`runtime-js/src/smoke.ts: runSmoke`) that drives pi-ai's `providers/faux` (already in the sandbox import map, `TEST_SPECS` in `build.mjs`) in a sandbox runtime child; it ships in release builds and is a module of the candidate bundle itself.
-- **R7 "Idle".** The runtime restarts only when the agent reports no turn running (the same signal storage recovery uses before `restart`, `agent.rs`). If none is exposed, Task 14 adds `AgentHandle::when_idle()`. The card says "Applies when the agent is idle".
-- **R8 What "recorded base commit" means.** Each overlay generation records `base_commit` = the build commit it was made against, re-stamped when Task 16 keeps a file across an APK update (a kept file's base hash is unchanged, so its base content is the same at both commits). `open_pull_request` branches from that commit and refuses `unknown`, `-dirty` and commits not an ancestor of `main` (`GET /repos/garyp/pidroid/compare/{commit}...main` reporting `ahead` or `identical`).
-- **R9 Gate reading.** Cached boot is gated at 868 ms x 1.10 = **955 ms**. The 506 ms preinstalled-extensions median is reported and held to 506 x 1.10 = **557 ms** on the matching scenario (my reading of "against 868 ms and 506 ms"). The APK size delta has **no numeric gate in the spec**: it is recorded and reported, and the controller decides.
+The controller overruled R1 in part (below) and approved R2 to R9 and the minor items (one `build-config.json`; Node dev scripts use the Rust CLI; `debug_boot_from_source` and the embedded `BUNDLE` source removed).
+
+- **R1 (controller: overruled in part) Derived artifacts come from the on-device build.** Changing the agent's tools and behaviour from the phone is the owner's first priority, so an edit that adds or changes a built-in's tools, tool views, the import map or skills works without an APK. Per artifact, as chosen here:
+  - **Built-ins list (names and tools; also the non-directory names `fit-images`, `image-budget`, `tool-search`, `debug-tools`, which move from `build.mjs` into `build-config.json` `otherExtensions`):** the **runtime computes it at boot** from the registry (`describeDerived().builtins`, pure, no host calls). Rust's `ext::BUILTIN_EXTENSIONS`, `builtin_extensions()` and `is_reserved_name` read a `DerivedRegistry` filled from the cache entry's `derived.json`, no longer `include_str!`. The directory name and `package.json` name agreement of `checkBuiltins` is checked in Rust by the bundle step.
+  - **Import map (virtual specs' export names, test specs, `pidroid:*` keys, API stamp):** the **runtime computes the export names** (`describeDerived().importMap`, from the bundle's own `virtualModules` and `testModules` namespaces, which `test/extensions.test.mjs` already treats as equal to Node's); **Rust adds the package versions** from the tree's `package.json` files and the map hash, giving the stamp. Replaces `IMPORT_MAP` and `api_stamp()`'s static.
+  - **Tool views (`pidroid.toolViews` in each built-in's `package.json`):** the **Rust bundle step derives them** (a JSON read of each built-in's `package.json` in the tree). Component validation against the catalog (`validatePayload`) moves to a smoke step (`tool_views`, JS); Rust's existing icon, summary-placeholder, shape and size checks run in the candidate build.
+  - **Built-in skills (today `dist/skills.json` and `dist/resources/skills/`):** the **runtime computes them at boot** (`describeDerived().skills`: the `a2ui` skill's `SKILL_NAME`, `SKILL_DESCRIPTION`, `skillFiles()`, which the bundle already contains). The `skills` built-in stops importing `dist/skills.json` and reads the boot value; Rust installs the skill files under `/resources/skills` from the cache entry (stamped with the cache key, swapped atomically), and the resources archive no longer carries `skills/`.
+  - **A2UI catalogs stay build-time** (they describe Flutter components, which need an APK anyway). The candidate compares the booted `pidroidCatalog()` and `chartsDocument()` digests with the embedded `a2ui-catalog.json` and `a2ui-charts-catalog.json`; a difference **refuses the card** with `This edit changes the A2UI component catalog, which needs a new version of PiDroid (the app draws those components).`
+  - **Dev-time only, output checked in:** type generators (`gen:types`, `gen-builtins`, `gen-device-sources`, `json-schema-to-typescript`) stay Node scripts; their outputs (`src/generated`, `providers.generated.ts`) are source in the tree and are what the phone builds. `codemode-prelude.js` and the rest of `dist/resources` (agent docs, vendored examples, package sources) do not come from `runtime-js/src`, so they stay build-time.
+  - Proof test: an overlay adding a new tool to a built-in builds, passes the smoke suite, is listed in the registry and is callable (Task 12 at candidate level, Task 14 end to end).
+  - This is its own task (Task 8a) rather than growth of Tasks 8 or 12.
+- **R2 Which npm files ship (controller: approved; library additions belong to Phase 9).** Not the 494 MB production tree: the **input closure** of the base build, i.e. every file Rolldown read (module graph plus each `package.json` it consulted), recorded in the manifest at APK build time (about 10.7 MB from `dist/agent.meta.json` today). An edit importing a package file outside the closure fails to build with "not in the APK; npm upgrades come later". Task 1 measures the size.
+- **R3 oxc versions (controller: approved).** Bump the workspace to oxc 0.162.0 and port `transpile.rs` to that release's `oxc_transformer/examples/transformer.rs`, keeping one copy of oxc in `libpidroid_convert.so` (Task 2a).
+- **R4 The converter has no files (controller: approved, fallback named).** Android's `ConvertService` is isolated, so the tree travels as an in-memory tar and Rolldown uses `rolldown_fs` `memory`. If Task 1 shows that does not work, the fallback is an extraction into a private temp dir inside the converter process, and the plan's Task 5 says which.
+- **R5 Where QuickJS compiles (controller: approved: the child compiles; the core caches the bytes and hash-checks them on every hand-back).** In the runtime child (spec A.3), through two new wire messages (`CompileBundle`, answered with bytecode). The core, which already forwards bytes for `LoadModule`, stores them in the cache and later hands them back in `LoadBytecode`. The core checks each cache file's SHA-256 against the cache index before it hands it to the child.
+- **R6 Smoke needs a model with no test hooks (controller: approved).** The smoke suite is a JS export (`runtime-js/src/smoke.ts: runSmoke`) that drives pi-ai's `providers/faux` (already in the sandbox import map, `TEST_SPECS` in `build.mjs`) in a sandbox runtime child; it ships in release builds and is a module of the candidate bundle itself.
+- **R7 "Idle" (controller: approved).** The runtime restarts only when the agent reports no turn running (the same signal storage recovery uses before `restart`, `agent.rs`). If none is exposed, Task 14 adds `AgentHandle::when_idle()`. The card says "Applies when the agent is idle".
+- **R8 What "recorded base commit" means (controller: approved, ancestor-of-main check included).** Each overlay generation records `base_commit` = the build commit it was made against, re-stamped when Task 16 keeps a file across an APK update (a kept file's base hash is unchanged, so its base content is the same at both commits). `open_pull_request` branches from that commit and refuses `unknown`, `-dirty` and commits not an ancestor of `main` (`GET /repos/garyp/pidroid/compare/{commit}...main` reporting `ahead` or `identical`).
+- **R9 Gate reading (controller: approved; 557 ms reading fine; APK size reported, not gated).** Cached boot is gated at 868 ms x 1.10 = **955 ms**. The 506 ms preinstalled-extensions median is reported and held to 506 x 1.10 = **557 ms** on the matching scenario (my reading of "against 868 ms and 506 ms"). The APK size delta has **no numeric gate in the spec**: it is recorded and reported, and the controller decides.
 
 ## Review Focus
 
@@ -52,7 +62,7 @@
 - An edit that boots but crashes or hangs the runtime at every start: two failed boots boot the base and park the overlay with an Inbox item, and Settings can still roll back. Tested in Task 15.
 - Power loss or a kill between "approve", "write the new generation" and "restart": exactly one consistent generation is active afterwards, never half of a snapshot. Tested in Tasks 10 and 14.
 - The converter is killed (out of memory) or the phone is low on storage during the first build: a clear retryable error screen, no crash loop, the overlay (if any) untouched. Tested in Tasks 8 and 5.
-- An edit that changes what Rust embedded from the build (a built-in renamed, tools added, import map changed): refused on the card with a plain reason, not a silent mismatch. Tested in Task 12.
+- An edit that adds a tool to a built-in, renames a built-in, or breaks a tool view: the registry, import map, tool views and skills follow the build (R1); a bad tool view or a directory and package name mismatch fails the candidate with the text; a catalog change is refused with its plain reason; never a silent mismatch between Rust's registry and the running JS. Tested in Tasks 8a and 12.
 
 ## File structure (new and changed)
 
@@ -75,7 +85,7 @@
 - Create (committed): `docs/superpowers/plans/2026-12-12-pidroid-v2-phase7-spike-results.md`.
 
 **Interfaces:**
-- Produces: the numbers the later tasks rely on, and the R2, R3, R4 decisions.
+- Produces: the numbers the later tasks rely on, and the R2 and R4 facts (R3 is decided).
 
 **Gates (from the spec, confirmed or revised by the controller):**
 - G1: Rolldown 1.5.0 builds for `aarch64-linux-android` and `x86_64-linux-android` with the repo's NDK r30 flow (`scripts/build-android-libs.sh` environment: `LIBCLANG_PATH`, versioned triple), and runs on the emulator.
@@ -86,19 +96,36 @@
 
 - [ ] **Step 1: Read upstream** `rolldown-1.5.0/src/bundle/bundle_factory.rs` (`create_bundle_with_fs`), `rolldown_fs-1.5.0/src/memory.rs`, `rolldown_plugin-1.5.0/src/plugin.rs`. Record in the results file whether the resolver (`rolldown_resolver::Resolver<Fs>`) works over `MemoryFileSystem` (package `exports`, `mainFields`, symlinks absent).
 - [ ] **Step 2: Host build.** In the spike crate, `fn spike_build(tar: &[u8]) -> Output` loads the closure of `runtime-js/dist/agent.meta.json`'s inputs plus `runtime-js/src` into a `MemoryFileSystem`, runs Rolldown with `platform: Neutral`, `code_splitting` on, aliases and inject mirroring `build.mjs`, the two plugins ported as the minimum (`pidroid:*` virtual modules, `unusedPrelude`). Run it on the host. Expected: the output has an `agent.mjs` entry and lazy chunks, and `node --test` of `runtime-js/test/bundle.test.mjs` passes against it.
-- [ ] **Step 3: Cross-compile** with `cargo ndk` for both ABIs. Record the dependency conflicts (oxc 0.158 vs 0.162, R3), `mimalloc`/`rayon`/threads behaviour in an isolated process, and the `.so` size next to today's `libpidroid_convert.so`. If one ABI fails to build, record the error and stop (G1).
+- [ ] **Step 3: Cross-compile** with `cargo ndk` for both ABIs. Build against oxc 0.162.0 (R3, approved) and record the binary-size cost of the single copy and any other dependency conflicts, `mimalloc`/`rayon`/threads behaviour in an isolated process, and the `.so` size next to today's `libpidroid_convert.so`. If one ABI fails to build, record the error and stop (G1).
 - [ ] **Step 4: Compile step.** In the spike, compile every output module with `rquickjs =0.14.0` exactly as `core/runtime/build.rs::compile_module` does. Time it on the host.
 - [ ] **Step 5: Emulator run.** Start a run.cloud Android emulator (CLAUDE.md flow). Run the spike on it: first through `runcloud android` shell support if the CLI has it, otherwise through a temporary JNI entry reached from the debug APK's `SelfTestActivity`. Record: Rolldown build wall time (3 runs, median), peak RSS, QuickJS compile wall time, bytes in and out, and what the converter's address-space and time limits (`convert.rs`) would have to be. arm64 is not available on run.cloud: report the host-measured ratio and say plainly it is an estimate.
 - [ ] **Step 6: Boot measurement.** Build a debug APK whose embedded bundle (`runtime-js/dist/agent`) is Rolldown's output instead of esbuild's (temporary local change, not committed). Run the Phase 4 perf boot measurement (`core/pidroid-core/src/perf.rs`, the same journey that produced 868 ms and 506 ms) on the same emulator, for the esbuild APK and the Rolldown APK, 5 runs each, medians. Measure separately the extra cost of reading the bytecode from a file instead of `include_bytes!`.
 - [ ] **Step 7: Size.** Build release-style APKs with and without a resource archive of source plus closure (`resources.rs` style tar.gz) in place of embedded bytecode; report the APK size delta and the compressed closure size.
-- [ ] **Step 8: Write the results file** with a table per gate (value, gate, pass or fail), the R2/R3/R4 decisions, and the failures' errors verbatim. Commit it by path.
+- [ ] **Step 8: Write the results file** with a table per gate (value, gate, pass or fail), the R2 and R4 facts, and the failures' errors verbatim. Commit it by path.
 
 ```bash
 git add docs/superpowers/plans/2026-12-12-pidroid-v2-phase7-spike-results.md
 git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two attribution lines
 ```
 
-- [ ] **Step 9: Decision.** All of G1-G4 pass: continue to Task 2, and write the decided R2/R3/R4 into this plan's rulings section (small commit). Any fails: STOP and report to the controller with the results file.
+- [ ] **Step 9: Decision.** All of G1-G4 pass: continue to Task 2, and note the measured R2/R4 facts in this plan's rulings section (small commit). Any fails: STOP and report to the controller with the results file.
+
+---
+
+### Task 2a: Bump oxc to 0.162.0 (R3)
+
+**Files:**
+- Modify: `core/Cargo.toml:77-80` (`oxc`, `oxc_codegen` to `=0.162.0`), `core/Cargo.lock`, `core/convert/src/transpile.rs`, `core/deny.toml` if needed.
+- Test: the existing `core/convert` transpile tests and `core/pidroid-core/src/ext/transpile.rs` tests.
+
+**Interfaces:**
+- Produces: the same `transpile::transpile(path, source) -> Result<String, String>`; one copy of oxc in the workspace, which Task 2 relies on.
+
+- [ ] **Step 1: Read upstream.** `oxc_transformer/examples/transformer.rs` at 0.162.0 and the 0.158 to 0.162 changelogs for `Parser`, `SemanticBuilder`, `Transformer::build_with_scoping`, `Codegen`; note the API changes in the commit message.
+- [ ] **Step 2: Failing test** `core/convert/tests/one_oxc.rs::one_oxc_in_the_tree`: `cargo metadata` lists exactly one `oxc` package version, and it is `0.162.0`. Run the existing transpile tests to see what the bump breaks: `cargo nextest run -p pidroid-convert transpile`; expected FAIL.
+- [ ] **Step 3: Port** `transpile_here` to the 0.162 API. `MAX_NESTING` and `STACK_BYTES` stay; re-run their deep-input tests and update `STACK_BYTES`'s doc comment if the measured need moved.
+- [ ] **Step 4: Run** `cargo nextest run -p pidroid-convert -p pidroid-core transpile ext`; expected PASS.
+- [ ] **Step 5: Commit** by path.
 
 ---
 
@@ -115,7 +142,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
   - `pub struct Tree { pub files: BTreeMap<String, Vec<u8>> }` (paths relative, `/`-separated: `src/**`, `node_modules/**`, `build-config.json`); `impl Tree { pub fn from_dir(root: &Path, closure: Option<&[String]>) -> io::Result<Tree>; pub fn from_tar(bytes: &[u8]) -> Result<Tree, BuildError>; pub fn to_tar(&self) -> Vec<u8> }` (tar is deterministic: sorted, zero mtimes).
   - `pub fn tree_hash(t: &Tree) -> [u8; 32]` (SHA-256 over sorted `path NUL len-le8 bytes`).
   - `pub struct BuildOutput { pub entry: String, pub chunks: Vec<(String, Vec<u8>)>, pub inputs: Vec<String> }` (`entry` is `agent.mjs`; chunk names `chunks/<name>-<hash>.mjs`, same shape as today's manifest; `inputs` = every tree file Rolldown read, for R2).
-  - `pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError>`; `pub fn build_node_module(tree: &Tree, entry: &str, public_check: bool) -> Result<Vec<u8>, BuildError>` (platform Node, one ESM file, for the Node-side checks that use esbuild today); `pub enum BuildError { Missing{path,importer}, Resolve(String), Parse{file,line,col,msg}, Banned(String), Prelude(String), NotInApk(String), Other(String) }` (messages agent-readable).
+  - `pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError>`; `pub fn build_node_module(tree: &Tree, entry: &str, public_check: bool) -> Result<Vec<u8>, BuildError>` (platform Node, one ESM file, for the Node-side checks that use esbuild today); `pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError>` (`StaticDerived { tool_views: serde_json::Value, versions: Vec<String> /* pkg@ver of the stamped packages */ }`: each built-in directory's name equals its `package.json` `name` and it has a `version` (the `checkBuiltins` check), and `pidroid.toolViews` collected as `collectToolViews` did, minus catalog validation, which is Task 8a's smoke step); `build_agent` also runs the `publicBuiltins` import check (`checkPublicImports` port) and fails with its text; `pub enum BuildError { Missing{path,importer}, Resolve(String), Parse{file,line,col,msg}, Banned(String), Prelude(String), NotInApk(String), Other(String) }` (messages agent-readable).
   - `pub const ROLLDOWN_VERSION: &str = "1.5.0";`
   - CLI: `pidroid-bundle agent <runtime-js-dir> <out-dir>` (writes `agent.mjs`, chunks, `manifest.json` `{entry, chunks}`, `inputs.json`), `pidroid-bundle node <runtime-js-dir> <entry> <out.mjs> [--public]`.
 
@@ -132,6 +159,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
   - `build_is_deterministic`: two builds of the same tree give byte-equal outputs; a build of a tree with one byte changed in `src/entry.ts` changes `entry` and `tree_hash`.
   - `missing_import_is_a_clean_error`: an edit adding `import "./nope.ts"` returns `BuildError::Missing` naming both files.
   - `syntax_error_is_located`: an edit with `const = ;` returns `Parse` with file, line, column.
+  - `builtin_dir_and_package_name_must_agree` (the error names the directory), `public_builtin_importing_outside_the_map_fails` (a `web-fetch` fixture importing `node:fs`), `tool_views_collected_from_package_json`.
   - `npm_file_outside_closure`: with a `closure` list lacking a package file the edit imports, `NotInApk` names it (R2).
 - [ ] **Step 6: Implement** `build_agent` with `BundlerOptions` mirroring `build.mjs`: `platform: Neutral`, `format: Esm`, main fields `module, main`, conditions `import, default`, `entry_filenames "agent"`, `chunk_filenames "chunks/[name]-[hash]"`, alias map from the config, the buffer inject, `.mjs` output extension, `code_splitting` on, over a `MemoryFileSystem` loaded from the tree (or the Task 1 fallback). Tree-shake `sideEffects` as upstream defines. The CLI is a thin wrapper.
 - [ ] **Step 7: Run** `cargo nextest run -p pidroid-bundle`; expected PASS. Run `cargo deny --offline check bans sources advisories` and `cargo fmt --all --check`.
@@ -147,7 +175,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 
 **Interfaces:**
 - Consumes: Task 2 CLI (`pidroid-bundle agent`, `pidroid-bundle node`).
-- Produces: `npm run build` still writes `dist/agent` (entry, chunks, `manifest.json`) and `dist/conformance.mjs`, plus all derived artifacts of R1, with the CLI as the only bundler.
+- Produces: `npm run build` still writes `dist/agent` (entry, chunks, `manifest.json`) and `dist/conformance.mjs`, plus the dev-time files; the CLI is the only bundler. Until Task 8a, `build.mjs` still writes the derived artifacts Rust embeds; 8a removes them from `dist/`.
 
 - [ ] **Step 1: Baseline.** Run `npm test` on the current esbuild output and record pass counts in the commit message.
 - [ ] **Step 2: Failing test** `runtime-js/test/rolldown-parity.test.mjs`: `agent_bundle_is_from_rolldown` (`dist/agent/manifest.json` exists and `dist/agent.meta.json` is gone), `esbuild_is_not_a_dependency` (`package.json` lists none, `node_modules/esbuild` absent after `npm ci`), `a2ui_catalog_checks_still_run` (build fails if a built-in's directory and extension names disagree: use a fixture dir).
@@ -275,6 +303,29 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 
 ---
 
+### Task 8a: Derived artifacts from the build (registry, import map, tool views, skills; catalog guard) (R1)
+
+**Files:**
+- Create: `core/pidroid-core/src/jsbuild/derived.rs`, `runtime-js/src/derived.ts`.
+- Modify: `runtime-js/src/entry.ts` (export `describeDerived`), `runtime-js/src/builtins/skills/index.ts` (no `dist/skills.json` import: reads the boot value), `runtime-js/build.mjs` and `build-plugin.mjs` (no longer write or compute `builtins.json`, `import-map.json`, `tool-views.json`, `skills.json`, `dist/resources/skills`; the A2UI catalog JSON files and `codemode-prelude.js` stay), `runtime-js/build-config.json` (`otherExtensions`), `core/pidroid-core/src/ext/mod.rs` (`BUILTIN_EXTENSIONS`, `builtin_extensions()`, `is_reserved_name` read the registry), `core/pidroid-core/src/ext/loader.rs` (`IMPORT_MAP`, `api_stamp()`), `core/pidroid-core/src/ui/` tool-views loading, `core/pidroid-core/src/jsbuild/cache.rs` (the cache entry holds `derived.json`), `core/pidroid-core/src/resources.rs` and `runtime-js/scripts/resources.mjs` (`skills/` leaves the archive), `core/pidroid-core/build.rs`.
+- Test: `derived.rs` tests, `runtime-js/test/derived.test.mjs`, the existing `registry_names_are_reserved`, `tool_views.rs` and `extensions.test.mjs` tests, adapted.
+
+**Interfaces:**
+- Consumes: Task 2 `derive_static`, Task 8 cache and pipeline.
+- Produces:
+  - JS `describeDerived(): { builtins: Record<string, string[]>; importMap: { virtual: Record<string,string[]>; test: Record<string,string[]>; pidroid: Record<string,string[]> }; skills: { name: string; description: string; files: Record<string,string> }[]; catalogs: { basic: string; charts: string } /* SHA-256 hex of the canonical JSON */ }`. Pure: no host calls, so a host runtime can evaluate it (Task 9 prefill).
+  - `pub struct Derived { pub builtins: BTreeMap<String, Vec<String>>, pub import_map: ImportMap, pub api_stamp: String, pub tool_views: serde_json::Value, pub skills: Vec<SkillFiles> }` with `Derived::compute(js: JsDerived, stat: StaticDerived) -> Result<Derived, DerivedError>`; stored in the cache entry as `derived.json` (covered by the entry's hash check).
+  - `pub struct DerivedRegistry` (`Arc<RwLock<Arc<Derived>>>`): `current() -> Arc<Derived>`, `set(Arc<Derived>)`; set before extensions load on every boot, from the cache entry on a hit.
+  - `pub fn check_catalogs(js: &JsDerived) -> Result<(), String>` against the embedded `a2ui-catalog.json` and `a2ui-charts-catalog.json` digests, failing with the catalog text in R1.
+
+- [ ] **Step 1: Failing tests (JS):** `describe_derived_lists_every_builtin_and_its_tools` (equals what `checkBuiltins` produced, kept as a fixture until removed); `describe_derived_import_map_matches_node_exports` (the old `extensions.test.mjs` equality, now between `describeDerived().importMap` and Node's namespaces of the same packages); `describe_derived_is_pure` (runs with no host installed); `skills_come_from_the_boot_value`.
+- [ ] **Step 2: Failing tests (Rust):** `registry_follows_the_build` (a derived with a new built-in tool makes `is_reserved_name` and `builtin_extensions()` see it); `import_map_and_stamp_follow_the_build` (a changed export list changes `api_stamp()`, which is what invalidates installed extensions' passed-tests stamp, as before); `tool_view_checks_run_on_derived` (a view with an unknown icon fails `Derived::compute`); `catalog_change_is_refused` (a changed digest returns the exact text above); `catalog_unchanged_passes`; `derived_json_is_in_the_cache_hash`; `skills_installed_atomically_and_stamped_by_key`; `registry_names_are_reserved_against_the_booted_registry` (the old test, now against the cache build).
+- [ ] **Step 3: Implement.** Move the four artifact computations as the R1 list says; `Derived::compute` is the only reader of `describeDerived` output. `pipeline::load_effective` returns `derived` in `Loaded`; the agent boot sets the registry before `load_extensions`. Delete the `include_str!`s and their `build.rs` embeds.
+- [ ] **Step 4: Run** `npm test -- test/derived.test.mjs test/extensions.test.mjs test/tool-views.test.mjs test/skills.test.mjs`, `cargo nextest run -p pidroid-core jsbuild::derived ext tool_views skills resources`; expected PASS.
+- [ ] **Step 5: Commit** by path.
+
+---
+
 ### Task 9: Prefilled cache at APK build time, and the embed cleanup
 
 **Files:**
@@ -282,10 +333,10 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 - Test: `core/pidroid-core/src/jsbuild/source.rs`, `core/bundle/tests/prefill.rs`, `scripts/release-check-test.sh`.
 
 **Interfaces:**
-- Produces: `pidroid-bundle prefill <runtime-js-dir> <out-dir>` writes `base-cache/` laid out exactly as `BytecodeCache` (same `CacheKey`, same `index.json`); it runs the same `build_agent` and the same QuickJS compile (`rquickjs =0.14.0`, same options as Task 7) on the host. `install_base` also seeds `<data>/js/cache/<key>` from the archive's `base-cache/` when absent. The prefill's `CacheKey` is by construction the one the phone computes for the APK's own base tree.
+- Produces: `pidroid-bundle prefill <runtime-js-dir> <out-dir>` writes `base-cache/` laid out exactly as `BytecodeCache` (same `CacheKey`, same `index.json`); it also evaluates `describeDerived()` in a host QuickJS runtime and writes `derived.json` (Task 8a), and runs the same `build_agent` and the same QuickJS compile (`rquickjs =0.14.0`, same options as Task 7) on the host. `install_base` also seeds `<data>/js/cache/<key>` from the archive's `base-cache/` when absent. The prefill's `CacheKey` is by construction the one the phone computes for the APK's own base tree.
 
 - [ ] **Step 1: Failing tests:**
-  - `prefill.rs::prefill_equals_a_phone_build`: build the base through `pipeline::load_effective` (phone path, via the runtime child compile) and through `prefill`; assert the same `CacheKey` and byte-equal bytecode. (If QuickJS host and child compile ever differ, this is the test that finds it.)
+  - `prefill.rs::prefill_equals_a_phone_build`: build the base through `pipeline::load_effective` (phone path, via the runtime child compile) and through `prefill`; assert the same `CacheKey`, byte-equal bytecode and equal `derived.json`. (If QuickJS host and child compile ever differ, this is the test that finds it.)
   - `source.rs::prefilled_entry_is_seeded_and_hit`: after `install_base` on an empty data dir, `load_effective` of the unmodified base makes zero converter calls.
   - `release_check`: the APK must contain `base.tar.gz` and must not contain a precompiled `agent.qbc` or a `chunks/*.qbc` outside the archive's `base-cache/`; the positive control is the debug APK.
 - [ ] **Step 2: Implement** prefill and wire it into `build-android-libs.sh` before the cargo steps; delete the now-dead bytecode embed in `core/runtime/build.rs`. Keep the existing `test.sh` Android library check for the prelude: it now greps `base-cache/` and the archive.
@@ -340,23 +391,27 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 
 **Files:**
 - Create: `runtime-js/src/smoke.ts`, `core/pidroid-core/src/jsbuild/candidate.rs`.
-- Modify: `runtime-js/src/entry.ts` (`runSmoke`, `describeBuiltins` exports), `core/pidroid-core/src/ext/loader.rs` or the sandbox runtime factory (a candidate sandbox runtime child: `ExtModules::sandbox()` shape, no real egress, no data dir, the faux provider), `core/pidroid-core/src/jsbuild/mod.rs`.
+- Modify: `runtime-js/src/entry.ts` (`runSmoke`, `describeDerived` exports (Task 8a)), `core/pidroid-core/src/ext/loader.rs` or the sandbox runtime factory (a candidate sandbox runtime child: `ExtModules::sandbox()` shape, no real egress, no data dir, the faux provider), `core/pidroid-core/src/jsbuild/mod.rs`.
 - Test: `runtime-js/test/smoke.test.mjs`, `candidate.rs` tests.
 
 **Interfaces:**
 - Consumes: Tasks 7, 8, 10, 11.
 - Produces:
-  - `pub async fn evaluate_candidate(env: &CandidateEnv, draft: &DraftSet, effective: &Tree) -> CandidateReport` where `CandidateReport { pub build: Result<(), String>, pub smoke: Vec<SmokeStep>, pub derived_changed: Vec<String>, pub passed: bool }`, `SmokeStep { name: &'static str, ok: bool, detail: String }` with the fixed steps `boot`, `turn`, `tool_call`, `a2ui_render`, and one `host_<group>` per host-function group (the groups from Task 6's host list; one cheap call each, answered by the sandbox's recording host).
+  - `pub async fn evaluate_candidate(env: &CandidateEnv, draft: &DraftSet, effective: &Tree) -> CandidateReport` where `CandidateReport { pub build: Result<(), String>, pub smoke: Vec<SmokeStep>, pub catalog_refusal: Option<String>, pub derived: Option<Derived>, pub passed: bool }`, `SmokeStep { name: &'static str, ok: bool, detail: String }` with the fixed steps `boot`, `turn`, `tool_call`, `a2ui_render`, and one `host_<group>` per host-function group (the groups from Task 6's host list; one cheap call each, answered by the sandbox's recording host).
   - JS `runSmoke(host): Promise<SmokeStep[]>` (R6): boots the harness with pi-ai's faux provider scripted to answer one text turn, then call a built-in tool, then emit one A2UI surface and check the renderer-side `validatePayload` accepts it.
-  - JS `describeBuiltins(): { builtins: Record<string,string[]>; importMap: string; toolViews: string }` compared by Rust with the embedded `BUILTIN_EXTENSIONS`, `IMPORT_MAP` and tool-views (R1): any difference lists a `derived_changed` line such as `built-in "github" now has tool "x"`.
+  - The candidate's booted `describeDerived()` (Task 8a) yields the candidate's `Derived` (kept for install, so the new registry follows the new build); `check_catalogs` failing sets `catalog_refusal` and `passed = false`. The smoke suite adds steps `tool_views` (each built-in's views validated against the catalog with `validatePayload`) and `builtin_names` (each built-in directory's extension name equals the directory).
 
 - [ ] **Step 1: Failing tests:**
-  - `unmodified_base_passes_every_step` (the shared base build, all steps ok, `derived_changed` empty).
+  - `unmodified_base_passes_every_step` (the shared base build, all steps ok, `catalog_refusal` is `None`).
   - `syntax_error_never_reaches_smoke` (`build` is `Err` with the located text; `smoke` empty).
   - `module_throwing_at_load_fails_boot_step`.
   - `import_cycle_with_tla_hang_times_out` (a module awaiting forever fails `boot` within the boot timeout, the sandbox child is killed).
   - `tool_call_breakage_is_found`: an edit making `fs-tools` throw fails `tool_call`.
-  - `renaming_a_builtin_is_refused_as_derived_change`: `derived_changed` has one line and `passed` is false.
+  - `renaming_a_builtin_directory_fails_builtin_names`.
+  - `adding_a_tool_to_a_builtin_builds_passes_smoke_and_is_listed` (the proof test, R1): an overlay adding a tool to `fs-search` passes every step, `derived` lists the new tool, and a faux-provider turn calls it and gets its result in the sandbox.
+  - `a_bad_tool_view_fails_the_tool_views_step`.
+  - `editing_a_skill_text_changes_derived_skills`.
+  - `a_catalog_edit_is_refused_with_the_plain_text`: `catalog_refusal` is the R1 text and `passed` is false.
   - `a_host_group_call_that_throws_fails_that_step`.
   - `smoke.test.mjs::smoke_passes_in_node_with_a_fake_host` (the JS half, using `fake-host.mjs`).
 - [ ] **Step 2: Implement.** The candidate runtime uses a boot timeout from `BOOT_TIMEOUT`; the pipeline's cache is **not** written for a candidate (only on install). Build, compile and smoke run in that order and stop at the first failure (spec: only a passing candidate reaches the card).
@@ -396,7 +451,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 - Consumes: Tasks 8, 10, 12, 13.
 - Produces: `pub async fn install_snapshot(env: &InstallEnv, proposal_id: &str) -> Result<u64, InstallError>` (installs exactly the `DraftSet` the card showed: re-checks its digest against the pinned one, `GenerationStore::install`, then `agent.when_idle().await`, then `restart`; the cache for the new key is written by the first boot of it, or by `evaluate_candidate`'s compile output if kept: builder's choice, tested either way by `second_boot_is_a_cache_hit`). Rollback: `set_js_generation(None)` is "base only"; Settings lists every generation (id, time, description, parked reason) with one tap to activate; rollback also waits for idle.
 
-- [ ] **Step 1: Failing tests:** `install_installs_the_shown_snapshot` (draft edited after the card is shown, installed generation still equals the card's digest); `install_waits_for_idle` (a turn running: no restart until it ends, the turn completes; Durable's resumed task survives the restart: assert a persisted task resumes after, using the existing restart tests' harness); `install_after_idle_restarts_on_the_new_build`; `crash_between_generation_write_and_restart_boots_the_new_generation_once` (fault hook); `rollback_to_base_only_boots_the_base`; `rollback_to_an_older_generation_activates_it`; `rollback_is_reachable_with_the_agent_down` (the API works when the runtime is not up); Dart `source_page_lists_generations_and_rolls_back`.
+- [ ] **Step 1: Failing tests:** `install_installs_the_shown_snapshot` (draft edited after the card is shown, installed generation still equals the card's digest); `install_waits_for_idle` (a turn running: no restart until it ends, the turn completes; Durable's resumed task survives the restart: assert a persisted task resumes after, using the existing restart tests' harness); `install_after_idle_restarts_on_the_new_build`; `crash_between_generation_write_and_restart_boots_the_new_generation_once` (fault hook); `rollback_to_base_only_boots_the_base`; `rollback_to_an_older_generation_activates_it`; `rollback_is_reachable_with_the_agent_down` (the API works when the runtime is not up); Dart `source_page_lists_generations_and_rolls_back`; and the end-to-end proof of R1, `overlay_adds_a_tool_to_a_builtin_end_to_end`: drive `edit_source` and `propose_source_change` through the faux provider, approve the card, wait for idle and the restart, and assert `is_reserved_name` knows the new tool, its tool view shows, and a following faux-provider turn calls the tool and returns its result; rolling back to base only removes the tool again.
 - [ ] **Step 2: Implement** and **run** `cargo nextest run -p pidroid-core jsbuild::install agent`, `flutter test test/settings/source_page_test.dart`; expected PASS.
 - [ ] **Step 3: Commit** by path.
 
@@ -476,7 +531,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 - Modify: `runtime-js/agent-docs/` (a page "Editing PiDroid's own code": the `edit_source` to `propose_source_change` flow, the card, "Applies when the agent is idle", `open_pull_request`, parked edits after an update), `README.md` and the architecture doc under `docs/` that describes the bundle and `build.rs`, `docs/superpowers/decisions/v2-list.md` (Phase 7 done, Phase 8 next), a new `docs/superpowers/decisions/2026-12-12-phase7-decisions.md` (R1-R9 with the question behind each, per CLAUDE.md "Autonomy between phases"), `ui/android/README.md` (Rolldown in the converter, the prefill step).
 - Test: `runtime-js/test/agent-docs.test.mjs`, `runtime-js/test/resources.test.mjs`.
 
-- [ ] **Step 1: Write the known limits** (verbatim topics): npm packages are not editable and not upgradable until the upgrades phase; edits that change built-in names, tools, the import map, tool views, skills or the A2UI catalog need an APK (R1); an import outside the shipped npm closure fails (R2); one overlay is active at a time; the PR needs a build from a clean commit on `garyp/pidroid`; the trusted side is Phase 10, so this JS is untrusted (owner decision 13) and the diff card has no fingerprint.
+- [ ] **Step 1: Write the known limits** (verbatim topics): npm packages are not editable and not upgradable until the upgrades phase; edits that change the A2UI component catalog need a new APK, because the app draws those components (every other built-in change, tools, tool views, skills and the import map included, works from the phone, R1); an import outside the shipped npm closure fails (R2); one overlay is active at a time; the PR needs a build from a clean commit on `garyp/pidroid`; the trusted side is Phase 10, so this JS is untrusted (owner decision 13) and the diff card has no fingerprint.
 - [ ] **Step 2: Failing doc tests:** the agent-docs test lists the new page and its tool names match `builtins.json`; run `npm test -- test/agent-docs.test.mjs test/resources.test.mjs`; fix; expected PASS.
 - [ ] **Step 3: Commit** by path.
 
@@ -506,7 +561,7 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 - [ ] **Step 2: Run** `scripts/test.sh` in full. Expected: every step runs (not skipped), including cargo deny with the new Rolldown crates, npm audit, the Flutter and Android steps, `release-check.sh` on the release APK (x86_64 check with `--abi x86_64`).
 - [ ] **Step 3: Emulator runs** (CLAUDE.md flow, `runcloud` CLI upload, Android 16 x86_64): install the debug APK, run the Task 20 journeys; then the release-style APK for the numbers: **cached boot** median against the 955 ms and 557 ms gates, **first build** (clear the cache and `js/` data) under 20 s, APK size delta. Record every number in the phase decisions file.
 - [ ] **Step 4: If a gate regressed against Task 1's spike numbers, stop and report to the controller** before closing the phase.
-- [ ] **Step 5: Present the phase's rulings (R1-R9) and the numbers to the owner at the end of the phase** (CLAUDE.md "Autonomy between phases"), and plan Phase 8 (extension surfaces) without waiting.
+- [ ] **Step 5: Present the phase's rulings (R1-R9, with the controller's rulings) and the numbers to the owner at the end of the phase** (CLAUDE.md "Autonomy between phases"), and plan Phase 8 (extension surfaces) without waiting.
 - [ ] **Step 6: Commit** the decisions file by path.
 
 ---
@@ -514,5 +569,6 @@ git commit -m "docs: Phase 7 spike results (Rolldown on Android)"   # + the two 
 ## Self-review (run 2026-12-12)
 
 - **Spec coverage:** A.1 source in APK: Task 4; A.2 effective tree: Task 10; A.3 build and ported plugins: Tasks 2, 3, 5; A.4 cache and core-supplied bytes: Tasks 7, 8; A.5 interface version: Task 6; A.6 failure: Tasks 8, 12, 15; B tools, checks, card, install, rollback, scope: Tasks 11-14; C reconcile: Task 16; D github and token: Task 17; E backup: Task 18; prefilled cache: Task 9; risks 1-4: Task 1 plus Task 3 (parity) plus Task 5 (limits); calls 1-8: gate (Task 1), whole-overlay parking (16), shared Rust build in tests (7, 8), idle install (14), PR rules (17), pinned interface (6), watchdog (15), native pieces (8, 14, 17). Phase-end runs: Task 21. Docs and limits: Task 19.
+- **Controller rulings:** R1 revised (Task 8a added; Tasks 2, 9, 12, 14, 19 amended), R3 as Task 2a, R2 and R4 to R9 approved as written.
 - **Type consistency:** `Tree`, `BuildOutput`, `CacheKey`, `CachedBuild`, `Overlay`, `OverlayEntry`, `DraftSet`, `CandidateReport`, `SmokeStep`, `GenMeta`, `INTERFACE_VERSION` are defined once (Tasks 2, 8, 10, 11, 12, 6) and used by the same names later.
-- **Open dependency on the controller:** R3 (oxc), R4 (memory FS), R9 (gates).
+- **Open dependencies on the controller:** none besides Task 1's gates (R3, R4, R9 approved).
