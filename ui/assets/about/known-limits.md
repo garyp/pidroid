@@ -146,6 +146,14 @@ PiDroid 2.0.
   or for minutes, before any reply. PiDroid's own screens keep answering. Press Stop to end a reply, then turn the
   extension off in Settings → Extensions; if PiDroid still stays slow, or the AI does not start, use Force stop in
   Android's App info for PiDroid and open it again.
+- **UI the AI draws from a script may be lost if PiDroid is cut off at the wrong moment.** When the AI draws a
+  screen from inside a code script, PiDroid shows it from the script's result. If the app or the AI process is
+  killed after the script has finished but before its result is saved to the conversation, the script's result is
+  kept without the drawn screen: the AI believes the screen showed, but it is not in the chat. Ask the AI to draw
+  it again.
+- **A script's drawn screens share one size limit.** Together they can hold about as much as one direct drawing; a
+  further one gets an error ("UI not shown") that the script can see and the AI can read. Ask the AI to draw large
+  screens directly, not from a script.
 
 ## Anytype
 
