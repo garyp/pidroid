@@ -7,7 +7,8 @@
 # A committed RELEASE_CERT_SHA256 is tested on a copy of release-check.sh in a temp dir with the
 # constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
 # is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
-# It also tests the two Rolldown steps (Phase 7 Task 5) on small stand-in libraries and APKs.
+# It also tests the two Rolldown steps (Phase 7 Task 5) and the base-archive and loose-bytecode steps (Phase 7 Task 9)
+# on small stand-in libraries and APKs. Needs node and tar for the latter.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -143,8 +144,96 @@ stray_case() { # name, pass|fail, pattern, apk
 stray_case "libraries: ours and Flutter's only" pass "stray-library check passed" "$T/libs-ok.apk"
 stray_case "libraries: liboxc_sourcemap packaged" fail "liboxc_sourcemap-0123456789abcdef.so" "$T/libs-stray.apk"
 
+# --- the base archive in the core library, and no loose bytecode (Phase 7 Task 9) ---
+# Stand-in libraries: junk, a gzip tar as the real build writes (manifest.json, build-config.json, src/, and
+# base-cache/<key>/ when prefilled), junk. The key's tree hash is the files' own unless the variant says otherwise.
+mkdir "$T/ba"
+mk_archive() { # variant: ok | none | loose | stale | two | nochunk
+  local v="$1" d="$T/ba/$1"
+  mkdir -p "$d/src"
+  printf '{}\n' >"$d/build-config.json"
+  printf 'export const a = 1;\n' >"$d/src/a.ts"
+  node - "$ROOT/scripts/base-archive.mjs" "$d" "$v" <<'JS'
+const [script, dir, variant] = process.argv.slice(2);
+const fs = require("fs");
+const { pathToFileURL } = require("url");
+(async () => {
+  const { treeHash } = await import(pathToFileURL(script).href);
+  const files = new Map([["build-config.json", fs.readFileSync(`${dir}/build-config.json`)], ["src/a.ts", fs.readFileSync(`${dir}/src/a.ts`)]]);
+  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.14.0", interface_version: 2 };
+  fs.writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest));
+  if (variant === "loose") fs.writeFileSync(`${dir}/agent.qbc`, "bytecode");
+  if (variant === "none") return;
+  fs.mkdirSync(`${dir}/base-cache`, { recursive: true });
+  fs.writeFileSync(`${dir}/base-cache/version`, "2");
+  for (const key of variant === "two" ? ["a".repeat(64), "b".repeat(64)] : ["a".repeat(64)]) {
+    const entry = `${dir}/base-cache/${key}`;
+    fs.mkdirSync(`${entry}/chunks`, { recursive: true });
+    const tree_hash = variant === "stale" ? "0".repeat(64) : treeHash(files);
+    fs.writeFileSync(`${entry}/index.json`, JSON.stringify({ key: { tree_hash, rolldown: "1.5.0", quickjs: "0.14.0", interface: 2 } }));
+    fs.writeFileSync(`${entry}/derived.json`, "{}");
+    fs.writeFileSync(`${entry}/entry.qbc`, "entry bytecode");
+    if (variant !== "nochunk") fs.writeFileSync(`${entry}/chunks/0000.qbc`, "chunk bytecode");
+  }
+})();
+JS
+  local members=(manifest.json build-config.json src)
+  [ ! -d "$d/base-cache" ] || members+=(base-cache)
+  [ ! -f "$d/agent.qbc" ] || members+=(agent.qbc)
+  tar -C "$d" -czf "$d.tgz" "${members[@]}"
+  { head -c 3000 /dev/urandom; cat "$d.tgz"; head -c 3000 /dev/urandom; } >"$T/ba/$v.so"
+}
+for v in ok none loose stale two nochunk; do mk_archive "$v"; done
+printf 'a library with no archive in it\n' >"$T/ba/empty.so"
+ba_case() { # name, pass|fail, pattern, release core, control core
+  local out rc=0
+  out="$("$PLAIN" --base-archive-only "$T/ba/$4" "$T/ba/$5" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+ba_case "base archive: prefilled for its own tree (release and control)" pass "base archive check passed" ok.so ok.so
+ba_case "base archive: none in the release core" fail "no base archive" empty.so ok.so
+ba_case "base archive: none in the control (reads nothing)" fail "no base archive" ok.so empty.so
+ba_case "base archive: no base-cache/" fail "has no base-cache/" none.so ok.so
+ba_case "base archive: bytecode outside base-cache/" fail "outside base-cache/: agent.qbc" loose.so ok.so
+ba_case "base archive: an entry for another tree" fail "for another tree" stale.so ok.so
+ba_case "base archive: two entries" fail "2 entries, not one" two.so ok.so
+ba_case "base archive: an entry with no chunks" fail "no chunk bytecode" nochunk.so ok.so
+
+mkdir -p "$T/loose/assets"
+echo x >"$T/loose/classes.dex"
+(cd "$T/loose" && zip -q "$T/bytecode-ok.apk" classes.dex)
+echo x >"$T/loose/assets/agent.qbc"
+(cd "$T/loose" && zip -q "$T/bytecode-agent.apk" classes.dex assets/agent.qbc)
+mkdir -p "$T/loose/assets/chunks"
+echo x >"$T/loose/assets/chunks/0000.qbc"
+(cd "$T/loose" && zip -q "$T/bytecode-chunk.apk" classes.dex assets/chunks/0000.qbc)
+loose_case() { # name, pass|fail, pattern, apk
+  local out rc=0
+  out="$("$PLAIN" --loose-bytecode-only "$4" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+loose_case "bytecode: none in the APK" pass "loose-bytecode check passed" "$T/bytecode-ok.apk"
+loose_case "bytecode: an agent.qbc in the APK" fail "assets/agent.qbc" "$T/bytecode-agent.apk"
+loose_case "bytecode: a chunks/*.qbc in the APK" fail "assets/chunks/0000.qbc" "$T/bytecode-chunk.apk"
+
 if [ "$failures" -gt 0 ]; then
   echo "FAIL: $failures release-check case(s)" >&2
   exit 1
 fi
-echo "== release-check certificate, Rolldown and stray-library cases passed =="
+echo "== release-check certificate, Rolldown, stray-library, base-archive and loose-bytecode cases passed =="

@@ -66,7 +66,7 @@ val releaseSigning: Map<String, String>? = run {
 /**
  * Builds `libpidroid_core.so`, `libpidroid_convert.so` (the isolated converter), `libpidroid_codemode.so`
  * (codemode's isolated VM processes) and `libpidroid_runtime.so` (the JS runtime's isolated processes) for each ABI into [outputDir] with `scripts/build-android-libs.sh`
- * (the JS bundles, then `cargo ndk ... build --release`). Never up to date: cargo and npm decide
+ * (PiDroid's JS as source and its prefilled bytecode cache, then `cargo ndk ... build --release`). Never up to date: cargo and npm decide
  * what to rebuild, and a no-change run is quick.
  */
 abstract class BuildRustLibs : DefaultTask() {

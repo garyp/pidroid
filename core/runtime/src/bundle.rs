@@ -1,5 +1,5 @@
-//! What the runtime knows of the agent bundle: the Pi Durable version it is built from, the
-//! interface version and a digest. The bundle's code is not here: the core builds it from source
+//! What the runtime knows of the agent bundle: the Pi Durable version it is built from and the
+//! interface version. The bundle's code is not here: the core builds it from source
 //! on the phone (Phase 7, `pidroid-core`'s `jsbuild`) and hands its bytecode to the runtime
 //! ([`AgentRuntime::load_bytecode`](crate::runtime::AgentRuntime)).
 
@@ -14,11 +14,6 @@ pub const DURABLE_VERSION: &str = env!("PIDROID_DURABLE_VERSION");
 /// (this is what refuses an edited overlay). Bump both when `core/pidroid-core/tests/interface_pin.rs`
 /// fails, then update `interface.pin`.
 pub const INTERFACE_VERSION: u32 = 2;
-
-/// Lowercase hex SHA-256 over the agent bundle's files (`build.rs` `embed_bundle_digest`), in
-/// every build. No longer compared (the interface version replaced the check); goes with the
-/// digest embed in a later task.
-pub const BUNDLE_SHA256: &str = env!("PIDROID_BUNDLE_SHA256");
 
 /// The most bytes of the Durable version a `Start` answer may carry
 /// ([`crate::wire::RuntimeChild::Started`]).

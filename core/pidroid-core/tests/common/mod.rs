@@ -301,6 +301,21 @@ pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
     cfg
 }
 
+/// Makes the first boot on `dir` build: a fresh install is a cache hit now (the base archive carries a
+/// prefilled entry, which `install_base` seeds), so a test that needs the converter and the compiler to run
+/// installs the base, then removes the archive's `base-cache/` and the seeded entry. The installed base is
+/// stamped, so the boot does not unpack (and seed) it again.
+pub fn without_prefilled_cache(dir: &Path) {
+    let base = pidroid_core::jsbuild::install_base(dir).expect("install the base");
+    std::fs::remove_dir_all(base.dir.join("base-cache")).expect("remove base-cache/");
+    for entry in std::fs::read_dir(dir.join("js/cache")).expect("the cache") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
 /// [`test_config`] without storing a key.
 pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
     let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));

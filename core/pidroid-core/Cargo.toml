@@ -39,6 +39,16 @@ required-features = ["convert-child"]
 test = false
 doc = false
 
+# The host tool that prefills the base archive's bytecode cache (Phase 7 Task 9, `jsbuild::prefill`). It builds the
+# base with Rolldown and compiles it with the engine, as the phone does, so it needs both features. Not in any Android
+# library: the device builds turn neither on.
+[[bin]]
+name = "pidroid-prefill"
+path = "src/bin/pidroid-prefill.rs"
+required-features = ["convert-child", "in-process-runtime"]
+test = false
+doc = false
+
 [dependencies]
 # The JS runtime, its shims, the boundary encoding and the agent bundle (Phase 4 Task 3), re-exported
 # as `runtime`, `shims`, `boundary` and in `agent`. It never depends on this crate.

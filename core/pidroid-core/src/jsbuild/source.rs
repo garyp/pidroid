@@ -4,6 +4,11 @@
 //! (one archive, a `.sha256` stamp, a swap); the build on the phone reads it back as a
 //! [`pidroid_bundle::Tree`].
 //!
+//! The archive also holds `base-cache/`, a bytecode cache the APK build prefilled with the build of
+//! this very tree (`pidroid-prefill`, [`super::prefill`]); [`install_base`] seeds it into
+//! `<data>/js/cache/` when its entry is absent, so a fresh install's first boot is a cache hit. It
+//! is an ordinary cache entry, checked by its hashes on `get`, and not part of the manifest.
+//!
 //! `<data>/js/version` holds [`JS_DATA_VERSION`]. Pre-release there is no migration (`CLAUDE.md`):
 //! [`open_js_dir`] refuses another version.
 
@@ -18,6 +23,13 @@ pub static BASE_TGZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/base.tar.
 
 /// The SHA-256 of [`BASE_TGZ`] (lowercase hex), computed by `build.rs`.
 pub const BASE_SHA256: &str = env!("PIDROID_BASE_SHA256");
+
+/// The pinned rquickjs version (`rquickjs = { version = "=0.14.0"` in `core/Cargo.toml`), set by `build.rs`
+/// (which records it in the manifest). The one value the phone's cache key and the prefill's both use.
+pub const QUICKJS_VERSION: &str = env!("PIDROID_QUICKJS_VERSION");
+
+/// The directory of the archive that holds the prefilled bytecode cache.
+pub const BASE_CACHE_DIR: &str = "base-cache";
 
 /// The version of the layout under `<data>/js/`, stored in `<data>/js/version`. Bump it when that
 /// layout changes; [`open_js_dir`] then refuses the older data.
@@ -136,6 +148,12 @@ fn install_base_from(root: &Path, archive: &[u8], sha256: &str) -> io::Result<Ba
     let dir = js.join(BASE_DIR);
     let manifest = serde_json::from_slice(&std::fs::read(dir.join("manifest.json"))?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("base manifest: {e}")))?;
+    // The prefilled cache entry, seeded when the cache lacks it. An unusable data directory is the
+    // cache's own refusal (`open`); failing to copy the entry only costs the first boot its build.
+    let cache = super::cache::BytecodeCache::open(&js.join("cache"))?;
+    if let Err(e) = cache.seed_from(&dir.join(BASE_CACHE_DIR)) {
+        log::warn!(target: "pidroid::jsbuild", "seeding the prefilled bytecode cache failed: {e}; the first boot builds");
+    }
     Ok(BaseTree { dir, manifest })
 }
 
@@ -236,6 +254,117 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = install_base(root.path()).unwrap();
         assert!(line.contains(&format!("\"={}\"", base.manifest.quickjs)), "{line}");
+    }
+
+    /// A converter and a compiler that must never be asked: a load that finds its entry in the cache
+    /// asks neither.
+    struct Unused(std::sync::atomic::AtomicUsize);
+
+    impl crate::convert::Converter for Unused {
+        fn run(
+            &self,
+            _: pidroid_convert_wire::Op,
+            _: &[u8],
+            _: usize,
+            _: std::time::Duration,
+        ) -> Result<Vec<u8>, crate::convert::ConvertError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(crate::convert::ConvertError::Failed("not used".into()))
+        }
+        fn bundle(
+            &self,
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> Result<pidroid_bundle::BuildOutput, crate::convert::BundleError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(crate::convert::BundleError::Refused("not used".into()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::jsbuild::BundleCompiler for Unused {
+        async fn compile(
+            &self,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<Vec<(String, Vec<u8>)>, crate::jsbuild::CompileError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(crate::jsbuild::CompileError::Rejected("not used".into()))
+        }
+        async fn describe(
+            &self,
+            _: &[u8],
+            _: &[(String, Vec<u8>)],
+        ) -> Result<String, crate::jsbuild::CompileError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(crate::jsbuild::CompileError::Rejected("not used".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn prefilled_entry_is_seeded_and_hit() {
+        use crate::jsbuild::{load_effective, BytecodeCache, PipelineEnv};
+        let root = tempfile::tempdir().unwrap();
+        let base = install_base(root.path()).unwrap();
+        if !base.dir.join(BASE_CACHE_DIR).is_dir() {
+            let why = "the base archive has no base-cache/ (run pidroid-prefill before building the core)";
+            assert_ne!(std::env::var("PIDROID_REQUIRE_REAL_TREE").as_deref(), Ok("1"), "{why}");
+            eprintln!("SKIPPED: {why}");
+            return;
+        }
+        // The archive's entries are in the data dir's cache, and the manifest does not list them.
+        assert!(base.manifest.files.keys().all(|f| !f.starts_with(BASE_CACHE_DIR)));
+        let unused = std::sync::Arc::new(Unused(Default::default()));
+        let env = PipelineEnv {
+            converter: unused.clone(),
+            compiler: unused.clone(),
+            cache: std::sync::Arc::new(BytecodeCache::open(&root.path().join("js/cache")).unwrap()),
+            rolldown: pidroid_bundle::ROLLDOWN_VERSION.into(),
+            quickjs: base.manifest.quickjs.clone(),
+            interface: pidroid_runtime::bundle::INTERFACE_VERSION,
+        };
+        let loaded = load_effective(&env, &base.load_tree().unwrap(), |_| {})
+            .await
+            .expect("the unmodified base is a cache hit");
+        assert_eq!(unused.0.load(std::sync::atomic::Ordering::SeqCst), 0, "no build, compile or describe");
+        assert!(!loaded.entry.is_empty() && !loaded.chunks.is_empty());
+        assert!(!loaded.derived.builtins.is_empty());
+        // The seeded entry is the archive's own bytes, not a rebuild.
+        let entry = std::fs::read(env.cache.entry_dir(&loaded.key).join("entry.qbc")).unwrap();
+        assert_eq!(entry, loaded.entry);
+
+        // An entry the cache already has is left alone: a second install seeds nothing over it.
+        let marker = env.cache.entry_dir(&loaded.key).join("marker");
+        std::fs::write(&marker, "x").unwrap();
+        install_base(root.path()).unwrap();
+        assert!(marker.exists());
+        // After the entry is gone (an eviction), the next install seeds it again.
+        std::fs::remove_dir_all(env.cache.entry_dir(&loaded.key)).unwrap();
+        install_base(root.path()).unwrap();
+        assert!(env.cache.get(&loaded.key).is_some());
+    }
+
+    #[test]
+    fn seeding_skips_other_layouts_and_stray_names() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        std::fs::create_dir_all(src.join("not-an-entry")).unwrap();
+        let cache = crate::jsbuild::BytecodeCache::open(&root.path().join("cache")).unwrap();
+        // No source, no version: nothing.
+        assert_eq!(cache.seed_from(&root.path().join("absent")).unwrap(), 0);
+        assert_eq!(cache.seed_from(&src).unwrap(), 0);
+        // Another layout version: skipped, whatever it holds.
+        std::fs::write(src.join("version"), "1").unwrap();
+        let name = "ab".repeat(32);
+        std::fs::create_dir_all(src.join(&name)).unwrap();
+        std::fs::write(src.join(&name).join("index.json"), "{}").unwrap();
+        assert_eq!(cache.seed_from(&src).unwrap(), 0);
+        // This layout: a well-named entry is copied, a stray name is not, and a second seed adds nothing.
+        std::fs::write(src.join("version"), crate::jsbuild::cache::CACHE_VERSION.to_string()).unwrap();
+        assert_eq!(cache.seed_from(&src).unwrap(), 1);
+        assert!(root.path().join("cache").join(&name).join("index.json").is_file());
+        assert!(!root.path().join("cache/not-an-entry").exists());
+        assert_eq!(cache.seed_from(&src).unwrap(), 0);
     }
 
     #[test]

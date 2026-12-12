@@ -248,6 +248,7 @@ async fn failed_js_build_retries_into_running() {
     use pidroid_core::jsbuild::test_support::{BaseConverter, MemoCompiler};
     use pidroid_core::jsbuild::JsStatus;
     let dir = tempfile::tempdir().unwrap();
+    common::without_prefilled_cache(dir.path());
     let mut cfg = test_config(dir.path(), NO_SERVER);
     let converter = Arc::new(BaseConverter::failing_first(1));
     cfg.debug_js_pipeline = Some((converter.clone(), Arc::new(MemoCompiler)));

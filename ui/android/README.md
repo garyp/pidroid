@@ -159,9 +159,12 @@ cd ui/android
   `scripts/build-android-libs.sh <outDir> <abis> [test-hooks]`, and the variant picks the output
   up as generated `jniLibs` (AGP places it under `app/build/generated/jniLibs/<task>/`). Nothing
   generated is committed.
-- The script builds the JS bundles (`runtime-js`: `npm ci` only if `node_modules` is missing,
-  then `npm run build` and `npm run build:conformance`; the core embeds the agent bundle) and
-  then runs `cargo ndk ... build --release -p pidroid-core` from `core/`:
+- The script builds PiDroid's JS as source (`runtime-js`: `npm ci` only if `node_modules` is
+  missing, then `npm run build` and `npm run build:conformance`; the core embeds `dist/base` as
+  `base.tar.gz`, not a bundle), prefills the bytecode cache on the host (`pidroid-prefill`, which
+  builds that base as the phone does and writes `runtime-js/dist/base-cache`, packed into the same
+  archive; the phone seeds it into its cache so a fresh install's first boot is a hit) and then
+  runs `cargo ndk ... build --release -p pidroid-core` from `core/`:
   - from `core/`, so `core/.cargo/config.toml` applies (SQLite without `load_extension`);
     cargo-ndk 4.1.2 ignores `--manifest-path`;
   - `LIBCLANG_PATH` and the `BINDGEN_EXTRA_CLANG_ARGS_<triple>` variables are set for rquickjs's

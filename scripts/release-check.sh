@@ -6,6 +6,8 @@
 #   scripts/release-check.sh --certificate-only <apk>   (the certificate step alone; for its tests)
 #   scripts/release-check.sh --rolldown-only <core.so> <control-core.so> <convert.so> <control-convert.so>
 #   scripts/release-check.sh --stray-libs-only <apk>    (the two Rolldown steps alone; for their tests)
+#   scripts/release-check.sh --base-archive-only <core.so> <control-core.so>   (the base archive step alone; for its tests)
+#   scripts/release-check.sh --loose-bytecode-only <apk>   (the no-loose-bytecode step alone; for its tests)
 #
 # `--abi` is the one ABI the release APK must carry (default `arm64-v8a`, Decision 32; test.sh
 # checks its x86_64 build with `--abi x86_64`). `--control` is a debug APK built from the same
@@ -32,6 +34,10 @@
 #     JS build runs only in the converter's library, which is where the check finds Rolldown, the
 #     positive control), or the APK packages a library besides the four and Flutter's (cargo-ndk
 #     also writes `liboxc_sourcemap-*.so`, a cdylib of Rolldown's dependencies);
+#   - libpidroid_core.so holds no base archive (`base.tar.gz`, embedded in the library: PiDroid's JS as source) or
+#     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache, Phase 7 Task 9), or
+#     the APK packages a precompiled `agent.qbc` or `chunks/*.qbc` anywhere (the only bytecode is the archive's
+#     own `base-cache/`; the control APK's archive is the positive control);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
@@ -60,6 +66,9 @@ APK=
 CERT_ONLY=0
 ROLLDOWN_ONLY=0
 STRAY_ONLY=0
+ARCHIVE_ONLY=0
+LOOSE_ONLY=0
+ARCHIVE_LIBS=()
 ROLLDOWN_LIBS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,6 +76,10 @@ while [ $# -gt 0 ]; do
       [ $# -eq 5 ] || { echo "usage: $0 --rolldown-only <core.so> <control-core.so> <convert.so> <control-convert.so>" >&2; exit 2; }
       ROLLDOWN_ONLY=1; ROLLDOWN_LIBS=("$2" "$3" "$4" "$5"); shift 5 ;;
     --stray-libs-only) STRAY_ONLY=1; shift ;;
+    --loose-bytecode-only) LOOSE_ONLY=1; shift ;;
+    --base-archive-only)
+      [ $# -eq 3 ] || { echo "usage: $0 --base-archive-only <core.so> <control-core.so>" >&2; exit 2; }
+      ARCHIVE_ONLY=1; ARCHIVE_LIBS=("$2" "$3"); shift 3 ;;
     --abi) ABI="${2:?--abi needs an ABI}"; shift 2 ;;
     --control) CONTROL="${2:?--control needs the debug APK}"; shift 2 ;;
     --certificate-only) CERT_ONLY=1; shift ;;
@@ -76,7 +89,9 @@ while [ $# -gt 0 ]; do
 done
 if [ "$ROLLDOWN_ONLY" = 1 ]; then
   [ -z "$APK" ] || { echo "usage: --rolldown-only takes four libraries, no APK" >&2; exit 2; }
-elif [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ] && [ "$STRAY_ONLY" = 0 ]; }; then
+elif [ "$ARCHIVE_ONLY" = 1 ]; then
+  [ -z "$APK" ] || { echo "usage: --base-archive-only takes two libraries, no APK" >&2; exit 2; }
+elif [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ] && [ "$STRAY_ONLY" = 0 ] && [ "$LOOSE_ONLY" = 0 ]; }; then
   echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk> | $0 --certificate-only <apk>" >&2
   exit 2
 fi
@@ -84,7 +99,7 @@ fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
-for f in ${APK:+"$APK"} ${CONTROL:+"$CONTROL"} ${ROLLDOWN_LIBS[@]+"${ROLLDOWN_LIBS[@]}"}; do
+for f in ${APK:+"$APK"} ${CONTROL:+"$CONTROL"} ${ROLLDOWN_LIBS[@]+"${ROLLDOWN_LIBS[@]}"} ${ARCHIVE_LIBS[@]+"${ARCHIVE_LIBS[@]}"}; do
   [ -s "$f" ] || fail "$f is missing or empty"
 done
 # The signing certificate of $APK (apksigner verify).
@@ -163,6 +178,37 @@ check_no_stray_libs() {
   [ -z "$stray" ] || fail "the APK packages libraries that are not ours: $(tr '\n' ' ' <<<"$stray")"
 }
 
+# PiDroid's JS ships as source in the base archive (`base.tar.gz`), which `include_bytes!` embeds in
+# libpidroid_core.so: there is no such file in the APK, so the archive is found in the library. It must hold a
+# prefilled cache entry for its own tree, and no bytecode outside `base-cache/` (scripts/base-archive.mjs).
+# check_base_archive <core.so> <control-core.so>: the control's archive is the positive control (the scan reads one).
+check_base_archive() {
+  local lib out
+  echo "== the base archive: its prefilled cache, and no other bytecode =="
+  for lib in "$1" "$2"; do
+    out="$(node "$ROOT/scripts/base-archive.mjs" check "$lib" 2>&1)" || { printf '%s\n' "$out" >&2; fail "the base archive check failed for $lib"; }
+    echo "$out"
+  done
+}
+# The APK packages no precompiled bundle: no `agent.qbc`, no `chunks/*.qbc`, no `.qbc` file at all (the cache entry's
+# bytecode is inside the archive, inside the library).
+# check_no_loose_bytecode <apk file listing: unzip -Z1>
+check_no_loose_bytecode() {
+  local loose
+  loose="$(grep -E '\.qbc$' <<<"$1" || true)"
+  [ -z "$loose" ] || fail "the APK packages precompiled bytecode: $(tr '\n' ' ' <<<"$loose")"
+}
+
+if [ "$ARCHIVE_ONLY" = 1 ]; then
+  check_base_archive "${ARCHIVE_LIBS[@]}"
+  echo "== base archive check passed (--base-archive-only: no other release check ran) =="
+  exit 0
+fi
+if [ "$LOOSE_ONLY" = 1 ]; then
+  check_no_loose_bytecode "$(unzip -Z1 "$APK")"
+  echo "== loose-bytecode check passed (--loose-bytecode-only: no other release check ran) =="
+  exit 0
+fi
 if [ "$ROLLDOWN_ONLY" = 1 ]; then
   : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
   nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
@@ -218,6 +264,11 @@ conv="$WORK/rel-libpidroid_convert.so" dbgconv="$WORK/dbg-libpidroid_convert.so"
 cm="$WORK/rel-libpidroid_codemode.so" dbgcm="$WORK/dbg-libpidroid_codemode.so"
 rtl="$WORK/rel-libpidroid_runtime.so" dbgrtl="$WORK/dbg-libpidroid_runtime.so"
 echo "$(wc -l <<<"$libs") libraries, all lib/$ABI"
+
+# --- the base archive and loose bytecode ---
+check_no_loose_bytecode "$(unzip -Z1 "$APK")"
+check_no_loose_bytecode "$(unzip -Z1 "$CONTROL")"
+check_base_archive "$so" "$dbg"
 
 # --- the manifest ---
 echo "== the merged release manifest =="

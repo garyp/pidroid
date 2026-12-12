@@ -101,7 +101,7 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-// The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`) and digest. The bundle's code is
+// The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
 // built on the phone ([`crate::jsbuild`]), never embedded.
 pub use pidroid_runtime::bundle::*;
 

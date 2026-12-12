@@ -212,6 +212,52 @@ fn embed_base(build_commit: &str) {
     let mut files = BTreeMap::new();
     walk(&base, "", &mut files);
     files.remove("manifest.json");
+    // The prefilled cache (`pidroid-prefill`, run by scripts/build-android-libs.sh and test.sh before cargo):
+    // `runtime-js/dist/base-cache`, packed beside the base as `base-cache/`, which `install_base` seeds into the
+    // bytecode cache. It is not part of the manifest (the manifest describes the tree the build reads). An
+    // entry built from another tree or other versions would never be a hit, so it is left out with a warning;
+    // the release check fails an APK whose archive has no entry for its own tree.
+    println!("cargo:rustc-env=PIDROID_QUICKJS_VERSION={RQUICKJS_VERSION}");
+    let cache_dir = manifest_dir.join("../../runtime-js/dist/base-cache");
+    // A missing directory is watched through its parent, so creating it reruns this script.
+    let watched = if cache_dir.is_dir() {
+        cache_dir.clone()
+    } else {
+        base.join("..")
+    };
+    println!("cargo:rerun-if-changed={}", watched.display());
+    let mut cache_files = BTreeMap::new();
+    if cache_dir.is_dir() {
+        walk(&cache_dir, "", &mut cache_files);
+    }
+    let tree = pidroid_bundle::Tree {
+        files: files.clone(),
+    };
+    let tree_hash: String = pidroid_bundle::tree_hash(&tree)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut cache_files: BTreeMap<String, Vec<u8>> = cache_files
+        .into_iter()
+        .map(|(p, d)| (format!("base-cache/{p}"), d))
+        .collect();
+    let fresh = cache_files
+        .iter()
+        .filter(|(p, _)| p.ends_with("/index.json"))
+        .all(|(_, d)| {
+            let key = &serde_json::from_slice::<serde_json::Value>(d).unwrap_or_default()["key"];
+            key["tree_hash"] == tree_hash
+                && key["rolldown"] == pidroid_bundle::ROLLDOWN_VERSION
+                && key["quickjs"] == RQUICKJS_VERSION
+                && key["interface"] == interface_version
+        });
+    if !cache_files.is_empty() && !fresh {
+        println!("cargo:warning=runtime-js/dist/base-cache is stale (another tree or version): left out of the base archive; run pidroid-prefill");
+        cache_files.clear();
+    }
+    if cache_files.is_empty() {
+        println!("cargo:warning=the base archive has no prefilled bytecode cache (run pidroid-prefill, as scripts/build-android-libs.sh does)");
+    }
     let hashes: BTreeMap<&String, String> = files.iter().map(|(p, d)| (p, hex(d))).collect();
     let manifest = serde_json::json!({
         "files": hashes,
@@ -224,7 +270,7 @@ fn embed_base(build_commit: &str) {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let stage = out.join("base-stage");
     let _ = std::fs::remove_dir_all(&stage);
-    for (rel, data) in &files {
+    for (rel, data) in files.iter().chain(&cache_files) {
         let to = stage.join(rel);
         std::fs::create_dir_all(to.parent().expect("parent")).expect("create stage dir");
         std::fs::write(&to, data).expect("stage base file");

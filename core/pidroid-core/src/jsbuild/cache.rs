@@ -321,6 +321,49 @@ impl BytecodeCache {
         written
     }
 
+    /// Copies the entries of `src`, a cache directory of this layout (the base archive's `base-cache/`),
+    /// that this cache does not have. Each is copied under a temporary name and renamed into place, so a
+    /// crash leaves no half entry; it is not read here: `get` checks every file against its `index.json`
+    /// as for any entry. Returns how many were copied. A `src` that is missing is no entry, and one of
+    /// another layout version is skipped (a build with a stale prefill, which costs only the build).
+    pub fn seed_from(&self, src: &Path) -> io::Result<usize> {
+        let version = match std::fs::read_to_string(src.join(VERSION_FILE)) {
+            Ok(v) => v,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        if version.trim().parse::<u32>().ok() != Some(CACHE_VERSION) {
+            log::warn!(
+                target: "pidroid::jsbuild",
+                "the prefilled bytecode cache is of layout {:?}, not {CACHE_VERSION}: not used",
+                version.trim()
+            );
+            return Ok(0);
+        }
+        let mut copied = 0;
+        for entry in std::fs::read_dir(src)?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_entry = name.len() == 64
+                && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && entry.path().is_dir();
+            if !is_entry || self.root.join(&name).exists() {
+                continue;
+            }
+            let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
+            let tmp = self.root.join(format!("{name}.{n}.tmp"));
+            let done = copy_synced(&entry.path(), &tmp).and_then(|()| {
+                std::fs::rename(&tmp, self.root.join(&name))?;
+                crate::datadir::sync_dir(&self.root)
+            });
+            if let Err(e) = done {
+                remove(&tmp);
+                return Err(e);
+            }
+            copied += 1;
+        }
+        Ok(copied)
+    }
+
     /// Deletes every entry but those of `keep`, and any leftover temporary directory.
     pub fn evict(&self, keep: &[CacheKey]) {
         let keep: Vec<String> = keep.iter().map(CacheKey::dir_name).collect();
@@ -379,6 +422,22 @@ impl BytecodeCache {
     pub fn root(&self) -> &Path {
         &self.root
     }
+}
+
+/// Copies the directory `from` (files and directories only) to `to`, each file synced.
+fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_synced(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            write_synced(&target, &std::fs::read(entry.path())?)?;
+        }
+    }
+    crate::datadir::sync_dir(to)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {

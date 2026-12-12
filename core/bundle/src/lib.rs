@@ -1,6 +1,7 @@
 //! PiDroid's JS build (Phase 7): a Rolldown build of the `runtime-js` tree, the ported esbuild plugins
 //! (`pidroid:*` modules, the codemode prelude) and the build checks, run on the phone (in the isolated
-//! converter) and on the host (cache prefill).
+//! converter) and on the host (cache prefill, `pidroid-core`'s `jsbuild::prefill`: it needs the core's cache and `Derived`, so it
+//! lives there and calls `build_agent` from here).
 //!
 //! Rolldown lives only in `libpidroid_convert.so` (Phase 7 Global Constraints), so everything that bundles
 //! sits behind the `build` feature, off by default. Without it this crate is the data model, which
