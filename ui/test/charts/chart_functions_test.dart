@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/charts/chart_functions.dart';
+import 'package:pidroid/charts/charts_catalog.dart';
 import 'package:pidroid/charts/formula.dart';
 
 Matcher formulaError(String text) => throwsA(
@@ -87,7 +88,7 @@ void main() {
   });
 
   test('declares_two_functions', () {
-    expect(chartFunctions().map((f) => f.name), ['evaluate', 'sample']);
+    expect(chartsCatalog().functions.keys, ['evaluate', 'sample']);
   });
 
   test('infinite_numbers_are_refused', () {

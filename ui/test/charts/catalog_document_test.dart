@@ -1,43 +1,73 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:a2ui_core/a2ui_core.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/charts/chart_functions.dart';
 import 'package:pidroid/charts/chart_spec.dart';
 import 'package:pidroid/charts/formula.dart';
 import 'package:pidroid/charts/charts_catalog.dart';
-import 'package:pidroid/charts/charts_catalog.g.dart';
 
-import '../../tool/generate_charts_catalog.dart' as codegen;
+const documentPath = '../runtime-js/src/builtins/a2ui/charts/catalog.json';
 
 void main() {
-  test('generated_catalog_matches_the_document', () async {
-    // The check mode of `dart run tool/generate_charts_catalog.dart`, as upstream's
-    // basic_catalog_test.dart does for the basic catalog.
-    final generated = await codegen.generate();
+  test('the_bundled_asset_is_the_document', () async {
+    // The asset is a symlink to the document; rootBundle must serve the document's own bytes.
     expect(
-      File(codegen.output).readAsStringSync(),
-      generated,
-      reason: 'run `dart run tool/generate_charts_catalog.dart`',
+      await rootBundle.loadString(chartsCatalogAsset),
+      File(documentPath).readAsStringSync(),
+    );
+    expect(
+      FileSystemEntity.isLinkSync('assets/a2ui/charts-catalog.json'),
+      isTrue,
     );
   });
 
-  test('every_generated_definition_has_an_implementation_and_vice_versa', () {
+  test('every_definition_has_an_implementation_and_vice_versa', () {
     final catalog = chartsCatalog();
+    final api = Catalog.fromJson(
+      jsonDecode(File(documentPath).readAsStringSync()) as Map<String, Object?>,
+    );
     expect(catalog.id, chartsCatalogId);
-    expect(
-      chartComponentBuilders.keys,
-      unorderedEquals([for (final c in chartsComponents()) c.name]),
-    );
-    expect(
-      chartFunctionBodies.keys,
-      unorderedEquals([for (final f in chartsFunctionSignatures()) f.name]),
-    );
+    expect(chartComponentBuilders.keys, unorderedEquals(api.components.keys));
+    expect(chartFunctionBodies.keys, unorderedEquals(api.functions.keys));
     expect(
       catalog.components.keys,
       unorderedEquals(chartComponentBuilders.keys),
     );
     expect(catalog.functions.keys, unorderedEquals(chartFunctionBodies.keys));
+  });
+
+  Map<String, Object?> doc() =>
+      jsonDecode(File(documentPath).readAsStringSync()) as Map<String, Object?>;
+
+  test('an_unknown_component_or_function_in_the_document_is_an_error', () {
+    final extraComponent = doc();
+    (extraComponent['components']! as Map)['Other'] = {
+      'type': 'object',
+      'properties': {
+        'component': {'const': 'Other'},
+      },
+      'required': ['component'],
+    };
+    (((extraComponent[r'$defs']! as Map)['anyComponent']! as Map)['oneOf']!
+            as List)
+        .add({r'$ref': '#/components/Other'});
+    expect(
+      () => chartsCatalogFrom(jsonEncode(extraComponent)),
+      throwsA(isA<StateError>()),
+    );
+    final noFunction = doc();
+    (noFunction['functions']! as Map).remove('sample');
+    (((noFunction[r'$defs']! as Map)['anyFunction']! as Map)['oneOf']! as List)
+        .removeLast();
+    expect(
+      () => chartsCatalogFrom(jsonEncode(noFunction)),
+      throwsA(isA<StateError>()),
+    );
+    expect(() => chartsCatalogFrom('[]'), throwsA(isA<StateError>()));
+    expect(() => chartsCatalogFrom('{'), throwsFormatException);
   });
 
   test('the_built_catalog_is_the_document', () {
@@ -57,11 +87,6 @@ void main() {
       unorderedEquals((doc['functions']! as Map).keys),
     );
   });
-
-  Map<String, Object?> doc() => jsonDecode(
-    File('../runtime-js/src/builtins/a2ui/charts/catalog.json')
-        .readAsStringSync(),
-  ) as Map<String, Object?>;
 
   test('the_built_catalog_writes_the_document', () {
     // Upstream's strong check (a2ui_core basic_catalog_test.dart): toJson is the document.

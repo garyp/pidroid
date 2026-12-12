@@ -5,9 +5,9 @@
 //
 // The catalog is ONE checked-in JSON document, `charts/catalog.json`, the way upstream ships its basic catalog
 // (`@a2ui/web_core`'s `catalogs/basic/catalog.json`). This module loads it for the runtime (`InMemoryCatalogProvider`,
-// compile.ts); build.mjs writes it to `dist/a2ui-charts-catalog.json`; and `ui/tool/generate_charts_catalog.dart`
-// generates the Flutter renderer's definitions from it (`ui/lib/charts/charts_catalog.g.dart`). Edit the JSON, then
-// run that tool.
+// compile.ts); build.mjs writes it to `dist/a2ui-charts-catalog.json`; and the Flutter app bundles the same file
+// (`ui/assets/a2ui/charts-catalog.json`, a symlink) and reads it at startup with `Catalog.fromJson`
+// (`ui/lib/charts/charts_catalog.dart`). Edit the JSON; nothing to regenerate.
 import { CatalogConfig, InMemoryCatalogProvider } from "@a2ui/agent";
 import document from "./charts/catalog.json";
 

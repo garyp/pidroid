@@ -1,6 +1,5 @@
 import 'package:a2ui_core/a2ui_core.dart';
 
-import 'charts_catalog.g.dart';
 import 'formula.dart';
 
 /// Most points one `sample` call makes (also the most one chart series draws).
@@ -76,6 +75,7 @@ class _ChartFunction extends FunctionImplementation {
         description: signature.description,
         allowedCallers: signature.declaredAllowedCallers,
         requiresUserActivation: signature.declaredRequiresUserActivation,
+        definition: signature.definition,
       );
 
   final Object? Function(Map<String, dynamic>) body;
@@ -93,9 +93,27 @@ class _ChartFunction extends FunctionImplementation {
 final Map<String, Object? Function(Map<String, dynamic>)> chartFunctionBodies =
     {'evaluate': evaluateCall, 'sample': sampleCall};
 
-/// The charts catalog's functions: the generated signatures (`charts_catalog.g.dart`, from the
-/// catalog document) with their implementations attached by name.
-List<FunctionImplementation> chartFunctions() => [
-  for (final signature in chartsFunctionSignatures())
-    _ChartFunction(signature, chartFunctionBodies[signature.name]!),
-];
+/// The charts catalog's functions: [signatures] (read from the catalog document) with their
+/// implementations attached by name. A signature with no implementation, or an implementation
+/// with no signature, is an error.
+List<FunctionImplementation> chartFunctions(Iterable<FunctionApi> signatures) {
+  final names = {for (final s in signatures) s.name};
+  final unused = chartFunctionBodies.keys.where((n) => !names.contains(n));
+  if (unused.isNotEmpty) {
+    throw StateError(
+      'The charts catalog document does not declare the function(s) '
+      '${unused.join(', ')}',
+    );
+  }
+  return [
+    for (final signature in signatures)
+      _ChartFunction(
+        signature,
+        chartFunctionBodies[signature.name] ??
+            (throw StateError(
+              'The charts catalog document declares the function '
+              '"${signature.name}", which has no implementation',
+            )),
+      ),
+  ];
+}

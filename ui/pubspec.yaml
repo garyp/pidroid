@@ -45,3 +45,5 @@ flutter:
     # Written by scripts/gen-notices.mjs; `--check` keeps them current.
     - assets/notices/third_party.txt
     - assets/about/known-limits.md
+    # A symlink to runtime-js/src/builtins/a2ui/charts/catalog.json (one document, two readers).
+    - assets/a2ui/charts-catalog.json
