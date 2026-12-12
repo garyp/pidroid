@@ -72,15 +72,30 @@ fn bundle_refusal_carries_the_build_error() {
     }
 }
 
+/// An address space cap under which the converter starts, loads the tar and builds a tiny tree, but
+/// not the real one (the spike: the real build needs about 1 GiB of address space).
+const TIGHT_CAP: u64 = 512 << 20;
+
 #[test]
 fn bundle_killed_by_memory_cap_is_killed_not_refused() {
     let Some(tree) = real_tree() else { return };
     let tar = tree.to_tar();
-    // The same tree builds under the op's own cap (the cap kills it; nothing else is wrong).
+    // The same tree builds under the op's own cap, so nothing else is wrong with it.
     runner()
         .bundle(&tar, BUNDLE_DEADLINE)
         .expect("the real tree builds under the op's own cap");
-    let got = runner().with_memory(64 << 20).bundle(&tar, BUNDLE_DEADLINE);
+    // Under the tight cap the child gets past loading and the runtime's start (a tiny tree builds), so
+    // the real tree's kill is the build's memory, not the loader's.
+    runner()
+        .with_memory(TIGHT_CAP)
+        .bundle(
+            &tiny_tree("export const x = 1;\n").to_tar(),
+            BUNDLE_DEADLINE,
+        )
+        .expect("a tiny tree builds under the tight cap");
+    let got = runner()
+        .with_memory(TIGHT_CAP)
+        .bundle(&tar, BUNDLE_DEADLINE);
     assert_eq!(got.map(|_| ()), Err(BundleError::Killed));
 }
 

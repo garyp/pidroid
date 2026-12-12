@@ -586,8 +586,95 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Reads [`encode_bundle`]'s output: the build (at most `max_out` bytes of output) or the
-/// converter's error text.
+/// A relative `/`-separated path with no empty, `.` or `..` segment, NUL or backslash.
+fn relative_path(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains(['\\', '\0'])
+        && p.split('/').all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+/// `chunks/<name>-<8 letters or digits>.mjs`, where `<name>` is one or more of `[A-Za-z0-9_-]`.
+fn chunk_name(n: &str) -> bool {
+    let Some(stem) = n
+        .strip_prefix("chunks/")
+        .and_then(|r| r.strip_suffix(".mjs"))
+    else {
+        return false;
+    };
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    match stem.len().checked_sub(9) {
+        Some(at) if at >= 1 && stem.is_char_boundary(at) => {
+            let (name, hash) = stem.split_at(at);
+            name.chars().all(ok)
+                && hash.starts_with('-')
+                && hash[1..].chars().all(|c| c.is_ascii_alphanumeric())
+        }
+        _ => false,
+    }
+}
+
+/// The shape of a build as the converter reports it, checked once at the wire boundary: the entry is
+/// `agent.mjs`; chunk names are `chunks/<name>-<hash>.mjs` and unique; the report names, imports and
+/// dynamic imports are outputs that exist; every tree path (modules, entry points, inputs) is relative and
+/// stays inside the tree. The error names the problem.
+pub fn validate_bundle(b: &BuildOutput) -> Result<(), String> {
+    let bad = |what: String| Err(format!("the build's output is malformed: {what}"));
+    if b.entry != "agent.mjs" {
+        return bad(format!("the entry is {:?}, not agent.mjs", b.entry));
+    }
+    let mut names = std::collections::BTreeSet::from([b.entry.as_str()]);
+    for (name, _) in &b.chunks {
+        if !chunk_name(name) {
+            return bad(format!(
+                "the chunk name {name:?} is not chunks/<name>-<hash>.mjs"
+            ));
+        }
+        if !names.insert(name) {
+            return bad(format!("the chunk {name:?} is listed twice"));
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for r in &b.report {
+        if !names.contains(r.name.as_str()) {
+            return bad(format!(
+                "the report names {:?}, which is not an output",
+                r.name
+            ));
+        }
+        if !seen.insert(r.name.as_str()) {
+            return bad(format!("the report lists {:?} twice", r.name));
+        }
+        for i in r.imports.iter().chain(&r.dynamic_imports) {
+            if !names.contains(i.as_str()) {
+                return bad(format!(
+                    "{:?} imports {i:?}, which is not an output",
+                    r.name
+                ));
+            }
+        }
+        let tree_paths = r.entry_point.iter().chain(r.modules.iter().map(|(p, _)| p));
+        for p in tree_paths {
+            // Rolldown's virtual modules (`\0pidroid:surface@a2ui`) lead with a NUL; the rest is checked alike.
+            if !relative_path(p.strip_prefix('\0').unwrap_or(p)) {
+                return bad(format!(
+                    "the module path {p:?} is not a relative path inside the tree"
+                ));
+            }
+        }
+    }
+    for p in &b.inputs {
+        if !relative_path(p) {
+            return bad(format!(
+                "the input path {p:?} is not a relative path inside the tree"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads [`encode_bundle`]'s output: the build (at most `max_out` bytes of output, its shape checked by
+/// [`validate_bundle`]; a malformed one is an error text, like a refusal) or the converter's error text.
 pub fn decode_bundle(
     mut bytes: Vec<u8>,
     max_out: usize,
@@ -616,8 +703,10 @@ pub fn decode_bundle(
             let chunks = (0..n)
                 .map(|_| Ok((r.string()?, r.bytes()?)))
                 .collect::<Result<Vec<_>, WireError>>()?;
-            let n = r.count(4)?;
-            let mut report = Vec::with_capacity(n);
+            // A report item is at least 17 bytes (name, two counts, a flag, a count); no capacity is
+            // reserved from the count, which comes from the converter's bytes.
+            let n = r.count(17)?;
+            let mut report = Vec::new();
             for _ in 0..n {
                 let name = r.string()?;
                 let imports = r.strings()?;
@@ -643,13 +732,14 @@ pub fn decode_bundle(
             if !r.0.is_empty() {
                 return Err(WireError::Invalid("bytes after the bundle".into()));
             }
-            Ok(Ok(BuildOutput {
+            let build = BuildOutput {
                 entry,
                 entry_source,
                 chunks,
                 report,
                 inputs,
-            }))
+            };
+            Ok(validate_bundle(&build).map(|()| build))
         }
         _ => Err(WireError::Invalid("unknown bundle outcome".into())),
     }
@@ -837,11 +927,11 @@ mod tests {
     fn bundle_roundtrip() {
         let out = BuildOutput {
             entry: "agent.mjs".into(),
-            entry_source: b"import './chunks/a-1.mjs';".to_vec(),
-            chunks: vec![("chunks/a-1.mjs".into(), vec![0, 1, 2, 255])],
+            entry_source: b"import './chunks/a-AbC12345.mjs';".to_vec(),
+            chunks: vec![("chunks/a-AbC12345.mjs".into(), vec![0, 1, 2, 255])],
             report: vec![ChunkReport {
                 name: "agent.mjs".into(),
-                imports: vec!["chunks/a-1.mjs".into()],
+                imports: vec!["chunks/a-AbC12345.mjs".into()],
                 dynamic_imports: vec![],
                 entry_point: Some("src/entry.ts".into()),
                 modules: vec![("src/entry.ts".into(), 12)],
@@ -870,5 +960,83 @@ mod tests {
         let mut lie = vec![BUNDLED, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
         lie.push(COMPLETE);
         assert!(decode_bundle(lie, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn bundle_shape_is_validated() {
+        let good = BuildOutput {
+            entry: "agent.mjs".into(),
+            entry_source: vec![],
+            chunks: vec![("chunks/a_b-c-AbC12345.mjs".into(), vec![])],
+            report: vec![ChunkReport {
+                name: "agent.mjs".into(),
+                imports: vec!["chunks/a_b-c-AbC12345.mjs".into()],
+                dynamic_imports: vec![],
+                entry_point: Some("src/entry.ts".into()),
+                modules: vec![
+                    ("src/entry.ts".into(), 1),
+                    ("\0pidroid:surface@a2ui".into(), 2),
+                ],
+            }],
+            inputs: vec!["src/entry.ts".into()],
+        };
+        let decode = |b: &BuildOutput| {
+            let wire = encode_bundle(&Ok(b.clone()));
+            decode_bundle(wire, usize::MAX).expect("well formed bytes")
+        };
+        assert_eq!(decode(&good), Ok(good.clone()));
+        let chunk = |n: &str| {
+            let mut b = good.clone();
+            b.chunks[0].0 = n.into();
+            b.report.clear();
+            b
+        };
+        let mut cases: Vec<(&str, BuildOutput)> = vec![];
+        for n in [
+            "chunks/../x-AbC12345.mjs",
+            "/chunks/a-AbC12345.mjs",
+            "chunks/a-AbC1234.mjs",
+            "chunks/a-AbC123456.mjs",
+            "chunks/-AbC12345.mjs",
+            "chunks/a/b-AbC12345.mjs",
+            "chunks/a\\b-AbC12345.mjs",
+            "chunks/a\0-AbC12345.mjs",
+            "chunks/a-AbC12345.js",
+            "agent.mjs",
+        ] {
+            cases.push(("chunk name", chunk(n)));
+        }
+        let mut b = good.clone();
+        b.entry = "other.mjs".into();
+        cases.push(("entry", b));
+        let mut b = good.clone();
+        b.chunks.push(b.chunks[0].clone());
+        cases.push(("twice", b));
+        let mut b = good.clone();
+        b.report[0].name = "chunks/x-AbC12345.mjs".into();
+        cases.push(("not an output", b));
+        let mut b = good.clone();
+        b.report[0].imports = vec!["chunks/x-AbC12345.mjs".into()];
+        cases.push(("import of a missing output", b));
+        let mut b = good.clone();
+        b.report[0].dynamic_imports = vec!["../agent.mjs".into()];
+        cases.push(("dynamic import of a missing output", b));
+        for p in ["../etc/passwd", "/abs", "a//b", "a\\b", "a\0b", "./a", ""] {
+            let mut b = good.clone();
+            b.inputs = vec![p.into()];
+            cases.push(("input path", b));
+            let mut b = good.clone();
+            b.report[0].modules = vec![(p.into(), 1)];
+            cases.push(("module path", b));
+            let mut b = good.clone();
+            b.report[0].entry_point = Some(p.into());
+            cases.push(("entry point path", b));
+        }
+        for (what, b) in cases {
+            match decode(&b) {
+                Err(e) => assert!(e.contains("malformed"), "{what}: {e}"),
+                Ok(_) => panic!("{what}: accepted {b:?}"),
+            }
+        }
     }
 }
