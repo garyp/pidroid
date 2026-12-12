@@ -81,13 +81,29 @@ fn is_method_token(m: &str) -> bool {
         })
 }
 
+/// `m` with every object's keys in sorted order, whatever order `serde_json` keeps (its `preserve_order` feature is
+/// on in any build that links Rolldown, by feature unification): the canonical serialization the module's
+/// text rules promise, so the same arguments are the same text in every build.
+fn sort_keys(m: Map<String, Value>) -> Map<String, Value> {
+    fn sort(v: Value) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(sort_keys(m)),
+            Value::Array(a) => Value::Array(a.into_iter().map(sort).collect()),
+            v => v,
+        }
+    }
+    let mut entries: Vec<(String, Value)> = m.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.into_iter().map(|(k, v)| (k, sort(v))).collect()
+}
+
 impl Request {
     /// Validates and normalizes a request (the module's table). `args` `None` and `{}` are the
     /// same: no arguments.
     pub fn new(verb: Verb, path: ResourcePath, args: Option<Value>) -> Result<Self, RequestError> {
         let args = match args {
             None => Map::new(),
-            Some(Value::Object(m)) => m,
+            Some(Value::Object(m)) => sort_keys(m),
             Some(_) => return Err(bad("args must be an object")),
         };
         match path.root() {

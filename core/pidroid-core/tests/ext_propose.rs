@@ -1030,6 +1030,9 @@ async fn no_runtime_path_installs() {
             continue;
         }
         let text = std::fs::read_to_string(&entry).unwrap();
+        // Production code only: a unit-test module sits at the end of its file (and drives other stores, such as the
+        // JS generations', through their own `install`).
+        let text = text.split("#[cfg(test)]").next().unwrap();
         if text.contains(".install(") || text.contains(".reject(") {
             callers.push(
                 entry
