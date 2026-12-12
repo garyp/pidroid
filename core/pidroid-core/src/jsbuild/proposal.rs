@@ -28,7 +28,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::generations::GenerationStore;
-use super::overlay::{check_path, hex_sha256, Overlay, OverlayEntry, OverlayError, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES};
+use super::overlay::{
+    check_path, hex_sha256, Overlay, OverlayEntry, OverlayError, MAX_FILES, MAX_FILE_BYTES,
+    MAX_TOTAL_BYTES,
+};
 use super::source::BaseManifest;
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
@@ -73,7 +76,11 @@ pub struct DraftSet {
 impl DraftSet {
     /// The digest's first 12 hex digits, as the cards show it.
     pub fn digest12(&self) -> String {
-        self.digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
+        self.digest
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 }
 
@@ -109,7 +116,10 @@ impl SourceProposals {
     }
 
     pub fn current(&self) -> Option<StagedSource> {
-        self.staged.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.staged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn clear(&self) {
@@ -131,20 +141,40 @@ fn overlay_error(e: OverlayError) -> String {
 /// Only `src/` is editable, so only `src/` is read.
 fn carried(effective: &Tree, base: &BaseManifest) -> BTreeMap<String, OverlayEntry> {
     let mut out = BTreeMap::new();
-    for (path, bytes) in effective.files.iter().filter(|(p, _)| p.starts_with("src/")) {
+    for (path, bytes) in effective
+        .files
+        .iter()
+        .filter(|(p, _)| p.starts_with("src/"))
+    {
         match base.files.get(path) {
             None => {
-                out.insert(path.clone(), OverlayEntry::New { bytes: bytes.clone() });
+                out.insert(
+                    path.clone(),
+                    OverlayEntry::New {
+                        bytes: bytes.clone(),
+                    },
+                );
             }
             Some(h) if *h != hex_sha256(bytes) => {
-                out.insert(path.clone(), OverlayEntry::Edited { bytes: bytes.clone(), base_hash: h.clone() });
+                out.insert(
+                    path.clone(),
+                    OverlayEntry::Edited {
+                        bytes: bytes.clone(),
+                        base_hash: h.clone(),
+                    },
+                );
             }
             Some(_) => {}
         }
     }
     for (path, h) in base.files.iter().filter(|(p, _)| p.starts_with("src/")) {
         if !effective.files.contains_key(path) {
-            out.insert(path.clone(), OverlayEntry::Deleted { base_hash: h.clone() });
+            out.insert(
+                path.clone(),
+                OverlayEntry::Deleted {
+                    base_hash: h.clone(),
+                },
+            );
         }
     }
     out
@@ -153,7 +183,11 @@ fn carried(effective: &Tree, base: &BaseManifest) -> BTreeMap<String, OverlayEnt
 /// Reads the drafts directory once and turns it into a [`DraftSet`] against `effective` (the
 /// current source) and `base` (the installed base's manifest). Authorizes reading
 /// `/workspace/src-drafts` as [`snapshot_drafts_for`] does for a tool call, without one.
-pub fn snapshot_drafts(vfs: &Vfs, effective: &Tree, base: &BaseManifest) -> Result<DraftSet, String> {
+pub fn snapshot_drafts(
+    vfs: &Vfs,
+    effective: &Tree,
+    base: &BaseManifest,
+) -> Result<DraftSet, String> {
     snapshot_drafts_for(vfs, None, effective, base)
 }
 
@@ -164,13 +198,19 @@ pub(crate) fn snapshot_drafts_for(
     effective: &Tree,
     base: &BaseManifest,
 ) -> Result<DraftSet, String> {
-    let resolved = vfs.resolve(DRAFTS, FsOp::Read, call).map_err(|e| e.message)?;
+    let resolved = vfs
+        .resolve(DRAFTS, FsOp::Read, call)
+        .map_err(|e| e.message)?;
     let disk = resolved.disk().map_err(|e| e.message)?;
     snapshot_dir(disk, effective, base)
 }
 
 /// [`snapshot_drafts`] over the directory itself.
-pub(crate) fn snapshot_dir(dir: &Path, effective: &Tree, base: &BaseManifest) -> Result<DraftSet, String> {
+pub(crate) fn snapshot_dir(
+    dir: &Path,
+    effective: &Tree,
+    base: &BaseManifest,
+) -> Result<DraftSet, String> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => {}
         _ => return Err(NO_CHANGE.into()),
@@ -187,15 +227,24 @@ pub(crate) fn snapshot_dir(dir: &Path, effective: &Tree, base: &BaseManifest) ->
                 return Err(format!("{rel}: a deletion marker must be an empty file"));
             }
             if drafts.files.contains_key(target) {
-                return Err(format!("{target}: has a draft and a {DELETED_SUFFIX} marker; keep one"));
+                return Err(format!(
+                    "{target}: has a draft and a {DELETED_SUFFIX} marker; keep one"
+                ));
             }
             if !effective.files.contains_key(target) {
-                return Err(format!("{target}: cannot be deleted, it is not a file of the current source"));
+                return Err(format!(
+                    "{target}: cannot be deleted, it is not a file of the current source"
+                ));
             }
             changed = true;
             match base.files.get(target) {
                 Some(h) => {
-                    entries.insert(target.to_string(), OverlayEntry::Deleted { base_hash: h.clone() });
+                    entries.insert(
+                        target.to_string(),
+                        OverlayEntry::Deleted {
+                            base_hash: h.clone(),
+                        },
+                    );
                 }
                 // An overlay's own new file: dropping its entry deletes it.
                 None => {
@@ -215,10 +264,21 @@ pub(crate) fn snapshot_dir(dir: &Path, effective: &Tree, base: &BaseManifest) ->
                 entries.remove(rel);
             }
             Some(h) => {
-                entries.insert(rel.clone(), OverlayEntry::Edited { bytes: bytes.clone(), base_hash: h.clone() });
+                entries.insert(
+                    rel.clone(),
+                    OverlayEntry::Edited {
+                        bytes: bytes.clone(),
+                        base_hash: h.clone(),
+                    },
+                );
             }
             None => {
-                entries.insert(rel.clone(), OverlayEntry::New { bytes: bytes.clone() });
+                entries.insert(
+                    rel.clone(),
+                    OverlayEntry::New {
+                        bytes: bytes.clone(),
+                    },
+                );
             }
         }
     }
@@ -253,14 +313,16 @@ fn unreadable_edits(why: &str) -> String {
 pub(crate) fn load_effective(root: &Path) -> Result<Effective, String> {
     let base = root.join("js").join("base");
     let manifest: BaseManifest = match std::fs::read(base.join("manifest.json")) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the base manifest is unreadable: {e}"))?,
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| format!("the base manifest is unreadable: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err("PiDroid's source is not installed on this phone yet".into())
         }
         Err(e) => return Err(format!("the base manifest is unreadable: {e}")),
     };
     let mut files = BTreeMap::new();
-    read_src(&base.join("src"), "src", &mut files).map_err(|e| format!("reading the source failed: {e}"))?;
+    read_src(&base.join("src"), "src", &mut files)
+        .map_err(|e| format!("reading the source failed: {e}"))?;
     let base_tree = Tree { files };
     // An unreadable or inapplicable active generation is an error, never "the base": a proposal built on the base
     // would revert every installed edit.
@@ -279,7 +341,12 @@ pub(crate) fn load_effective(root: &Path) -> Result<Effective, String> {
         log::warn!(target: "pidroid::jsbuild", "the active overlay does not apply to the base: {e}");
         unreadable_edits("they no longer match this version of PiDroid")
     })?;
-    Ok(Effective { tree, manifest, overlay, generation })
+    Ok(Effective {
+        tree,
+        manifest,
+        overlay,
+        generation,
+    })
 }
 
 /// Reads every regular file under `dir` as `<prefix>/<relative path>`.
@@ -321,7 +388,8 @@ struct ProposeArgs {
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(json: &str, name: &str) -> Result<T, String> {
-    let v: Value = serde_json::from_str(json).map_err(|e| format!("BadHandle: bad {name} arguments: {e}"))?;
+    let v: Value =
+        serde_json::from_str(json).map_err(|e| format!("BadHandle: bad {name} arguments: {e}"))?;
     crate::host_args::parse(&v).map_err(|e| format!("BadHandle: bad {name} arguments: {e}"))
 }
 
@@ -337,7 +405,12 @@ fn proposer_only(ext: &Option<String>, what: &str) -> Result<(), String> {
 /// `call` names a tool call the approval gate recorded, with its tool name. Tool names of built-ins are
 /// reserved (an installed extension cannot define `edit_source`), so a live lease of `tool` means the
 /// call comes from this built-in's tool. No lease, an ended one or another tool's is refused.
-fn tool_call_only(broker: &Broker, call: &Option<String>, tool: &str, what: &str) -> Result<(), String> {
+fn tool_call_only(
+    broker: &Broker,
+    call: &Option<String>,
+    tool: &str,
+    what: &str,
+) -> Result<(), String> {
     let leased = call.as_deref().and_then(|t| broker.lease_tool(t));
     check_leased(leased.as_deref(), tool, what)
 }
@@ -346,7 +419,9 @@ fn check_leased(leased: Option<&str>, tool: &str, what: &str) -> Result<(), Stri
     if leased == Some(tool) {
         Ok(())
     } else {
-        Err(format!("BadHandle: only a running {tool} tool call of {PROPOSER} {what}"))
+        Err(format!(
+            "BadHandle: only a running {tool} tool call of {PROPOSER} {what}"
+        ))
     }
 }
 
@@ -371,10 +446,14 @@ fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, St
     check_path(path).map_err(overlay_error)?;
     check_path_within(path, MAX_DEPTH).map_err(|m| format!("invalid: {m}"))?;
     if path.ends_with(DELETED_SUFFIX) {
-        return Err(format!("invalid: {path}: a {DELETED_SUFFIX} file is a deletion marker, not a source file"));
+        return Err(format!(
+            "invalid: {path}: a {DELETED_SUFFIX} file is a deletion marker, not a source file"
+        ));
     }
     let draft = format!("{DRAFTS}/{path}");
-    let resolved = vfs.resolve(&draft, FsOp::Write, args.call.as_deref()).map_err(|e| e.message)?;
+    let resolved = vfs
+        .resolve(&draft, FsOp::Write, args.call.as_deref())
+        .map_err(|e| e.message)?;
     let disk = resolved.disk().map_err(|e| e.message)?.to_path_buf();
     let eff = load_effective(root)?;
     let io = |e: std::io::Error| format!("{draft}: {e}");
@@ -392,7 +471,12 @@ fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, St
         Some(b) => (b.clone(), "base"),
         None => (Vec::new(), "new"),
     };
-    let base_hash = eff.manifest.files.get(path).cloned().unwrap_or_else(|| NEW_FILE.to_string());
+    let base_hash = eff
+        .manifest
+        .files
+        .get(path)
+        .cloned()
+        .unwrap_or_else(|| NEW_FILE.to_string());
     if let Some(parent) = disk.parent() {
         std::fs::create_dir_all(parent).map_err(io)?;
     }
@@ -419,21 +503,40 @@ pub(crate) fn propose_host_fn(
     broker: Arc<Broker>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
-        let (vfs, root, proposals, broker) = (vfs.clone(), root.clone(), proposals.clone(), broker.clone());
-        async move { blocking(move || propose(&vfs, &root, &proposals, &broker, &json).map(|v| v.to_string())).await }
+        let (vfs, root, proposals, broker) =
+            (vfs.clone(), root.clone(), proposals.clone(), broker.clone());
+        async move {
+            blocking(move || {
+                propose(&vfs, &root, &proposals, &broker, &json).map(|v| v.to_string())
+            })
+            .await
+        }
     })
 }
 
-fn propose(vfs: &Vfs, root: &Path, proposals: &SourceProposals, broker: &Broker, json: &str) -> Result<Value, String> {
+fn propose(
+    vfs: &Vfs,
+    root: &Path,
+    proposals: &SourceProposals,
+    broker: &Broker,
+    json: &str,
+) -> Result<Value, String> {
     let args: ProposeArgs = parse(json, "source_propose")?;
     proposer_only(&args.ext, "proposes source changes")?;
-    tool_call_only(broker, &args.call, "propose_source_change", "proposes source changes")?;
+    tool_call_only(
+        broker,
+        &args.call,
+        "propose_source_change",
+        "proposes source changes",
+    )?;
     let description = args.description.trim();
     if description.is_empty() {
         return Err("invalid: description: say what the change does and why".into());
     }
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(format!("invalid: description: at most {MAX_DESCRIPTION_CHARS} characters"));
+        return Err(format!(
+            "invalid: description: at most {MAX_DESCRIPTION_CHARS} characters"
+        ));
     }
     let eff = load_effective(root)?;
     let set = snapshot_drafts_for(vfs, args.call.as_deref(), &eff.tree, &eff.manifest)?;
@@ -469,7 +572,9 @@ fn propose(vfs: &Vfs, root: &Path, proposals: &SourceProposals, broker: &Broker,
     Ok(out)
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| format!("invalid: source host call panicked: {e}"))?
@@ -480,12 +585,21 @@ mod tests {
     use super::*;
 
     fn tree(files: &[(&str, &str)]) -> Tree {
-        Tree { files: files.iter().map(|(p, b)| (p.to_string(), b.as_bytes().to_vec())).collect() }
+        Tree {
+            files: files
+                .iter()
+                .map(|(p, b)| (p.to_string(), b.as_bytes().to_vec()))
+                .collect(),
+        }
     }
 
     fn manifest(t: &Tree) -> BaseManifest {
         BaseManifest {
-            files: t.files.iter().map(|(p, b)| (p.clone(), hex_sha256(b))).collect(),
+            files: t
+                .files
+                .iter()
+                .map(|(p, b)| (p.clone(), hex_sha256(b)))
+                .collect(),
             build_commit: "c".into(),
             interface_version: 1,
             rolldown: "r".into(),
@@ -494,7 +608,11 @@ mod tests {
     }
 
     fn base() -> Tree {
-        tree(&[("src/a.ts", "a\n"), ("src/b.ts", "b\n"), ("build-config.json", "{}")])
+        tree(&[
+            ("src/a.ts", "a\n"),
+            ("src/b.ts", "b\n"),
+            ("build-config.json", "{}"),
+        ])
     }
 
     fn drafts(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -512,13 +630,25 @@ mod tests {
         let b = base();
         let d = drafts(&[("src/a.ts", "a\n"), ("src/b.ts", "B\n")]);
         let set = snapshot_dir(d.path(), &b, &manifest(&b)).unwrap();
-        assert_eq!(set.overlay.files.keys().collect::<Vec<_>>(), vec!["src/b.ts"]);
-        assert!(matches!(set.overlay.files["src/b.ts"], OverlayEntry::Edited { .. }));
+        assert_eq!(
+            set.overlay.files.keys().collect::<Vec<_>>(),
+            vec!["src/b.ts"]
+        );
+        assert!(matches!(
+            set.overlay.files["src/b.ts"],
+            OverlayEntry::Edited { .. }
+        ));
         assert_eq!(set.digest, set.overlay.digest());
         // Nothing changed, or no drafts at all: nothing to propose.
         let same = drafts(&[("src/a.ts", "a\n")]);
-        assert_eq!(snapshot_dir(same.path(), &b, &manifest(&b)).unwrap_err(), NO_CHANGE);
-        assert_eq!(snapshot_dir(&same.path().join("none"), &b, &manifest(&b)).unwrap_err(), NO_CHANGE);
+        assert_eq!(
+            snapshot_dir(same.path(), &b, &manifest(&b)).unwrap_err(),
+            NO_CHANGE
+        );
+        assert_eq!(
+            snapshot_dir(&same.path().join("none"), &b, &manifest(&b)).unwrap_err(),
+            NO_CHANGE
+        );
     }
 
     #[test]
@@ -543,10 +673,17 @@ mod tests {
         eff.files.insert("src/a.ts".into(), b"A\n".to_vec());
         eff.files.insert("src/c.ts".into(), b"c\n".to_vec());
         // The drafts: delete b.ts (a base file), delete c.ts (an overlay file), add d.ts.
-        let d = drafts(&[("src/b.ts.deleted", ""), ("src/c.ts.deleted", ""), ("src/d.ts", "d\n")]);
+        let d = drafts(&[
+            ("src/b.ts.deleted", ""),
+            ("src/c.ts.deleted", ""),
+            ("src/d.ts", "d\n"),
+        ]);
         let set = snapshot_dir(d.path(), &eff, &m).unwrap();
         let o = &set.overlay.files;
-        assert!(matches!(o["src/a.ts"], OverlayEntry::Edited { .. }), "carried over");
+        assert!(
+            matches!(o["src/a.ts"], OverlayEntry::Edited { .. }),
+            "carried over"
+        );
         assert!(matches!(o["src/b.ts"], OverlayEntry::Deleted { .. }));
         assert!(!o.contains_key("src/c.ts"));
         assert!(matches!(o["src/d.ts"], OverlayEntry::New { .. }));
@@ -565,7 +702,8 @@ mod tests {
         let b = base();
         let m = manifest(&b);
         let err = |files: &[(&str, &str)]| snapshot_dir(drafts(files).path(), &b, &m).unwrap_err();
-        assert!(err(&[("src/nope.ts.deleted", "")]).contains("src/nope.ts: cannot be deleted, it is not a file of the current source"));
+        assert!(err(&[("src/nope.ts.deleted", "")])
+            .contains("src/nope.ts: cannot be deleted, it is not a file of the current source"));
         assert!(err(&[("src/a.ts.deleted", "x")]).contains("must be an empty file"));
         assert!(err(&[("src/a.ts.deleted", ""), ("src/a.ts", "x")]).contains("keep one"));
         assert!(err(&[("node_modules/x/index.js", "x")]).contains("unsafe or unsupported path"));
@@ -583,7 +721,9 @@ mod tests {
         let e = snapshot_dir(drafts(&[("src/a.ts", &big)]).path(), &b, &m).unwrap_err();
         assert!(e.contains("src/a.ts"), "{e}");
         // Too many files.
-        let many: Vec<(String, String)> = (0..=MAX_FILES).map(|i| (format!("src/n{i}.ts"), "x".into())).collect();
+        let many: Vec<(String, String)> = (0..=MAX_FILES)
+            .map(|i| (format!("src/n{i}.ts"), "x".into()))
+            .collect();
         let refs: Vec<(&str, &str)> = many.iter().map(|(p, b)| (p.as_str(), b.as_str())).collect();
         let e = snapshot_dir(drafts(&refs).path(), &b, &m).unwrap_err();
         assert!(e.contains("more than"), "{e}");
@@ -630,9 +770,15 @@ mod tests {
         let mut o = Overlay::default();
         o.files.insert(
             "src/a.ts".into(),
-            OverlayEntry::Edited { bytes: text.as_bytes().to_vec(), base_hash: m.files["src/a.ts"].clone() },
+            OverlayEntry::Edited {
+                bytes: text.as_bytes().to_vec(),
+                base_hash: m.files["src/a.ts"].clone(),
+            },
         );
-        GenerationStore::open(root).unwrap().install(&o, gen_meta()).unwrap()
+        GenerationStore::open(root)
+            .unwrap()
+            .install(&o, gen_meta())
+            .unwrap()
     }
 
     #[test]
@@ -676,9 +822,16 @@ mod tests {
         let b = base();
         let m = install_base_dir(root.path(), &b);
         let id = install_gen(root.path(), &m, "A1\n");
-        std::fs::write(root.path().join(format!("js/overlay/{id}/index.json")), "not json").unwrap();
+        std::fs::write(
+            root.path().join(format!("js/overlay/{id}/index.json")),
+            "not json",
+        )
+        .unwrap();
         let e = load_effective(root.path()).err().unwrap();
-        assert!(e.contains("cannot read the source changes already installed"), "{e}");
+        assert!(
+            e.contains("cannot read the source changes already installed"),
+            "{e}"
+        );
         // Both host functions refuse before touching the drafts.
         let vfs_free = |r: Result<Effective, String>| r.err().unwrap();
         assert!(vfs_free(load_effective(root.path())).contains("Nothing was changed"));
@@ -705,7 +858,9 @@ mod tests {
         // A symlinked file.
         let d = drafts(&[("src/a.ts", "A\n")]);
         symlink(outside.path().join("secret.ts"), d.path().join("src/b.ts")).unwrap();
-        assert!(snapshot_dir(d.path(), &b, &m).unwrap_err().contains("only regular files"));
+        assert!(snapshot_dir(d.path(), &b, &m)
+            .unwrap_err()
+            .contains("only regular files"));
         // A symlinked drafts root.
         let root = tempfile::tempdir().unwrap();
         symlink(d.path(), root.path().join("src-drafts")).unwrap();
@@ -718,13 +873,17 @@ mod tests {
         assert!(check_leased(Some("edit_source"), "edit_source", "x").is_ok());
         for leased in [None, Some("write"), Some("propose_source_change"), Some("")] {
             let e = check_leased(leased, "edit_source", "edits source").unwrap_err();
-            assert_eq!(e, "BadHandle: only a running edit_source tool call of source-edit edits source");
+            assert_eq!(
+                e,
+                "BadHandle: only a running edit_source tool call of source-edit edits source"
+            );
         }
     }
 
     #[test]
     fn only_source_edit_may_call_the_host_fns() {
-        let edit: EditArgs = parse(r#"{"ext":"source-edit","path":"src/a.ts"}"#, "source_edit").unwrap();
+        let edit: EditArgs =
+            parse(r#"{"ext":"source-edit","path":"src/a.ts"}"#, "source_edit").unwrap();
         assert!(proposer_only(&edit.ext, "x").is_ok());
         for json in [
             r#"{"ext":"extension-install","path":"src/a.ts"}"#,

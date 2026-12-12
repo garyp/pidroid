@@ -70,7 +70,10 @@ pub struct Overlay {
 
 /// SHA-256 as lowercase hex, the form the base manifest uses.
 pub fn hex_sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether `path` is a safe overlay path: `src/...`, `/`-separated, no empty, `.` or `..`
@@ -124,7 +127,10 @@ impl Overlay {
     }
 
     fn expect(base: &Tree, path: &str, base_hash: &str) -> Result<(), OverlayError> {
-        let have = base.files.get(path).ok_or_else(|| OverlayError::NotInBase(path.into()))?;
+        let have = base
+            .files
+            .get(path)
+            .ok_or_else(|| OverlayError::NotInBase(path.into()))?;
         if hex_sha256(have) != base_hash {
             return Err(OverlayError::StaleBase(path.into()));
         }
@@ -176,7 +182,9 @@ impl Overlay {
                 OverlayEntry::Edited { base_hash, .. } | OverlayEntry::Deleted { base_hash } => {
                     match base.files.get(path) {
                         None => return Err(OverlayError::NotInBase(path.clone())),
-                        Some(h) if h != base_hash => return Err(OverlayError::StaleBase(path.clone())),
+                        Some(h) if h != base_hash => {
+                            return Err(OverlayError::StaleBase(path.clone()))
+                        }
                         Some(_) => {}
                     }
                 }
@@ -209,7 +217,11 @@ mod tests {
 
     fn manifest(t: &Tree) -> BaseManifest {
         BaseManifest {
-            files: t.files.iter().map(|(p, b)| (p.clone(), hex_sha256(b))).collect(),
+            files: t
+                .files
+                .iter()
+                .map(|(p, b)| (p.clone(), hex_sha256(b)))
+                .collect(),
             build_commit: "c".into(),
             interface_version: 1,
             rolldown: "r".into(),
@@ -218,16 +230,30 @@ mod tests {
     }
 
     fn edited(base: &Tree, path: &str, bytes: &[u8]) -> OverlayEntry {
-        OverlayEntry::Edited { bytes: bytes.to_vec(), base_hash: hex_sha256(&base.files[path]) }
+        OverlayEntry::Edited {
+            bytes: bytes.to_vec(),
+            base_hash: hex_sha256(&base.files[path]),
+        }
     }
 
     #[test]
     fn apply_replaces_adds_and_deletes() {
         let base = base_tree();
         let mut o = Overlay::default();
-        o.files.insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
-        o.files.insert("src/new.ts".into(), OverlayEntry::New { bytes: b"n".to_vec() });
-        o.files.insert("src/b.ts".into(), OverlayEntry::Deleted { base_hash: hex_sha256(b"b") });
+        o.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
+        o.files.insert(
+            "src/new.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n".to_vec(),
+            },
+        );
+        o.files.insert(
+            "src/b.ts".into(),
+            OverlayEntry::Deleted {
+                base_hash: hex_sha256(b"b"),
+            },
+        );
         o.validate(&manifest(&base)).unwrap();
         let t = o.apply(&base).unwrap();
         assert_eq!(t.files["src/a.ts"], b"A");
@@ -244,26 +270,44 @@ mod tests {
         let mut o = Overlay::default();
         o.files.insert(
             "src/a.ts".into(),
-            OverlayEntry::Edited { bytes: b"A".to_vec(), base_hash: hex_sha256(b"older a") },
+            OverlayEntry::Edited {
+                bytes: b"A".to_vec(),
+                base_hash: hex_sha256(b"older a"),
+            },
         );
-        assert_eq!(o.apply(&base).unwrap_err(), OverlayError::StaleBase("src/a.ts".into()));
+        assert_eq!(
+            o.apply(&base).unwrap_err(),
+            OverlayError::StaleBase("src/a.ts".into())
+        );
         assert_eq!(
             o.validate(&manifest(&base)).unwrap_err(),
             OverlayError::StaleBase("src/a.ts".into())
         );
         let mut d = Overlay::default();
-        d.files.insert("src/a.ts".into(), OverlayEntry::Deleted { base_hash: hex_sha256(b"x") });
+        d.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::Deleted {
+                base_hash: hex_sha256(b"x"),
+            },
+        );
         assert!(matches!(d.apply(&base), Err(OverlayError::StaleBase(_))));
         // Edits of files the base lacks, and new files the base has, are refused too.
         let mut e = Overlay::default();
         e.files.insert(
             "src/zzz.ts".into(),
-            OverlayEntry::Edited { bytes: vec![], base_hash: hex_sha256(b"a") },
+            OverlayEntry::Edited {
+                bytes: vec![],
+                base_hash: hex_sha256(b"a"),
+            },
         );
         assert!(matches!(e.apply(&base), Err(OverlayError::NotInBase(_))));
         let mut n = Overlay::default();
-        n.files.insert("src/a.ts".into(), OverlayEntry::New { bytes: vec![] });
-        assert!(matches!(n.apply(&base), Err(OverlayError::AlreadyInBase(_))));
+        n.files
+            .insert("src/a.ts".into(), OverlayEntry::New { bytes: vec![] });
+        assert!(matches!(
+            n.apply(&base),
+            Err(OverlayError::AlreadyInBase(_))
+        ));
     }
 
     #[test]
@@ -289,12 +333,25 @@ mod tests {
             "srcx/a.ts",
         ] {
             let mut o = Overlay::default();
-            o.files.insert(path.into(), OverlayEntry::New { bytes: vec![] });
-            assert!(matches!(o.validate(&m), Err(OverlayError::BadPath(_))), "{path:?}");
+            o.files
+                .insert(path.into(), OverlayEntry::New { bytes: vec![] });
+            assert!(
+                matches!(o.validate(&m), Err(OverlayError::BadPath(_))),
+                "{path:?}"
+            );
         }
-        for path in ["src/x.ts", "src/lib/x.d.ts", "src/x.mjs", "src/x.json", "src/x.md", "src/x.txt", "src/x.js"] {
+        for path in [
+            "src/x.ts",
+            "src/lib/x.d.ts",
+            "src/x.mjs",
+            "src/x.json",
+            "src/x.md",
+            "src/x.txt",
+            "src/x.js",
+        ] {
             let mut o = Overlay::default();
-            o.files.insert(path.into(), OverlayEntry::New { bytes: vec![] });
+            o.files
+                .insert(path.into(), OverlayEntry::New { bytes: vec![] });
             o.validate(&m).unwrap_or_else(|e| panic!("{path}: {e}"));
         }
     }
@@ -317,7 +374,10 @@ mod tests {
         o.files.insert("src/big.ts".into(), new(MAX_FILE_BYTES));
         o.validate(&m).unwrap();
         o.files.insert("src/big.ts".into(), new(MAX_FILE_BYTES + 1));
-        assert_eq!(o.validate(&m).unwrap_err(), OverlayError::FileTooLarge("src/big.ts".into()));
+        assert_eq!(
+            o.validate(&m).unwrap_err(),
+            OverlayError::FileTooLarge("src/big.ts".into())
+        );
         // Total: 8 x 512 KiB = 4 MiB is fine, one more byte is not.
         let mut o = Overlay::default();
         for i in 0..8 {
@@ -332,20 +392,48 @@ mod tests {
     fn digest_is_stable_and_order_independent() {
         let base = base_tree();
         let mut a = Overlay::default();
-        a.files.insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
-        a.files.insert("src/n.ts".into(), OverlayEntry::New { bytes: b"n".to_vec() });
+        a.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
+        a.files.insert(
+            "src/n.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n".to_vec(),
+            },
+        );
         let mut b = Overlay::default();
-        b.files.insert("src/n.ts".into(), OverlayEntry::New { bytes: b"n".to_vec() });
-        b.files.insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
+        b.files.insert(
+            "src/n.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n".to_vec(),
+            },
+        );
+        b.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
         assert_eq!(a.digest(), b.digest());
         assert_eq!(a.digest(), a.clone().digest());
-        b.files.insert("src/n.ts".into(), OverlayEntry::New { bytes: b"m".to_vec() });
+        b.files.insert(
+            "src/n.ts".into(),
+            OverlayEntry::New {
+                bytes: b"m".to_vec(),
+            },
+        );
         assert_ne!(a.digest(), b.digest());
         // Kind matters: an edit and a new file with the same bytes differ.
         let mut c = Overlay::default();
-        c.files.insert("src/x.ts".into(), OverlayEntry::New { bytes: b"n".to_vec() });
+        c.files.insert(
+            "src/x.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n".to_vec(),
+            },
+        );
         let mut d = Overlay::default();
-        d.files.insert("src/x.ts".into(), OverlayEntry::Edited { bytes: b"n".to_vec(), base_hash: String::new() });
+        d.files.insert(
+            "src/x.ts".into(),
+            OverlayEntry::Edited {
+                bytes: b"n".to_vec(),
+                base_hash: String::new(),
+            },
+        );
         assert_ne!(c.digest(), d.digest());
     }
 }

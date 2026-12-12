@@ -207,7 +207,9 @@ fn skill_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name.split('-').all(|w| {
-            !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
         })
 }
 
@@ -250,7 +252,10 @@ impl Derived {
                     "src/derived.ts lists the built-in {n}, but there is no src/builtins/{n} directory"
                 ));
             }
-            return Err(invalid(format!("built-ins disagree:\n{}", lines.join("\n"))));
+            return Err(invalid(format!(
+                "built-ins disagree:\n{}",
+                lines.join("\n")
+            )));
         }
         let mut builtins = js.builtins.clone();
         for (name, tools) in &stat.other_extensions {
@@ -285,11 +290,14 @@ impl Derived {
         };
         for (key, views) in by_ext {
             let Value::Object(views) = views else {
-                return Err(invalid(format!("built-in {key}: toolViews is not an object")));
+                return Err(invalid(format!(
+                    "built-in {key}: toolViews is not an object"
+                )));
             };
             for (tool, view) in views {
-                crate::a2ui::check_tool_view(view)
-                    .map_err(|e| invalid(format!("built-in {key} tool {tool}: invalid view: {e}")))?;
+                crate::a2ui::check_tool_view(view).map_err(|e| {
+                    invalid(format!("built-in {key} tool {tool}: invalid view: {e}"))
+                })?;
             }
         }
 
@@ -304,10 +312,16 @@ impl Derived {
         let mut names = std::collections::BTreeSet::new();
         for skill in &js.skills {
             if !skill_name_ok(&skill.name) {
-                return Err(invalid(format!("built-in skill {:?}: not a valid skill name", skill.name)));
+                return Err(invalid(format!(
+                    "built-in skill {:?}: not a valid skill name",
+                    skill.name
+                )));
             }
             if !names.insert(&skill.name) {
-                return Err(invalid(format!("two built-in skills are named {:?}", skill.name)));
+                return Err(invalid(format!(
+                    "two built-in skills are named {:?}",
+                    skill.name
+                )));
             }
             if skill.files.len() > MAX_SKILL_FILES {
                 return Err(invalid(format!(
@@ -317,7 +331,10 @@ impl Derived {
                 )));
             }
             if !skill.files.contains_key("SKILL.md") {
-                return Err(invalid(format!("built-in skill {} has no SKILL.md", skill.name)));
+                return Err(invalid(format!(
+                    "built-in skill {} has no SKILL.md",
+                    skill.name
+                )));
             }
             for (path, text) in &skill.files {
                 if !skill_path_ok(path) {
@@ -415,7 +432,10 @@ pub(crate) mod fixtures {
             skills: vec![SkillFiles {
                 name: "demo".into(),
                 description: "d".into(),
-                files: BTreeMap::from([("SKILL.md".to_owned(), "---\nname: demo\n---\n".to_owned())]),
+                files: BTreeMap::from([(
+                    "SKILL.md".to_owned(),
+                    "---\nname: demo\n---\n".to_owned(),
+                )]),
             }],
             catalogs: embedded_catalogs(),
         }
@@ -425,7 +445,10 @@ pub(crate) mod fixtures {
     pub fn stat() -> StaticDerived {
         StaticDerived {
             builtin_dirs: vec!["alpha".into(), "beta".into()],
-            other_extensions: BTreeMap::from([("tool-search".to_owned(), vec!["tool_search".to_owned()])]),
+            other_extensions: BTreeMap::from([(
+                "tool-search".to_owned(),
+                vec!["tool_search".to_owned()],
+            )]),
             tool_views: serde_json::json!({
                 "alpha@1.0.0": { "look": { "displayName": "Look", "icon": "search", "summary": "{args.q}" } }
             }),
@@ -451,7 +474,11 @@ mod tests {
         assert_eq!(d.builtins["tool-search"], ["tool_search"]);
         // Only names that can be bindings stay.
         assert_eq!(d.import_map.specs["@x/y"], ["a", "b"]);
-        assert!(d.api_stamp.starts_with("@x/y@1.2.3 map:"), "{}", d.api_stamp);
+        assert!(
+            d.api_stamp.starts_with("@x/y@1.2.3 map:"),
+            "{}",
+            d.api_stamp
+        );
         assert_eq!(d.api_stamp.len(), "@x/y@1.2.3 map:".len() + 12);
         assert_eq!(d.tool_view_list().len(), 1);
         assert_eq!(d.skills[0].name, "demo");
@@ -461,7 +488,11 @@ mod tests {
     fn registry_follows_the_build() {
         let before = Derived::compute(js(), stat()).unwrap();
         let mut with_tool = js();
-        with_tool.builtins.get_mut("alpha").unwrap().push("look_again".into());
+        with_tool
+            .builtins
+            .get_mut("alpha")
+            .unwrap()
+            .push("look_again".into());
         let after = Derived::compute(with_tool, stat()).unwrap();
         let registry = DerivedRegistry::default();
         // Nothing set: every name is reserved (fail closed).
@@ -471,18 +502,31 @@ mod tests {
         registry.set(Arc::new(after));
         assert_eq!(registry.current().builtins["alpha"], ["look", "look_again"]);
         // A clone shares it.
-        assert_eq!(registry.clone().current().builtins["alpha"], ["look", "look_again"]);
+        assert_eq!(
+            registry.clone().current().builtins["alpha"],
+            ["look", "look_again"]
+        );
     }
 
     #[test]
     fn import_map_and_stamp_follow_the_build() {
         let base = Derived::compute(js(), stat()).unwrap();
         // The same build gives the same stamp.
-        assert_eq!(base.api_stamp, Derived::compute(js(), stat()).unwrap().api_stamp);
+        assert_eq!(
+            base.api_stamp,
+            Derived::compute(js(), stat()).unwrap().api_stamp
+        );
         // A changed export list changes it (what makes an installed extension's tests run again).
         let mut more = js();
-        more.import_map.specs.get_mut("@x/y").unwrap().push("c".into());
-        assert_ne!(base.api_stamp, Derived::compute(more, stat()).unwrap().api_stamp);
+        more.import_map
+            .specs
+            .get_mut("@x/y")
+            .unwrap()
+            .push("c".into());
+        assert_ne!(
+            base.api_stamp,
+            Derived::compute(more, stat()).unwrap().api_stamp
+        );
         // So does a changed package version, with the same map.
         let mut newer = stat();
         newer.versions = vec!["@x/y@1.2.4".into()];
@@ -491,8 +535,15 @@ mod tests {
         assert!(newer.api_stamp.starts_with("@x/y@1.2.4 map:"));
         // A name that cannot be a binding is not part of the map.
         let mut junk = js();
-        junk.import_map.specs.get_mut("@x/y").unwrap().push("also not".into());
-        assert_eq!(base.api_stamp, Derived::compute(junk, stat()).unwrap().api_stamp);
+        junk.import_map
+            .specs
+            .get_mut("@x/y")
+            .unwrap()
+            .push("also not".into());
+        assert_eq!(
+            base.api_stamp,
+            Derived::compute(junk, stat()).unwrap().api_stamp
+        );
     }
 
     #[test]
@@ -500,13 +551,23 @@ mod tests {
         let mut s = stat();
         s.tool_views["alpha@1.0.0"]["look"]["icon"] = json!("rocket");
         let e = Derived::compute(js(), s).unwrap_err().to_string();
-        assert!(e.contains("alpha@1.0.0 tool look") && e.contains("icon"), "{e}");
+        assert!(
+            e.contains("alpha@1.0.0 tool look") && e.contains("icon"),
+            "{e}"
+        );
         let mut s = stat();
         s.tool_views["alpha@1.0.0"]["look"]["summary"] = json!("{nope}");
-        assert!(Derived::compute(js(), s).unwrap_err().to_string().contains("summary"));
+        assert!(Derived::compute(js(), s)
+            .unwrap_err()
+            .to_string()
+            .contains("summary"));
         let mut s = stat();
-        s.tool_views["alpha@1.0.0"]["look"]["components"] = json!([{ "id": "a", "component": "Text" }]);
-        assert!(Derived::compute(js(), s).unwrap_err().to_string().contains("components"));
+        s.tool_views["alpha@1.0.0"]["look"]["components"] =
+            json!([{ "id": "a", "component": "Text" }]);
+        assert!(Derived::compute(js(), s)
+            .unwrap_err()
+            .to_string()
+            .contains("components"));
     }
 
     #[test]
@@ -542,10 +603,16 @@ mod tests {
         }
         let mut j = js();
         j.skills[0].files.clear();
-        assert!(Derived::compute(j, stat()).unwrap_err().to_string().contains("no SKILL.md"));
+        assert!(Derived::compute(j, stat())
+            .unwrap_err()
+            .to_string()
+            .contains("no SKILL.md"));
         let mut j = js();
         j.skills.push(j.skills[0].clone());
-        assert!(Derived::compute(j, stat()).unwrap_err().to_string().contains("two built-in skills"));
+        assert!(Derived::compute(j, stat())
+            .unwrap_err()
+            .to_string()
+            .contains("two built-in skills"));
     }
 
     #[test]
@@ -579,7 +646,10 @@ mod tests {
 
     #[test]
     fn canonical_json_matches_javascript() {
-        let v: Value = serde_json::from_str(r#"{"b":[1,1.0,2.5,-0.0,1e2,{"d":true,"c":"é\n"}],"a":null,"é":1e-7}"#).unwrap();
+        let v: Value = serde_json::from_str(
+            r#"{"b":[1,1.0,2.5,-0.0,1e2,{"d":true,"c":"é\n"}],"a":null,"é":1e-7}"#,
+        )
+        .unwrap();
         assert_eq!(
             canonical_json(&v),
             r#"{"a":null,"b":[1,1,2.5,0,100,{"c":"é\n","d":true}],"é":1e-7}"#

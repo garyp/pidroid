@@ -189,15 +189,19 @@ impl BundleCompiler for RuntimeCompiler {
         #[cfg(not(feature = "in-process-runtime"))]
         let modules: Arc<dyn ModuleSource> = Arc::new(AgentChunks::new(NoModules, names));
         let (factory, limits) = (self.factory.clone(), self.limits);
-        let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, HostTable::new(), modules))
-            .await
-            .map_err(|e| CompileError::Unavailable(format!("starting the runtime failed: {e}")))?
-            .map_err(compile_error)?;
+        let rt =
+            tokio::task::spawn_blocking(move || factory.spawn(limits, HostTable::new(), modules))
+                .await
+                .map_err(|e| {
+                    CompileError::Unavailable(format!("starting the runtime failed: {e}"))
+                })?
+                .map_err(compile_error)?;
         let answer = tokio::time::timeout(DESCRIBE_TIMEOUT, async {
             if !chunks_in_core {
                 // The chunks first (kept for the entry's imports), then the entry, which the runtime evaluates.
                 for (name, bytes) in &code.chunks {
-                    rt.load_bytecode(name, bytes.clone(), Trust::Bundled).await?;
+                    rt.load_bytecode(name, bytes.clone(), Trust::Bundled)
+                        .await?;
                 }
             }
             rt.load_bytecode(AGENT_MODULE, code.entry.clone(), Trust::Bundled)
@@ -278,12 +282,15 @@ pub async fn build_and_compile(
     progress(Phase::Bundling);
     let tar = tree.to_tar();
     let converter = converter.clone();
-    let built = tokio::task::spawn_blocking(move || {
-        converter.bundle(&tar, super::BUNDLE_TIMEOUT)
-    })
-    .await
-    .map_err(|e| PipelineError::Unavailable(format!("the build task failed: {e}")))??;
-    if let Some(bad) = built.chunks.iter().map(|(n, _)| n).find(|n| !plain_chunk_name(n)) {
+    let built = tokio::task::spawn_blocking(move || converter.bundle(&tar, super::BUNDLE_TIMEOUT))
+        .await
+        .map_err(|e| PipelineError::Unavailable(format!("the build task failed: {e}")))??;
+    if let Some(bad) = built
+        .chunks
+        .iter()
+        .map(|(n, _)| n)
+        .find(|n| !plain_chunk_name(n))
+    {
         return Err(PipelineError::Build(format!(
             "the build named a chunk {bad:?}, which is not a plain chunks/<file>.mjs path"
         )));
@@ -305,7 +312,9 @@ pub async fn build_and_compile(
         .await
         .map_err(|e| match e {
             CompileError::Rejected(m) => PipelineError::Compile(m),
-            CompileError::Unavailable(m) => PipelineError::Unavailable(format!("the compile did not finish ({m})")),
+            CompileError::Unavailable(m) => {
+                PipelineError::Unavailable(format!("the compile did not finish ({m})"))
+            }
         })?;
     // The compile answers `agent` first, then the chunks as asked (the core checked that on the
     // way in; this keeps the pipeline honest about its own shape).
@@ -338,7 +347,12 @@ pub async fn load_effective(
     let hit = tokio::task::spawn_blocking(move || cache.get(&looked))
         .await
         .map_err(|e| PipelineError::Disk(format!("reading the cache failed: {e}")))?;
-    if let Some(CachedBuild { entry, chunks, derived }) = hit {
+    if let Some(CachedBuild {
+        entry,
+        chunks,
+        derived,
+    }) = hit
+    {
         return Ok(Loaded {
             entry,
             chunks,
@@ -347,7 +361,8 @@ pub async fn load_effective(
         });
     }
 
-    let (entry, compiled) = build_and_compile(&env.converter, &env.compiler, tree, &progress).await?;
+    let (entry, compiled) =
+        build_and_compile(&env.converter, &env.compiler, tree, &progress).await?;
 
     // What the compiled build says of itself, and what the tree says: the core's registry, import map, tool views and
     // skills are these, never files from the APK's own build. A build whose description is refused is not cached.
@@ -366,7 +381,8 @@ pub async fn load_effective(
             "the build's description of itself (describeDerived) is not what PiDroid expects: {e}"
         ))
     })?;
-    let stat = pidroid_bundle::derive_static(tree).map_err(|e| PipelineError::Build(e.to_string()))?;
+    let stat =
+        pidroid_bundle::derive_static(tree).map_err(|e| PipelineError::Build(e.to_string()))?;
     let derived = Derived::compute(js, stat).map_err(|e| match e {
         DerivedError::Catalog(m) | DerivedError::Invalid(m) => PipelineError::Build(m),
     })?;
@@ -407,7 +423,10 @@ pub enum JsStatus {
     /// does not show).
     Idle,
     Building(Phase),
-    Failed { message: String, retryable: bool },
+    Failed {
+        message: String,
+        retryable: bool,
+    },
 }
 
 /// The load's status, watched by the UI. Cloning shares it.
@@ -463,7 +482,9 @@ mod tests {
     }
 
     impl Counting {
-        fn new(result: impl Fn() -> Result<BuildOutput, BundleError> + Send + 'static) -> Arc<Self> {
+        fn new(
+            result: impl Fn() -> Result<BuildOutput, BundleError> + Send + 'static,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 calls: AtomicUsize::new(0),
                 result: Mutex::new(Box::new(result)),
@@ -475,7 +496,13 @@ mod tests {
     }
 
     impl Converter for Counting {
-        fn run(&self, _: pidroid_convert_wire::Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+        fn run(
+            &self,
+            _: pidroid_convert_wire::Op,
+            _: &[u8],
+            _: usize,
+            _: Duration,
+        ) -> Result<Vec<u8>, ConvertError> {
             Err(ConvertError::Failed("not used".into()))
         }
         fn bundle(&self, _: &[u8], _: Duration) -> Result<BuildOutput, BundleError> {
@@ -506,11 +533,19 @@ mod tests {
                 return Err(f.clone());
             }
             let mut out = vec![("agent".to_string(), format!("agent:{entry}").into_bytes())];
-            out.extend(chunks.iter().map(|(n, s)| (n.clone(), format!("{n}:{s}").into_bytes())));
+            out.extend(
+                chunks
+                    .iter()
+                    .map(|(n, s)| (n.clone(), format!("{n}:{s}").into_bytes())),
+            );
             Ok(out)
         }
 
-        async fn describe(&self, _: &[u8], _: &[(String, Vec<u8>)]) -> Result<String, CompileError> {
+        async fn describe(
+            &self,
+            _: &[u8],
+            _: &[(String, Vec<u8>)],
+        ) -> Result<String, CompileError> {
             self.described.fetch_add(1, Ordering::SeqCst);
             if let Some(f) = &self.fail_describe {
                 return Err(f.clone());
@@ -536,7 +571,8 @@ mod tests {
     /// extension, no stamped package.
     fn tree(text: &str) -> Tree {
         let mut t = Tree::default();
-        t.files.insert("src/entry.ts".into(), text.as_bytes().to_vec());
+        t.files
+            .insert("src/entry.ts".into(), text.as_bytes().to_vec());
         t.files.insert(
             "build-config.json".into(),
             br#"{"stampedPackages":[],"otherExtensions":{"tool-search":["tool_search"]}}"#.to_vec(),
@@ -579,7 +615,12 @@ mod tests {
             quickjs: "0.14.0".into(),
             interface: 2,
         };
-        Rig { env, converter, compiler, _dir: dir }
+        Rig {
+            env,
+            converter,
+            compiler,
+            _dir: dir,
+        }
     }
 
     fn rig() -> Rig {
@@ -624,7 +665,10 @@ mod tests {
         });
         r.env.compiler = compiler.clone();
         let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
-        assert!(matches!(err, PipelineError::Unavailable(_)) && err.retryable(), "{err:?}");
+        assert!(
+            matches!(err, PipelineError::Unavailable(_)) && err.retryable(),
+            "{err:?}"
+        );
         assert!(r.env.cache.get(&r.env.key(&t)).is_none());
         // A description that is not JSON of the shape is a refusal of the build.
         let compiler = Arc::new(Labelling {
@@ -665,9 +709,17 @@ mod tests {
         assert_eq!(second, first);
         assert_eq!(r.converter.calls(), 1);
         // The registry is the build's own: the real built-ins, the real import map, the real skills.
-        assert!(first.derived.builtins["a2ui"].contains(&"render_ui".to_string()), "{:?}", first.derived.builtins["a2ui"]);
+        assert!(
+            first.derived.builtins["a2ui"].contains(&"render_ui".to_string()),
+            "{:?}",
+            first.derived.builtins["a2ui"]
+        );
         assert!(first.derived.api_stamp.contains(" map:"));
-        assert!(first.derived.skills.iter().any(|s| s.name == "a2ui" && s.files.contains_key("SKILL.md")));
+        assert!(first
+            .derived
+            .skills
+            .iter()
+            .any(|s| s.name == "a2ui" && s.files.contains_key("SKILL.md")));
     }
 
     #[tokio::test]
@@ -685,7 +737,9 @@ mod tests {
         assert_eq!(r.converter.calls(), 2);
         // A third tree evicts the oldest of the three.
         std::thread::sleep(Duration::from_millis(30));
-        load_effective(&r.env, &tree("three"), no_progress).await.unwrap();
+        load_effective(&r.env, &tree("three"), no_progress)
+            .await
+            .unwrap();
         assert_eq!(r.converter.calls(), 3);
         assert!(r.env.cache.get(&kb).is_some());
         assert!(r.env.cache.get(&ka).is_none());
@@ -700,7 +754,9 @@ mod tests {
     async fn build_error_surfaces_agent_readable_text() {
         let text = "src/tools/a.ts imports ./b, which is not in the tree";
         let r = rig_with(|| Err(BundleError::Refused(text.into())), None);
-        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        let err = load_effective(&r.env, &tree("x"), no_progress)
+            .await
+            .unwrap_err();
         assert_eq!(err, PipelineError::Build(text.into()));
         assert!(!err.retryable());
         assert!(err.to_string().contains(text));
@@ -708,8 +764,15 @@ mod tests {
         assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 0);
         assert!(r.env.cache.get(&r.env.key(&tree("x"))).is_none());
         // A compile failure is the compiler's text, and not retryable either.
-        let r = rig_with(|| Ok(small_build()), Some(CompileError::Rejected("compiling agent: SyntaxError: unexpected token".into())));
-        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        let r = rig_with(
+            || Ok(small_build()),
+            Some(CompileError::Rejected(
+                "compiling agent: SyntaxError: unexpected token".into(),
+            )),
+        );
+        let err = load_effective(&r.env, &tree("x"), no_progress)
+            .await
+            .unwrap_err();
         assert_eq!(
             err,
             PipelineError::Compile("compiling agent: SyntaxError: unexpected token".into())
@@ -754,7 +817,13 @@ mod tests {
     fn deterministic_rolldown_failures_are_not_retryable() {
         struct Fails(ConvertError);
         impl Converter for Fails {
-            fn run(&self, _: pidroid_convert_wire::Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+            fn run(
+                &self,
+                _: pidroid_convert_wire::Op,
+                _: &[u8],
+                _: usize,
+                _: Duration,
+            ) -> Result<Vec<u8>, ConvertError> {
                 Err(self.0.clone())
             }
         }
@@ -767,7 +836,9 @@ mod tests {
         ));
         assert!(matches!(panicked, PipelineError::Build(_)), "{panicked:?}");
         assert!(!panicked.retryable());
-        let exit2 = map(ConvertError::Failed("exit status: 2: FAILED: bad input".into()));
+        let exit2 = map(ConvertError::Failed(
+            "exit status: 2: FAILED: bad input".into(),
+        ));
         assert!(matches!(exit2, PipelineError::Build(_)));
         assert!(!exit2.retryable());
         for killed in [
@@ -784,9 +855,16 @@ mod tests {
         // Android: a panic its JNI entry caught arrives as the service's plain `Failed` (a
         // refusal); a dead service is `Crashed` (retryable); the bridge's own upcall error is
         // not the tree's fault.
-        let caught = map(ConvertError::Failed("convert failed: panicked at rolldown".into()));
-        assert!(matches!(caught, PipelineError::Build(_)) && !caught.retryable(), "{caught:?}");
-        let dead = map(ConvertError::Crashed("call: android.os.DeadObjectException".into()));
+        let caught = map(ConvertError::Failed(
+            "convert failed: panicked at rolldown".into(),
+        ));
+        assert!(
+            matches!(caught, PipelineError::Build(_)) && !caught.retryable(),
+            "{caught:?}"
+        );
+        let dead = map(ConvertError::Crashed(
+            "call: android.os.DeadObjectException".into(),
+        ));
         assert_eq!(dead, PipelineError::ConverterKilled);
         let upcall = map(ConvertError::Failed("convert: JNI call failed".into()));
         assert!(upcall.retryable(), "{upcall:?}");
@@ -801,15 +879,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let run = |code: i32| {
             let exe = dir.path().join(format!("exit{code}"));
-            std::fs::write(&exe, format!("#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit {code}\n")).unwrap();
+            std::fs::write(
+                &exe,
+                format!("#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit {code}\n"),
+            )
+            .unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             crate::convert::ChildRunner::new(exe)
                 .bundle(b"tar", Duration::from_secs(10))
                 .unwrap_err()
         };
         let panicked = PipelineError::from(run(101));
-        assert!(matches!(panicked, PipelineError::Build(_)) && !panicked.retryable(), "{panicked:?}");
-        assert_eq!(PipelineError::from(run(137)), PipelineError::ConverterKilled);
+        assert!(
+            matches!(panicked, PipelineError::Build(_)) && !panicked.retryable(),
+            "{panicked:?}"
+        );
+        assert_eq!(
+            PipelineError::from(run(137)),
+            PipelineError::ConverterKilled
+        );
         assert_eq!(PipelineError::from(run(1)), PipelineError::ConverterKilled);
     }
 
@@ -836,8 +924,13 @@ mod tests {
 
     #[tokio::test]
     async fn compile_unavailable_is_retryable_and_rejected_is_not() {
-        let r = rig_with(|| Ok(small_build()), Some(CompileError::Unavailable("the child died".into())));
-        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        let r = rig_with(
+            || Ok(small_build()),
+            Some(CompileError::Unavailable("the child died".into())),
+        );
+        let err = load_effective(&r.env, &tree("x"), no_progress)
+            .await
+            .unwrap_err();
         assert!(matches!(err, PipelineError::Unavailable(_)), "{err:?}");
         assert!(err.retryable());
     }
@@ -881,14 +974,27 @@ mod tests {
         let bad = rig_with(|| Err(BundleError::Killed), None);
         let hub = JsStatusHub::default();
         hub.load(&bad.env, &t).await.unwrap_err();
-        assert!(matches!(hub.get(), JsStatus::Failed { retryable: true, .. }));
+        assert!(matches!(
+            hub.get(),
+            JsStatus::Failed {
+                retryable: true,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn chunk_names_are_plain() {
         assert!(plain_chunk_name("chunks/a-1.mjs"));
         assert!(plain_chunk_name("chunks/pi-ai_x.2f.mjs"));
-        for bad in ["a.mjs", "chunks/../x.mjs", "chunks/.x.mjs", "chunks/a/b.mjs", "chunks/a.js", "chunks/a b.mjs"] {
+        for bad in [
+            "a.mjs",
+            "chunks/../x.mjs",
+            "chunks/.x.mjs",
+            "chunks/a/b.mjs",
+            "chunks/a.js",
+            "chunks/a b.mjs",
+        ] {
             assert!(!plain_chunk_name(bad), "{bad}");
         }
     }

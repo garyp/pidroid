@@ -125,7 +125,11 @@ pub fn install_skills(
             header.set_size(text.len() as u64);
             header.set_mode(0o644);
             header.set_mtime(0);
-            tar.append_data(&mut header, format!("{}/{path}", skill.name), text.as_bytes())?;
+            tar.append_data(
+                &mut header,
+                format!("{}/{path}", skill.name),
+                text.as_bytes(),
+            )?;
         }
     }
     let archive = tar.into_inner()?.finish()?;
@@ -253,19 +257,31 @@ mod tests {
         let dir = root.path().join("resources/skills");
         let one = [skill("demo", "one")];
         assert!(install_skills(root.path(), &one, "key-1", true).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(), "one");
-        assert_eq!(std::fs::read_to_string(dir.join("demo/deep/more.md")).unwrap(), "m");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("demo/deep/more.md")).unwrap(),
+            "m"
+        );
         assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "key-1");
         // The same key is left alone, even if the files were changed by hand.
         std::fs::write(dir.join("demo/SKILL.md"), "hand").unwrap();
         assert!(!install_skills(root.path(), &one, "key-1", true).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(), "hand");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("demo/SKILL.md")).unwrap(),
+            "hand"
+        );
         // Another build replaces the whole directory: a removed skill goes, the stamp follows the key, no
         // temporary or old directory stays.
         let two = [skill("other", "two")];
         assert!(install_skills(root.path(), &two, "key-2", true).unwrap());
         assert!(!dir.join("demo").exists());
-        assert_eq!(std::fs::read_to_string(dir.join("other/SKILL.md")).unwrap(), "two");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("other/SKILL.md")).unwrap(),
+            "two"
+        );
         assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "key-2");
         let left: Vec<_> = std::fs::read_dir(root.path().join("resources"))
             .unwrap()

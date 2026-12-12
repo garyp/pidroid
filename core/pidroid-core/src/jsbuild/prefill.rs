@@ -89,7 +89,8 @@ pub async fn prefill(base_dir: &Path, out_dir: &Path) -> Result<Prefilled, Strin
     let staging = out_dir.join(format!("{OUT_NAME}.new"));
     let target = out_dir.join(OUT_NAME);
     let _ = std::fs::remove_dir_all(&staging);
-    let cache = Arc::new(BytecodeCache::open(&staging).map_err(|e| format!("{}: {e}", staging.display()))?);
+    let cache =
+        Arc::new(BytecodeCache::open(&staging).map_err(|e| format!("{}: {e}", staging.display()))?);
     let env = PipelineEnv {
         converter: Arc::new(HostConverter),
         compiler: Arc::new(RuntimeCompiler {
@@ -130,7 +131,11 @@ fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
             if entry.file_type()?.is_dir() {
                 walk(&entry.path(), &child, out)?;
             } else {

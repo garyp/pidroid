@@ -58,7 +58,9 @@ pub struct SmokeResults {
 impl SmokeResults {
     /// The record of a candidate's smoke suite: one result per step, in order.
     pub fn from_steps(steps: &[super::candidate::SmokeStep]) -> Self {
-        Self { results: steps.iter().map(SmokeResult::from).collect() }
+        Self {
+            results: steps.iter().map(SmokeResult::from).collect(),
+        }
     }
 
     /// Whether every step passed (and there was at least one).
@@ -123,7 +125,9 @@ pub struct GenerationStore {
 
 impl std::fmt::Debug for GenerationStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GenerationStore").field("root", &self.root).finish()
+        f.debug_struct("GenerationStore")
+            .field("root", &self.root)
+            .finish()
     }
 }
 
@@ -231,7 +235,11 @@ impl GenerationStore {
             let path = entry.path();
             let name = entry.file_name();
             let r = if name.to_string_lossy().ends_with(".tmp") {
-                if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                }
             } else if id_of(&name).is_some() && path.join(PENDING_FILE).exists() {
                 if id_of(&name) == active {
                     std::fs::remove_file(path.join(PENDING_FILE))
@@ -273,7 +281,8 @@ impl GenerationStore {
     /// passed [`Overlay::validate`]; paths are checked again here, as they become file names.
     pub fn install(&self, overlay: &Overlay, meta: GenMeta) -> io::Result<u64> {
         for path in overlay.files.keys() {
-            check_path(path).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+            check_path(path)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         }
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let id = self.ids().last().map_or(1, |n| n + 1);
@@ -285,7 +294,12 @@ impl GenerationStore {
             for (path, entry) in &overlay.files {
                 let bytes = match entry {
                     OverlayEntry::Edited { bytes, base_hash } => {
-                        index.insert(path.clone(), IndexEntry::Edited { base_hash: base_hash.clone() });
+                        index.insert(
+                            path.clone(),
+                            IndexEntry::Edited {
+                                base_hash: base_hash.clone(),
+                            },
+                        );
                         Some(bytes)
                     }
                     OverlayEntry::New { bytes } => {
@@ -293,7 +307,12 @@ impl GenerationStore {
                         Some(bytes)
                     }
                     OverlayEntry::Deleted { base_hash } => {
-                        index.insert(path.clone(), IndexEntry::Deleted { base_hash: base_hash.clone() });
+                        index.insert(
+                            path.clone(),
+                            IndexEntry::Deleted {
+                                base_hash: base_hash.clone(),
+                            },
+                        );
                         None
                     }
                 };
@@ -304,8 +323,14 @@ impl GenerationStore {
                     write_synced(&target, bytes)?;
                 }
             }
-            write_synced(&dir.join(INDEX_FILE), &serde_json::to_vec(&index).map_err(io::Error::other)?)?;
-            write_synced(&dir.join(META_FILE), &serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?)?;
+            write_synced(
+                &dir.join(INDEX_FILE),
+                &serde_json::to_vec(&index).map_err(io::Error::other)?,
+            )?;
+            write_synced(
+                &dir.join(META_FILE),
+                &serde_json::to_vec_pretty(&meta).map_err(io::Error::other)?,
+            )?;
             sync_tree(&dir)?;
             crate::datadir::sync_dir(&self.root)
         };
@@ -314,7 +339,12 @@ impl GenerationStore {
             return Err(e);
         }
         #[cfg(any(test, feature = "test-hooks"))]
-        if std::mem::take(&mut *self.fail_before_flip.lock().unwrap_or_else(|e| e.into_inner())) {
+        if std::mem::take(
+            &mut *self
+                .fail_before_flip
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        ) {
             return Err(io::Error::other("simulated crash before the flip"));
         }
         // The flip, last.
@@ -343,7 +373,11 @@ impl GenerationStore {
     /// Removes generation `id`'s `pending` marker (absent is fine) and syncs its directory.
     fn clear_pending(&self, id: u64) -> io::Result<()> {
         #[cfg(any(test, feature = "test-hooks"))]
-        if *self.fail_marker_removal.lock().unwrap_or_else(|e| e.into_inner()) {
+        if *self
+            .fail_marker_removal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
             return Err(io::Error::other("simulated marker removal failure"));
         }
         let dir = self.gen_dir(id);
@@ -359,14 +393,18 @@ impl GenerationStore {
         let dir = self.gen_dir(id);
         let meta: GenMeta = serde_json::from_slice(&std::fs::read(dir.join(META_FILE))?)
             .map_err(|e| invalid(format!("generation {id} meta: {e}")))?;
-        let index: BTreeMap<String, IndexEntry> = serde_json::from_slice(&std::fs::read(dir.join(INDEX_FILE))?)
-            .map_err(|e| invalid(format!("generation {id} index: {e}")))?;
+        let index: BTreeMap<String, IndexEntry> =
+            serde_json::from_slice(&std::fs::read(dir.join(INDEX_FILE))?)
+                .map_err(|e| invalid(format!("generation {id} index: {e}")))?;
         let mut files = BTreeMap::new();
         for (path, entry) in index {
             check_path(&path).map_err(|e| invalid(e.to_string()))?;
             let read = || std::fs::read(dir.join(FILES_DIR).join(&path));
             let entry = match entry {
-                IndexEntry::Edited { base_hash } => OverlayEntry::Edited { bytes: read()?, base_hash },
+                IndexEntry::Edited { base_hash } => OverlayEntry::Edited {
+                    bytes: read()?,
+                    base_hash,
+                },
                 IndexEntry::New => OverlayEntry::New { bytes: read()? },
                 IndexEntry::Deleted { base_hash } => OverlayEntry::Deleted { base_hash },
             };
@@ -412,9 +450,15 @@ impl GenerationStore {
                 if dir.join(PENDING_FILE).exists() && Some(id) != active {
                     return None;
                 }
-                let meta = serde_json::from_slice(&std::fs::read(dir.join(META_FILE)).ok()?).ok()?;
+                let meta =
+                    serde_json::from_slice(&std::fs::read(dir.join(META_FILE)).ok()?).ok()?;
                 let parked = std::fs::read_to_string(dir.join(PARKED_FILE)).ok();
-                Some(GenSummary { id, meta, parked, active: Some(id) == active })
+                Some(GenSummary {
+                    id,
+                    meta,
+                    parked,
+                    active: Some(id) == active,
+                })
             })
             .collect()
     }
@@ -432,11 +476,19 @@ impl GenerationStore {
         match id {
             Some(id) => {
                 let dir = self.gen_dir(id);
-                if !dir.join(META_FILE).is_file() || dir.join(PENDING_FILE).exists() && self.active_id() != Some(id) {
-                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("no generation {id}")));
+                if !dir.join(META_FILE).is_file()
+                    || dir.join(PENDING_FILE).exists() && self.active_id() != Some(id)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("no generation {id}"),
+                    ));
                 }
                 if dir.join(PARKED_FILE).exists() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("generation {id} is parked")));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("generation {id} is parked"),
+                    ));
                 }
                 replace_atomic(&self.root.join(ACTIVE_FILE), id.to_string().as_bytes())
             }
@@ -457,7 +509,10 @@ impl GenerationStore {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.gen_dir(id);
         if !dir.join(META_FILE).is_file() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("no generation {id}")));
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no generation {id}"),
+            ));
         }
         replace_atomic(&dir.join(PARKED_FILE), reason.as_bytes())
     }
@@ -465,13 +520,19 @@ impl GenerationStore {
     /// Test-only: the next `install` writes its directory and then fails, before the flip (a crash).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn fail_next_install_before_flip(&self) {
-        *self.fail_before_flip.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self
+            .fail_before_flip
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
     }
 
     /// Test-only: clearing a `pending` marker fails from now on (or works again).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn fail_marker_removal(&self, fail: bool) {
-        *self.fail_marker_removal.lock().unwrap_or_else(|e| e.into_inner()) = fail;
+        *self
+            .fail_marker_removal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = fail;
     }
 
     /// Test-only: the store's directory.
@@ -502,7 +563,11 @@ mod tests {
             interface: 3,
             created_ms: 1234,
             smoke: SmokeResults {
-                results: vec![SmokeResult { name: "boot".into(), passed: true, detail: Some(tag.into()) }],
+                results: vec![SmokeResult {
+                    name: "boot".into(),
+                    passed: true,
+                    detail: Some(tag.into()),
+                }],
             },
             snapshot_digest: format!("digest-{tag}"),
         }
@@ -512,10 +577,23 @@ mod tests {
         let mut o = Overlay::default();
         o.files.insert(
             "src/lib/a.ts".into(),
-            OverlayEntry::Edited { bytes: tag.as_bytes().to_vec(), base_hash: "h1".into() },
+            OverlayEntry::Edited {
+                bytes: tag.as_bytes().to_vec(),
+                base_hash: "h1".into(),
+            },
         );
-        o.files.insert("src/new.d.ts".into(), OverlayEntry::New { bytes: b"declare const x: 1;".to_vec() });
-        o.files.insert("src/gone.ts".into(), OverlayEntry::Deleted { base_hash: "h2".into() });
+        o.files.insert(
+            "src/new.d.ts".into(),
+            OverlayEntry::New {
+                bytes: b"declare const x: 1;".to_vec(),
+            },
+        );
+        o.files.insert(
+            "src/gone.ts".into(),
+            OverlayEntry::Deleted {
+                base_hash: "h2".into(),
+            },
+        );
         o
     }
 
@@ -576,7 +654,10 @@ mod tests {
         store.activate(Some(1)).unwrap();
         assert!(!store.root().join("2/pending").exists());
         let store = GenerationStore::open(root.path()).unwrap();
-        assert_eq!(store.list().iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            store.list().iter().map(|g| g.id).collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 
     #[test]
@@ -587,11 +668,17 @@ mod tests {
         store.activate(None).unwrap();
         assert!(!store.root().join("active").exists());
         assert!(store.active().is_none());
-        assert!(GenerationStore::open(root.path()).unwrap().active().is_none());
+        assert!(GenerationStore::open(root.path())
+            .unwrap()
+            .active()
+            .is_none());
         // Nothing is lost: it can be activated again. Unknown ids are refused.
         store.activate(Some(1)).unwrap();
         assert_eq!(store.active().unwrap().0, 1);
-        assert_eq!(store.activate(Some(9)).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            store.activate(Some(9)).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
         store.activate(None).unwrap();
         store.activate(None).unwrap();
     }
@@ -607,13 +694,25 @@ mod tests {
         store.activate(Some(1)).unwrap();
         let list = store.list();
         assert_eq!(list.iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2, 3]);
-        assert_eq!(list.iter().map(|g| g.parked.clone()).collect::<Vec<_>>(), [None, Some("smoke failed".into()), None]);
-        assert_eq!(list.iter().map(|g| g.active).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(
+            list.iter().map(|g| g.parked.clone()).collect::<Vec<_>>(),
+            [None, Some("smoke failed".into()), None]
+        );
+        assert_eq!(
+            list.iter().map(|g| g.active).collect::<Vec<_>>(),
+            [true, false, false]
+        );
         assert_eq!(list[1].meta, meta("two"));
         // A parked generation is not activated, and the record survives a reopen.
-        assert_eq!(store.activate(Some(2)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            store.activate(Some(2)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(GenerationStore::open(root.path()).unwrap().list().len(), 3);
-        assert_eq!(store.park(7, "x").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            store.park(7, "x").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -621,8 +720,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = GenerationStore::open(root.path()).unwrap();
         let mut o = Overlay::default();
-        o.files.insert("src/../../escape.ts".into(), OverlayEntry::New { bytes: vec![] });
-        assert_eq!(store.install(&o, meta("x")).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        o.files.insert(
+            "src/../../escape.ts".into(),
+            OverlayEntry::New { bytes: vec![] },
+        );
+        assert_eq!(
+            store.install(&o, meta("x")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert!(store.list().is_empty());
     }
 
@@ -631,7 +736,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         GenerationStore::open(root.path()).unwrap();
         let dir = root.path().join("js/overlay");
-        assert_eq!(std::fs::read_to_string(dir.join("version")).unwrap(), OVERLAY_VERSION.to_string());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("version")).unwrap(),
+            OVERLAY_VERSION.to_string()
+        );
         std::fs::write(dir.join("version"), "0").unwrap();
         let err = GenerationStore::open(root.path()).unwrap_err();
         assert!(matches!(err, JsDirError::Incompatible));
@@ -644,7 +752,10 @@ mod tests {
         // Content with no version is not ours either.
         std::fs::remove_file(dir.join("version")).unwrap();
         std::fs::create_dir(dir.join("1")).unwrap();
-        assert!(matches!(GenerationStore::open(root.path()), Err(JsDirError::Incompatible)));
+        assert!(matches!(
+            GenerationStore::open(root.path()),
+            Err(JsDirError::Incompatible)
+        ));
         assert!(dir.join("1").exists());
     }
 }

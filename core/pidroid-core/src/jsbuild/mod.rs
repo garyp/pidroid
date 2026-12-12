@@ -7,10 +7,10 @@ pub mod derived;
 pub mod generations;
 pub mod overlay;
 pub mod pipeline;
-pub mod proposal;
 /// The host tool that prefills the base's cache entry: Rolldown and the engine, so never in a release library.
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]
 pub mod prefill;
+pub mod proposal;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;
@@ -24,16 +24,16 @@ pub use candidate::{evaluate_candidate, CandidateEnv, CandidateReport, SmokeStep
 pub use derived::{
     check_catalogs, Derived, DerivedError, DerivedRegistry, JsDerived, SkillFiles, CATALOG_REFUSAL,
 };
-pub use pipeline::{
-    build_and_compile, compile_error, load_effective, BundleCompiler, CompileError, JsStatus, JsStatusHub, Loaded, Phase, PipelineEnv,
-    PipelineError, RuntimeCompiler,
-};
-pub use source::{
-    install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
-    JS_DATA_VERSION, QUICKJS_VERSION,
-};
 pub use generations::{
     GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
 };
 pub use overlay::{Overlay, OverlayEntry, OverlayError};
+pub use pipeline::{
+    build_and_compile, compile_error, load_effective, BundleCompiler, CompileError, JsStatus,
+    JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError, RuntimeCompiler,
+};
 pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
+pub use source::{
+    install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
+    JS_DATA_VERSION, QUICKJS_VERSION,
+};

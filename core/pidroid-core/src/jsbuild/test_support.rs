@@ -54,7 +54,9 @@ pub fn dist_base_tree() -> Option<&'static Tree> {
     let tree = TREE.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/base");
         if !root.join("src").is_dir() {
-            return Err("runtime-js/dist/base is not built (run `npm run build` there)".to_string());
+            return Err(
+                "runtime-js/dist/base is not built (run `npm run build` there)".to_string(),
+            );
         }
         Tree::from_dir(&root, None).map_err(|e| e.to_string())
     });
@@ -105,7 +107,10 @@ pub fn base_code() -> Option<&'static std::sync::Arc<pidroid_runtime::runtime::B
     Some(CODE.get_or_init(|| {
         let mut modules = compiled.iter().cloned();
         let (_, entry) = modules.next().expect("the entry's bytecode");
-        std::sync::Arc::new(pidroid_runtime::runtime::BundleCode::new(entry, modules.collect()))
+        std::sync::Arc::new(pidroid_runtime::runtime::BundleCode::new(
+            entry,
+            modules.collect(),
+        ))
     }))
 }
 
@@ -126,7 +131,9 @@ impl super::BundleCompiler for MemoCompiler {
         use std::sync::Mutex;
         static MEMO: OnceLock<Mutex<HashMap<[u8; 32], Vec<(String, Vec<u8>)>>>> = OnceLock::new();
         let mut h = Sha256::new();
-        for (n, s) in std::iter::once(("agent", entry)).chain(chunks.iter().map(|(n, s)| (n.as_str(), s.as_str()))) {
+        for (n, s) in std::iter::once(("agent", entry))
+            .chain(chunks.iter().map(|(n, s)| (n.as_str(), s.as_str())))
+        {
             h.update((n.len() as u64).to_le_bytes());
             h.update(n.as_bytes());
             h.update((s.len() as u64).to_le_bytes());
@@ -169,7 +176,8 @@ impl super::BundleCompiler for MemoCompiler {
 pub fn base_derived() -> Option<std::sync::Arc<super::Derived>> {
     static DERIVED: OnceLock<Result<std::sync::Arc<super::Derived>, String>> = OnceLock::new();
     let made = DERIVED.get_or_init(|| {
-        let compiled = base_bytecode().ok_or_else(|| "the base cannot be built here".to_string())?;
+        let compiled =
+            base_bytecode().ok_or_else(|| "the base cannot be built here".to_string())?;
         let (entry, chunks) = {
             let mut modules = compiled.iter().cloned();
             let (_, entry) = modules.next().ok_or("the entry's bytecode")?;

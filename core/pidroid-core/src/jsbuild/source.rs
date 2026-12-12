@@ -105,13 +105,20 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
             let mut ours = Vec::new();
             for entry in entries {
                 let entry = entry.map_err(|e| io(&js, e))?;
-                if !matches!(entry.file_name().to_str(), Some("version.tmp" | "base.tmp" | "base.old")) {
+                if !matches!(
+                    entry.file_name().to_str(),
+                    Some("version.tmp" | "base.tmp" | "base.old")
+                ) {
                     return Err(JsDirError::Incompatible);
                 }
                 ours.push(entry.path());
             }
             for p in ours {
-                let r = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                let r = if p.is_dir() {
+                    std::fs::remove_dir_all(&p)
+                } else {
+                    std::fs::remove_file(&p)
+                };
                 r.map_err(|e| io(&p, e))?;
             }
         }
@@ -213,7 +220,8 @@ mod tests {
         want.insert("build-config.json".into());
         let tree = pidroid_bundle::Tree::from_dir(&runtime_js(), None).unwrap();
         want.extend(tree.files.keys().filter(|p| p.starts_with("src/")).cloned());
-        let have: std::collections::BTreeSet<String> = base.manifest.files.keys().cloned().collect();
+        let have: std::collections::BTreeSet<String> =
+            base.manifest.files.keys().cloned().collect();
         assert_eq!(have, want);
         assert!(have.iter().any(|f| f.ends_with("/package.json")));
     }
@@ -235,7 +243,9 @@ mod tests {
         install_base(root.path()).unwrap();
         assert!(!first.dir.join("marker").exists());
         assert_eq!(std::fs::read_to_string(&stamp).unwrap(), BASE_SHA256);
-        assert!(!root.path().join("js/base.tmp").exists() && !root.path().join("js/base.old").exists());
+        assert!(
+            !root.path().join("js/base.tmp").exists() && !root.path().join("js/base.old").exists()
+        );
     }
 
     #[test]
@@ -244,14 +254,21 @@ mod tests {
         let base = install_base(root.path()).unwrap();
         assert!(!base.manifest.files.is_empty());
         for (path, digest) in &base.manifest.files {
-            assert_eq!(hex(&std::fs::read(base.dir.join(path)).unwrap()), *digest, "{path}");
+            assert_eq!(
+                hex(&std::fs::read(base.dir.join(path)).unwrap()),
+                *digest,
+                "{path}"
+            );
         }
         // Nothing is installed that the manifest does not list.
         let tree = base.load_tree().unwrap();
         for path in tree.files.keys() {
             assert!(base.manifest.files.contains_key(path), "{path} is unlisted");
         }
-        assert_eq!(base.manifest.build_commit, crate::ui::debug_info::GIT_COMMIT);
+        assert_eq!(
+            base.manifest.build_commit,
+            crate::ui::debug_info::GIT_COMMIT
+        );
         assert_eq!(
             base.manifest.interface_version,
             pidroid_runtime::bundle::INTERFACE_VERSION
@@ -267,7 +284,10 @@ mod tests {
         let line = toml.lines().find(|l| l.starts_with("rquickjs = ")).unwrap();
         let root = tempfile::tempdir().unwrap();
         let base = install_base(root.path()).unwrap();
-        assert!(line.contains(&format!("\"={}\"", base.manifest.quickjs)), "{line}");
+        assert!(
+            line.contains(&format!("\"={}\"", base.manifest.quickjs)),
+            "{line}"
+        );
     }
 
     /// A converter and a compiler that must never be asked: a load that finds its entry in the cache
@@ -322,12 +342,20 @@ mod tests {
         let base = install_base(root.path()).unwrap();
         if !base.dir.join(BASE_CACHE_DIR).is_dir() {
             let why = "the base archive has no base-cache/ (run pidroid-prefill before building the core)";
-            assert_ne!(std::env::var("PIDROID_REQUIRE_REAL_TREE").as_deref(), Ok("1"), "{why}");
+            assert_ne!(
+                std::env::var("PIDROID_REQUIRE_REAL_TREE").as_deref(),
+                Ok("1"),
+                "{why}"
+            );
             eprintln!("SKIPPED: {why}");
             return;
         }
         // The archive's entries are in the data dir's cache, and the manifest does not list them.
-        assert!(base.manifest.files.keys().all(|f| !f.starts_with(BASE_CACHE_DIR)));
+        assert!(base
+            .manifest
+            .files
+            .keys()
+            .all(|f| !f.starts_with(BASE_CACHE_DIR)));
         let unused = std::sync::Arc::new(Unused(Default::default()));
         let env = PipelineEnv {
             converter: unused.clone(),
@@ -340,7 +368,11 @@ mod tests {
         let loaded = load_effective(&env, &base.load_tree().unwrap(), |_| {})
             .await
             .expect("the unmodified base is a cache hit");
-        assert_eq!(unused.0.load(std::sync::atomic::Ordering::SeqCst), 0, "no build, compile or describe");
+        assert_eq!(
+            unused.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no build, compile or describe"
+        );
         assert!(!loaded.entry.is_empty() && !loaded.chunks.is_empty());
         assert!(!loaded.derived.builtins.is_empty());
         // The seeded entry is the archive's own bytes, not a rebuild.
@@ -353,7 +385,11 @@ mod tests {
         install_base(root.path()).unwrap();
         assert!(marker.exists());
         // The entry was moved, not copied: the archive's copy is gone, so the bytes are on the disk once.
-        assert!(!base.dir.join(BASE_CACHE_DIR).join(loaded.key.dir_name()).exists());
+        assert!(!base
+            .dir
+            .join(BASE_CACHE_DIR)
+            .join(loaded.key.dir_name())
+            .exists());
     }
 
     #[test]
@@ -372,9 +408,18 @@ mod tests {
         std::fs::write(src.join(&name).join("index.json"), "{}").unwrap();
         assert_eq!(cache.seed_from(&src).unwrap(), 0);
         // This layout: a well-named entry is copied, a stray name is not, and a second seed adds nothing.
-        std::fs::write(src.join("version"), crate::jsbuild::cache::CACHE_VERSION.to_string()).unwrap();
+        std::fs::write(
+            src.join("version"),
+            crate::jsbuild::cache::CACHE_VERSION.to_string(),
+        )
+        .unwrap();
         assert_eq!(cache.seed_from(&src).unwrap(), 1);
-        assert!(root.path().join("cache").join(&name).join("index.json").is_file());
+        assert!(root
+            .path()
+            .join("cache")
+            .join(&name)
+            .join("index.json")
+            .is_file());
         assert!(!src.join(&name).exists(), "moved, not copied");
         assert!(!root.path().join("cache/not-an-entry").exists());
         assert_eq!(cache.seed_from(&src).unwrap(), 0);
@@ -393,7 +438,11 @@ mod tests {
             }
             open_js_dir(root.path()).unwrap();
             assert_eq!(std::fs::read_to_string(js.join("version")).unwrap(), "1");
-            assert!(!js.join("version.tmp").exists() && !js.join("base.tmp").exists() && !js.join("base.old").exists());
+            assert!(
+                !js.join("version.tmp").exists()
+                    && !js.join("base.tmp").exists()
+                    && !js.join("base.old").exists()
+            );
         }
         // Other content is still refused, and nothing is deleted or written.
         let root = tempfile::tempdir().unwrap();
@@ -405,7 +454,11 @@ mod tests {
             open_js_dir(root.path()).unwrap_err().to_string(),
             "PiDroid's JavaScript data is from an incompatible build. Delete the app's data directory and start again."
         );
-        assert!(js.join("version.tmp").exists() && js.join("stray").exists() && !js.join("version").exists());
+        assert!(
+            js.join("version.tmp").exists()
+                && js.join("stray").exists()
+                && !js.join("version").exists()
+        );
     }
 
     #[test]
@@ -421,7 +474,10 @@ mod tests {
         );
         assert!(install_base(root.path()).is_err());
         // Nothing was written.
-        let names: Vec<_> = std::fs::read_dir(&js).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(&js)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names, ["version"]);
         assert_eq!(std::fs::read_to_string(js.join("version")).unwrap(), "0");
         // A new root gets the current version; an unversioned directory with content is refused.
@@ -433,6 +489,9 @@ mod tests {
         );
         let odd = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(odd.path().join("js/other")).unwrap();
-        assert!(matches!(open_js_dir(odd.path()), Err(JsDirError::Incompatible)));
+        assert!(matches!(
+            open_js_dir(odd.path()),
+            Err(JsDirError::Incompatible)
+        ));
     }
 }

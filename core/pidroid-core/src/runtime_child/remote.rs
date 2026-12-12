@@ -1016,7 +1016,10 @@ impl AgentRuntime for RemoteRuntime {
                 modules.len() + 1
             )));
         }
-        if modules.iter().any(|(n, _)| n.len() > MAX_COMPILE_NAME_BYTES) {
+        if modules
+            .iter()
+            .any(|(n, _)| n.len() > MAX_COMPILE_NAME_BYTES)
+        {
             return Err(js(format!(
                 "a module name is over {MAX_COMPILE_NAME_BYTES} bytes"
             )));
@@ -1127,7 +1130,6 @@ mod tests {
         assert!(check_started("0.0.0-other", INTERFACE_VERSION).is_err());
     }
 
-
     fn reply(names: &[&str], sizes: &[usize]) -> Message {
         Message {
             json: serde_json::to_string(names).unwrap(),
@@ -1182,7 +1184,6 @@ mod tests {
             "over the size cap",
         );
     }
-
 
     /// Serves the base's chunks to the imports of a loaded entry: relative names resolve against
     /// the importer, and every chunk loads as the bytecode the core handed the child.
@@ -1247,7 +1248,10 @@ mod tests {
         let compiled = rt.compile_bundle(&entry, &chunks).await.expect("compiles");
         assert_eq!(compiled[0].0, AGENT_MODULE);
         assert_eq!(
-            compiled[1..].iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
+            compiled[1..]
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect::<Vec<_>>(),
             names
         );
         // The chunks first (kept for the imports), then the entry (evaluated).

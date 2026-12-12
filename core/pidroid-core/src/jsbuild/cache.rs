@@ -155,7 +155,9 @@ pub struct BytecodeCache {
 
 impl std::fmt::Debug for BytecodeCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BytecodeCache").field("root", &self.root).finish()
+        f.debug_struct("BytecodeCache")
+            .field("root", &self.root)
+            .finish()
     }
 }
 
@@ -164,8 +166,12 @@ impl BytecodeCache {
     /// directories an interrupted `put` left. A cache of another version, or a directory with
     /// content and no version, is refused with the data-policy text.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let incompatible =
-            || io::Error::new(io::ErrorKind::InvalidData, JsDirError::Incompatible.to_string());
+        let incompatible = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                JsDirError::Incompatible.to_string(),
+            )
+        };
         std::fs::create_dir_all(root)?;
         let version = root.join(VERSION_FILE);
         match std::fs::read_to_string(&version) {
@@ -270,14 +276,23 @@ impl BytecodeCache {
         if listed != chunks.len() {
             return Err(format!("{listed} chunk files for {} chunks", chunks.len()));
         }
-        Ok(CachedBuild { entry, chunks, derived })
+        Ok(CachedBuild {
+            entry,
+            chunks,
+            derived,
+        })
     }
 
     /// Stores `build` as `key`'s entry, replacing one that is there. Atomic: the entry is written
     /// under a temporary name and renamed into place, and the parent is synced.
     pub fn put(&self, key: &CacheKey, build: &CachedBuild) -> io::Result<()> {
         #[cfg(any(test, feature = "test-hooks"))]
-        if let Some(kind) = self.fail_put.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(kind) = self
+            .fail_put
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             return Err(io::Error::new(kind, "injected"));
         }
         let name = key.dir_name();
@@ -343,7 +358,9 @@ impl BytecodeCache {
         for entry in std::fs::read_dir(src)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let is_entry = name.len() == 64
-                && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 && entry.path().is_dir();
             if !is_entry || self.root.join(&name).exists() {
                 continue;
@@ -484,7 +501,10 @@ mod tests {
     fn derived(tag: u8) -> Derived {
         Derived {
             api_stamp: format!("stamp-{tag}"),
-            builtins: std::collections::BTreeMap::from([("alpha".to_owned(), vec!["look".to_owned()])]),
+            builtins: std::collections::BTreeMap::from([(
+                "alpha".to_owned(),
+                vec!["look".to_owned()],
+            )]),
             ..Derived::default()
         }
     }
@@ -504,10 +524,22 @@ mod tests {
     fn key_differs_when_any_part_differs() {
         let base = key(1);
         let variants = [
-            CacheKey { tree_hash: [2; 32], ..base.clone() },
-            CacheKey { rolldown: "1.5.1".into(), ..base.clone() },
-            CacheKey { quickjs: "0.14.1".into(), ..base.clone() },
-            CacheKey { interface: 3, ..base.clone() },
+            CacheKey {
+                tree_hash: [2; 32],
+                ..base.clone()
+            },
+            CacheKey {
+                rolldown: "1.5.1".into(),
+                ..base.clone()
+            },
+            CacheKey {
+                quickjs: "0.14.1".into(),
+                ..base.clone()
+            },
+            CacheKey {
+                interface: 3,
+                ..base.clone()
+            },
         ];
         let mut names = vec![base.dir_name()];
         for v in &variants {
@@ -517,7 +549,11 @@ mod tests {
         assert_eq!(unique.len(), 5, "{names:?}");
         // The same key names the same directory, and a part moved between fields does not.
         assert_eq!(base.dir_name(), key(1).dir_name());
-        let shifted = CacheKey { rolldown: "1.5.0.0.14".into(), quickjs: "0".into(), ..base.clone() };
+        let shifted = CacheKey {
+            rolldown: "1.5.0.0.14".into(),
+            quickjs: "0".into(),
+            ..base.clone()
+        };
         assert_ne!(base.dir_name(), shifted.dir_name());
     }
 
@@ -535,14 +571,24 @@ mod tests {
         cache.put(&key(1), &build(8)).unwrap();
         assert_eq!(cache.get(&key(1)), Some(build(8)));
         // An empty chunk list is a build too.
-        let bare = CachedBuild { entry: vec![1; 9], chunks: vec![], derived: derived(1) };
+        let bare = CachedBuild {
+            entry: vec![1; 9],
+            chunks: vec![],
+            derived: derived(1),
+        };
         cache.put(&key(3), &bare).unwrap();
         assert_eq!(cache.get(&key(3)), Some(bare));
     }
 
     #[test]
     fn corrupt_file_is_a_miss_and_is_deleted() {
-        for victim in ["entry.qbc", "chunks/0001.qbc", "index.json", "derived.json", "extra-chunk"] {
+        for victim in [
+            "entry.qbc",
+            "chunks/0001.qbc",
+            "index.json",
+            "derived.json",
+            "extra-chunk",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let cache = BytecodeCache::open(&root.path().join("cache")).unwrap();
             cache.put(&key(1), &build(7)).unwrap();
@@ -571,7 +617,8 @@ mod tests {
         cache.put(&key(1), &build(7)).unwrap();
         let dir = cache.entry_dir(&key(1));
         // The entry holds what the build derived, and gives it back.
-        let on_disk: Derived = serde_json::from_slice(&std::fs::read(dir.join("derived.json")).unwrap()).unwrap();
+        let on_disk: Derived =
+            serde_json::from_slice(&std::fs::read(dir.join("derived.json")).unwrap()).unwrap();
         assert_eq!(on_disk, derived(7));
         assert_eq!(cache.get(&key(1)).unwrap().derived, derived(7));
         // A byte changed (here a different, still valid, `derived.json`) is a miss, and the entry is deleted: the facts

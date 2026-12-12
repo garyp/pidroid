@@ -27,12 +27,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::derived::{check_catalogs, Derived, DerivedError, JsDerived};
-use super::pipeline::{build_and_compile, BundleCompiler, Phase};
 use super::generations::GenerationStore;
+use super::pipeline::{build_and_compile, BundleCompiler, Phase};
 use super::proposal::StagedSource;
 use crate::convert::Converter;
 use crate::runtime::{
-    BundleCode, HostTable, Message, ModuleCode, ModuleSource, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime,
+    BundleCode, HostTable, Message, ModuleCode, ModuleSource, SandboxError, SandboxJob,
+    SandboxLimits, SandboxRuntime,
 };
 
 /// The host-function groups the smoke suite probes: the prefixes of the names the core passes in `Start.host`
@@ -40,8 +41,8 @@ use crate::runtime::{
 /// recording host; a group with no probe in `runtime-js/src/smoke.ts` fails its step, and `host_groups_cover_the_host_table`
 /// fails when the host table gains a group this list lacks.
 pub const HOST_GROUPS: [&str; 18] = [
-    "broker", "codemode", "device", "diag", "ext", "fetch", "html", "image", "mcp", "run", "skills", "source", "sql",
-    "surface", "ui", "user", "vfs", "wake",
+    "broker", "codemode", "device", "diag", "ext", "fetch", "html", "image", "mcp", "run",
+    "skills", "source", "sql", "surface", "ui", "user", "vfs", "wake",
 ];
 
 /// The steps' names, in the order the report lists them: the fixed ones, then one per host group.
@@ -85,7 +86,11 @@ pub struct SmokeStep {
 
 impl SmokeStep {
     fn fail(name: &'static str, detail: impl Into<String>) -> Self {
-        Self { name, ok: false, detail: cut(&detail.into()) }
+        Self {
+            name,
+            ok: false,
+            detail: cut(&detail.into()),
+        }
     }
 }
 
@@ -179,7 +184,12 @@ impl CandidateEnv {
         compiler: Arc<dyn BundleCompiler>,
         sandbox: Arc<dyn SandboxRuntime>,
     ) -> Self {
-        Self { converter, compiler, sandbox, boot_timeout: crate::agent::BOOT_TIMEOUT }
+        Self {
+            converter,
+            compiler,
+            sandbox,
+            boot_timeout: crate::agent::BOOT_TIMEOUT,
+        }
     }
 }
 
@@ -244,7 +254,10 @@ async fn sandbox_run(
         module: module.to_string(),
         export: "run".into(),
         args: Message::json(json!([arg]).to_string()),
-        limits: SandboxLimits { wall: env.boot_timeout, ..SandboxLimits::default() },
+        limits: SandboxLimits {
+            wall: env.boot_timeout,
+            ..SandboxLimits::default()
+        },
     };
     env.sandbox.run(job).await
 }
@@ -284,8 +297,15 @@ fn expected_steps(raw: Vec<RawStep>) -> Vec<SmokeStep> {
     STEP_NAMES
         .iter()
         .map(|&name| match raw.iter().find(|r| r.name == name) {
-            Some(r) => SmokeStep { name, ok: r.ok, detail: cut(&r.detail) },
-            None => SmokeStep::fail(name, "the smoke suite did not report this step (src/smoke.ts)"),
+            Some(r) => SmokeStep {
+                name,
+                ok: r.ok,
+                detail: cut(&r.detail),
+            },
+            None => SmokeStep::fail(
+                name,
+                "the smoke suite did not report this step (src/smoke.ts)",
+            ),
         })
         .collect()
 }
@@ -324,10 +344,11 @@ pub async fn evaluate_candidate(
         }
     };
     // 2. Build and compile.
-    let (entry, chunks) = match build_and_compile(&env.converter, &env.compiler, &tree, |_: Phase| {}).await {
-        Ok(built) => built,
-        Err(e) => return CandidateReport::failed_build(staged, e.to_string()),
-    };
+    let (entry, chunks) =
+        match build_and_compile(&env.converter, &env.compiler, &tree, |_: Phase| {}).await {
+            Ok(built) => built,
+            Err(e) => return CandidateReport::failed_build(staged, e.to_string()),
+        };
     let bundle = Arc::new(BundleCode::new(entry, chunks));
     let mut report = CandidateReport {
         build: Ok(()),
@@ -389,14 +410,17 @@ pub async fn evaluate_candidate(
                 // The catalog is reported through `catalog_refusal`; the rest is the registry disagreeing with the tree.
                 Err(DerivedError::Catalog(_)) => {}
                 Err(DerivedError::Invalid(m)) => {
-                    if let Some(step) = report.smoke.iter_mut().find(|s| s.name == "builtin_names") {
+                    if let Some(step) = report.smoke.iter_mut().find(|s| s.name == "builtin_names")
+                    {
                         *step = SmokeStep::fail("builtin_names", m);
                     }
                 }
             }
         }
     }
-    report.passed = report.smoke.iter().all(|s| s.ok) && report.catalog_refusal.is_none() && report.derived.is_some();
+    report.passed = report.smoke.iter().all(|s| s.ok)
+        && report.catalog_refusal.is_none()
+        && report.derived.is_some();
     report
 }
 
@@ -428,8 +452,12 @@ pub async fn run_tool_turn(
         ok: bool,
         text: String,
     }
-    let out: Out = serde_json::from_str(&msg.json).map_err(|e| format!("the tool turn returned something unreadable: {e}"))?;
-    Ok(ToolTurn { ok: out.ok, text: out.text })
+    let out: Out = serde_json::from_str(&msg.json)
+        .map_err(|e| format!("the tool turn returned something unreadable: {e}"))?;
+    Ok(ToolTurn {
+        ok: out.ok,
+        text: out.text,
+    })
 }
 
 #[cfg(test)]
@@ -438,7 +466,14 @@ mod tests {
 
     #[test]
     fn step_names_are_the_fixed_steps_then_one_per_host_group() {
-        let fixed = ["boot", "turn", "tool_call", "a2ui_render", "tool_views", "builtin_names"];
+        let fixed = [
+            "boot",
+            "turn",
+            "tool_call",
+            "a2ui_render",
+            "tool_views",
+            "builtin_names",
+        ];
         assert_eq!(&STEP_NAMES[..fixed.len()], fixed);
         let hosts: Vec<String> = HOST_GROUPS.iter().map(|g| format!("host_{g}")).collect();
         assert_eq!(STEP_NAMES[fixed.len()..].to_vec(), hosts);
@@ -446,11 +481,17 @@ mod tests {
 
     #[test]
     fn a_step_the_suite_does_not_report_fails() {
-        let raw = vec![RawStep { name: "boot".into(), ok: true, detail: String::new() }];
+        let raw = vec![RawStep {
+            name: "boot".into(),
+            ok: true,
+            detail: String::new(),
+        }];
         let steps = expected_steps(raw);
         assert_eq!(steps.len(), STEP_NAMES.len());
         assert!(steps[0].ok);
-        assert!(steps[1..].iter().all(|s| !s.ok && s.detail.contains("did not report")));
+        assert!(steps[1..]
+            .iter()
+            .all(|s| !s.ok && s.detail.contains("did not report")));
     }
 
     #[test]
@@ -484,7 +525,9 @@ mod pipeline_tests {
     /// The candidate environment the phone's pieces make on a desktop: the real converter child, this process's
     /// engine for the compile, and the sandbox in a `pidroid-runtime` child process.
     fn env_with(boot_timeout: Duration) -> (CandidateEnv, Arc<ProcessSandbox>) {
-        let sandbox = Arc::new(ProcessSandbox::new(Arc::new(DesktopSpawner::beside_current_exe())));
+        let sandbox = Arc::new(ProcessSandbox::new(Arc::new(
+            DesktopSpawner::beside_current_exe(),
+        )));
         let env = CandidateEnv {
             converter: Arc::new(ChildRunner::beside_current_exe()),
             compiler: Arc::new(MemoCompiler),
@@ -513,7 +556,11 @@ mod pipeline_tests {
             match edit {
                 Edit::Replace(path, from, to) => {
                     let old = String::from_utf8(base.files[*path].clone()).unwrap();
-                    assert_eq!(old.matches(from).count(), 1, "{path}: {from:?} must occur once");
+                    assert_eq!(
+                        old.matches(from).count(),
+                        1,
+                        "{path}: {from:?} must occur once"
+                    );
                     overlay.files.insert(
                         path.to_string(),
                         OverlayEntry::Edited {
@@ -527,18 +574,25 @@ mod pipeline_tests {
                     bytes.extend_from_slice(text.as_bytes());
                     overlay.files.insert(
                         path.to_string(),
-                        OverlayEntry::Edited { bytes, base_hash: hex_sha256(&base.files[*path]) },
+                        OverlayEntry::Edited {
+                            bytes,
+                            base_hash: hex_sha256(&base.files[*path]),
+                        },
                     );
                 }
                 Edit::New(path, text) => {
-                    overlay.files.insert(path.to_string(), OverlayEntry::New { bytes: text.as_bytes().to_vec() });
+                    overlay.files.insert(
+                        path.to_string(),
+                        OverlayEntry::New {
+                            bytes: text.as_bytes().to_vec(),
+                        },
+                    );
                 }
             }
         }
         let digest = overlay.digest();
         DraftSet { overlay, digest }
     }
-
 
     const COMMIT: &str = "abc1234";
 
@@ -558,7 +612,10 @@ mod pipeline_tests {
     #[tokio::test]
     async fn a_proposal_made_before_the_installed_source_changed_is_refused() {
         let Some(base) = dist_base_tree() else { return };
-        let d = draft(base, &[Edit::Append("src/interface-version.ts", "\n// harmless\n")]);
+        let d = draft(
+            base,
+            &[Edit::Append("src/interface-version.ts", "\n// harmless\n")],
+        );
         let dir = tempfile::tempdir().unwrap();
         let store = GenerationStore::open(dir.path()).unwrap();
         let staged = StagedSource {
@@ -570,7 +627,10 @@ mod pipeline_tests {
         // Current: it is built and passes.
         let ok = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;
         assert!(ok.passed, "{:?}", ok.failure_text());
-        assert_eq!((ok.digest, ok.based_on, ok.base_commit.as_str()), (d.digest, None, COMMIT));
+        assert_eq!(
+            (ok.digest, ok.based_on, ok.base_commit.as_str()),
+            (d.digest, None, COMMIT)
+        );
         assert!(ok.bundle().is_some());
         // Another generation is installed after staging: the same overlay would still apply to the base, but it is refused.
         let meta = GenMeta {
@@ -582,8 +642,13 @@ mod pipeline_tests {
         };
         store.install(&Overlay::default(), meta).unwrap();
         let stale = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;
-        let Err(text) = &stale.build else { panic!("a stale proposal must not build") };
-        assert!(text.contains("propose again") && text.contains("installed source changed"), "{text}");
+        let Err(text) = &stale.build else {
+            panic!("a stale proposal must not build")
+        };
+        assert!(
+            text.contains("propose again") && text.contains("installed source changed"),
+            "{text}"
+        );
         assert!(stale.smoke.is_empty() && !stale.passed && stale.bundle().is_none());
         // Another base build is refused too.
         let fresh = GenerationStore::open(tempfile::tempdir().unwrap().path()).unwrap();
@@ -596,7 +661,10 @@ mod pipeline_tests {
     }
 
     fn step<'a>(r: &'a CandidateReport, name: &str) -> &'a SmokeStep {
-        r.smoke.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no step {name}: {:?}", r.smoke))
+        r.smoke
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no step {name}: {:?}", r.smoke))
     }
 
     #[tokio::test]
@@ -604,7 +672,10 @@ mod pipeline_tests {
         let Some(base) = dist_base_tree() else { return };
         let started = Instant::now();
         let report = eval(&env(), &draft(base, &[]), base).await;
-        eprintln!("candidate evaluation of the unmodified base: {:?}", started.elapsed());
+        eprintln!(
+            "candidate evaluation of the unmodified base: {:?}",
+            started.elapsed()
+        );
         assert_eq!(report.build, Ok(()));
         assert_eq!(report.smoke.len(), STEP_NAMES.len());
         for s in &report.smoke {
@@ -620,9 +691,17 @@ mod pipeline_tests {
     #[tokio::test]
     async fn syntax_error_never_reaches_smoke() {
         let Some(base) = dist_base_tree() else { return };
-        let d = draft(base, &[Edit::Append("src/interface-version.ts", "\nexport const broken = ;\n")]);
+        let d = draft(
+            base,
+            &[Edit::Append(
+                "src/interface-version.ts",
+                "\nexport const broken = ;\n",
+            )],
+        );
         let report = eval(&env(), &d, base).await;
-        let Err(text) = &report.build else { panic!("the build must fail") };
+        let Err(text) = &report.build else {
+            panic!("the build must fail")
+        };
         assert!(text.contains("interface-version.ts"), "{text}");
         assert!(report.smoke.is_empty());
         assert!(!report.passed);
@@ -633,11 +712,21 @@ mod pipeline_tests {
     #[tokio::test]
     async fn module_throwing_at_load_fails_boot_step() {
         let Some(base) = dist_base_tree() else { return };
-        let d = draft(base, &[Edit::Append("src/interface-version.ts", "\nif (Date.now() > 0) throw new Error(\"candidate boom\");\n")]);
+        let d = draft(
+            base,
+            &[Edit::Append(
+                "src/interface-version.ts",
+                "\nif (Date.now() > 0) throw new Error(\"candidate boom\");\n",
+            )],
+        );
         let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["boot"]);
-        assert!(step(&report, "boot").detail.contains("candidate boom"), "{:?}", report.smoke);
+        assert!(
+            step(&report, "boot").detail.contains("candidate boom"),
+            "{:?}",
+            report.smoke
+        );
         assert!(!report.passed);
         // A failed candidate hands out no bytecode.
         assert!(report.bundle().is_none());
@@ -659,11 +748,19 @@ mod pipeline_tests {
         let (env, sandbox) = env_with(Duration::from_secs(3));
         let started = Instant::now();
         let report = eval(&env, &d, base).await;
-        assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["boot"]);
         assert_eq!(report.smoke.len(), 1, "{:?}", report.smoke);
-        assert!(step(&report, "boot").detail.contains("within 3 s"), "{:?}", report.smoke);
+        assert!(
+            step(&report, "boot").detail.contains("within 3 s"),
+            "{:?}",
+            report.smoke
+        );
         // The sandbox child was killed, not left waiting: its process is gone.
         let pid = sandbox.last_pid().expect("the sandbox started a child") as i32;
         let alive = unsafe { libc::kill(pid, 0) } == 0;
@@ -684,7 +781,13 @@ mod pipeline_tests {
         let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["tool_call"]);
-        assert!(step(&report, "tool_call").detail.contains("write is broken"), "{:?}", report.smoke);
+        assert!(
+            step(&report, "tool_call")
+                .detail
+                .contains("write is broken"),
+            "{:?}",
+            report.smoke
+        );
         assert!(!report.passed);
     }
 
@@ -693,20 +796,39 @@ mod pipeline_tests {
         let Some(base) = dist_base_tree() else { return };
         // Move src/builtins/fs-search to src/builtins/fs-find and fix every import of it.
         let mut overlay = Overlay::default();
-        for (path, bytes) in base.files.iter().filter(|(p, _)| p.starts_with("src/builtins/fs-search/")) {
-            overlay.files.insert(path.clone(), OverlayEntry::Deleted { base_hash: hex_sha256(bytes) });
+        for (path, bytes) in base
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with("src/builtins/fs-search/"))
+        {
+            overlay.files.insert(
+                path.clone(),
+                OverlayEntry::Deleted {
+                    base_hash: hex_sha256(bytes),
+                },
+            );
             overlay.files.insert(
                 path.replace("builtins/fs-search/", "builtins/fs-find/"),
-                OverlayEntry::New { bytes: bytes.clone() },
+                OverlayEntry::New {
+                    bytes: bytes.clone(),
+                },
             );
         }
-        for (path, bytes) in base.files.iter().filter(|(p, _)| p.starts_with("src/") && !p.starts_with("src/builtins/fs-search/")) {
-            let Ok(text) = std::str::from_utf8(bytes) else { continue };
+        for (path, bytes) in base
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with("src/") && !p.starts_with("src/builtins/fs-search/"))
+        {
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                continue;
+            };
             if text.contains("builtins/fs-search/") {
                 overlay.files.insert(
                     path.clone(),
                     OverlayEntry::Edited {
-                        bytes: text.replace("builtins/fs-search/", "builtins/fs-find/").into_bytes(),
+                        bytes: text
+                            .replace("builtins/fs-search/", "builtins/fs-find/")
+                            .into_bytes(),
                         base_hash: hex_sha256(bytes),
                     },
                 );
@@ -715,9 +837,17 @@ mod pipeline_tests {
         let digest = overlay.digest();
         let report = eval(&env(), &DraftSet { overlay, digest }, base).await;
         assert_eq!(report.build, Ok(()), "{:?}", report.build);
-        assert_eq!(failed_steps(&report), ["builtin_names"], "{:?}", report.smoke);
+        assert_eq!(
+            failed_steps(&report),
+            ["builtin_names"],
+            "{:?}",
+            report.smoke
+        );
         let detail = &step(&report, "builtin_names").detail;
-        assert!(detail.contains("fs-find") && detail.contains("package.json name"), "{detail}");
+        assert!(
+            detail.contains("fs-find") && detail.contains("package.json name"),
+            "{detail}"
+        );
         assert!(!report.passed);
     }
 
@@ -740,11 +870,28 @@ mod pipeline_tests {
         }
         assert!(report.passed, "{:?}", report.failure_text());
         let derived = report.derived.as_ref().unwrap();
-        assert_eq!(derived.builtins["fs-search"], ["grep", "find", "ls", "smoke_echo"]);
+        assert_eq!(
+            derived.builtins["fs-search"],
+            ["grep", "find", "ls", "smoke_echo"]
+        );
         // A faux-provider turn calls the new tool and gets its result, in the sandbox.
         let bundle = report.bundle().unwrap();
-        let turn = run_tool_turn(&env, bundle, "fs-search", "smoke_echo", json!({"text": "hi"})).await.unwrap();
-        assert_eq!(turn, ToolTurn { ok: true, text: "echo:hi".into() });
+        let turn = run_tool_turn(
+            &env,
+            bundle,
+            "fs-search",
+            "smoke_echo",
+            json!({"text": "hi"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            turn,
+            ToolTurn {
+                ok: true,
+                text: "echo:hi".into()
+            }
+        );
     }
 
     #[tokio::test]
@@ -761,7 +908,13 @@ mod pipeline_tests {
         let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["tool_views"], "{:?}", report.smoke);
-        assert!(step(&report, "tool_views").detail.contains("fs-tools@1.0.0 tool read"), "{:?}", report.smoke);
+        assert!(
+            step(&report, "tool_views")
+                .detail
+                .contains("fs-tools@1.0.0 tool read"),
+            "{:?}",
+            report.smoke
+        );
         assert!(!report.passed);
     }
 
@@ -778,8 +931,19 @@ mod pipeline_tests {
         );
         let report = eval(&env(), &d, base).await;
         assert!(report.passed, "{:?}", report.failure_text());
-        let skill = report.derived.as_ref().unwrap().skills.iter().find(|s| s.name == "a2ui").unwrap();
-        assert!(skill.description.ends_with("render_ui, and then again."), "{}", skill.description);
+        let skill = report
+            .derived
+            .as_ref()
+            .unwrap()
+            .skills
+            .iter()
+            .find(|s| s.name == "a2ui")
+            .unwrap();
+        assert!(
+            skill.description.ends_with("render_ui, and then again."),
+            "{}",
+            skill.description
+        );
         assert!(skill.files["SKILL.md"].contains("render_ui, and then again."));
     }
 
@@ -796,9 +960,15 @@ mod pipeline_tests {
         );
         let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
-        assert_eq!(report.catalog_refusal.as_deref(), Some(super::super::CATALOG_REFUSAL));
+        assert_eq!(
+            report.catalog_refusal.as_deref(),
+            Some(super::super::CATALOG_REFUSAL)
+        );
         assert!(!report.passed);
-        assert!(report.failure_text().unwrap().contains("needs a new version of PiDroid"));
+        assert!(report
+            .failure_text()
+            .unwrap()
+            .contains("needs a new version of PiDroid"));
     }
 
     #[tokio::test]
@@ -815,7 +985,9 @@ mod pipeline_tests {
         let report = eval(&env(), &d, base).await;
         assert_eq!(report.build, Ok(()));
         assert_eq!(failed_steps(&report), ["host_wake"], "{:?}", report.smoke);
-        assert!(step(&report, "host_wake").detail.contains("wake_ calls are broken"));
+        assert!(step(&report, "host_wake")
+            .detail
+            .contains("wake_ calls are broken"));
         assert!(!report.passed);
     }
 }

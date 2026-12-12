@@ -86,8 +86,8 @@ use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentChunks, AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode, RuntimeError,
-    RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
+    json_host_fn, AgentChunks, AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode,
+    RuntimeError, RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
 };
 use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
 use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
@@ -115,18 +115,15 @@ const MODULE: &str = "agent";
 fn interface_refusal(js: Option<u32>) -> String {
     match js {
         Some(n) => format!("this JavaScript speaks interface {n}, but PiDroid {INTERFACE_VERSION}"),
-        None => format!(
-            "this JavaScript has no interface version, but PiDroid {INTERFACE_VERSION}"
-        ),
+        None => {
+            format!("this JavaScript has no interface version, but PiDroid {INTERFACE_VERSION}")
+        }
     }
 }
 /// Calls `module`'s `interfaceVersion()` and refuses the JavaScript unless it is this core's
 /// [`INTERFACE_VERSION`]. A call that throws, or an export that is missing, refuses it too (as
 /// "no interface version"); a limit or a dead runtime is not a refusal and keeps its own error.
-async fn check_interface_version(
-    rt: &dyn AgentRuntime,
-    module: &str,
-) -> Result<(), RuntimeError> {
+async fn check_interface_version(rt: &dyn AgentRuntime, module: &str) -> Result<(), RuntimeError> {
     let js: Option<u32> = match rt.call(module, "interfaceVersion", "[]".into()).await {
         Ok(js) => serde_json::from_str(&js.json).ok(),
         Err(RuntimeError::Js(_)) => None,
@@ -1175,9 +1172,7 @@ async fn load_js(
     cfg: JsInputs,
     data_dir: &DataDir,
 ) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String), AgentError> {
-    use crate::jsbuild::{
-        install_base, BytecodeCache, JsStatus, PipelineEnv, RuntimeCompiler,
-    };
+    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv, RuntimeCompiler};
     let status = cfg.status.clone();
     let fail = |message: String, retryable: bool| {
         status.set(JsStatus::Failed {
@@ -5053,7 +5048,9 @@ mod interface_tests {
             let got = super::check_interface_version(&rt, name).await;
             match want {
                 None => assert_eq!(got, Ok(()), "{name}"),
-                Some(text) => assert_eq!(got, Err(crate::runtime::RuntimeError::Js(text)), "{name}"),
+                Some(text) => {
+                    assert_eq!(got, Err(crate::runtime::RuntimeError::Js(text)), "{name}")
+                }
             }
         }
         rt.shutdown().await;
