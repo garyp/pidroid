@@ -24,6 +24,9 @@ oxc = { workspace = true }
 oxc_codegen = { workspace = true }
 image = { workspace = true }
 pidroid-convert-wire = { path = "../convert-wire" }
+# Rolldown, here and nowhere else (the Phase 7 Global Constraint): the `build` feature is on for this crate only,
+# so a build of pidroid-core alone, which links pidroid-bundle without it, holds none. See bundle.rs.
+pidroid-bundle = { path = "../bundle", features = ["build"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true, optional = true }

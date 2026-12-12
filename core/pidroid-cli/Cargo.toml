@@ -8,7 +8,8 @@ publish.workspace = true
 test-hooks = ["pidroid-core/test-hooks"]
 
 [dependencies]
-pidroid-core = { path = "../pidroid-core" }
+# `convert-child`: the converter's child process (`pidroid-convert`), which the CLI starts beside itself.
+pidroid-core = { path = "../pidroid-core", features = ["convert-child"] }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true }

@@ -4,6 +4,8 @@
 #
 #   scripts/release-check.sh [--abi <abi>] --control <debug.apk> <release.apk>
 #   scripts/release-check.sh --certificate-only <apk>   (the certificate step alone; for its tests)
+#   scripts/release-check.sh --rolldown-only <core.so> <control-core.so> <convert.so> <control-convert.so>
+#   scripts/release-check.sh --stray-libs-only <apk>    (the two Rolldown steps alone; for their tests)
 #
 # `--abi` is the one ABI the release APK must carry (default `arm64-v8a`, Decision 32; test.sh
 # checks its x86_64 build with `--abi x86_64`). `--control` is a debug APK built from the same
@@ -26,6 +28,10 @@
 #     html2text, an image decoder, oxc, codemode's VM, rquickjs or the Anytype test pin, or holds
 #     `pidroid-test-client`, or `Sign in with ChatGPT` or `dynamic_agent_client` while
 #     `PIDROID_OPENAI_SIWC_CLIENT_ID` is unset or empty;
+#   - libpidroid_core.so, release or control, holds Rolldown or the bundle build's code (Phase 7: the
+#     JS build runs only in the converter's library, which is where the check finds Rolldown, the
+#     positive control), or the APK packages a library besides the four and Flutter's (cargo-ndk
+#     also writes `liboxc_sourcemap-*.so`, a cdylib of Rolldown's dependencies);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
@@ -52,8 +58,15 @@ ABI=arm64-v8a
 CONTROL=
 APK=
 CERT_ONLY=0
+ROLLDOWN_ONLY=0
+STRAY_ONLY=0
+ROLLDOWN_LIBS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --rolldown-only)
+      [ $# -eq 5 ] || { echo "usage: $0 --rolldown-only <core.so> <control-core.so> <convert.so> <control-convert.so>" >&2; exit 2; }
+      ROLLDOWN_ONLY=1; ROLLDOWN_LIBS=("$2" "$3" "$4" "$5"); shift 5 ;;
+    --stray-libs-only) STRAY_ONLY=1; shift ;;
     --abi) ABI="${2:?--abi needs an ABI}"; shift 2 ;;
     --control) CONTROL="${2:?--control needs the debug APK}"; shift 2 ;;
     --certificate-only) CERT_ONLY=1; shift ;;
@@ -61,7 +74,9 @@ while [ $# -gt 0 ]; do
     *) [ -z "$APK" ] || { echo "usage: one release APK" >&2; exit 2; }; APK="$1"; shift ;;
   esac
 done
-if [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ]; }; then
+if [ "$ROLLDOWN_ONLY" = 1 ]; then
+  [ -z "$APK" ] || { echo "usage: --rolldown-only takes four libraries, no APK" >&2; exit 2; }
+elif [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ] && [ "$STRAY_ONLY" = 0 ]; }; then
   echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk> | $0 --certificate-only <apk>" >&2
   exit 2
 fi
@@ -69,7 +84,7 @@ fail() {
   echo "FAIL: $*" >&2
   exit 1
 }
-for f in "$APK" ${CONTROL:+"$CONTROL"}; do
+for f in ${APK:+"$APK"} ${CONTROL:+"$CONTROL"} ${ROLLDOWN_LIBS[@]+"${ROLLDOWN_LIBS[@]}"}; do
   [ -s "$f" ] || fail "$f is missing or empty"
 done
 # The signing certificate of $APK (apksigner verify).
@@ -118,6 +133,49 @@ check_certificate() {
   fi
 }
 
+# Rolldown (the JS build, Phase 7) lives only in the converter's library: the core, release or control,
+# holds neither Rolldown's crates nor pidroid-bundle's build modules, whatever cargo unified the
+# `build` feature into (a package that builds with pidroid-convert in its graph sees it on). Reads the
+# crates' strings (panic locations, registry paths) and, where symbols are kept, llvm-nm. The positive
+# controls are the converter's: the release one by strings, the control one by symbols or strings.
+# check_rolldown_isolation <core.so> <control-core.so> <convert.so> <control-convert.so>
+check_rolldown_isolation() {
+  local core="$1" dbgcore="$2" conv="$3" dbgconv="$4" lib
+  local paths='rolldown[a-z_]*-[0-9]+\.[0-9]+\.[0-9]+/src|pidroid-bundle/src/(build|checks|config|plugins|treefs)\.rs|bundle/src/(build|checks|config|plugins|treefs)\.rs'
+  local syms='rolldown[a-z_]*::|pidroid_bundle::(build|checks|config|plugins|treefs)::'
+  echo "== Rolldown only in libpidroid_convert.so =="
+  for lib in "$core" "$dbgcore"; do
+    if "$nm" -C "$lib" 2>/dev/null | grep -E "$syms" >/dev/null || grep -a -q -E "$paths" "$lib"; then
+      fail "libpidroid_core.so contains Rolldown or the bundle build ($lib)"
+    fi
+  done
+  grep -a -q -E 'rolldown[a-z_]*-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv" || fail "no Rolldown in $conv: the Rolldown check reads nothing"
+  { "$nm" -C "$dbgconv" 2>/dev/null | grep -E 'rolldown[a-z_]*::' >/dev/null || grep -a -q -E 'rolldown[a-z_]*-[0-9]+\.[0-9]+\.[0-9]+/src' "$dbgconv"; } ||
+    fail "no Rolldown in $dbgconv: the Rolldown check reads nothing"
+}
+
+# Nothing but the four libraries and Flutter's is packaged: cargo-ndk copies every cdylib a build
+# writes, and Rolldown's dependency oxc_sourcemap is one (`liboxc_sourcemap-*.so`).
+# check_no_stray_libs <apk libs listing: unzip -Z1 | grep '^lib/'>
+check_no_stray_libs() {
+  local stray
+  stray="$(grep -E '(^|/)lib(oxc|rolldown)[^/]*\.so$' <<<"$1" || true)"
+  [ -z "$stray" ] || fail "the APK packages libraries that are not ours: $(tr '\n' ' ' <<<"$stray")"
+}
+
+if [ "$ROLLDOWN_ONLY" = 1 ]; then
+  : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
+  nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+  check_rolldown_isolation "${ROLLDOWN_LIBS[@]}"
+  echo "== rolldown check passed (--rolldown-only: no other release check ran) =="
+  exit 0
+fi
+if [ "$STRAY_ONLY" = 1 ]; then
+  check_no_stray_libs "$(unzip -Z1 "$APK" | { grep '^lib/' || true; })"
+  echo "== stray-library check passed (--stray-libs-only: no other release check ran) =="
+  exit 0
+fi
+
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
 aapt2="$ANDROID_HOME/build-tools/$build_tools/aapt2"
@@ -145,6 +203,7 @@ libs="$(unzip -Z1 "$APK" | { grep '^lib/' || true; } | sort)"
 want="$(printf 'lib/%s/%s\n' "$ABI" libpidroid_codemode.so "$ABI" libpidroid_convert.so "$ABI" libpidroid_core.so "$ABI" libpidroid_runtime.so)"
 # Flutter's own libraries (libflutter.so, libapp.so) sit beside ours, for the same ABI.
 others="$(grep -v "^lib/$ABI/" <<<"$libs" || true)"
+check_no_stray_libs "$libs"
 [ -z "$others" ] || fail "libraries for another ABI than $ABI: $(tr '\n' ' ' <<<"$others")"
 for l in $want; do
   grep -qxF "$l" <<<"$libs" || fail "$l is missing"
@@ -248,6 +307,7 @@ done
 grep -a -q -E 'zune-jpeg-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv" || fail "no zune-jpeg in $conv: the decoder check reads nothing"
 grep -a -q -E 'oxc_parser-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv" || fail "no oxc_parser in $conv: the decoder check reads nothing"
 "$nm" -C "$dbgconv" | grep oxc_parser >/dev/null || fail "no oxc_parser symbol in $dbgconv"
+check_rolldown_isolation "$so" "$dbg" "$conv" "$dbgconv"
 # The JS engine runs only in the isolated RuntimeService (Phase 4 Task 12): no rquickjs in the
 # core; the runtime's own library has it (positive control).
 if grep -a -q rquickjs "$so"; then fail "the release libpidroid_core.so contains rquickjs"; fi

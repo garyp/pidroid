@@ -7,7 +7,8 @@
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #
 # <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so,
-# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so, and nothing else (a dependency's cdylib such as
+# liboxc_sourcemap-*.so, which cargo-ndk copies too, is removed); <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
 # no features (the device build). Both are --release builds.
 set -euo pipefail
@@ -87,3 +88,14 @@ env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-andro
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni
+# cargo-ndk copies every cdylib a build writes, and Rolldown's dependency oxc_sourcemap is one
+# (`liboxc_sourcemap-<hash>.so`, built by the converter's build above): it is no library of ours, and
+# the APK must not carry it (scripts/release-check.sh fails if it does). Keep exactly the four.
+for abi in "${ABI_LIST[@]}"; do
+  for f in "$OUT/$abi"/*; do
+    case "$(basename "$f")" in
+      libpidroid_core.so | libpidroid_convert.so | libpidroid_codemode.so | libpidroid_runtime.so) ;;
+      *) echo "build-android-libs: dropping $f (not one of the four libraries)"; rm -f "$f" ;;
+    esac
+  done
+done

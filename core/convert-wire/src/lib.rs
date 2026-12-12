@@ -13,6 +13,11 @@
 //! - **TypeScript to JavaScript** ([`transpile_input`], [`encode_transpiled`],
 //!   [`decode_transpiled`]): the input is the file's path, a NUL, then its source; the output is
 //!   [`TRANSPILED`] and the JavaScript, or [`REFUSED`] and the error, then [`COMPLETE`].
+//! - **The JS build** ([`encode_bundle`], [`decode_bundle`]): the input is a tree's tar
+//!   (`pidroid_bundle::Tree::to_tar`); the output is [`BUNDLED`] and the build's files and report
+//!   (length-prefixed), or [`REFUSED`] and the error, then [`COMPLETE`].
+
+use pidroid_bundle::{BuildOutput, ChunkReport};
 
 /// The last byte of a conversion whose text is all there.
 pub const COMPLETE: u8 = 0xFE;
@@ -97,12 +102,16 @@ pub enum Op {
     /// An extension's TypeScript or JavaScript file as JavaScript (plan 2a Task 5), at most
     /// `max_out` bytes of it.
     Transpile { max_out: usize },
+    /// A tree's tar built into PiDroid's agent bundle (Phase 7, Rolldown), at most `max_out` bytes
+    /// of encoded output.
+    Bundle { max_out: usize },
 }
 
 impl Op {
     pub const HTML: i32 = 1;
     pub const IMAGE: i32 = 2;
     pub const TRANSPILE: i32 = 3;
+    pub const BUNDLE: i32 = 4;
 
     /// The op's name as the desktop child's first argument.
     pub fn name(self) -> &'static str {
@@ -110,6 +119,7 @@ impl Op {
             Self::Html { .. } => "html",
             Self::Image { .. } => "image",
             Self::Transpile { .. } => "transpile",
+            Self::Bundle { .. } => "bundle",
         }
     }
 
@@ -119,6 +129,7 @@ impl Op {
             "html" => Self::HTML,
             "image" => Self::IMAGE,
             "transpile" => Self::TRANSPILE,
+            "bundle" => Self::BUNDLE,
             _ => 0,
         }
     }
@@ -143,6 +154,7 @@ impl Op {
                 ],
             ),
             Self::Transpile { max_out } => (Self::TRANSPILE, vec![n(max_out as u64)]),
+            Self::Bundle { max_out } => (Self::BUNDLE, vec![n(max_out as u64)]),
         }
     }
 
@@ -154,6 +166,9 @@ impl Op {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
             (Self::TRANSPILE, 1) => Some(Self::Transpile {
+                max_out: usize::try_from(u(0)?).ok()?,
+            }),
+            (Self::BUNDLE, 1) => Some(Self::Bundle {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
             (Self::IMAGE, 5) => Some(Self::Image {
@@ -345,7 +360,7 @@ pub fn decode_image(mut bytes: Vec<u8>, max_bytes: usize) -> Result<ImageOutcome
 
 /// The oxc release the converter transpiles with (`core/Cargo.toml`; a pidroid-core test checks
 /// it against `Cargo.lock`). Part of pidroid-core's transpile cache key.
-pub const OXC_VERSION: &str = "0.158.0";
+pub const OXC_VERSION: &str = "0.162.0";
 
 /// What a transpile's output depends on besides oxc: the converter's options and checks
 /// (`pidroid-convert` `transpile`). Part of the cache key; change it whenever they change.
@@ -448,6 +463,198 @@ pub fn decode_transpiled(
     }
 }
 
+/// The most tree tar a bundle reads: 64 MiB, six times the base tree's 10.9 MB (1,272 files raw;
+/// the output is about 7.6 MB), and the Android service's own input cap. A larger tar is refused,
+/// never cut.
+pub const BUNDLE_MAX_INPUT: usize = 64 << 20;
+
+/// How long a bundle may take, the converter's start included: 30 s. A cold build measured 0.81
+/// to 0.94 s on the Android emulator (Phase 7 spike); the transpile deadline is 10 s.
+pub const BUNDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The first byte of a bundle's output that holds the build ([`REFUSED`] holds the error).
+pub const BUNDLED: u8 = 2;
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn put_strs(out: &mut Vec<u8>, items: &[String]) {
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    for s in items {
+        put_bytes(out, s.as_bytes());
+    }
+}
+
+/// A bundle's outcome on the wire: [`BUNDLED`] and the output's entry, its source, the chunks, the
+/// report and the inputs (each length a u32, little endian), or [`REFUSED`] and the build's error
+/// text; then [`COMPLETE`].
+pub fn encode_bundle(outcome: &Result<BuildOutput, String>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match outcome {
+        Err(e) => {
+            out.push(REFUSED);
+            out.extend_from_slice(e.as_bytes());
+        }
+        Ok(b) => {
+            out.push(BUNDLED);
+            put_bytes(&mut out, b.entry.as_bytes());
+            put_bytes(&mut out, &b.entry_source);
+            out.extend_from_slice(&(b.chunks.len() as u32).to_le_bytes());
+            for (name, source) in &b.chunks {
+                put_bytes(&mut out, name.as_bytes());
+                put_bytes(&mut out, source);
+            }
+            out.extend_from_slice(&(b.report.len() as u32).to_le_bytes());
+            for r in &b.report {
+                put_bytes(&mut out, r.name.as_bytes());
+                put_strs(&mut out, &r.imports);
+                put_strs(&mut out, &r.dynamic_imports);
+                match &r.entry_point {
+                    None => out.push(0),
+                    Some(p) => {
+                        out.push(1);
+                        put_bytes(&mut out, p.as_bytes());
+                    }
+                }
+                out.extend_from_slice(&(r.modules.len() as u32).to_le_bytes());
+                for (path, bytes) in &r.modules {
+                    put_bytes(&mut out, path.as_bytes());
+                    out.extend_from_slice(&bytes.to_le_bytes());
+                }
+            }
+            put_strs(&mut out, &b.inputs);
+        }
+    }
+    out.push(COMPLETE);
+    out
+}
+
+/// The most bytes [`decode_bundle`] reads for at most `max_out` bytes of output.
+pub fn bundle_read_limit(max_out: usize) -> usize {
+    max_out + 2
+}
+
+/// A cursor over a bundle's bytes; every read is bounds-checked, and no count allocates more than
+/// the bytes left could hold.
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn bad() -> WireError {
+        WireError::Invalid("a bundle output that is cut short".into())
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8], WireError> {
+        if n > self.0.len() {
+            return Err(Self::bad());
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head)
+    }
+    fn u8(&mut self) -> Result<u8, WireError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<u32, WireError> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
+    }
+    fn u64(&mut self) -> Result<u64, WireError> {
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, WireError> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+    fn string(&mut self) -> Result<String, WireError> {
+        String::from_utf8(self.bytes()?).map_err(|e| WireError::Invalid(e.to_string()))
+    }
+    /// A count of items that each take at least `min` bytes.
+    fn count(&mut self, min: usize) -> Result<usize, WireError> {
+        let n = self.u32()? as usize;
+        if n > self.0.len() / min {
+            return Err(Self::bad());
+        }
+        Ok(n)
+    }
+    fn strings(&mut self) -> Result<Vec<String>, WireError> {
+        let n = self.count(4)?;
+        (0..n).map(|_| self.string()).collect()
+    }
+}
+
+/// Reads [`encode_bundle`]'s output: the build (at most `max_out` bytes of output) or the
+/// converter's error text.
+pub fn decode_bundle(
+    mut bytes: Vec<u8>,
+    max_out: usize,
+) -> Result<Result<BuildOutput, String>, WireError> {
+    if bytes.pop() != Some(COMPLETE) {
+        return Err(WireError::Incomplete);
+    }
+    if bytes.len() > max_out {
+        return Err(WireError::Invalid(format!(
+            "{} bytes of output, over {max_out}",
+            bytes.len()
+        )));
+    }
+    let mut r = Reader(&bytes);
+    match r
+        .u8()
+        .map_err(|_| WireError::Invalid("no bundle outcome".into()))?
+    {
+        REFUSED => String::from_utf8(r.0.to_vec())
+            .map(Err)
+            .map_err(|e| WireError::Invalid(e.to_string())),
+        BUNDLED => {
+            let entry = r.string()?;
+            let entry_source = r.bytes()?;
+            let n = r.count(8)?;
+            let chunks = (0..n)
+                .map(|_| Ok((r.string()?, r.bytes()?)))
+                .collect::<Result<Vec<_>, WireError>>()?;
+            let n = r.count(4)?;
+            let mut report = Vec::with_capacity(n);
+            for _ in 0..n {
+                let name = r.string()?;
+                let imports = r.strings()?;
+                let dynamic_imports = r.strings()?;
+                let entry_point = match r.u8()? {
+                    0 => None,
+                    1 => Some(r.string()?),
+                    _ => return Err(WireError::Invalid("bad bundle report".into())),
+                };
+                let m = r.count(12)?;
+                let modules = (0..m)
+                    .map(|_| Ok((r.string()?, r.u64()?)))
+                    .collect::<Result<Vec<_>, WireError>>()?;
+                report.push(ChunkReport {
+                    name,
+                    imports,
+                    dynamic_imports,
+                    entry_point,
+                    modules,
+                });
+            }
+            let inputs = r.strings()?;
+            if !r.0.is_empty() {
+                return Err(WireError::Invalid("bytes after the bundle".into()));
+            }
+            Ok(Ok(BuildOutput {
+                entry,
+                entry_source,
+                chunks,
+                report,
+                inputs,
+            }))
+        }
+        _ => Err(WireError::Invalid("unknown bundle outcome".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +682,7 @@ mod tests {
                 reencode: true,
             },
             Op::Transpile { max_out: 1 << 21 },
+            Op::Bundle { max_out: 32 << 20 },
         ] {
             let (code, params) = op.encode();
             assert_eq!(Op::decode(code, &params), Some(op));
@@ -623,5 +831,44 @@ mod tests {
             decode(vec![b'a', 0xC3, COMPLETE], 3),
             Err(WireError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn bundle_roundtrip() {
+        let out = BuildOutput {
+            entry: "agent.mjs".into(),
+            entry_source: b"import './chunks/a-1.mjs';".to_vec(),
+            chunks: vec![("chunks/a-1.mjs".into(), vec![0, 1, 2, 255])],
+            report: vec![ChunkReport {
+                name: "agent.mjs".into(),
+                imports: vec!["chunks/a-1.mjs".into()],
+                dynamic_imports: vec![],
+                entry_point: Some("src/entry.ts".into()),
+                modules: vec![("src/entry.ts".into(), 12)],
+            }],
+            inputs: vec!["src/entry.ts".into(), "node_modules/x/package.json".into()],
+        };
+        let wire = encode_bundle(&Ok(out.clone()));
+        assert_eq!(decode_bundle(wire.clone(), wire.len()), Ok(Ok(out)));
+        assert!(matches!(
+            decode_bundle(wire.clone(), 5),
+            Err(WireError::Invalid(_))
+        ));
+        // Every cut-short stream fails cleanly, never panics.
+        for n in 0..wire.len() - 1 {
+            let mut cut = wire[..n].to_vec();
+            cut.push(COMPLETE);
+            assert!(decode_bundle(cut, usize::MAX).is_err(), "{n}");
+        }
+        let refused = encode_bundle(&Err("src/a.ts imports ./b, which is not in the tree".into()));
+        assert_eq!(
+            decode_bundle(refused, 1000),
+            Ok(Err("src/a.ts imports ./b, which is not in the tree".into()))
+        );
+        assert_eq!(decode_bundle(vec![], 10), Err(WireError::Incomplete));
+        // A huge count with no bytes behind it does not allocate.
+        let mut lie = vec![BUNDLED, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
+        lie.push(COMPLETE);
+        assert!(decode_bundle(lie, usize::MAX).is_err());
     }
 }

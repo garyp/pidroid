@@ -77,7 +77,9 @@ rpassword = "=7.5.5"
 # rust-toolchain.toml pins.
 oxc = { version = "=0.162.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }
 # oxc's printer, without its default `sourcemap` feature (oxc's own `codegen` feature turns it on):
-# oxc_sourcemap is also built as a cdylib, which cargo-ndk would copy into the APK unused.
+# oxc_sourcemap is also built as a cdylib, which cargo-ndk would copy into the APK unused. Rolldown
+# (Phase 7) needs it anyway, so scripts/build-android-libs.sh removes the copy and release-check.sh
+# fails if an APK carries one.
 oxc_codegen = { version = "=0.162.0", default-features = false }
 # The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "log", "portable-atomic", "rust-async", "thread-pool"] }

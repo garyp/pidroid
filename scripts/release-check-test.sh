@@ -6,12 +6,14 @@
 #
 # A committed RELEASE_CERT_SHA256 is tested on a copy of release-check.sh in a temp dir with the
 # constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
-# is removed on exit. Needs ANDROID_HOME, keytool and zip.
+# is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
+# It also tests the two Rolldown steps (Phase 7 Task 5) on small stand-in libraries and APKs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_APK="${1:?usage: $0 <any.apk>}"
 : "${ANDROID_HOME:?set ANDROID_HOME}"
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
 apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
 [ -x "$apksigner" ] || { echo "FAIL: no apksigner for buildToolsVersion '$build_tools'" >&2; exit 1; }
@@ -89,8 +91,60 @@ case_ "signed, set differs from committed" fail "differs from the committed" "$F
 case_ "signed, nothing committed or set" pass "NOTE: no release fingerprint" - "$PLAIN" "$T/signed-a.apk"
 case_ "signed with an Android Debug certificate" fail "Android debug certificate" - "$PLAIN" "$T/signed-debug.apk"
 
+# --- Rolldown only in the converter's library; no stray cdylib in the APK (Phase 7 Task 5) ---
+# Stand-in libraries: the checks read the crates' strings (and symbols where there are some), so a
+# file holding a registry path stands for a library that links that crate.
+mkdir "$T/rd"
+printf 'a core with no build in it\n' >"$T/rd/core-clean.so"
+printf 'a debug core\n' >"$T/rd/dbgcore-clean.so"
+printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/conv.so"
+printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/dbgconv.so"
+printf 'a converter with no bundler\n' >"$T/rd/conv-empty.so"
+printf 'panicked at /cargo/registry/src/rolldown_common-1.5.0/src/x.rs\n' >"$T/rd/core-rolldown.so"
+printf 'panicked at pidroid-bundle/src/build.rs\n' >"$T/rd/core-build.so"
+rd_case() { # name, pass|fail, pattern, core, control core, converter, control converter
+  local name="$1" want="$2" pattern="$3" out rc=0
+  out="$("$PLAIN" --rolldown-only "$T/rd/$4" "$T/rd/$5" "$T/rd/$6" "$T/rd/$7" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$want" ] && grep -q -- "$pattern" <<<"$out"; then
+    echo "ok   $name ($got)"
+  else
+    echo "FAIL $name: wanted $want matching '$pattern', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+rd_case "rolldown: only in the converter" pass "rolldown check passed" core-clean.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: in the release core" fail "libpidroid_core.so contains Rolldown" core-rolldown.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: in the control core" fail "libpidroid_core.so contains Rolldown" core-clean.so core-rolldown.so conv.so dbgconv.so
+rd_case "rolldown: the bundle build's code in the core" fail "libpidroid_core.so contains Rolldown" core-build.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: not in the release converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv-empty.so dbgconv.so
+rd_case "rolldown: not in the control converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv.so conv-empty.so
+
+mkdir -p "$T/stray/lib/arm64-v8a"
+for l in libpidroid_core.so libpidroid_convert.so libflutter.so; do echo x >"$T/stray/lib/arm64-v8a/$l"; done
+(cd "$T/stray" && zip -q "$T/libs-ok.apk" lib/arm64-v8a/*)
+echo x >"$T/stray/lib/arm64-v8a/liboxc_sourcemap-0123456789abcdef.so"
+(cd "$T/stray" && zip -q "$T/libs-stray.apk" lib/arm64-v8a/*)
+stray_case() { # name, pass|fail, pattern, apk
+  local out rc=0
+  out="$("$PLAIN" --stray-libs-only "$4" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+stray_case "libraries: ours and Flutter's only" pass "stray-library check passed" "$T/libs-ok.apk"
+stray_case "libraries: liboxc_sourcemap packaged" fail "liboxc_sourcemap-0123456789abcdef.so" "$T/libs-stray.apk"
+
 if [ "$failures" -gt 0 ]; then
-  echo "FAIL: $failures release-check certificate case(s)" >&2
+  echo "FAIL: $failures release-check case(s)" >&2
   exit 1
 fi
-echo "== release-check certificate cases passed =="
+echo "== release-check certificate, Rolldown and stray-library cases passed =="

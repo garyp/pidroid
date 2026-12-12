@@ -3638,6 +3638,7 @@ dependencies = [
  "jni",
  "oxc",
  "oxc_codegen",
+ "pidroid-bundle",
  "pidroid-convert-wire",
  "serde_json",
 ]
@@ -3645,6 +3646,9 @@ dependencies = [
 [[package]]
 name = "pidroid-convert-wire"
 version = "0.0.0"
+dependencies = [
+ "pidroid-bundle",
+]
 
 [[package]]
 name = "pidroid-core"
@@ -3679,6 +3683,7 @@ dependencies = [
  "pidroid-codemode",
  "pidroid-convert",
  "pidroid-convert-wire",
+ "pidroid-core",
  "pidroid-runtime",
  "proptest",
  "psl",

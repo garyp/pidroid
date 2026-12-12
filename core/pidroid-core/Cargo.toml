@@ -20,6 +20,11 @@ default = []
 # bundle's bytes), for running the agent runtime in process (`runtime::QuickJsFactory`). Only
 # `test-hooks` turns it on: tests and the debug build may still run the runtime in process.
 in-process-runtime = ["pidroid-runtime/engine"]
+# The converter's child process below, and pidroid-convert with it. Off in the Android builds (and so in
+# libpidroid_core.so): pidroid-convert enables Rolldown (`pidroid-bundle/build`), and a package that has it in
+# its graph builds that for its library too (cargo's features are per package, not per target). The CLI and this
+# package's own tests (the dev-dependency on itself below) turn it on.
+convert-child = ["dep:pidroid-convert"]
 # Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
 # C25), which the debug JNI starts. A release build links neither.
 test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runtime"]
@@ -30,6 +35,7 @@ test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runt
 [[bin]]
 name = "pidroid-convert"
 path = "src/bin/pidroid-convert.rs"
+required-features = ["convert-child"]
 test = false
 doc = false
 
@@ -64,7 +70,7 @@ globset = { workspace = true }
 # the only user of pidroid-convert) or Android's isolated service; the library itself uses only
 # the wire format, so libpidroid_core.so never contains html2text or an image decoder.
 pidroid-convert-wire = { path = "../convert-wire" }
-pidroid-convert = { path = "../convert" }
+pidroid-convert = { path = "../convert", optional = true }
 # Codemode scripts run in a child process per script (plan 2c Task 1b: the `pidroid-codemode`
 # binary, or Android's isolated CodemodeService); the library links only the crate's frames and
 # message types, never its VM (scripts/test.sh checks libpidroid_core.so).
@@ -120,6 +126,9 @@ jni = { workspace = true }
 android_logger = { workspace = true }
 
 [dev-dependencies]
+# This package's tests start the converter's child process: the self-dependency turns on `convert-child` for
+# `cargo test` and nextest only, never for a build of the library.
+pidroid-core = { path = ".", features = ["convert-child"] }
 test-support = { path = "../test-support" }
 # Runs transpiled extension code in a bare QuickJS (tests/ext_transpile.rs).
 rquickjs = { workspace = true }

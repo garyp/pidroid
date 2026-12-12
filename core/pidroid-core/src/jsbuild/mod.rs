@@ -3,6 +3,10 @@
 
 pub mod source;
 
+/// How long one bundle may take (30 s): [`pidroid_convert_wire::BUNDLE_DEADLINE`]. Build through
+/// [`crate::convert::Converter::bundle`], which runs Rolldown in the converter, never here.
+pub use pidroid_convert_wire::BUNDLE_DEADLINE as BUNDLE_TIMEOUT;
+
 pub use source::{
     install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
     JS_DATA_VERSION,
