@@ -179,6 +179,25 @@ impl GenerationStore {
         Ok(store)
     }
 
+    /// A read-only handle on `<root>/js/overlay` for a reader that must not disturb a writer
+    /// (the source-edit host functions): nothing is created or swept. `None` when there is no
+    /// overlay directory or it is of another version; [`Self::active`] then reads nothing.
+    pub fn peek(root: &Path) -> Option<Self> {
+        let dir = root.join("js").join("overlay");
+        let text = std::fs::read_to_string(dir.join(VERSION_FILE)).ok()?;
+        if text.trim().parse::<u32>().ok() != Some(OVERLAY_VERSION) {
+            return None;
+        }
+        Some(Self {
+            root: dir,
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_before_flip: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_marker_removal: Mutex::new(false),
+            lock: Mutex::new(()),
+        })
+    }
+
     /// Removes `*.tmp` entries and generation directories whose install never flipped `active`
     /// (the active one only loses its `pending` marker).
     fn sweep(&self) {

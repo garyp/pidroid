@@ -890,6 +890,8 @@ struct Settings {
     transpile: Arc<TranspileCache>,
     /// Runs extensions' tests in the sandbox, over `transpile`.
     tests: Arc<ExtTests>,
+    /// The source change the agent last proposed ([`crate::jsbuild::proposal`]), snapshotted.
+    source_proposals: Arc<crate::jsbuild::SourceProposals>,
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
@@ -1539,6 +1541,7 @@ impl Agent {
             skills,
             transpile,
             tests,
+            source_proposals: Default::default(),
             known: KnownExtensions::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
@@ -3553,6 +3556,19 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     host.insert(
         "ext_edit".into(),
         crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
+    );
+    // `edit_source` and `propose_source_change` (Phase 7 Task 11): the `source-edit` built-in's only.
+    host.insert(
+        "source_edit".into(),
+        crate::jsbuild::proposal::edit_host_fn(vfs.clone(), settings.data_dir.root().to_path_buf()),
+    );
+    host.insert(
+        "source_propose".into(),
+        crate::jsbuild::proposal::propose_host_fn(
+            vfs.clone(),
+            settings.data_dir.root().to_path_buf(),
+            settings.source_proposals.clone(),
+        ),
     );
     host.insert(
         "surface_update".into(),

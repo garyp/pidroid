@@ -23,6 +23,8 @@ run_failed
 skill_propose
 skills_check
 skills_extension_dirs
+source_edit
+source_propose
 sql_all
 sql_begin
 sql_close

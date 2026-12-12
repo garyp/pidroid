@@ -6,6 +6,7 @@ pub mod derived;
 pub mod generations;
 pub mod overlay;
 pub mod pipeline;
+pub mod proposal;
 /// The host tool that prefills the base's cache entry: Rolldown and the engine, so never in a release library.
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]
 pub mod prefill;
@@ -33,3 +34,4 @@ pub use generations::{
     GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
 };
 pub use overlay::{Overlay, OverlayEntry, OverlayError};
+pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
