@@ -35,7 +35,13 @@ fn process_sandbox() -> Arc<ProcessSandbox> {
 /// An `ExtTests` over the process sandbox and a transpile cache under `dir` with the real converter.
 fn ext_tests(dir: &Path) -> ExtTests {
     let cache = Arc::new(TranspileCache::new(dir.join("ext-js"), converter()));
-    ExtTests::new(process_sandbox(), cache)
+    ExtTests::new(
+        process_sandbox(),
+        cache,
+        pidroid_core::jsbuild::test_support::base_code()
+            .expect("the base builds")
+            .clone(),
+    )
 }
 
 fn fixture(name: &str) -> Snapshot {
@@ -342,7 +348,14 @@ async fn slow_transpile_is_converter_failed() {
             dir.join("ext-js"),
             Arc::new(Slow(Duration::from_millis(delay_ms))),
         ));
-        ExtTests::new(process_sandbox(), cache).with_limits(SandboxLimits {
+        ExtTests::new(
+            process_sandbox(),
+            cache,
+            pidroid_core::jsbuild::test_support::base_code()
+                .expect("the base builds")
+                .clone(),
+        )
+        .with_limits(SandboxLimits {
             wall: Duration::from_secs(wall_s),
             ..SandboxLimits::default()
         })
@@ -350,6 +363,8 @@ async fn slow_transpile_is_converter_failed() {
     // Two files at 1.5 s each, then a test that never settles: 4 s in all, not 3 + 4.
     let dir = tempfile::tempdir().unwrap();
     let hangs = inline("hangs", INDEX_TS, "await new Promise(() => {});\n");
+    // The base's build is memoized per process: pay it before the clock starts.
+    pidroid_core::jsbuild::test_support::base_code().expect("the base builds");
     let t0 = Instant::now();
     assert_eq!(
         failed(run(&slow(dir.path(), 1_500, 4), &hangs).await),

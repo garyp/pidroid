@@ -86,7 +86,7 @@ use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode, RuntimeError,
+    json_host_fn, AgentChunks, AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode, RuntimeError,
     RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
 };
 use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
@@ -101,9 +101,8 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-// The agent bundle, embedded by pidroid-runtime's `build.rs`: `DURABLE_VERSION`, the chunks' names
-// and `ENTRY_BYTECODE`, plus, with the engine in this library (`in-process-runtime`),
-// `BUNDLE_BYTECODE` and `BUNDLE_CHUNKS`, and with test hooks `BUNDLE` and `BUNDLE_CHUNK_SOURCES`.
+// The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`) and digest. The bundle's code is
+// built on the phone ([`crate::jsbuild`]), never embedded.
 pub use pidroid_runtime::bundle::*;
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
@@ -466,9 +465,13 @@ pub struct AgentConfig {
     /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
     #[cfg(feature = "test-hooks")]
     pub debug_watch_polling: bool,
-    /// Test-only: boot from [`BUNDLE`] (source) instead of [`BUNDLE_BYTECODE`].
+    /// Where the load of PiDroid's JavaScript is reported ([`crate::jsbuild::JsStatusHub`]); the
+    /// app's UI watches the same one. Default: a hub of its own.
+    pub js_status: crate::jsbuild::JsStatusHub,
+    /// Test-only: the converter and compiler of the JS load, instead of `converter` and the
+    /// runtime factory's child. Lets many agents in one test process share one build of the base.
     #[cfg(feature = "test-hooks")]
-    pub debug_boot_from_source: bool,
+    pub debug_js_pipeline: Option<(Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>)>,
     /// Test-only: the UI feed's window holds `min` to `2 * min` entries (Durable's default:
     /// 50 to 100).
     #[cfg(feature = "test-hooks")]
@@ -573,8 +576,9 @@ impl AgentConfig {
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
             debug_watch_polling: false,
+            js_status: Default::default(),
             #[cfg(feature = "test-hooks")]
-            debug_boot_from_source: false,
+            debug_js_pipeline: None,
             #[cfg(feature = "test-hooks")]
             debug_ui_window_min: None,
             #[cfg(feature = "test-hooks")]
@@ -714,6 +718,12 @@ pub enum AgentError {
         default: bool,
         reason: UnavailableReason,
     },
+    /// PiDroid's JavaScript could not be loaded (built, compiled or cached; or its data is from
+    /// an incompatible build). The text is the user's. The app stays up in its `Failed` state and
+    /// [`crate::ui::api::js_build_status`] reports the same; `retryable` says whether trying
+    /// again can help ([`crate::app::App::retry_js_build`]).
+    #[error("{message}")]
+    JsBuild { message: String, retryable: bool },
     /// `policy.db` could not be opened.
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -844,9 +854,9 @@ struct Settings {
     /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
-    /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
-    #[cfg(feature = "test-hooks")]
-    boot_from_source: bool,
+    /// PiDroid's JavaScript as bytecode ([`crate::jsbuild::load_effective`]), built once at start
+    /// and loaded by every runtime.
+    js_code: Arc<BundleCode>,
     /// Test-only: the egress's DNS overrides.
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
@@ -1132,6 +1142,94 @@ impl AnytypeHook for AgentAnytypeHook {
     }
 }
 
+/// What [`load_js`] takes from the [`AgentConfig`] (cloned before the config is taken apart).
+struct JsInputs {
+    status: crate::jsbuild::JsStatusHub,
+    converter: Arc<dyn Converter>,
+    factory: Arc<dyn RuntimeFactory>,
+    limits: RuntimeLimits,
+    #[cfg(feature = "test-hooks")]
+    pipeline: Option<(Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>)>,
+}
+
+impl JsInputs {
+    fn of(cfg: &AgentConfig) -> Self {
+        Self {
+            status: cfg.js_status.clone(),
+            converter: cfg.converter.clone(),
+            factory: cfg.runtime_factory.clone(),
+            limits: cfg.limits,
+            #[cfg(feature = "test-hooks")]
+            pipeline: cfg.debug_js_pipeline.clone(),
+        }
+    }
+}
+
+/// Loads PiDroid's JavaScript for [`Agent::start`]: installs the base (`<data>/js/base`), opens
+/// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
+/// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
+/// [`AgentError::JsBuild`] with the user's text, also shown as the status's `Failed`.
+async fn load_js(cfg: JsInputs, data_dir: &DataDir) -> Result<Arc<BundleCode>, AgentError> {
+    use crate::jsbuild::{
+        install_base, BytecodeCache, JsStatus, PipelineEnv, RuntimeCompiler,
+    };
+    let status = cfg.status.clone();
+    let fail = |message: String, retryable: bool| {
+        status.set(JsStatus::Failed {
+            message: message.clone(),
+            retryable,
+        });
+        AgentError::JsBuild { message, retryable }
+    };
+    // An unusable data directory is the one failure a retry cannot fix (CLAUDE.md: no migration;
+    // the error says to delete it); the others (a full disk) might.
+    let io_failure = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::InvalidData => fail(e.to_string(), false),
+        _ => fail(
+            format!("PiDroid could not prepare its JavaScript on this phone: {e}"),
+            true,
+        ),
+    };
+    status.set(JsStatus::Building(crate::jsbuild::Phase::Checking));
+    let root = data_dir.root().to_path_buf();
+    let (tree, quickjs, cache) = tokio::task::spawn_blocking(move || {
+        let base = install_base(&root)?;
+        let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
+        let tree = base.load_tree()?;
+        Ok::<_, std::io::Error>((tree, base.manifest.quickjs, cache))
+    })
+    .await
+    .map_err(|e| fail(format!("preparing PiDroid's JavaScript failed: {e}"), true))?
+    .map_err(io_failure)?;
+    let child_compiler: Arc<dyn crate::jsbuild::BundleCompiler> = Arc::new(RuntimeCompiler {
+        factory: cfg.factory.clone(),
+        limits: cfg.limits,
+    });
+    #[cfg(feature = "test-hooks")]
+    let (converter, compiler) = cfg
+        .pipeline
+        .clone()
+        .unwrap_or_else(|| (cfg.converter.clone(), child_compiler));
+    #[cfg(not(feature = "test-hooks"))]
+    let (converter, compiler) = (cfg.converter.clone(), child_compiler);
+    let env = PipelineEnv {
+        converter,
+        compiler,
+        cache: Arc::new(cache),
+        rolldown: pidroid_bundle::ROLLDOWN_VERSION.to_string(),
+        quickjs,
+        interface: INTERFACE_VERSION,
+    };
+    match status.load(&env, &tree).await {
+        Ok(loaded) => Ok(Arc::new(BundleCode::new(loaded.entry, loaded.chunks))),
+        // `load` already set the status.
+        Err(e) => Err(AgentError::JsBuild {
+            message: e.to_string(),
+            retryable: e.retryable(),
+        }),
+    }
+}
+
 impl Agent {
     /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
     /// interrupted in an earlier process).
@@ -1147,6 +1245,7 @@ impl Agent {
             return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
         boot_phases_start();
+        let js_inputs = JsInputs::of(&cfg);
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
         // W10: before any runtime opens `harness.db` (the child is spawned further down), back
@@ -1197,6 +1296,11 @@ impl Agent {
         if registry.usable().is_empty() {
             return Err(AgentError::MissingSecret);
         }
+        // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
+        // bytecode cache. After the checks above (no key, no build); a failure here is reported
+        // to the UI and fails the start, and the user's retry comes back through here.
+        let js_code = load_js(js_inputs, &data_dir).await?;
+        boot_phase("js_load");
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
         // extensions, with a notice; it never fails the start.
@@ -1219,7 +1323,7 @@ impl Agent {
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
         ));
-        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone());
+        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone(), js_code.clone());
         #[cfg(feature = "test-hooks")]
         tests.debug_hold(cfg.debug_ext_tests_hold);
         #[cfg(feature = "test-hooks")]
@@ -1404,8 +1508,7 @@ impl Agent {
             },
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
-            #[cfg(feature = "test-hooks")]
-            boot_from_source: cfg.debug_boot_from_source,
+            js_code: js_code.clone(),
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
             extensions,
@@ -3468,17 +3571,22 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    #[cfg(feature = "test-hooks")]
-    let source = settings.boot_from_source.then_some(BUNDLE);
-    #[cfg(not(feature = "test-hooks"))]
-    let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let modules = match source {
-        #[cfg(feature = "test-hooks")]
-        Some(_) => Arc::new(AgentChunks::from_source(ExtModules::new())),
-        _ => Arc::new(AgentChunks::new(ExtModules::new())),
-    };
+    // The bundle's code (built on the phone, [`load_js`]). A runtime in this process reads the
+    // chunks' bytecode from the core's source; one in a child process is sent the bytes below,
+    // and the core names a chunk only (the child imports it by name).
+    let code = settings.js_code.clone();
+    let chunks_in_core = factory.chunks_in_core();
+    // Without an in-process engine (the release library) every runtime is a child process.
+    #[cfg(feature = "in-process-runtime")]
+    let modules = Arc::new(if chunks_in_core {
+        AgentChunks::with_bundle(ExtModules::new(), &code)?
+    } else {
+        AgentChunks::new(ExtModules::new(), code.chunk_names())
+    });
+    #[cfg(not(feature = "in-process-runtime"))]
+    let modules = Arc::new(AgentChunks::new(ExtModules::new(), code.chunk_names()));
     let module_source = modules.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, module_source))
         .await
@@ -3500,16 +3608,15 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         #[cfg(feature = "test-hooks")]
         rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)
             .await?;
-        match source {
-            Some(source) => {
-                rt.load_module(MODULE, source.to_string(), Trust::Bundled)
-                    .await?
-            }
-            None => {
-                // Transitional (Phase 7 Task 8): the runtime loads its own embedded copy.
-                rt.load_embedded_bytecode(MODULE, Trust::Bundled).await?
+        if !chunks_in_core {
+            // The chunks first, kept by the child for the entry's imports; then the entry, which
+            // it evaluates.
+            for (name, bytes) in &code.chunks {
+                rt.load_bytecode(name, bytes.clone(), Trust::Bundled).await?;
             }
         }
+        rt.load_bytecode(MODULE, code.entry.clone(), Trust::Bundled)
+            .await?;
         boot_phase("load");
         // The JavaScript must speak the core's interface (this refuses an edited overlay built for
         // another one) before anything else of it runs.

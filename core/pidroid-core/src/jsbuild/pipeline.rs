@@ -1,0 +1,640 @@
+//! The one loading path (Phase 7): the tree, then the converter's Rolldown build
+//! ([`Converter::bundle`]), then the runtime child's compile ([`BundleCompiler`]), then the
+//! bytecode cache ([`BytecodeCache`], keyed by the tree's hash), then boot.
+//!
+//! [`load_effective`] answers from the cache when the tree's key is there and builds, compiles
+//! and caches otherwise. Every start goes through it: there is no precompiled bundle in the
+//! app and no fallback when this fails (the agent then reports the failure, and the UI offers a
+//! retry for the failures a retry can fix, [`PipelineError::retryable`]).
+
+use std::sync::Arc;
+
+use pidroid_bundle::{tree_hash, Tree};
+use pidroid_runtime::runtime::{
+    HostTable, NoModules, RuntimeError, RuntimeFactory, RuntimeLimits,
+};
+
+use super::cache::{BytecodeCache, CacheKey, CachedBuild};
+use crate::convert::{BundleError, Converter};
+
+/// Where a load is. Reported in order, each at most once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Hashing the tree and looking in the cache.
+    Checking,
+    /// Rolldown, in the converter.
+    Bundling,
+    /// QuickJS, in a runtime child.
+    Compiling,
+}
+
+impl Phase {
+    /// The word the progress screen shows after "Preparing PiDroid for this phone: ".
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Bundling => "bundling",
+            Self::Compiling => "compiling",
+        }
+    }
+}
+
+/// Why a load failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PipelineError {
+    /// The tree does not build. The text is the build's own, written for whoever edited the tree.
+    /// Asking again gives the same answer.
+    Build(String),
+    /// The runtime child could not compile what the build produced.
+    Compile(String),
+    /// The converter died (a signal, running out of memory). Retryable.
+    ConverterKilled,
+    /// The converter gave no answer this time (a timeout, busy, could not start). Retryable.
+    Unavailable(String),
+    /// The cache could not be written (a full disk). Retryable once there is room.
+    Disk(String),
+}
+
+impl PipelineError {
+    /// Whether asking again can succeed without the tree changing.
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::ConverterKilled | Self::Unavailable(_) | Self::Disk(_)
+        )
+    }
+}
+
+impl std::fmt::Display for PipelineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Build(m) => write!(f, "PiDroid's JavaScript does not build: {m}"),
+            Self::Compile(m) => write!(f, "PiDroid's JavaScript did not compile: {m}"),
+            Self::ConverterKilled => f.write_str(
+                "Preparing PiDroid was stopped (the build ran out of memory or crashed). Try again.",
+            ),
+            Self::Unavailable(m) => write!(f, "Preparing PiDroid did not run: {m}. Try again."),
+            Self::Disk(m) => write!(
+                f,
+                "PiDroid could not save what it built ({m}). Free some space and try again."
+            ),
+        }
+    }
+}
+
+impl From<BundleError> for PipelineError {
+    fn from(e: BundleError) -> Self {
+        match e {
+            BundleError::Refused(m) => Self::Build(m),
+            BundleError::Unavailable(m) => Self::Unavailable(m),
+            BundleError::Killed => Self::ConverterKilled,
+        }
+    }
+}
+
+/// Compiles the build's sources to QuickJS bytecode, in a process that is not the core.
+#[async_trait::async_trait]
+pub trait BundleCompiler: Send + Sync {
+    /// `entry` as module `agent`, each of `chunks` (name, source) under its name; the result is
+    /// `agent` first, then the chunks in order.
+    async fn compile(
+        &self,
+        entry: &str,
+        chunks: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, String>;
+}
+
+/// A [`BundleCompiler`] that starts one runtime of `factory` (a child process, on a phone), asks
+/// it to compile, and stops it: the compile's buffers are freed with the child, and the runtime
+/// that then boots is a fresh one.
+pub struct RuntimeCompiler {
+    pub factory: Arc<dyn RuntimeFactory>,
+    pub limits: RuntimeLimits,
+}
+
+#[async_trait::async_trait]
+impl BundleCompiler for RuntimeCompiler {
+    async fn compile(
+        &self,
+        entry: &str,
+        chunks: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let (factory, limits) = (self.factory.clone(), self.limits);
+        let rt = tokio::task::spawn_blocking(move || {
+            factory.spawn(limits, HostTable::new(), Arc::new(NoModules))
+        })
+        .await
+        .map_err(|e| format!("starting the compiler failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+        let out = rt.compile_bundle(entry, chunks).await;
+        rt.shutdown().await;
+        out.map_err(|e| match e {
+            RuntimeError::Js(m) => m,
+            other => other.to_string(),
+        })
+    }
+}
+
+/// Everything a load needs.
+pub struct PipelineEnv {
+    pub converter: Arc<dyn Converter>,
+    pub compiler: Arc<dyn BundleCompiler>,
+    pub cache: Arc<BytecodeCache>,
+    /// [`pidroid_bundle::ROLLDOWN_VERSION`], in the key.
+    pub rolldown: String,
+    /// The pinned rquickjs version (`BaseManifest::quickjs`), in the key.
+    pub quickjs: String,
+    /// [`pidroid_runtime::bundle::INTERFACE_VERSION`], in the key.
+    pub interface: u32,
+}
+
+impl PipelineEnv {
+    /// The key of `tree`'s build.
+    pub fn key(&self, tree: &Tree) -> CacheKey {
+        CacheKey {
+            tree_hash: tree_hash(tree),
+            rolldown: self.rolldown.clone(),
+            quickjs: self.quickjs.clone(),
+            interface: self.interface,
+        }
+    }
+}
+
+/// A tree's bytecode, ready to load: the entry's (module `agent`) and each chunk's under the name
+/// the build gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub entry: Vec<u8>,
+    pub chunks: Vec<(String, Vec<u8>)>,
+    pub key: CacheKey,
+}
+
+/// A chunk name as the build writes one: `chunks/<file>.mjs`, the file made of letters, digits,
+/// `-`, `_` and `.`, and not starting with a dot.
+pub fn plain_chunk_name(name: &str) -> bool {
+    name.strip_prefix("chunks/").is_some_and(|file| {
+        file.ends_with(".mjs")
+            && !file.starts_with('.')
+            && file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    })
+}
+
+/// The bytecode of `tree`: from the cache, or built, compiled and cached. `progress` is told each
+/// [`Phase`] as it starts (`Checking` always, the others only on a miss).
+pub async fn load_effective(
+    env: &PipelineEnv,
+    tree: &Tree,
+    progress: impl Fn(Phase),
+) -> Result<Loaded, PipelineError> {
+    progress(Phase::Checking);
+    let key = env.key(tree);
+    let cache = env.cache.clone();
+    let looked = key.clone();
+    let hit = tokio::task::spawn_blocking(move || cache.get(&looked))
+        .await
+        .map_err(|e| PipelineError::Disk(format!("reading the cache failed: {e}")))?;
+    if let Some(CachedBuild { entry, chunks }) = hit {
+        return Ok(Loaded { entry, chunks, key });
+    }
+
+    progress(Phase::Bundling);
+    let tar = tree.to_tar();
+    let converter = env.converter.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        converter.bundle(&tar, super::BUNDLE_TIMEOUT)
+    })
+    .await
+    .map_err(|e| PipelineError::Unavailable(format!("the build task failed: {e}")))??;
+    if let Some(bad) = built.chunks.iter().map(|(n, _)| n).find(|n| !plain_chunk_name(n)) {
+        return Err(PipelineError::Build(format!(
+            "the build named a chunk {bad:?}, which is not a plain chunks/<file>.mjs path"
+        )));
+    }
+    let text = |what: &str, bytes: &[u8]| {
+        String::from_utf8(bytes.to_vec())
+            .map_err(|_| PipelineError::Build(format!("{what} is not UTF-8")))
+    };
+    let entry = text("the entry", &built.entry_source)?;
+    let chunks = built
+        .chunks
+        .iter()
+        .map(|(n, b)| Ok((n.clone(), text(n, b)?)))
+        .collect::<Result<Vec<_>, PipelineError>>()?;
+
+    progress(Phase::Compiling);
+    let mut compiled = env
+        .compiler
+        .compile(&entry, &chunks)
+        .await
+        .map_err(PipelineError::Compile)?;
+    // The compile answers `agent` first, then the chunks as asked (the core checked that on the
+    // way in; this keeps the pipeline honest about its own shape).
+    let names_ok = compiled.len() == chunks.len() + 1
+        && compiled[0].0 == pidroid_runtime::runtime::AGENT_MODULE
+        && compiled[1..]
+            .iter()
+            .zip(&chunks)
+            .all(|((got, _), (want, _))| got == want);
+    if !names_ok {
+        return Err(PipelineError::Compile(
+            "the compiler returned other modules than it was given".into(),
+        ));
+    }
+    let entry = compiled.remove(0).1;
+    let loaded = Loaded {
+        entry,
+        chunks: compiled,
+        key,
+    };
+
+    let cache = env.cache.clone();
+    let (to_save, key) = (loaded.clone(), loaded.key.clone());
+    tokio::task::spawn_blocking(move || {
+        cache.put(
+            &key,
+            &CachedBuild {
+                entry: to_save.entry,
+                chunks: to_save.chunks,
+            },
+        )?;
+        // Keep this build and the one before it; an edit and its revert both stay hits.
+        let mut keep = vec![key.clone()];
+        keep.extend(cache.previous(&key));
+        cache.evict(&keep);
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|e| PipelineError::Disk(format!("writing the cache failed: {e}")))?
+    .map_err(|e| PipelineError::Disk(e.to_string()))?;
+    Ok(loaded)
+}
+
+/// What the UI shows of the load ([`crate::ui::api::js_build_status`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JsStatus {
+    /// Nothing is being built (a cache hit is `Building(Checking)` for a moment, which the UI
+    /// does not show).
+    Idle,
+    Building(Phase),
+    Failed { message: String, retryable: bool },
+}
+
+/// The load's status, watched by the UI. Cloning shares it.
+#[derive(Clone)]
+pub struct JsStatusHub(Arc<tokio::sync::watch::Sender<JsStatus>>);
+
+impl Default for JsStatusHub {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(JsStatus::Idle)))
+    }
+}
+
+impl JsStatusHub {
+    pub fn set(&self, status: JsStatus) {
+        self.0.send_replace(status);
+    }
+
+    pub fn get(&self) -> JsStatus {
+        self.0.borrow().clone()
+    }
+
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<JsStatus> {
+        self.0.subscribe()
+    }
+
+    /// Loads `tree` as [`load_effective`] does, showing each phase and ending `Idle` or `Failed`.
+    pub async fn load(&self, env: &PipelineEnv, tree: &Tree) -> Result<Loaded, PipelineError> {
+        let out = load_effective(env, tree, |p| self.set(JsStatus::Building(p))).await;
+        self.set(match &out {
+            Ok(_) => JsStatus::Idle,
+            Err(e) => JsStatus::Failed {
+                message: e.to_string(),
+                retryable: e.retryable(),
+            },
+        });
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::convert::{ConvertError, Converter};
+    use pidroid_bundle::BuildOutput;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// A converter that counts its builds and answers with `result`.
+    struct Counting {
+        calls: AtomicUsize,
+        result: Mutex<Box<dyn Fn() -> Result<BuildOutput, BundleError> + Send>>,
+    }
+
+    impl Counting {
+        fn new(result: impl Fn() -> Result<BuildOutput, BundleError> + Send + 'static) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                result: Mutex::new(Box::new(result)),
+            })
+        }
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Converter for Counting {
+        fn run(&self, _: pidroid_convert_wire::Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+            Err(ConvertError::Failed("not used".into()))
+        }
+        fn bundle(&self, _: &[u8], _: Duration) -> Result<BuildOutput, BundleError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            (self.result.lock().unwrap())()
+        }
+    }
+
+    /// Compiles by labelling: each module's "bytecode" is its name and source, so a test can tell
+    /// what was compiled without an engine.
+    struct Labelling {
+        calls: AtomicUsize,
+        fail: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl BundleCompiler for Labelling {
+        async fn compile(
+            &self,
+            entry: &str,
+            chunks: &[(String, String)],
+        ) -> Result<Vec<(String, Vec<u8>)>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(f) = &self.fail {
+                return Err(f.clone());
+            }
+            let mut out = vec![("agent".to_string(), format!("agent:{entry}").into_bytes())];
+            out.extend(chunks.iter().map(|(n, s)| (n.clone(), format!("{n}:{s}").into_bytes())));
+            Ok(out)
+        }
+    }
+
+    fn small_build() -> BuildOutput {
+        BuildOutput {
+            entry: "agent.mjs".into(),
+            entry_source: b"export const x = 1;\n".to_vec(),
+            chunks: vec![
+                ("chunks/a-1.mjs".into(), b"export const a = 1;\n".to_vec()),
+                ("chunks/b-2.mjs".into(), b"export const b = 2;\n".to_vec()),
+            ],
+            report: vec![],
+            inputs: vec![],
+        }
+    }
+
+    fn tree(text: &str) -> Tree {
+        let mut t = Tree::default();
+        t.files.insert("src/entry.ts".into(), text.as_bytes().to_vec());
+        t
+    }
+
+    struct Rig {
+        env: PipelineEnv,
+        converter: Arc<Counting>,
+        compiler: Arc<Labelling>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn rig_with(
+        result: impl Fn() -> Result<BuildOutput, BundleError> + Send + 'static,
+        compile_fail: Option<&str>,
+    ) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let converter = Counting::new(result);
+        let compiler = Arc::new(Labelling {
+            calls: AtomicUsize::new(0),
+            fail: compile_fail.map(str::to_string),
+        });
+        let env = PipelineEnv {
+            converter: converter.clone(),
+            compiler: compiler.clone(),
+            cache: Arc::new(BytecodeCache::open(&dir.path().join("cache")).unwrap()),
+            rolldown: "1.5.0".into(),
+            quickjs: "0.14.0".into(),
+            interface: 2,
+        };
+        Rig { env, converter, compiler, _dir: dir }
+    }
+
+    fn rig() -> Rig {
+        rig_with(|| Ok(small_build()), None)
+    }
+
+    fn no_progress(_: Phase) {}
+
+    #[tokio::test]
+    async fn cold_build_then_hit() {
+        let r = rig();
+        let t = tree("one");
+        let first = load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert_eq!(r.converter.calls(), 1);
+        assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(first.chunks.len(), 2);
+        assert_eq!(first.chunks[0].0, "chunks/a-1.mjs");
+        assert!(first.entry.starts_with(b"agent:"));
+        // The second call is answered from the cache: no converter, no compile, the same bytes.
+        let second = load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert_eq!(r.converter.calls(), 1);
+        assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second, first);
+    }
+
+    /// The real base, built by Rolldown and compiled by this process's own QuickJS (memoized per
+    /// test process): the pipeline's output boots as it is, and a second call is a hit.
+    #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+    #[tokio::test]
+    async fn cold_build_of_the_real_base_then_hit() {
+        let Some(sources) = crate::jsbuild::test_support::base_sources() else {
+            return;
+        };
+        let r = rig_with(
+            || Ok(crate::jsbuild::test_support::base_build().unwrap().clone()),
+            None,
+        );
+        let env = PipelineEnv {
+            compiler: Arc::new(crate::jsbuild::test_support::MemoCompiler),
+            ..r.env
+        };
+        let t = tree("the real base is not read by the fake converter");
+        let first = load_effective(&env, &t, no_progress).await.unwrap();
+        assert_eq!(first.chunks.len(), sources.1.len());
+        assert!(first.entry.len() > 1000);
+        let second = load_effective(&env, &t, no_progress).await.unwrap();
+        assert_eq!(second, first);
+        assert_eq!(r.converter.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn edit_changes_the_key() {
+        let r = rig();
+        let (a, b) = (tree("one"), tree("two"));
+        let ka = load_effective(&r.env, &a, no_progress).await.unwrap().key;
+        let kb = load_effective(&r.env, &b, no_progress).await.unwrap().key;
+        assert_ne!(ka, kb);
+        assert_ne!(ka.dir_name(), kb.dir_name());
+        // The edit built again; both stay cached (the current and the previous build).
+        assert_eq!(r.converter.calls(), 2);
+        load_effective(&r.env, &a, no_progress).await.unwrap();
+        load_effective(&r.env, &b, no_progress).await.unwrap();
+        assert_eq!(r.converter.calls(), 2);
+        // A third tree evicts the oldest of the three.
+        std::thread::sleep(Duration::from_millis(30));
+        load_effective(&r.env, &tree("three"), no_progress).await.unwrap();
+        assert_eq!(r.converter.calls(), 3);
+        assert!(r.env.cache.get(&kb).is_some());
+        assert!(r.env.cache.get(&ka).is_none());
+        // Another Rolldown, QuickJS or interface is another key for the same tree.
+        let mut other = r.env.key(&b);
+        other.rolldown = "1.6.0".into();
+        assert_ne!(other, r.env.key(&b));
+        assert_ne!(other.dir_name(), r.env.key(&b).dir_name());
+    }
+
+    #[tokio::test]
+    async fn build_error_surfaces_agent_readable_text() {
+        let text = "src/tools/a.ts imports ./b, which is not in the tree";
+        let r = rig_with(|| Err(BundleError::Refused(text.into())), None);
+        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        assert_eq!(err, PipelineError::Build(text.into()));
+        assert!(!err.retryable());
+        assert!(err.to_string().contains(text));
+        // Nothing was compiled or cached.
+        assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 0);
+        assert!(r.env.cache.get(&r.env.key(&tree("x"))).is_none());
+        // A compile failure is the compiler's text, and not retryable either.
+        let r = rig_with(|| Ok(small_build()), Some("compiling agent: SyntaxError: unexpected token"));
+        let err = load_effective(&r.env, &tree("x"), no_progress).await.unwrap_err();
+        assert_eq!(
+            err,
+            PipelineError::Compile("compiling agent: SyntaxError: unexpected token".into())
+        );
+        assert!(!err.retryable());
+    }
+
+    #[tokio::test]
+    async fn converter_killed_is_retryable_and_leaves_no_cache_entry() {
+        let r = rig_with(|| Err(BundleError::Killed), None);
+        let t = tree("x");
+        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
+        assert_eq!(err, PipelineError::ConverterKilled);
+        assert!(err.retryable());
+        assert!(r.env.cache.get(&r.env.key(&t)).is_none());
+        let dirs: Vec<_> = std::fs::read_dir(r.env.cache.root())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(dirs, ["version"]);
+        // A converter that could not answer is retryable too; the retry then succeeds.
+        let fail = Arc::new(AtomicUsize::new(1));
+        let f = fail.clone();
+        let r = rig_with(
+            move || {
+                if f.fetch_sub(1, Ordering::SeqCst) > 0 {
+                    Err(BundleError::Unavailable("timed out".into()))
+                } else {
+                    Ok(small_build())
+                }
+            },
+            None,
+        );
+        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
+        assert!(err.retryable(), "{err}");
+        load_effective(&r.env, &t, no_progress).await.unwrap();
+    }
+
+    /// A deterministic Rolldown failure is not retryable, however the converter reports it: a
+    /// panic (exit 101) and the build's own error are refusals; a signal or another exit is a kill.
+    #[test]
+    fn deterministic_rolldown_failures_are_not_retryable() {
+        struct Fails(ConvertError);
+        impl Converter for Fails {
+            fn run(&self, _: pidroid_convert_wire::Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+                Err(self.0.clone())
+            }
+        }
+        let map = |e: ConvertError| {
+            let err = Fails(e).bundle(b"tar", Duration::from_secs(1)).unwrap_err();
+            PipelineError::from(err)
+        };
+        let panicked = map(ConvertError::Crashed(
+            "exit status: 101: thread 'main' panicked at rolldown/src/x.rs:1".into(),
+        ));
+        assert!(matches!(panicked, PipelineError::Build(_)), "{panicked:?}");
+        assert!(!panicked.retryable());
+        let exit2 = map(ConvertError::Failed("exit status: 2: FAILED: bad input".into()));
+        assert!(matches!(exit2, PipelineError::Build(_)));
+        assert!(!exit2.retryable());
+        for killed in [
+            ConvertError::Crashed("signal 9".into()),
+            ConvertError::Crashed("signal 6".into()),
+            ConvertError::Crashed("exit status: 137: ".into()),
+        ] {
+            let e = map(killed.clone());
+            assert_eq!(e, PipelineError::ConverterKilled, "{killed:?}");
+            assert!(e.retryable());
+        }
+        assert!(map(ConvertError::Timeout).retryable());
+        assert!(map(ConvertError::Busy).retryable());
+    }
+
+    #[tokio::test]
+    async fn disk_full_is_retryable() {
+        let r = rig();
+        let t = tree("x");
+        r.env.cache.fail_next_put(std::io::ErrorKind::StorageFull);
+        let err = load_effective(&r.env, &t, no_progress).await.unwrap_err();
+        assert!(matches!(err, PipelineError::Disk(_)), "{err:?}");
+        assert!(err.retryable());
+        assert!(err.to_string().contains("Free some space"));
+        assert!(r.env.cache.get(&r.env.key(&t)).is_none());
+        // Retrying with room works, and builds again (nothing was kept).
+        load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert_eq!(r.converter.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn progress_phases_arrive_in_order() {
+        let r = rig();
+        let seen = Mutex::new(Vec::new());
+        let note = |p| seen.lock().unwrap().push(p);
+        let t = tree("x");
+        load_effective(&r.env, &t, note).await.unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Phase::Checking, Phase::Bundling, Phase::Compiling]
+        );
+        // A hit shows only the check, and the hub ends Idle.
+        seen.lock().unwrap().clear();
+        load_effective(&r.env, &t, note).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), [Phase::Checking]);
+        let hub = JsStatusHub::default();
+        let rx = hub.watch();
+        assert_eq!(hub.get(), JsStatus::Idle);
+        hub.load(&r.env, &tree("y")).await.unwrap();
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(hub.get(), JsStatus::Idle);
+        let bad = rig_with(|| Err(BundleError::Killed), None);
+        let hub = JsStatusHub::default();
+        hub.load(&bad.env, &t).await.unwrap_err();
+        assert!(matches!(hub.get(), JsStatus::Failed { retryable: true, .. }));
+    }
+
+    #[test]
+    fn chunk_names_are_plain() {
+        assert!(plain_chunk_name("chunks/a-1.mjs"));
+        assert!(plain_chunk_name("chunks/pi-ai_x.2f.mjs"));
+        for bad in ["a.mjs", "chunks/../x.mjs", "chunks/.x.mjs", "chunks/a/b.mjs", "chunks/a.js", "chunks/a b.mjs"] {
+            assert!(!plain_chunk_name(bad), "{bad}");
+        }
+    }
+}

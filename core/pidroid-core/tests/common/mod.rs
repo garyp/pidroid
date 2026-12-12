@@ -309,6 +309,12 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
         .collect();
     cfg.retry_base_delay_ms = Some(100);
     cfg.runtime_factory = factory();
+    // PiDroid's JS builds once per test process (the memoized base build and compile), not once
+    // per agent; `tests/js_boot.rs` runs the real converter and runtime child.
+    cfg.debug_js_pipeline = Some((
+        Arc::new(pidroid_core::jsbuild::test_support::BaseConverter::new()),
+        Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
+    ));
     // Desktop only: skip the per-file `/resources` fsync (about a second per start).
     cfg.debug_skip_resources_sync = true;
     cfg

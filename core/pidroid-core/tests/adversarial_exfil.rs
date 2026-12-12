@@ -813,6 +813,9 @@ describe("exfil", () => {{
     let tests = ExtTests::new(
         sandbox,
         Arc::new(TranspileCache::new(dir.path().join("ext-js"), converter)),
+        pidroid_core::jsbuild::test_support::base_code()
+            .expect("the base builds")
+            .clone(),
     );
     let report = tokio::time::timeout(Duration::from_secs(60), tests.run(&snap))
         .await

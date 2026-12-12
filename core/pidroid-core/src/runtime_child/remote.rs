@@ -175,6 +175,11 @@ impl RemoteFactory {
 }
 
 impl RuntimeFactory for RemoteFactory {
+    /// The child imports a chunk by name from the bytes the core sent it ([`AgentRuntime::load_bytecode`]).
+    fn chunks_in_core(&self) -> bool {
+        false
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,
@@ -959,19 +964,6 @@ impl AgentRuntime for RemoteRuntime {
                     source,
                     bundled,
                 }
-            })
-            .await
-            .map(|_| ())
-    }
-
-    /// Asks the child to load its own embedded copy of `name`: a `LoadBytecode` with no buffer.
-    /// Transitional (Phase 7 Task 8).
-    async fn load_embedded_bytecode(&self, name: &str, trust: Trust) -> Result<(), RuntimeError> {
-        let name = short(name)?;
-        let bundled = trust == Trust::Bundled;
-        self.inner
-            .request(self.wall(trust), Message::default(), move |id| {
-                RuntimeCore::LoadBytecode { id, name, bundled }
             })
             .await
             .map(|_| ())

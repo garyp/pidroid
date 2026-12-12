@@ -65,6 +65,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<UiInbox> dco_decode_StreamSink_ui_inbox_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<UiJsBuildStatus> dco_decode_StreamSink_ui_js_build_status_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<UiLive> dco_decode_StreamSink_ui_live_Sse(dynamic raw);
 
   @protected
@@ -386,6 +391,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiItemKind dco_decode_ui_item_kind(dynamic raw);
 
   @protected
+  UiJsBuildState dco_decode_ui_js_build_state(dynamic raw);
+
+  @protected
+  UiJsBuildStatus dco_decode_ui_js_build_status(dynamic raw);
+
+  @protected
   UiLive dco_decode_ui_live(dynamic raw);
 
   @protected
@@ -533,6 +544,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<UiInbox> sse_decode_StreamSink_ui_inbox_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<UiJsBuildStatus> sse_decode_StreamSink_ui_js_build_status_Sse(
     SseDeserializer deserializer,
   );
 
@@ -928,6 +944,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiItemKind sse_decode_ui_item_kind(SseDeserializer deserializer);
 
   @protected
+  UiJsBuildState sse_decode_ui_js_build_state(SseDeserializer deserializer);
+
+  @protected
+  UiJsBuildStatus sse_decode_ui_js_build_status(SseDeserializer deserializer);
+
+  @protected
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
 
   @protected
@@ -1088,6 +1110,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_ui_inbox_Sse(
     RustStreamSink<UiInbox> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_ui_js_build_status_Sse(
+    RustStreamSink<UiJsBuildStatus> self,
     SseSerializer serializer,
   );
 
@@ -1582,6 +1610,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_item_kind(UiItemKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_js_build_state(
+    UiJsBuildState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_js_build_status(
+    UiJsBuildStatus self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_live(UiLive self, SseSerializer serializer);

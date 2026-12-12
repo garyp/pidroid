@@ -131,6 +131,15 @@ pub trait Converter: Send + Sync {
             .map_err(|e| {
                 log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
                 match e {
+                    // A panic (exit 101) is the build tool failing on this very tree: asking
+                    // again gives the same answer, so it is a refusal, not a kill. A signal or
+                    // another exit (the allocator aborting under the cap, the low-memory killer)
+                    // may not repeat.
+                    ConvertError::Crashed(m) if m.starts_with(PANIC_EXIT) => {
+                        BundleError::Refused(format!(
+                            "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
+                        ))
+                    }
                     ConvertError::Crashed(_) => BundleError::Killed,
                     ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
                     ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
@@ -153,6 +162,9 @@ pub trait Converter: Send + Sync {
         }
     }
 }
+
+/// How a [`ConvertError::Crashed`] begins when the converter exited with Rust's panic status (101).
+const PANIC_EXIT: &str = "exit status: 101";
 
 /// How a [`ConvertError::Failed`] begins when the converter could not be started at all.
 const CANNOT_START: &str = "cannot start ";

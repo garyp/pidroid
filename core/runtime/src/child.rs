@@ -18,7 +18,7 @@ use std::time::Duration;
 use futures::FutureExt;
 
 use crate::runtime::{
-    AgentRuntime, HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox,
+    AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox,
     RuntimeError, RuntimeHandle, RuntimeLimits, SandboxError, SandboxJob, SandboxLimits,
     SandboxRuntime, Trust,
 };
@@ -77,15 +77,6 @@ impl RemoteModules {
     }
 }
 
-/// The embedded bytecode of chunk `name`, or the refusal.
-fn chunk_bytecode(name: &str) -> Result<ModuleCode, String> {
-    crate::bundle::BUNDLE_CHUNKS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, b)| ModuleCode::Bytecode(b))
-        .ok_or_else(|| format!("bytecode {name} names no agent chunk"))
-}
-
 /// Most bytes of the module names in one request: escaped as JSON (at most 6 bytes a byte), they
 /// still fit a frame's header.
 const MAX_NAME_BYTES: usize = MAX_HEADER_BYTES / 8;
@@ -123,7 +114,11 @@ impl ModuleSource for RemoteModules {
         match answer {
             SandboxCore::ModuleReply { result, .. } => match result? {
                 WireModule::Source(s) => Ok(ModuleCode::Source(s)),
-                WireModule::Bytecode { name } => chunk_bytecode(&name),
+                // The bundle's chunks are served by `AgentChunks` from the bytes the job carried;
+                // the core names no other bytecode.
+                WireModule::Bytecode { name } => {
+                    Err(format!("the sandbox holds no bytecode named {name}"))
+                }
             },
             _ => exit_now(),
         }
@@ -159,7 +154,8 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 module,
                 export,
                 args_json,
-                load_bundle,
+                arg_bufs,
+                bundle,
                 heap_bytes,
                 cpu_slice_ms,
                 trusted_load_ms,
@@ -171,9 +167,24 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 pipes: pipes.clone(),
                 next_id: AtomicU64::new(1),
             });
-            // With `load_bundle`, `QuickJsSandbox` wraps it in `AgentChunks`, which serves
-            // the bundle's chunks from the embedded bytecode and asks the core for nothing else.
+            // With a bundle, `QuickJsSandbox` wraps it in `AgentChunks`, which serves the
+            // bundle's chunks from the bytecode the job carried and asks the core for nothing
+            // else. The job's buffers: the arguments', then the entry's and each chunk's.
             let modules = remote;
+            let arg_bufs = arg_bufs as usize;
+            let mut bufs = bufs;
+            let bundle = match bundle {
+                Some(names) if bufs.len() == arg_bufs + 1 + names.len() => {
+                    let mut code = bufs.split_off(arg_bufs).into_iter();
+                    let entry = code.next().expect("the entry's bytecode");
+                    Some(Arc::new(BundleCode::new(
+                        entry,
+                        names.into_iter().zip(code).collect(),
+                    )))
+                }
+                None if bufs.len() == arg_bufs => None,
+                _ => exit_now(),
+            };
             let limits = SandboxLimits {
                 runtime: RuntimeLimits {
                     heap_bytes: usize::try_from(heap_bytes).unwrap_or(usize::MAX),
@@ -186,7 +197,7 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 SandboxJob {
                     host: HostTable::new(),
                     modules,
-                    load_bundle,
+                    bundle,
                     module,
                     export,
                     args: Message {
@@ -320,11 +331,6 @@ struct RuntimeShared {
     /// by name, for the imports (static or dynamic) that name it. The bytes are leaked: QuickJS
     /// points into them until the process exits.
     bytecode: Mutex<HashMap<String, &'static [u8]>>,
-    /// Whether the core has sent any bytecode of its own (a `LoadBytecode` with a buffer). From
-    /// then on a name nothing was loaded under is an error, never the embedded chunk, so a boot
-    /// that mixes supplied and embedded modules cannot quietly run base code (transitional, with
-    /// the fallback: Phase 7 Task 8 removes both).
-    core_supplied: AtomicBool,
 }
 
 type HostWaiter = tokio::sync::oneshot::Sender<(Result<(), String>, Message)>;
@@ -465,29 +471,22 @@ fn remote_host_fn(shared: Arc<RuntimeShared>, name: String) -> HostFn {
 }
 
 /// The bytecode of module `name`, for an import the core answered with
-/// [`WireModule::Bytecode`]: what the core loaded under that name, else (transitional, until the
-/// core hands over every module, Phase 7 Task 8) the child's own embedded chunk.
+/// [`WireModule::Bytecode`]: what the core loaded under that name. A name nothing was loaded
+/// under is an error, never a guess.
 impl RuntimeShared {
     fn loaded_bytecode(&self, name: &str) -> Result<ModuleCode, String> {
-        let held = self
-            .bytecode
+        self.bytecode
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
-            .copied();
-        match held {
-            Some(bytes) => Ok(ModuleCode::Bytecode(bytes)),
-            None if self.core_supplied.load(Ordering::SeqCst) => Err(format!(
-                "no bytecode was loaded under {name}: the core supplied its own modules, so the embedded chunk is not used"
-            )),
-            None => chunk_bytecode(name),
-        }
+            .copied()
+            .map(ModuleCode::Bytecode)
+            .ok_or_else(|| format!("no bytecode was loaded under {name}"))
     }
 }
 
-/// Loads the bytecode of [`RuntimeCore::LoadBytecode`]. With no buffer (transitional, Phase 7
-/// Task 8: the core's `load_embedded_bytecode`) it is the child's own embedded copy of module
-/// `name`. `agent` is evaluated now; any other name
+/// Loads the bytecode of [`RuntimeCore::LoadBytecode`], which carries exactly one buffer.
+/// `agent` is evaluated now; any other name
 /// is checked (version byte, length) and kept for the imports that name it, which load and
 /// evaluate it when the bundle first needs it (a chunk the bundle imports lazily may never be); the
 /// name it was compiled as is checked then (QuickJS reads a module's imports before the name can be
@@ -499,23 +498,13 @@ async fn load_bytecode(
     body: Message,
     trust: Trust,
 ) -> Result<Message, RuntimeError> {
-    if !body.json.is_empty() || body.bufs.len() > 1 {
+    if !body.json.is_empty() || body.bufs.len() != 1 {
         return Err(RuntimeError::Js(
             "LoadBytecode carries exactly one buffer".into(),
         ));
     }
-    let bytes: &'static [u8] = match body.bufs.into_iter().next() {
-        Some(bytes) => {
-            let bytes = RuntimeHandle::leak_bytecode(bytes)?;
-            shared.core_supplied.store(true, Ordering::SeqCst);
-            bytes
-        }
-        None => crate::bundle::embedded_bytecode(&name).ok_or_else(|| {
-            RuntimeError::Js(format!(
-                "the runtime child has no embedded bytecode named {name}"
-            ))
-        })?,
-    };
+    let bytes: &'static [u8] =
+        RuntimeHandle::leak_bytecode(body.bufs.into_iter().next().expect("one buffer"))?;
     if name == crate::runtime::AGENT_MODULE {
         rt.load_static_bytecode(&name, bytes, trust).await?;
     } else {
@@ -637,7 +626,6 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
         in_flight: AtomicUsize::new(0),
         limit_sent: AtomicBool::new(false),
         bytecode: Mutex::default(),
-        core_supplied: AtomicBool::new(false),
     });
     let host: HostTable = names
         .into_iter()

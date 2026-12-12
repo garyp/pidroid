@@ -1336,3 +1336,47 @@ mod tests {
         }
     }
 }
+
+/// Where the load of PiDroid's JavaScript is ([`crate::jsbuild`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiJsBuildState {
+    /// Not building: the last load finished, or none started.
+    Idle,
+    /// Loading; [`UiJsBuildStatus::phase`] says which step.
+    Building,
+    /// The load failed; [`UiJsBuildStatus::message`] is why.
+    Failed,
+}
+
+/// The load of PiDroid's JavaScript as the first-build screen shows it: `Idle`,
+/// `Building{phase}` or `Failed{message, retryable}`, as one record (frb's enums with fields
+/// need generated Dart classes this app does not use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsBuildStatus {
+    pub state: UiJsBuildState,
+    /// While `Building`: `checking`, `bundling` or `compiling`; empty otherwise.
+    pub phase: String,
+    /// While `Failed`: trusted Rust text for the user; empty otherwise.
+    pub message: String,
+    /// While `Failed`: whether trying again can help; `false` otherwise.
+    pub retryable: bool,
+}
+
+impl From<&crate::jsbuild::JsStatus> for UiJsBuildStatus {
+    fn from(s: &crate::jsbuild::JsStatus) -> Self {
+        use crate::jsbuild::JsStatus;
+        let (state, phase, message, retryable) = match s {
+            JsStatus::Idle => (UiJsBuildState::Idle, "", String::new(), false),
+            JsStatus::Building(p) => (UiJsBuildState::Building, p.text(), String::new(), false),
+            JsStatus::Failed { message, retryable } => {
+                (UiJsBuildState::Failed, "", message.clone(), *retryable)
+            }
+        };
+        Self {
+            state,
+            phase: phase.into(),
+            message,
+            retryable,
+        }
+    }
+}

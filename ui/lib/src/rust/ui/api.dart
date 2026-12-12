@@ -19,6 +19,16 @@ UiStatus uiStatus() => RustLib.instance.api.crateUiApiUiStatus();
 /// The status, then each change.
 Stream<UiStatus> watchStatus() => RustLib.instance.api.crateUiApiWatchStatus();
 
+/// The load of PiDroid's JavaScript (the first start on a phone builds it; later starts read it
+/// from a cache), then each change.
+Stream<UiJsBuildStatus> jsBuildStatus() =>
+    RustLib.instance.api.crateUiApiJsBuildStatus();
+
+/// Tries the load of PiDroid's JavaScript again after a `Failed` one the status called
+/// retryable; the status after. Does nothing harmful while it is not failed.
+Future<UiStatus> retryJsBuild() =>
+    RustLib.instance.api.crateUiApiRetryJsBuild();
+
 /// The conversation, then each change.
 Stream<UiConversation> watchConversation() =>
     RustLib.instance.api.crateUiApiWatchConversation();

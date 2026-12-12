@@ -13,6 +13,12 @@ class RustGateway implements Gateway {
   Stream<UiStatus> status() => api.watchStatus();
 
   @override
+  Stream<UiJsBuildStatus> jsBuildStatus() => api.jsBuildStatus();
+
+  @override
+  Future<UiStatus> retryJsBuild() => api.retryJsBuild();
+
+  @override
   Stream<UiConversation> conversation() => api.watchConversation();
 
   @override

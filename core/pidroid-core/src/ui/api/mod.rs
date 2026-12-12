@@ -33,10 +33,10 @@ use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
-    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
-    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
-    UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill, UiSkillReview,
-    UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
+    UiJsBuildStatus, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel,
+    UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
+    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -356,6 +356,23 @@ pub fn watch_status(sink: StreamSink<UiStatus>) -> Result<(), UiError> {
     let app = attached()?.app.clone();
     let rx = app.watch_status();
     spawn_pump(rx, move |s| sink.add(status_of(&app, &s)).is_ok())
+}
+
+/// The load of PiDroid's JavaScript (the first start on a phone builds it; later starts read it
+/// from a cache), then each change.
+pub fn js_build_status(sink: StreamSink<UiJsBuildStatus>) -> Result<(), UiError> {
+    let rx = attached()?.app.js_status().watch();
+    spawn_pump(rx, move |s| sink.add(UiJsBuildStatus::from(&s)).is_ok())
+}
+
+/// Tries the load of PiDroid's JavaScript again after a `Failed` one the status called
+/// retryable; the status after. Does nothing harmful while it is not failed.
+pub async fn retry_js_build() -> Result<UiStatus, UiError> {
+    run(|app| async move {
+        let status = app.app_opened().await;
+        Ok(status_of(&app, &status))
+    })
+    .await
 }
 
 /// The conversation, then each change.

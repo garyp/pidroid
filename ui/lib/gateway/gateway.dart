@@ -11,6 +11,15 @@ abstract interface class Gateway {
   /// The status, then each change; fails like [statusNow] while no core is attached.
   Stream<UiStatus> status();
 
+  /// The load of PiDroid's JavaScript, then each change: the first start on a phone builds it
+  /// (the first-build screen shows the steps), later starts read it from a cache. Fails like
+  /// [status] while no core is attached.
+  Stream<UiJsBuildStatus> jsBuildStatus();
+
+  /// Tries the load again after a failed one the status called retryable; the status after.
+  /// Throws [UiError] (`not_running`).
+  Future<UiStatus> retryJsBuild();
+
   /// The conversation shown (`UiConversation.conversationId` names it), then each change.
   Stream<UiConversation> conversation();
 

@@ -68,7 +68,7 @@ fn job(src: &str, args: &str) -> SandboxJob {
     SandboxJob {
         host: HostTable::new(),
         modules: MapModules::new(&[], &[("m", src)]),
-        load_bundle: false,
+        bundle: None,
         module: "m".into(),
         export: "main".into(),
         args: Message::json(args),
@@ -111,7 +111,7 @@ async fn bundle_is_the_real_durable_on(sb: &dyn SandboxRuntime) {
 export const main = () => typeof virtualModules["@earendil-works/pi-durable"].MemoryStorage;"#;
     let mut j = job(src, "[]");
     j.modules = MapModules::new(&[(("m", "agent"), "agent")], &[("m", src)]);
-    j.load_bundle = true;
+    j.bundle = pidroid_core::jsbuild::test_support::base_code().cloned();
     let out = sb.run(j).await.unwrap();
     assert_eq!(out, Message::json(r#""function""#));
 }
@@ -135,7 +135,7 @@ async fn sandbox_has_no_host_functions_on(sb: &dyn SandboxRuntime) {
   return { host: typeof globalThis.__host, fetched };
 }"#;
     let mut j = job(src, "[]");
-    j.load_bundle = true;
+    j.bundle = pidroid_core::jsbuild::test_support::base_code().cloned();
     let out = sb.run(j).await.unwrap();
     let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
     assert_eq!(v["host"], "undefined");
@@ -168,7 +168,7 @@ async fn runs_on_its_own_thread_with_only_its_host() {
 }"#;
     let mut first = job(src, "[]");
     // Without the bundle: its `host.ts` deletes `globalThis.__host` on load.
-    first.load_bundle = false;
+    first.bundle = None;
     first.host = HashMap::from([("probe".to_string(), probe)]);
     let out = QuickJsSandbox.run(first).await.unwrap();
     assert_eq!(out, Message::json(r#""function""#));

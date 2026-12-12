@@ -22,6 +22,9 @@ const calendarSource = UiDeviceSource(
 /// controllers and set the `next*` results; every Dart test uses it.
 class FakeGateway implements Gateway {
   final statusController = StreamController<UiStatus>.broadcast(sync: true);
+  final jsBuildController = StreamController<UiJsBuildStatus>.broadcast(
+    sync: true,
+  );
   final conversationController = StreamController<UiConversation>.broadcast(
     sync: true,
   );
@@ -117,6 +120,15 @@ class FakeGateway implements Gateway {
     if (detached case final e?) return Stream.error(e);
     return statusController.stream;
   }
+
+  @override
+  Stream<UiJsBuildStatus> jsBuildStatus() {
+    if (detached case final e?) return Stream.error(e);
+    return jsBuildController.stream;
+  }
+
+  @override
+  Future<UiStatus> retryJsBuild() => _call('retryJsBuild', _status);
 
   @override
   Stream<UiConversation> conversation() => conversationController.stream;

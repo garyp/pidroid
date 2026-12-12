@@ -1,28 +1,13 @@
 use std::path::Path;
 
 fn main() {
-    // Every build lists the chunks' names (`bundle::BUNDLE_CHUNK_NAMES`): pidroid-core resolves a
-    // runtime child's imports against them. Only the engine embeds the bundle's bytes; without it
-    // (pidroid-core's build when the runtime runs in a process of its own) no bytecode is
-    // compiled, and rquickjs, the compiler, is not built.
+    // The bundle's digest and Pi Durable's version only. The bundle's code is built from source
+    // on the phone (Phase 7 `pidroid-core::jsbuild`), never embedded here; the digest embed goes
+    // in a later task.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(AGENT_DIR);
     let chunks = read_manifest(&dir);
-    write_chunk_names(&chunks);
     embed_bundle_digest(&dir, &chunks);
-    #[cfg(feature = "engine")]
-    embed_bundle(&dir, chunks);
     embed_durable_version();
-}
-
-/// Writes `OUT_DIR/agent_chunk_names.rs`: `BUNDLE_CHUNK_NAMES`, the manifest's chunk names.
-fn write_chunk_names(chunks: &[String]) {
-    let list: String = chunks.iter().map(|n| format!("    {n:?},\n")).collect();
-    let code = format!(
-        "/// The agent bundle's chunks (`runtime-js/dist/agent/manifest.json`), by manifest name.\n\
-         pub const BUNDLE_CHUNK_NAMES: &[&str] = &[\n{list}];\n"
-    );
-    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    std::fs::write(out_dir.join("agent_chunk_names.rs"), code).expect("write agent_chunk_names.rs");
 }
 
 /// Sets `PIDROID_BUNDLE_SHA256` (`bundle::BUNDLE_SHA256`) in every build: the lowercase hex
@@ -116,136 +101,4 @@ fn read_manifest(dir: &Path) -> Vec<String> {
             c.to_string()
         })
         .collect()
-}
-
-/// Reads one file of the agent bundle after checking it is complete (non-empty, ends with a
-/// newline), and copies it to `OUT_DIR/<out>`. Embedding a snapshot taken by this run keeps a
-/// half-written or stale path from reaching the binary. Returns the checked source and the copy.
-#[cfg(feature = "engine")]
-fn read_bundle_file(path: &Path, out: &str) -> (String, std::path::PathBuf) {
-    println!("cargo:rerun-if-changed={}", path.display());
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
-        panic!(
-            "{}: {e}: run `npm run build` in runtime-js first",
-            path.display()
-        )
-    });
-    if text.is_empty() || !text.ends_with('\n') {
-        panic!(
-            "{} is empty or truncated (no final newline): run `npm run build` in runtime-js again",
-            path.display()
-        );
-    }
-    let copy = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join(out);
-    std::fs::create_dir_all(copy.parent().expect("a parent")).expect("create the copy's directory");
-    std::fs::write(&copy, &text).unwrap_or_else(|e| panic!("copy {out} to OUT_DIR: {e}"));
-    (text, copy)
-}
-
-/// Embeds the agent bundle. The entry is copied to `OUT_DIR/agent.mjs`
-/// (`PIDROID_AGENT_BUNDLE`, which `bundle::BUNDLE`, test-hooks builds only, embeds) and compiled
-/// to `OUT_DIR/agent.qbc` as module `agent` (`PIDROID_AGENT_BYTECODE`, `bundle::BUNDLE_BYTECODE`).
-/// Each manifest chunk is checked the same way, copied to `OUT_DIR/agent/<name>` and compiled to
-/// `OUT_DIR/agent/<name>.qbc` as the module named by its manifest name (`chunks/<file>.mjs`), and
-/// `OUT_DIR/agent_chunks.rs` lists them: `BUNDLE_CHUNKS` (name → bytecode) and, for test-hooks
-/// builds, `BUNDLE_CHUNK_SOURCES` (name → source, for the source boot). `bundle.rs` includes it.
-#[cfg(feature = "engine")]
-fn embed_bundle(dir: &Path, chunks: Vec<String>) {
-    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let (entry, copy) = read_bundle_file(&dir.join("agent.mjs"), "agent.mjs");
-    println!("cargo:rustc-env=PIDROID_AGENT_BUNDLE={}", copy.display());
-    let chunks: Vec<(String, String, std::path::PathBuf)> = chunks
-        .into_iter()
-        .map(|name| {
-            let (source, copy) = read_bundle_file(&dir.join(&name), &format!("agent/{name}"));
-            (name, source, copy)
-        })
-        .collect();
-    let sources: Vec<(&str, &str)> = chunks
-        .iter()
-        .map(|(n, s, _)| (n.as_str(), s.as_str()))
-        .collect();
-    let qbc = out_dir.join("agent.qbc");
-    std::fs::write(&qbc, compile_module("agent", &entry, &sources)).expect("write agent.qbc");
-    println!("cargo:rustc-env=PIDROID_AGENT_BYTECODE={}", qbc.display());
-    let mut bytecode_list = String::new();
-    let mut source_list = String::new();
-    for (name, source, copy) in &chunks {
-        let qbc = out_dir.join(format!("agent/{name}.qbc"));
-        std::fs::write(&qbc, compile_module(name, source, &sources))
-            .unwrap_or_else(|e| panic!("write {}: {e}", qbc.display()));
-        bytecode_list += &format!(
-            "    ({name:?}, include_bytes!({:?})),\n",
-            qbc.display().to_string()
-        );
-        source_list += &format!(
-            "    ({name:?}, include_str!({:?})),\n",
-            copy.display().to_string()
-        );
-    }
-    let code = format!(
-        "/// The agent bundle's chunks (`runtime-js/dist/agent/manifest.json`), by manifest name, as\n\
-         /// QuickJS bytecode compiled by `build.rs` under that name.\n\
-         pub const BUNDLE_CHUNKS: &[(&str, &[u8])] = &[\n{bytecode_list}];\n\n\
-         /// The chunks' sources, for the source boot (pidroid-core's\n\
-         /// `AgentConfig::debug_boot_from_source`).\n\
-         #[cfg(feature = \"test-hooks\")]\n\
-         pub const BUNDLE_CHUNK_SOURCES: &[(&str, &str)] = &[\n{source_list}];\n"
-    );
-    std::fs::write(out_dir.join("agent_chunks.rs"), code).expect("write agent_chunks.rs");
-}
-
-/// Compiles module `name` (the entry as `agent`, a chunk under its manifest name) to QuickJS
-/// bytecode. QuickJS registers a module loaded from bytecode under the name compiled into it, and
-/// a dynamic `import()` resolves against the name of the function that runs it (its debug file
-/// name, kept below), so both must be the name the runtime's loader knows the module by.
-///
-/// QuickJS resolves and loads a module's static imports when it compiles it (quickjs-ng
-/// `__JS_EvalInternal` calls `js_resolve_module` also for `JS_EVAL_FLAG_COMPILE_ONLY`), so each
-/// module is compiled in a runtime of its own whose loader declares the `chunks` it imports from
-/// their source: upstream's `BuiltinResolver` (relative names against the importer's directory,
-/// as the runtime's `AgentChunks`) and `BuiltinLoader` (rquickjs 0.14.0
-/// `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is written; its
-/// imports stay names, resolved again at load by the runtime.
-///
-/// The compiler is the host build of the same pinned `rquickjs` (`=0.14.0`, one
-/// `rquickjs-sys` in `Cargo.lock`, so the same QuickJS C source and `BC_VERSION`) that the
-/// target links; no `rquickjs-sys` feature that changes the C build is enabled on either side
-/// (`bindgen` only generates the Rust bindings). The bytecode is written little-endian, as
-/// every target ABI is. A version mismatch would make the target's `JS_ReadObject` fail,
-/// which is a boot error, never a fallback to source.
-///
-/// `strip_source` keeps the functions' source text out of the bytecode (Q13), so
-/// `Function.prototype.toString` cannot return it; debug info (file names, line numbers) is
-/// kept for readable stack traces and for `import()`'s base name. `strip_source` only makes a
-/// difference because `strip_debug` is false: stripping debug info would drop the source text
-/// as well.
-#[cfg(feature = "engine")]
-fn compile_module(name: &str, source: &str, chunks: &[(&str, &str)]) -> Vec<u8> {
-    use rquickjs::loader::{BuiltinLoader, BuiltinResolver};
-    use rquickjs::{Context, Module, Runtime, WriteOptions, WriteOptionsEndianness};
-
-    let rt = Runtime::new().expect("QuickJS runtime");
-    let mut resolver = BuiltinResolver::default();
-    let mut loader = BuiltinLoader::default();
-    for (n, s) in chunks {
-        resolver.add_module(*n);
-        loader.add_module(*n, *s);
-    }
-    rt.set_loader(resolver, loader);
-    let ctx = Context::full(&rt).expect("QuickJS context");
-    ctx.with(|ctx| {
-        let module = Module::declare(ctx.clone(), name, source).unwrap_or_else(|e| {
-            let detail = ctx.catch();
-            panic!("compiling {name}: {e}: {detail:?}")
-        });
-        module
-            .write(WriteOptions {
-                endianness: WriteOptionsEndianness::Little,
-                strip_source: true,
-                strip_debug: false,
-                ..Default::default()
-            })
-            .unwrap_or_else(|e| panic!("write {name} bytecode: {e}"))
-    })
 }

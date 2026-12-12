@@ -72,3 +72,102 @@ pub fn base_bytecode() -> Option<&'static [(String, Vec<u8>)]> {
         pidroid_runtime::runtime::compile_modules(&entry, &chunks).expect("the base compiles")
     }))
 }
+
+/// The base's bytecode as the [`BundleCode`] the sandbox and in-process runtimes load, memoized
+/// (so the bytes are leaked once per test process, however many runtimes boot from them).
+pub fn base_code() -> Option<&'static std::sync::Arc<pidroid_runtime::runtime::BundleCode>> {
+    static CODE: OnceLock<std::sync::Arc<pidroid_runtime::runtime::BundleCode>> = OnceLock::new();
+    if let Some(done) = CODE.get() {
+        return Some(done);
+    }
+    let compiled = base_bytecode()?;
+    Some(CODE.get_or_init(|| {
+        let mut modules = compiled.iter().cloned();
+        let (_, entry) = modules.next().expect("the entry's bytecode");
+        std::sync::Arc::new(pidroid_runtime::runtime::BundleCode::new(entry, modules.collect()))
+    }))
+}
+
+/// A [`BundleCompiler`](super::BundleCompiler) that compiles in this process with the engine
+/// (`test-hooks`), and remembers each result by the sources' hash: tests that boot the agent many
+/// times compile the base once per process.
+pub struct MemoCompiler;
+
+#[async_trait::async_trait]
+impl super::BundleCompiler for MemoCompiler {
+    async fn compile(
+        &self,
+        entry: &str,
+        chunks: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        use sha2::{Digest, Sha256};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        static MEMO: OnceLock<Mutex<HashMap<[u8; 32], Vec<(String, Vec<u8>)>>>> = OnceLock::new();
+        let mut h = Sha256::new();
+        for (n, s) in std::iter::once(("agent", entry)).chain(chunks.iter().map(|(n, s)| (n.as_str(), s.as_str()))) {
+            h.update((n.len() as u64).to_le_bytes());
+            h.update(n.as_bytes());
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
+        }
+        let key: [u8; 32] = h.finalize().into();
+        let memo = MEMO.get_or_init(Default::default);
+        if let Some(done) = memo.lock().unwrap().get(&key) {
+            return Ok(done.clone());
+        }
+        let (entry, chunks) = (entry.to_string(), chunks.to_vec());
+        let done = tokio::task::spawn_blocking(move || {
+            pidroid_runtime::runtime::compile_modules(&entry, &chunks)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        memo.lock().unwrap().insert(key, done.clone());
+        Ok(done)
+    }
+}
+
+/// A [`Converter`](crate::convert::Converter) that answers a bundle with the memoized base build
+/// whatever tree it is sent, and counts the asks. The tests that boot the agent use it so they
+/// build the base once per process; `tests/` that exercise the real converter use
+/// [`ChildRunner`](crate::convert::ChildRunner).
+pub struct BaseConverter {
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl BaseConverter {
+    pub fn new() -> Self {
+        Self { calls: std::sync::atomic::AtomicUsize::new(0) }
+    }
+}
+
+impl Default for BaseConverter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::convert::Converter for BaseConverter {
+    fn run(
+        &self,
+        op: pidroid_convert_wire::Op,
+        _: &[u8],
+        _: usize,
+        _: std::time::Duration,
+    ) -> Result<Vec<u8>, crate::convert::ConvertError> {
+        Err(crate::convert::ConvertError::Failed(format!(
+            "BaseConverter answers bundles only, not {op:?}"
+        )))
+    }
+
+    fn bundle(
+        &self,
+        _: &[u8],
+        _: std::time::Duration,
+    ) -> Result<BuildOutput, crate::convert::BundleError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        base_build().cloned().ok_or_else(|| {
+            crate::convert::BundleError::Unavailable("the base tree cannot be built here".into())
+        })
+    }
+}

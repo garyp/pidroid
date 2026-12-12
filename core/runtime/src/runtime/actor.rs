@@ -248,12 +248,6 @@ impl AgentRuntime for RuntimeHandle {
         RuntimeHandle::load_static_bytecode(self, name, bytecode, trust).await
     }
 
-    async fn load_embedded_bytecode(&self, name: &str, trust: Trust) -> Result<(), RuntimeError> {
-        let bytes = crate::bundle::embedded_bytecode(name)
-            .ok_or_else(|| RuntimeError::Js(format!("no embedded bytecode named {name}")))?;
-        RuntimeHandle::load_static_bytecode(self, name, bytes, trust).await
-    }
-
     async fn compile_bundle(
         &self,
         entry: &str,

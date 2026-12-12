@@ -127,8 +127,10 @@ struct SourceArgs {
 #[serde(deny_unknown_fields)]
 struct BootArgs {
     n: usize,
-    /// Boot from the JS source (true) or the embedded bytecode (false).
-    source: bool,
+    /// Boot with the build already in the bytecode cache (true: one boot in a scratch dir
+    /// builds it first, and each timed boot starts from a copy of that dir's `js/`) or from a
+    /// fresh dir, which builds PiDroid's JavaScript on the phone first (false: the cold start).
+    cached: bool,
     /// Unpack `/resources` into each fresh dir before the clock starts.
     #[serde(default)]
     preinstalled: bool,
@@ -622,6 +624,8 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
     // The app's own runtime factory (the isolated `RuntimeService` unless `selectRuntime`
     // chose otherwise): the desktop default cannot spawn on Android.
     cfg.runtime_factory = core.runtimes.clone();
+    // PiDroid's JavaScript builds in the isolated `ConvertService`, as the app's own start does.
+    cfg.converter = core.bridge.clone();
     if let Some(to) = &core.mock_origin {
         cfg.origin_rewrites = builtin_mock_rewrites(to);
     }
@@ -647,9 +651,24 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
     })
 }
 
-/// A measurement: `n` boots of a fresh agent from source or bytecode, `{"ms": [..], "median",
+/// Copies the directory `from` to `to`, recursively.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// A measurement: `n` boots of a fresh agent, cold or with the build cached, `{"ms": [..], "median",
 /// "phases": [[<phase>, median ms]]}` (the phases of `Agent::start`, in order: `data_dir`,
-/// `resources`, `stores`, `runtime_spawn`, `load`, `js_boot`, `after_boot`). Each boot gets a
+/// `resources`, `js_load`, `stores`, `runtime_spawn`, `load`, `js_boot`, `after_boot`). Each boot gets a
 /// fresh `$TMPDIR/boot-<i>` (the cache dir) holding `test-key` under a plain (kind 0) key, with
 /// `/resources` already unpacked when `preinstalled`, times `Agent::start` with the mock
 /// origin only, then closes the agent before the next boot (no drop race) and removes the dir.
@@ -659,6 +678,31 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
     }
     let mut ms = Vec::with_capacity(a.n);
     let mut phases: Vec<(&'static str, Vec<f64>)> = Vec::new();
+    // The cached boot: one agent starts (and builds) in a scratch dir first; each timed boot then
+    // starts from a copy of its `js/` (the base and the bytecode cache).
+    let prime = std::env::temp_dir().join("boot-prime");
+    if a.cached {
+        let cfg_for = |dir: &std::path::Path| -> Result<AgentConfig, String> {
+            let cipher: Arc<dyn SecretCipher> = Arc::new(
+                FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey)
+                    .map_err(|e| e.to_string())?,
+            );
+            let mut cfg = AgentConfig::new(dir.to_path_buf(), cipher.clone());
+            cfg.runtime_factory = core.runtimes.clone();
+            cfg.converter = core.bridge.clone();
+            if let Some(to) = &core.mock_origin {
+                cfg.origin_rewrites = builtin_mock_rewrites(to);
+            }
+            store_test_key(dir, cipher)?;
+            Ok(cfg)
+        };
+        let _ = std::fs::remove_dir_all(&prime);
+        let cfg = cfg_for(&prime)?;
+        core.rt.block_on(async {
+            let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+            agent.close().await.map_err(|e| format!("close: {e}"))
+        })?;
+    }
     for i in 0..a.n {
         let dir = std::env::temp_dir().join(format!("boot-{i}"));
         match std::fs::remove_dir_all(&dir) {
@@ -666,14 +710,19 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", dir.display())),
         }
+        if a.cached {
+            copy_tree(&prime.join("js"), &dir.join("js"))
+                .map_err(|e| format!("copying the primed js dir: {e}"))?;
+        }
         let cipher: Arc<dyn SecretCipher> = Arc::new(
             FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey)
                 .map_err(|e| e.to_string())?,
         );
         let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
-        cfg.debug_boot_from_source = a.source;
         // In process or in a child, as `selectRuntime` chose (M3).
         cfg.runtime_factory = core.runtimes.clone();
+        // PiDroid's JavaScript builds in the isolated `ConvertService`, as the app's own start does.
+        cfg.converter = core.bridge.clone();
         if let Some(to) = &core.mock_origin {
             cfg.origin_rewrites = builtin_mock_rewrites(to);
         }
@@ -1053,6 +1102,8 @@ fn with_probe_agent<T>(
     // The app's own runtime factory (the isolated `RuntimeService` unless `selectRuntime`
     // chose otherwise): the desktop default cannot spawn on Android.
     cfg.runtime_factory = core.runtimes.clone();
+    // PiDroid's JavaScript builds in the isolated `ConvertService`, as the app's own start does.
+    cfg.converter = core.bridge.clone();
     if let Some(to) = &core.mock_origin {
         cfg.origin_rewrites = builtin_mock_rewrites(to);
     }

@@ -1990,7 +1990,7 @@ fn sandbox_frame_orders_hostile() {
             let job = SandboxJob {
                 host: HostTable::new(),
                 modules: Arc::new(NoModules),
-                load_bundle: false,
+                bundle: None,
                 module: "m".into(),
                 export: "f".into(),
                 args: Message::json("[]"),

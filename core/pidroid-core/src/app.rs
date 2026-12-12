@@ -902,6 +902,12 @@ impl App {
         self.status.borrow().clone()
     }
 
+    /// The load of PiDroid's JavaScript ([`crate::jsbuild::JsStatusHub`]): what the first-build
+    /// screen shows. A failed start leaves it `Failed`; [`App::app_opened`] tries again.
+    pub fn js_status(&self) -> crate::jsbuild::JsStatusHub {
+        self.cfg.agent.js_status.clone()
+    }
+
     /// The status, as it changes.
     pub fn watch_status(&self) -> watch::Receiver<AppStatus> {
         self.status.subscribe()

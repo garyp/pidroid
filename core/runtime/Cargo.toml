@@ -15,12 +15,10 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = ["engine"]
-# QuickJS, the shims, the agent bundle's bytes (`bundle::BUNDLE_BYTECODE`, `bundle::BUNDLE_CHUNKS`)
-# and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
+# QuickJS, the shims, and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
 engine = ["dep:rquickjs", "dep:sha2", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc"]
-# Debug and test builds only: the bundle's JS source (`bundle::BUNDLE`,
-# `bundle::BUNDLE_CHUNK_SOURCES`) and the probes pidroid-core's test hooks load. The source is
-# the engine's to run, so it turns the engine on.
+# Debug and test builds only: the probes pidroid-core's test hooks load and the source-serving
+# `AgentChunks`. They are the engine's to run, so it turns the engine on.
 test-hooks = ["engine"]
 # The JNI entry of libpidroid_runtime.so (Phase 4 Task 7), loaded by Android's isolated
 # `RuntimeService`. Only that library's own build enables it (scripts/build-android-libs.sh
@@ -64,9 +62,6 @@ pidroid-bundle = { path = "../bundle", features = ["build"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
-# Compiles the agent bundle to bytecode (build.rs, `engine` only: `dep:rquickjs` turns on this
-# build dependency with the library's); the same pinned version the target links.
-rquickjs = { workspace = true, optional = true }
 serde_json = { workspace = true }
 # The bundle's digest (`bundle::BUNDLE_SHA256`), in every build.
 sha2 = { workspace = true }

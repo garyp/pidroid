@@ -207,9 +207,11 @@ object SelfTest {
         UPDATE_SEED to listOf("update_seed" to ::updateSeed),
         UPDATE_CHECK to listOf("update_check" to ::updateCheck),
         PERF to listOf(
-            "boot_source" to { ctx -> bootTimes(ctx, source = true) },
-            "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
-            "boot_bytecode_preinstalled" to { ctx -> bootTimes(ctx, source = false, preinstalled = true) },
+            // Phase 7: PiDroid's JS is built on the phone. `boot_cold` boots 5 fresh data dirs (each
+            // bundles and compiles first); `boot_cached` boots from a dir whose bytecode cache is full.
+            "boot_cold" to { ctx -> bootTimes(ctx, cached = false) },
+            "boot_cached" to { ctx -> bootTimes(ctx, cached = true) },
+            "boot_cached_preinstalled" to { ctx -> bootTimes(ctx, cached = true, preinstalled = true) },
             "render_ui_32k" to ::renderUi32k,
             "render_history" to ::renderHistory,
             // Phase 4 Task 11: the isolated runtime's cost, A B A B (M1–M4, M6, M7).
@@ -404,20 +406,20 @@ object SelfTest {
     // --- the tests ---
 
     /**
-     * Suite `perf`: `bootTimes` boots 5 fresh agents ([source] or bytecode) in
-     * `cacheDir/boot-<i>` (with `/resources` unpacked before the clock starts when
+     * Suite `perf`: `bootTimes` boots 5 fresh agents (with the build [cached] or cold: each then
+     * builds PiDroid's JS first) in `cacheDir/boot-<i>` (with `/resources` unpacked before the clock starts when
      * [preinstalled]), each closed before the next, and logs the times, their median and the
      * median of each `Agent::start` phase.
      */
-    private fun bootTimes(ctx: Ctx, source: Boolean, preinstalled: Boolean = false) {
-        val out = call("bootTimes", JSONObject().put("n", 5).put("source", source).put("preinstalled", preinstalled))
+    private fun bootTimes(ctx: Ctx, cached: Boolean, preinstalled: Boolean = false) {
+        val out = call("bootTimes", JSONObject().put("n", 5).put("cached", cached).put("preinstalled", preinstalled))
         val ms = out.getJSONArray("ms").let { a -> (0 until a.length()).map { a.getDouble(it) } }
         check(ms.size == 5 && ms.all { it > 0 }) { "times $ms" }
         val phases = out.getJSONArray("phases").let { a ->
             (0 until a.length()).joinToString(" ") { val p = a.getJSONArray(it); "${p.getString(0)}=${"%.1f".format(p.getDouble(1))}" }
         }
         info(
-            (if (source) "boot_source" else "boot_bytecode") + (if (preinstalled) "_preinstalled" else ""),
+            (if (cached) "boot_cached" else "boot_cold") + (if (preinstalled) "_preinstalled" else ""),
             "ms=${ms.map { "%.1f".format(it) }} median=${"%.1f".format(out.getDouble("median"))} " +
                 "max=${"%.1f".format(ms.max())} phases: $phases",
         )
@@ -482,7 +484,7 @@ object SelfTest {
         try {
             for ((i, remote) in listOf(false, true, false, true).withIndex()) {
                 call("selectRuntime", JSONObject().put("remote", remote))
-                val boot = call("bootTimes", JSONObject().put("n", 5).put("source", false).put("preinstalled", true))
+                val boot = call("bootTimes", JSONObject().put("n", 5).put("cached", true).put("preinstalled", true))
                 val out = call(
                     "turnTimes",
                     JSONObject().put("turns", TURN_TIMES_TURNS).put("chunks", TURN_T_CHUNKS).put("longChunks", LONG_REPLY_CHUNKS),

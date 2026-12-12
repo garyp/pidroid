@@ -682,14 +682,17 @@ impl Engine {
 
 /// The version byte of the bytecode this build writes and reads (QuickJS's `BC_VERSION`), which
 /// is the first byte of every module's bytecode. Taken from the compiler itself rather than
-/// copied, so it cannot drift from the pinned QuickJS.
+/// copied, so it cannot drift from the pinned QuickJS. A probe compile that fails is a hard
+/// failure (a panic: an engine that cannot compile an empty module is broken, and a version of 0
+/// would only turn that into a confusing refusal of every bytecode later).
 fn bytecode_version() -> u8 {
     static VERSION: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *VERSION.get_or_init(|| {
         compile_one("v", "export {};", &[])
-            .ok()
-            .and_then(|b| b.first().copied())
-            .unwrap_or(0)
+            .unwrap_or_else(|e| panic!("QuickJS cannot compile its probe module: {e}"))
+            .first()
+            .copied()
+            .expect("the probe module's bytecode is empty")
     })
 }
 
@@ -757,7 +760,7 @@ fn load_bytecode_as<'js>(
 /// names, line numbers) is kept for readable stack traces and for `import()`, which resolves
 /// against the name of the function that runs it. `strip_source` only differs from `strip_debug`
 /// because the latter is false: stripping debug info would drop the source text as well. These are
-/// the flags `build.rs` compiled the embedded bundle with.
+/// the flags the build-time compile once used.
 fn compile_one(name: &str, source: &str, chunks: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     use rquickjs::loader::{BuiltinLoader, BuiltinResolver};
     use rquickjs::{Context, Runtime, WriteOptions, WriteOptionsEndianness};

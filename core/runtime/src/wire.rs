@@ -253,8 +253,7 @@ pub enum WireModule {
     Source(String),
     /// The bytecode of module `name`, which the core loaded into the child under that name
     /// ([`RuntimeCore::LoadBytecode`]); the bytes do not cross again. The child refuses a name it
-    /// holds nothing under (transitionally it falls back to its own embedded agent chunk of that
-    /// name, Phase 7 Task 8). QuickJS then reads it only if it was compiled under `name`.
+    /// holds nothing under. QuickJS then reads it only if it was compiled under `name`.
     Bytecode { name: String },
 }
 
@@ -270,12 +269,15 @@ pub enum WireSandboxError {
 /// Core to child (sandbox protocol).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SandboxCore {
-    /// Once, first. `args_json` is the payload; the arguments' buffers follow it.
+    /// Once, first. `args_json` is the payload; the `arg_bufs` arguments' buffers follow it. With
+    /// `bundle` (the chunks' names, in order) the agent bundle's bytecode follows them: the
+    /// entry's, then each chunk's, one buffer each.
     Job {
         module: String,
         export: String,
         args_json: String,
-        load_bundle: bool,
+        arg_bufs: u32,
+        bundle: Option<Vec<String>>,
         heap_bytes: u64,
         cpu_slice_ms: u64,
         trusted_load_ms: u64,
@@ -429,9 +431,8 @@ pub enum RuntimeCore {
     },
     /// [`crate::runtime::AgentRuntime::load_bytecode`]. The bytecode is the frame's message
     /// (its one buffer, the text empty); `name` is the module it is loaded as. The child
-    /// evaluates `agent` and keeps any other name's bytes for the imports that name it. An empty
-    /// message (no buffer) names the child's own embedded copy, until the core compiles every
-    /// boot's bytecode through `CompileBundle` (transitional, Phase 7 Task 8).
+    /// evaluates `agent` and keeps any other name's bytes for the imports that name it. A message
+    /// without its one buffer is refused.
     LoadBytecode {
         id: u64,
         name: String,

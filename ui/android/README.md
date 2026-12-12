@@ -724,10 +724,11 @@ continuation. The debug channel `app.pidroid.debug/test` (`DebugHooks.configureE
 attachment journey's HEIC photo and text file in the shared Downloads (MediaStore): the document
 picker's files from PiDroid's own providers are refused (F2).
 
-Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
-op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
+Suite `perf` (a measurement, not part of `all`): `boot_cold` and `boot_cached` call the debug
+op `bootTimes {n: 5, cached}`, which boots 5 fresh agents, each in its own
 `cacheDir/boot-<i>` with `test-key` under a plain key and the mock origin, timing
-`Agent::start` and closing the agent before the next boot; each logs
+`Agent::start` and closing the agent before the next boot (cold: each builds PiDroid's JS on the
+phone first; cached: each starts from a copy of a dir whose bytecode cache is full); each logs
 `INFO boot_<mode>: ms=[...] median=... max=...`. Results: `docs/perf/2026-11-26-phase1b-boot.md`.
 `turn_times` (Phase 4 Task 11) runs the agent runtime in process (A) and in the isolated
 `RuntimeService` (B), blocks A B A B, with the debug ops `selectRuntime {remote}`, `bootTimes`
