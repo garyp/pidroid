@@ -10,6 +10,7 @@ environment:
 dependencies:
   a2ui_core: 0.10.0
   a2ui_flutter: 0.6.0
+  fl_chart: 1.3.2
   flutter:
     sdk: flutter
   # Material's own strings (DateTimeInput's date and time pickers among them) in the device's
