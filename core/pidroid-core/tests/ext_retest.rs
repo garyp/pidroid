@@ -178,6 +178,25 @@ fn failed_notices(agent: &Agent) -> Vec<(String, String)> {
         .collect()
 }
 
+/// An empty stamp (no build loaded yet) is never recorded as a passed-tests stamp.
+#[test]
+fn an_empty_stamp_is_never_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    let store = ExtensionStore::new(data, policy).unwrap();
+    let snap = fixture("greeter");
+    let err = store.stage(&snap, "{}", "").unwrap_err().to_string();
+    assert!(err.contains("not loaded yet"), "{err}");
+    let id = store.stage(&snap, "{}", "stamp").unwrap();
+    let v = store.install(&id).unwrap();
+    let err = store
+        .set_tests_stamp(&v.name, &v.version, "")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not loaded yet"), "{err}");
+}
+
 #[tokio::test]
 async fn stale_version_is_retested_then_loaded() {
     let dir = tempfile::tempdir().unwrap();

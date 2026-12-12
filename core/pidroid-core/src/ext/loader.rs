@@ -453,6 +453,71 @@ impl KnownExtensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jsbuild::derived::{embedded_catalogs, ImportMap, JsDerived};
+    use pidroid_bundle::StaticDerived;
+
+    /// Sets the registry to a small build as the agent's boot would (the same one every time, so tests may share a
+    /// process): the specs and `pidroid:*` modules these tests import, and a `device` built-in.
+    fn known_build() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let js = JsDerived {
+            builtins: BTreeMap::from([("device".to_owned(), vec![])]),
+            import_map: ImportMap {
+                specs: BTreeMap::from([
+                    (
+                        "@earendil-works/pi-durable".to_owned(),
+                        names(&["ToolTask", "defineExtension"]),
+                    ),
+                    (
+                        "@earendil-works/pi-durable/tools".to_owned(),
+                        names(&["tool"]),
+                    ),
+                    ("@earendil-works/pi-schema".to_owned(), names(&["Type"])),
+                    (
+                        "@earendil-works/chord/context".to_owned(),
+                        names(&["context"]),
+                    ),
+                    ("@a2ui/agent".to_owned(), names(&["SkillGenerator"])),
+                ]),
+                pidroid: BTreeMap::from([(
+                    "device".to_owned(),
+                    names(&["ext", "share", "notify", "open", "calendar"]),
+                )]),
+                test: BTreeMap::from([
+                    (
+                        "vitest".to_owned(),
+                        names(&[
+                            "afterEach",
+                            "beforeEach",
+                            "describe",
+                            "expect",
+                            "it",
+                            "test",
+                            "vi",
+                        ]),
+                    ),
+                    (
+                        "@earendil-works/pi-ai/models".to_owned(),
+                        names(&["getModel"]),
+                    ),
+                    (
+                        "@earendil-works/pi-ai/providers/faux".to_owned(),
+                        names(&["fauxProvider"]),
+                    ),
+                ]),
+            },
+            skills: vec![],
+            catalogs: embedded_catalogs(),
+        };
+        let stat = StaticDerived {
+            builtin_dirs: names(&["device"]),
+            other_extensions: BTreeMap::new(),
+            tool_views: serde_json::json!({}),
+            versions: names(&["@earendil-works/pi-durable@1.2.3"]),
+        };
+        crate::jsbuild::DerivedRegistry::global()
+            .set(Arc::new(Derived::compute(js, stat).unwrap()));
+    }
 
     fn modules() -> ExtModules {
         let m = ExtModules::new();
@@ -513,6 +578,7 @@ mod tests {
 
     #[test]
     fn only_mapped_names_resolve() {
+        known_build();
         let m = modules();
         assert_eq!(
             m.resolve(BASE, "@earendil-works/pi-durable").unwrap(),
@@ -567,6 +633,7 @@ mod tests {
 
     #[test]
     fn generated_modules() {
+        known_build();
         let m = modules();
         let install = m.source("install:greeter@1.0.0").unwrap();
         assert!(
@@ -602,6 +669,7 @@ mod tests {
 
     #[test]
     fn sandbox_serves_tests() {
+        known_build();
         let version = || {
             let js = |p: &str| (p.to_string(), String::new());
             Prepared(Version {
@@ -680,13 +748,22 @@ mod tests {
 
     #[test]
     fn api_stamp_is_the_maps() {
+        // Before a build is loaded the stamp is empty (nothing can be recorded under it, `ExtensionStore`); the
+        // build the agent loads sets it.
+        let empty = crate::jsbuild::DerivedRegistry::default();
+        assert_eq!(empty.current().api_stamp, "");
+        known_build();
         let s = api_stamp();
-        assert!(s.starts_with("@earendil-works/pi-durable@"), "{s}");
-        assert!(s.contains(" map:"), "{s}");
+        assert!(
+            s.starts_with("@earendil-works/pi-durable@1.2.3 map:"),
+            "{s}"
+        );
+        assert_eq!(s.len(), "@earendil-works/pi-durable@1.2.3 map:".len() + 12);
     }
 
     #[test]
     fn known_extensions() {
+        known_build();
         let k = KnownExtensions::default();
         assert_eq!(k.check(Some("device")), Ok("device"));
         assert_eq!(

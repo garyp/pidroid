@@ -54,6 +54,17 @@ impl From<rusqlite::Error> for ExtError {
     }
 }
 
+/// The API stamp is empty until a build has been loaded ([`crate::ext::api_stamp`]); a stamp made from nothing is
+/// never recorded as a passed-tests stamp, or every later build would take it for current.
+fn no_empty_stamp(stamp: &str) -> Result<(), ExtError> {
+    if stamp.is_empty() {
+        return Err(ExtError::Invalid(
+            "PiDroid's JavaScript is not loaded yet, so the tests cannot be recorded as passed. Try again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn io(what: &Path) -> impl Fn(std::io::Error) -> ExtError + '_ {
     move |e| ExtError::Io(format!("{}: {e}", what.display()))
 }
@@ -190,6 +201,7 @@ impl ExtensionStore {
         card_json: &str,
         tests_stamp: &str,
     ) -> Result<String, ExtError> {
+        no_empty_stamp(tests_stamp)?;
         let m = snap.manifest().map_err(ExtError::Invalid)?;
         if card_json.len() > MAX_CARD_BYTES {
             return Err(ExtError::Invalid(format!(
@@ -464,6 +476,7 @@ impl ExtensionStore {
 
     /// Records that the version's tests passed under API stamp `stamp`.
     pub fn set_tests_stamp(&self, name: &str, version: &str, stamp: &str) -> Result<(), ExtError> {
+        no_empty_stamp(stamp)?;
         let n = self.policy.with_tx(|tx| {
             Ok(tx.execute(
                 "UPDATE extensions SET tests_stamp = ?3 WHERE name = ?1 AND version = ?2",

@@ -4068,7 +4068,10 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
 /// Whether `v`'s tests last passed against other bundled packages than these
 /// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
 fn is_stale(v: &ExtensionVersion) -> bool {
-    v.tests_stamp.as_deref() != Some(api_stamp().as_str())
+    {
+        let stamp = api_stamp();
+        stamp.is_empty() || v.tests_stamp.as_deref() != Some(stamp.as_str())
+    }
 }
 
 /// Why a re-test ([`retest`]) did not pass.
