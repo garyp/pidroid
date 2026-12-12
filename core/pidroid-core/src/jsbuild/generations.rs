@@ -92,6 +92,9 @@ pub struct GenerationStore {
     /// Test-only: the next `install` stops after writing its directory, before the flip.
     #[cfg(any(test, feature = "test-hooks"))]
     fail_before_flip: Mutex<bool>,
+    /// Test-only: clearing a `pending` marker fails.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fail_marker_removal: Mutex<bool>,
     /// Serializes writers.
     lock: Mutex<()>,
 }
@@ -168,6 +171,8 @@ impl GenerationStore {
             root: dir,
             #[cfg(any(test, feature = "test-hooks"))]
             fail_before_flip: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_marker_removal: Mutex::new(false),
             lock: Mutex::new(()),
         };
         store.sweep();
@@ -272,12 +277,41 @@ impl GenerationStore {
             return Err(io::Error::other("simulated crash before the flip"));
         }
         // The flip, last.
+        let previous = std::fs::read(self.root.join(ACTIVE_FILE)).ok();
         replace_atomic(&self.root.join(ACTIVE_FILE), id.to_string().as_bytes())?;
-        // The generation is committed; dropping the marker is bookkeeping (a failure is swept at open).
-        if let Err(e) = std::fs::remove_file(dir.join(PENDING_FILE)) {
-            log::warn!(target: "pidroid::jsbuild", "removing the pending marker of generation {id}: {e}");
+        // The install is complete only once the marker is gone durably: a marker that could
+        // come back after a crash would let `open` sweep a generation `list` keeps. If it cannot
+        // be cleared, the flip is undone and the install reports the error (the directory is
+        // still marked, so `open` sweeps it). If the undo fails too, `active` names the
+        // generation, which the sweep never removes, and `activate` clears the marker before
+        // switching away from it.
+        if let Err(e) = self.clear_pending(id) {
+            let undo = match &previous {
+                Some(p) => replace_atomic(&self.root.join(ACTIVE_FILE), p),
+                None => std::fs::remove_file(self.root.join(ACTIVE_FILE))
+                    .and_then(|()| crate::datadir::sync_dir(&self.root)),
+            };
+            if let Err(u) = undo {
+                log::warn!(target: "pidroid::jsbuild", "undoing the flip to generation {id}: {u}");
+            }
+            return Err(e);
         }
         Ok(id)
+    }
+
+    /// Removes generation `id`'s `pending` marker (absent is fine) and syncs its directory.
+    fn clear_pending(&self, id: u64) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if *self.fail_marker_removal.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(io::Error::other("simulated marker removal failure"));
+        }
+        let dir = self.gen_dir(id);
+        match std::fs::remove_file(dir.join(PENDING_FILE)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        crate::datadir::sync_dir(&dir)
     }
 
     fn read_generation(&self, id: u64) -> io::Result<(Overlay, GenMeta)> {
@@ -334,6 +368,12 @@ impl GenerationStore {
     /// generation is refused.
     pub fn activate(&self, id: Option<u64>) -> io::Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Never switch away from a generation whose `pending` marker could still come back.
+        if let Some(current) = self.active_id() {
+            if id != Some(current) {
+                self.clear_pending(current)?;
+            }
+        }
         match id {
             Some(id) => {
                 let dir = self.gen_dir(id);
@@ -371,6 +411,12 @@ impl GenerationStore {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn fail_next_install_before_flip(&self) {
         *self.fail_before_flip.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Test-only: clearing a `pending` marker fails from now on (or works again).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_marker_removal(&self, fail: bool) {
+        *self.fail_marker_removal.lock().unwrap_or_else(|e| e.into_inner()) = fail;
     }
 
     /// Test-only: the store's directory.
@@ -451,6 +497,31 @@ mod tests {
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.install(&overlay("three"), meta("three")).unwrap(), 2);
         assert_eq!(store.active().unwrap().1, overlay("three"));
+    }
+
+    #[test]
+    fn marker_removal_failure_never_leaves_a_sweepable_kept_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        store.install(&overlay("one"), meta("one")).unwrap();
+        store.fail_marker_removal(true);
+        // The install does not report success, and `active` is back on the old id.
+        assert!(store.install(&overlay("two"), meta("two")).is_err());
+        assert_eq!(store.active().unwrap().0, 1);
+        store.fail_marker_removal(false);
+        // The unfinished generation is still marked, so it is not listed and `open` sweeps it.
+        assert_eq!(store.list().len(), 1);
+        let store = GenerationStore::open(root.path()).unwrap();
+        assert!(!store.root().join("2").exists());
+        assert_eq!(store.active().unwrap().0, 1);
+        // A marker left on the active generation (as if the removal never reached the disk) is
+        // cleared before switching away, so the generation survives the next open.
+        store.install(&overlay("three"), meta("three")).unwrap();
+        std::fs::write(store.root().join("2/pending"), b"").unwrap();
+        store.activate(Some(1)).unwrap();
+        assert!(!store.root().join("2/pending").exists());
+        let store = GenerationStore::open(root.path()).unwrap();
+        assert_eq!(store.list().iter().map(|g| g.id).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]
