@@ -227,3 +227,33 @@ async fn compile_frame_cap_fits_the_base() {
     );
     assert!(chunks.len() < MAX_COMPILE_MODULES / 2);
 }
+
+/// What a failed name check leaves behind: bytes compiled as `agent`, refused as `chunks/x.mjs`.
+#[tokio::test]
+async fn failed_name_check_leaves_no_stray_module() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    let res = AgentRuntime::load_bytecode(&rt, "chunks/x.mjs", tiny(), Trust::Bundled).await;
+    assert!(matches!(res, Err(RuntimeError::Js(_))), "{res:?}");
+    let probe = rt
+        .load_module(
+            "probe",
+            "import { v } from 'agent'; export const ok = typeof v;".into(),
+        )
+        .await;
+    assert!(
+        probe.is_err(),
+        "a stray `agent` module was registered: {probe:?}"
+    );
+    // The runtime stays usable: the right name loads, and then the import finds it.
+    AgentRuntime::load_bytecode(&rt, AGENT_MODULE, tiny(), Trust::Bundled)
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.call(AGENT_MODULE, "v", Message::json("[]"))
+            .await
+            .unwrap()
+            .json,
+        "7"
+    );
+    rt.shutdown().await;
+}

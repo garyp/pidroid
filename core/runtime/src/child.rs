@@ -320,6 +320,11 @@ struct RuntimeShared {
     /// by name, for the imports (static or dynamic) that name it. The bytes are leaked: QuickJS
     /// points into them until the process exits.
     bytecode: Mutex<HashMap<String, &'static [u8]>>,
+    /// Whether the core has sent any bytecode of its own (a `LoadBytecode` with a buffer). From
+    /// then on a name nothing was loaded under is an error, never the embedded chunk, so a boot
+    /// that mixes supplied and embedded modules cannot quietly run base code (transitional, with
+    /// the fallback: Phase 7 Task 8 removes both).
+    core_supplied: AtomicBool,
 }
 
 type HostWaiter = tokio::sync::oneshot::Sender<(Result<(), String>, Message)>;
@@ -472,6 +477,9 @@ impl RuntimeShared {
             .copied();
         match held {
             Some(bytes) => Ok(ModuleCode::Bytecode(bytes)),
+            None if self.core_supplied.load(Ordering::SeqCst) => Err(format!(
+                "no bytecode was loaded under {name}: the core supplied its own modules, so the embedded chunk is not used"
+            )),
             None => chunk_bytecode(name),
         }
     }
@@ -497,7 +505,11 @@ async fn load_bytecode(
         ));
     }
     let bytes: &'static [u8] = match body.bufs.into_iter().next() {
-        Some(bytes) => RuntimeHandle::leak_bytecode(bytes)?,
+        Some(bytes) => {
+            let bytes = RuntimeHandle::leak_bytecode(bytes)?;
+            shared.core_supplied.store(true, Ordering::SeqCst);
+            bytes
+        }
         None => crate::bundle::embedded_bytecode(&name).ok_or_else(|| {
             RuntimeError::Js(format!(
                 "the runtime child has no embedded bytecode named {name}"
@@ -625,6 +637,7 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
         in_flight: AtomicUsize::new(0),
         limit_sent: AtomicBool::new(false),
         bytecode: Mutex::default(),
+        core_supplied: AtomicBool::new(false),
     });
     let host: HostTable = names
         .into_iter()

@@ -1329,3 +1329,67 @@ async fn turn_times_cross_check() {
         within("close", agent.close()).await.unwrap();
     }
 }
+
+/// Serves any import as the embedded agent chunk `0`, by name only.
+struct EmbeddedChunk(&'static str);
+
+impl ModuleSource for EmbeddedChunk {
+    fn resolve(&self, _base: &str, _name: &str) -> Result<String, String> {
+        Ok(self.0.to_string())
+    }
+
+    fn load(&self, _name: &str) -> Result<ModuleCode, String> {
+        Ok(ModuleCode::Bytecode(&[]))
+    }
+}
+
+/// Once the core has loaded bytecode of its own, an import of a name it loaded nothing under is an
+/// error, not the child's embedded chunk (a mixed boot must not quietly run base code). Before
+/// that the embedded chunk still serves (the transitional boot).
+#[tokio::test(flavor = "multi_thread")]
+async fn no_embedded_fallback_once_the_core_supplies_bytecode() {
+    let (chunk, _) = pidroid_core::agent::BUNDLE_CHUNKS
+        .iter()
+        .find(|(n, _)| n.contains("env-api-keys"))
+        .copied()
+        .expect("a leaf chunk");
+    let import = "import 'x'; export const y = 1";
+    let rt = remote()
+        .spawn(
+            limits(64 * MIB, 2000),
+            HashMap::new(),
+            Arc::new(EmbeddedChunk(chunk)),
+        )
+        .unwrap();
+    rt.load_module("before", import.into(), Trust::Untrusted)
+        .await
+        .unwrap_or_else(|e| {
+            panic!("the embedded chunk serves before any supplied bytecode: {e:?}")
+        });
+    rt.shutdown().await;
+
+    let rt = remote()
+        .spawn(
+            limits(64 * MIB, 2000),
+            HashMap::new(),
+            Arc::new(EmbeddedChunk(chunk)),
+        )
+        .unwrap();
+    let other = pidroid_core::runtime::compile_modules("export const z = 1;", &[])
+        .unwrap()
+        .remove(0)
+        .1;
+    // Registered under a chunk name (not evaluated); a different name than the import wants.
+    rt.load_bytecode("chunks/other.mjs", other, Trust::Bundled)
+        .await
+        .unwrap();
+    let err = rt
+        .load_module("after", import.into(), Trust::Untrusted)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::Js(e) if e.contains("no bytecode was loaded under")),
+        "{err:?}"
+    );
+    rt.shutdown().await;
+}

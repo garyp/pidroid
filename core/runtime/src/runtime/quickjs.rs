@@ -721,6 +721,12 @@ pub fn check_bytecode_header(bytes: &[u8]) -> Result<(), String> {
 /// `name`: QuickJS registers a module under the name compiled into its bytecode, so loading it
 /// under another name would not rename it, and an import of that other name would not find it.
 /// `bytes` are `'static` because QuickJS keeps pointing into them (strings are not copied).
+///
+/// After a refusal the runtime is clean: `JS_ReadObject` does not register the module it reads
+/// (only linking and evaluating does), so the module is dropped with the error and nothing of it,
+/// under either name, stays in the context (`failed_name_check_leaves_no_stray_module`). The
+/// imports QuickJS read on the way (served by the [`ModuleSource`]) may have been loaded; that
+/// is the same as after any failed import. The runtime stays usable.
 fn load_bytecode_as<'js>(
     ctx: &Ctx<'js>,
     name: &str,
