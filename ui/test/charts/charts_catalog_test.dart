@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fl_chart/fl_chart.dart';
 // Flutter 3.47 deprecated this library; see shell.dart.
@@ -164,5 +165,51 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(ys(tester), [0, 1, 2, 3, 4]);
+  });
+
+  test('renderer_matches_charts_document', () {
+    final file = File('../runtime-js/dist/a2ui-charts-catalog.json');
+    expect(
+      file.existsSync(),
+      isTrue,
+      reason: 'run `npm run build` in runtime-js',
+    );
+    final doc = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    final catalog = chartsCatalog();
+    expect(doc[r'$id'], catalog.id);
+    expect(doc[r'$id'], chartsCatalogId);
+    expect(
+      (doc['components']! as Map<String, Object?>).keys,
+      unorderedEquals(catalog.components.keys),
+    );
+    expect(
+      (doc['functions']! as Map<String, Object?>).keys,
+      unorderedEquals(catalog.functions.keys),
+    );
+    final chart = (doc['components']! as Map)['Chart'] as Map;
+    final props = (chart['properties']! as Map).keys.toSet()
+      ..remove('component');
+    expect(
+      props,
+      (catalog.components['Chart']!.schema.value['properties']! as Map).keys
+          .toSet(),
+    );
+  });
+
+  testWidgets('the_skills_worked_example_renders_and_follows_the_slider', (
+    tester,
+  ) async {
+    final wire = (jsonDecode(
+      File('test/fixtures/charts/worked_example.json').readAsStringSync(),
+    ) as List).cast<Map<String, Object?>>();
+    final gateway = await pump(tester, wire);
+    expect(find.byType(LineChart), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(2));
+    final before = ys(tester).reduce((a, b) => a > b ? a : b);
+    expect(before, closeTo(2, 0.01));
+    await tester.drag(find.byType(Slider).first, const Offset(100, 0));
+    await tester.pumpAndSettle();
+    expect(ys(tester).reduce((a, b) => a > b ? a : b), greaterThan(2.5));
+    expect(gateway.uiMessages.map((m) => m.messageJson), isEmpty);
   });
 }

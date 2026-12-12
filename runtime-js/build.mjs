@@ -50,6 +50,7 @@ const skills = [];
       stdin: {
         contents:
           'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\n' +
+          'export { chartsDocument } from "./src/builtins/a2ui/charts.ts";\n' +
           'export { skillFiles, SKILL_NAME, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";\n' +
           'export { validatePayload } from "@a2ui/agent";\n',
         resolveDir: ".",
@@ -65,6 +66,7 @@ const skills = [];
     const a2ui = await import(pathToFileURL(out).href);
     const doc = a2ui.pidroidCatalog().transformedCatalog.toJson();
     writeIfChanged("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
+    writeIfChanged("dist/a2ui-charts-catalog.json", JSON.stringify(a2ui.chartsDocument(), null, 2) + "\n");
     skills.push({ name: a2ui.SKILL_NAME, description: a2ui.SKILL_DESCRIPTION, files: a2ui.skillFiles() });
     // The built-ins' tool views (spec §7.6), each view's components checked against the catalog; Rust embeds the file.
     const views = collectToolViews("src/builtins", a2ui.pidroidCatalog().transformedCatalog, a2ui.validatePayload);

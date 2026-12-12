@@ -26,9 +26,9 @@ const m = await (async () => {
     stdin: {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
-        'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
+        'export { capErrorText, compileUi, createRenderState, runtimeCatalog, runtimeChartsCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
         'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, recordCodemodeRenders, rendersOf, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
-        'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
+        'export { CHART_EXAMPLE, generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
       ].join("\n"),
@@ -54,7 +54,7 @@ const loadYaml = file => yaml.load(fs.readFileSync(file, "utf8"));
 
 test("skill_files_written", () => {
   const want = m.skillFiles();
-  assert.deepEqual(Object.keys(want).sort(), ["SKILL.md", "components.md", "core.md", "functions.md", "guidelines.md"]);
+  assert.deepEqual(Object.keys(want).sort(), ["SKILL.md", "charts.md", "components.md", "core.md", "functions.md", "guidelines.md"]);
   for (const [name, text] of Object.entries(want)) assert.equal(skill(name), text, name);
   const skills = JSON.parse(fs.readFileSync("dist/skills.json", "utf8"));
   assert.deepEqual(skills, [
@@ -101,7 +101,10 @@ test("split_is_lossless", () => {
 test("skill_matches_renderer_catalog", () => {
   const inSkill = [...skill("components.md").matchAll(/^• ([A-Za-z0-9_]+)\(/gm)].map(x => x[1]).sort();
   const doc = JSON.parse(fs.readFileSync("dist/a2ui-catalog.json", "utf8"));
+  const charts = JSON.parse(fs.readFileSync("dist/a2ui-charts-catalog.json", "utf8"));
   assert.deepEqual(inSkill, Object.keys(doc.components).sort());
+  const inCharts = [...skill("charts.md").matchAll(/^• ([A-Za-z0-9_]+)\(/gm)].map(x => x[1]).sort();
+  assert.deepEqual(inCharts, [...Object.keys(charts.components), ...Object.keys(charts.functions)].sort());
   for (const name of ["Image", "Video", "AudioPlayer", "DateTimeInput", "Modal"]) assert.ok(inSkill.includes(name), name);
 });
 
@@ -860,4 +863,71 @@ test("codemode_renders_too_large_refused", async () => {
     return body;
   });
   assert.equal(result.details.renders.length, 1);
+});
+
+// The charts catalog (charts design 2026-12-11), the second catalog next to the basic one.
+const BASIC_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+const CHARTS_ID = "https://pidroid.dev/a2ui/v1_0/catalogs/charts/catalog.json";
+
+test("charts_worked_example_compiles_to_one_basic_surface_with_a_charts_chart", () => {
+  const { messages, surfaceIds } = m.compileUi(m.CHART_EXAMPLE);
+  assert.deepEqual(surfaceIds, ["wave"]);
+  const create = messages.find(x => x.createSurface).createSurface;
+  // Rust requires the basic id on createSurface; basic components and calls name no catalog.
+  assert.equal(create.catalogId, BASIC_ID);
+  assert.deepEqual(create.dataModel, { a: 2, b: 1 });
+  const json = JSON.stringify(create.components);
+  const chart = create.components.find(c => c.component === "Chart");
+  assert.equal(chart["@catalogId"], CHARTS_ID);
+  assert.equal(chart.kind, "line");
+  const call = chart.series[0].points;
+  assert.equal(call["@call"], "sample");
+  assert.equal(call.catalogId, CHARTS_ID);
+  assert.deepEqual(call.args.vars, { a: { "@path": "/a" }, b: { "@path": "/b" } });
+  assert.ok(!json.includes(BASIC_ID), "no basic catalog id on a component or call");
+  for (const c of create.components.filter(c => c.component !== "Chart")) assert.equal(c["@catalogId"], undefined);
+});
+
+test("charts_update_in_place_keeps_the_same_shape", () => {
+  const state = m.createRenderState();
+  const first = m.compileUi(m.CHART_EXAMPLE, state);
+  assert.deepEqual(first.surfaceIds, ["wave"]);
+  const update = m.compileUi(
+    `<a2ui>\nsurface("wave", update=true)\n$/a = 4\n</a2ui>`,
+    state,
+  );
+  assert.deepEqual(update.updatedIds, ["wave"]);
+});
+
+test("charts_catalog_refuses_what_the_renderer_would", () => {
+  const block = chart => `<a2ui>\nsurface("c")\nroot = ${chart}\n</a2ui>`;
+  const ok = m.compileUi(block('Chart("pie", [{label: "a", points: [["x", 1]]}], "Share")'));
+  assert.equal(ok.messages.find(x => x.createSurface).createSurface.components[0].component, "Chart");
+  assert.throws(() => m.compileUi(block('Chart("donut", [], "Share")')), /kind|donut|enum/i);
+  assert.throws(() => m.compileUi(block('Chart("line", [])')), /description|argument|required/i);
+  assert.throws(() => m.compileUi(block('Chart("line", [], "x", xScale="sideways")')), /xScale|sideways|enum/i);
+});
+
+test("runtime_charts_catalog_matches_code", () => {
+  const doc = JSON.parse(fs.readFileSync("dist/a2ui-charts-catalog.json", "utf8"));
+  const json = m.runtimeChartsCatalog().transformedCatalog;
+  assert.equal(json.id, CHARTS_ID);
+  assert.deepEqual([...json.components.keys()], ["Chart"]);
+  assert.deepEqual([...json.functions.keys()].sort(), ["evaluate", "sample"]);
+  assert.deepEqual(Object.keys(doc.components), ["Chart"]);
+});
+
+test("basic_only_ui_still_names_the_basic_catalog_only_on_create_surface", () => {
+  const { messages } = m.compileUi('<a2ui>\nsurface("t")\nroot = Text("hi")\n</a2ui>');
+  const create = messages.find(x => x.createSurface).createSurface;
+  assert.equal(create.catalogId, BASIC_ID);
+  assert.equal(create.components[0]["@catalogId"], undefined);
+});
+
+test("charts_worked_example_matches_the_flutter_fixture", () => {
+  // `ui/test/charts/charts_catalog_test.dart` renders this exact wire: the example in the skill, as compiled.
+  const file = "../ui/test/fixtures/charts/worked_example.json";
+  const wire = plain(m.compileUi(m.CHART_EXAMPLE).messages);
+  if (process.env.UPDATE_FIXTURES) fs.writeFileSync(file, JSON.stringify(wire, null, 2) + "\n");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), wire);
 });

@@ -30,7 +30,7 @@ import type { AgentToRendererMessage } from "@a2ui/agent";
 import { obj, str } from "@earendil-works/pi-schema";
 import { apply } from "pidroid:surface";
 import { MAX_UI_JSON, UI_ACTION_KIND, UI_ERROR_KIND, utf8Length } from "../../ui-feed.ts";
-import { MAX_UI_INPUT, capErrorText, compileUi, createRenderState, runtimeCatalog, surfaceIdOf } from "./compile.ts";
+import { MAX_UI_INPUT, capErrorText, compileUi, createRenderState, runtimeCatalogs, surfaceIdOf } from "./compile.ts";
 
 /** The largest serialized `render_ui` details: `MAX_UI_JSON` less room for the version stamp (F13). */
 export const MAX_RENDER_DETAILS = MAX_UI_JSON - 256;
@@ -303,7 +303,7 @@ function framed(tag: string, message: ActionMessage | ErrorMessage): string {
   return `<${tag}>${json}</${tag}>`;
 }
 
-let catalog: ReturnType<typeof runtimeCatalog>["transformedCatalog"] | undefined;
+let catalogs: ReturnType<typeof runtimeCatalogs>[number]["transformedCatalog"][] | undefined;
 
 /**
  * The turn renderer message `message` from surface `surfaceKey` becomes, or `undefined` when there is none: a
@@ -313,10 +313,10 @@ let catalog: ReturnType<typeof runtimeCatalog>["transformedCatalog"] | undefined
  * allows ("build one per agent, or one per request"): it keeps no state.
  */
 export async function uiTurn(surfaceKey: string, message: unknown, renderId = ""): Promise<UiTurn | undefined> {
-  catalog ??= runtimeCatalog().transformedCatalog;
+  catalogs ??= runtimeCatalogs().map(c => c.transformedCatalog);
   let turn: UiTurn | undefined;
   const processor = new RendererToAgentMessageProcessor({
-    catalogs: [catalog],
+    catalogs,
     onAction: m => {
       const userMessage = m.action.userMessage;
       turn = {
