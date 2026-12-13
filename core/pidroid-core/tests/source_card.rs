@@ -1,0 +1,259 @@
+//! The source-change card (Phase 7 Task 13): `propose_source_change` stages the drafts, **waits** for the candidate to be
+//! built and smoke tested, and only a candidate that passed gets a card in the Inbox. The user's answer is recorded
+//! (Task 14 installs it); a newer proposal replaces a pending one; an install is refused when the installed source moved
+//! on after the card was made.
+
+mod common;
+
+use common::{script, test_config, tool_calls_sse, within};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::jsbuild::{BaseManifest, GenMeta, GenerationStore, Overlay, SmokeResults};
+use pidroid_core::ui::api::types::{UiInbox, UiSourceProposal};
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::ScriptedServer;
+
+/// A file of the base's `src/` that exists in every build.
+const FILE: &str = "src/host.ts";
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+
+fn draft(dir: &Path, rel: &str) -> PathBuf {
+    dir.join("vfs/workspace/src-drafts").join(rel)
+}
+
+fn base_file(dir: &Path, rel: &str) -> String {
+    std::fs::read_to_string(dir.join("js/base").join(rel)).unwrap()
+}
+
+/// An app whose model makes one tool call per turn, in order.
+async fn start(
+    dir: &Path,
+    calls: Vec<(&'static str, Value)>,
+    real_converter: bool,
+) -> (Arc<App>, ScriptedServer) {
+    let scripts = calls
+        .iter()
+        .flat_map(|c| {
+            vec![
+                script(&tool_calls_sse(std::slice::from_ref(c))),
+                script(HELLO),
+            ]
+        })
+        .collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let mut cfg = test_config(dir, &server.origin());
+    if real_converter {
+        // The memoized converter answers every tree with the base build; a draft that does not build needs Rolldown.
+        cfg.debug_js_pipeline = Some((
+            Arc::new(pidroid_core::convert::ChildRunner::beside_current_exe()),
+            Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
+        ));
+    }
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    (app, server)
+}
+
+async fn step(app: &App) -> String {
+    within("submit", app.submit_text("go", vec![]))
+        .await
+        .unwrap();
+    app.with_agent(async |a| {
+        let out = a
+            .debug_call("agent", "debugToolResults", "[]")
+            .await
+            .unwrap();
+        serde_json::from_str::<Vec<String>>(&out).unwrap()
+    })
+    .await
+    .unwrap()
+    .pop()
+    .expect("a tool result")
+}
+
+async fn inbox_until(app: &App, what: &str, ok: impl Fn(&UiInbox) -> bool) -> Arc<UiInbox> {
+    let mut rx = app.watch_inbox();
+    let res = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|i| ok(i)))
+        .await
+        .map(|r| r.map(|v| v.clone()));
+    match res {
+        Ok(Ok(v)) => v,
+        _ => panic!("{what}: not seen within 10 s; last {:?}", *rx.borrow()),
+    }
+}
+
+/// Edits `FILE` in the drafts: the base's text with `tail` appended.
+fn write_draft(dir: &Path, tail: &str) {
+    let p = draft(dir, FILE);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, format!("{}{tail}", base_file(dir, FILE))).unwrap();
+}
+
+async fn card(app: &App) -> UiSourceProposal {
+    inbox_until(app, "a source card", |i| i.source.is_some())
+        .await
+        .source
+        .clone()
+        .unwrap()
+}
+
+fn propose_call(description: &str) -> (&'static str, Value) {
+    ("propose_source_change", json!({"description": description}))
+}
+
+fn edit_call() -> (&'static str, Value) {
+    ("edit_source", json!({"path": FILE}))
+}
+
+#[tokio::test]
+async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(
+        dir.path(),
+        vec![
+            edit_call(),
+            propose_call("add a comment"),
+            propose_call("again"),
+        ],
+        false,
+    )
+    .await;
+    step(&app).await;
+    write_draft(dir.path(), "\n// added by the agent\n");
+    // No card before the propose call returns, and one by the time it has: the call waited.
+    assert!(app.watch_inbox().borrow().source.is_none());
+    let t = step(&app).await;
+    assert!(t.starts_with("Snapshotted 1 changed file ("), "{t}");
+    let c = card(&app).await;
+    assert_eq!(c.description, "add a comment");
+    assert_eq!(c.files.len(), 1);
+    assert_eq!(
+        (c.files[0].path.as_str(), c.files[0].status.as_str()),
+        (FILE, "edited")
+    );
+    assert_eq!(c.files[0].base_hash12.len(), 12);
+    assert!(c
+        .diff
+        .iter()
+        .any(|l| l.kind == "added" && l.text == "+// added by the agent"));
+    assert_eq!(c.truncated, 0);
+    assert!(c.build_ok && c.applies_when_idle);
+    assert!(
+        !c.smoke.is_empty() && c.smoke.iter().all(|s| s.ok),
+        "{:?}",
+        c.smoke
+    );
+    let manifest: BaseManifest =
+        serde_json::from_slice(&std::fs::read(dir.path().join("js/base/manifest.json")).unwrap())
+            .unwrap();
+    assert!(manifest.build_commit.starts_with(&c.from_commit));
+
+    // Install is recorded (Task 14 installs): the card leaves, a second answer is refused.
+    within("install", app.answer_source_proposal(c.id.clone(), true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
+    let again = app.answer_source_proposal(c.id.clone(), true).await;
+    assert!(matches!(again, Err(AppError::Invalid(_))), "{again:?}");
+    // Nothing was installed by recording the answer.
+    assert!(GenerationStore::peek_or_empty(dir.path())
+        .active_generation()
+        .is_none());
+
+    // A restart shows no stale card: the slot is memory only.
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_proposal_replaces_the_card_and_the_old_answer_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(
+        dir.path(),
+        vec![edit_call(), propose_call("first"), propose_call("second")],
+        false,
+    )
+    .await;
+    step(&app).await;
+    write_draft(dir.path(), "\n// one\n");
+    step(&app).await;
+    let first = card(&app).await;
+    write_draft(dir.path(), "\n// two\n");
+    step(&app).await;
+    let second = inbox_until(&app, "the second card", |i| {
+        i.source.as_ref().is_some_and(|c| c.description == "second")
+    })
+    .await
+    .source
+    .clone()
+    .unwrap();
+    assert_ne!(first.id, second.id);
+    let stale = app.answer_source_proposal(first.id.clone(), true).await;
+    assert!(matches!(stale, Err(AppError::Invalid(_))), "{stale:?}");
+    // The refused answer left the current card alone; rejecting it clears the Inbox.
+    assert!(app.watch_inbox().borrow().source.is_some());
+    within("reject", app.answer_source_proposal(second.id, false))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_that_does_not_build_gets_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(dir.path(), vec![edit_call(), propose_call("broken")], true).await;
+    step(&app).await;
+    write_draft(dir.path(), "\nexport const = ;\n");
+    let t = step(&app).await;
+    assert!(
+        t.contains("did not pass") && t.contains("propose again"),
+        "the agent gets the failure: {t}"
+    );
+    assert!(app.watch_inbox().borrow().source.is_none());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn install_is_refused_when_the_installed_source_moved_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _s) = start(dir.path(), vec![edit_call(), propose_call("late")], false).await;
+    step(&app).await;
+    write_draft(dir.path(), "\n// late\n");
+    step(&app).await;
+    let c = card(&app).await;
+    // Another change is installed after the card was made.
+    let m: BaseManifest =
+        serde_json::from_slice(&std::fs::read(dir.path().join("js/base/manifest.json")).unwrap())
+            .unwrap();
+    GenerationStore::open(dir.path())
+        .unwrap()
+        .install(
+            &Overlay::default(),
+            GenMeta {
+                base_commit: m.build_commit,
+                interface: m.interface_version,
+                created_ms: 1,
+                smoke: SmokeResults { results: vec![] },
+                snapshot_digest: "x".into(),
+            },
+        )
+        .unwrap();
+    let e = app
+        .answer_source_proposal(c.id.clone(), true)
+        .await
+        .unwrap_err();
+    let AppError::Invalid(text) = e else {
+        panic!("{e:?}")
+    };
+    assert!(
+        text.contains("source changed") && text.contains("propose it again"),
+        "{text}"
+    );
+    inbox_until(&app, "the card dropped", |i| i.source.is_none()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}

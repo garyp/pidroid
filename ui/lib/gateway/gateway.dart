@@ -373,6 +373,12 @@ abstract interface class Gateway {
   /// so it is installed but off and the previous version stays).
   Future<void> answerExtensionProposal(String id, bool install);
 
+  /// Answers the source-change card [id] (trusted UI only): [install] records the approval
+  /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws
+  /// [UiError] (`invalid`, with plain text: the card was answered or replaced, or PiDroid's
+  /// source changed after it was made, so the change must be proposed again).
+  Future<void> answerSourceProposal(String id, bool install);
+
   /// Answers skill proposal [id] from its Inbox card (trusted UI only): [add] writes exactly
   /// the files on the card to `/files/skills/<name>`, replacing the folder there, and turns
   /// the skill on; otherwise it is dismissed. Throws [UiError] (`invalid`: no longer waiting,

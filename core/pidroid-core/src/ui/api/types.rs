@@ -422,6 +422,63 @@ pub struct UiInbox {
     pub notices: Vec<UiNotice>,
     pub extensions: Vec<UiExtensionProposal>,
     pub skills: Vec<UiSkillProposal>,
+    /// The source change the user is asked to approve (Phase 7 Task 13): at most one, a newer proposal
+    /// replaces it.
+    pub source: Option<UiSourceProposal>,
+}
+
+/// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
+/// smoke tests (Phase 7 Task 13). The description, the paths, the diff and the smoke details come from the agent or
+/// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
+/// plain text. A change that failed its build or smoke tests never gets a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSourceProposal {
+    /// For `answer_source_proposal`; new for every proposal.
+    pub id: String,
+    /// The agent's words, at most 300 characters.
+    pub description: String,
+    /// Every file that differs from the source in use now, in path order.
+    pub files: Vec<UiSourceFile>,
+    /// A unified diff of each, against the source in use now, cut by the extension card's rules.
+    pub diff: Vec<UiDiffLine>,
+    /// Diff lines the card does not show whole: left out past the caps, or cut at 300 characters.
+    pub truncated: i64,
+    /// The candidate built (always true on a card).
+    pub build_ok: bool,
+    /// The smoke tests, in order.
+    pub smoke: Vec<UiSmokeStep>,
+    /// Always true: an installed change applies when the agent is idle.
+    pub applies_when_idle: bool,
+    /// The first 12 characters of the commit of the build this change is made on (the APK's).
+    pub from_commit: String,
+}
+
+/// One file of a proposed source change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSourceFile {
+    pub path: String,
+    /// Its size after the change; 0 when deleted.
+    pub bytes: i64,
+    /// The first 12 hex digits of the APK's version of the file (SHA-256); empty when the APK has none.
+    pub base_hash12: String,
+    /// `edited`, `new` or `deleted`.
+    pub status: String,
+}
+
+/// One line of a source diff, without its newline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDiffLine {
+    /// `header`, `hunk`, `context`, `added` or `removed`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// One smoke test of a proposed source change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSmokeStep {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
 }
 
 /// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the

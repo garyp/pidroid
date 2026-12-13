@@ -339,6 +339,10 @@ class RustGateway implements Gateway {
   Future<List<UiToolView>> toolViews() => api.toolViews();
 
   @override
+  Future<void> answerSourceProposal(String id, bool install) =>
+      api.answerSourceProposal(id: id, install: install);
+
+  @override
   Future<void> answerExtensionProposal(String id, bool install) =>
       api.answerExtensionProposal(id: id, install: install);
 

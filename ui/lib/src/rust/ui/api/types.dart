@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -896,6 +896,26 @@ class UiDeviceSource {
           disclosure == other.disclosure;
 }
 
+/// One line of a source diff, without its newline.
+class UiDiffLine {
+  /// `header`, `hunk`, `context`, `added` or `removed`.
+  final String kind;
+  final String text;
+
+  const UiDiffLine({required this.kind, required this.text});
+
+  @override
+  int get hashCode => kind.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiDiffLine &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          text == other.text;
+}
+
 /// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
 /// [`crate::app::App::export_markdown`]): [`path`](Self::path) is the file directly inside the
 /// cache's `export/` directory (Kotlin's `ExportFiles.staged` accepts nothing else),
@@ -1323,11 +1343,16 @@ class UiInbox {
   final List<UiExtensionProposal> extensions;
   final List<UiSkillProposal> skills;
 
+  /// The source change the user is asked to approve (Phase 7 Task 13): at most one, a newer proposal
+  /// replaces it.
+  final UiSourceProposal? source;
+
   const UiInbox({
     required this.approvals,
     required this.notices,
     required this.extensions,
     required this.skills,
+    this.source,
   });
 
   static Future<UiInbox> default_() =>
@@ -1338,7 +1363,8 @@ class UiInbox {
       approvals.hashCode ^
       notices.hashCode ^
       extensions.hashCode ^
-      skills.hashCode;
+      skills.hashCode ^
+      source.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1348,7 +1374,8 @@ class UiInbox {
           approvals == other.approvals &&
           notices == other.notices &&
           extensions == other.extensions &&
-          skills == other.skills;
+          skills == other.skills &&
+          source == other.source;
 }
 
 /// One row of the conversation, oldest first.
@@ -2796,6 +2823,138 @@ class UiSlot {
           ext == other.ext &&
           ver == other.ver &&
           truncatedBytes == other.truncatedBytes;
+}
+
+/// One smoke test of a proposed source change.
+class UiSmokeStep {
+  final String name;
+  final bool ok;
+  final String detail;
+
+  const UiSmokeStep({
+    required this.name,
+    required this.ok,
+    required this.detail,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ ok.hashCode ^ detail.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSmokeStep &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          ok == other.ok &&
+          detail == other.detail;
+}
+
+/// One file of a proposed source change.
+class UiSourceFile {
+  final String path;
+
+  /// Its size after the change; 0 when deleted.
+  final PlatformInt64 bytes;
+
+  /// The first 12 hex digits of the APK's version of the file (SHA-256); empty when the APK has none.
+  final String baseHash12;
+
+  /// `edited`, `new` or `deleted`.
+  final String status;
+
+  const UiSourceFile({
+    required this.path,
+    required this.bytes,
+    required this.baseHash12,
+    required this.status,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^ bytes.hashCode ^ baseHash12.hashCode ^ status.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSourceFile &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          bytes == other.bytes &&
+          baseHash12 == other.baseHash12 &&
+          status == other.status;
+}
+
+/// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
+/// smoke tests (Phase 7 Task 13). The description, the paths, the diff and the smoke details come from the agent or
+/// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
+/// plain text. A change that failed its build or smoke tests never gets a card.
+class UiSourceProposal {
+  /// For `answer_source_proposal`; new for every proposal.
+  final String id;
+
+  /// The agent's words, at most 300 characters.
+  final String description;
+
+  /// Every file that differs from the source in use now, in path order.
+  final List<UiSourceFile> files;
+
+  /// A unified diff of each, against the source in use now, cut by the extension card's rules.
+  final List<UiDiffLine> diff;
+
+  /// Diff lines the card does not show whole: left out past the caps, or cut at 300 characters.
+  final PlatformInt64 truncated;
+
+  /// The candidate built (always true on a card).
+  final bool buildOk;
+
+  /// The smoke tests, in order.
+  final List<UiSmokeStep> smoke;
+
+  /// Always true: an installed change applies when the agent is idle.
+  final bool appliesWhenIdle;
+
+  /// The first 12 characters of the commit of the build this change is made on (the APK's).
+  final String fromCommit;
+
+  const UiSourceProposal({
+    required this.id,
+    required this.description,
+    required this.files,
+    required this.diff,
+    required this.truncated,
+    required this.buildOk,
+    required this.smoke,
+    required this.appliesWhenIdle,
+    required this.fromCommit,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      description.hashCode ^
+      files.hashCode ^
+      diff.hashCode ^
+      truncated.hashCode ^
+      buildOk.hashCode ^
+      smoke.hashCode ^
+      appliesWhenIdle.hashCode ^
+      fromCommit.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSourceProposal &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          description == other.description &&
+          files == other.files &&
+          diff == other.diff &&
+          truncated == other.truncated &&
+          buildOk == other.buildOk &&
+          smoke == other.smoke &&
+          appliesWhenIdle == other.appliesWhenIdle &&
+          fromCommit == other.fromCommit;
 }
 
 /// A surface pinned to Home, in Home order.

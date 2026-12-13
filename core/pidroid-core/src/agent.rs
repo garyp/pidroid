@@ -889,6 +889,8 @@ struct Settings {
     tests: Arc<ExtTests>,
     /// The source change the agent last proposed ([`crate::jsbuild::proposal`]), snapshotted.
     source_proposals: Arc<crate::jsbuild::SourceProposals>,
+    /// Builds and smoke tests a proposed source change.
+    candidate_env: Arc<crate::jsbuild::CandidateEnv>,
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
@@ -1152,6 +1154,21 @@ struct JsInputs {
 }
 
 impl JsInputs {
+    /// The converter and bundle compiler of the pipeline: the same two the boot build uses, so a candidate is built as the
+    /// running source is (tests may replace both).
+    fn pipeline(&self) -> (Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>) {
+        let child_compiler: Arc<dyn crate::jsbuild::BundleCompiler> =
+            Arc::new(crate::jsbuild::RuntimeCompiler {
+                factory: self.factory.clone(),
+                limits: self.limits,
+            });
+        #[cfg(feature = "test-hooks")]
+        if let Some(p) = self.pipeline.clone() {
+            return p;
+        }
+        (self.converter.clone(), child_compiler)
+    }
+
     fn of(cfg: &AgentConfig) -> Self {
         Self {
             status: cfg.js_status.clone(),
@@ -1172,7 +1189,7 @@ async fn load_js(
     cfg: JsInputs,
     data_dir: &DataDir,
 ) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String), AgentError> {
-    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv, RuntimeCompiler};
+    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv};
     let status = cfg.status.clone();
     let fail = |message: String, retryable: bool| {
         status.set(JsStatus::Failed {
@@ -1209,17 +1226,7 @@ async fn load_js(
     .await
     .map_err(|e| fail(format!("preparing PiDroid's JavaScript failed: {e}"), true))?
     .map_err(io_failure)?;
-    let child_compiler: Arc<dyn crate::jsbuild::BundleCompiler> = Arc::new(RuntimeCompiler {
-        factory: cfg.factory.clone(),
-        limits: cfg.limits,
-    });
-    #[cfg(feature = "test-hooks")]
-    let (converter, compiler) = cfg
-        .pipeline
-        .clone()
-        .unwrap_or_else(|| (cfg.converter.clone(), child_compiler));
-    #[cfg(not(feature = "test-hooks"))]
-    let (converter, compiler) = (cfg.converter.clone(), child_compiler);
+    let (converter, compiler) = cfg.pipeline();
     let env = PipelineEnv {
         converter,
         compiler,
@@ -1261,6 +1268,15 @@ impl Agent {
         }
         boot_phases_start();
         let js_inputs = JsInputs::of(&cfg);
+        // What a proposed source change is built and smoke tested with (`source_propose`).
+        let candidate_env = {
+            let (converter, compiler) = js_inputs.pipeline();
+            Arc::new(crate::jsbuild::CandidateEnv::new(
+                converter,
+                compiler,
+                cfg.sandbox.clone(),
+            ))
+        };
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
         // W10: before any runtime opens `harness.db` (the child is spawned further down), back
@@ -1537,6 +1553,7 @@ impl Agent {
             transpile,
             tests,
             source_proposals: Default::default(),
+            candidate_env,
             known: KnownExtensions::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
@@ -2168,6 +2185,26 @@ impl Agent {
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests
+    }
+
+    /// The source change the user is asked about, and its answer.
+    pub fn source_proposals(&self) -> &Arc<crate::jsbuild::SourceProposals> {
+        &self.settings.source_proposals
+    }
+
+    /// Records the user's answer to the source-change card `id` (trusted UI only): Install only after checking that
+    /// the installed source is still the one the proposal was made on.
+    pub fn answer_source_proposal(
+        &self,
+        id: &str,
+        install: bool,
+    ) -> Result<(), crate::jsbuild::proposal::AnswerError> {
+        let root = self.settings.data_dir.root().to_path_buf();
+        self.settings
+            .source_proposals
+            .answer(id, install, |staged| {
+                crate::jsbuild::proposal::is_current_on_disk(staged, &root)
+            })
     }
 
     /// Bumped by every change of the installed versions or the pending proposals.
@@ -3568,6 +3605,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.data_dir.root().to_path_buf(),
             settings.source_proposals.clone(),
             settings.broker.clone(),
+            settings.candidate_env.clone(),
         ),
     );
     host.insert(

@@ -225,7 +225,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
 
 /// `s` with each card-unsafe character (controls, format, line and paragraph separators)
 /// replaced by U+FFFD; a tab becomes a space.
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\t' => ' ',
@@ -309,6 +309,8 @@ pub(crate) struct Diff {
     pub more: u64,
     /// The paths with a line cut at [`MAX_DIFF_LINE_CHARS`] or a line left out.
     pub cut: std::collections::BTreeSet<String>,
+    /// Shown lines cut at [`MAX_DIFF_LINE_CHARS`] (their tail is not on the card).
+    pub cut_lines: u64,
 }
 
 /// [`source_diff`], with the paths the caps cut.
@@ -329,6 +331,8 @@ pub(crate) fn diff_detail(
     let mut cut = std::collections::BTreeSet::new();
     // Each line with its file.
     let mut lines: Vec<(&String, String)> = vec![];
+    // The indexes of `lines` whose text was cut at the character cap.
+    let mut char_cut: Vec<usize> = vec![];
     for p in paths {
         let (o, n) = (old.get(p.as_str()), new.get(p.as_str()));
         if o == n {
@@ -358,6 +362,7 @@ pub(crate) fn diff_detail(
         for l in unified.lines() {
             if l.chars().count() > MAX_DIFF_LINE_CHARS {
                 cut.insert(p.clone());
+                char_cut.push(lines.len());
             }
             lines.push((
                 p,
@@ -376,6 +381,7 @@ pub(crate) fn diff_detail(
         })
         .count();
     let more = lines.len() - kept;
+    let cut_lines = char_cut.iter().filter(|i| **i < kept).count() as u64;
     cut.extend(lines[kept..].iter().map(|(p, _)| (*p).clone()));
     let mut out: Vec<String> = lines.into_iter().take(kept).map(|(_, l)| l).collect();
     if more > 0 {
@@ -389,6 +395,7 @@ pub(crate) fn diff_detail(
         text,
         more: more as u64,
         cut,
+        cut_lines,
     }
 }
 

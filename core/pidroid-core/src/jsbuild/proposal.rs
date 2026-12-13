@@ -26,13 +26,16 @@ use std::sync::{Arc, Mutex};
 use pidroid_bundle::Tree;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
+use super::candidate::{evaluate_candidate, CandidateEnv, CandidateReport};
+use super::card::{card, SourceCard};
 use super::generations::GenerationStore;
 use super::overlay::{
     check_path, hex_sha256, Overlay, OverlayEntry, OverlayError, MAX_FILES, MAX_FILE_BYTES,
     MAX_TOTAL_BYTES,
 };
-use super::source::BaseManifest;
+use super::source::{BaseManifest, BaseTree};
 use crate::broker::capability::FsOp;
 use crate::broker::Broker;
 use crate::ext::snapshot::{check_path_within, read_with, ReadError, Rules};
@@ -104,26 +107,175 @@ impl StagedSource {
     }
 }
 
-/// The staged source proposal. One at a time: a new proposal replaces the old one.
+/// What the user is asked: the card, and what Install would install (Task 14).
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub card: Arc<SourceCard>,
+    pub staged: StagedSource,
+    /// The passed candidate (its bundle is what Install caches).
+    pub report: CandidateReport,
+}
+
+/// A proposal the user answered Install to, waiting for Task 14's install.
+#[derive(Clone, Debug)]
+pub struct Approved {
+    pub staged: StagedSource,
+    pub report: CandidateReport,
+}
+
+/// Why [`SourceProposals::answer`] did not record the answer. The text is the user's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AnswerError {
+    #[error("That change is no longer waiting for an answer.")]
+    NotWaiting,
+    #[error(
+        "PiDroid's source changed after this change was prepared, so it was not installed. Ask the assistant to propose it again."
+    )]
+    Stale,
+}
+
 #[derive(Default)]
+struct Slot {
+    /// Moves on every [`SourceProposals::stage`]: what ties an evaluation's result to its proposal.
+    seq: u64,
+    staged: Option<StagedSource>,
+    pending: Option<Pending>,
+    approved: Option<Approved>,
+}
+
+/// The staged source proposal, its card and the user's answer. One at a time, in memory only (a restart clears it): a
+/// new proposal replaces the old one, whose card goes and whose answer is then refused.
 pub struct SourceProposals {
-    staged: Mutex<Option<StagedSource>>,
+    slot: Mutex<Slot>,
+    changes: watch::Sender<u64>,
+}
+
+impl Default for SourceProposals {
+    fn default() -> Self {
+        Self {
+            slot: Mutex::new(Slot::default()),
+            changes: watch::Sender::new(0),
+        }
+    }
 }
 
 impl SourceProposals {
-    pub fn stage(&self, s: StagedSource) {
-        *self.staged.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    fn lock(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n += 1);
+    }
+
+    /// Bumped by every change of the card or the answer, for the Inbox.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Stages `s`, replacing everything of an earlier proposal (its card, its answer). Returns the ticket
+    /// [`Self::publish`] and [`Self::abandon`] take.
+    pub fn stage(&self, s: StagedSource) -> u64 {
+        let mut slot = self.lock();
+        slot.seq += 1;
+        slot.staged = Some(s);
+        slot.pending = None;
+        slot.approved = None;
+        let seq = slot.seq;
+        drop(slot);
+        self.changed();
+        seq
     }
 
     pub fn current(&self) -> Option<StagedSource> {
-        self.staged
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.lock().staged.clone()
     }
 
-    pub fn clear(&self) {
-        *self.staged.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    /// Shows `card` for the proposal of ticket `seq`, which passed with `report`. `false` when a newer proposal
+    /// replaced it meanwhile: nothing is shown then.
+    pub fn publish(&self, seq: u64, card: SourceCard, report: CandidateReport) -> bool {
+        let mut slot = self.lock();
+        let Some(staged) = slot.staged.clone().filter(|_| slot.seq == seq) else {
+            return false;
+        };
+        slot.pending = Some(Pending {
+            card: Arc::new(card),
+            staged,
+            report,
+        });
+        drop(slot);
+        self.changed();
+        true
+    }
+
+    /// Drops proposal `seq` (its candidate failed), unless a newer one replaced it.
+    pub fn abandon(&self, seq: u64) {
+        let mut slot = self.lock();
+        if slot.seq == seq {
+            slot.staged = None;
+            slot.pending = None;
+            drop(slot);
+            self.changed();
+        }
+    }
+
+    /// The card the Inbox shows, if one waits.
+    pub fn card(&self) -> Option<Arc<SourceCard>> {
+        self.lock().pending.as_ref().map(|p| p.card.clone())
+    }
+
+    /// The proposal the user approved and nothing installed yet (Task 14 takes it).
+    pub fn take_approved(&self) -> Option<Approved> {
+        let taken = self.lock().approved.take();
+        if taken.is_some() {
+            self.changed();
+        }
+        taken
+    }
+
+    /// Records the user's answer to the card `id`. Reject drops the proposal. Install checks, once more, that the
+    /// installed source is still what the proposal was made on (`current`): when it is not, the proposal is dropped
+    /// and the answer refused. Either way the card leaves the Inbox. An `id` that is not the pending card's (an
+    /// answered, replaced or restarted-away one) is refused and changes nothing.
+    pub fn answer(
+        &self,
+        id: &str,
+        install: bool,
+        current: impl FnOnce(&StagedSource) -> bool,
+    ) -> Result<(), AnswerError> {
+        let mut slot = self.lock();
+        if slot.pending.as_ref().map(|p| p.card.id.as_str()) != Some(id) {
+            return Err(AnswerError::NotWaiting);
+        }
+        let p = slot.pending.take().expect("checked above");
+        slot.staged = None;
+        let out = if install && !current(&p.staged) {
+            Err(AnswerError::Stale)
+        } else {
+            if install {
+                slot.approved = Some(Approved {
+                    staged: p.staged,
+                    report: p.report,
+                });
+            }
+            Ok(())
+        };
+        drop(slot);
+        self.changed();
+        out
+    }
+}
+
+/// Whether `staged` still matches what is installed under `root` ([`StagedSource::is_current`]): read from disk, as
+/// [`load_effective`] does.
+pub(crate) fn is_current_on_disk(staged: &StagedSource, root: &Path) -> bool {
+    let commit = std::fs::read(root.join("js").join("base").join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<BaseManifest>(&b).ok())
+        .map(|m| m.build_commit);
+    match commit {
+        Some(c) => staged.is_current(&GenerationStore::peek_or_empty(root), &c),
+        None => false,
     }
 }
 
@@ -316,7 +468,7 @@ pub(crate) fn load_effective(root: &Path) -> Result<Effective, String> {
         Ok(b) => serde_json::from_slice(&b)
             .map_err(|e| format!("the base manifest is unreadable: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("PiDroid's source is not installed on this phone yet".into())
+            return Err("PiDroid's source is not installed on this phone yet".into());
         }
         Err(e) => return Err(format!("the base manifest is unreadable: {e}")),
     };
@@ -459,7 +611,9 @@ fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, St
     let io = |e: std::io::Error| format!("{draft}: {e}");
     match std::fs::symlink_metadata(&disk) {
         Ok(_) if !args.replace => {
-            return Err(format!("{draft} already exists; edit it, or pass replace: true to start over from the current source"))
+            return Err(format!(
+                "{draft} already exists; edit it, or pass replace: true to start over from the current source"
+            ));
         }
         Ok(m) if !m.is_file() => return Err(format!("{draft} is not a file")),
         Ok(_) => {}
@@ -492,35 +646,82 @@ fn edit(vfs: &Vfs, root: &Path, broker: &Broker, json: &str) -> Result<Value, St
     Ok(json!({"draft": draft, "base_hash": base_hash, "from": from}))
 }
 
-/// Host function `source_propose {ext, call, description}` -> `{digest, files, bytes, changes}`:
-/// snapshots the drafts against the current source ([`snapshot_drafts`]) and stages the
-/// [`DraftSet`] in `proposals`. Refused with [`NO_CHANGE`] when nothing differs. Only [`PROPOSER`]
-/// may call it. It stages and never installs.
+/// Host function `source_propose {ext, call, description}` -> `{digest, files, bytes, changes, smoke, shown}`: snapshots the
+/// drafts against the current source ([`snapshot_drafts`]), stages the [`DraftSet`] in `proposals`, and then, as
+/// `ext_propose` does for an extension's tests, **waits** for the candidate to be built and smoke tested in the sandbox
+/// ([`evaluate_candidate`]). Only a candidate that passed gets a card in the Inbox; one that failed makes no card, and
+/// the agent gets [`CandidateReport::failure_text`] as its tool error. Refused with [`NO_CHANGE`] when nothing differs.
+/// Only [`PROPOSER`] may call it. It stages and shows a card and never installs: only the user's answer does, and a
+/// later proposal replaces this one.
 pub(crate) fn propose_host_fn(
     vfs: Arc<Vfs>,
     root: PathBuf,
     proposals: Arc<SourceProposals>,
     broker: Arc<Broker>,
+    env: Arc<CandidateEnv>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
-        let (vfs, root, proposals, broker) =
-            (vfs.clone(), root.clone(), proposals.clone(), broker.clone());
+        let (vfs, root, proposals, broker, env) = (
+            vfs.clone(),
+            root.clone(),
+            proposals.clone(),
+            broker.clone(),
+            env.clone(),
+        );
         async move {
-            blocking(move || {
-                propose(&vfs, &root, &proposals, &broker, &json).map(|v| v.to_string())
-            })
-            .await
+            let p = {
+                let (root, proposals) = (root.clone(), proposals.clone());
+                blocking(move || prepare(&vfs, &root, &proposals, &broker, &json)).await?
+            };
+            let report =
+                evaluate_candidate(&env, &p.staged, &p.store, &p.base_commit, &p.base).await;
+            if let Some(why) = report.failure_text() {
+                proposals.abandon(p.seq);
+                return Err(format!(
+                    "The change was not proposed to the user, because the candidate did not pass: {why}\nFix the drafts and propose again."
+                ));
+            }
+            let built =
+                card(&p.staged, &p.effective, &p.base, &report, &p.base_commit).map_err(|e| {
+                    proposals.abandon(p.seq);
+                    format!("The change was not proposed to the user: {e}")
+                })?;
+            let smoke: Vec<Value> = report
+                .smoke
+                .iter()
+                .map(|s| json!({"name": s.name, "ok": s.ok}))
+                .collect();
+            let mut out = p.summary;
+            out["smoke"] = Value::Array(smoke);
+            if !proposals.publish(p.seq, built, report) {
+                return Err("A newer proposal replaced this one before its checks finished, so this one was not shown to the user. Propose again if you still want it.".into());
+            }
+            Ok(out.to_string())
         }
     })
 }
 
-fn propose(
+/// What [`prepare`] staged and what the evaluation and the card need.
+struct Prepared {
+    seq: u64,
+    staged: StagedSource,
+    store: GenerationStore,
+    base_commit: String,
+    /// The installed base's whole tree: the overlay applies to it.
+    base: Tree,
+    /// The source the user runs now, which the card diffs against.
+    effective: Tree,
+    /// `{digest, files, bytes, changes}`.
+    summary: Value,
+}
+
+fn prepare(
     vfs: &Vfs,
     root: &Path,
     proposals: &SourceProposals,
     broker: &Broker,
     json: &str,
-) -> Result<Value, String> {
+) -> Result<Prepared, String> {
     let args: ProposeArgs = parse(json, "source_propose")?;
     proposer_only(&args.ext, "proposes source changes")?;
     tool_call_only(
@@ -562,14 +763,30 @@ fn propose(
             json!({"path": p, "change": kind})
         })
         .collect();
-    let out = json!({"digest": set.digest12(), "files": set.overlay.files.len(), "bytes": bytes, "changes": changes});
-    proposals.stage(StagedSource {
+    let summary = json!({"digest": set.digest12(), "files": set.overlay.files.len(), "bytes": bytes, "changes": changes});
+    // The whole base, which the candidate is built from (the effective tree holds `src/` only).
+    let base = BaseTree {
+        dir: root.join("js").join("base"),
+        manifest: eff.manifest.clone(),
+    }
+    .load_tree()
+    .map_err(|e| format!("reading the installed source failed: {e}"))?;
+    let staged = StagedSource {
         description: description.to_string(),
         drafts: Arc::new(set),
         based_on: eff.generation,
         base_commit: eff.manifest.build_commit.clone(),
-    });
-    Ok(out)
+    };
+    let seq = proposals.stage(staged.clone());
+    Ok(Prepared {
+        seq,
+        staged,
+        store: GenerationStore::peek_or_empty(root),
+        base_commit: eff.manifest.build_commit,
+        base,
+        effective: eff.tree,
+        summary,
+    })
 }
 
 async fn blocking<T: Send + 'static>(
@@ -623,6 +840,86 @@ mod tests {
             std::fs::write(f, b).unwrap();
         }
         d
+    }
+
+    fn staged_of(text: &str) -> StagedSource {
+        let b = base();
+        let m = manifest(&b);
+        let d = drafts(&[("src/a.ts", text)]);
+        StagedSource {
+            description: "d".into(),
+            drafts: Arc::new(snapshot_dir(d.path(), &b, &m).unwrap()),
+            based_on: None,
+            base_commit: "c".into(),
+        }
+    }
+
+    /// Stages and publishes a card for `text`'s proposal; returns the ticket and the card's id.
+    fn show(p: &SourceProposals, text: &str) -> (u64, String) {
+        let s = staged_of(text);
+        let b = base();
+        let report = CandidateReport::for_test(&s, true, vec![]);
+        let seq = p.stage(s.clone());
+        let c = card(&s, &b, &b, &report, "c").unwrap();
+        let id = c.id.clone();
+        assert!(p.publish(seq, c, report));
+        (seq, id)
+    }
+
+    #[test]
+    fn a_new_proposal_replaces_the_pending_one_and_its_answer_is_refused() {
+        let p = SourceProposals::default();
+        let (_, old) = show(&p, "A\n");
+        let changes = p.subscribe();
+        let (_, new) = show(&p, "B\n");
+        assert!(changes.has_changed().unwrap());
+        assert_ne!(old, new);
+        assert_eq!(p.card().unwrap().id, new);
+        assert_eq!(
+            p.answer(&old, true, |_| true),
+            Err(AnswerError::NotWaiting),
+            "an answer to the replaced card is refused"
+        );
+        // ...and the current card is untouched by it.
+        assert_eq!(p.card().unwrap().id, new);
+        // A proposal still being evaluated when a newer one is staged shows no card.
+        let s = staged_of("C\n");
+        let slow = p.stage(s.clone());
+        p.stage(staged_of("D\n"));
+        let b = base();
+        let report = CandidateReport::for_test(&s, true, vec![]);
+        let c = card(&s, &b, &b, &report, "c").unwrap();
+        assert!(!p.publish(slow, c, report));
+        assert!(p.card().is_none(), "staging cleared the old card");
+    }
+
+    #[test]
+    fn install_is_checked_again_and_answers_are_single() {
+        let p = SourceProposals::default();
+        // Current: recorded, the card leaves, an answer again is refused.
+        let (_, id) = show(&p, "A\n");
+        assert_eq!(p.answer(&id, true, |_| true), Ok(()));
+        assert!(p.card().is_none());
+        assert_eq!(p.answer(&id, true, |_| true), Err(AnswerError::NotWaiting));
+        assert!(p.take_approved().is_some() && p.take_approved().is_none());
+        // Stale at answer time: refused with plain text, the card is dropped, nothing is approved.
+        let (_, id) = show(&p, "B\n");
+        let e = p.answer(&id, true, |_| false).unwrap_err();
+        assert_eq!(e, AnswerError::Stale);
+        assert!(e.to_string().contains("propose it again"));
+        assert!(p.card().is_none() && p.take_approved().is_none() && p.current().is_none());
+        // Reject drops it without asking whether it is current.
+        let (_, id) = show(&p, "C\n");
+        assert_eq!(p.answer(&id, false, |_| panic!("not asked")), Ok(()));
+        assert!(p.card().is_none() && p.take_approved().is_none());
+        // A failed candidate's ticket drops the proposal, unless a newer one replaced it.
+        let seq = p.stage(staged_of("E\n"));
+        p.abandon(seq);
+        assert!(p.current().is_none());
+        let old = p.stage(staged_of("F\n"));
+        p.stage(staged_of("G\n"));
+        p.abandon(old);
+        assert!(p.current().is_some());
     }
 
     #[test]

@@ -224,6 +224,20 @@ impl GenerationStore {
         })
     }
 
+    /// [`Self::peek`], or a store with no generations when there is none (nothing is created): a reader that must ask
+    /// [`Self::active_generation`] of an installation that has no overlay directory yet gets `None`.
+    pub fn peek_or_empty(root: &Path) -> Self {
+        Self::peek(root).unwrap_or_else(|| Self {
+            // A directory nothing ever creates.
+            root: root.join("js").join("overlay-absent"),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_before_flip: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_marker_removal: Mutex::new(false),
+            lock: Mutex::new(()),
+        })
+    }
+
     /// Removes `*.tmp` entries and generation directories whose install never flipped `active`
     /// (the active one only loses its `pending` marker).
     fn sweep(&self) {

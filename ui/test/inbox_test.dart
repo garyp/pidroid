@@ -12,6 +12,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
+import 'package:pidroid/trusted/source_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 import 'package:pidroid/trusted/arming.dart';
 
@@ -428,6 +429,28 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('source_card_shows_alone_and_answers', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      UiInbox(
+        approvals: const [],
+        notices: const [],
+        extensions: const [],
+        skills: const [],
+        source: sourceProposal(),
+      ),
+    );
+    // The card alone is not "Nothing needs you".
+    expect(find.text('Nothing needs you.'), findsNothing);
+    expect(find.byType(SourceCard), findsOneWidget);
+    await tester.pump(Arming.delay);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_1, false)']);
   });
 
   testWidgets('faulted_notice_turns_off_its_extension', (tester) async {

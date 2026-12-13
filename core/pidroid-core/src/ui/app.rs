@@ -27,10 +27,10 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
-    UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
+    UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep, UiSourceFile,
+    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -1242,6 +1242,45 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
     })
 }
 
+/// The Inbox's view of the source-change card (Rust built every field).
+fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
+    UiSourceProposal {
+        id: c.id.clone(),
+        description: c.description.clone(),
+        files: c
+            .files
+            .iter()
+            .map(|f| UiSourceFile {
+                path: f.path.clone(),
+                bytes: to_i64(f.bytes),
+                base_hash12: f.base_hash12.clone(),
+                status: f.status.as_str().into(),
+            })
+            .collect(),
+        diff: c
+            .diff
+            .iter()
+            .map(|l| UiDiffLine {
+                kind: l.kind.as_str().into(),
+                text: l.text.clone(),
+            })
+            .collect(),
+        truncated: to_i64(c.truncated),
+        build_ok: c.build_ok,
+        smoke: c
+            .smoke
+            .iter()
+            .map(|s| UiSmokeStep {
+                name: s.name.into(),
+                ok: s.ok,
+                detail: s.detail.clone(),
+            })
+            .collect(),
+        applies_when_idle: c.applies_when_idle,
+        from_commit: c.from_commit.clone(),
+    }
+}
+
 /// `versions` (by name, then install order) grouped by name.
 fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
     let mut out: Vec<UiExtension> = Vec::new();
@@ -1765,6 +1804,18 @@ impl App {
         }
     }
 
+    /// Answers the source-change card `id` (trusted UI only; no host function reaches this): Reject drops the proposal;
+    /// Install records the approval after checking, once more, that the installed source is still the one the
+    /// proposal was made on (Task 14 does the install). A card that was answered, replaced or lost to a restart, or a
+    /// proposal the installed source has since moved past, is [`AppError::Invalid`] with plain text, and the card is gone.
+    pub async fn answer_source_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        agent
+            .answer_source_proposal(&id, install)
+            .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
     /// Makes `version` the active version of installed extension `name`, hot (a rollback or an
     /// enable), or with `None` turns `name` off: its tools are gone from the next model request.
     /// Trusted UI only, and audited. A version that fails to load is [`AppError::Failed`] and
@@ -1976,6 +2027,7 @@ impl App {
         mut extensions: watch::Receiver<u64>,
         mut skills: watch::Receiver<u64>,
         mut secrets: watch::Receiver<u64>,
+        mut source: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -1989,6 +2041,7 @@ impl App {
                     extensions.borrow_and_update();
                     skills.borrow_and_update();
                     secrets.borrow_and_update();
+                    source.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -2008,6 +2061,8 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
+                    // A source-change card shown, replaced, answered or dropped (Phase 7 Task 13).
+                    r = source.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -2041,6 +2096,7 @@ impl App {
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
+            source: agent.source_proposals().card().map(|c| source_view(&c)),
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
@@ -2095,7 +2151,8 @@ impl App {
             let empty = cur.approvals.is_empty()
                 && cur.notices.is_empty()
                 && cur.extensions.is_empty()
-                && cur.skills.is_empty();
+                && cur.skills.is_empty()
+                && cur.source.is_none();
             if !empty {
                 *cur = Arc::new(UiInbox::default());
             }

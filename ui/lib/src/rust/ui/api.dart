@@ -371,6 +371,17 @@ Future<void> answerExtensionProposal({
   install: install,
 );
 
+/// Answers the source-change card `id` (Inbox, Phase 7 Task 13): `install` records the approval, Task 14 installs it;
+/// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or
+/// when PiDroid's source changed since the card was made (the card is then gone).
+Future<void> answerSourceProposal({
+  required String id,
+  required bool install,
+}) => RustLib.instance.api.crateUiApiAnswerSourceProposal(
+  id: id,
+  install: install,
+);
+
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
 /// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
 /// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written

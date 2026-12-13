@@ -134,6 +134,22 @@ impl CandidateReport {
         }
     }
 
+    /// A report of `staged` as the card's tests need it: `passed` or not, with these smoke steps and no bundle.
+    #[cfg(test)]
+    pub(crate) fn for_test(staged: &StagedSource, passed: bool, smoke: Vec<SmokeStep>) -> Self {
+        Self {
+            build: if passed { Ok(()) } else { Err("broken".into()) },
+            smoke,
+            catalog_refusal: None,
+            derived: None,
+            passed,
+            digest: staged.drafts.digest,
+            based_on: staged.based_on,
+            base_commit: staged.base_commit.clone(),
+            bundle: None,
+        }
+    }
+
     /// The candidate's bytecode (what the install caches, Task 14, and what [`run_tool_turn`] boots): only a candidate
     /// that passed has one, so an install that forgets to check `passed` cannot install a failing build.
     pub fn bundle(&self) -> Option<&Arc<BundleCode>> {

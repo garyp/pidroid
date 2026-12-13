@@ -704,6 +704,10 @@ class FakeGateway implements Gateway {
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);
 
   @override
+  Future<void> answerSourceProposal(String id, bool install) =>
+      _call('answerSourceProposal($id, $install)', null);
+
+  @override
   Future<void> answerExtensionProposal(String id, bool install) =>
       _call('answerExtensionProposal($id, $install)', null);
 
