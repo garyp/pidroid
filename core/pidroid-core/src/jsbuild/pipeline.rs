@@ -118,6 +118,19 @@ pub fn compile_error(e: RuntimeError) -> CompileError {
     }
 }
 
+/// What a runtime's error means for describing a build: the describe loads the build's entry, which runs the edited
+/// code's top level, and the budgets are fixed counts, so a spent budget is that code's fault and asking again gives the
+/// same answer (a loop at load time must not read as "try again": the boot watchdog counts only code faults). The rest is
+/// as for a compile.
+fn describe_error(e: RuntimeError) -> CompileError {
+    match e {
+        RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
+            CompileError::Rejected(format!("loading it spent too much time or memory ({e})"))
+        }
+        e => compile_error(e),
+    }
+}
+
 /// Compiles the build's sources to QuickJS bytecode, in a process that is not the core.
 #[async_trait::async_trait]
 pub trait BundleCompiler: Send + Sync {
@@ -215,7 +228,7 @@ impl BundleCompiler for RuntimeCompiler {
             Err(_) => Err(CompileError::Unavailable(
                 "the build did not describe itself in time".into(),
             )),
-            Ok(Err(e)) => Err(compile_error(e)),
+            Ok(Err(e)) => Err(describe_error(e)),
             Ok(Ok(message)) => Ok(message.json),
         }
     }
@@ -469,6 +482,18 @@ impl JsStatusHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop at load time spends the budget; asking again gives the same answer, so it is not "try again".
+    #[test]
+    fn a_spent_budget_while_describing_is_the_codes_fault() {
+        for e in [RuntimeError::CpuBudgetExceeded, RuntimeError::HeapExhausted] {
+            assert!(matches!(describe_error(e), CompileError::Rejected(_)));
+        }
+        assert!(matches!(
+            describe_error(RuntimeError::Poisoned),
+            CompileError::Unavailable(_)
+        ));
+    }
     use crate::convert::{ConvertError, Converter};
     use pidroid_bundle::BuildOutput;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -499,6 +499,9 @@ pub struct AgentConfig {
     /// [`EXT_LOAD_TIMEOUT`] (30 s).
     #[cfg(feature = "test-hooks")]
     pub debug_ext_load_timeout: Option<Duration>,
+    /// Test-only: how long a runtime may take to load the bundle and boot the harness, instead of [`BOOT_TIMEOUT`] (60 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_boot_timeout: Option<Duration>,
     /// Test-only: the agent's [`ExtTests`] runs each wait at this gate once they hold the
     /// permit ([`ExtTests::debug_hold`]), from the start on.
     #[cfg(feature = "test-hooks")]
@@ -590,6 +593,8 @@ impl AgentConfig {
             debug_dns_overrides: Vec::new(),
             #[cfg(feature = "test-hooks")]
             debug_ext_load_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_boot_timeout: None,
             #[cfg(feature = "test-hooks")]
             debug_ext_tests_hold: None,
             #[cfg(feature = "test-hooks")]
@@ -866,6 +871,8 @@ struct Settings {
     dns_overrides: Vec<(String, std::net::IpAddr)>,
     /// How long a version may load ([`EXT_LOAD_TIMEOUT`]; tests shorten it).
     ext_load_timeout: Duration,
+    /// How long a runtime may take to load the bundle and boot the harness ([`BOOT_TIMEOUT`]; tests shorten it).
+    boot_timeout: Duration,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
@@ -1193,6 +1200,64 @@ impl JsInputs {
     }
 }
 
+/// What [`watchdog_note`] records for a counted start.
+enum WatchdogNote {
+    /// The boot got through.
+    Booted,
+    /// The start failed for a reason that is not the generation's code.
+    NotAFault,
+}
+
+/// The boot watchdog's decision for this start ([`crate::jsbuild::BootWatchdog::begin`]): the overlay generation whose
+/// start was counted (`None`: the base alone boots, or the counting could not be done, which is logged and never stops
+/// the start). A generation that already failed twice is set aside here and an Inbox notice says so.
+async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> Option<u64> {
+    use crate::jsbuild::{Begun, BootWatchdog, GenerationStore};
+    let root = data_dir.root().to_path_buf();
+    let begun = tokio::task::spawn_blocking(move || {
+        // A directory that cannot be opened is reported by the load that follows, with its own text.
+        let store = GenerationStore::open(&root).ok()?;
+        Some(BootWatchdog::new(&root).begin(&store))
+    })
+    .await
+    .ok()??;
+    match begun {
+        Ok(Begun::Overlay(id)) => Some(id),
+        Ok(Begun::BaseOnly) => None,
+        Ok(Begun::FellBack(reason)) => {
+            log::error!(target: "pidroid::agent", "generation {} kept PiDroid from starting; booting the base", reason.generation);
+            if let Err(e) = policy.add_notice(
+                NoticeKind::SourceBootFallback,
+                json!({ "generation": reason.generation }),
+            ) {
+                log::error!(target: "pidroid::agent", "filing the notice: {e}");
+            }
+            None
+        }
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "the boot watchdog could not record this start: {e}");
+            None
+        }
+    }
+}
+
+/// Tells the boot watchdog how the start it counted ([`watchdog_begin`]) went. Nothing when none was counted.
+async fn watchdog_note(data_dir: &DataDir, counted: Option<u64>, note: WatchdogNote) {
+    let Some(id) = counted else { return };
+    let root = data_dir.root().to_path_buf();
+    let done = tokio::task::spawn_blocking(move || {
+        let dog = crate::jsbuild::BootWatchdog::new(&root);
+        match note {
+            WatchdogNote::Booted => dog.record_ok(id),
+            WatchdogNote::NotAFault => dog.forgive(id),
+        }
+    })
+    .await;
+    if let Ok(Err(e)) | Err(e) = done.map_err(std::io::Error::other) {
+        log::warn!(target: "pidroid::agent", "the boot watchdog could not record the outcome: {e}");
+    }
+}
+
 /// Loads PiDroid's JavaScript for [`Agent::start`]: installs the base (`<data>/js/base`), opens
 /// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
 /// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
@@ -1377,7 +1442,25 @@ impl Agent {
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
         // bytecode cache. After the checks above (no key, no build); a failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
-        let (js_code, derived, build_key) = load_js(js_inputs.clone(), &data_dir).await?;
+        // The boot watchdog first (Phase 7 Task 15): an overlay generation that already kept the app from starting twice
+        // in a row is set aside here, so the load below builds the base.
+        let counted = watchdog_begin(&data_dir, &policy).await;
+        let (js_code, derived, build_key) = match load_js(js_inputs.clone(), &data_dir).await {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault.
+                if matches!(
+                    e,
+                    AgentError::JsBuild {
+                        retryable: true,
+                        ..
+                    }
+                ) {
+                    watchdog_note(&data_dir, counted, WatchdogNote::NotAFault).await;
+                }
+                return Err(e);
+            }
+        };
         boot_phase("js_pipeline");
         // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
         // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
@@ -1509,6 +1592,13 @@ impl Agent {
                 let t = EXT_LOAD_TIMEOUT;
                 t
             },
+            boot_timeout: {
+                #[cfg(feature = "test-hooks")]
+                let t = cfg.debug_boot_timeout.unwrap_or(BOOT_TIMEOUT);
+                #[cfg(not(feature = "test-hooks"))]
+                let t = BOOT_TIMEOUT;
+                t
+            },
             #[cfg(feature = "test-hooks")]
             debug_lose_set_paused: std::sync::atomic::AtomicBool::new(false),
             ui_window: Arc::new(watch::Sender::new(None)),
@@ -1626,6 +1716,8 @@ impl Agent {
                 return Err(e);
             }
         };
+        // The runtime loaded the bundle, passed the interface and host checks and answered `boot`.
+        watchdog_note(&settings.data_dir, counted, WatchdogNote::Booted).await;
         // O4: the oldest staged media go at start too.
         let media = settings.media.clone();
         let _ = tokio::task::spawn_blocking(move || media.evict()).await;
@@ -3897,7 +3989,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         restart_took: None,
     };
     let rt = parts.rt.clone();
-    let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
+    let boot_timeout = settings.boot_timeout;
+    let booted = tokio::time::timeout(boot_timeout, async move {
         #[cfg(feature = "test-hooks")]
         rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)
             .await?;
@@ -3965,7 +4058,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     .await
     .unwrap_or_else(|_| {
         Err(AgentError::RestartFailed(format!(
-            "boot did not finish within {BOOT_TIMEOUT:?}"
+            "boot did not finish within {boot_timeout:?}"
         )))
     });
     match booted {

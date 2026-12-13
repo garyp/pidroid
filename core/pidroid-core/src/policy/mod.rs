@@ -114,11 +114,14 @@ pub enum NoticeKind {
     /// A source change the user approved could not be installed, or PiDroid could not start with it (Phase 7 Task 14).
     /// `{reason}`: Rust's text, ready to show.
     SourceInstallFailed,
+    /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
+    /// aside and the original code runs (Phase 7 Task 15). `{generation}`.
+    SourceBootFallback,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 16] = [
+    pub const ALL: [NoticeKind; 17] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -135,6 +138,7 @@ impl NoticeKind {
         Self::McpSignInNeeded,
         Self::DevicePermissionOff,
         Self::SourceInstallFailed,
+        Self::SourceBootFallback,
     ];
 
     /// The stored name.
@@ -156,6 +160,7 @@ impl NoticeKind {
             Self::McpSignInNeeded => "McpSignInNeeded",
             Self::DevicePermissionOff => "DevicePermissionOff",
             Self::SourceInstallFailed => "SourceInstallFailed",
+            Self::SourceBootFallback => "SourceBootFallback",
         }
     }
 

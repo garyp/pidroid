@@ -149,7 +149,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Replaces `path` with `bytes`: a temp file, synced, renamed, the directory synced.
-fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     write_synced(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
@@ -289,9 +289,17 @@ impl GenerationStore {
         ids
     }
 
-    fn active_id(&self) -> Option<u64> {
+    /// What `active` names, whether or not that generation is parked or even still there.
+    fn named_active(&self) -> Option<u64> {
         let text = std::fs::read_to_string(self.root.join(ACTIVE_FILE)).ok()?;
         text.trim().parse().ok()
+    }
+
+    /// The active generation: what `active` names, unless that generation is parked. A parked generation is never booted,
+    /// whatever `active` says (a crash between a fall-back's two steps must not bring it back).
+    fn active_id(&self) -> Option<u64> {
+        let id = self.named_active()?;
+        (!self.gen_dir(id).join(PARKED_FILE).exists()).then_some(id)
     }
 
     /// Stores `overlay` as a new generation and makes it the active one. The overlay should have
@@ -529,6 +537,10 @@ impl GenerationStore {
     /// change which generation is active; the caller activates another.
     pub fn park(&self, id: u64, reason: &str) -> io::Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.park_locked(id, reason)
+    }
+
+    fn park_locked(&self, id: u64, reason: &str) -> io::Result<()> {
         let dir = self.gen_dir(id);
         if !dir.join(META_FILE).is_file() {
             return Err(io::Error::new(
@@ -537,6 +549,27 @@ impl GenerationStore {
             ));
         }
         replace_atomic(&dir.join(PARKED_FILE), reason.as_bytes())
+    }
+
+    /// The boot watchdog's fall-back: generation `id` stops being the active one (the base alone runs) and is then parked
+    /// with `reason`. It must work on a damaged data directory, so unlike [`Self::activate`] it never reads the
+    /// generation's directory first: `active` is removed outright, and a generation whose directory is gone or half
+    /// written (nothing to mark) is just left. `active` goes first, so a crash between the steps leaves the base running,
+    /// never a parked generation active. Does nothing to `active` when it names another generation.
+    pub fn fall_back_to_base(&self, id: u64, reason: &str) -> io::Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.named_active() == Some(id) {
+            match std::fs::remove_file(self.root.join(ACTIVE_FILE)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            crate::datadir::sync_dir(&self.root)?;
+        }
+        match self.park_locked(id, reason) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
     }
 
     /// Test-only: the next `install` writes its directory and then fails, before the flip (a crash).

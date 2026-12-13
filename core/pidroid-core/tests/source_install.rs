@@ -624,3 +624,159 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
     assert_eq!(list_generations(dir.path()).len(), 1);
     within("close", agent.close()).await.unwrap();
 }
+
+/// Installs a generation (as the active one) that replaces `from` (which occurs once) with `to` in `file` of the
+/// installed base.
+fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &str) -> u64 {
+    let base = pidroid_core::jsbuild::install_base(dir).unwrap();
+    let original = std::fs::read(base.dir.join(file)).unwrap();
+    let text = String::from_utf8(original.clone()).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{file}: {from:?}");
+    let mut overlay = Overlay::default();
+    overlay.files.insert(
+        file.to_string(),
+        pidroid_core::jsbuild::OverlayEntry::Edited {
+            bytes: text.replacen(from, to, 1).into_bytes(),
+            base_hash: pidroid_core::jsbuild::overlay::hex_sha256(&original),
+        },
+    );
+    GenerationStore::open(dir)
+        .unwrap()
+        .install(
+            &overlay,
+            GenMeta {
+                base_commit: base.manifest.build_commit.clone(),
+                interface: base.manifest.interface_version,
+                created_ms: 7,
+                smoke: Default::default(),
+                snapshot_digest: "d".into(),
+                description: description.into(),
+            },
+        )
+        .unwrap()
+}
+
+/// The boot watchdog's end to end (Phase 7 Task 15): the active generation fails two starts in a row, and the third boots
+/// the base, with the generation parked and one Inbox item.
+async fn overlay_that_cannot_start_ends_on_the_base(dir: &Path, id: u64) {
+    let cfg = || {
+        let mut cfg = config(dir, "http://127.0.0.1:9", Build::Real).0;
+        cfg.debug_boot_timeout = Some(Duration::from_secs(5));
+        cfg
+    };
+    for n in 1..=2 {
+        let started = within("a start that cannot finish", Agent::start(cfg())).await;
+        assert!(started.is_err(), "start {n} must fail on this code");
+        // Counted before the boot began, and nothing is set aside yet.
+        assert_eq!(active(dir), Some(id), "start {n}");
+        assert_eq!(list_generations(dir)[0].parked, None, "start {n}");
+    }
+    let agent = restart(dir, cfg).await;
+    assert_eq!(active(dir), None);
+    let list = list_generations(dir);
+    assert_eq!(list.len(), 1);
+    let parked = list[0].parked.clone().expect("parked");
+    assert!(parked.contains("kept PiDroid from starting"), "{parked}");
+    let notices = agent.notices().unwrap();
+    let fallback: Vec<_> = notices
+        .iter()
+        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceBootFallback)
+        .collect();
+    assert_eq!(fallback.len(), 1, "{notices:?}");
+    assert_eq!(fallback[0].detail, json!({ "generation": id }));
+    // The parked generation cannot be turned on again.
+    assert!(matches!(
+        pidroid_core::jsbuild::set_generation_offline(dir, Some(id)),
+        Err(pidroid_core::jsbuild::InstallError::Parked)
+    ));
+    within("close", agent.close()).await.unwrap();
+    // The next start is the base's, with no second notice.
+    let agent = restart(dir, cfg).await;
+    assert_eq!(agent.notices().unwrap().len(), notices.len());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// An overlay whose entry loops forever at load: the build's own description of itself spends the CPU budget, which is
+/// the code's fault (not "try again"), so each start counts.
+#[tokio::test]
+async fn looping_module_overlay_ends_on_the_base_with_an_inbox_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\nfor (;;) {{}}\n"),
+        "loops at load",
+    );
+    overlay_that_cannot_start_ends_on_the_base(dir.path(), id).await;
+}
+
+/// An overlay that builds and describes itself but whose `boot` never returns: the start ends at the boot timeout.
+#[tokio::test]
+async fn overlay_whose_boot_never_returns_ends_on_the_base_with_an_inbox_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let head = "export async function boot(cfg: BootConfig): Promise<string | null> {";
+    let id = install_overlay(
+        dir.path(),
+        "src/harness-adapter.ts",
+        head,
+        &format!("{head}\n  for (;;) {{}}"),
+        "boot never returns",
+    );
+    overlay_that_cannot_start_ends_on_the_base(dir.path(), id).await;
+}
+
+/// A start that fails because the build could not be made (a converter that does not answer) is not the code's fault: it
+/// does not count, however many times it happens, and the generation stays.
+#[tokio::test]
+async fn retryable_build_failures_do_not_count_toward_parking() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\n// harmless\n"),
+        "a comment",
+    );
+    let converter = Arc::new(BaseConverter::failing_first(3));
+    let cfg = || {
+        let mut cfg = test_config(dir.path(), "http://127.0.0.1:9");
+        cfg.debug_js_pipeline = Some((
+            converter.clone(),
+            Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
+        ));
+        cfg
+    };
+    for n in 1..=3 {
+        let Err(AgentError::JsBuild { retryable, .. }) =
+            within("a start that cannot build", Agent::start(cfg())).await
+        else {
+            panic!("start {n} must fail to build");
+        };
+        assert!(retryable, "start {n}");
+    }
+    assert_eq!(active(dir.path()), Some(id));
+    assert_eq!(list_generations(dir.path())[0].parked, None);
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(active(dir.path()), Some(id));
+    assert!(agent
+        .notices()
+        .unwrap()
+        .iter()
+        .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
+    within("close", agent.close()).await.unwrap();
+}

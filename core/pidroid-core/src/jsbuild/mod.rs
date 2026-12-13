@@ -16,6 +16,7 @@ pub mod proposal;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;
+pub mod watchdog;
 
 /// How long one bundle may take (30 s): [`pidroid_convert_wire::BUNDLE_DEADLINE`]. Build through
 /// [`crate::convert::Converter::bundle`], which runs Rolldown in the converter, never here.
@@ -44,3 +45,4 @@ pub use source::{
     install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
     JS_DATA_VERSION, QUICKJS_VERSION,
 };
+pub use watchdog::{Begun, BootWatchdog, ParkReason, MAX_FAILED_BOOTS};

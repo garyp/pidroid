@@ -188,6 +188,19 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
                 .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
         ),
+        // The generation number is Rust's own (the watchdog stored it).
+        NoticeKind::SourceBootFallback => (
+            "PiDroid went back to its original code".into(),
+            match n.detail["generation"].as_u64() {
+                Some(g) => format!(
+                    "Your PiDroid code edit (generation {g}) kept the app from starting, so PiDroid is running the \
+                     original code. You can look at it in Settings."
+                ),
+                None => "A PiDroid code edit kept the app from starting, so PiDroid is running the original \
+                         code. You can look at it in Settings."
+                    .into(),
+            },
+        ),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -769,6 +782,19 @@ mod tests {
             kind,
             detail,
         }
+    }
+
+    #[test]
+    fn source_boot_fallback_text() {
+        let (title, body) = notice_text(&notice(
+            NoticeKind::SourceBootFallback,
+            json!({"generation": 3}),
+        ));
+        assert_eq!(title, "PiDroid went back to its original code");
+        assert_eq!(
+            body,
+            "Your PiDroid code edit (generation 3) kept the app from starting, so PiDroid is running the original code. You can look at it in Settings."
+        );
     }
 
     #[test]
