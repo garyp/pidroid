@@ -298,3 +298,36 @@ test("token_never_appears_in_any_tool_result", async () => {
   }
   for (const t of [...texts, ...hostArgs]) assert.ok(!t.includes(FAKE_TOKEN), t);
 });
+
+test("a_pulls_failure_names_the_orphan_branch", async () => {
+  const failures = [
+    () => [422, { message: "No commits between main and pidroid/edit-4-1" }],
+    () => [502, {}],
+    () => {
+      throw new Error("Network: connection reset");
+    },
+  ];
+  for (const f of failures) {
+    await withNet(okRoutes({ [`POST ${REPO}/pulls`]: f }), exported(), async ({ net }) => {
+      const r = await run({ title: "t" });
+      assert.ok(r.isError);
+      const branch = net.sent.find(s => s.path.endsWith("/git/refs")).body.ref.replace("refs/heads/", "");
+      assert.ok(r.text.endsWith(`Branch \`${branch}\` was created on garyp/pidroid and has no pull request; open one from it or delete it.`), r.text);
+    });
+  }
+  // A failure before the ref says nothing about a branch.
+  await withNet(okRoutes({ [`POST ${REPO}/git/refs`]: () => [422, { message: "x" }] }), exported(), async () => {
+    assert.ok(!(await run({ title: "t" })).text.includes("Branch"));
+  });
+});
+
+test("the_pr_body_is_capped_however_long_the_smoke_details_are", async () => {
+  const smoke = Array.from({ length: 40 }, (_, i) => ({ name: `step${i}`, passed: false, detail: "d".repeat(5000) }));
+  await withNet(okRoutes(), exported({ smoke }), async ({ net }) => {
+    await run({ title: "t", body: "b".repeat(100_000) });
+    const body = net.sent.find(s => s.path.endsWith("/pulls")).body.body;
+    assert.ok(body.length < 65_536, String(body.length));
+    assert.ok(!body.includes("d".repeat(301)));
+    assert.match(body, /step39: failed \(d{300}…\)/);
+  });
+});

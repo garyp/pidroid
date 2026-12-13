@@ -28,6 +28,9 @@ const MAX_TITLE_CHARS = 200;
 /** The most of a GitHub response read; every answer this tool needs is far smaller. */
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_ERROR_CHARS = 500;
+/** Each smoke step's detail in the PR body, and the author's own text: GitHub refuses a body over 65,536 characters, after the branch exists. */
+const MAX_DETAIL_CHARS = 300;
+const MAX_AUTHOR_CHARS = 20_000;
 
 type ExportedFile = { path: string; content: string | null };
 type SmokeStep = { name: string; passed: boolean; detail?: string };
@@ -138,9 +141,9 @@ function unusableCommit(commit: string): string | undefined {
 
 /** The pull request body: the author's words, then where the change came from. */
 function bodyOf(text: string | undefined, e: Exported): string {
-  const smoke = e.smoke.length === 0 ? ["- (none recorded)"] : e.smoke.map(s => `- ${s.name}: ${s.passed ? "passed" : "failed"}${s.detail ? ` (${s.detail})` : ""}`);
+  const smoke = e.smoke.length === 0 ? ["- (none recorded)"] : e.smoke.map(s => `- ${s.name}: ${s.passed ? "passed" : "failed"}${s.detail ? ` (${cut(s.detail, MAX_DETAIL_CHARS)})` : ""}`);
   return [
-    ...(text === undefined || text.trim() === "" ? [] : [text.trim(), ""]),
+    ...(text === undefined || text.trim() === "" ? [] : [cut(text.trim(), MAX_AUTHOR_CHARS), ""]),
     "---",
     "Opened by PiDroid from edits made on the phone.",
     "",
@@ -206,7 +209,15 @@ const openTool = defineTool({
       const commit = await ok(context, "POST", `/repos/${REPO}/git/commits`, { message: title, tree: tree.sha, parents: [e.baseCommit] });
       const branch = `pidroid/edit-${e.generation}-${Date.now()}`;
       await ok(context, "POST", `/repos/${REPO}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
-      const pr = await ok(context, "POST", `/repos/${REPO}/pulls`, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
+      let pr: any;
+      try {
+        pr = await ok(context, "POST", `/repos/${REPO}/pulls`, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
+      } catch (err) {
+        if (context.abortSignal?.aborted) throw err;
+        // The branch exists now: say so, or neither the user nor the agent can clean it up, and a retry makes another.
+        const why = err instanceof Error ? err.message : String(err);
+        throw new Refused(`${why} Branch \`${branch}\` was created on ${REPO} and has no pull request; open one from it or delete it.`);
+      }
       const url = String(pr.html_url);
       return {
         output: [{ type: "text", text: `Opened ${url} from branch ${branch}: generation ${e.generation}, ${e.files.length} file${e.files.length === 1 ? "" : "s"}.` }],
