@@ -1283,6 +1283,47 @@ async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStar
     }
 }
 
+/// Reconciles the active overlay generation with the installed base ([`crate::jsbuild::reconcile_on_start`]) and files the
+/// one Inbox item it owes, if any. Nothing here fails the start: a reconciliation that cannot finish leaves the old
+/// generation active, and the load that follows reports what is wrong with it (the next start tries again).
+async fn reconcile_after_update(
+    data_dir: &DataDir,
+    evaluator: Arc<crate::jsbuild::CandidateEnv>,
+    policy: &PolicyStore,
+) {
+    let root = data_dir.root().to_path_buf();
+    let report = match crate::jsbuild::reconcile_on_start(
+        &root,
+        evaluator,
+        Arc::new(crate::broker::SystemClock),
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reconciling PiDroid's code edits with the update: {e}");
+            return;
+        }
+    };
+    let Some(report) = report.filter(|r| r.notice_needed()) else {
+        return;
+    };
+    let detail = json!({
+        "files": report.notice_paths(),
+        "count": report.parked.len(),
+        "reason": report.whole,
+    });
+    match policy.add_notice(NoticeKind::SourceEditsParked, detail) {
+        Ok(_) => {
+            // Filed: the record that it was owed goes. A cut between the two files it again, once more.
+            let at = root.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::jsbuild::clear_notice_record(&at)).await;
+        }
+        Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
+    }
+}
+
 /// Loads PiDroid's JavaScript for [`Agent::start`]: installs the base (`<data>/js/base`), opens
 /// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
 /// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
@@ -1471,6 +1512,9 @@ impl Agent {
         // in a row is set aside here, so the load below builds the base.
         // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
         // any other way out of this function takes the count back when `counted` drops.
+        // After an APK update the overlay is reconciled with the new base first (Phase 7 Task 16): what no longer fits is
+        // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
+        reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
         let mut counted = watchdog_begin(&data_dir, &policy).await;
         let (js_code, derived, build_key) = match load_js(js_inputs.clone(), &data_dir).await {
             Ok(loaded) => loaded,

@@ -13,6 +13,7 @@ pub mod pipeline;
 #[cfg(all(feature = "convert-child", feature = "in-process-runtime"))]
 pub mod prefill;
 pub mod proposal;
+pub mod reconcile;
 pub mod source;
 #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
 pub mod test_support;
@@ -41,6 +42,10 @@ pub use pipeline::{
     JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError, RuntimeCompiler,
 };
 pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
+pub use reconcile::{
+    clear_notice_record, reconcile, reconcile_on_start, reconcile_with, Evaluate, Outcome,
+    ParkedFile, ReconcileEnv, Reconciled, StartReport,
+};
 pub use source::{
     install_base, open_js_dir, BaseManifest, BaseTree, JsDirError, BASE_SHA256, BASE_TGZ,
     JS_DATA_VERSION, QUICKJS_VERSION,

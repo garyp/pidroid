@@ -574,7 +574,8 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
     let dir = tempfile::tempdir().unwrap();
     let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
     {
-        // An overlay that does not apply to this base: it edits a file whose content is not the one it was made from.
+        // A generation that cannot be read (a damaged index). One that merely does not fit the base is reconciled at
+        // the start (Task 16) and never reaches a failed boot.
         let mut overlay = Overlay::default();
         overlay.files.insert(
             HOST.to_string(),
@@ -593,15 +594,16 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
                     created_ms: 7,
                     smoke: Default::default(),
                     snapshot_digest: "d".into(),
-                    description: "does not fit".into(),
+                    description: "damaged".into(),
                 },
             )
             .unwrap();
+        std::fs::write(dir.path().join("js/overlay/1/index.json"), b"not json").unwrap();
     }
     let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
     let Err(AgentError::JsBuild { message, retryable }) = within("boot", Agent::start(cfg())).await
     else {
-        panic!("the boot must fail on a generation that does not apply");
+        panic!("the boot must fail on a generation that cannot be read");
     };
     assert!(!retryable);
     assert!(
@@ -622,6 +624,61 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
     assert_eq!(agent.debug_boots(), 1);
     // The generation is kept, not parked: only the original code was chosen.
     assert_eq!(list_generations(dir.path()).len(), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// An overlay that no longer fits the installed base (what an APK update leaves): the start reconciles it before the
+/// watchdog sees it. The base boots, the edit stays readable for the agent, one Inbox item says so, no boot is counted and
+/// no watchdog notice is filed; the next start files nothing more.
+#[tokio::test]
+async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let mut overlay = Overlay::default();
+    overlay.files.insert(
+        HOST.to_string(),
+        pidroid_core::jsbuild::OverlayEntry::Edited {
+            bytes: b"export {};\n".to_vec(),
+            // The base file this edit was made against is not the installed one.
+            base_hash: "0".repeat(64),
+        },
+    );
+    GenerationStore::open(dir.path())
+        .unwrap()
+        .install(
+            &overlay,
+            GenMeta {
+                base_commit: "an-older-build".into(),
+                interface: base.manifest.interface_version,
+                created_ms: 7,
+                smoke: Default::default(),
+                snapshot_digest: "d".into(),
+                description: "old edit".into(),
+            },
+        )
+        .unwrap();
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(agent.debug_boots(), 1);
+    assert_eq!(active(dir.path()), None, "the base boots");
+    let parked = dir.path().join("vfs/workspace/src-parked").join(HOST);
+    assert_eq!(std::fs::read(parked).unwrap(), b"export {};\n");
+    let notices = agent.notices().unwrap();
+    let parked_notices = notices
+        .iter()
+        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceEditsParked)
+        .count();
+    assert_eq!(parked_notices, 1, "{notices:?}");
+    assert!(notices
+        .iter()
+        .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
+    assert!(!dir.path().join("js/overlay/reconcile-notice.json").exists());
+    let list = list_generations(dir.path());
+    assert_eq!(list.len(), 1);
+    assert!(list[0].parked.is_some());
+    within("close", agent.close()).await.unwrap();
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(agent.notices().unwrap().len(), notices.len());
     within("close", agent.close()).await.unwrap();
 }
 

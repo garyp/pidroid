@@ -117,11 +117,15 @@ pub enum NoticeKind {
     /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
     /// aside and the original code runs (Phase 7 Task 15). `{generation}`.
     SourceBootFallback,
+    /// An APK update brought a new version of PiDroid's code, and some of the user's code edits no longer fit it, so they were
+    /// set aside (Phase 7 Task 16). `{files, count, whole, reason}`: the parked paths (capped), how many, whether the whole
+    /// overlay was set aside, and why.
+    SourceEditsParked,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 17] = [
+    pub const ALL: [NoticeKind; 18] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -139,6 +143,7 @@ impl NoticeKind {
         Self::DevicePermissionOff,
         Self::SourceInstallFailed,
         Self::SourceBootFallback,
+        Self::SourceEditsParked,
     ];
 
     /// The stored name.
@@ -161,6 +166,7 @@ impl NoticeKind {
             Self::DevicePermissionOff => "DevicePermissionOff",
             Self::SourceInstallFailed => "SourceInstallFailed",
             Self::SourceBootFallback => "SourceBootFallback",
+            Self::SourceEditsParked => "SourceEditsParked",
         }
     }
 
@@ -604,7 +610,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 16);
+        assert_eq!(NoticeKind::ALL.len(), 18);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }
