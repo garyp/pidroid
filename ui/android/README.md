@@ -164,7 +164,11 @@ cd ui/android
   `base.tar.gz`, not a bundle), prefills the bytecode cache on the host (`pidroid-prefill`, which
   builds that base as the phone does and writes `runtime-js/dist/base-cache`, packed into the same
   archive; the phone seeds it into its cache so a fresh install's first boot is a hit) and then
-  runs `cargo ndk ... build --release -p pidroid-core` from `core/`:
+  runs `cargo ndk ... build --release -p pidroid-core` from `core/`. On the phone, Rolldown runs
+  in the isolated converter process (`libpidroid_convert.so`) and bundles the base plus the active
+  overlay of edits; the runtime child compiles the result to QuickJS bytecode and the core caches it
+  (`runtime-js/src/derived.ts` describes the registry that Rust reads from each build). The prefill
+  step runs that same build on the host so the first start is a cache hit. Notes on the cargo step:
   - from `core/`, so `core/.cargo/config.toml` applies (SQLite without `load_extension`);
     cargo-ndk 4.1.2 ignores `--manifest-path`;
   - `LIBCLANG_PATH` and the `BINDGEN_EXTRA_CLANG_ARGS_<triple>` variables are set for rquickjs's

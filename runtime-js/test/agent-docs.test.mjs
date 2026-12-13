@@ -245,3 +245,29 @@ test("codemode_doc_names_providers", () => {
     }
   }
 });
+
+// Phase 7 Task 19: the own-code page is listed in the README, and the tools it names are real. The source of truth for
+// tool names is the registry the build derives (`describeDerived().builtins`, src/derived.ts), the same one Rust reads.
+test("own_code_doc_listed_and_names_real_tools", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("(docs/own-code.md)"), "README links docs/own-code.md");
+  const page = fs.readFileSync("agent-docs/docs/own-code.md", "utf8");
+  assert.ok(page.startsWith("# Editing PiDroid's own code\n"));
+  const tools = new Set(Object.values(describeDerived().builtins).flat());
+  const named = new Set([...page.matchAll(/`(edit_source|propose_source_change|open_pull_request)`/g)].map(m => m[1]));
+  assert.deepEqual([...named].sort(), ["edit_source", "open_pull_request", "propose_source_change"]);
+  for (const name of named) assert.ok(tools.has(name), `${name} is not a built-in tool`);
+  for (const text of [
+    "Applies when the agent is idle",
+    "/workspace/src-drafts/",
+    "/workspace/src-parked/<build commit>/",
+    "Settings → PiDroid's own code",
+    "Settings → Secrets",
+    "garyp/pidroid",
+    "cannot be turned on again from Settings",
+  ]) {
+    assert.ok(page.includes(text), text);
+  }
+  // The README tells the agent about the flow in the words the tools use.
+  for (const name of ["edit_source", "propose_source_change", "open_pull_request"]) assert.ok(readme.includes(`\`${name}\``), name);
+});
