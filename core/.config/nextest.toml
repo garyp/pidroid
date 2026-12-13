@@ -19,6 +19,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # (A count of ticks within a window, as in app::tick_reapplies_while_active, is a wall-clock assert.)
 # (egress::fetch_abort_cancels_card_unless_closing waits 10 s for a cancel that takes 0.3 s alone,
 # but the egress binary's tests run about 30 times slower under full-suite load: it takes every CPU.)
+# (ext_tests::slow_transpile_is_converter_failed fits two 1.5 s preparations in a 4 s limit; under load the
+# preparing step overran the limit on both tries.)
 # To add a test with a wall-clock assert (`elapsed()`, `Instant`, a `< Duration` check): if its
 # binary is not in the first filter, add `binary(=name)` there; if its bound is about 1.5 s or less,
 # add `(binary(=name) & test(=test_name))` to the second. Find candidates with:
@@ -47,6 +49,7 @@ filter = '''
   | (binary(=attachments) & test(=hostile_images_bounded))
   | (binary(=app) & test(=tick_reapplies_while_active))
   | (binary(=egress) & test(=fetch_abort_cancels_card_unless_closing))
+  | (binary(=ext_tests) & test(=slow_transpile_is_converter_failed))
   | (binary(=adversarial_spend) & (test(=async_runaway_ui_answers_while_start_stalls)
       | test(=async_runaway_ui_answers_while_a_turn_waits)))
 '''
