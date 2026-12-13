@@ -94,19 +94,33 @@ impl BaseTree {
     /// archive unpacked again (the app holds the base, so nothing the user has is lost), then the files are checked
     /// again. A mismatch that remains, a base that is not this build's, or a repair that fails is `InvalidData`.
     pub fn load_tree_verified(&self) -> io::Result<pidroid_bundle::Tree> {
-        match self.read_verified() {
-            Err(e) if e.kind() == io::ErrorKind::InvalidData && self.is_embedded() => {
-                log::warn!(target: "pidroid::jsbuild", "{e}; reinstalling the base from the app");
-                self.reinstall().map_err(|r| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("{e} It could not be reinstalled ({r})."),
-                    )
-                })?;
-                self.read_verified()
-            }
-            r => r,
+        let first = match self.read_verified() {
+            Ok(tree) => return Ok(tree),
+            Err(e) => e,
+        };
+        // Whatever went wrong may be another thread's repair swapping the base out (a missing file, a half-written
+        // one): wait for it, then look again. Repairs and `install_base` take this lock, so one runs at a time and
+        // a second caller finds the first one's result instead of unpacking over it.
+        let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let e = match self.read_verified() {
+            Ok(tree) => return Ok(tree),
+            Err(e) => e,
+        };
+        if e.kind() != io::ErrorKind::InvalidData || !self.is_embedded() {
+            return Err(if first.kind() == io::ErrorKind::InvalidData {
+                first
+            } else {
+                e
+            });
         }
+        log::warn!(target: "pidroid::jsbuild", "{e}; reinstalling the base from the app");
+        self.reinstall().map_err(|r| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{e} It could not be reinstalled ({r})."),
+            )
+        })?;
+        self.read_verified()
     }
 
     /// Whether the installed base is the one this build embeds (its stamp is [`BASE_SHA256`]).
@@ -115,15 +129,17 @@ impl BaseTree {
             .is_ok_and(|s| s == BASE_SHA256)
     }
 
-    /// Unpacks [`BASE_TGZ`] over `self.dir` again (`<root>/js/base`).
+    /// Unpacks [`BASE_TGZ`] over `self.dir` again (`<root>/js/base`). The caller holds [`BASE_LOCK`].
     fn reinstall(&self) -> io::Result<()> {
         let root = self
             .dir
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| io::Error::other("the base is not under a data directory"))?;
+        #[cfg(test)]
+        REPAIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         std::fs::remove_file(self.dir.join(crate::resources::STAMP))?;
-        install_base(root).map(|_| ())
+        install_base_from(root, BASE_TGZ, BASE_SHA256).map(|_| ())
     }
 
     fn read_verified(&self) -> io::Result<pidroid_bundle::Tree> {
@@ -231,8 +247,18 @@ pub fn open_js_dir(root: &Path) -> Result<PathBuf, JsDirError> {
 /// Unpacks [`BASE_TGZ`] into `<root>/js/base` unless its stamp already holds [`BASE_SHA256`]
 /// (opening `<root>/js` first, so older JS data is refused), and reads its manifest.
 pub fn install_base(root: &Path) -> io::Result<BaseTree> {
+    let _installing = BASE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     install_base_from(root, BASE_TGZ, BASE_SHA256)
 }
+
+/// Held while the base directory is unpacked or swapped (`install_archive` works in fixed `base.tmp` and `base.old`
+/// names): by [`install_base`] and by the repair in [`BaseTree::load_tree_verified`]. A reader that finds the base
+/// unreadable waits on it too.
+static BASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How many times a damaged base was reinstalled by [`BaseTree::load_tree_verified`] in this process.
+#[cfg(test)]
+static REPAIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn install_base_from(root: &Path, archive: &[u8], sha256: &str) -> io::Result<BaseTree> {
     let js = open_js_dir(root).map_err(|e| match e {
@@ -369,6 +395,37 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains(first.as_str()), "{err}");
         assert_eq!(std::fs::read(&file).unwrap(), b"tampered");
+    }
+
+    #[test]
+    fn concurrent_repairs_of_a_damaged_base_reinstall_it_once() {
+        let root = tempfile::tempdir().unwrap();
+        let base = install_base(root.path()).unwrap();
+        let tree = base.load_tree_verified().unwrap();
+        let (first, _) = base.manifest.files.iter().next().unwrap();
+        std::fs::write(base.dir.join(first), b"damaged").unwrap();
+        let before = REPAIRS.load(std::sync::atomic::Ordering::SeqCst);
+        let gate = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    s.spawn(|| {
+                        gate.wait();
+                        base.load_tree_verified()
+                    })
+                })
+                .collect();
+            for h in handles {
+                assert_eq!(h.join().unwrap().unwrap(), tree);
+            }
+        });
+        assert_eq!(
+            REPAIRS.load(std::sync::atomic::Ordering::SeqCst) - before,
+            1
+        );
+        assert!(
+            !root.path().join("js/base.tmp").exists() && !root.path().join("js/base.old").exists()
+        );
     }
 
     /// The same vector is asserted in `scripts/base-archive.test.mjs`: the Rust and JS tree hashes must agree.
