@@ -879,6 +879,9 @@ struct Settings {
     /// Whether the latest [`boot_parts`] got as far as handing the runtime the bundle's code (the boot watchdog counts a
     /// failed start only then).
     code_started: std::sync::atomic::AtomicBool,
+    /// The last boot failed because the runtime refused the bytecode itself (loading it), not because it could not start
+    /// ([`Agent::start`]'s drop of a cached base build keys on this).
+    code_refused: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
@@ -1711,6 +1714,7 @@ impl Agent {
                 t
             },
             code_started: std::sync::atomic::AtomicBool::new(false),
+            code_refused: std::sync::atomic::AtomicBool::new(false),
             boot_timeout: {
                 #[cfg(feature = "test-hooks")]
                 let t = cfg.debug_boot_timeout.unwrap_or(BOOT_TIMEOUT);
@@ -1832,12 +1836,10 @@ impl Agent {
         // A cached base build that this phone's runtime refused or crashed on (the APK's own cache is compiled on another
         // machine, for another CPU) is dropped, and the start tries once more with a build made here.
         if let (Err(e), true) = (&first, cached_base) {
-            // The runtime refused the code (it checks the bytecode as it is sent, before the boot counts as started), or
-            // had it and failed to boot or crashed.
-            if matches!(e, AgentError::Runtime(_))
-                || settings
-                    .code_started
-                    .load(std::sync::atomic::Ordering::SeqCst)
+            // Only when the runtime refused the bytecode itself (a spawn or handshake failure says nothing about it).
+            if settings
+                .code_refused
+                .load(std::sync::atomic::Ordering::SeqCst)
             {
                 log::error!(
                     target: "pidroid::jsbuild",
@@ -3939,6 +3941,9 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings
         .code_started
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    settings
+        .code_refused
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "test-hooks")]
     settings
         .boots
@@ -4162,10 +4167,15 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let chunks_in_core = factory.chunks_in_core();
+    let refused = || {
+        settings
+            .code_refused
+            .store(true, std::sync::atomic::Ordering::SeqCst)
+    };
     // Without an in-process engine (the release library) every runtime is a child process.
     #[cfg(feature = "in-process-runtime")]
     let modules = Arc::new(if chunks_in_core {
-        AgentChunks::with_bundle(ExtModules::new(), &code)?
+        AgentChunks::with_bundle(ExtModules::new(), &code).inspect_err(|_| refused())?
     } else {
         AgentChunks::new(ExtModules::new(), code.chunk_names())
     });
@@ -4189,6 +4199,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     };
     let rt = parts.rt.clone();
     let boot_timeout = settings.boot_timeout;
+    let refused_flag = &settings.code_refused;
     settings
         .code_started
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4200,11 +4211,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             // The chunks first, kept by the child for the entry's imports; then the entry, which
             // it evaluates.
             for (name, bytes) in &code.chunks {
-                rt.load_bytecode(name, bytes.clone(), Trust::Bundled).await?;
+                rt.load_bytecode(name, bytes.clone(), Trust::Bundled)
+                    .await
+                    .inspect_err(|_| refused_flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
             }
         }
         rt.load_bytecode(MODULE, code.entry.clone(), Trust::Bundled)
-            .await?;
+            .await
+            .inspect_err(|_| refused_flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
         boot_phase("load");
         // The JavaScript must speak the core's interface (this refuses an edited overlay built for
         // another one) before anything else of it runs.
