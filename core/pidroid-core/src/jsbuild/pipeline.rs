@@ -277,6 +277,8 @@ pub struct Loaded {
     /// What the build derived (the registry, import map, tool views, skills): from the cache entry on a hit, computed
     /// from the build's own `describeDerived()` and the tree on a miss.
     pub derived: Arc<Derived>,
+    /// The build was read from the bytecode cache, not made now.
+    pub from_cache: bool,
 }
 
 /// A chunk name as the build writes one: `chunks/<file>.mjs`, the file made of letters, digits,
@@ -407,6 +409,7 @@ async fn load_with(
             chunks,
             key,
             derived: Arc::new(derived),
+            from_cache: true,
         });
     }
 
@@ -450,6 +453,7 @@ async fn load_with(
         chunks: compiled,
         key,
         derived: Arc::new(derived),
+        from_cache: false,
     };
 
     let cache = env.cache.clone();

@@ -596,6 +596,48 @@ async fn an_in_app_switch_leaves_the_first_build_status_alone() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// A cached base build that the runtime refuses (the APK's own cache is compiled on another machine) is dropped, and the
+/// start builds it here once (final review I5): the start succeeds, and the cache holds a build the runtime accepts.
+#[tokio::test]
+async fn a_cached_base_build_the_runtime_refuses_is_dropped_and_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base);
+    let (c, _) = cfg();
+    within("first start", Agent::start(c))
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    // The one cache entry, now with bytecode no runtime can load (and an index that vouches for it).
+    let cache = dir.path().join("js/cache");
+    let entries: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().len() == 64 && e.path().is_dir())
+        .collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entry_dir = entries[0].path();
+    let garbage = b"not bytecode".to_vec();
+    std::fs::write(entry_dir.join("entry.qbc"), &garbage).unwrap();
+    let mut index: Value =
+        serde_json::from_slice(&std::fs::read(entry_dir.join("index.json")).unwrap()).unwrap();
+    index["entry_sha256"] = json!(pidroid_core::jsbuild::overlay::hex_sha256(&garbage));
+    std::fs::write(
+        entry_dir.join("index.json"),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+
+    let (c, converter) = cfg();
+    let agent = within("second start", Agent::start(c)).await.unwrap();
+    // Two runtimes were tried; the second ran a build made here, once.
+    assert_eq!(agent.debug_boots(), 2);
+    assert_eq!(converter.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_ne!(std::fs::read(entry_dir.join("entry.qbc")).unwrap(), garbage);
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Settings reaches the rollback with no agent running (a boot that failed, a paused app): only the disk changes.
 #[tokio::test]
 async fn rollback_is_reachable_with_the_agent_down() {

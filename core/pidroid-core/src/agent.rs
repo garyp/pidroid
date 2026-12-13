@@ -1331,11 +1331,13 @@ async fn reconcile_after_update(
 /// Loads PiDroid's JavaScript for [`Agent::start`]: installs the base (`<data>/js/base`), opens
 /// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
 /// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
-/// [`AgentError::JsBuild`] with the user's text, also shown as the status's `Failed`.
+/// [`AgentError::JsBuild`] with the user's text, also shown as the status's `Failed`. The last of the result says whether
+/// the build is the base's, read from the bytecode cache (the one that came with the APK, compiled on another machine,
+/// may be one this phone's runtime refuses: [`Agent::start`] then drops it and builds once).
 async fn load_js(
     cfg: JsInputs,
     data_dir: &DataDir,
-) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String), AgentError> {
+) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String, bool), AgentError> {
     use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv};
     let status = cfg.status.clone();
     let fail = |message: String, retryable: bool| {
@@ -1379,6 +1381,7 @@ async fn load_js(
     .map_err(|e| fail(format!("preparing PiDroid's JavaScript failed: {e}"), true))?
     .map_err(io_failure)?;
     let quickjs = base.manifest.quickjs.clone();
+    let base_alone = overlay.is_none();
     let (converter, compiler) = cfg.pipeline();
     let env = PipelineEnv {
         converter,
@@ -1412,6 +1415,7 @@ async fn load_js(
             Arc::new(BundleCode::new(loaded.entry, loaded.chunks)),
             loaded.derived,
             loaded.key.dir_name(),
+            loaded.from_cache && base_alone,
         )),
         // `load` already set the status.
         Err(e) => Err(AgentError::JsBuild {
@@ -1557,23 +1561,24 @@ impl Agent {
         // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
         reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
         let mut counted = watchdog_begin(&data_dir, &policy).await;
-        let (js_code, derived, build_key) = match load_js(js_inputs.clone(), &data_dir).await {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault;
-                // any other failure of the load is the code's (it did not build, compile or describe).
-                if !matches!(
-                    e,
-                    AgentError::JsBuild {
-                        retryable: true,
-                        ..
+        let (js_code, derived, build_key, cached_base) =
+            match load_js(js_inputs.clone(), &data_dir).await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault;
+                    // any other failure of the load is the code's (it did not build, compile or describe).
+                    if !matches!(
+                        e,
+                        AgentError::JsBuild {
+                            retryable: true,
+                            ..
+                        }
+                    ) {
+                        counted.keep();
                     }
-                ) {
-                    counted.keep();
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
         boot_phase("js_pipeline");
         // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
         // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
@@ -1823,7 +1828,40 @@ impl Agent {
             boots: std::sync::atomic::AtomicU32::new(0),
         };
         boot_phase("stores");
-        let parts = match build_parts(&settings, 0, &[]).await {
+        let mut first = build_parts(&settings, 0, &[]).await;
+        // A cached base build that this phone's runtime refused or crashed on (the APK's own cache is compiled on another
+        // machine, for another CPU) is dropped, and the start tries once more with a build made here.
+        if let (Err(e), true) = (&first, cached_base) {
+            // The runtime refused the code (it checks the bytecode as it is sent, before the boot counts as started), or
+            // had it and failed to boot or crashed.
+            if matches!(e, AgentError::Runtime(_))
+                || settings
+                    .code_started
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                log::error!(
+                    target: "pidroid::jsbuild",
+                    "the runtime failed on the cached base build {build_key} ({e}); it is dropped and built again"
+                );
+                let dir = settings
+                    .data_dir
+                    .root()
+                    .join("js")
+                    .join("cache")
+                    .join(&build_key);
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+                if let Ok((code, derived, key, _)) =
+                    load_js(js_inputs.clone(), &settings.data_dir).await
+                {
+                    *settings.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    settings.tests.set_bundle(code);
+                    crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+                    install_build_skills(&settings.data_dir, &derived, &key, skip_sync).await;
+                    first = build_parts(&settings, 0, &[]).await;
+                }
+            }
+        }
+        let parts = match first {
             Ok(p) => p,
             Err(e) => {
                 // Failing before the runtime was handed the code (it did not spawn) is not the code's fault.
@@ -3623,7 +3661,7 @@ impl crate::jsbuild::InstallHost for AgentHost {
         // that screen is for a start that has no app to show yet, and covers the running app otherwise.
         let mut inputs = s.js_inputs.clone();
         inputs.status = Default::default();
-        let (code, derived, key) = load_js(inputs, &s.data_dir).await.map_err(|e| match e {
+        let (code, derived, key, _) = load_js(inputs, &s.data_dir).await.map_err(|e| match e {
             AgentError::JsBuild { message, retryable } => RestartFailure {
                 reason: message,
                 retryable,
