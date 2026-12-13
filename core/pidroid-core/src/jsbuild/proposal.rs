@@ -123,6 +123,9 @@ pub struct Approved {
     pub report: CandidateReport,
 }
 
+/// What `source_propose` says while the user's approval of an earlier change waits to be installed.
+pub const APPROVAL_WAITING: &str = "An earlier change was approved by the user and is waiting to be installed (it installs when the agent is idle), so no new change can be proposed yet. Wait for it to be installed, then read the files again with edit_source and propose again.";
+
 /// Why [`SourceProposals::answer`] did not record the answer. The text is the user's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AnswerError {
@@ -175,16 +178,21 @@ impl SourceProposals {
 
     /// Stages `s`, replacing everything of an earlier proposal (its card, its answer). Returns the ticket
     /// [`Self::publish`] and [`Self::abandon`] take.
-    pub fn stage(&self, s: StagedSource) -> u64 {
+    ///
+    /// Refused while an approved change waits for its install ([`Self::take_approved`]): the user's approval is
+    /// never dropped by a later proposal, so the agent waits for the install first.
+    pub fn stage(&self, s: StagedSource) -> Result<u64, String> {
         let mut slot = self.lock();
+        if slot.approved.is_some() {
+            return Err(APPROVAL_WAITING.into());
+        }
         slot.seq += 1;
         slot.staged = Some(s);
         slot.pending = None;
-        slot.approved = None;
         let seq = slot.seq;
         drop(slot);
         self.changed();
-        seq
+        Ok(seq)
     }
 
     pub fn current(&self) -> Option<StagedSource> {
@@ -777,7 +785,7 @@ fn prepare(
         based_on: eff.generation,
         base_commit: eff.manifest.build_commit.clone(),
     };
-    let seq = proposals.stage(staged.clone());
+    let seq = proposals.stage(staged.clone())?;
     Ok(Prepared {
         seq,
         staged,
@@ -859,7 +867,7 @@ mod tests {
         let s = staged_of(text);
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
-        let seq = p.stage(s.clone());
+        let seq = p.stage(s.clone()).unwrap();
         let c = card(&s, &b, &b, &report, "c").unwrap();
         let id = c.id.clone();
         assert!(p.publish(seq, c, report));
@@ -884,13 +892,26 @@ mod tests {
         assert_eq!(p.card().unwrap().id, new);
         // A proposal still being evaluated when a newer one is staged shows no card.
         let s = staged_of("C\n");
-        let slow = p.stage(s.clone());
-        p.stage(staged_of("D\n"));
+        let slow = p.stage(s.clone()).unwrap();
+        p.stage(staged_of("D\n")).unwrap();
         let b = base();
         let report = CandidateReport::for_test(&s, true, vec![]);
         let c = card(&s, &b, &b, &report, "c").unwrap();
         assert!(!p.publish(slow, c, report));
         assert!(p.card().is_none(), "staging cleared the old card");
+    }
+
+    #[test]
+    fn staging_is_refused_while_an_approval_waits() {
+        let p = SourceProposals::default();
+        let (_, id) = show(&p, "A\n");
+        assert_eq!(p.answer(&id, true, |_| true), Ok(()));
+        let e = p.stage(staged_of("B\n")).unwrap_err();
+        assert_eq!(e, APPROVAL_WAITING);
+        // The approval is intact, and once taken a new proposal is accepted.
+        let a = p.take_approved().expect("the approval survived");
+        assert_eq!(a.staged.description, "d");
+        assert!(p.stage(staged_of("B\n")).is_ok());
     }
 
     #[test]
@@ -913,11 +934,11 @@ mod tests {
         assert_eq!(p.answer(&id, false, |_| panic!("not asked")), Ok(()));
         assert!(p.card().is_none() && p.take_approved().is_none());
         // A failed candidate's ticket drops the proposal, unless a newer one replaced it.
-        let seq = p.stage(staged_of("E\n"));
+        let seq = p.stage(staged_of("E\n")).unwrap();
         p.abandon(seq);
         assert!(p.current().is_none());
-        let old = p.stage(staged_of("F\n"));
-        p.stage(staged_of("G\n"));
+        let old = p.stage(staged_of("F\n")).unwrap();
+        p.stage(staged_of("G\n")).unwrap();
         p.abandon(old);
         assert!(p.current().is_some());
     }

@@ -184,7 +184,7 @@ void main() {
     await pumpCard(tester, sourceProposal(), gateway);
     await tester.tap(find.widgetWithText(FilledButton, 'Install'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('source changed after'), findsOneWidget);
+    expect(find.textContaining('source changed after'), findsWidgets);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, 'Install'))
@@ -216,5 +216,29 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerSourceProposal(src_2, false)']);
+  });
+
+  // Rust drops the card as it refuses the answer: the text must outlive the card.
+  testWidgets('a_refused_answer_shows_its_text_after_the_card_is_gone', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..hold = Completer<void>()
+      ..failWith = const UiError(
+        code: 'invalid',
+        message: 'PiDroid\'s source changed after this change was prepared.',
+      );
+    await pumpCard(tester, sourceProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pump();
+    // The Inbox removes the card, then the refusal arrives.
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    expect(find.byType(SourceCard), findsNothing);
+    gateway.hold!.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('source changed after'), findsOneWidget);
   });
 }

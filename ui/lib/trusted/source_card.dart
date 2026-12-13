@@ -87,10 +87,14 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
       _busy = true;
       _error = null;
     });
+    // Held before the await: the card may be gone when the refusal arrives (Rust drops it), and the text must
+    // still reach the user, outside the card.
+    final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await widget.gateway.answerSourceProposal(widget.proposal.id, install);
       // Answered: the card leaves when the proposal leaves the Inbox.
     } on UiError catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text(e.message)));
       if (!mounted) return;
       setState(() {
         _busy = false;
