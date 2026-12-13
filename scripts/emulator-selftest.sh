@@ -20,7 +20,7 @@
 # the chains in ui/integration_test/shards.txt, whose tests build on each other: a chain runs whole.
 #
 # Phase 7's journeys (J55-J57, docs/testing/user-journeys.md) and the cold-start timing line run alone with
-# `UI_ONLY=edit_builtin,broken_edit,looping_edit_watchdog,cold_start_timing scripts/emulator-selftest.sh ui`; the timing line is
+# `QUIET_S=300 UI_ONLY=edit_builtin,broken_edit,looping_edit_watchdog,cold_start_timing scripts/emulator-selftest.sh ui`; the timing line is
 # the `INFO cold_start:` line (and `INFO edit_builtin: the candidate was built ...` is the first build of an edit). They
 # need no key but the one `ensureKey` sets. `looping_edit_watchdog` uses the debug core's `sourceLoopInstall` and
 # `sourceRestartAgent` ops, which scripts/release-check.sh proves are not in the release core.

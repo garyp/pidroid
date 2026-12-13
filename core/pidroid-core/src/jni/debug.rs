@@ -1494,5 +1494,12 @@ fn source_restart_agent(core: &Core) -> Result<Value, String> {
             Ok::<_, AppError>(core.app.app_opened().await)
         })
         .map_err(|e| format!("sourceRestartAgent: {e}"))?;
-    serde_json::from_str(&status_json(&core.app, &core.app.status())).map_err(|e| e.to_string())
+    // `status_json` carries a failed start's text as `error`, which the test channel reads as a failed op: it is
+    // `detail` here.
+    let mut v: Value = serde_json::from_str(&status_json(&core.app, &core.app.status()))
+        .map_err(|e| e.to_string())?;
+    if let Some(e) = v.as_object_mut().and_then(|o| o.remove("error")) {
+        v["detail"] = e;
+    }
+    Ok(v)
 }

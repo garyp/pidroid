@@ -1493,32 +1493,38 @@ Future<void> signInWithChatGpt(WidgetTester tester, String name) async {
 Future<Map<String, Object?>> mockMcpOAuth(
   String op, [
   Map<String, Object?> args = const {},
-]) async {
-  final out = await _debug.invokeMethod<String>('debugCall', {
-    'op': op,
-    'args': jsonEncode(args),
-  });
-  final json = out == null ? null : jsonDecode(out);
-  if (json is! Map<String, Object?> || json.containsKey('error')) {
-    throw StateError('$op: $out');
-  }
-  return json;
-}
+]) => debugOp(op, args);
 
 /// A debug op of the core (`DebugHooks.configureEngine`'s `debugCall`): its JSON, or a failure naming the op.
 Future<Map<String, Object?>> debugOp(
   String op, [
   Map<String, Object?> args = const {},
+  bool allowError = false,
 ]) async {
   final out = await _debug.invokeMethod<String>('debugCall', {
     'op': op,
     'args': jsonEncode(args),
   });
   final json = out == null ? null : jsonDecode(out);
-  if (json is! Map<String, Object?> || json.containsKey('error')) {
+  if (json is! Map<String, Object?> ||
+      (!allowError && json.containsKey('error'))) {
     throw StateError('$op: $out');
   }
   return json;
+}
+
+/// Runs [body], logging an `INFO progress:` line every 15 s meanwhile, so the run's quiet watchdog (60 s without a
+/// test line) does not stop a long wait (a build on the phone, a start that fails slowly).
+Future<T> withProgress<T>(String what, Future<T> Function() body) async {
+  final timer = Timer.periodic(
+    const Duration(seconds: 15),
+    (_) => _log('INFO progress: still waiting for $what'),
+  );
+  try {
+    return await body();
+  } finally {
+    timer.cancel();
+  }
 }
 
 /// The versions of PiDroid's own code as Settings lists them (read from disk), as `3*` (running) or
@@ -4366,11 +4372,11 @@ void journeys() {
     const seen = 'src/interface-version.ts';
     const edited = 'a copy of the file (edited on this phone)';
     await startApp(tester);
-    await waitGenerations(
+    final baseline = (await waitGenerations(
       tester,
       (l) => !l.any((g) => g.active),
       'the original code runs',
-    );
+    )).length;
     await openNewConversation(tester);
     await draftSourceEdit(
       tester,
@@ -4382,11 +4388,14 @@ void journeys() {
     var before = await callTool(tester, 'propose_source_change', {
       'description': 'Journey: say where the draft copy was made.',
     });
-    await waitAnswer(
-      tester,
-      before,
-      'Snapshotted 1 changed file',
-      timeout: const Duration(minutes: 3),
+    await withProgress(
+      'the candidate build and smoke tests',
+      () => waitAnswer(
+        tester,
+        before,
+        'Snapshotted 1 changed file',
+        timeout: const Duration(minutes: 3),
+      ),
     );
     _log(
       'INFO edit_builtin: the candidate was built and smoke tested in about '
@@ -4425,7 +4434,8 @@ void journeys() {
       (l) => l.where((g) => g.active).length == 1,
       'the approved change is the running code',
     );
-    if (list.length != 1 || list.single.parked != null) {
+    if (list.length != baseline + 1 ||
+        list.where((g) => g.active).single.parked != null) {
       throw StateError('generations: ${_generationsText(list)}');
     }
     // The agent restarts once it is idle, then answers from the new code. A turn that comes before the restart
@@ -4438,12 +4448,16 @@ void journeys() {
         'path': seen,
         'replace': true,
       });
-      answer = await waitAnswer(
-        tester,
-        before,
-        'Tool result: Created /workspace/src-drafts/$seen',
-        timeout: const Duration(seconds: 60),
-      );
+      try {
+        answer = await waitAnswer(
+          tester,
+          before,
+          'Tool result: Created /workspace/src-drafts/$seen',
+          timeout: const Duration(seconds: 60),
+        );
+      } on TimeoutException catch (e) {
+        _log('INFO edit_builtin: attempt $attempt: ${e.message}');
+      }
     }
     if (!answer.contains(edited)) {
       throw StateError('the changed text never showed: $answer');
@@ -4492,12 +4506,15 @@ void journeys() {
     final before = await callTool(tester, 'propose_source_change', {
       'description': 'Journey: a change that cannot build.',
     });
-    await waitToolFailed(tester, before, timeout: const Duration(minutes: 3));
+    await withProgress(
+      'the failed candidate build',
+      () => waitToolFailed(tester, before, timeout: const Duration(minutes: 3)),
+    );
     final text = toolOutput('propose_source_change');
     _log('INFO broken_edit: the agent was told: $text');
     if (!text.contains('The change was not proposed to the user') ||
-        !text.contains(file)) {
-      throw StateError('the refusal does not name the file: $text');
+        !RegExp(r'source-edit/index\.ts:\d+:\d+: ').hasMatch(text)) {
+      throw StateError('the refusal does not give a located error: $text');
     }
     await goTo(tester, 'Inbox');
     await tester.pump(const Duration(seconds: 1));
@@ -4525,7 +4542,10 @@ void journeys() {
     );
     final id = (await debugOp('sourceLoopInstall'))['generation']! as int;
     for (var start = 1; start <= 2; start++) {
-      final status = await debugOp('sourceRestartAgent');
+      final status = await withProgress(
+        'start $start',
+        () => debugOp('sourceRestartAgent'),
+      );
       _log('INFO looping_edit_watchdog: start $start: $status');
       if (status['status'] != 'failed') {
         throw StateError('start $start did not fail: $status');
@@ -4536,7 +4556,10 @@ void journeys() {
         throw StateError('after start $start: ${_generationsText(list)}');
       }
     }
-    final status = await debugOp('sourceRestartAgent');
+    final status = await withProgress(
+      'start 3',
+      () => debugOp('sourceRestartAgent'),
+    );
     _log('INFO looping_edit_watchdog: start 3: $status');
     if (status['status'] != 'running') {
       throw StateError(
@@ -4556,10 +4579,15 @@ void journeys() {
       find.text('PiDroid went back to its original code'),
       timeout: const Duration(seconds: 30),
     );
-    if (!(_inbox?.notices ?? const []).any(
-      (n) => n.kind == 'SourceBootFallback',
-    )) {
+    final notices = [
+      for (final n in _inbox?.notices ?? const <UiNotice>[])
+        if (n.kind == 'SourceBootFallback') n,
+    ];
+    if (notices.isEmpty) {
       throw StateError('no SourceBootFallback notice: ${_inbox?.notices}');
+    }
+    for (final n in notices) {
+      await RustGateway().dismissNotice(n.id);
     }
     // The agent answers again, on the original code.
     await goTo(tester, 'Chat');
