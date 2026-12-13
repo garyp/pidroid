@@ -115,6 +115,9 @@ pub struct CandidateReport {
     pub digest: [u8; 32],
     pub based_on: Option<u64>,
     pub base_commit: String,
+    /// The candidate failed for a reason that is not its code (the converter was killed or timed out, the disk is full, the
+    /// sandbox could not start): asking again can succeed. Never set on a report that passed.
+    pub retryable: bool,
     /// The candidate's bytecode. Private: see [`CandidateReport::bundle`].
     bundle: Option<Arc<BundleCode>>,
 }
@@ -130,6 +133,7 @@ impl CandidateReport {
             digest: staged.drafts.digest,
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
+            retryable: false,
             bundle: None,
         }
     }
@@ -146,6 +150,7 @@ impl CandidateReport {
             digest: staged.drafts.digest,
             based_on: staged.based_on,
             base_commit: staged.base_commit.clone(),
+            retryable: false,
             bundle: None,
         }
     }
@@ -380,7 +385,11 @@ pub async fn evaluate_candidate(
     let (entry, chunks) =
         match build_and_compile(&env.converter, &env.compiler, &tree, |_: Phase| {}).await {
             Ok(built) => built,
-            Err(e) => return CandidateReport::failed_build(staged, e.to_string()),
+            Err(e) => {
+                let mut report = CandidateReport::failed_build(staged, e.to_string());
+                report.retryable = e.retryable();
+                return report;
+            }
         };
     let bundle = Arc::new(BundleCode::new(entry, chunks));
     let mut report = CandidateReport {
@@ -392,6 +401,7 @@ pub async fn evaluate_candidate(
         digest: draft.digest,
         based_on: staged.based_on,
         base_commit: staged.base_commit.clone(),
+        retryable: false,
         bundle: Some(bundle.clone()),
     };
     // 3. What the tree says: each built-in directory is named as its package.json.
@@ -408,6 +418,7 @@ pub async fn evaluate_candidate(
     let out: RunOutput = match answer {
         Err(e) => {
             report.smoke = vec![SmokeStep::fail("boot", sandbox_failure(&e))];
+            report.retryable = matches!(e, SandboxError::Start(_));
             return report;
         }
         Ok(msg) => match serde_json::from_str(&msg.json) {

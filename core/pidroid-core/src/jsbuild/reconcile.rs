@@ -27,6 +27,11 @@
 //! on the new base, and nothing is left to do but the item. The old generation is parked last, so it is never parked
 //! while it is the only thing the user has.
 //!
+//! A check that could not run (the converter timed out or was killed, the disk is full, the sandbox could not start:
+//! [`CandidateReport::retryable`]) says nothing about the code, so it parks nothing and files no item: the original code
+//! boots for this start (`active` is cleared, and a record names the generation, [`DEFERRED_FILE`]), and the next start
+//! puts the generation back and checks again. Only a failure of the code parks the whole overlay.
+//!
 //! Reconciliation is not a boot: it never counts for the boot watchdog ([`super::watchdog`]) and files no watchdog
 //! notice. A failed evaluation parks the overlay by itself, so the watchdog meets the base (or a new generation, whose
 //! first real boot it counts as usual).
@@ -47,7 +52,7 @@ use super::proposal::{DraftSet, StagedSource};
 use super::source::{install_base, BaseTree};
 use crate::broker::Clock;
 
-/// Where parked edits stay readable for the agent, under the workspace mount.
+/// Where parked edits stay readable for the agent, under the workspace mount: one folder per update, named for its build.
 pub const PARKED_DIR: &str = "/workspace/src-parked";
 /// The file in [`PARKED_DIR`] that says why each file is there.
 pub const WHY_FILE: &str = "PARKED.md";
@@ -55,6 +60,8 @@ pub const WHY_FILE: &str = "PARKED.md";
 const NOTICE_PATHS: usize = 20;
 /// The notice record: the Inbox item reconciliation owes, until it is filed.
 const NOTICE_FILE: &str = "reconcile-notice.json";
+/// The generation whose check could not run, to be checked again at the next start.
+const DEFERRED_FILE: &str = "reconcile-deferred.json";
 
 /// Evaluates a candidate tree. [`CandidateEnv`] is the real one; tests answer without building.
 #[async_trait]
@@ -107,6 +114,8 @@ pub enum Outcome {
     Applied,
     /// Nothing runs: every file is parked. The reason is for the user.
     WholeParked(String),
+    /// The check could not run (not the code's fault): nothing is parked, and the next start checks again.
+    Deferred(String),
 }
 
 /// The result of [`reconcile`]; nothing is written yet.
@@ -219,7 +228,14 @@ pub async fn reconcile(
             outcome: Outcome::Applied,
             candidate: Some(report),
         },
-        Err(why) => {
+        Err(Failure::Transient(why)) => Reconciled {
+            kept,
+            dropped,
+            parked,
+            outcome: Outcome::Deferred(why),
+            candidate: None,
+        },
+        Err(Failure::Code(why)) => {
             let combined = "your edits together did not start on the new version of PiDroid";
             parked.extend(kept.files.iter().map(|(p, e)| park(p, e, combined)));
             parked.sort_by(|a, b| a.path.cmp(&b.path));
@@ -234,16 +250,26 @@ pub async fn reconcile(
     }
 }
 
+/// Why `kept` did not pass.
+enum Failure {
+    /// The code failed to build or start on the new base.
+    Code(String),
+    /// The check could not run.
+    Transient(String),
+}
+
 /// The evaluation of `kept` on `new_base`: the passing report, or the failure in plain words.
 async fn evaluate_kept(
     env: &ReconcileEnv,
     old: &GenMeta,
     kept: &Overlay,
     new_base: &BaseTree,
-) -> Result<CandidateReport, String> {
-    let base_tree = new_base
-        .load_tree()
-        .map_err(|e| format!("PiDroid could not read its new code to check your edits: {e}"))?;
+) -> Result<CandidateReport, Failure> {
+    let base_tree = new_base.load_tree().map_err(|e| {
+        Failure::Transient(format!(
+            "PiDroid could not read its new code to check your edits: {e}"
+        ))
+    })?;
     let drafts = DraftSet {
         overlay: kept.clone(),
         digest: kept.digest(),
@@ -270,7 +296,12 @@ async fn evaluate_kept(
         let text = report
             .failure_text()
             .unwrap_or_else(|| "the check did not pass".to_string());
-        Err(cut_chars(&text, 300))
+        let text = cut_chars(&text, 300);
+        Err(if report.retryable {
+            Failure::Transient(text)
+        } else {
+            Failure::Code(text)
+        })
     }
 }
 
@@ -361,6 +392,7 @@ enum Prep {
 pub async fn reconcile_with(env: &ReconcileEnv) -> std::io::Result<Option<StartReport>> {
     let (root, store) = (env.root.clone(), env.store.clone());
     let prep = blocking(move || {
+        resume_deferred(&root, &store)?;
         let Some((id, overlay, meta)) = store.read_active()? else {
             return Ok(Prep::Nothing);
         };
@@ -410,19 +442,34 @@ fn persist(
         dropped: rec.dropped.clone(),
         whole: match &rec.outcome {
             Outcome::WholeParked(why) => Some(why.clone()),
-            Outcome::Applied => None,
+            Outcome::Applied | Outcome::Deferred(_) => None,
         },
         generation: None,
     };
-    // 1. What the agent can read, and the item that is owed.
-    if !rec.parked.is_empty() {
-        write_parked(root, &rec.parked)?;
+    if let Outcome::Deferred(why) = &rec.outcome {
+        // The check could not run: nothing is parked or reported. The original code boots now, and the next start checks
+        // again. The record goes first, so a cut between the steps loses nothing (the generation is still active).
+        log::warn!(target: "pidroid::jsbuild", "checking generation {old_id} against the updated PiDroid did not run: {why}; the original code boots, and the next start checks again");
+        replace_atomic(
+            &root.join("js").join("overlay").join(DEFERRED_FILE),
+            old_id.to_string().as_bytes(),
+        )?;
+        store.activate(None)?;
+        return Ok(StartReport::default());
+    }
+    // 1. What the agent can read, and the item that is owed (an item an earlier cut-off run owed, for files that are
+    // not parked now, is withdrawn).
+    if rec.parked.is_empty() {
+        clear_notice_record(root);
+    } else {
+        write_parked(root, &base.manifest.build_commit, &rec.parked)?;
         write_notice_record(root, &report)?;
     }
     if rec.kept.files.is_empty() {
         // Nothing of the overlay runs on the new base: the old generation is set aside, and the original code boots.
         let why = match &rec.outcome {
             Outcome::WholeParked(why) => format!("it did not fit the updated PiDroid: {why}"),
+            Outcome::Deferred(_) => unreachable!("returned above"),
             Outcome::Applied if rec.parked.is_empty() => {
                 "all of its changes are now part of PiDroid".to_string()
             }
@@ -481,7 +528,7 @@ fn cache_build(
         tree_hash: pidroid_bundle::tree_hash(t),
         rolldown: pidroid_bundle::ROLLDOWN_VERSION.to_string(),
         quickjs: base.manifest.quickjs.clone(),
-        interface: base.manifest.interface_version,
+        interface: crate::agent::INTERFACE_VERSION,
     };
     let key = key_of(tree);
     let put = BytecodeCache::open(&root.join("js").join("cache")).and_then(|cache| {
@@ -506,23 +553,47 @@ fn parked_dir(root: &Path) -> PathBuf {
     root.join("vfs").join("workspace").join("src-parked")
 }
 
-/// Writes the parked files as drafts the agent can read: `<path>` with its content, `<path>.deleted` (empty) for a
-/// deletion, and [`WHY_FILE`]. The directory is replaced whole (a stale one, whatever it holds or links to, is removed
-/// first, never written into), through a temp directory, so a cut-off write leaves nothing half done.
-fn write_parked(root: &Path, parked: &[ParkedFile]) -> std::io::Result<()> {
-    let dir = parked_dir(root);
-    let parent = dir.parent().expect("a directory under the workspace");
-    std::fs::create_dir_all(parent)?;
-    let tmp = parent.join("src-parked.tmp");
-    if std::fs::symlink_metadata(&tmp).is_ok() {
-        std::fs::remove_dir_all(&tmp)?;
+/// The folder of one update's parked files under [`PARKED_DIR`]: the new base's build commit, cut to safe characters.
+fn update_folder(build_commit: &str) -> String {
+    let name: String = build_commit
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    if name.is_empty() {
+        "update".to_string()
+    } else {
+        name
     }
+}
+
+/// Writes the parked files as drafts the agent can read, in `src-parked/<build commit>/`: `<path>` with its content,
+/// `<path>.deleted` (empty) for a deletion, and [`WHY_FILE`]. Each update has a folder of its own, so edits an earlier
+/// update parked and the agent has not re-applied yet stay where they are; only the folder of this very build is replaced
+/// (a rerun after a cut-off), whole, through a temp folder, so a write cut off leaves nothing half done. Whatever the
+/// agent left in the place of a folder (a file, a link) is removed first, never written through.
+fn write_parked(root: &Path, build_commit: &str, parked: &[ParkedFile]) -> std::io::Result<()> {
+    let top = parked_dir(root);
+    let workspace = top.parent().expect("a directory under the workspace");
+    std::fs::create_dir_all(workspace)?;
+    remove_unless_dir(&top)?;
+    std::fs::create_dir_all(&top)?;
+    let folder = update_folder(build_commit);
+    let dir = top.join(&folder);
+    let tmp = top.join(format!(".{folder}.tmp"));
+    remove_any(&tmp)?;
     std::fs::create_dir(&tmp)?;
-    let mut why = String::from(
-        "# Edits parked by a PiDroid update\n\n\
+    let mut why = format!(
+        "# Edits parked by the PiDroid update to build {build_commit}\n\n\
          PiDroid was updated, and these edits of yours no longer fit the new code. To put one back, call edit_source on \
          the same path, make the change again on the current file (using the copy here), and call propose_source_change. \
-         A file named `<path>.deleted` marks a file you had deleted.\n\n",
+         A file named `<path>.deleted` marks a file you had deleted.\n\n"
     );
     for p in parked {
         let (name, bytes): (String, &[u8]) = match &p.entry {
@@ -537,16 +608,63 @@ fn write_parked(root: &Path, parked: &[ParkedFile]) -> std::io::Result<()> {
         why.push_str(&format!("- `{name}`: {}\n", p.reason));
     }
     std::fs::write(tmp.join(WHY_FILE), why)?;
-    if std::fs::symlink_metadata(&dir).is_ok() {
-        let gone = std::fs::symlink_metadata(&dir)?;
-        if gone.is_dir() {
-            std::fs::remove_dir_all(&dir)?;
-        } else {
-            std::fs::remove_file(&dir)?;
+    remove_any(&dir)?;
+    std::fs::rename(&tmp, &dir)?;
+    crate::datadir::sync_dir(&top)
+}
+
+/// Removes `path` (a file, a link, or a directory with what is in it); absent is fine.
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes `path` unless it is a real directory.
+fn remove_unless_dir(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => Ok(()),
+        _ => remove_any(path),
+    }
+}
+
+fn deferred_path(root: &Path) -> PathBuf {
+    root.join("js").join("overlay").join(DEFERRED_FILE)
+}
+
+/// Forgets a deferred check: the user chose what runs (Settings), so the next start must not undo it.
+pub fn clear_deferred(root: &Path) {
+    match std::fs::remove_file(deferred_path(root)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            log::warn!(target: "pidroid::jsbuild", "removing the deferred reconcile record: {e}")
         }
     }
-    std::fs::rename(&tmp, &dir)?;
-    crate::datadir::sync_dir(parent)
+}
+
+/// A check that could not run at the last start is run again: its generation, when nothing else was chosen since, is made
+/// the active one again. Anything else (another generation active, the generation gone or parked) forgets the record.
+fn resume_deferred(root: &Path, store: &GenerationStore) -> std::io::Result<()> {
+    let Ok(text) = std::fs::read_to_string(deferred_path(root)) else {
+        return Ok(());
+    };
+    let id: Option<u64> = text.trim().parse().ok();
+    let open = id.filter(|id| {
+        store.active_generation().is_none()
+            && store
+                .list()
+                .iter()
+                .any(|g| g.id == *id && g.parked.is_none())
+    });
+    if let Some(id) = open {
+        store.activate(Some(id))?;
+    }
+    clear_deferred(root);
+    Ok(())
 }
 
 fn notice_path(root: &Path) -> PathBuf {
@@ -590,6 +708,8 @@ mod tests {
     /// Evaluates without building: the candidate passes unless `fail_if` says the tree's overlay fails.
     struct Fake {
         seen: Mutex<Vec<Vec<String>>>,
+        /// The next evaluations fail for a reason that is not the code's (a fault hook: a converter timeout).
+        transient: std::sync::atomic::AtomicBool,
         fail_if: Box<dyn Fn(&Overlay) -> bool + Send + Sync>,
     }
 
@@ -601,8 +721,15 @@ mod tests {
         fn failing_when(f: impl Fn(&Overlay) -> bool + Send + Sync + 'static) -> Arc<Self> {
             Arc::new(Self {
                 seen: Mutex::new(Vec::new()),
+                transient: std::sync::atomic::AtomicBool::new(false),
                 fail_if: Box::new(f),
             })
+        }
+
+        fn transient(self: Arc<Self>, on: bool) -> Arc<Self> {
+            self.transient
+                .store(on, std::sync::atomic::Ordering::SeqCst);
+            self
         }
 
         fn calls(&self) -> usize {
@@ -626,7 +753,17 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(o.files.keys().cloned().collect());
-            if (self.fail_if)(o) {
+            if self.transient.load(std::sync::atomic::Ordering::SeqCst) {
+                let step = crate::jsbuild::SmokeStep {
+                    name: "boot",
+                    ok: false,
+                    detail: "the sandbox for the smoke suite could not start".into(),
+                };
+                let mut failed = CandidateReport::for_test(staged, false, vec![step]);
+                failed.build = Ok(());
+                failed.retryable = true;
+                failed
+            } else if (self.fail_if)(o) {
                 let step = crate::jsbuild::SmokeStep {
                     name: "turn",
                     ok: false,
@@ -964,7 +1101,7 @@ mod tests {
         let env = env_for(&f, Fake::passing());
         let report = reconcile_with(&env).await.unwrap().unwrap();
         assert_eq!(report.parked, ["src/a.ts", "src/gone.ts"]);
-        let dir = parked_dir(f.dir.path());
+        let dir = parked_dir(f.dir.path()).join(update_folder(NEW));
         assert_eq!(
             std::fs::read_to_string(dir.join("src/a.ts")).unwrap(),
             A_EDIT
@@ -1041,6 +1178,146 @@ mod tests {
                 generation: None,
                 ..report
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_check_that_could_not_run_parks_nothing_and_the_next_start_retries() {
+        let o = overlay_of(vec![
+            ("src/a.ts", edited(A0, A_EDIT)),
+            ("src/b.ts", edited(B0, "b mine\n")),
+        ]);
+        let f = fixture(
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            o.clone(),
+            &[("src/a.ts", A0), ("src/b.ts", B0)],
+            crate::agent::INTERFACE_VERSION,
+        );
+        // The converter times out: nothing is parked, no item is filed, the original code boots.
+        let env = env_for(&f, Fake::passing().transient(true));
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(!report.notice_needed() && report.whole.is_none() && report.generation.is_none());
+        assert_eq!(
+            env.store.active_generation(),
+            None,
+            "the original code boots"
+        );
+        let listed = env.store.list();
+        assert_eq!(listed.len(), 1);
+        assert!(
+            listed[0].parked.is_none(),
+            "the generation is not set aside"
+        );
+        assert!(!parked_dir(f.dir.path()).exists());
+        assert!(read_notice_record(f.dir.path()).is_none());
+        // The same start repeated before anything changed: still nothing lost (the watchdog sees the base only).
+        drop(env);
+        // The next start, with the converter answering: the edits are checked and kept.
+        let env = env_for(&f, Fake::passing());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        let id = report.generation.expect("a new generation");
+        assert_eq!(env.store.active_generation(), Some(id));
+        let (_, kept, meta) = env.store.read_active().unwrap().unwrap();
+        assert_eq!(kept, o);
+        assert_eq!(meta.base_commit, NEW);
+        assert!(!deferred_path(f.dir.path()).exists());
+        let old = env
+            .store
+            .list()
+            .into_iter()
+            .find(|g| g.id == f.old_id)
+            .unwrap();
+        assert!(
+            old.parked.is_some(),
+            "replaced by the new one, as a normal reconcile does"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_choice_made_in_settings_cancels_a_deferred_check() {
+        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            o,
+            &[("src/a.ts", A0)],
+            crate::agent::INTERFACE_VERSION,
+        );
+        let env = env_for(&f, Fake::passing().transient(true));
+        reconcile_with(&env).await.unwrap();
+        assert!(deferred_path(f.dir.path()).exists());
+        // The user keeps the original code (Settings, with the agent down).
+        crate::jsbuild::set_generation_offline(f.dir.path(), None).unwrap();
+        assert!(!deferred_path(f.dir.path()).exists());
+        let env = env_for(&f, Fake::passing());
+        assert_eq!(reconcile_with(&env).await.unwrap(), None);
+        assert_eq!(env.store.active_generation(), None);
+    }
+
+    #[test]
+    fn parked_files_of_an_earlier_update_survive_the_next_one() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |path: &str, text: &str| ParkedFile {
+            path: path.into(),
+            entry: OverlayEntry::New {
+                bytes: text.as_bytes().to_vec(),
+            },
+            reason: "r".into(),
+        };
+        write_parked(root.path(), "build-one", &[file("src/a.ts", "first")]).unwrap();
+        write_parked(root.path(), "build-two", &[file("src/b.ts", "second")]).unwrap();
+        let top = parked_dir(root.path());
+        assert_eq!(
+            std::fs::read_to_string(top.join("build-one/src/a.ts")).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            std::fs::read_to_string(top.join("build-two/src/b.ts")).unwrap(),
+            "second"
+        );
+        assert!(top.join("build-one").join(WHY_FILE).is_file());
+        // A rerun of the same build (a cut-off start) replaces only its own folder.
+        write_parked(root.path(), "build-two", &[file("src/c.ts", "third")]).unwrap();
+        assert!(!top.join("build-two/src/b.ts").exists());
+        assert!(top.join("build-two/src/c.ts").is_file());
+        assert!(top.join("build-one/src/a.ts").is_file());
+        // A link the agent left in the place of the folder is replaced, never written through.
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::remove_dir_all(top.join("build-one")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), top.join("build-one")).unwrap();
+            write_parked(root.path(), "build-one", &[file("src/a.ts", "again")]).unwrap();
+            assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+            assert!(top.join("build-one/src/a.ts").is_file());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stale_notice_record_is_withdrawn_when_nothing_is_parked() {
+        let o = overlay_of(vec![("src/a.ts", edited(A0, A_EDIT))]);
+        let f = fixture(
+            &[("src/a.ts", A0)],
+            o,
+            &[("src/a.ts", A0)],
+            crate::agent::INTERFACE_VERSION,
+        );
+        // An earlier, cut-off run owed an item for files that are not parked now.
+        write_notice_record(
+            f.dir.path(),
+            &StartReport {
+                parked: vec!["src/gone.ts".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let env = env_for(&f, Fake::passing());
+        let report = reconcile_with(&env).await.unwrap().unwrap();
+        assert!(!report.notice_needed());
+        assert!(read_notice_record(f.dir.path()).is_none());
+        assert_eq!(
+            reconcile_with(&env).await.unwrap(),
+            None,
+            "no spurious item at the next start"
         );
     }
 
@@ -1186,8 +1463,10 @@ mod pipeline_tests {
             "\nthrow new Error(\"broken on purpose\");\n",
         )
         .await;
+        // The code's own failure (the edit does not compile): a missing sandbox binary or a converter timeout is `Deferred`,
+        // never this.
         assert!(
-            matches!(rec.outcome, Outcome::WholeParked(_)),
+            matches!(&rec.outcome, Outcome::WholeParked(why) if why.contains("did not compile")),
             "{:?}",
             rec.outcome
         );

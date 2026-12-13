@@ -661,8 +661,16 @@ async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item()
     let agent = restart(dir.path(), cfg).await;
     assert_eq!(agent.debug_boots(), 1);
     assert_eq!(active(dir.path()), None, "the base boots");
-    let parked = dir.path().join("vfs/workspace/src-parked").join(HOST);
-    assert_eq!(std::fs::read(parked).unwrap(), b"export {};\n");
+    // One folder per update, named for its build.
+    let folders: Vec<_> = std::fs::read_dir(dir.path().join("vfs/workspace/src-parked"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert_eq!(
+        std::fs::read(folders[0].join(HOST)).unwrap(),
+        b"export {};\n"
+    );
     let notices = agent.notices().unwrap();
     let parked_notices = notices
         .iter()

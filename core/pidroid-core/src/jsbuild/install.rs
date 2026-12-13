@@ -267,6 +267,8 @@ pub async fn set_generation(env: &InstallEnv, id: Option<u64>) -> Result<(), Ins
             std::io::ErrorKind::InvalidInput => InstallError::Parked,
             _ => disk(e),
         })?;
+        // What the user chose runs; a check an update left to repeat (Task 16) must not undo it.
+        super::reconcile::clear_deferred(&root);
         Ok(previous)
     })
     .await?;
@@ -288,7 +290,9 @@ pub fn set_generation_offline(root: &Path, id: Option<u64>) -> Result<(), Instal
         std::io::ErrorKind::NotFound => InstallError::Gone,
         std::io::ErrorKind::InvalidInput => InstallError::Parked,
         _ => disk(e),
-    })
+    })?;
+    super::reconcile::clear_deferred(root);
+    Ok(())
 }
 
 #[cfg(test)]

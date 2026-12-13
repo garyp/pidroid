@@ -36,7 +36,7 @@ const editTool = defineTool({
     "create an empty file named `<path>.deleted` in the drafts (and have no draft of the file itself). Edits are made " +
     "against the current source, which includes the changes the user already approved. Refused when the draft already " +
     "exists, unless replace is true (which starts over from the current source). After a PiDroid update, the user's " +
-    "edits that no longer fit the new code are parked in /workspace/src-parked (same paths; PARKED.md says why; a " +
+    "edits that no longer fit the new code are parked in /workspace/src-parked/<build>/ (one folder per update, same paths; PARKED.md says why; a " +
     "`<path>.deleted` file is a deletion): to re-apply one, call edit_source for the same path, make the change again " +
     "on the current file using the parked copy, and propose it as usual. Nothing changes until you call " +
     "propose_source_change and the user approves.",

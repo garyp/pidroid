@@ -41,7 +41,7 @@ test("descriptions_tell_the_agent_what_it_needs", () => {
   assert.match(edit, /runtime-js\/src/);
   assert.match(edit, /`name` must equal its directory/);
   assert.match(edit, /\.deleted/);
-  assert.match(edit, /\/workspace\/src-parked/);
+  assert.match(edit, /\/workspace\/src-parked\//);
   assert.match(tool("propose_source_change").description, /`name` must equal its directory/);
 });
 

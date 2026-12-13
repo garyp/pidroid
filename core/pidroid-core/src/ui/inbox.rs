@@ -238,7 +238,7 @@ fn source_edits_parked_body(detail: &serde_json::Value) -> String {
     }
     let these = if count == 1 { "it" } else { "them" };
     let tail = format!(
-        "Your versions are kept in {}. Ask the assistant to put {these} back on the new code.",
+        "Your versions are kept in {} (one folder for each update). Ask the assistant to put {these} back on the new code.",
         crate::jsbuild::reconcile::PARKED_DIR
     );
     match detail["reason"].as_str() {
@@ -851,7 +851,7 @@ mod tests {
         assert_eq!(title, "Some of your code edits need redoing");
         assert_eq!(
             body,
-            "PiDroid was updated, and 3 of your edits to its own code no longer fit the new version: src/a.ts, src/b.ts and 1 more. PiDroid is running without those edits for now. Your versions are kept in /workspace/src-parked. Ask the assistant to put them back on the new code."
+            "PiDroid was updated, and 3 of your edits to its own code no longer fit the new version: src/a.ts, src/b.ts and 1 more. PiDroid is running without those edits for now. Your versions are kept in /workspace/src-parked (one folder for each update). Ask the assistant to put them back on the new code."
         );
         let (_, whole) = notice_text(&notice(
             NoticeKind::SourceEditsParked,
