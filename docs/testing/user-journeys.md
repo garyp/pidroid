@@ -1006,8 +1006,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### The cold-start timing line
 
-Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_load <b> ms),
-cached boot <c> ms (js_load <d> ms), phases first [...], cached [...]` (`bootTimes`, the measure of suite `perf`: a first
+Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_pipeline <b> ms, load <c2> ms),
+cached boot <c> ms (js_pipeline <d> ms, load <e> ms), phases first [...], cached [...]` (`bootTimes`, the measure of suite `perf`: a first
 start in a fresh data directory, which unpacks the base and seeds its prefilled bytecode cache, then loads it; against
 starts with the build already cached). Task 21 of Phase 7 reads it against the Phase 7 gates.
 

@@ -4613,11 +4613,14 @@ void journeys() {
       return double.nan;
     }
 
+    String ms(double v) => v.isFinite ? '${v.round()} ms' : 'n/a';
+    String js(Map<String, Object?> run) =>
+        'js_pipeline ${ms(phase(run, 'js_pipeline'))}, load ${ms(phase(run, 'load'))}';
     final firstMs = (first['median']! as num).toDouble();
     final cachedMs = (cached['median']! as num).toDouble();
     _log(
-      'INFO cold_start: first start ${firstMs.round()} ms (js_load ${phase(first, 'js_load').round()} ms), '
-      'cached boot ${cachedMs.round()} ms (js_load ${phase(cached, 'js_load').round()} ms), '
+      'INFO cold_start: first start ${ms(firstMs)} (${js(first)}), '
+      'cached boot ${ms(cachedMs)} (${js(cached)}), '
       'phases first ${first['phases']}, cached ${cached['phases']}',
     );
     if (!(firstMs > 0 && cachedMs > 0)) {
