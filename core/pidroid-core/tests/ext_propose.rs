@@ -1022,28 +1022,61 @@ async fn no_runtime_path_installs() {
             assert!(!n.contains(bad), "host fn {n} matches {bad}");
         }
     }
-    // Every call of the store's `install` and `reject` is in the trusted UI's code.
+    // Two stores have an `install`: `ExtensionStore` (the agent's extensions) and `GenerationStore` (PiDroid's own JS
+    // overlay generations). A plain `.install(` text match cannot tell them apart, so the scan sorts each production
+    // file by whether it names `GenerationStore` (its callers must import that type; a file naming both stores may not
+    // call `.install(` at all, asserted below) and pins each store's callers separately.
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut callers = vec![];
+    let (mut ext_callers, mut gen_callers) = (vec![], vec![]);
     for entry in walk(&src) {
         if entry.extension().is_none_or(|e| e != "rs") || entry.ends_with("frb_generated.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&entry).unwrap();
-        // Production code only: a unit-test module sits at the end of its file (and drives other stores, such as the
-        // JS generations', through their own `install`).
+        // Production code only: a unit-test module sits at the end of its file (and drives the stores directly).
         let text = text.split("#[cfg(test)]").next().unwrap();
-        if text.contains(".install(") || text.contains(".reject(") {
-            callers.push(
-                entry
-                    .strip_prefix(&src)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
+        let rel = entry
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if text.contains("GenerationStore") {
+            assert!(
+                !text.contains("ExtensionStore") || !text.contains(".install("),
+                "{rel} names both stores and installs: the scan cannot tell which"
             );
+            if text.contains(".install(") || text.contains(".activate(") {
+                gen_callers.push(rel);
+            }
+        } else if text.contains(".install(") || text.contains(".reject(") {
+            ext_callers.push(rel);
         }
     }
-    assert_eq!(callers, vec!["ui/app.rs".to_string()]);
+    // Every call of the extension store's `install` and `reject` is in the trusted UI's code (as strict as ever).
+    assert_eq!(ext_callers, vec!["ui/app.rs".to_string()]);
+    // `GenerationStore::install` / `activate`, none reachable from the JS runtime (no host fn names jsbuild):
+    // `install.rs` (the user's approval of the source card, via `answer_source_proposal`, and Settings'
+    // `set_js_generation`) and `reconcile.rs` (the core's own boot-time reconciliation after an update).
+    // `jni/debug.rs` also installs (`sourceLoopInstall`) but only exists in a test-hooks build, so it is pinned out here
+    // by asserting its module is compiled under that feature alone.
+    let debug_only = gen_callers.iter().any(|f| f == "jni/debug.rs");
+    assert!(
+        debug_only,
+        "jni/debug.rs no longer installs: update this test"
+    );
+    gen_callers.retain(|f| f != "jni/debug.rs");
+    let jni_mod = std::fs::read_to_string(src.join("jni/mod.rs")).unwrap();
+    assert!(
+        jni_mod.contains("#[cfg(feature = \"test-hooks\")]\nmod debug;"),
+        "jni/debug.rs must stay compiled only with test-hooks"
+    );
+    assert_eq!(
+        gen_callers,
+        vec![
+            "jsbuild/install.rs".to_string(),
+            "jsbuild/reconcile.rs".to_string()
+        ]
+    );
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
