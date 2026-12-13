@@ -118,6 +118,21 @@ cold start; the alternative is to trust the cache as written.
 it every CPU in `core/.config/nextest.toml`, as the other wall-clock tests have. Cost if wrong: a real cancel race
 would be hidden; the final review checks for one.
 
+**Final review.** The whole-branch review found no Critical and five Important issues, all fixed and re-reviewed:
+a failed JS load hid Settings, the only place to roll back (I1); a waiting rollback outlived `Agent::close` (I2);
+`open_pull_request`'s compare answer could pass the 1 MiB cap once `main` moved on (I3); a crash mid-park left a temp
+file that made later backups unrestorable (I4); and a cached base build the runtime refused was never rebuilt (I5).
+Decided: I5 heals by dropping the entry and rebuilding once, and only when the runtime refused the bytecode itself,
+not when the child failed to start. Why: the prefilled cache is compiled on x86_64, and a phone must not be bricked by
+it. Four new minors are deferred to Phase 8: `Agent::install_env` is `pub` outside test hooks; the temp-file sweep at
+open can race a concurrent park; the self-heal's failure text can differ from its error; and the go-back copy names
+"the button on this screen" for in-app switch failures.
+
+**Test fixes found by the phase-end run.** `ext_tests::slow_transpile_is_converter_failed` timed out because the first
+read of the derived registry (about 1 s) fell inside its 4 s clock; the test now warms it first, and the error text
+names the real limit instead of "30 s". The release check's bytecode-leak patterns matched a Unicode-like table that
+the core library also holds; it now samples only high-information windows of the bytecode.
+
 ## Results at phase end
 
 Emulator journeys (run.cloud, Android 16, x86_64, debug test-hooks build), all passing:
@@ -142,6 +157,9 @@ The JS pipeline step of a cached boot went from about 59 ms to about 16 ms.
 APK size: the release x86_64 APK is 103.5 MB; its largest entries are `libpidroid_core.so` (36.5 MB) and
 `libpidroid_convert.so` (23.9 MB). The change against `main` was not measured; the planning estimate was 7 to 8 MB
 (arm64, compressed) at most. Loading bytecode on arm64 is checked on the owner's phone.
+
+Full `scripts/test.sh`: every step passed on the final code (the workspace pass 2400/2400, the remote-runtime pass
+155/155, Flutter, Robolectric, both APKs and the release check).
 
 ## Known limits recorded
 
