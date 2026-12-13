@@ -9,7 +9,8 @@
 //       tree's own (the SHA-256 over `src/**`, `node_modules/**` and `build-config.json` as pidroid_bundle::tree_hash
 //       computes it, and the manifest's versions), and no bytecode (`*.qbc`) outside `base-cache/`.
 //   node scripts/base-archive.mjs patterns <core.so> <other.so>...
-//       the entry's and the largest chunk's bytecode, seven 64-byte windows each, must be in the decompressed archive
+//       the entry's and the largest chunk's bytecode, seven high-information 64-byte windows each (the first one
+//       after each k/8 point; see windows()), must be in the decompressed archive
 //       (the positive control) and in no library, <core.so> included, as raw bytes: no library carries the agent bundle
 //       outside the (compressed) archive.
 import crypto from "node:crypto";
@@ -134,11 +135,38 @@ export function checkArchive(libPath) {
   return { ...archive, dir, key };
 }
 
-function windows(bytes) {
+/** True for a 64-byte window that is real bytecode-like content, not a data table: at least 40 distinct byte values,
+ *  and no fixed stride 1..8 at which more than a quarter of the bytes repeat (u32/u64 numeric tables, padding). */
+export function highInformation(w) {
+  if (w.length < 64 || new Set(w).size < 40) return false;
+  for (let s = 1; s <= 8; s++) {
+    let same = 0;
+    for (let i = 0; i + s < w.length; i++) if (w[i] === w[i + s]) same++;
+    if (same * 4 > w.length) return false;
+  }
+  return true;
+}
+
+// Seven 64-byte windows, one per k/8 point (k = 1..7). A window is not taken at the point itself but at the first
+// high-information one after it (and before the next point, so the seven never overlap): a fixed offset can land in
+// a table of numbers (e.g. a Unicode-range u32 table) that a Rust crate in the library happens to carry too, which
+// is shared data, not a leaked bundle. Windows in real bytecode (opcodes, atoms, strings) are specific to the bundle.
+// Fails loudly if a section has no such window, so the check never silently weakens.
+export function windows(bytes, what = "bytecode") {
   const out = [];
   for (let k = 1; k < 8; k++) {
-    const at = Math.floor((bytes.length * k) / 8);
-    out.push(bytes.subarray(at, at + 64));
+    const from = Math.floor((bytes.length * k) / 8);
+    const to = k < 7 ? Math.floor((bytes.length * (k + 1)) / 8) : bytes.length;
+    let found = null;
+    for (let at = from; at + 64 <= to; at++) {
+      const w = bytes.subarray(at, at + 64);
+      if (highInformation(w)) {
+        found = w;
+        break;
+      }
+    }
+    if (!found) throw new Error(`${what}: no high-information 64-byte window after the ${k}/8 point: need seven, have ${out.length}`);
+    out.push(found);
   }
   return out;
 }
@@ -156,7 +184,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const libs = [lib, ...others].map((f) => [f, fs.readFileSync(f)]);
     let checked = 0;
     for (const name of [`${a.dir}/entry.qbc`, largest]) {
-      for (const [i, w] of windows(a.files.get(name)).entries()) {
+      let ws;
+      try {
+        ws = windows(a.files.get(name), name);
+      } catch (e) {
+        fail(e.message);
+      }
+      for (const [i, w] of ws.entries()) {
         // The positive control: the pattern is in the archive's own (decompressed) bytes.
         if (a.tar.indexOf(w) < 0) fail(`${name} window ${i} is not in the decompressed archive: the check finds nothing`);
         for (const [f, bytes] of libs) {
