@@ -16,6 +16,7 @@ fetch_open
 fetch_read
 html_text
 image_prepare
+js_overlay_export
 mcp_config
 mcp_status
 mcp_unauthorized
