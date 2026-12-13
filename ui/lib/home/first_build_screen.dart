@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 
 /// How long the load of PiDroid's JavaScript must stay busy before [FirstBuildGate] shows
@@ -20,12 +21,22 @@ class FirstBuildScreen extends StatelessWidget {
     super.key,
     required this.status,
     required this.onRetry,
+    this.onGoBack,
+    this.goBackError,
   });
 
   final UiJsBuildStatus status;
 
   /// Called by the Retry button (shown only for a failure the core calls retryable).
   final VoidCallback onRetry;
+
+  /// Called by the "Go back to the original code" button, shown on a failure while saved changes to
+  /// PiDroid's own code are active (null: none are, or this is not a failure). Rollback must stay
+  /// reachable from here, because this screen covers Settings.
+  final VoidCallback? onGoBack;
+
+  /// Why going back failed, shown under the button.
+  final String? goBackError;
 
   /// The line under the title while building: `Preparing PiDroid for this phone: bundling…`.
   static String phaseText(UiJsBuildStatus status) =>
@@ -62,11 +73,36 @@ class FirstBuildScreen extends StatelessWidget {
                         onPressed: onRetry,
                         child: const Text('Retry'),
                       )
+                    else if (onGoBack != null)
+                      const Text(
+                        'Trying again will not help, but going back to the original '
+                        'code can. Your conversations and settings are kept.',
+                      )
                     else
                       const Text(
                         'Trying again will not help. Reinstall PiDroid, or delete '
                         "its data in Android's app settings.",
                       ),
+                    if (onGoBack != null) ...[
+                      const SizedBox(height: 16),
+                      if (status.retryable)
+                        OutlinedButton(
+                          onPressed: onGoBack,
+                          child: const Text('Go back to the original code'),
+                        )
+                      else
+                        FilledButton(
+                          onPressed: onGoBack,
+                          child: const Text('Go back to the original code'),
+                        ),
+                      if (goBackError != null) ...[
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          goBackError!,
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ],
+                    ],
                   ] else ...[
                     Text(phaseText(status), style: theme.textTheme.titleMedium),
                     const SizedBox(height: 16),
@@ -111,6 +147,11 @@ class _FirstBuildGateState extends State<FirstBuildGate> {
   UiJsBuildStatus? _status;
   bool _shown = false;
 
+  /// Whether saved changes to PiDroid's own code are active, asked of the core once per failure.
+  bool _overlayActive = false;
+  bool _overlayAsked = false;
+  String? _goBackError;
+
   @override
   void initState() {
     super.initState();
@@ -134,10 +175,18 @@ class _FirstBuildGateState extends State<FirstBuildGate> {
       setState(() {
         _status = null;
         _shown = false;
+        _overlayActive = false;
+        _overlayAsked = false;
+        _goBackError = null;
       });
       return;
     }
     setState(() => _status = s);
+    if (s.state == UiJsBuildState.failed) {
+      _askOverlay();
+    } else {
+      _overlayAsked = false;
+    }
     if (!_shown && _timer == null) {
       _timer = Timer(widget.delay, () {
         _timer = null;
@@ -145,6 +194,32 @@ class _FirstBuildGateState extends State<FirstBuildGate> {
       });
     }
   }
+
+  Future<void> _askOverlay() async {
+    if (_overlayAsked) return;
+    _overlayAsked = true;
+    try {
+      final all = await widget.gateway.jsGenerations();
+      if (mounted) setState(() => _overlayActive = all.any((g) => g.active));
+    } catch (_) {
+      // Unknown: the screen shows what it showed before.
+    }
+  }
+
+  Future<void> _goBack() async {
+    setState(() => _goBackError = null);
+    try {
+      await widget.gateway.setJsGeneration(null);
+    } on Object catch (e) {
+      if (mounted) setState(() => _goBackError = _describe(e));
+      return;
+    }
+    if (mounted) setState(() => _overlayActive = false);
+    await _retry();
+  }
+
+  static String _describe(Object e) =>
+      e is UiError ? e.message : "PiDroid couldn't go back: $e";
 
   Future<void> _retry() async {
     try {
@@ -163,7 +238,14 @@ class _FirstBuildGateState extends State<FirstBuildGate> {
         widget.child,
         if (_shown && status != null)
           Positioned.fill(
-            child: FirstBuildScreen(status: status, onRetry: _retry),
+            child: FirstBuildScreen(
+              status: status,
+              onRetry: _retry,
+              onGoBack: status.state == UiJsBuildState.failed && _overlayActive
+                  ? _goBack
+                  : null,
+              goBackError: _goBackError,
+            ),
           ),
       ],
     );

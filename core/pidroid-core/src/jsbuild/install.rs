@@ -33,8 +33,11 @@ use crate::ext::proposal::MAX_DESCRIPTION_CHARS;
 /// What an install needs of the running agent.
 #[async_trait]
 pub trait InstallHost: Send + Sync {
-    /// Returns once no turn is running.
-    async fn when_idle(&self);
+    /// Returns once no turn is running (`true`), or as soon as the agent is closing (`false`: the switch ends there
+    /// and the disk keeps what it was set to, which the next start boots).
+    async fn when_idle(&self) -> bool;
+    /// The agent is closed or closing: no switch may touch the disk or start a runtime any more.
+    fn closed(&self) -> bool;
     /// Loads the build of the generation that is active on disk (from the bytecode cache, else building it), makes its
     /// derived facts and skills the running ones, and restarts the runtime onto it. `Err` is the reason, in plain words.
     async fn restart_onto_active(&self) -> Result<(), RestartFailure>;
@@ -76,6 +79,9 @@ pub enum InstallError {
     Disk(String),
     #[error("That version of PiDroid's code is no longer on this phone.")]
     Gone,
+    /// The agent was closed while the switch waited for idle.
+    #[error("PiDroid was stopped before the change took effect. It is saved, and takes effect the next time PiDroid starts.")]
+    Stopped,
     #[error("That version was set aside because it kept PiDroid from starting, so it cannot be turned on again.")]
     Parked,
     /// The runtime would not start on the new build; the old one runs again.
@@ -220,7 +226,9 @@ async fn switch_runtime(
     to: Option<u64>,
     back: Option<u64>,
 ) -> Result<(), InstallError> {
-    env.host.when_idle().await;
+    if !env.host.when_idle().await {
+        return Err(InstallError::Stopped);
+    }
     let Err(failure) = env.host.restart_onto_active().await else {
         return Ok(());
     };
@@ -258,6 +266,10 @@ async fn switch_runtime(
 /// runs. A generation that is gone is [`InstallError::Gone`], a parked one [`InstallError::Parked`]; nothing changes then.
 pub async fn set_generation(env: &InstallEnv, id: Option<u64>) -> Result<(), InstallError> {
     let _one = env.lock.lock().await;
+    // An agent that closed may have handed the data directory to a restore or a new agent.
+    if env.host.closed() {
+        return Err(InstallError::Stopped);
+    }
     let root = env.root.clone();
     let previous = blocking(move || {
         let store = GenerationStore::open(&root).map_err(disk)?;
@@ -358,6 +370,8 @@ mod tests {
         root: PathBuf,
         gate: Option<Arc<tokio::sync::Notify>>,
         idle_waits: Mutex<u32>,
+        /// The agent is closing: `when_idle` answers `false`.
+        closing: std::sync::atomic::AtomicBool,
         restarts: Mutex<Vec<Option<u64>>>,
         /// One answer per restart, then Ok.
         answers: Mutex<VecDeque<Result<(), RestartFailure>>>,
@@ -365,11 +379,15 @@ mod tests {
 
     #[async_trait]
     impl InstallHost for Fake {
-        async fn when_idle(&self) {
+        async fn when_idle(&self) -> bool {
             *self.idle_waits.lock().unwrap() += 1;
             if let Some(g) = &self.gate {
                 g.notified().await;
             }
+            !self.closed()
+        }
+        fn closed(&self) -> bool {
+            self.closing.load(std::sync::atomic::Ordering::SeqCst)
         }
         async fn restart_onto_active(&self) -> Result<(), RestartFailure> {
             let active = GenerationStore::peek(&self.root).and_then(|s| s.active_generation());

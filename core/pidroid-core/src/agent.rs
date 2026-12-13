@@ -864,6 +864,9 @@ struct Settings {
     js_inputs: JsInputs,
     /// Held across a whole install or rollback ([`crate::jsbuild::InstallEnv::lock`]).
     switch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Set (for good) by [`Agent::close`] and drop: a switch waiting for idle ends instead of restarting a runtime on a
+    /// closed agent, and so lets go of the data directory.
+    closing: tokio::sync::watch::Sender<bool>,
     /// Test-only: the per-file `/resources` fsync is skipped ([`AgentConfig::debug_skip_resources_sync`]).
     skip_resources_sync: bool,
     /// Test-only: the egress's DNS overrides.
@@ -1039,6 +1042,7 @@ impl Drop for Agent {
         self.waiting.abort();
         self.deaths.abort();
         self.installer.abort();
+        self.settings.closing.send_replace(true);
         // Settings no longer shows this agent's MCP connections.
         self.settings.mcp.detach_broker(&self.settings.broker);
         // The runtime stops with the agent: unbind Anytype and drop its key (a no-op after
@@ -1418,7 +1422,7 @@ async fn load_js(
 }
 
 /// The active generation's overlay (none when the base alone is active). A generation that cannot be read is an
-/// `InvalidData` error whose text sends the user to Settings, which can still go back to the original code with the
+/// `InvalidData` error whose text points to the failure screen's rollback button and Settings, which can still go back to the original code with the
 /// agent down.
 fn active_overlay(
     root: &std::path::Path,
@@ -1442,7 +1446,7 @@ fn active_overlay(
     }
 }
 
-const GO_BACK: &str = "Open Settings, then PiDroid's own code, and go back to the original code.";
+const GO_BACK: &str = "To start PiDroid again, go back to the original code with the button on this screen, or in Settings under PiDroid's own code. Your conversations and settings are kept.";
 
 /// The user's text for an overlay that does not apply to this base.
 fn unfit_overlay(id: u64, e: &crate::jsbuild::OverlayError) -> String {
@@ -1795,6 +1799,7 @@ impl Agent {
             js_code: std::sync::RwLock::new(js_code.clone()),
             js_inputs: js_inputs.clone(),
             switch_lock: Arc::default(),
+            closing: tokio::sync::watch::Sender::new(false),
             skip_resources_sync: skip_sync,
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
@@ -2174,6 +2179,19 @@ impl Agent {
         while done.changed().await.is_ok() {}
     }
 
+    /// Test-only: makes the agent count as running a turn (`true`) or idle again (`false`), so a switch that waits for idle
+    /// can be held without a real turn (which keeps the app's agent guard, and so a shutdown, waiting too).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_busy(&self, busy: bool) {
+        self.turns.send_modify(|t| {
+            if busy {
+                *t.entry("\u{0}busy".into()).or_default() += 1;
+            } else {
+                t.remove("\u{0}busy");
+            }
+        });
+    }
+
     /// Test-only: how many runtimes this agent booted (one at start, one per restart).
     #[cfg(feature = "test-hooks")]
     pub fn debug_boots(&self) -> u32 {
@@ -2491,7 +2509,7 @@ impl Agent {
     }
 
     /// What a switch needs, owning everything it holds: a caller drops its guard on the agent, then waits.
-    pub(crate) fn install_env(&self) -> crate::jsbuild::InstallEnv {
+    pub fn install_env(&self) -> crate::jsbuild::InstallEnv {
         AgentHost {
             settings: self.settings.clone(),
             parts: self.parts.clone(),
@@ -3147,6 +3165,10 @@ impl Agent {
         // An install under way ends here: its generation is written, so the next start boots it.
         self.installer.abort();
         let _ = (&mut self.installer).await;
+        // A switch waiting for idle (Settings' rollback) ends here, and one already restarting finishes first: neither
+        // may hold the data directory or start a runtime once this returns.
+        self.settings.closing.send_replace(true);
+        let switch = self.settings.switch_lock.clone().lock_owned().await;
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         // The harness aborts its running calls: a host call waiting on a card keeps the card for
@@ -3175,6 +3197,7 @@ impl Agent {
             log::error!(target: "pidroid::agent", "a sign-in refresh did not end within {bound:?}");
         }
         // Dropping `self` drops the settings' `DataDir`; with storage closed it was the last.
+        drop(switch);
         drop(self);
         closed.and(parts_closed)
     }
@@ -3576,9 +3599,18 @@ impl AgentHost {
 
 #[async_trait::async_trait]
 impl crate::jsbuild::InstallHost for AgentHost {
-    async fn when_idle(&self) {
+    async fn when_idle(&self) -> bool {
+        let mut closing = self.settings.closing.subscribe();
         let mut turns = self.turns.subscribe();
-        let _ = turns.wait_for(|t| t.is_empty()).await;
+        let idle = tokio::select! {
+            _ = closing.wait_for(|c| *c) => false,
+            _ = turns.wait_for(|t| t.is_empty()) => true,
+        };
+        idle && !self.closed()
+    }
+
+    fn closed(&self) -> bool {
+        *self.settings.closing.borrow()
     }
 
     /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
@@ -3587,19 +3619,20 @@ impl crate::jsbuild::InstallHost for AgentHost {
     async fn restart_onto_active(&self) -> Result<(), crate::jsbuild::RestartFailure> {
         use crate::jsbuild::RestartFailure;
         let s = &self.settings;
-        let (code, derived, key) =
-            load_js(s.js_inputs.clone(), &s.data_dir)
-                .await
-                .map_err(|e| match e {
-                    AgentError::JsBuild { message, retryable } => RestartFailure {
-                        reason: message,
-                        retryable,
-                    },
-                    e => RestartFailure {
-                        reason: e.to_string(),
-                        retryable: false,
-                    },
-                })?;
+        // An in-app switch reports through its own caller (Settings or the Inbox), never on the first-build screen's hub:
+        // that screen is for a start that has no app to show yet, and covers the running app otherwise.
+        let mut inputs = s.js_inputs.clone();
+        inputs.status = Default::default();
+        let (code, derived, key) = load_js(inputs, &s.data_dir).await.map_err(|e| match e {
+            AgentError::JsBuild { message, retryable } => RestartFailure {
+                reason: message,
+                retryable,
+            },
+            e => RestartFailure {
+                reason: e.to_string(),
+                retryable: false,
+            },
+        })?;
         *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
         s.tests.set_bundle(code);
         crate::jsbuild::DerivedRegistry::global().set(derived.clone());

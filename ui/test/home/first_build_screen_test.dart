@@ -91,6 +91,52 @@ void main() {
     expect(find.text('the app'), findsOneWidget);
   });
 
+  testWidgets('a failure with saved code changes active offers going back', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..nextJsGenerations = const [
+        UiJsGeneration(
+          id: 1,
+          createdMs: 1,
+          description: 'An edit',
+          active: true,
+        ),
+      ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: FirstBuildGate(
+          gateway: gateway,
+          child: const Scaffold(body: Text('the app')),
+        ),
+      ),
+    );
+    gateway.jsBuildController.add(_failed(retryable: false));
+    await tester.pump(firstBuildDelay + const Duration(milliseconds: 10));
+    await tester.pump();
+    // Rollback is reachable, and the screen does not tell the user to delete their data.
+    expect(find.text('Go back to the original code'), findsOneWidget);
+    expect(find.textContaining('delete'), findsNothing);
+    expect(find.textContaining('Reinstall'), findsNothing);
+    await tester.tap(find.text('Go back to the original code'));
+    await tester.pump();
+    expect(
+      gateway.calls,
+      containsAllInOrder(['setJsGeneration(null)', 'retryJsBuild']),
+    );
+  });
+
+  testWidgets('with no saved code changes a failure offers no rollback', (
+    tester,
+  ) async {
+    final gateway = await _pump(tester);
+    gateway.jsBuildController.add(_failed(retryable: false));
+    await tester.pump(firstBuildDelay + const Duration(milliseconds: 10));
+    await tester.pump();
+    expect(find.text('Go back to the original code'), findsNothing);
+    expect(find.textContaining('Reinstall'), findsOneWidget);
+  });
+
   testWidgets('a quick build never flashes the screen', (tester) async {
     final gateway = await _pump(tester);
     gateway.jsBuildController.add(

@@ -515,6 +515,87 @@ async fn rollback_to_base_only_and_to_an_older_generation() {
     );
 }
 
+/// Installs a generation with no edits, as the active one.
+fn install_empty_generation(dir: &Path) -> u64 {
+    let base = pidroid_core::jsbuild::install_base(dir).unwrap();
+    GenerationStore::open(dir)
+        .unwrap()
+        .install(
+            &Overlay::default(),
+            GenMeta {
+                base_commit: base.manifest.build_commit.clone(),
+                interface: base.manifest.interface_version,
+                created_ms: 7,
+                smoke: Default::default(),
+                snapshot_digest: "d".into(),
+                description: "kept".into(),
+            },
+        )
+        .unwrap()
+}
+
+/// A rollback that waits for idle ends when the agent closes (final review I2): it neither keeps the data directory nor
+/// restarts a runtime on the closed agent, and the next agent starts on the directory at once. What the user chose stays
+/// chosen on disk.
+#[tokio::test]
+async fn a_rollback_waiting_for_idle_ends_when_the_agent_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path(), vec![], Build::Base).await;
+    let id = install_empty_generation(dir.path());
+    assert_eq!(active(dir.path()), Some(id));
+    // The agent counts as busy, so the rollback waits for idle holding only what the env owns.
+    rig.agent.debug_set_busy(true);
+    let env = rig.agent.install_env();
+    let waiting =
+        tokio::spawn(async move { pidroid_core::jsbuild::set_generation(&env, None).await });
+    within("the disk change", async {
+        while active(dir.path()).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished());
+    assert_eq!(rig.boots().await, 1);
+
+    let agent = Arc::into_inner(rig.agent).expect("no other owner");
+    within("close", agent.close()).await.unwrap();
+    // The waiting switch ended without a restart; its choice is on disk for the next start.
+    let out = within("the switch", waiting).await.unwrap();
+    assert_eq!(out, Err(pidroid_core::jsbuild::InstallError::Stopped));
+    assert_eq!(active(dir.path()), None);
+    // The directory is free at once.
+    let again = restart(dir.path(), || {
+        config(dir.path(), "http://127.0.0.1:9", Build::Base).0
+    })
+    .await;
+    assert_eq!(again.debug_boots(), 1);
+    within("close", again.close()).await.unwrap();
+}
+
+/// An in-app switch never shows the first-build screen's status (final review M5): the hub stays idle.
+#[tokio::test]
+async fn an_in_app_switch_leaves_the_first_build_status_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = pidroid_core::jsbuild::JsStatusHub::default();
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![])]).await;
+    let (mut cfg, _) = config(dir.path(), &server.origin(), Build::Base);
+    cfg.js_status = hub.clone();
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    assert_eq!(hub.get(), pidroid_core::jsbuild::JsStatus::Idle);
+    let id = install_empty_generation(dir.path());
+    let mut watch = hub.watch();
+    watch.mark_unchanged();
+    // Forward to the generation and back: two loads.
+    within("forward", agent.set_js_generation(Some(id)))
+        .await
+        .unwrap();
+    within("back", agent.set_js_generation(None)).await.unwrap();
+    assert!(!watch.has_changed().unwrap(), "{:?}", hub.get());
+    assert_eq!(hub.get(), pidroid_core::jsbuild::JsStatus::Idle);
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Settings reaches the rollback with no agent running (a boot that failed, a paused app): only the disk changes.
 #[tokio::test]
 async fn rollback_is_reachable_with_the_agent_down() {
