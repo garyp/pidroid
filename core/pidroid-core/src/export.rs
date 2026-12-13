@@ -484,7 +484,14 @@ fn append_overlay<W: Write>(
             &store.generation_dir(*id),
             &gen_rel,
             &mut |path, rel, is_dir| {
-                if rel == format!("{gen_rel}/pending") {
+                // Only the names the store owns: what a restore accepts (`check_entry`), so a leftover temp file of a
+                // crashed park (`parked.tmp`) or a `pending` marker never makes a backup that cannot be restored.
+                let own = match rel.strip_prefix(&gen_rel).and_then(|r| r.strip_prefix('/')) {
+                    Some("meta.json" | "index.json" | "parked" | "files") => true,
+                    Some(r) => r.starts_with("files/"),
+                    None => false,
+                };
+                if !own {
                     return Ok(());
                 }
                 if is_dir {
@@ -1124,12 +1131,16 @@ fn check_entry(
         ["config", "providers.json"] => !is_dir,
         ["js"] | ["js", "overlay"] => is_dir,
         ["js", "overlay", "version" | "active"] => !is_dir,
-        ["js", "overlay", id, rest @ ..] if id.parse::<u64>().is_ok() => match rest {
-            [] | ["files"] => is_dir,
-            ["meta.json" | "index.json" | "parked"] => !is_dir,
-            ["files", ..] => true,
-            _ => false,
-        },
+        ["js", "overlay", id, rest @ ..]
+            if id.parse::<u64>().is_ok_and(|n| n.to_string() == *id) =>
+        {
+            match rest {
+                [] | ["files"] => is_dir,
+                ["meta.json" | "index.json" | "parked"] => !is_dir,
+                ["files", ..] => true,
+                _ => false,
+            }
+        }
         _ => false,
     };
     if !allowed {

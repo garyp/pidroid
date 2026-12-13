@@ -159,12 +159,25 @@ pub(super) fn replace_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::datadir::sync_dir(path.parent().unwrap_or(Path::new(".")))
 }
 
+/// Removes the `*.tmp` files directly inside generation directory `dir`.
+fn sweep_temp_files(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "tmp") && path.is_file() {
+            if let Err(e) = std::fs::remove_file(&path) {
+                log::warn!(target: "pidroid::jsbuild", "sweeping {}: {e}", path.display());
+            }
+        }
+    }
+}
+
 fn id_of(name: &std::ffi::OsStr) -> Option<u64> {
     let s = name.to_str()?;
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    s.parse().ok()
+    // Canonical only: `01` is no generation id (a restore refuses it too), and must not list twice as `1`.
+    s.parse().ok().filter(|n: &u64| n.to_string() == s)
 }
 
 impl GenerationStore {
@@ -272,6 +285,10 @@ impl GenerationStore {
                 } else {
                     std::fs::remove_dir_all(&path)
                 }
+            } else if id_of(&name).is_some() && path.is_dir() {
+                // The temp file of a write that a crash cut short (`parked.tmp`): never part of the generation.
+                sweep_temp_files(&path);
+                Ok(())
             } else {
                 Ok(())
             };

@@ -1897,6 +1897,38 @@ mod overlay_backup {
         assert_eq!(got.active_generation(), Some(2));
     }
 
+    /// A crash between a park's temp write and its rename leaves `parked.tmp` in the generation (final review I4): the
+    /// backup holds only the store's own names and still restores, and the next open of the store removes the leftover.
+    #[test]
+    fn a_leftover_park_temp_file_never_makes_an_unrestorable_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        std::fs::write(root.join("js/overlay/1/parked.tmp"), "half").unwrap();
+        std::fs::write(root.join("js/overlay/1/stray.txt"), "x").unwrap();
+        let archive = export_of(&root, tmp.path());
+        let names: Vec<String> = entries(&decrypt(&archive))
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|p| !p.ends_with(".tmp") && !p.ends_with("stray.txt")),
+            "{names:?}"
+        );
+        let dest = tmp.path().join("b");
+        restore(&dest, &archive).unwrap();
+        assert_eq!(GenerationStore::open(&dest).unwrap().list().len(), 1);
+        // The source's own leftover goes at the next open.
+        GenerationStore::open(&root).unwrap();
+        assert!(!root.join("js/overlay/1/parked.tmp").exists());
+    }
+
     #[test]
     fn overlay_over_the_size_cap_is_refused_at_export_not_truncated() {
         let tmp = tempfile::tempdir().unwrap();
