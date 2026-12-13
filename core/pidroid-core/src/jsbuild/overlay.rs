@@ -166,6 +166,25 @@ impl Overlay {
         h.finalize().into()
     }
 
+    /// Checks the caps alone: the number of files, each file's size and the total. A backup checks every generation it
+    /// carries with this, as it has no base to compare against.
+    pub fn check_caps(&self) -> Result<(), OverlayError> {
+        if self.files.len() > MAX_FILES {
+            return Err(OverlayError::TooManyFiles);
+        }
+        let mut total = 0usize;
+        for (path, entry) in &self.files {
+            if entry.len() > MAX_FILE_BYTES {
+                return Err(OverlayError::FileTooLarge(path.clone()));
+            }
+            total += entry.len();
+        }
+        if total > MAX_TOTAL_BYTES {
+            return Err(OverlayError::TooLarge);
+        }
+        Ok(())
+    }
+
     /// Checks the overlay against the base manifest and the caps.
     pub fn validate(&self, base: &BaseManifest) -> Result<(), OverlayError> {
         if self.files.len() > MAX_FILES {

@@ -690,6 +690,80 @@ async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item()
     within("close", agent.close()).await.unwrap();
 }
 
+/// Phase 7 Task 18: a backup made against another build is restored with its generation active (a restore compares
+/// nothing with the base), and the first start reconciles it as after an APK update: the edit that no longer fits is
+/// parked and readable, the base boots, one Inbox item says so, and no watchdog count carried over.
+#[tokio::test]
+async fn restore_with_a_different_base_runs_reconcile_on_first_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, dest) = (tmp.path().join("src"), tmp.path().join("dest"));
+    let base = pidroid_core::jsbuild::install_base(&src).unwrap();
+    let mut overlay = Overlay::default();
+    overlay.files.insert(
+        HOST.to_string(),
+        pidroid_core::jsbuild::OverlayEntry::Edited {
+            bytes: b"export {};\n".to_vec(),
+            // Made against a base file this build does not have.
+            base_hash: "0".repeat(64),
+        },
+    );
+    GenerationStore::open(&src)
+        .unwrap()
+        .install(
+            &overlay,
+            GenMeta {
+                base_commit: "the-exporting-build".into(),
+                interface: base.manifest.interface_version,
+                created_ms: 7,
+                smoke: Default::default(),
+                snapshot_digest: "d".into(),
+                description: "edit from another build".into(),
+            },
+        )
+        .unwrap();
+    pidroid_core::export::debug_set_work_factor(Some(10));
+    let archive = tmp.path().join("backup.age");
+    pidroid_core::export::export_dir(&src, &archive, "pass").unwrap();
+    let digest = pidroid_core::export::inspect_archive(&archive, "pass")
+        .unwrap()
+        .digest;
+    pidroid_core::export::restore(
+        &dest,
+        &archive,
+        "pass",
+        pidroid_core::export::RestoreConfirm::Digest(digest),
+    )
+    .unwrap();
+    // After the restore and before any start: the generation is the active one, as exported.
+    assert_eq!(active(&dest), Some(1));
+    assert!(!dest.join("js/overlay/boot.json").exists());
+
+    let cfg = || config(&dest, "http://127.0.0.1:9", Build::Base).0;
+    let agent = restart(&dest, cfg).await;
+    assert_eq!(agent.debug_boots(), 1);
+    assert_eq!(active(&dest), None, "the base boots");
+    let folders: Vec<_> = std::fs::read_dir(dest.join("vfs/workspace/src-parked"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(folders.len(), 1, "{folders:?}");
+    assert_eq!(
+        std::fs::read(folders[0].join(HOST)).unwrap(),
+        b"export {};\n"
+    );
+    let parked_notices = agent
+        .notices()
+        .unwrap()
+        .iter()
+        .filter(|n| n.kind == pidroid_core::policy::NoticeKind::SourceEditsParked)
+        .count();
+    assert_eq!(parked_notices, 1);
+    let list = list_generations(&dest);
+    assert_eq!(list.len(), 1);
+    assert!(list[0].parked.is_some());
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Installs a generation (as the active one) that replaces `from` (which occurs once) with `to` in `file` of the
 /// installed base.
 fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &str) -> u64 {

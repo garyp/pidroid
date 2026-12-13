@@ -585,6 +585,123 @@ impl GenerationStore {
         }
     }
 
+    /// `<data>/js/overlay`, where a backup reads and a restore replaces the generations.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.root
+    }
+
+    /// Generation `id`'s directory.
+    pub(crate) fn generation_dir(&self, id: u64) -> PathBuf {
+        self.gen_dir(id)
+    }
+
+    /// What a backup carries (spec: Task 18): every generation [`Self::list`] shows (parked ones too, with their
+    /// `parked` marker; a half-installed one is not shown), and which one is active. Each is read whole and checked
+    /// against the overlay size caps, so a backup is never cut to fit: one over a cap refuses the export.
+    pub(crate) fn for_backup(&self) -> Result<BackupSet, BackupError> {
+        let list = self.list();
+        for g in &list {
+            let (overlay, _) = self.read_generation(g.id).map_err(BackupError::Io)?;
+            overlay.check_caps().map_err(|e| BackupError::TooLarge {
+                generation: g.id,
+                why: e.to_string(),
+            })?;
+        }
+        Ok(BackupSet {
+            active: list.iter().find(|g| g.active).map(|g| g.id),
+            ids: list.iter().map(|g| g.id).collect(),
+        })
+    }
+
+    /// Checks the overlay a backup brought, unpacked at `<root>/js/overlay`, as untrusted input: the layout version,
+    /// that every generation reads (its paths, its files exactly the index's, the overlay caps) and that `active`
+    /// names a generation that is not parked. Nothing is compared with a base: that is reconciliation's job at the
+    /// next start. An absent directory is fine (the backup had no edits).
+    pub(crate) fn check_archived(root: &Path) -> Result<(), String> {
+        let dir = root.join("js").join("overlay");
+        let mut names = Vec::new();
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for e in entries {
+                    names.push(e.map_err(|e| e.to_string())?.file_name());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        let store = match Self::peek(root) {
+            Some(s) => s,
+            None => return Err("js/overlay: no version, or one this build does not read".into()),
+        };
+        let mut ids = Vec::new();
+        for name in &names {
+            match name.to_str() {
+                Some(VERSION_FILE | ACTIVE_FILE) => {}
+                _ => match id_of(name) {
+                    Some(id) => ids.push(id),
+                    None => return Err(format!("js/overlay: unexpected entry {name:?}")),
+                },
+            }
+        }
+        for &id in &ids {
+            let gdir = store.gen_dir(id);
+            let (overlay, _) = store
+                .read_generation(id)
+                .map_err(|e| format!("js/overlay/{id}: {e}"))?;
+            overlay
+                .check_caps()
+                .map_err(|e| format!("js/overlay/{id}: {e}"))?;
+            let mut on_disk = Vec::new();
+            list_files(&gdir.join(FILES_DIR), "", &mut on_disk)
+                .map_err(|e| format!("js/overlay/{id}: {e}"))?;
+            on_disk.sort();
+            let wanted: Vec<&String> = overlay
+                .files
+                .iter()
+                .filter(|(_, e)| !matches!(e, OverlayEntry::Deleted { .. }))
+                .map(|(p, _)| p)
+                .collect();
+            if on_disk.iter().ne(wanted) {
+                return Err(format!(
+                    "js/overlay/{id}: its files are not the ones its index lists"
+                ));
+            }
+            for f in std::fs::read_dir(&gdir).map_err(|e| e.to_string())? {
+                let f = f.map_err(|e| e.to_string())?.file_name();
+                if !matches!(
+                    f.to_str(),
+                    Some(META_FILE | INDEX_FILE | FILES_DIR | PARKED_FILE)
+                ) {
+                    return Err(format!("js/overlay/{id}: unexpected entry {f:?}"));
+                }
+            }
+            if gdir.join(PARKED_FILE).exists()
+                && std::fs::read_to_string(gdir.join(PARKED_FILE)).is_err()
+            {
+                return Err(format!("js/overlay/{id}: the parked reason is not text"));
+            }
+        }
+        match std::fs::read_to_string(dir.join(ACTIVE_FILE)) {
+            Ok(text) => {
+                let id: u64 = text
+                    .trim()
+                    .parse()
+                    .map_err(|_| "js/overlay/active: not a generation id".to_string())?;
+                if !ids.contains(&id) || store.gen_dir(id).join(PARKED_FILE).exists() {
+                    return Err(format!(
+                        "js/overlay/active: generation {id} is missing or parked"
+                    ));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("js/overlay/active: {e}")),
+        }
+        Ok(())
+    }
+
     /// Test-only: the next `install` writes its directory and then fails, before the flip (a crash).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn fail_next_install_before_flip(&self) {
@@ -614,6 +731,54 @@ impl GenerationStore {
     pub fn root(&self) -> &Path {
         &self.root
     }
+}
+
+/// The generations a backup carries ([`GenerationStore::for_backup`]).
+pub(crate) struct BackupSet {
+    /// Oldest first, parked ones included.
+    pub ids: Vec<u64>,
+    /// The active generation, when there is one.
+    pub active: Option<u64>,
+}
+
+/// Why [`GenerationStore::for_backup`] refused.
+#[derive(Debug)]
+pub(crate) enum BackupError {
+    Io(io::Error),
+    /// A generation is over the overlay caps.
+    TooLarge {
+        generation: u64,
+        why: String,
+    },
+}
+
+/// Every regular file under `dir`, as `/`-joined paths below it (symlinks and other types are not listed). A missing
+/// `dir` holds nothing.
+fn list_files(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for e in entries {
+        let e = e?;
+        let name = e
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("a file name that is not UTF-8"))?;
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let t = e.file_type()?;
+        if t.is_dir() {
+            list_files(&e.path(), &rel, out)?;
+        } else if t.is_file() {
+            out.push(rel);
+        }
+    }
+    Ok(())
 }
 
 /// Syncs every directory under `dir` (and `dir`), so the files written in them are findable.

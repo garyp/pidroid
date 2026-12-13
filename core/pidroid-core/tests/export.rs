@@ -392,8 +392,9 @@ async fn bad_restores_change_nothing() {
         corrupt,
     );
 
-    // Format 1 (before `vfs/inbox` was archived, Task 0) and a later one are refused.
-    for format in [1, 3] {
+    // Format 1 (before `vfs/inbox` was archived, Task 0), format 2 (before the overlay generations, Phase 7 Task 18)
+    // and a later one are refused.
+    for format in [1, 2, 4] {
         let other = dir.join(format!("format{format}.age"));
         rebuild(
             &src.archive(),
@@ -1646,4 +1647,378 @@ async fn export_mcp_oauth_has_no_token() {
     );
     assert!(!contains(&plain, b"mcp-access-"));
     assert!(!contains(&plain, b"mcp-refresh-"));
+}
+
+// ---- Phase 7 Task 18: the overlay generations are part of a backup (format 3) ----
+
+mod overlay_backup {
+    use super::*;
+    use pidroid_core::jsbuild::overlay::{hex_sha256, MAX_FILE_BYTES};
+    use pidroid_core::jsbuild::{
+        install_base, BaseManifest, GenMeta, GenerationStore, Overlay, OverlayEntry,
+    };
+
+    /// A data directory that has its base installed, and so a real manifest to make edits against.
+    fn data_dir(tmp: &Path, name: &str) -> (PathBuf, BaseManifest) {
+        let root = tmp.join(name);
+        let base = install_base(&root).unwrap();
+        (root, base.manifest)
+    }
+
+    fn meta(manifest: &BaseManifest, base_commit: &str, tag: &str) -> GenMeta {
+        GenMeta {
+            base_commit: base_commit.to_string(),
+            interface: manifest.interface_version,
+            created_ms: 11,
+            smoke: Default::default(),
+            snapshot_digest: format!("digest-{tag}"),
+            description: format!("change {tag}"),
+        }
+    }
+
+    /// An edit of a real base file, made against its real hash, plus a new file and a deleted one.
+    fn fitting(manifest: &BaseManifest, tag: &str) -> Overlay {
+        let mut sources = manifest
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with("src/") && p.ends_with(".ts"));
+        let (edited, edited_hash) = sources.next().unwrap();
+        let (deleted, deleted_hash) = sources.next().unwrap();
+        let mut o = Overlay::default();
+        o.files.insert(
+            edited.clone(),
+            OverlayEntry::Edited {
+                bytes: format!("// {tag}\nexport {{}};\n").into_bytes(),
+                base_hash: edited_hash.clone(),
+            },
+        );
+        o.files.insert(
+            format!("src/new-{tag}.ts"),
+            OverlayEntry::New {
+                bytes: format!("export const tag = {tag:?};\n").into_bytes(),
+            },
+        );
+        o.files.insert(
+            deleted.clone(),
+            OverlayEntry::Deleted {
+                base_hash: deleted_hash.clone(),
+            },
+        );
+        o.validate(manifest).unwrap();
+        o
+    }
+
+    fn export_of(root: &Path, tmp: &Path) -> PathBuf {
+        cheap_scrypt();
+        let out = tmp.join("overlay.age");
+        export::export_dir(root, &out, PASS).unwrap();
+        out
+    }
+
+    fn manifest_of(archive: &Path) -> serde_json::Value {
+        let (_, _, bytes) = entries(&decrypt(archive))
+            .into_iter()
+            .find(|(p, _, _)| p == "manifest.json")
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[test]
+    fn format_2_backup_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = data_dir(tmp.path(), "a");
+        let archive = export_of(&root, tmp.path());
+        let old = tmp.path().join("format2.age");
+        rebuild(
+            &archive,
+            &old,
+            |p, d| {
+                Some(if p == "manifest.json" {
+                    br#"{"format":2,"createdMs":1,"pidroidCore":"0.0.0"}"#.to_vec()
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        let dest = tmp.path().join("b");
+        let err = restore(&dest, &old).unwrap_err();
+        assert!(matches!(err, ExportError::UnsupportedFormat(2)), "{err:?}");
+        assert_eq!(
+            err.user_message(),
+            "This backup was made by a different version of PiDroid (format 2)."
+        );
+        assert_eq!(manifest_of(&archive)["format"], 3);
+    }
+
+    #[test]
+    fn backup_round_trips_generations_and_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        store
+            .install(&fitting(&manifest, "two"), meta(&manifest, &build, "two"))
+            .unwrap();
+        store
+            .install(
+                &fitting(&manifest, "three"),
+                meta(&manifest, &build, "three"),
+            )
+            .unwrap();
+        // One parked (with its reason), one active; this device's own state is around them.
+        store.park(1, "it stopped fitting").unwrap();
+        store.activate(Some(2)).unwrap();
+        let archive = export_of(&root, tmp.path());
+        let want = store.list();
+        assert_eq!(want.len(), 3);
+
+        let m = manifest_of(&archive);
+        assert_eq!(m["format"], 3);
+        assert_eq!(m["jsInterface"], pidroid_core::agent::INTERFACE_VERSION);
+        assert_eq!(m["baseCommit"], manifest.build_commit);
+
+        // Another phone, with generations of its own: the restore replaces them.
+        let dest = tmp.path().join("b");
+        let other = GenerationStore::open(&dest).unwrap();
+        other
+            .install(
+                &fitting(&manifest, "device"),
+                meta(&manifest, &build, "device"),
+            )
+            .unwrap();
+        std::fs::write(dest.join("js/overlay/boot.json"), "{\"stale\":true}").unwrap();
+        restore(&dest, &archive).unwrap();
+
+        let got = GenerationStore::open(&dest).unwrap();
+        assert_eq!(got.list(), want);
+        assert_eq!(got.active_generation(), Some(2));
+        for id in 1..=3u64 {
+            let tag = ["one", "two", "three"][id as usize - 1];
+            let dir = dest.join("js/overlay").join(id.to_string());
+            assert!(!dir.join("pending").exists());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("parked")).ok(),
+                (id == 1).then(|| "it stopped fitting".to_string())
+            );
+            assert_eq!(
+                std::fs::read(dir.join("meta.json")).unwrap(),
+                std::fs::read(
+                    root.join("js/overlay")
+                        .join(id.to_string())
+                        .join("meta.json")
+                )
+                .unwrap(),
+                "{tag}"
+            );
+        }
+        let (_, restored, _) = got.active().unwrap();
+        assert_eq!(restored, store.active().unwrap().1);
+        // A restored generation starts with a fresh watchdog.
+        assert!(!dest.join("js/overlay/boot.json").exists());
+    }
+
+    #[test]
+    fn restore_with_matching_base_activates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        restore(&dest, &archive).unwrap();
+
+        // The installed base is this build's, and every file's base hash matches it.
+        let dest_manifest = install_base(&dest).unwrap().manifest;
+        let got = GenerationStore::open(&dest).unwrap();
+        let (id, overlay, meta) = got.active().expect("the restored generation is active");
+        assert_eq!(id, 1);
+        assert_eq!(meta.base_commit, dest_manifest.build_commit);
+        overlay.validate(&dest_manifest).unwrap();
+    }
+
+    #[test]
+    fn cache_is_not_in_the_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        store
+            .install(&fitting(&manifest, "two"), meta(&manifest, &build, "two"))
+            .unwrap();
+        // The device's own state: the cache (the base install seeded it), the watchdog's record, the reconcile records
+        // and a generation whose install never flipped.
+        assert!(root.join("js/cache").is_dir());
+        std::fs::write(root.join("js/overlay/boot.json"), "{}").unwrap();
+        std::fs::write(root.join("js/overlay/reconcile-deferred.json"), "1").unwrap();
+        std::fs::write(root.join("js/overlay/reconcile-notice.json"), "{}").unwrap();
+        std::fs::write(root.join("js/overlay/2/pending"), "").unwrap();
+        std::fs::create_dir_all(root.join("js/overlay/9")).unwrap();
+        std::fs::write(root.join("js/overlay/9/pending"), "").unwrap();
+        std::fs::write(root.join("js/overlay/9/meta.json"), "{}").unwrap();
+        let archive = export_of(&root, tmp.path());
+        let names: Vec<String> = entries(&decrypt(&archive))
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .collect();
+        assert!(
+            names.iter().any(|p| p == "js/overlay/1/meta.json"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|p| p == "js/overlay/2/index.json"),
+            "{names:?}"
+        );
+        for p in &names {
+            assert!(
+                !p.contains("cache")
+                    && !p.contains("boot.json")
+                    && !p.contains("reconcile")
+                    && !p.contains("pending")
+                    && !p.starts_with("js/base")
+                    && !p.starts_with("js/overlay/9"),
+                "{p}"
+            );
+        }
+        // And it restores: the generation that was still pending is simply not there.
+        let dest = tmp.path().join("b");
+        restore(&dest, &archive).unwrap();
+        let got = GenerationStore::open(&dest).unwrap();
+        assert_eq!(got.list().len(), 2);
+        assert_eq!(got.active_generation(), Some(2));
+    }
+
+    #[test]
+    fn overlay_over_the_size_cap_is_refused_at_export_not_truncated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let mut big = fitting(&manifest, "big");
+        let path = big.files.keys().next().unwrap().clone();
+        let hash = hex_sha256(b"x");
+        big.files.insert(
+            path,
+            OverlayEntry::Edited {
+                bytes: vec![b'a'; MAX_FILE_BYTES + 1],
+                base_hash: hash,
+            },
+        );
+        store
+            .install(&big, meta(&manifest, &manifest.build_commit, "big"))
+            .unwrap();
+        cheap_scrypt();
+        let out = tmp.path().join("big.age");
+        let err = export::export_dir(&root, &out, PASS).unwrap_err();
+        assert!(
+            matches!(err, ExportError::OverlayTooLarge { generation: 1, .. }),
+            "{err:?}"
+        );
+        assert!(!out.exists(), "a refused export leaves no file");
+        assert_eq!(
+            err.user_message(),
+            "PiDroid could not make the backup: your edits to PiDroid's own code are larger than a backup can hold."
+        );
+    }
+
+    #[test]
+    fn a_crafted_overlay_is_refused_and_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, manifest) = data_dir(tmp.path(), "a");
+        let store = GenerationStore::open(&root).unwrap();
+        let build = manifest.build_commit.clone();
+        store
+            .install(&fitting(&manifest, "one"), meta(&manifest, &build, "one"))
+            .unwrap();
+        let archive = export_of(&root, tmp.path());
+        let dest = tmp.path().join("b");
+        restore(&dest, &archive).unwrap();
+        let before = snapshot(&dest);
+        let first_file = entries(&decrypt(&archive))
+            .into_iter()
+            .find(|(p, t, _)| p.starts_with("js/overlay/1/files/") && *t == tar::EntryType::Regular)
+            .unwrap()
+            .0;
+        let file = |name: &str, data: &[u8]| {
+            (
+                raw_header(name, tar::EntryType::Regular, data.len() as u64, None),
+                data.to_vec(),
+            )
+        };
+        let bad: Vec<(
+            &str,
+            Box<dyn Fn(&str, Vec<u8>) -> Option<Vec<u8>>>,
+            Vec<(tar::Header, Vec<u8>)>,
+        )> = vec![
+            // `active` names a generation that is not there.
+            (
+                "active names nothing",
+                Box::new(|p, d| {
+                    Some(if p == "js/overlay/active" {
+                        b"7".to_vec()
+                    } else {
+                        d
+                    })
+                }),
+                vec![],
+            ),
+            // A file the index does not list.
+            (
+                "extra file",
+                Box::new(|_, d| Some(d)),
+                vec![file("js/overlay/1/files/src/extra.ts", b"x")],
+            ),
+            // Another layout version.
+            (
+                "other overlay version",
+                Box::new(|p, d| {
+                    Some(if p == "js/overlay/version" {
+                        b"99".to_vec()
+                    } else {
+                        d
+                    })
+                }),
+                vec![],
+            ),
+            // A listed file that is missing.
+            (
+                "missing file",
+                Box::new(move |p, d| if p == first_file { None } else { Some(d) }),
+                vec![],
+            ),
+            // The device's own state is not part of an archive.
+            (
+                "boot.json",
+                Box::new(|_, d| Some(d)),
+                vec![file("js/overlay/boot.json", b"{}")],
+            ),
+            (
+                "pending marker",
+                Box::new(|_, d| Some(d)),
+                vec![file("js/overlay/1/pending", b"")],
+            ),
+        ];
+        for (what, edit, extra) in bad {
+            let out = tmp.path().join("crafted.age");
+            rebuild(&archive, &out, edit, &extra);
+            let res = restore(&dest, &out);
+            assert!(
+                matches!(
+                    res,
+                    Err(ExportError::Corrupt(_) | ExportError::UnsafeArchive(_))
+                ),
+                "{what}: {:?}",
+                res.as_ref().map(|_| ())
+            );
+            assert!(snapshot(&dest) == before, "{what}: files changed");
+        }
+    }
 }

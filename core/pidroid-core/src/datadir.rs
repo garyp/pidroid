@@ -30,7 +30,10 @@
 //!                                 never exported)
 //! <root>/js/overlay/             the local edits to that source, as numbered generations
 //!                                 (crate::jsbuild::GenerationStore): `version`, `active`,
-//!                                 `<id>/{files/,meta.json,index.json}`; never exported
+//!                                 `<id>/{files/,meta.json,index.json,parked}`; exported and
+//!                                 restored (format 3), except `boot.json`,
+//!                                 `reconcile-*.json` and `pending` markers, which are this
+//!                                 device's own; `js/cache/` is never exported
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -96,7 +99,7 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [&str; 7] = [
+pub(crate) const SWAPPED: [&str; 8] = [
     "db",
     "policy",
     "config",
@@ -104,6 +107,7 @@ pub(crate) const SWAPPED: [&str; 7] = [
     "vfs/extensions",
     "vfs/workspace",
     "vfs/inbox",
+    "js/overlay",
 ];
 
 #[derive(Debug, thiserror::Error)]
