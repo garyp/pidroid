@@ -363,8 +363,12 @@ async fn slow_transpile_is_converter_failed() {
     // Two files at 1.5 s each, then a test that never settles: 4 s in all, not 3 + 4.
     let dir = tempfile::tempdir().unwrap();
     let hangs = inline("hangs", INDEX_TS, "await new Promise(() => {});\n");
-    // The base's build is memoized per process: pay it before the clock starts.
+    // Two things are memoized per process and cost seconds the first time: the base's build, and
+    // the derived registry (its first read compiles and evaluates the base's `describeDerived()`;
+    // the manifest check reads it inside the preparing step, which the wall clock covers). Pay
+    // both before the clock starts.
     pidroid_core::jsbuild::test_support::base_code().expect("the base builds");
+    pidroid_core::jsbuild::derived::current();
     let t0 = Instant::now();
     assert_eq!(
         failed(run(&slow(dir.path(), 1_500, 4), &hangs).await),
@@ -381,7 +385,7 @@ async fn slow_transpile_is_converter_failed() {
     match run(&slow(dir.path(), 3_000, 1), &hangs).await {
         Err(TestError::ConverterFailed(e)) => assert_eq!(
             e,
-            "its tests failed to load: preparing its files took longer than 30 s"
+            "its tests failed to load: preparing its files took longer than 1 s"
         ),
         other => panic!("expected ConverterFailed, got {other:?}"),
     }

@@ -205,9 +205,10 @@ impl ExtTests {
         let (prepared, test) = tokio::time::timeout(wall, preparing)
             .await
             .map_err(|_| {
-                TestError::ConverterFailed(load_error_text(
-                    "preparing its files took longer than 30 s",
-                ))
+                TestError::ConverterFailed(load_error_text(&format!(
+                    "preparing its files took longer than {} s",
+                    wall.as_secs()
+                )))
             })?
             .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
         let modules = ExtModules::sandbox();
