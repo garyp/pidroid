@@ -873,6 +873,9 @@ struct Settings {
     ext_load_timeout: Duration,
     /// How long a runtime may take to load the bundle and boot the harness ([`BOOT_TIMEOUT`]; tests shorten it).
     boot_timeout: Duration,
+    /// Whether the latest [`boot_parts`] got as far as handing the runtime the bundle's code (the boot watchdog counts a
+    /// failed start only then).
+    code_started: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
@@ -1200,30 +1203,69 @@ impl JsInputs {
     }
 }
 
-/// What [`watchdog_note`] records for a counted start.
-enum WatchdogNote {
-    /// The boot got through.
-    Booted,
-    /// The start failed for a reason that is not the generation's code.
-    NotAFault,
+/// The overlay start [`watchdog_begin`] counted, until it is known to have been the code's: dropping it takes the count
+/// back ([`crate::jsbuild::BootWatchdog::forgive`]), [`Self::keep`] and [`Self::booted`] settle it.
+struct CountedStart {
+    root: std::path::PathBuf,
+    id: Option<u64>,
+}
+
+impl CountedStart {
+    /// The count stands: the code ran and failed.
+    fn keep(&mut self) {
+        self.id = None;
+    }
+
+    /// The boot got through: the count starts again.
+    async fn booted(&mut self, data_dir: &DataDir) {
+        let Some(id) = self.id.take() else { return };
+        let root = data_dir.root().to_path_buf();
+        let done = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::BootWatchdog::new(&root).record_ok(id)
+        })
+        .await;
+        if let Ok(Err(e)) | Err(e) = done.map_err(std::io::Error::other) {
+            log::warn!(target: "pidroid::agent", "the boot watchdog could not record the outcome: {e}");
+        }
+    }
+}
+
+impl Drop for CountedStart {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            if let Err(e) = crate::jsbuild::BootWatchdog::new(&self.root).forgive(id) {
+                log::warn!(target: "pidroid::agent", "the boot watchdog could not take a start back: {e}");
+            }
+        }
+    }
 }
 
 /// The boot watchdog's decision for this start ([`crate::jsbuild::BootWatchdog::begin`]): the overlay generation whose
 /// start was counted (`None`: the base alone boots, or the counting could not be done, which is logged and never stops
 /// the start). A generation that already failed twice is set aside here and an Inbox notice says so.
-async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> Option<u64> {
+async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStart {
     use crate::jsbuild::{Begun, BootWatchdog, GenerationStore};
     let root = data_dir.root().to_path_buf();
+    let none = || CountedStart {
+        root: root.clone(),
+        id: None,
+    };
+    let at = root.clone();
     let begun = tokio::task::spawn_blocking(move || {
         // A directory that cannot be opened is reported by the load that follows, with its own text.
-        let store = GenerationStore::open(&root).ok()?;
-        Some(BootWatchdog::new(&root).begin(&store))
+        let store = GenerationStore::open(&at).ok()?;
+        Some(BootWatchdog::new(&at).begin(&store))
     })
     .await
-    .ok()??;
+    .ok()
+    .flatten();
+    let Some(begun) = begun else { return none() };
     match begun {
-        Ok(Begun::Overlay(id)) => Some(id),
-        Ok(Begun::BaseOnly) => None,
+        Ok(Begun::Overlay(id)) => CountedStart {
+            root: root.clone(),
+            id: Some(id),
+        },
+        Ok(Begun::BaseOnly) => none(),
         Ok(Begun::FellBack(reason)) => {
             log::error!(target: "pidroid::agent", "generation {} kept PiDroid from starting; booting the base", reason.generation);
             if let Err(e) = policy.add_notice(
@@ -1232,29 +1274,12 @@ async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> Option<u64>
             ) {
                 log::error!(target: "pidroid::agent", "filing the notice: {e}");
             }
-            None
+            none()
         }
         Err(e) => {
             log::error!(target: "pidroid::agent", "the boot watchdog could not record this start: {e}");
-            None
+            none()
         }
-    }
-}
-
-/// Tells the boot watchdog how the start it counted ([`watchdog_begin`]) went. Nothing when none was counted.
-async fn watchdog_note(data_dir: &DataDir, counted: Option<u64>, note: WatchdogNote) {
-    let Some(id) = counted else { return };
-    let root = data_dir.root().to_path_buf();
-    let done = tokio::task::spawn_blocking(move || {
-        let dog = crate::jsbuild::BootWatchdog::new(&root);
-        match note {
-            WatchdogNote::Booted => dog.record_ok(id),
-            WatchdogNote::NotAFault => dog.forgive(id),
-        }
-    })
-    .await;
-    if let Ok(Err(e)) | Err(e) = done.map_err(std::io::Error::other) {
-        log::warn!(target: "pidroid::agent", "the boot watchdog could not record the outcome: {e}");
     }
 }
 
@@ -1444,19 +1469,22 @@ impl Agent {
         // to the UI and fails the start, and the user's retry comes back through here.
         // The boot watchdog first (Phase 7 Task 15): an overlay generation that already kept the app from starting twice
         // in a row is set aside here, so the load below builds the base.
-        let counted = watchdog_begin(&data_dir, &policy).await;
+        // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
+        // any other way out of this function takes the count back when `counted` drops.
+        let mut counted = watchdog_begin(&data_dir, &policy).await;
         let (js_code, derived, build_key) = match load_js(js_inputs.clone(), &data_dir).await {
             Ok(loaded) => loaded,
             Err(e) => {
-                // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault.
-                if matches!(
+                // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault;
+                // any other failure of the load is the code's (it did not build, compile or describe).
+                if !matches!(
                     e,
                     AgentError::JsBuild {
                         retryable: true,
                         ..
                     }
                 ) {
-                    watchdog_note(&data_dir, counted, WatchdogNote::NotAFault).await;
+                    counted.keep();
                 }
                 return Err(e);
             }
@@ -1592,6 +1620,7 @@ impl Agent {
                 let t = EXT_LOAD_TIMEOUT;
                 t
             },
+            code_started: std::sync::atomic::AtomicBool::new(false),
             boot_timeout: {
                 #[cfg(feature = "test-hooks")]
                 let t = cfg.debug_boot_timeout.unwrap_or(BOOT_TIMEOUT);
@@ -1711,13 +1740,20 @@ impl Agent {
         let parts = match build_parts(&settings, 0, &[]).await {
             Ok(p) => p,
             Err(e) => {
+                // Failing before the runtime was handed the code (it did not spawn) is not the code's fault.
+                if settings
+                    .code_started
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    counted.keep();
+                }
                 // No agent will close it: unbind Anytype now.
                 settings.anytype.detach();
                 return Err(e);
             }
         };
         // The runtime loaded the bundle, passed the interface and host checks and answered `boot`.
-        watchdog_note(&settings.data_dir, counted, WatchdogNote::Booted).await;
+        counted.booted(&settings.data_dir).await;
         // O4: the oldest staged media go at start too.
         let media = settings.media.clone();
         let _ = tokio::task::spawn_blocking(move || media.evict()).await;
@@ -3748,6 +3784,9 @@ fn anytype_refusal(
 
 /// [`build_parts`] up to the booted (paused) harness.
 async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+    settings
+        .code_started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "test-hooks")]
     settings
         .boots
@@ -3990,6 +4029,9 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     };
     let rt = parts.rt.clone();
     let boot_timeout = settings.boot_timeout;
+    settings
+        .code_started
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let booted = tokio::time::timeout(boot_timeout, async move {
         #[cfg(feature = "test-hooks")]
         rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)

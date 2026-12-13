@@ -122,6 +122,9 @@ pub struct GenerationStore {
     /// Test-only: clearing a `pending` marker fails.
     #[cfg(any(test, feature = "test-hooks"))]
     fail_marker_removal: Mutex<bool>,
+    /// Test-only: writing a `parked` marker fails.
+    #[cfg(any(test, feature = "test-hooks"))]
+    fail_park: Mutex<bool>,
     /// Serializes writers.
     lock: Mutex<()>,
 }
@@ -202,6 +205,8 @@ impl GenerationStore {
             fail_before_flip: Mutex::new(false),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_marker_removal: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_park: Mutex::new(false),
             lock: Mutex::new(()),
         };
         store.sweep();
@@ -223,6 +228,8 @@ impl GenerationStore {
             fail_before_flip: Mutex::new(false),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_marker_removal: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_park: Mutex::new(false),
             lock: Mutex::new(()),
         })
     }
@@ -237,6 +244,8 @@ impl GenerationStore {
             fail_before_flip: Mutex::new(false),
             #[cfg(any(test, feature = "test-hooks"))]
             fail_marker_removal: Mutex::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            fail_park: Mutex::new(false),
             lock: Mutex::new(()),
         })
     }
@@ -541,6 +550,10 @@ impl GenerationStore {
     }
 
     fn park_locked(&self, id: u64, reason: &str) -> io::Result<()> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if *self.fail_park.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(io::Error::other("simulated park failure"));
+        }
         let dir = self.gen_dir(id);
         if !dir.join(META_FILE).is_file() {
             return Err(io::Error::new(
@@ -556,7 +569,7 @@ impl GenerationStore {
     /// generation's directory first: `active` is removed outright, and a generation whose directory is gone or half
     /// written (nothing to mark) is just left. `active` goes first, so a crash between the steps leaves the base running,
     /// never a parked generation active. Does nothing to `active` when it names another generation.
-    pub fn fall_back_to_base(&self, id: u64, reason: &str) -> io::Result<()> {
+    pub(crate) fn fall_back_to_base(&self, id: u64, reason: &str) -> io::Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.named_active() == Some(id) {
             match std::fs::remove_file(self.root.join(ACTIVE_FILE)) {
@@ -588,6 +601,12 @@ impl GenerationStore {
             .fail_marker_removal
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = fail;
+    }
+
+    /// Test-only: writing a `parked` marker fails from now on (or works again).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_park(&self, fail: bool) {
+        *self.fail_park.lock().unwrap_or_else(|e| e.into_inner()) = fail;
     }
 
     /// Test-only: the store's directory.

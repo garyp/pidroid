@@ -780,3 +780,53 @@ async fn retryable_build_failures_do_not_count_toward_parking() {
         .all(|n| n.kind != pidroid_core::policy::NoticeKind::SourceBootFallback));
     within("close", agent.close()).await.unwrap();
 }
+
+/// A runtime that cannot be spawned (the code never ran) is not the code's fault: two such starts do not park.
+#[tokio::test]
+async fn starts_that_fail_before_the_code_runs_do_not_count_toward_parking() {
+    use pidroid_core::runtime::{
+        AgentRuntime, HostTable, ModuleSource, RuntimeError, RuntimeFactory, RuntimeLimits,
+    };
+    struct NoSpawn;
+    impl RuntimeFactory for NoSpawn {
+        fn spawn(
+            &self,
+            _: RuntimeLimits,
+            _: HostTable,
+            _: Arc<dyn ModuleSource>,
+        ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+            Err(RuntimeError::Js("cannot start the runtime child".into()))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read_to_string(
+        pidroid_core::jsbuild::install_base(dir.path())
+            .unwrap()
+            .dir
+            .join(HOST),
+    )
+    .unwrap();
+    let id = install_overlay(
+        dir.path(),
+        HOST,
+        &source,
+        &format!("{source}\n// harmless\n"),
+        "a comment",
+    );
+    let cfg = |spawns: bool| {
+        let (mut cfg, _) = config(dir.path(), "http://127.0.0.1:9", Build::Base);
+        if !spawns {
+            cfg.runtime_factory = Arc::new(NoSpawn);
+        }
+        cfg
+    };
+    for n in 1..=3 {
+        let started = within("a start that cannot spawn", Agent::start(cfg(false))).await;
+        assert!(started.is_err(), "start {n}");
+    }
+    assert_eq!(active(dir.path()), Some(id));
+    assert_eq!(list_generations(dir.path())[0].parked, None);
+    let agent = restart(dir.path(), || cfg(true)).await;
+    assert_eq!(active(dir.path()), Some(id));
+    within("close", agent.close()).await.unwrap();
+}

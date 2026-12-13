@@ -171,7 +171,14 @@ impl BootWatchdog {
             return Ok(Begun::BaseOnly);
         };
         if let Some(reason) = self.should_boot_base().filter(|r| r.generation == active) {
-            store.fall_back_to_base(active, &reason.text())?;
+            // `active` goes first, so an error after that (a failed directory sync, a park write) still leaves the base
+            // booting; the notice is then still owed. Only a generation that is still active is a failure.
+            if let Err(e) = store.fall_back_to_base(active, &reason.text()) {
+                if store.active_generation() == Some(active) {
+                    return Err(e);
+                }
+                log::warn!(target: "pidroid::jsbuild", "setting generation {active} aside: {e}");
+            }
             if let Err(e) = self.clear() {
                 log::warn!(target: "pidroid::jsbuild", "clearing the boot watchdog state: {e}");
             }
@@ -345,6 +352,23 @@ mod tests {
         dog.forgive(id).unwrap();
         assert_eq!(dog.should_boot_base(), None);
         assert_eq!(dog.begin(&store).unwrap(), Begun::Overlay(id));
+    }
+
+    /// A park that fails after `active` was removed is a warning: the base boots and the notice is still owed.
+    #[test]
+    fn a_failing_park_write_still_falls_back() {
+        let (_root, store, dog) = setup();
+        let id = install(&store, "one");
+        dog.begin(&store).unwrap();
+        dog.begin(&store).unwrap();
+        store.fail_park(true);
+        let begun = dog.begin(&store).unwrap();
+        assert!(matches!(begun, Begun::FellBack(_)), "{begun:?}");
+        assert_eq!(store.active_generation(), None);
+        assert_eq!(store.list()[0].parked, None);
+        store.fail_park(false);
+        assert_eq!(dog.begin(&store).unwrap(), Begun::BaseOnly);
+        let _ = id;
     }
 
     /// The fall-back works with the active directory gone or half written.

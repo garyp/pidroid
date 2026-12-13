@@ -483,6 +483,12 @@ impl JsStatusHub {
 mod tests {
     use super::*;
 
+    use crate::convert::{ConvertError, Converter};
+    use pidroid_bundle::BuildOutput;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
     /// A loop at load time spends the budget; asking again gives the same answer, so it is not "try again".
     #[test]
     fn a_spent_budget_while_describing_is_the_codes_fault() {
@@ -494,12 +500,6 @@ mod tests {
             CompileError::Unavailable(_)
         ));
     }
-    use crate::convert::{ConvertError, Converter};
-    use pidroid_bundle::BuildOutput;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-    use std::time::Duration;
-
     /// A converter that counts its builds and answers with `result`.
     struct Counting {
         calls: AtomicUsize,
