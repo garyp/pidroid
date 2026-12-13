@@ -99,12 +99,13 @@ env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-andro
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni
 # cargo-ndk copies every cdylib a build writes, and Rolldown's dependency oxc_sourcemap is one
 # (`liboxc_sourcemap-<hash>.so`, built by the converter's build above): it is no library of ours, and
-# the APK must not carry it (scripts/release-check.sh fails if it does). Keep exactly the four.
+# the APK must not carry it (scripts/release-check.sh fails if it does). Keep the four, and libc++_shared.so if
+# cargo-ndk copied it (it does so only for a library that links the shared C++ runtime, which then needs it at load).
 for abi in "${ABI_LIST[@]}"; do
   for f in "$OUT/$abi"/*; do
     case "$(basename "$f")" in
-      libpidroid_core.so | libpidroid_convert.so | libpidroid_codemode.so | libpidroid_runtime.so) ;;
-      *) echo "build-android-libs: dropping $f (not one of the four libraries)"; rm -f "$f" ;;
+      libpidroid_core.so | libpidroid_convert.so | libpidroid_codemode.so | libpidroid_runtime.so | libc++_shared.so) ;;
+      *) echo "build-android-libs: dropping $f (not one of our libraries)"; rm -f "$f" ;;
     esac
   done
 done
