@@ -4475,6 +4475,8 @@ void journeys() {
       (l) => l.isNotEmpty && !l.any((g) => g.active),
       'the original code runs again',
     );
+    // Back out of the pushed settings page: the drawer is on the shell's pages only.
+    await settledBack(tester);
     await goTo(tester, 'Chat');
     before = await callTool(tester, 'edit_source', {
       'path': seen,
