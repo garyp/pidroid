@@ -931,6 +931,22 @@ pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
 }
 
+/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com`. Write-only: the token is
+/// moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: empty, over 8 KiB or not
+/// visible ASCII.
+pub async fn set_github_token(token: String) -> Result<(), UiError> {
+    run(|app| async move {
+        let token = zeroize::Zeroizing::new(token);
+        app.set_github_token(&token).await
+    })
+    .await
+}
+
+/// Whether a GitHub token is saved (never the token).
+pub async fn has_github_token() -> Result<bool, UiError> {
+    run(|app| async move { app.has_github_token().await }).await
+}
+
 /// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
 /// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.
 pub async fn tool_views() -> Result<Vec<UiToolView>, UiError> {

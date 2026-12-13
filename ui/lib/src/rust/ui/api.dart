@@ -453,6 +453,16 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
+/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com`. Write-only: the token is
+/// moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: empty, over 8 KiB or not
+/// visible ASCII.
+Future<void> setGithubToken({required String token}) =>
+    RustLib.instance.api.crateUiApiSetGithubToken(token: token);
+
+/// Whether a GitHub token is saved (never the token).
+Future<bool> hasGithubToken() =>
+    RustLib.instance.api.crateUiApiHasGithubToken();
+
 /// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
 /// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.
 Future<List<UiToolView>> toolViews() =>

@@ -14,6 +14,10 @@ import 'settings_page.dart';
 /// its header (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
+///
+/// Above the list is the GitHub token field (Phase 7 Task 17): write-only (the value is hidden as it is typed, cleared
+/// once saved and never read back), sent only to api.github.com. A saved token is one row of the list like any other
+/// secret, so it is removed the same way.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway, required this.host});
 
@@ -32,19 +36,55 @@ class _SecretsPageState extends State<SecretsPage> {
 
   bool _busy = false;
 
+  final _token = TextEditingController();
+  bool _hasToken = false;
+  bool _savingToken = false;
+
   @override
   void initState() {
     super.initState();
+    _token.addListener(() => setState(() {}));
     _load();
+  }
+
+  @override
+  void dispose() {
+    _token.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
     try {
       final secrets = await widget.gateway.secrets();
-      if (mounted) setState(() => _secrets = secrets);
+      final has = await widget.gateway.hasGithubToken();
+      if (mounted) {
+        setState(() {
+          _secrets = secrets;
+          _hasToken = has;
+        });
+      }
     } on UiError catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
+  }
+
+  Future<void> _saveToken() async {
+    final token = _token.text.trim();
+    if (_savingToken || token.isEmpty) return;
+    setState(() {
+      _savingToken = true;
+      _error = null;
+    });
+    try {
+      await widget.gateway.setGithubToken(token);
+      // The value goes at once: nothing on this page keeps it.
+      _token.clear();
+    } on UiError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _savingToken = false);
+    }
+    await _load();
   }
 
   Future<void> _remove(String name) async {
@@ -104,6 +144,49 @@ class _SecretsPageState extends State<SecretsPage> {
     return at < 0 ? origin : origin.substring(at + 3);
   }
 
+  Widget _githubCard(BuildContext context) => Card(
+    key: const ValueKey('github-token'),
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('GitHub token', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 4),
+          const Text(
+            'Fine-grained token for garyp/pidroid: Contents and Pull '
+            'requests, read and write',
+          ),
+          const Text('Sent only to api.github.com'),
+          if (_hasToken)
+            const Text('A token is saved. Saving another replaces it.'),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _token,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableInteractiveSelection: false,
+            decoration: const InputDecoration(
+              labelText: 'Token',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => _saveToken(),
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(
+              onPressed: _savingToken || _token.text.trim().isEmpty
+                  ? null
+                  : _saveToken,
+              child: const Text('Save token'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final secrets = _secrets;
@@ -113,6 +196,7 @@ class _SecretsPageState extends State<SecretsPage> {
         padding: const EdgeInsets.all(16),
         children: [
           if (_error case final error?) ErrorLine(error),
+          _githubCard(context),
           if (secrets != null && secrets.isEmpty)
             const Text('No secrets stored.'),
           for (final s in secrets ?? const <UiSecret>[])

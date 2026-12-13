@@ -1710,6 +1710,29 @@ impl App {
         Ok(())
     }
 
+    /// Seals `token` as the GitHub token (Phase 7 Task 17): the secret `github-token`, bound to `https://api.github.com`
+    /// only ([`crate::secrets::github_binding`]). The `github` built-in sends the placeholder and egress swaps the token in;
+    /// JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
+    /// text never holds the token) when it is empty, over 8 KiB or not visible ASCII.
+    pub async fn set_github_token(&self, token: &str) -> Result<(), AppError> {
+        crate::mcp::config::check_token(token)?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        keys.set_token(crate::secrets::github_binding(), token, false)
+    }
+
+    /// Whether a GitHub token is saved. Never the token.
+    pub async fn has_github_token(&self) -> Result<bool, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        Ok(keys
+            .list()?
+            .iter()
+            .any(|(b, _)| b.name == crate::secrets::GITHUB_SECRET))
+    }
+
     /// The user's standing instructions (`<data>/config/instructions.md`); `""` when none are
     /// set. Works whether or not the agent runs.
     pub async fn instructions(&self) -> Result<String, AppError> {

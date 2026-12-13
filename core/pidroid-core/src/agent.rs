@@ -3975,6 +3975,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.candidate_env.clone(),
         ),
     );
+    // `js_overlay_export` (Phase 7 Task 17): the `github` built-in's `open_pull_request`.
+    host.insert(
+        "js_overlay_export".into(),
+        crate::jsbuild::export_overlay::host_fn(
+            settings.data_dir.root().to_path_buf(),
+            settings.broker.clone(),
+        ),
+    );
     host.insert(
         "surface_update".into(),
         surface_update_fn(

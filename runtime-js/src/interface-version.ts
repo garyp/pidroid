@@ -1,1 +1,1 @@
-export const INTERFACE_VERSION = 3;
+export const INTERFACE_VERSION = 4;

@@ -1,0 +1,14 @@
+{
+  "name": "github",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "open_pull_request": {
+        "displayName": "Open pull request",
+        "icon": "tool",
+        "summary": "{args.title}"
+      }
+    }
+  }
+}

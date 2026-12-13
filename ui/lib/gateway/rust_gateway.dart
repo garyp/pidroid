@@ -304,6 +304,12 @@ class RustGateway implements Gateway {
   Future<void> removeSecret(String name) => api.removeSecret(name: name);
 
   @override
+  Future<void> setGithubToken(String token) => api.setGithubToken(token: token);
+
+  @override
+  Future<bool> hasGithubToken() => api.hasGithubToken();
+
+  @override
   Future<List<UiMcpServer>> mcpServers() => api.mcpServers();
 
   @override

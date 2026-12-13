@@ -66,6 +66,11 @@ class FakeGateway implements Gateway {
   /// What [budget] answers; the defaults (300 requests, 100 MiB) when null.
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
+
+  /// What [hasGithubToken] answers; [setGithubToken] sets it and keeps the value in [savedGithubToken] (never in
+  /// [calls]).
+  bool nextHasGithubToken = false;
+  String? savedGithubToken;
   String nextInstructions = '';
   List<UiToolView> nextToolViews = const [];
   List<UiExtension> nextExtensions = const [];
@@ -659,6 +664,16 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
+
+  @override
+  Future<void> setGithubToken(String token) async {
+    await _call('setGithubToken', null);
+    savedGithubToken = token;
+    nextHasGithubToken = true;
+  }
+
+  @override
+  Future<bool> hasGithubToken() => _call('hasGithubToken', nextHasGithubToken);
 
   @override
   Future<List<UiMcpServer>> mcpServers() => _call('mcpServers', nextMcpServers);
