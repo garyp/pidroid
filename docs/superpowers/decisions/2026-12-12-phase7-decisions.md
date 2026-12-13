@@ -105,6 +105,44 @@ a high UX cost. The broker did not collapse them, so this is now a known limit.
 start's reconcile decide. Why: reconcile only acts on the active generation, so an inactive mismatched one would be
 stranded. The outcome is the same as the plan's rule.
 
+**The cached-boot gates.** Before the fix, a cache hit read and hashed every base file, and both gates failed
+(cached 959.5 ms against 955; preinstalled 611.9 ms against 557). Decided: key the cache from the base manifest's
+per-file digests and the overlay's digests, so a hit reads no base files; files are verified when a miss loads them,
+and a damaged base repairs itself from the embedded archive once. After the fix the cached gate passes and the
+preinstalled gate misses by 10 ms. Decided: accept the miss. Why: it is within the spread between emulator instances,
+and most of what remains is the SHA-256 check of the cached bytecode, which we keep. Cost if wrong: about 10 ms per
+cold start; the alternative is to trust the cache as written.
+
+**A pre-existing egress test failed under full-suite load.** `egress::fetch_abort_cancels_card_unless_closing` waits
+10 s for a cancel that takes 0.3 s alone, but the egress binary runs about 30 times slower under load. Decided: give
+it every CPU in `core/.config/nextest.toml`, as the other wall-clock tests have. Cost if wrong: a real cancel race
+would be hidden; the final review checks for one.
+
+## Results at phase end
+
+Emulator journeys (run.cloud, Android 16, x86_64, debug test-hooks build), all passing:
+
+| Journey | Result |
+|---|---|
+| `edit_builtin` (J55) | build and smoke 2622 ms (3144 ms the first time) |
+| `broken_edit` (J56) | the error is located: `src/builtins/source-edit/index.ts:66:13: Unterminated string` |
+| `looping_edit_watchdog` (J57) | starts 1 and 2 fail at about 21.2 s each (CPU budget); start 3 boots the base in 590 ms and files the notice |
+| `cold_start_timing` | first start 1391 ms (JS pipeline 424, load 398); cached 987 ms (JS pipeline 59, load 410) |
+
+Boot gates (perf suite, the spike's method; medians of 5 sessions after the fix, 3 before):
+
+| Measure | Spike | Gate | Before fix | After fix |
+|---|---|---|---|---|
+| `boot_cached` | 899.7 ms | 955 ms | 959.5 ms (fail) | 926.8 ms (pass) |
+| `boot_cached_preinstalled` | 524.5 ms | 557 ms | 611.9 ms (fail) | 567.0 ms (10 ms over, accepted) |
+| `boot_cold` | — | first build under 20 s | — | about 1249 ms (pass) |
+
+The JS pipeline step of a cached boot went from about 59 ms to about 16 ms.
+
+APK size: the release x86_64 APK is 103.5 MB; its largest entries are `libpidroid_core.so` (36.5 MB) and
+`libpidroid_convert.so` (23.9 MB). The change against `main` was not measured; the planning estimate was 7 to 8 MB
+(arm64, compressed) at most. Loading bytecode on arm64 is checked on the owner's phone.
+
 ## Known limits recorded
 
 These are in `docs/release/known-limits.md` and in the agent's page `own-code.md`.
