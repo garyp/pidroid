@@ -58,7 +58,56 @@ pub struct BaseTree {
     pub manifest: BaseManifest,
 }
 
+impl BaseManifest {
+    /// The files' SHA-256s as bytes: what the base's identity is made of
+    /// ([`pidroid_bundle::tree_hash_of_digests`]). The manifest ships inside the APK, which the core trusts, and the
+    /// unpacked files were written from the same archive.
+    pub fn digests(&self) -> io::Result<BTreeMap<String, [u8; 32]>> {
+        let bad = |path: &str| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("base manifest: {path} has no SHA-256"),
+            )
+        };
+        self.files
+            .iter()
+            .map(|(path, hex)| {
+                let bytes: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| bad(path))?;
+                Ok((path.clone(), bytes.try_into().map_err(|_| bad(path))?))
+            })
+            .collect()
+    }
+}
+
 impl BaseTree {
+    /// [`Self::load_tree`], refused unless it is exactly what the manifest lists: the same paths with the same
+    /// SHA-256s. A boot that hits the bytecode cache never reads the base's files (its key comes from the manifest),
+    /// so a build, which does read them, checks that they are the files the key names. A mismatch is `InvalidData`.
+    pub fn load_tree_verified(&self) -> io::Result<pidroid_bundle::Tree> {
+        let tree = self.load_tree()?;
+        let want = self.manifest.digests()?;
+        let have = pidroid_bundle::file_digests(&tree);
+        if have != want {
+            let odd = have
+                .iter()
+                .find(|(p, d)| want.get(*p) != Some(*d))
+                .map(|(p, _)| p.clone())
+                .or_else(|| want.keys().find(|p| !have.contains_key(*p)).cloned())
+                .unwrap_or_default();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "PiDroid's installed JavaScript is damaged ({odd} is not what was installed). Delete the app's data directory and start again."
+                ),
+            ));
+        }
+        Ok(tree)
+    }
+
     /// Reads the installed files as a build input.
     pub fn load_tree(&self) -> io::Result<pidroid_bundle::Tree> {
         // Only the closure is installed, so no filter: `src`, `node_modules`, `build-config.json`
@@ -246,6 +295,50 @@ mod tests {
         assert!(
             !root.path().join("js/base.tmp").exists() && !root.path().join("js/base.old").exists()
         );
+    }
+
+    #[test]
+    fn manifest_digests_are_the_trees_identity_and_a_changed_file_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let base = install_base(root.path()).unwrap();
+        // The manifest's digests name the installed tree: its hash is the hash of the tree read from disk.
+        let tree = base.load_tree_verified().unwrap();
+        assert_eq!(
+            pidroid_bundle::tree_hash_of_digests(&base.manifest.digests().unwrap()),
+            pidroid_bundle::tree_hash(&tree)
+        );
+        // A changed file, an added one and a removed one are each refused.
+        let (first, _) = base.manifest.files.iter().next().unwrap();
+        let file = base.dir.join(first);
+        let original = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"tampered").unwrap();
+        let err = base.load_tree_verified().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains(first.as_str()), "{err}");
+        std::fs::write(&file, &original).unwrap();
+        base.load_tree_verified().unwrap();
+        std::fs::write(base.dir.join("src/extra.ts"), b"x").unwrap();
+        assert!(base.load_tree_verified().is_err());
+        std::fs::remove_file(base.dir.join("src/extra.ts")).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(base.load_tree_verified().is_err());
+    }
+
+    #[test]
+    fn manifest_digests_refuse_a_bad_hash() {
+        let mut m = BaseManifest {
+            files: BTreeMap::new(),
+            build_commit: String::new(),
+            interface_version: 1,
+            rolldown: String::new(),
+            quickjs: String::new(),
+        };
+        m.files.insert("src/a.ts".into(), "zz".into());
+        assert!(m.digests().is_err());
+        m.files.insert("src/a.ts".into(), "ab".repeat(31));
+        assert!(m.digests().is_err());
+        m.files.insert("src/a.ts".into(), "ab".repeat(32));
+        assert_eq!(m.digests().unwrap()["src/a.ts"], [0xab; 32]);
     }
 
     #[test]

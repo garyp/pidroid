@@ -77,20 +77,20 @@ export function findBaseArchive(lib) {
   return null;
 }
 
-/** pidroid_bundle::tree_hash of the archive's tree files. */
+/** pidroid_bundle::tree_hash of the archive's tree files: SHA-256 over `len-le8 path file-sha256` in path order. */
 export function treeHash(files) {
   const names = [...files.keys()]
     .filter((n) => n === "build-config.json" || n.startsWith("src/") || n.startsWith("node_modules/"))
     .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const h = crypto.createHash("sha256");
+  h.update("pidroid-tree-hash\0");
   for (const n of names) {
-    const data = files.get(n);
-    h.update(n);
-    h.update(Buffer.from([0]));
+    const path = Buffer.from(n);
     const len = Buffer.alloc(8);
-    len.writeBigUInt64LE(BigInt(data.length));
+    len.writeBigUInt64LE(BigInt(path.length));
     h.update(len);
-    h.update(data);
+    h.update(path);
+    h.update(crypto.createHash("sha256").update(files.get(n)).digest());
   }
   return h.digest("hex");
 }

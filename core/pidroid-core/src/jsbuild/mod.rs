@@ -39,8 +39,9 @@ pub use install::{
 };
 pub use overlay::{Overlay, OverlayEntry, OverlayError};
 pub use pipeline::{
-    build_and_compile, compile_error, load_effective, BundleCompiler, CompileError, JsStatus,
-    JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError, RuntimeCompiler,
+    build_and_compile, compile_error, load_effective, load_effective_lazy, BundleCompiler,
+    CompileError, JsStatus, JsStatusHub, Loaded, Phase, PipelineEnv, PipelineError,
+    RuntimeCompiler,
 };
 pub use proposal::{snapshot_drafts, DraftSet, SourceProposals, StagedSource};
 pub use reconcile::{

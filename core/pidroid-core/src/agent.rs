@@ -1353,23 +1353,28 @@ async fn load_js(
     status.set(JsStatus::Building(crate::jsbuild::Phase::Checking));
     let root = data_dir.root().to_path_buf();
     let started = std::time::Instant::now();
-    let (tree, quickjs, cache) = tokio::task::spawn_blocking(move || {
+    // What the cache is asked for is the effective tree's hash, made from the base manifest's SHA-256s and the active
+    // overlay's entries: no base file is read or hashed on a hit. The files are read, and checked against those
+    // digests, only when the cache misses (`load_effective_lazy`).
+    let (base, overlay, tree_hash, cache) = tokio::task::spawn_blocking(move || {
         let base = install_base(&root)?;
         let installed = started.elapsed();
         let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
-        let base_tree = base.load_tree()?;
-        let tree = effective_tree(&root, base_tree)?;
+        let overlay = active_overlay(&root)?;
+        let digests = effective_digests(&base, overlay.as_ref())?;
+        let tree_hash = pidroid_bundle::tree_hash_of_digests(&digests);
         log::info!(
             target: "pidroid::jsbuild",
-            "js load: install_base_ms={} open_and_read_tree_ms={}",
+            "js load: install_base_ms={} identity_ms={}",
             installed.as_millis(),
             (started.elapsed() - installed).as_millis()
         );
-        Ok::<_, std::io::Error>((tree, base.manifest.quickjs, cache))
+        Ok::<_, std::io::Error>((base, overlay, tree_hash, cache))
     })
     .await
     .map_err(|e| fail(format!("preparing PiDroid's JavaScript failed: {e}"), true))?
     .map_err(io_failure)?;
+    let quickjs = base.manifest.quickjs.clone();
     let (converter, compiler) = cfg.pipeline();
     let env = PipelineEnv {
         converter,
@@ -1380,7 +1385,23 @@ async fn load_js(
         interface: INTERFACE_VERSION,
     };
     let pipeline = std::time::Instant::now();
-    let out = status.load(&env, &tree).await;
+    let out = status
+        .load_lazy(&env, tree_hash, move || {
+            let damaged = |e: std::io::Error| match e.kind() {
+                std::io::ErrorKind::InvalidData => {
+                    crate::jsbuild::PipelineError::Damaged(e.to_string())
+                }
+                _ => crate::jsbuild::PipelineError::Disk(e.to_string()),
+            };
+            let tree = base.load_tree_verified().map_err(damaged)?;
+            match overlay {
+                None => Ok(tree),
+                Some((id, overlay)) => overlay
+                    .apply(&tree)
+                    .map_err(|e| crate::jsbuild::PipelineError::Damaged(unfit_overlay(id, &e))),
+            }
+        })
+        .await;
     log::info!(target: "pidroid::jsbuild", "js load: pipeline_ms={}", pipeline.elapsed().as_millis());
     match out {
         Ok(loaded) => Ok((
@@ -1396,15 +1417,13 @@ async fn load_js(
     }
 }
 
-/// The tree PiDroid runs: `base` with the active generation's overlay applied (the base alone when none is active).
-/// A generation that cannot be read, or no longer applies to this base, is an `InvalidData` error whose text sends the
-/// user to Settings, which can still go back to the original code with the agent down.
-fn effective_tree(
+/// The active generation's overlay (none when the base alone is active). A generation that cannot be read is an
+/// `InvalidData` error whose text sends the user to Settings, which can still go back to the original code with the
+/// agent down.
+fn active_overlay(
     root: &std::path::Path,
-    base: pidroid_bundle::Tree,
-) -> std::io::Result<pidroid_bundle::Tree> {
+) -> std::io::Result<Option<(u64, crate::jsbuild::Overlay)>> {
     use crate::jsbuild::{GenerationStore, JsDirError};
-    let go_back = "Open Settings, then PiDroid's own code, and go back to the original code.";
     let store = GenerationStore::open(root).map_err(|e| match e {
         JsDirError::Incompatible => {
             std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
@@ -1412,21 +1431,39 @@ fn effective_tree(
         JsDirError::Io(m) => std::io::Error::other(m),
     })?;
     match store.read_active() {
-        Ok(None) => Ok(base),
-        Ok(Some((id, overlay, _))) => overlay.apply(&base).map_err(|e| {
-            log::error!(target: "pidroid::jsbuild", "generation {id} does not apply to the base: {e}");
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("PiDroid's saved code changes (version {id}) do not fit this version of PiDroid. {go_back}"),
-            )
-        }),
+        Ok(active) => Ok(active.map(|(id, overlay, _)| (id, overlay))),
         Err(e) => {
             log::error!(target: "pidroid::jsbuild", "the active generation is unreadable: {e}");
             Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                format!("PiDroid's saved code changes cannot be read. {go_back}"),
+                format!("PiDroid's saved code changes cannot be read. {GO_BACK}"),
             ))
         }
+    }
+}
+
+const GO_BACK: &str = "Open Settings, then PiDroid's own code, and go back to the original code.";
+
+/// The user's text for an overlay that does not apply to this base.
+fn unfit_overlay(id: u64, e: &crate::jsbuild::OverlayError) -> String {
+    log::error!(target: "pidroid::jsbuild", "generation {id} does not apply to the base: {e}");
+    format!(
+        "PiDroid's saved code changes (version {id}) do not fit this version of PiDroid. {GO_BACK}"
+    )
+}
+
+/// The files' SHA-256s of the tree PiDroid runs: the base manifest's with the active overlay applied (the base's
+/// alone when none is active).
+fn effective_digests(
+    base: &crate::jsbuild::BaseTree,
+    overlay: Option<&(u64, crate::jsbuild::Overlay)>,
+) -> std::io::Result<std::collections::BTreeMap<String, [u8; 32]>> {
+    let digests = base.manifest.digests()?;
+    match overlay {
+        None => Ok(digests),
+        Some((id, overlay)) => overlay.apply_digests(&digests).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, unfit_overlay(*id, &e))
+        }),
     }
 }
 

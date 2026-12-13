@@ -55,6 +55,8 @@ pub enum PipelineError {
     Unavailable(String),
     /// The cache could not be written (a full disk). Retryable once there is room.
     Disk(String),
+    /// The installed base is not what the APK unpacked. Asking again gives the same answer.
+    Damaged(String),
 }
 
 impl PipelineError {
@@ -80,6 +82,7 @@ impl std::fmt::Display for PipelineError {
                 f,
                 "PiDroid could not save what it built ({m}). Free some space and try again."
             ),
+            Self::Damaged(m) => f.write_str(m),
         }
     }
 }
@@ -250,8 +253,13 @@ pub struct PipelineEnv {
 impl PipelineEnv {
     /// The key of `tree`'s build.
     pub fn key(&self, tree: &Tree) -> CacheKey {
+        self.key_of(tree_hash(tree))
+    }
+
+    /// The key of the build of the tree whose [`pidroid_bundle::tree_hash`] is `tree_hash`.
+    pub fn key_of(&self, tree_hash: [u8; 32]) -> CacheKey {
         CacheKey {
-            tree_hash: tree_hash(tree),
+            tree_hash,
             rolldown: self.rolldown.clone(),
             quickjs: self.quickjs.clone(),
             interface: self.interface,
@@ -353,8 +361,36 @@ pub async fn load_effective(
     tree: &Tree,
     progress: impl Fn(Phase),
 ) -> Result<Loaded, PipelineError> {
+    load_with(env, tree_hash(tree), TreeSource::Ready(tree), progress).await
+}
+
+/// [`load_effective`] for a caller that knows the tree's hash ([`pidroid_bundle::tree_hash_of_digests`], from the
+/// base manifest and the overlay) without having read the tree: `load` reads it, and only when the cache misses.
+/// The tree `load` returns must be the one `tree_hash` names (the caller checks its files against the digests it
+/// hashed), or the cache would hold another tree's build under this key.
+pub async fn load_effective_lazy(
+    env: &PipelineEnv,
+    tree_hash: [u8; 32],
+    load: impl FnOnce() -> Result<Tree, PipelineError> + Send + 'static,
+    progress: impl Fn(Phase),
+) -> Result<Loaded, PipelineError> {
+    load_with(env, tree_hash, TreeSource::Lazy(Box::new(load)), progress).await
+}
+
+/// Where a load gets its tree when the cache misses.
+enum TreeSource<'a> {
+    Ready(&'a Tree),
+    Lazy(Box<dyn FnOnce() -> Result<Tree, PipelineError> + Send>),
+}
+
+async fn load_with(
+    env: &PipelineEnv,
+    tree_hash: [u8; 32],
+    source: TreeSource<'_>,
+    progress: impl Fn(Phase),
+) -> Result<Loaded, PipelineError> {
     progress(Phase::Checking);
-    let key = env.key(tree);
+    let key = env.key_of(tree_hash);
     let cache = env.cache.clone();
     let looked = key.clone();
     let hit = tokio::task::spawn_blocking(move || cache.get(&looked))
@@ -374,6 +410,16 @@ pub async fn load_effective(
         });
     }
 
+    let read;
+    let tree: &Tree = match source {
+        TreeSource::Ready(tree) => tree,
+        TreeSource::Lazy(load) => {
+            read = tokio::task::spawn_blocking(load)
+                .await
+                .map_err(|e| PipelineError::Disk(format!("reading the tree failed: {e}")))??;
+            &read
+        }
+    };
     let (entry, compiled) =
         build_and_compile(&env.converter, &env.compiler, tree, &progress).await?;
 
@@ -463,6 +509,25 @@ impl JsStatusHub {
 
     pub fn watch(&self) -> tokio::sync::watch::Receiver<JsStatus> {
         self.0.subscribe()
+    }
+
+    /// [`Self::load`] for [`load_effective_lazy`].
+    pub async fn load_lazy(
+        &self,
+        env: &PipelineEnv,
+        tree_hash: [u8; 32],
+        load: impl FnOnce() -> Result<Tree, PipelineError> + Send + 'static,
+    ) -> Result<Loaded, PipelineError> {
+        let out =
+            load_effective_lazy(env, tree_hash, load, |p| self.set(JsStatus::Building(p))).await;
+        self.set(match &out {
+            Ok(_) => JsStatus::Idle,
+            Err(e) => JsStatus::Failed {
+                message: e.to_string(),
+                retryable: e.retryable(),
+            },
+        });
+        out
     }
 
     /// Loads `tree` as [`load_effective`] does, showing each phase and ending `Idle` or `Failed`.
@@ -653,6 +718,63 @@ mod tests {
     }
 
     fn no_progress(_: Phase) {}
+
+    #[tokio::test]
+    async fn lazy_load_reads_the_tree_only_on_a_miss_and_keys_like_the_eager_load() {
+        let r = rig();
+        let t = tree("one");
+        let hash = pidroid_bundle::tree_hash_of_digests(&pidroid_bundle::file_digests(&t));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reader = |reads: &Arc<AtomicUsize>, t: &Tree| {
+            let (reads, t) = (reads.clone(), t.clone());
+            move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(t)
+            }
+        };
+        let miss = load_effective_lazy(&r.env, hash, reader(&reads, &t), no_progress)
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(r.converter.calls(), 1);
+        // The eager load of the same tree is the same key, so it hits what the lazy one cached.
+        let eager = load_effective(&r.env, &t, no_progress).await.unwrap();
+        assert_eq!(eager.key, miss.key);
+        assert_eq!(r.converter.calls(), 1);
+        // A hit never reads the tree.
+        let hit = load_effective_lazy(&r.env, hash, reader(&reads, &t), no_progress)
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "a hit reads no tree");
+        assert_eq!(hit.entry, miss.entry);
+        // Another tree's hash is another key: the reader runs and a build happens.
+        let other = tree("two");
+        let other_hash =
+            pidroid_bundle::tree_hash_of_digests(&pidroid_bundle::file_digests(&other));
+        assert_ne!(other_hash, hash);
+        let built = load_effective_lazy(&r.env, other_hash, reader(&reads, &other), no_progress)
+            .await
+            .unwrap();
+        assert_ne!(built.key, miss.key);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(r.converter.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn lazy_load_reports_a_tree_that_cannot_be_read() {
+        let r = rig();
+        let err = load_effective_lazy(
+            &r.env,
+            [7u8; 32],
+            || Err(PipelineError::Damaged("damaged".into())),
+            no_progress,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, PipelineError::Damaged("damaged".into()));
+        assert!(!err.retryable());
+        assert_eq!(r.converter.calls(), 0);
+    }
 
     #[tokio::test]
     async fn cold_build_then_hit() {

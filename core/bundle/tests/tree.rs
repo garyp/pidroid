@@ -121,3 +121,19 @@ fn duplicate_huge_and_truncated_archives_are_errors() {
         .map(|t| t.files.is_empty())
         .unwrap_or(true));
 }
+
+#[test]
+fn tree_hash_is_the_hash_of_the_file_digests() {
+    let a = tree(&[("src/a.ts", b"abc"), ("src/b.ts", b"x")]);
+    let mut digests = pidroid_bundle::file_digests(&a);
+    assert_eq!(
+        pidroid_bundle::tree_hash_of_digests(&digests),
+        tree_hash(&a)
+    );
+    // A changed digest, or a path with the same digest under another name, is another hash.
+    let before = tree_hash(&a);
+    digests.get_mut("src/a.ts").unwrap()[0] ^= 1;
+    assert_ne!(pidroid_bundle::tree_hash_of_digests(&digests), before);
+    let renamed = tree(&[("src/c.ts", b"abc"), ("src/b.ts", b"x")]);
+    assert_ne!(tree_hash(&renamed), before);
+}

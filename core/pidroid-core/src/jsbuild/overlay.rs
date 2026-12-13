@@ -126,6 +126,41 @@ impl Overlay {
         Ok(Tree { files })
     }
 
+    /// [`Self::apply`] on file digests: the digests of the tree `apply` would return, without its bytes, so the
+    /// effective tree's identity ([`pidroid_bundle::tree_hash_of_digests`]) is known from the base manifest and the
+    /// overlay alone. Every check of `apply` holds here, against the base's digests.
+    pub fn apply_digests(
+        &self,
+        base: &BTreeMap<String, [u8; 32]>,
+    ) -> Result<BTreeMap<String, [u8; 32]>, OverlayError> {
+        let hex_of = |d: &[u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let expect = |path: &str, base_hash: &str| match base.get(path) {
+            None => Err(OverlayError::NotInBase(path.into())),
+            Some(have) if hex_of(have) != base_hash => Err(OverlayError::StaleBase(path.into())),
+            Some(_) => Ok(()),
+        };
+        let mut files = base.clone();
+        for (path, entry) in &self.files {
+            match entry {
+                OverlayEntry::Edited { bytes, base_hash } => {
+                    expect(path, base_hash)?;
+                    files.insert(path.clone(), Sha256::digest(bytes).into());
+                }
+                OverlayEntry::New { bytes } => {
+                    if base.contains_key(path) {
+                        return Err(OverlayError::AlreadyInBase(path.clone()));
+                    }
+                    files.insert(path.clone(), Sha256::digest(bytes).into());
+                }
+                OverlayEntry::Deleted { base_hash } => {
+                    expect(path, base_hash)?;
+                    files.remove(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
     fn expect(base: &Tree, path: &str, base_hash: &str) -> Result<(), OverlayError> {
         let have = base
             .files
@@ -281,6 +316,85 @@ mod tests {
         assert_eq!(t.files["src/c.ts"], b"c");
         // The base is untouched.
         assert_eq!(base.files["src/a.ts"], b"a");
+    }
+
+    #[test]
+    fn apply_digests_is_the_identity_of_apply() {
+        let base = base_tree();
+        let base_digests = pidroid_bundle::file_digests(&base);
+        let identity = |o: &Overlay| {
+            pidroid_bundle::tree_hash_of_digests(&o.apply_digests(&base_digests).unwrap())
+        };
+        // No overlay: the base's own hash.
+        assert_eq!(
+            identity(&Overlay::default()),
+            pidroid_bundle::tree_hash(&base)
+        );
+        let mut o = Overlay::default();
+        o.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
+        o.files.insert(
+            "src/new.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n".to_vec(),
+            },
+        );
+        o.files.insert(
+            "src/b.ts".into(),
+            OverlayEntry::Deleted {
+                base_hash: hex_sha256(b"b"),
+            },
+        );
+        // The hash of the digests is the hash of the tree `apply` returns.
+        assert_eq!(
+            identity(&o),
+            pidroid_bundle::tree_hash(&o.apply(&base).unwrap())
+        );
+        assert_ne!(identity(&o), pidroid_bundle::tree_hash(&base));
+        // A changed overlay file changes the key; the same bytes do not.
+        let mut o2 = o.clone();
+        o2.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A2"));
+        assert_ne!(identity(&o), identity(&o2));
+        let mut o3 = o.clone();
+        o3.files
+            .insert("src/a.ts".into(), edited(&base, "src/a.ts", b"A"));
+        assert_eq!(identity(&o), identity(&o3));
+        // The refusals are `apply`'s.
+        let mut stale = Overlay::default();
+        stale.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::Edited {
+                bytes: b"A".to_vec(),
+                base_hash: hex_sha256(b"older a"),
+            },
+        );
+        assert_eq!(
+            stale.apply_digests(&base_digests).unwrap_err(),
+            stale.apply(&base).unwrap_err()
+        );
+        let mut again = Overlay::default();
+        again.files.insert(
+            "src/a.ts".into(),
+            OverlayEntry::New {
+                bytes: b"x".to_vec(),
+            },
+        );
+        assert_eq!(
+            again.apply_digests(&base_digests).unwrap_err(),
+            again.apply(&base).unwrap_err()
+        );
+        let mut gone = Overlay::default();
+        gone.files.insert(
+            "src/zz.ts".into(),
+            OverlayEntry::Deleted {
+                base_hash: hex_sha256(b"z"),
+            },
+        );
+        assert_eq!(
+            gone.apply_digests(&base_digests).unwrap_err(),
+            gone.apply(&base).unwrap_err()
+        );
     }
 
     #[test]

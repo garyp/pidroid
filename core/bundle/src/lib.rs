@@ -197,16 +197,32 @@ fn walk(
     Ok(())
 }
 
-/// SHA-256 over the files in path order, each as `path NUL len-le8 bytes`.
-pub fn tree_hash(t: &Tree) -> [u8; 32] {
+/// The SHA-256 of each file of `t`, by path.
+pub fn file_digests(t: &Tree) -> BTreeMap<String, [u8; 32]> {
+    t.files
+        .iter()
+        .map(|(p, d)| (p.clone(), Sha256::digest(d).into()))
+        .collect()
+}
+
+/// A tree's identity from its files' SHA-256s: SHA-256 over the files in path order, each as
+/// `len-le8 path digest`. Two trees have the same identity exactly when they have the same paths and
+/// the same file contents, so a caller that already knows the digests (the base's manifest, an overlay's
+/// entries) gets the tree's hash without reading or hashing its files.
+pub fn tree_hash_of_digests(digests: &BTreeMap<String, [u8; 32]>) -> [u8; 32] {
     let mut h = Sha256::new();
-    for (path, data) in &t.files {
+    h.update(b"pidroid-tree-hash\0");
+    for (path, digest) in digests {
+        h.update((path.len() as u64).to_le_bytes());
         h.update(path.as_bytes());
-        h.update([0u8]);
-        h.update((data.len() as u64).to_le_bytes());
-        h.update(data);
+        h.update(digest);
     }
     h.finalize().into()
+}
+
+/// [`tree_hash_of_digests`] of `t`'s [`file_digests`].
+pub fn tree_hash(t: &Tree) -> [u8; 32] {
+    tree_hash_of_digests(&file_digests(t))
 }
 
 /// What a build of the agent produced.
