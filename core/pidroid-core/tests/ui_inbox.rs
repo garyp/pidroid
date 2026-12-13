@@ -790,12 +790,20 @@ async fn notice_texts() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// `NoticeKind::ALL` (17 with `McpSignInNeeded`, preflight F13, `DevicePermissionOff`,
-/// Phase 6a H13, `SourceInstallFailed`, Phase 7 Task 14, and `SourceBootFallback`, Task 15) lists the kind, so it is
+/// `NoticeKind::ALL` (18 with `McpSignInNeeded`, preflight F13, `DevicePermissionOff`,
+/// Phase 6a H13, `SourceInstallFailed`, Phase 7 Task 14, `SourceBootFallback`, Task 15, and `SourceEditsParked`, Task 16) lists the kind, so it is
 /// stored and read back by name.
 #[tokio::test]
 async fn notice_kinds_all() {
-    assert_eq!(NoticeKind::ALL.len(), 17);
+    assert_eq!(NoticeKind::ALL.len(), 18);
+    for kind in [
+        NoticeKind::SourceInstallFailed,
+        NoticeKind::SourceBootFallback,
+        NoticeKind::SourceEditsParked,
+    ] {
+        assert!(NoticeKind::ALL.contains(&kind), "{kind:?}");
+    }
+    assert_eq!(NoticeKind::SourceEditsParked.as_str(), "SourceEditsParked");
     assert!(NoticeKind::ALL.contains(&NoticeKind::McpSignInNeeded));
     assert!(NoticeKind::ALL.contains(&NoticeKind::DevicePermissionOff));
     assert_eq!(

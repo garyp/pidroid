@@ -842,6 +842,18 @@ mod tests {
         );
     }
 
+    /// Every kind has its own copy: none reaches the Inbox as a blank or generic card.
+    #[test]
+    fn every_notice_kind_has_a_title_and_a_body() {
+        for kind in NoticeKind::ALL {
+            let (title, body) = notice_text(&notice(kind, json!({})));
+            assert!(
+                !title.trim().is_empty() && !body.trim().is_empty(),
+                "{kind:?}"
+            );
+        }
+    }
+
     #[test]
     fn source_edits_parked_text() {
         let (title, body) = notice_text(&notice(
