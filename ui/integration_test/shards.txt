@@ -53,3 +53,11 @@
 9 chart_slider_live
 12 budget_limit_and_count
 107 export_restore
+
+# Phase 7 (unmeasured: a first estimate, refresh from `durations.txt`). Each starts from the original code and ends on it.
+# `edit_builtin` builds an edited tree and smoke tests it on the phone (tens of seconds), installs it and rolls back;
+# `looping_edit_watchdog` fails two starts of the agent, each with a build of the looping tree.
+120 edit_builtin
+60 broken_edit
+120 looping_edit_watchdog
+20 cold_start_timing

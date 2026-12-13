@@ -7,6 +7,7 @@
 #   scripts/release-check.sh --rolldown-only <core.so> <control-core.so> <convert.so> <control-convert.so>
 #   scripts/release-check.sh --stray-libs-only <apk>    (the two Rolldown steps alone; for their tests)
 #   scripts/release-check.sh --base-archive-only <core.so> <control-core.so>   (the base archive step alone; for its tests)
+#   scripts/release-check.sh --journey-hooks-only <core.so> <control-core.so>  (the journey test hooks step alone; for its tests)
 #   scripts/release-check.sh --loose-bytecode-only <apk>   (the no-loose-bytecode step alone; for its tests)
 #
 # `--abi` is the one ABI the release APK must carry (default `arm64-v8a`, Decision 32; test.sh
@@ -38,6 +39,9 @@
 #     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache, Phase 7 Task 9), or
 #     the APK packages a precompiled `agent.qbc` or `chunks/*.qbc` anywhere (the only bytecode is the archive's
 #     own `base-cache/`; the control APK's archive is the positive control);
+#   - libpidroid_core.so holds a journey test hook of Phase 7 (the debug ops `sourceLoopInstall` and `sourceRestartAgent`,
+#     which install the one looping source change that skips the smoke gate, and the marker of the code it installs), where
+#     the debug core, the control, must have all three (Phase 7 Task 20);
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
@@ -67,6 +71,7 @@ CERT_ONLY=0
 ROLLDOWN_ONLY=0
 STRAY_ONLY=0
 ARCHIVE_ONLY=0
+HOOKS_ONLY=0
 LOOSE_ONLY=0
 ARCHIVE_LIBS=()
 ROLLDOWN_LIBS=()
@@ -80,6 +85,9 @@ while [ $# -gt 0 ]; do
     --base-archive-only)
       [ $# -eq 3 ] || { echo "usage: $0 --base-archive-only <core.so> <control-core.so>" >&2; exit 2; }
       ARCHIVE_ONLY=1; ARCHIVE_LIBS=("$2" "$3"); shift 3 ;;
+    --journey-hooks-only)
+      [ $# -eq 3 ] || { echo "usage: $0 --journey-hooks-only <core.so> <control-core.so>" >&2; exit 2; }
+      HOOKS_ONLY=1; ARCHIVE_LIBS=("$2" "$3"); shift 3 ;;
     --abi) ABI="${2:?--abi needs an ABI}"; shift 2 ;;
     --control) CONTROL="${2:?--control needs the debug APK}"; shift 2 ;;
     --certificate-only) CERT_ONLY=1; shift ;;
@@ -89,8 +97,8 @@ while [ $# -gt 0 ]; do
 done
 if [ "$ROLLDOWN_ONLY" = 1 ]; then
   [ -z "$APK" ] || { echo "usage: --rolldown-only takes four libraries, no APK" >&2; exit 2; }
-elif [ "$ARCHIVE_ONLY" = 1 ]; then
-  [ -z "$APK" ] || { echo "usage: --base-archive-only takes two libraries, no APK" >&2; exit 2; }
+elif [ "$ARCHIVE_ONLY" = 1 ] || [ "$HOOKS_ONLY" = 1 ]; then
+  [ -z "$APK" ] || { echo "usage: --base-archive-only and --journey-hooks-only take two libraries, no APK" >&2; exit 2; }
 elif [ -z "$APK" ] || { [ -z "$CONTROL" ] && [ "$CERT_ONLY" = 0 ] && [ "$STRAY_ONLY" = 0 ] && [ "$LOOSE_ONLY" = 0 ]; }; then
   echo "usage: $0 [--abi <abi>] --control <debug.apk> <release.apk> | $0 --certificate-only <apk>" >&2
   exit 2
@@ -192,6 +200,18 @@ check_base_archive() {
 }
 # The APK packages no precompiled bundle: no `agent.qbc`, no `chunks/*.qbc`, no `.qbc` file at all (the cache entry's
 # bytecode is inside the archive, inside the library).
+# check_journey_hooks <core.so> <control-core.so> (Phase 7 Task 20): the journey `looping_edit_watchdog`'s hook, which skips the
+# smoke gate for one fixed looping change, is a debug op of the test-hooks core, so only the debug core may hold its name, the
+# name of the op that restarts the agent for it, and the marker of the code it installs. Positive control: the debug core.
+check_journey_hooks() {
+  echo "== libpidroid_core.so: no journey test hooks =="
+  local s
+  for s in sourceLoopInstall sourceRestartAgent pidroid-journey-loop-at-load; do
+    grep -a -q -F "$s" "$2" || fail "the control libpidroid_core.so lacks '$s': the journey hook check reads nothing"
+    if grep -a -q -F "$s" "$1"; then fail "the release libpidroid_core.so contains the journey hook '$s'"; fi
+  done
+}
+
 # check_no_loose_bytecode <apk file listing: unzip -Z1>
 check_no_loose_bytecode() {
   local loose
@@ -199,6 +219,11 @@ check_no_loose_bytecode() {
   [ -z "$loose" ] || fail "the APK packages precompiled bytecode: $(tr '\n' ' ' <<<"$loose")"
 }
 
+if [ "$HOOKS_ONLY" = 1 ]; then
+  check_journey_hooks "${ARCHIVE_LIBS[@]}"
+  echo "== journey hooks check passed (--journey-hooks-only: no other release check ran) =="
+  exit 0
+fi
 if [ "$ARCHIVE_ONLY" = 1 ]; then
   check_base_archive "${ARCHIVE_LIBS[@]}"
   echo "== base archive check passed (--base-archive-only: no other release check ran) =="
@@ -341,6 +366,7 @@ for entry in Java_app_pidroid_debug_ Java_app_pidroid_convert_ Java_app_pidroid_
 done
 "$nm" -D --defined-only "$dbg" | grep Java_app_pidroid_debug_ >/dev/null ||
   fail "the control libpidroid_core.so exports no Java_app_pidroid_debug_*: the check reads nothing"
+check_journey_hooks "$so" "$dbg"
 # Untrusted content is converted only in the isolated converter's library (plan 2a Task 5), by
 # the crates' strings (panic locations) and, in the control (symbols kept), llvm-nm as well.
 decoders='html2text|html5ever|image::codecs|zune_jpeg|zune_core|png::decoder|image_webp|gif::reader|fdeflate|oxc_'

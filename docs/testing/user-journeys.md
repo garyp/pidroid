@@ -962,6 +962,55 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** JS (`render_ui`, the charts catalog, `compileUi`) → core surface store → UI (`SurfaceView` with the
   basic and charts catalogs, `@call` re-evaluating `sample` and `evaluate` on the data change, `fl_chart`).
 
+### J55. The assistant changes a line of PiDroid's own code, and the user rolls it back
+
+- **Preconditions:** key set; the original code runs (no change installed); a new conversation.
+- **Steps:** `edit_source` on `src/builtins/source-edit/index.ts` (`replace`), an `edit` of the draft that changes
+  the wording `a copy of the file` to `a copy of the file (edited on this phone)`, `propose_source_change`. Inbox: the
+  card `Change PiDroid itself?` with the diff and `Build: passed`; **Install**. Then `edit_source` on another file
+  (`src/interface-version.ts`). Settings → PiDroid's own code → **Original code**, then `edit_source` on that file again.
+- **Expected:** `propose_source_change` answers `Snapshotted 1 changed file` once the build and the smoke tests passed
+  (the line `INFO edit_builtin: the candidate was built and smoke tested in about <n> ms` is the first build's time); the
+  card shows the new wording in its diff; after Install the card goes, one version is the running code and the agent
+  restarts when it is idle; a following turn's `edit_source` result says `a copy of the file (edited on this phone)`;
+  after Original code no version runs and the result says `a copy of the file.` again.
+- **Crosses:** JS (`source-edit` built-in, `fs-tools`) → core (`source_edit`, `source_propose`, the candidate build in
+  the converter and the smoke suite in the runtime child, the install at idle, the bytecode cache) → UI (`SourceCard`,
+  `SourcePage`).
+
+### J56. An edit that does not build never gets a card
+
+- **Preconditions:** key set; a new conversation.
+- **Steps:** as J55, but the `edit` leaves a string unterminated (`: "a copy of the file;`), then `propose_source_change`.
+  Inbox.
+- **Expected:** the tool call fails, and its result starts `The change was not proposed to the user, because the
+  candidate did not pass` and names `src/builtins/source-edit/index.ts` (the build's located error); the Inbox has no
+  source card; no version is installed or running.
+- **Crosses:** JS (`propose_source_change`) → core (`source_propose` waits for the candidate; a failed build abandons the
+  proposal) → UI (the failed tool row, the Inbox).
+
+### J57. A change that loops at load falls back to the original code
+
+- **Preconditions:** key set; the original code runs.
+- **Steps:** the debug op `sourceLoopInstall` (the one hook of this journey: it installs a fixed change, `src/host.ts`
+  with `for (;;) {}` appended, as the running version with no proposal, no build and no smoke tests, which a looping
+  change would never pass) then the debug op `sourceRestartAgent` three times (each closes the agent and starts it
+  again, as a process start does). Inbox. A turn.
+- **Expected:** the first two starts fail (status `failed`) with the version still the running one; the third starts
+  the original code (status `running`) and the version is set aside (`kept PiDroid from starting`); the Inbox shows
+  `PiDroid went back to its original code`; a turn answers.
+- **Crosses:** core (boot watchdog counting `Agent::start`, `fall_back_to_base`, the Inbox notice) → UI (Inbox).
+- **Hook:** `sourceLoopInstall` and `sourceRestartAgent` are ops of the debug core (`jni/debug.rs`, `test-hooks` only), and
+  `scripts/release-check.sh` fails a release core that holds either name or the code's marker
+  `pidroid-journey-loop-at-load` (the debug core is the positive control).
+
+### The cold-start timing line
+
+Not a journey with an expectation: `cold_start_timing` logs `INFO cold_start: first start <a> ms (js_load <b> ms),
+cached boot <c> ms (js_load <d> ms), phases first [...], cached [...]` (`bootTimes`, the measure of suite `perf`: a first
+start in a fresh data directory, which unpacks the base and seeds its prefilled bytecode cache, then loads it; against
+starts with the build already cached). Task 21 of Phase 7 reads it against the Phase 7 gates.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -1170,6 +1219,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J52 A day of the calendar, through the picker | not (new in Phase 6b; desktop picker and device tests, widget tests `approval_card_test.dart`; `all/calendar`) | `ui:calendar_day_with_picker` |
 | J54 A chart follows a slider | not (new with the charts catalog; no native part) | `ui:chart_slider_live`; widget: `test/charts/charts_catalog_test.dart` `slider_drag_moves_the_curve_with_no_message_sent` |
 | J53 Search the calendar and read one event | not (new in Phase 6b; desktop device tests; `all/calendar`) | `ui:calendar_search_and_event` |
+| J55 The assistant changes a line of PiDroid's own code | not (new in Phase 7; desktop `source_edit.rs`, `source_card.rs`, `source_install.rs`, widget test `source_card_test.dart`) | `ui:edit_builtin` |
+| J56 An edit that does not build never gets a card | not (new in Phase 7; desktop `candidate.rs` `syntax_error_never_reaches_smoke`, `source_edit.rs`) | `ui:broken_edit` |
+| J57 A change that loops at load falls back to the original code | not (new in Phase 7; desktop `source_install.rs` `looping_module_overlay_ends_on_the_base_with_an_inbox_item`) | `ui:looping_edit_watchdog` (hook: debug ops `sourceLoopInstall`, `sourceRestartAgent`); timing: `ui:cold_start_timing` |
 
 ### Run notes
 

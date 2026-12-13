@@ -8,7 +8,8 @@
 # constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
 # is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
 # It also tests the two Rolldown steps (Phase 7 Task 5) and the base-archive and loose-bytecode steps (Phase 7 Task 9)
-# on small stand-in libraries and APKs. Needs node and tar for the latter.
+# on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step (Phase 7 Task 20) is
+# tested on stand-in libraries too.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -232,8 +233,34 @@ loose_case "bytecode: none in the APK" pass "loose-bytecode check passed" "$T/by
 loose_case "bytecode: an agent.qbc in the APK" fail "assets/agent.qbc" "$T/bytecode-agent.apk"
 loose_case "bytecode: a chunks/*.qbc in the APK" fail "assets/chunks/0000.qbc" "$T/bytecode-chunk.apk"
 
+# --- the journey test hooks (Phase 7 Task 20) ---
+mkdir -p "$T/jh"
+printf 'x sourceLoopInstall x sourceRestartAgent x pidroid-journey-loop-at-load x\n' >"$T/jh/all.so"
+printf 'x sourceLoopInstall x sourceRestartAgent x\n' >"$T/jh/no-marker.so"
+printf 'x pidroid-journey-loop-at-load x\n' >"$T/jh/marker-only.so"
+printf 'a release core with none of them\n' >"$T/jh/clean.so"
+hooks_case() { # name, pass|fail, pattern, release core, control core
+  local out rc=0
+  out="$("$PLAIN" --journey-hooks-only "$T/jh/$4" "$T/jh/$5" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+hooks_case "journey hooks: none in the release core, all in the control" pass "journey hooks check passed" clean.so all.so
+hooks_case "journey hooks: all three in the release core" fail "contains the journey hook 'sourceLoopInstall'" all.so all.so
+hooks_case "journey hooks: the install and restart ops in the release core" fail "contains the journey hook 'sourceLoopInstall'" no-marker.so all.so
+hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so all.so
+hooks_case "journey hooks: the control lacks one (reads nothing)" fail "control libpidroid_core.so lacks 'pidroid-journey-loop-at-load'" clean.so no-marker.so
+hooks_case "journey hooks: the control has none" fail "control libpidroid_core.so lacks" clean.so clean.so
+
 if [ "$failures" -gt 0 ]; then
   echo "FAIL: $failures release-check case(s)" >&2
   exit 1
 fi
-echo "== release-check certificate, Rolldown, stray-library, base-archive and loose-bytecode cases passed =="
+echo "== release-check certificate, Rolldown, stray-library, base-archive, loose-bytecode and journey-hook cases passed =="

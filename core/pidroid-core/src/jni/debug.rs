@@ -562,6 +562,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         }
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
+        // Phase 7 Task 20, journey `looping_edit_watchdog`: see [`source_loop_install`].
+        "sourceLoopInstall" => source_loop_install(core()?),
+        "sourceRestartAgent" => source_restart_agent(core()?),
         _ => Err(format!("unknown op {op:?}")),
     }
 }
@@ -1426,4 +1429,70 @@ fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
         }
         Err(e) => json!({ "error": e }),
     })
+}
+
+/// The text `sourceLoopInstall` appends to `src/host.ts`: a loop at load. It is the only code the op can install, and
+/// its name is in a test-hooks library only (`scripts/release-check.sh` looks for it).
+const LOOP_AT_LOAD: &str = "\n// pidroid-journey-loop-at-load\nfor (;;) {}\n";
+
+/// Journey `looping_edit_watchdog`'s smoke-gate skip (Phase 7 Task 20): installs ONE fixed generation, the base's
+/// `src/host.ts` with a loop at load appended, as the active generation, with no proposal, no card, no candidate build
+/// and no smoke suite. A change that loops at load never passes the smoke gate, so no approved change can be of this
+/// kind; the boot watchdog is for the one that slips through, and this is the way to make one. It takes no arguments, so
+/// it cannot install anything else, and it is in a test-hooks library only: the release library has neither this op nor
+/// the marker (`scripts/release-check.sh`). Refused while a generation is active (roll back to the original code first).
+/// `{"generation": <id>}`.
+fn source_loop_install(core: &Core) -> Result<Value, String> {
+    use crate::jsbuild::overlay::{hex_sha256, Overlay, OverlayEntry};
+    use crate::jsbuild::{GenMeta, GenerationStore};
+    const FILE: &str = "src/host.ts";
+    let root = core.app.cfg.agent.data_dir.clone();
+    let base =
+        crate::jsbuild::install_base(&root).map_err(|e| format!("sourceLoopInstall: {e}"))?;
+    let store = GenerationStore::open(&root).map_err(|e| format!("sourceLoopInstall: {e}"))?;
+    if store.active_generation().is_some() {
+        return Err(
+            "sourceLoopInstall: a generation is active; turn on the original code first".into(),
+        );
+    }
+    let original = std::fs::read(base.dir.join(FILE))
+        .map_err(|e| format!("sourceLoopInstall: {FILE}: {e}"))?;
+    let mut looping = original.clone();
+    looping.extend_from_slice(LOOP_AT_LOAD.as_bytes());
+    let mut overlay = Overlay::default();
+    overlay.files.insert(
+        FILE.to_string(),
+        OverlayEntry::Edited {
+            bytes: looping,
+            base_hash: hex_sha256(&original),
+        },
+    );
+    let id = store
+        .install(
+            &overlay,
+            GenMeta {
+                base_commit: base.manifest.build_commit.clone(),
+                interface: base.manifest.interface_version,
+                created_ms: SystemClock.now_ms(),
+                smoke: Default::default(),
+                snapshot_digest: "journey".into(),
+                description: "Loops at load (journey)".into(),
+            },
+        )
+        .map_err(|e| format!("sourceLoopInstall: {e}"))?;
+    Ok(json!({ "generation": id }))
+}
+
+/// Closes the running agent and starts a new one ([`crate::app::App::shutdown`], then
+/// [`crate::app::App::app_opened`]), as a process restart does for the boot watchdog, which counts every
+/// `Agent::start`. Answers the app's status as `status` does: a start that fails is `{"status":"failed","error"}`,
+/// not an error of the op.
+fn source_restart_agent(core: &Core) -> Result<Value, String> {
+    core.rt
+        .block_on(async {
+            core.app.shutdown().await?;
+            Ok::<_, AppError>(core.app.app_opened().await)
+        })
+        .map_err(|e| format!("sourceRestartAgent: {e}"))?;
+    serde_json::from_str(&status_json(&core.app, &core.app.status())).map_err(|e| e.to_string())
 }
