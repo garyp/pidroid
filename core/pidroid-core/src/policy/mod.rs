@@ -111,11 +111,14 @@ pub enum NoticeKind {
     /// permissions (shared)", P24): one a local day per source. `{source}`: the source's root,
     /// whose declaration's `noticeText` the card shows ([`crate::device::decl`]).
     DevicePermissionOff,
+    /// A source change the user approved could not be installed, or PiDroid could not start with it (Phase 7 Task 14).
+    /// `{reason}`: Rust's text, ready to show.
+    SourceInstallFailed,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 15] = [
+    pub const ALL: [NoticeKind; 16] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -131,6 +134,7 @@ impl NoticeKind {
         Self::AnytypeApprovalNeeded,
         Self::McpSignInNeeded,
         Self::DevicePermissionOff,
+        Self::SourceInstallFailed,
     ];
 
     /// The stored name.
@@ -151,6 +155,7 @@ impl NoticeKind {
             Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
             Self::McpSignInNeeded => "McpSignInNeeded",
             Self::DevicePermissionOff => "DevicePermissionOff",
+            Self::SourceInstallFailed => "SourceInstallFailed",
         }
     }
 
@@ -594,7 +599,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 15);
+        assert_eq!(NoticeKind::ALL.len(), 16);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

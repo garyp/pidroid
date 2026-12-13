@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 use super::overlay::{check_path, Overlay, OverlayEntry};
 use super::source::{open_js_dir, JsDirError};
 
-/// The version of the layout under `<data>/js/overlay/`, stored in its `version` file.
-pub const OVERLAY_VERSION: u32 = 1;
+/// The version of the layout under `<data>/js/overlay/`, stored in its `version` file. 2: a generation's `meta.json`
+/// carries the description the user approved (Phase 7 Task 14).
+pub const OVERLAY_VERSION: u32 = 2;
 
 const VERSION_FILE: &str = "version";
 const ACTIVE_FILE: &str = "active";
@@ -90,6 +91,8 @@ pub struct GenMeta {
     pub smoke: SmokeResults,
     /// The digest of the extension snapshot the generation was approved with.
     pub snapshot_digest: String,
+    /// What the agent said the change was for, as the user saw it on the card (cleaned and cut). Settings lists it.
+    pub description: String,
 }
 
 /// One row of [`GenerationStore::list`].
@@ -482,9 +485,14 @@ impl GenerationStore {
     pub fn activate(&self, id: Option<u64>) -> io::Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         // Never switch away from a generation whose `pending` marker could still come back.
+        // The active generation's directory may be gone (a damaged data directory): switching away from it, to the
+        // base or to another generation, must still work, so a missing directory is not an error here.
         if let Some(current) = self.active_id() {
             if id != Some(current) {
-                self.clear_pending(current)?;
+                match self.clear_pending(current) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    r => r?,
+                }
             }
         }
         match id {
@@ -584,6 +592,7 @@ mod tests {
                 }],
             },
             snapshot_digest: format!("digest-{tag}"),
+            description: format!("change {tag}"),
         }
     }
 
@@ -695,6 +704,25 @@ mod tests {
         );
         store.activate(None).unwrap();
         store.activate(None).unwrap();
+    }
+
+    /// Rolling back must work when `active` names a directory that is gone (a damaged data directory), to the base and
+    /// to another generation alike.
+    #[test]
+    fn activate_works_when_the_active_directory_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GenerationStore::open(root.path()).unwrap();
+        store.install(&overlay("one"), meta("one")).unwrap();
+        store.install(&overlay("two"), meta("two")).unwrap();
+        std::fs::remove_dir_all(store.root().join("2")).unwrap();
+        assert_eq!(store.active_generation(), Some(2));
+        assert!(store.read_active().is_err());
+        store.activate(Some(1)).unwrap();
+        assert_eq!(store.active().unwrap().0, 1);
+        std::fs::remove_dir_all(store.root().join("1")).unwrap();
+        store.activate(None).unwrap();
+        assert_eq!(store.active_generation(), None);
+        assert!(store.list().is_empty());
     }
 
     #[test]

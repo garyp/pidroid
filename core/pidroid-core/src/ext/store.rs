@@ -151,6 +151,12 @@ impl ExtensionStore {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Tells the watchers something they derive from changed that the store itself did not (the built-ins' tool views,
+    /// after PiDroid's own code was replaced).
+    pub(crate) fn touch(&self) {
+        self.changed();
+    }
+
     fn changed(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }

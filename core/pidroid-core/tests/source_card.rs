@@ -153,17 +153,27 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
             .unwrap();
     assert!(manifest.build_commit.starts_with(&c.from_commit));
 
-    // Install is recorded (Task 14 installs): the card leaves, a second answer is refused.
+    // Install is recorded: the card leaves, a second answer is refused.
     within("install", app.answer_source_proposal(c.id.clone(), true))
         .await
         .unwrap();
     inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
     let again = app.answer_source_proposal(c.id.clone(), true).await;
     assert!(matches!(again, Err(AppError::Invalid(_))), "{again:?}");
-    // Nothing was installed by recording the answer.
-    assert!(GenerationStore::peek_or_empty(dir.path())
-        .active_generation()
-        .is_none());
+    // The answer installs it (Task 14): the change becomes the active generation once the agent is idle.
+    within("installed", async {
+        while GenerationStore::peek_or_empty(dir.path())
+            .active_generation()
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        GenerationStore::peek_or_empty(dir.path()).active_generation(),
+        Some(1)
+    );
 
     // A restart shows no stale card: the slot is memory only.
     within("shutdown", app.shutdown()).await.unwrap();
@@ -240,6 +250,7 @@ async fn install_is_refused_when_the_installed_source_moved_on() {
                 created_ms: 1,
                 smoke: SmokeResults { results: vec![] },
                 snapshot_digest: "x".into(),
+                description: "x".into(),
             },
         )
         .unwrap();

@@ -851,9 +851,16 @@ struct Settings {
     /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
-    /// PiDroid's JavaScript as bytecode ([`crate::jsbuild::load_effective`]), built once at start
-    /// and loaded by every runtime.
-    js_code: Arc<BundleCode>,
+    /// PiDroid's JavaScript as bytecode ([`crate::jsbuild::load_effective`]), loaded at start and
+    /// again for each switch to another generation ([`AgentHost::restart_onto_active`]); every runtime
+    /// loads what it holds when it boots.
+    js_code: std::sync::RwLock<Arc<BundleCode>>,
+    /// What [`load_js`] needs, kept for the loads that follow an install or a rollback.
+    js_inputs: JsInputs,
+    /// Held across a whole install or rollback ([`crate::jsbuild::InstallEnv::lock`]).
+    switch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Test-only: the per-file `/resources` fsync is skipped ([`AgentConfig::debug_skip_resources_sync`]).
+    skip_resources_sync: bool,
     /// Test-only: the egress's DNS overrides.
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
@@ -966,9 +973,12 @@ pub struct Agent {
     /// Restarts a runtime that died while nothing called it ([`watch_deaths`]), aborted when
     /// the agent closes or drops.
     deaths: tokio::task::JoinHandle<()>,
+    /// Installs the source change the user approved ([`install_when_approved`]), aborted when the
+    /// agent closes or drops.
+    installer: tokio::task::JoinHandle<()>,
     /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
     /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
-    turns: watch::Sender<std::collections::HashMap<String, usize>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
     /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
     #[cfg(feature = "test-hooks")]
     retests_done: watch::Receiver<()>,
@@ -1018,6 +1028,7 @@ impl Drop for Agent {
         self.retests.abort();
         self.waiting.abort();
         self.deaths.abort();
+        self.installer.abort();
         // Settings no longer shows this agent's MCP connections.
         self.settings.mcp.detach_broker(&self.settings.broker);
         // The runtime stops with the agent: unbind Anytype and drop its key (a no-op after
@@ -1144,6 +1155,7 @@ impl AnytypeHook for AgentAnytypeHook {
 }
 
 /// What [`load_js`] takes from the [`AgentConfig`] (cloned before the config is taken apart).
+#[derive(Clone)]
 struct JsInputs {
     status: crate::jsbuild::JsStatusHub,
     converter: Arc<dyn Converter>,
@@ -1214,7 +1226,8 @@ async fn load_js(
         let base = install_base(&root)?;
         let installed = started.elapsed();
         let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
-        let tree = base.load_tree()?;
+        let base_tree = base.load_tree()?;
+        let tree = effective_tree(&root, base_tree)?;
         log::info!(
             target: "pidroid::jsbuild",
             "js load: install_base_ms={} open_and_read_tree_ms={}",
@@ -1249,6 +1262,40 @@ async fn load_js(
             message: e.to_string(),
             retryable: e.retryable(),
         }),
+    }
+}
+
+/// The tree PiDroid runs: `base` with the active generation's overlay applied (the base alone when none is active).
+/// A generation that cannot be read, or no longer applies to this base, is an `InvalidData` error whose text sends the
+/// user to Settings, which can still go back to the original code with the agent down.
+fn effective_tree(
+    root: &std::path::Path,
+    base: pidroid_bundle::Tree,
+) -> std::io::Result<pidroid_bundle::Tree> {
+    use crate::jsbuild::{GenerationStore, JsDirError};
+    let go_back = "Open Settings, then PiDroid's own code, and go back to the original code.";
+    let store = GenerationStore::open(root).map_err(|e| match e {
+        JsDirError::Incompatible => {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+        }
+        JsDirError::Io(m) => std::io::Error::other(m),
+    })?;
+    match store.read_active() {
+        Ok(None) => Ok(base),
+        Ok(Some((id, overlay, _))) => overlay.apply(&base).map_err(|e| {
+            log::error!(target: "pidroid::jsbuild", "generation {id} does not apply to the base: {e}");
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("PiDroid's saved code changes (version {id}) do not fit this version of PiDroid. {go_back}"),
+            )
+        }),
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "the active generation is unreadable: {e}");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("PiDroid's saved code changes cannot be read. {go_back}"),
+            ))
+        }
     }
 }
 
@@ -1330,7 +1377,7 @@ impl Agent {
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
         // bytecode cache. After the checks above (no key, no build); a failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
-        let (js_code, derived, build_key) = load_js(js_inputs, &data_dir).await?;
+        let (js_code, derived, build_key) = load_js(js_inputs.clone(), &data_dir).await?;
         boot_phase("js_pipeline");
         // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
         // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
@@ -1545,7 +1592,10 @@ impl Agent {
             },
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
-            js_code: js_code.clone(),
+            js_code: std::sync::RwLock::new(js_code.clone()),
+            js_inputs: js_inputs.clone(),
+            switch_lock: Arc::default(),
+            skip_resources_sync: skip_sync,
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
             extensions,
@@ -1617,6 +1667,12 @@ impl Agent {
             Arc::downgrade(&settings),
             Arc::downgrade(&parts),
         ));
+        let turns = Arc::new(watch::Sender::new(Default::default()));
+        let installer = tokio::spawn(install_when_approved(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+            turns.clone(),
+        ));
         Ok(Self {
             settings,
             parts,
@@ -1624,7 +1680,8 @@ impl Agent {
             retests,
             waiting,
             deaths,
-            turns: watch::Sender::new(Default::default()),
+            turns,
+            installer,
             #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
@@ -2205,6 +2262,32 @@ impl Agent {
             .answer(id, install, |staged| {
                 crate::jsbuild::proposal::is_current_on_disk(staged, &root)
             })
+    }
+
+    /// Returns once no turn is running (a turn that waits only on the user has ended: it returned parked).
+    pub async fn when_idle(&self) {
+        let mut turns = self.turns.subscribe();
+        let _ = turns.wait_for(|t| t.is_empty()).await;
+    }
+
+    /// Makes generation `id` of PiDroid's own code the active one (`None`: the original code alone, and the
+    /// rollback of every edit) and restarts the runtime onto it once no turn is running (trusted UI only). Returns
+    /// after the restart. A generation that is gone or parked changes nothing; one that will not start is parked and
+    /// the code that ran before runs again ([`crate::jsbuild::InstallError::StartFailed`]).
+    pub async fn set_js_generation(
+        &self,
+        id: Option<u64>,
+    ) -> Result<(), crate::jsbuild::InstallError> {
+        crate::jsbuild::set_generation(&self.install_env(), id).await
+    }
+
+    fn install_env(&self) -> crate::jsbuild::InstallEnv {
+        AgentHost {
+            settings: self.settings.clone(),
+            parts: self.parts.clone(),
+            turns: self.turns.clone(),
+        }
+        .env()
     }
 
     /// Bumped by every change of the installed versions or the pending proposals.
@@ -2851,6 +2934,9 @@ impl Agent {
         // Before the runtime stops: its death here is no crash to restart from.
         self.deaths.abort();
         let _ = (&mut self.deaths).await;
+        // An install under way ends here: its generation is written, so the next start boots it.
+        self.installer.abort();
+        let _ = (&mut self.installer).await;
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         // The harness aborts its running calls: a host call waiting on a card keeps the card for
@@ -3254,6 +3340,101 @@ async fn watch_deaths(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
         // Left to the next call, holding nothing of the agent while it waits: wait until that
         // call (or anything else) restarts the runtime.
         if generations.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The running agent as an install or a rollback sees it ([`crate::jsbuild::InstallHost`]).
+struct AgentHost {
+    settings: Arc<Settings>,
+    parts: Arc<RwLock<Parts>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+}
+
+impl AgentHost {
+    fn env(self) -> crate::jsbuild::InstallEnv {
+        crate::jsbuild::InstallEnv {
+            root: self.settings.data_dir.root().to_path_buf(),
+            proposals: self.settings.source_proposals.clone(),
+            clock: self.settings.clock.clone(),
+            lock: self.settings.switch_lock.clone(),
+            host: Arc::new(self),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::jsbuild::InstallHost for AgentHost {
+    async fn when_idle(&self) {
+        let mut turns = self.turns.subscribe();
+        let _ = turns.wait_for(|t| t.is_empty()).await;
+    }
+
+    /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
+    /// views and skills the running ones (the `DerivedRegistry` is replaced, never kept from the build that ran), then
+    /// restarts the runtime onto it: Durable resumes what it had, as after any restart.
+    async fn restart_onto_active(&self) -> Result<(), String> {
+        let s = &self.settings;
+        let (code, derived, key) =
+            load_js(s.js_inputs.clone(), &s.data_dir)
+                .await
+                .map_err(|e| match e {
+                    AgentError::JsBuild { message, .. } => message,
+                    e => e.to_string(),
+                })?;
+        *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+        s.tests.set_bundle(code);
+        crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+        install_build_skills(&s.data_dir, &derived, &key, s.skip_resources_sync).await;
+        let generation = self.parts.read().await.generation;
+        let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
+        // The built-ins' tool views came from the build: whoever reads them reads them again.
+        s.extensions.touch();
+        restarted.map_err(|e| e.to_string())
+    }
+}
+
+/// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is
+/// an Inbox notice with the reason. Holds the agent only weakly between attempts.
+async fn install_when_approved(
+    settings: Weak<Settings>,
+    parts: Weak<RwLock<Parts>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+) {
+    let Some(mut changes) = settings.upgrade().map(|s| s.source_proposals.subscribe()) else {
+        return;
+    };
+    loop {
+        {
+            let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+                return;
+            };
+            if let Some(id) = settings.source_proposals.approved_id() {
+                let policy = settings.policy.clone();
+                let env = AgentHost {
+                    settings,
+                    parts,
+                    turns: turns.clone(),
+                }
+                .env();
+                match crate::jsbuild::install_snapshot(&env, &id).await {
+                    Ok(generation) => {
+                        log::info!(target: "pidroid::agent", "installed source generation {generation}")
+                    }
+                    Err(e) => {
+                        log::error!(target: "pidroid::agent", "installing the source change: {e}");
+                        if let Err(n) = policy.add_notice(
+                            NoticeKind::SourceInstallFailed,
+                            json!({ "reason": e.to_string() }),
+                        ) {
+                            log::error!(target: "pidroid::agent", "filing the notice: {n}");
+                        }
+                    }
+                }
+            }
+        }
+        if changes.changed().await.is_err() {
             return;
         }
     }
@@ -3673,7 +3854,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // The bundle's code (built on the phone, [`load_js`]). A runtime in this process reads the
     // chunks' bytecode from the core's source; one in a child process is sent the bytes below,
     // and the core names a chunk only (the child imports it by name).
-    let code = settings.js_code.clone();
+    let code = settings
+        .js_code
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let chunks_in_core = factory.chunks_in_core();
     // Without an in-process engine (the release library) every runtime is a child process.
     #[cfg(feature = "in-process-runtime")]

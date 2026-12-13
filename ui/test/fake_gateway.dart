@@ -72,6 +72,7 @@ class FakeGateway implements Gateway {
   String nextConversationId = '2';
   List<UiSkill> nextSkills = const [];
   List<UiMcpServer> nextMcpServers = const [];
+  List<UiJsGeneration> nextJsGenerations = const [];
   UiAnytypeFind nextAnytypeFind = const UiAnytypeFind(
     trusted: [],
     untrusted: [],
@@ -680,6 +681,13 @@ class FakeGateway implements Gateway {
     'on: ${i.on_}, package: ${i.package}, tier: ${i.tier})',
     null,
   );
+
+  @override
+  Future<List<UiJsGeneration>> jsGenerations() =>
+      _call('jsGenerations', nextJsGenerations);
+
+  @override
+  Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);
 
   @override
   Future<void> removeMcpServer(String name) =>

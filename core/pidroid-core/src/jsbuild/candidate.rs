@@ -150,6 +150,23 @@ impl CandidateReport {
         }
     }
 
+    /// [`Self::for_test`] that passed, with a bundle and derived facts to install.
+    #[cfg(test)]
+    pub(crate) fn for_test_built(staged: &StagedSource) -> Self {
+        let step = SmokeStep {
+            name: "boot",
+            ok: true,
+            detail: String::new(),
+        };
+        let mut report = Self::for_test(staged, true, vec![step]);
+        report.bundle = Some(Arc::new(BundleCode::new(
+            vec![1, 2, 3],
+            vec![("chunks/a.mjs".into(), vec![4, 5])],
+        )));
+        report.derived = Some(Derived::default());
+        report
+    }
+
     /// The candidate's bytecode (what the install caches, Task 14, and what [`run_tool_turn`] boots): only a candidate
     /// that passed has one, so an install that forgets to check `passed` cannot install a failing build.
     pub fn bundle(&self) -> Option<&Arc<BundleCode>> {
@@ -655,6 +672,7 @@ mod pipeline_tests {
             created_ms: 1,
             smoke: Default::default(),
             snapshot_digest: "x".into(),
+            description: "x".into(),
         };
         store.install(&Overlay::default(), meta).unwrap();
         let stale = evaluate_candidate(&env(), &staged, &store, COMMIT, base).await;

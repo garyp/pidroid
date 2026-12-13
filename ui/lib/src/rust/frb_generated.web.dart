@@ -208,6 +208,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> dco_decode_list_ui_item(dynamic raw);
 
   @protected
+  List<UiJsGeneration> dco_decode_list_ui_js_generation(dynamic raw);
+
+  @protected
   List<UiMcpServer> dco_decode_list_ui_mcp_server(dynamic raw);
 
   @protected
@@ -413,6 +416,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiJsBuildStatus dco_decode_ui_js_build_status(dynamic raw);
+
+  @protected
+  UiJsGeneration dco_decode_ui_js_generation(dynamic raw);
 
   @protected
   UiLive dco_decode_ui_live(dynamic raw);
@@ -758,6 +764,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> sse_decode_list_ui_item(SseDeserializer deserializer);
 
   @protected
+  List<UiJsGeneration> sse_decode_list_ui_js_generation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiMcpServer> sse_decode_list_ui_mcp_server(SseDeserializer deserializer);
 
   @protected
@@ -999,6 +1010,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiJsBuildStatus sse_decode_ui_js_build_status(SseDeserializer deserializer);
+
+  @protected
+  UiJsGeneration sse_decode_ui_js_generation(SseDeserializer deserializer);
 
   @protected
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
@@ -1402,6 +1416,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_item(List<UiItem> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_js_generation(
+    List<UiJsGeneration> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_mcp_server(
     List<UiMcpServer> self,
     SseSerializer serializer,
@@ -1713,6 +1733,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_js_build_status(
     UiJsBuildStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_js_generation(
+    UiJsGeneration self,
     SseSerializer serializer,
   );
 

@@ -6,6 +6,7 @@ pub mod candidate;
 pub mod card;
 pub mod derived;
 pub mod generations;
+pub mod install;
 pub mod overlay;
 pub mod pipeline;
 /// The host tool that prefills the base's cache entry: Rolldown and the engine, so never in a release library.
@@ -28,6 +29,10 @@ pub use derived::{
 };
 pub use generations::{
     GenMeta, GenSummary, GenerationStore, SmokeResult, SmokeResults, OVERLAY_VERSION,
+};
+pub use install::{
+    install_snapshot, list_generations, set_generation, set_generation_offline, InstallEnv,
+    InstallError, InstallHost,
 };
 pub use overlay::{Overlay, OverlayEntry, OverlayError};
 pub use pipeline::{

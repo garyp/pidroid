@@ -382,6 +382,19 @@ Future<void> answerSourceProposal({
   install: install,
 );
 
+/// The kept generations of PiDroid's own code, oldest first (Settings → PiDroid's own code). Read from the disk, so it
+/// works while the agent is not running. The original code alone is always there and is not listed: it is
+/// `set_js_generation(null)`, and is the active one while no listed generation is.
+Future<List<UiJsGeneration>> jsGenerations() =>
+    RustLib.instance.api.crateUiApiJsGenerations();
+
+/// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every
+/// edit back), once the agent is idle. Returns after the switch. Works while the agent is not running: the change
+/// applies at the next start. Throws `invalid` for a generation that is gone or was set aside, and `failed` with the
+/// reason when PiDroid cannot start with it (the code that ran before runs again).
+Future<void> setJsGeneration({PlatformInt64? id}) =>
+    RustLib.instance.api.crateUiApiSetJsGeneration(id: id);
+
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
 /// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
 /// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written

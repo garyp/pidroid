@@ -34,9 +34,9 @@ use types::{
     UiAgentChoice, UiAnytypeFind, UiAnytypeServerInput, UiAudit, UiBudget, UiBugReportFile,
     UiConversation, UiConversationMeta, UiCustomProviderInput, UiDebugInfo, UiDeviceSource,
     UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox,
-    UiJsBuildStatus, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel,
-    UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState, UiSkill,
-    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiJsBuildStatus, UiJsGeneration, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
+    UiModel, UiOpenLink, UiProvider, UiRendererMessage, UiScope, UiSecret, UiSignIn, UiSignInState,
+    UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -827,6 +827,21 @@ pub async fn answer_extension_proposal(id: String, install: bool) -> Result<(), 
 /// when PiDroid's source changed since the card was made (the card is then gone).
 pub async fn answer_source_proposal(id: String, install: bool) -> Result<(), UiError> {
     run(move |app| async move { app.answer_source_proposal(id, install).await }).await
+}
+
+/// The kept generations of PiDroid's own code, oldest first (Settings → PiDroid's own code). Read from the disk, so it
+/// works while the agent is not running. The original code alone is always there and is not listed: it is
+/// `set_js_generation(null)`, and is the active one while no listed generation is.
+pub async fn js_generations() -> Result<Vec<UiJsGeneration>, UiError> {
+    run(|app| async move { Ok(app.js_generations()) }).await
+}
+
+/// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every
+/// edit back), once the agent is idle. Returns after the switch. Works while the agent is not running: the change
+/// applies at the next start. Throws `invalid` for a generation that is gone or was set aside, and `failed` with the
+/// reason when PiDroid cannot start with it (the code that ran before runs again).
+pub async fn set_js_generation(id: Option<i64>) -> Result<(), UiError> {
+    run(move |app| async move { app.set_js_generation(id).await }).await
 }
 
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the

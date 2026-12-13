@@ -111,7 +111,7 @@ pub struct SourceCard {
     pub from_commit: String,
 }
 
-fn cut_chars(s: &str, max: usize) -> String {
+pub(crate) fn cut_chars(s: &str, max: usize) -> String {
     clean(&s.chars().take(max).collect::<String>())
 }
 

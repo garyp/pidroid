@@ -340,6 +340,15 @@ abstract interface class Gateway {
   /// [UiError] (`invalid`).
   Future<void> saveAnytypeServer(UiAnytypeServerInput input);
 
+  /// Every installed version of PiDroid's own code, newest first, read from disk (it works with
+  /// the agent stopped). Settings → PiDroid's own code.
+  Future<List<UiJsGeneration>> jsGenerations();
+
+  /// Runs version [id] of PiDroid's own code, or, with `null`, the original code only. Waits for
+  /// PiDroid to be idle, then restarts it on that code. Throws [UiError] (`invalid`, with the
+  /// text to show: the version is gone or was set aside).
+  Future<void> setJsGeneration(int? id);
+
   /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
   Future<void> removeMcpServer(String name);
 

@@ -116,9 +116,11 @@ pub struct Pending {
     pub report: CandidateReport,
 }
 
-/// A proposal the user answered Install to, waiting for Task 14's install.
+/// A proposal the user answered Install to, waiting for [`super::install::install_snapshot`].
 #[derive(Clone, Debug)]
 pub struct Approved {
+    /// The card's id: what the install is asked for.
+    pub id: String,
     pub staged: StagedSource,
     pub report: CandidateReport,
 }
@@ -232,7 +234,13 @@ impl SourceProposals {
         self.lock().pending.as_ref().map(|p| p.card.clone())
     }
 
-    /// The proposal the user approved and nothing installed yet (Task 14 takes it).
+    /// The card id of the approved proposal that waits for its install, if one does.
+    pub fn approved_id(&self) -> Option<String> {
+        self.lock().approved.as_ref().map(|a| a.id.clone())
+    }
+
+    /// The proposal the user approved and nothing installed yet. Every install attempt takes it, whether it then
+    /// succeeds or fails: while it stays, [`Self::stage`] refuses every new proposal.
     pub fn take_approved(&self) -> Option<Approved> {
         let taken = self.lock().approved.take();
         if taken.is_some() {
@@ -262,6 +270,7 @@ impl SourceProposals {
         } else {
             if install {
                 slot.approved = Some(Approved {
+                    id: p.card.id.clone(),
                     staged: p.staged,
                     report: p.report,
                 });
@@ -1081,6 +1090,7 @@ mod tests {
             created_ms: 1,
             smoke: super::super::generations::SmokeResults { results: vec![] },
             snapshot_digest: "d".into(),
+            description: "d".into(),
         }
     }
 

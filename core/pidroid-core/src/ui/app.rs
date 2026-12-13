@@ -1816,6 +1816,54 @@ impl App {
             .map_err(|e| AppError::Invalid(e.to_string()))
     }
 
+    /// The kept generations of PiDroid's own code ([`crate::jsbuild::list_generations`]), oldest first.
+    pub fn js_generations(&self) -> Vec<crate::ui::api::types::UiJsGeneration> {
+        crate::jsbuild::list_generations(&self.cfg.agent.data_dir)
+            .into_iter()
+            .map(|g| crate::ui::api::types::UiJsGeneration {
+                id: g.id as i64,
+                created_ms: g.meta.created_ms as i64,
+                description: g.meta.description,
+                parked: g.parked,
+                active: g.active,
+            })
+            .collect()
+    }
+
+    /// Makes generation `id` the one that runs (`None`: the original code alone). With the agent running it waits for
+    /// idle and restarts the runtime onto it ([`Agent::set_js_generation`]); without one only the disk changes and the
+    /// next start boots it. Trusted UI only. A generation that is gone or parked is [`AppError::Invalid`].
+    pub async fn set_js_generation(&self, id: Option<i64>) -> Result<(), AppError> {
+        use crate::jsbuild::InstallError;
+        let id = match id {
+            None => None,
+            Some(n) => Some(
+                u64::try_from(n).map_err(|_| AppError::Invalid(InstallError::Gone.to_string()))?,
+            ),
+        };
+        let out = {
+            let slot = self.agent.read().await;
+            match slot.as_ref() {
+                Some(agent) => agent.set_js_generation(id).await,
+                None => {
+                    drop(slot);
+                    // No agent: only the disk changes, and no boot may read it half way.
+                    let _boot = self.boot_lock.lock().await;
+                    let root = self.cfg.agent.data_dir.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::jsbuild::set_generation_offline(&root, id)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(InstallError::Disk(e.to_string())))
+                }
+            }
+        };
+        out.map_err(|e| match e {
+            InstallError::Gone | InstallError::Parked => AppError::Invalid(e.to_string()),
+            e => AppError::Failed(e.to_string()),
+        })
+    }
+
     /// Makes `version` the active version of installed extension `name`, hot (a rollback or an
     /// enable), or with `None` turns `name` off: its tools are gone from the next model request.
     /// Trusted UI only, and audited. A version that fails to load is [`AppError::Failed`] and

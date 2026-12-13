@@ -453,6 +453,21 @@ pub struct UiSourceProposal {
     pub from_commit: String,
 }
 
+/// One kept generation of PiDroid's own code (Settings, PiDroid's own code; Phase 7 Task 14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsGeneration {
+    /// What `set_js_generation` takes.
+    pub id: i64,
+    /// When it was installed (epoch ms).
+    pub created_ms: i64,
+    /// What the agent said the change was for, as the user saw it on the card.
+    pub description: String,
+    /// Why it was set aside (it kept PiDroid from starting), when it was: it cannot be turned on again.
+    pub parked: Option<String>,
+    /// The code PiDroid runs now.
+    pub active: bool,
+}
+
 /// One file of a proposed source change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSourceFile {

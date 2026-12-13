@@ -180,6 +180,14 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "Anytype needs approval".into(),
             "Anytype needs your approval again. Open Settings → MCP servers.".into(),
         ),
+        // `reason` is Rust's own text (`InstallError`), written for the user; capped here all the same.
+        NoticeKind::SourceInstallFailed => (
+            "A code change was not installed".into(),
+            n.detail["reason"]
+                .as_str()
+                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
+                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
+        ),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \

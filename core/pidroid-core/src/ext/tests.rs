@@ -105,7 +105,7 @@ pub struct ExtTests {
     sandbox: Arc<dyn SandboxRuntime>,
     cache: Arc<TranspileCache>,
     /// The agent bundle every run loads as `agent` (the core's bytecode of PiDroid's JS).
-    bundle: Arc<BundleCode>,
+    bundle: std::sync::RwLock<Arc<BundleCode>>,
     /// One permit: at most one sandbox heap beside the agent's.
     one: tokio::sync::Semaphore,
     limits: SandboxLimits,
@@ -128,7 +128,7 @@ impl ExtTests {
         Self {
             sandbox,
             cache,
-            bundle,
+            bundle: std::sync::RwLock::new(bundle),
             one: tokio::sync::Semaphore::new(1),
             limits: SandboxLimits::default(),
             #[cfg(feature = "test-hooks")]
@@ -136,6 +136,11 @@ impl ExtTests {
             #[cfg(feature = "test-hooks")]
             runs: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// From now on each run loads `bundle` as the agent bundle (the build changed: an install or a rollback).
+    pub fn set_bundle(&self, bundle: Arc<BundleCode>) {
+        *self.bundle.write().unwrap_or_else(|e| e.into_inner()) = bundle;
     }
 
     /// Test-only: other sandbox limits.
@@ -212,7 +217,12 @@ impl ExtTests {
         let job = SandboxJob {
             host: HostTable::new(),
             modules: Arc::new(modules),
-            bundle: Some(self.bundle.clone()),
+            bundle: Some(
+                self.bundle
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             module,
             export: "run".into(),
             args: Message::json("[]"),

@@ -93,6 +93,7 @@ fn install_overlay(dir: &Path) {
         created_ms: 1,
         smoke: SmokeResults { results: vec![] },
         snapshot_digest: "d".into(),
+        description: "d".into(),
     };
     GenerationStore::open(dir)
         .unwrap()
