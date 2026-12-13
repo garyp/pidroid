@@ -861,7 +861,11 @@ mod tests {
         assert_eq!(first.chunks.len(), sources.1.len());
         assert!(first.entry.len() > 1000);
         let second = load_effective(&env, &t, no_progress).await.unwrap();
-        assert_eq!(second, first);
+        assert!(!first.from_cache && second.from_cache);
+        assert_eq!(second.entry, first.entry);
+        assert_eq!(second.chunks, first.chunks);
+        assert_eq!(second.key, first.key);
+        assert_eq!(second.derived, first.derived);
         assert_eq!(r.converter.calls(), 1);
         // The registry is the build's own: the real built-ins, the real import map, the real skills.
         assert!(
