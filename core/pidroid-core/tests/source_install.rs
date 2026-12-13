@@ -415,7 +415,9 @@ async fn overlay_adds_a_tool_to_a_builtin_end_to_end() {
         derived.builtins["fs-search"],
         ["grep", "find", "ls", "smoke_echo"]
     );
-    assert!(pidroid_core::ext::is_reserved_name("fs-search"));
+    // What was false before the install is true now: the tool is in the registry, the tool views and (below) the model's
+    // reach, where the original build has none of them.
+    assert_ne!(derived.builtins, before.builtins);
     assert!(tool_view_names().contains(&"smoke_echo".to_string()));
     // A turn calls the tool and gets its result.
     let t = rig.step().await;
@@ -431,7 +433,12 @@ async fn overlay_adds_a_tool_to_a_builtin_end_to_end() {
     assert_eq!(derived.builtins["fs-search"], ["grep", "find", "ls"]);
     assert!(!tool_view_names().contains(&"smoke_echo".to_string()));
     let t = rig.step().await;
-    assert!(!t.contains("echo:again"), "{t}");
+    // The scripted model calls the tool again, and the runtime no longer has it.
+    assert!(!t.contains("echo:"), "{t}");
+    assert!(
+        t.to_lowercase().contains("smoke_echo") || t.to_lowercase().contains("unknown"),
+        "the call fails as a call to a tool that is gone: {t}"
+    );
     // The generation is kept, and can be turned on again.
     assert_eq!(list_generations(dir.path()).len(), 1);
     within("forward", rig.agent.set_js_generation(Some(1)))
@@ -557,4 +564,63 @@ async fn rollback_is_reachable_with_the_agent_down() {
         "{e:?}"
     );
     assert_eq!(active(dir.path()), Some(1));
+}
+
+/// The only way back from a boot that fails on the active generation (until the boot watchdog): the start fails with
+/// text that sends the user to Settings, Settings goes back to the original code with no agent running, and the next
+/// start boots the base.
+#[tokio::test]
+async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    {
+        // An overlay that does not apply to this base: it edits a file whose content is not the one it was made from.
+        let mut overlay = Overlay::default();
+        overlay.files.insert(
+            HOST.to_string(),
+            pidroid_core::jsbuild::OverlayEntry::Edited {
+                bytes: b"export {};\n".to_vec(),
+                base_hash: "0".repeat(64),
+            },
+        );
+        GenerationStore::open(dir.path())
+            .unwrap()
+            .install(
+                &overlay,
+                GenMeta {
+                    base_commit: base.manifest.build_commit.clone(),
+                    interface: base.manifest.interface_version,
+                    created_ms: 7,
+                    smoke: Default::default(),
+                    snapshot_digest: "d".into(),
+                    description: "does not fit".into(),
+                },
+            )
+            .unwrap();
+    }
+    let cfg = || config(dir.path(), "http://127.0.0.1:9", Build::Base).0;
+    let Err(AgentError::JsBuild { message, retryable }) = within("boot", Agent::start(cfg())).await
+    else {
+        panic!("the boot must fail on a generation that does not apply");
+    };
+    assert!(!retryable);
+    assert!(
+        message.contains("go back to the original code"),
+        "{message}"
+    );
+    assert_eq!(active(dir.path()), Some(1));
+
+    // Settings, with no agent: back to the original code.
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), "http://127.0.0.1:9"),
+        RecordingPlatform::new(),
+    ));
+    app.set_js_generation(None).await.unwrap();
+    assert_eq!(active(dir.path()), None);
+
+    let agent = restart(dir.path(), cfg).await;
+    assert_eq!(agent.debug_boots(), 1);
+    // The generation is kept, not parked: only the original code was chosen.
+    assert_eq!(list_generations(dir.path()).len(), 1);
+    within("close", agent.close()).await.unwrap();
 }

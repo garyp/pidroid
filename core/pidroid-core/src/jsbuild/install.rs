@@ -37,7 +37,17 @@ pub trait InstallHost: Send + Sync {
     async fn when_idle(&self);
     /// Loads the build of the generation that is active on disk (from the bytecode cache, else building it), makes its
     /// derived facts and skills the running ones, and restarts the runtime onto it. `Err` is the reason, in plain words.
-    async fn restart_onto_active(&self) -> Result<(), String>;
+    async fn restart_onto_active(&self) -> Result<(), RestartFailure>;
+}
+
+/// Why a restart onto the active generation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartFailure {
+    /// In plain words.
+    pub reason: String,
+    /// The failure came from the phone or a build that may work on another try (a converter timeout, a full disk), not
+    /// from the code: the generation is then not set aside.
+    pub retryable: bool,
 }
 
 /// Everything [`install_snapshot`] and [`set_generation`] work with.
@@ -69,6 +79,9 @@ pub enum InstallError {
     #[error("That version was set aside because it kept PiDroid from starting, so it cannot be turned on again.")]
     Parked,
     /// The runtime would not start on the new build; the old one runs again.
+    #[error("PiDroid could not start with the new code just now ({0}), so it went back to the code it was running before. The change is kept: try turning it on again in Settings, under PiDroid's own code.")]
+    StartFailedRetryable(String),
+    /// As [`InstallError::StartFailed`].
     #[error("PiDroid could not start with the new code ({0}), so it went back to the code it was running before.")]
     StartFailed(String),
     /// The runtime would not start on the new build, and not on the old one either.
@@ -208,16 +221,19 @@ async fn switch_runtime(
     back: Option<u64>,
 ) -> Result<(), InstallError> {
     env.host.when_idle().await;
-    let Err(why) = env.host.restart_onto_active().await else {
+    let Err(failure) = env.host.restart_onto_active().await else {
         return Ok(());
     };
-    log::error!(target: "pidroid::jsbuild", "the runtime did not start on {to:?}: {why}");
+    let why = failure.reason;
+    let retryable = failure.retryable;
+    log::error!(target: "pidroid::jsbuild", "the runtime did not start on {to:?} (retryable: {retryable}): {why}");
     let root = env.root.clone();
     let reason = cut_chars(&why, 200);
     let parked = reason.clone();
     let reverted = blocking(move || {
         let store = GenerationStore::open(&root).map_err(disk)?;
-        if let Some(id) = to {
+        // A failure that is not the code's fault (a timeout, a full disk) must not set a good generation aside for good.
+        if let Some(id) = to.filter(|_| !retryable) {
             if let Err(e) = store.park(id, &format!("it did not start: {parked}")) {
                 log::warn!(target: "pidroid::jsbuild", "parking generation {id}: {e}");
             }
@@ -229,10 +245,11 @@ async fn switch_runtime(
         return Err(InstallError::StuckAfterFailedStart(reason, e.to_string()));
     }
     match env.host.restart_onto_active().await {
+        Ok(()) if retryable => Err(InstallError::StartFailedRetryable(reason)),
         Ok(()) => Err(InstallError::StartFailed(reason)),
         Err(again) => Err(InstallError::StuckAfterFailedStart(
             reason,
-            cut_chars(&again, 200),
+            cut_chars(&again.reason, 200),
         )),
     }
 }
@@ -339,7 +356,7 @@ mod tests {
         idle_waits: Mutex<u32>,
         restarts: Mutex<Vec<Option<u64>>>,
         /// One answer per restart, then Ok.
-        answers: Mutex<VecDeque<Result<(), String>>>,
+        answers: Mutex<VecDeque<Result<(), RestartFailure>>>,
     }
 
     #[async_trait]
@@ -350,7 +367,7 @@ mod tests {
                 g.notified().await;
             }
         }
-        async fn restart_onto_active(&self) -> Result<(), String> {
+        async fn restart_onto_active(&self) -> Result<(), RestartFailure> {
             let active = GenerationStore::peek(&self.root).and_then(|s| s.active_generation());
             self.restarts.lock().unwrap().push(active);
             self.answers.lock().unwrap().pop_front().unwrap_or(Ok(()))
@@ -520,10 +537,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = write_base(dir.path());
         let host = fake(dir.path());
-        host.answers
-            .lock()
-            .unwrap()
-            .push_back(Err("the module threw".into()));
+        host.answers.lock().unwrap().push_back(Err(RestartFailure {
+            reason: "the module threw".into(),
+            retryable: false,
+        }));
         let env = env(dir.path(), host.clone());
         let id = approve(&env, &base, staged(edit(&base, "src/a.ts", "x\n"), None));
         let err = install_snapshot(&env, &id).await.unwrap_err();
@@ -540,6 +557,32 @@ mod tests {
             .unwrap()
             .contains("the module threw"));
         assert_eq!(*host.restarts.lock().unwrap(), vec![Some(1), None]);
+    }
+
+    #[tokio::test]
+    async fn a_retryable_start_failure_goes_back_without_parking() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = write_base(dir.path());
+        let host = fake(dir.path());
+        let env = env(dir.path(), host.clone());
+        let id = approve(&env, &base, staged(edit(&base, "src/a.ts", "x\n"), None));
+        install_snapshot(&env, &id).await.unwrap();
+        set_generation(&env, None).await.unwrap();
+        host.answers.lock().unwrap().push_back(Err(RestartFailure {
+            reason: "the converter timed out".into(),
+            retryable: true,
+        }));
+        let err = set_generation(&env, Some(1)).await.unwrap_err();
+        assert_eq!(
+            err,
+            InstallError::StartFailedRetryable("the converter timed out".into())
+        );
+        let gens = list_generations(dir.path());
+        assert_eq!(gens[0].parked, None, "a transient failure parks nothing");
+        assert!(!gens[0].active, "the disk is back on the base");
+        // It can be turned on again.
+        set_generation(&env, Some(1)).await.unwrap();
+        assert!(list_generations(dir.path())[0].active);
     }
 
     #[tokio::test]

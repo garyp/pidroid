@@ -1842,11 +1842,12 @@ impl App {
             ),
         };
         let out = {
-            let slot = self.agent.read().await;
-            match slot.as_ref() {
-                Some(agent) => agent.set_js_generation(id).await,
+            // The env owns what it needs: the read guard is dropped before the (unbounded) wait for idle, so a
+            // shutdown queued for the write lock never blocks every reader behind it.
+            let env = self.agent.read().await.as_ref().map(|a| a.install_env());
+            match env {
+                Some(env) => crate::jsbuild::set_generation(&env, id).await,
                 None => {
-                    drop(slot);
                     // No agent: only the disk changes, and no boot may read it half way.
                     let _boot = self.boot_lock.lock().await;
                     let root = self.cfg.agent.data_dir.clone();

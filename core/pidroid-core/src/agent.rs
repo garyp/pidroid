@@ -2281,7 +2281,8 @@ impl Agent {
         crate::jsbuild::set_generation(&self.install_env(), id).await
     }
 
-    fn install_env(&self) -> crate::jsbuild::InstallEnv {
+    /// What a switch needs, owning everything it holds: a caller drops its guard on the agent, then waits.
+    pub(crate) fn install_env(&self) -> crate::jsbuild::InstallEnv {
         AgentHost {
             settings: self.settings.clone(),
             parts: self.parts.clone(),
@@ -3374,14 +3375,21 @@ impl crate::jsbuild::InstallHost for AgentHost {
     /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
     /// views and skills the running ones (the `DerivedRegistry` is replaced, never kept from the build that ran), then
     /// restarts the runtime onto it: Durable resumes what it had, as after any restart.
-    async fn restart_onto_active(&self) -> Result<(), String> {
+    async fn restart_onto_active(&self) -> Result<(), crate::jsbuild::RestartFailure> {
+        use crate::jsbuild::RestartFailure;
         let s = &self.settings;
         let (code, derived, key) =
             load_js(s.js_inputs.clone(), &s.data_dir)
                 .await
                 .map_err(|e| match e {
-                    AgentError::JsBuild { message, .. } => message,
-                    e => e.to_string(),
+                    AgentError::JsBuild { message, retryable } => RestartFailure {
+                        reason: message,
+                        retryable,
+                    },
+                    e => RestartFailure {
+                        reason: e.to_string(),
+                        retryable: false,
+                    },
                 })?;
         *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
         s.tests.set_bundle(code);
@@ -3391,7 +3399,10 @@ impl crate::jsbuild::InstallHost for AgentHost {
         let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
         s.extensions.touch();
-        restarted.map_err(|e| e.to_string())
+        restarted.map_err(|e| RestartFailure {
+            reason: e.to_string(),
+            retryable: false,
+        })
     }
 }
 

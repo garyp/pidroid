@@ -32,7 +32,7 @@ pub use generations::{
 };
 pub use install::{
     install_snapshot, list_generations, set_generation, set_generation_offline, InstallEnv,
-    InstallError, InstallHost,
+    InstallError, InstallHost, RestartFailure,
 };
 pub use overlay::{Overlay, OverlayEntry, OverlayError};
 pub use pipeline::{
