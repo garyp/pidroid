@@ -786,7 +786,7 @@ fn prepare(
         dir: root.join("js").join("base"),
         manifest: eff.manifest.clone(),
     }
-    .load_tree()
+    .load_tree_verified()
     .map_err(|e| format!("reading the installed source failed: {e}"))?;
     let staged = StagedSource {
         description: description.to_string(),

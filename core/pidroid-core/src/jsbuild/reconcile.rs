@@ -265,7 +265,7 @@ async fn evaluate_kept(
     kept: &Overlay,
     new_base: &BaseTree,
 ) -> Result<CandidateReport, Failure> {
-    let base_tree = new_base.load_tree().map_err(|e| {
+    let base_tree = new_base.load_tree_verified().map_err(|e| {
         Failure::Transient(format!(
             "PiDroid could not read its new code to check your edits: {e}"
         ))
@@ -479,7 +479,7 @@ fn persist(
         return Ok(report);
     }
     // 2. The kept files, as a new generation made against the new base.
-    let base_tree = base.load_tree()?;
+    let base_tree = base.load_tree_verified()?;
     let tree = rec
         .kept
         .apply(&base_tree)

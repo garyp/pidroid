@@ -60,8 +60,10 @@ pub struct BaseTree {
 
 impl BaseManifest {
     /// The files' SHA-256s as bytes: what the base's identity is made of
-    /// ([`pidroid_bundle::tree_hash_of_digests`]). The manifest ships inside the APK, which the core trusts, and the
-    /// unpacked files were written from the same archive.
+    /// ([`pidroid_bundle::tree_hash_of_digests`]). The manifest is read from `<data>/js/base`
+    /// and trusted as of unpack, like the stamp that vouches for the base (it is not compared with the APK's copy at
+    /// every start); the base's files are not re-read on a boot that hits the cache, only when something builds
+    /// ([`BaseTree::load_tree_verified`]).
     pub fn digests(&self) -> io::Result<BTreeMap<String, [u8; 32]>> {
         let bad = |path: &str| {
             io::Error::new(
@@ -86,8 +88,45 @@ impl BaseManifest {
 impl BaseTree {
     /// [`Self::load_tree`], refused unless it is exactly what the manifest lists: the same paths with the same
     /// SHA-256s. A boot that hits the bytecode cache never reads the base's files (its key comes from the manifest),
-    /// so a build, which does read them, checks that they are the files the key names. A mismatch is `InvalidData`.
+    /// so everything that reads them to build checks that they are the files the key names.
+    ///
+    /// A damaged installed base (the stamp is this build's) is repaired once: the stamp is cleared and the embedded
+    /// archive unpacked again (the app holds the base, so nothing the user has is lost), then the files are checked
+    /// again. A mismatch that remains, a base that is not this build's, or a repair that fails is `InvalidData`.
     pub fn load_tree_verified(&self) -> io::Result<pidroid_bundle::Tree> {
+        match self.read_verified() {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData && self.is_embedded() => {
+                log::warn!(target: "pidroid::jsbuild", "{e}; reinstalling the base from the app");
+                self.reinstall().map_err(|r| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{e} It could not be reinstalled ({r})."),
+                    )
+                })?;
+                self.read_verified()
+            }
+            r => r,
+        }
+    }
+
+    /// Whether the installed base is the one this build embeds (its stamp is [`BASE_SHA256`]).
+    fn is_embedded(&self) -> bool {
+        std::fs::read_to_string(self.dir.join(crate::resources::STAMP))
+            .is_ok_and(|s| s == BASE_SHA256)
+    }
+
+    /// Unpacks [`BASE_TGZ`] over `self.dir` again (`<root>/js/base`).
+    fn reinstall(&self) -> io::Result<()> {
+        let root = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("the base is not under a data directory"))?;
+        std::fs::remove_file(self.dir.join(crate::resources::STAMP))?;
+        install_base(root).map(|_| ())
+    }
+
+    fn read_verified(&self) -> io::Result<pidroid_bundle::Tree> {
         let tree = self.load_tree()?;
         let want = self.manifest.digests()?;
         let have = pidroid_bundle::file_digests(&tree);
@@ -204,7 +243,8 @@ fn install_base_from(root: &Path, archive: &[u8], sha256: &str) -> io::Result<Ba
     let unpacked = crate::resources::install_archive(&js, BASE_DIR, archive, sha256, true)?;
     let unpack_ms = t.elapsed().as_secs_f64() * 1000.0;
     let dir = js.join(BASE_DIR);
-    let manifest = serde_json::from_slice(&std::fs::read(dir.join("manifest.json"))?)
+    let manifest_bytes = std::fs::read(dir.join("manifest.json"))?;
+    let manifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("base manifest: {e}")))?;
     // The prefilled cache entry, seeded when the cache lacks it. An unusable data directory is the
     // cache's own refusal (`open`); failing to copy the entry only costs the first boot its build.
@@ -238,6 +278,9 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect()
     }
+
+    const GOLDEN_TREE_HASH: &str =
+        "5c6123df8c2829bbf47e790bdb5b1c84c6d0186f0162a4888018cc83670a69a1";
 
     fn runtime_js() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js")
@@ -307,21 +350,39 @@ mod tests {
             pidroid_bundle::tree_hash_of_digests(&base.manifest.digests().unwrap()),
             pidroid_bundle::tree_hash(&tree)
         );
-        // A changed file, an added one and a removed one are each refused.
+        // A changed, an added and a removed file of this build's own base are repaired from the app.
         let (first, _) = base.manifest.files.iter().next().unwrap();
         let file = base.dir.join(first);
         let original = std::fs::read(&file).unwrap();
         std::fs::write(&file, b"tampered").unwrap();
+        assert_eq!(base.load_tree_verified().unwrap(), tree);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        std::fs::write(base.dir.join("src/extra.ts"), b"x").unwrap();
+        assert_eq!(base.load_tree_verified().unwrap(), tree);
+        assert!(!base.dir.join("src/extra.ts").exists());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(base.load_tree_verified().unwrap(), tree);
+        // A base that is not this build's (another stamp) is refused, not overwritten.
+        std::fs::write(base.dir.join(crate::resources::STAMP), "another build").unwrap();
+        std::fs::write(&file, b"tampered").unwrap();
         let err = base.load_tree_verified().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(err.to_string().contains(first.as_str()), "{err}");
-        std::fs::write(&file, &original).unwrap();
-        base.load_tree_verified().unwrap();
-        std::fs::write(base.dir.join("src/extra.ts"), b"x").unwrap();
-        assert!(base.load_tree_verified().is_err());
-        std::fs::remove_file(base.dir.join("src/extra.ts")).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        assert!(base.load_tree_verified().is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"tampered");
+    }
+
+    /// The same vector is asserted in `scripts/base-archive.test.mjs`: the Rust and JS tree hashes must agree.
+    #[test]
+    fn tree_hash_golden_vector() {
+        let mut t = pidroid_bundle::Tree::default();
+        t.files.insert("build-config.json".into(), b"{}".to_vec());
+        t.files
+            .insert("src/a.ts".into(), b"export const a = 1;\n".to_vec());
+        let hash: String = pidroid_bundle::tree_hash(&t)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hash, GOLDEN_TREE_HASH);
     }
 
     #[test]

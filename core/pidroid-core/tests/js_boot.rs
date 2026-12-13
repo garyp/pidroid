@@ -140,3 +140,25 @@ async fn fresh_install_boots_from_the_prefilled_cache() {
         seen.lock().unwrap()
     );
 }
+
+/// A base file damaged on disk is repaired from the app, and the boot that needs a build succeeds: the build reads the
+/// verified base, so it is never built (or cached) from the damaged bytes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_base_is_reinstalled_and_the_boot_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
+    let (first, _) = base.manifest.files.iter().next().unwrap();
+    let file = base.dir.join(first);
+    let original = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"// damaged\n").unwrap();
+    // No prefilled entry: the boot builds, which reads the base.
+    common::without_prefilled_cache(dir.path());
+    let cfg = config(dir.path(), env!("CARGO_BIN_EXE_pidroid-convert"));
+    let agent = Agent::start(cfg).await.expect("a boot with a damaged base");
+    agent.close().await.unwrap();
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        original,
+        "the base was reinstalled"
+    );
+}

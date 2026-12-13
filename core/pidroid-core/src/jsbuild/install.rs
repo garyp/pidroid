@@ -107,7 +107,7 @@ fn read_base(root: &Path) -> Result<(BaseTree, pidroid_bundle::Tree), InstallErr
         serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).map_err(disk)?)
             .map_err(disk)?;
     let base = BaseTree { dir, manifest };
-    let tree = base.load_tree().map_err(disk)?;
+    let tree = base.load_tree_verified().map_err(disk)?;
     Ok((base, tree))
 }
 
@@ -404,6 +404,23 @@ mod tests {
             root: root.to_path_buf(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn read_base_repairs_a_damaged_embedded_base() {
+        let root = tempfile::tempdir().unwrap();
+        let installed = crate::jsbuild::install_base(root.path()).unwrap();
+        let (first, _) = installed.manifest.files.iter().next().unwrap();
+        let file = installed.dir.join(first);
+        let original = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"damaged").unwrap();
+        let (_, tree) = read_base(root.path()).unwrap();
+        assert_eq!(
+            tree.files[first.as_str()],
+            original,
+            "built from the app's bytes"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), original);
     }
 
     #[tokio::test]

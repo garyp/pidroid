@@ -325,6 +325,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
   # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
   "$ROOT/scripts/release-check-test.sh" "$debug_apk"
+  node --test "$ROOT/scripts/base-archive.test.mjs"
 
   so="$(mktemp)"
   rtl="$(mktemp)"
