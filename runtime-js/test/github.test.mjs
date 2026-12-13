@@ -86,7 +86,8 @@ function fakeNet(routes) {
 
 const REPO = "/repos/garyp/pidroid";
 const okRoutes = (over = {}) => ({
-  [`GET ${REPO}/compare/${BASE}...main`]: () => [200, { status: "ahead", base_commit: { commit: { tree: { sha: TREE } } } }],
+  [`GET ${REPO}/compare/main...${BASE}`]: () => [200, { status: "behind", ahead_by: 0, behind_by: 9, commits: [], files: [] }],
+  [`GET ${REPO}/git/commits/${BASE}`]: () => [200, { sha: BASE, tree: { sha: TREE } }],
   [`POST ${REPO}/git/blobs`]: body => [201, { sha: `blob-${Buffer.from(body.content, "base64").length}` }],
   [`POST ${REPO}/git/trees`]: () => [201, { sha: "newtree" }],
   [`POST ${REPO}/git/commits`]: () => [201, { sha: "newcommit" }],
@@ -128,7 +129,8 @@ test("pr_flow_calls_the_git_data_api_in_order", async () => {
     assert.deepEqual(
       net.sent.map(s => `${s.method} ${s.path}`),
       [
-        `GET ${REPO}/compare/${BASE}...main`,
+        `GET ${REPO}/compare/main...${BASE}`,
+        `GET ${REPO}/git/commits/${BASE}`,
         `POST ${REPO}/git/blobs`,
         `POST ${REPO}/git/blobs`,
         `POST ${REPO}/git/trees`,
@@ -141,7 +143,7 @@ test("pr_flow_calls_the_git_data_api_in_order", async () => {
     // Every request carries the placeholder, which egress turns into the token; nothing else holds one.
     assert.ok(net.sent.every(s => s.headers.authorization === `Bearer ${PLACEHOLDER}`));
     assert.ok(net.sent.every(s => s.headers["user-agent"] === "PiDroid"));
-    const [, blob1, blob2, tree, commit, ref, pr] = net.sent;
+    const [, , blob1, blob2, tree, commit, ref, pr] = net.sent;
     assert.deepEqual(blob1.body, { content: Buffer.from("export const a = 1;\n").toString("base64"), encoding: "base64" });
     assert.equal(blob2.body.encoding, "base64");
     // The overlay's `src/...` is `runtime-js/src/...` in the repository; the base tree is the commit's.
@@ -181,11 +183,11 @@ test("refuses_when_the_commit_is_unknown_dirty_or_not_on_main", async () => {
     });
   }
   // A commit the repository does not have, one only on another branch (main is behind it) and a diverged one.
-  const compare = `GET ${REPO}/compare/${BASE}...main`;
+  const compare = `GET ${REPO}/compare/main...${BASE}`;
   const cases = [
     [404, { message: "Not Found" }],
-    [200, { status: "behind", base_commit: { commit: { tree: { sha: TREE } } } }],
-    [200, { status: "diverged", base_commit: { commit: { tree: { sha: TREE } } } }],
+    [200, { status: "ahead", ahead_by: 2, behind_by: 0 }],
+    [200, { status: "diverged", ahead_by: 1, behind_by: 3 }],
   ];
   for (const [status, json] of cases) {
     await withNet({ [compare]: () => [status, json] }, exported(), async ({ net }) => {
@@ -196,8 +198,21 @@ test("refuses_when_the_commit_is_unknown_dirty_or_not_on_main", async () => {
     });
   }
   // Ahead and identical are fine.
-  await withNet(okRoutes({ [compare]: () => [200, { status: "identical", base_commit: { commit: { tree: { sha: TREE } } } }] }), exported(), async () => {
+  await withNet(okRoutes({ [compare]: () => [200, { status: "identical", commits: [], files: [] }] }), exported(), async () => {
     assert.ok(!(await run({ title: "t" })).isError);
+  });
+});
+
+test("the_ancestry_check_does_not_read_main_s_changed_files", async () => {
+  // Comparing base...main would carry every file main changed (final review I3): 300 files with patches is over the
+  // 1 MiB read cap. The flow asks main...base instead, whose answer is small, and reads the tree from the commit.
+  const huge = { status: "ahead", files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, patch: "x".repeat(8000) })) };
+  const routes = okRoutes({ [`GET ${REPO}/compare/${BASE}...main`]: () => [200, huge] });
+  await withNet(routes, exported(), async ({ net }) => {
+    const r = await run({ title: "t" });
+    assert.ok(!r.isError, r.text);
+    assert.ok(!net.sent.some(s => s.path.endsWith(`/compare/${BASE}...main`)), "base...main is never requested");
+    assert.ok(net.sent.some(s => s.path.endsWith(`/compare/main...${BASE}`)));
   });
 });
 
@@ -234,7 +249,7 @@ test("no_token_gives_a_clear_message", async () => {
     useHost({});
   }
   // A token GitHub refuses names Settings too.
-  await withNet(okRoutes({ [`GET ${REPO}/compare/${BASE}...main`]: () => [401, { message: "Bad credentials" }] }), exported(), async () => {
+  await withNet(okRoutes({ [`GET ${REPO}/compare/main...${BASE}`]: () => [401, { message: "Bad credentials" }] }), exported(), async () => {
     const r = await run({ title: "t" });
     assert.ok(r.isError);
     assert.match(r.text, /Settings/);
@@ -283,7 +298,7 @@ test("token_never_appears_in_any_tool_result", async () => {
   const scenarios = [
     [okRoutes(), exported()],
     [okRoutes({ [`POST ${REPO}/git/trees`]: () => [403, { message: "Resource not accessible by personal access token" }] }), exported()],
-    [okRoutes({ [`GET ${REPO}/compare/${BASE}...main`]: () => [401, { message: "Bad credentials" }] }), exported()],
+    [okRoutes({ [`GET ${REPO}/compare/main...${BASE}`]: () => [401, { message: "Bad credentials" }] }), exported()],
     [{}, exported({ baseCommit: "unknown" })],
   ];
   for (const [routes, value] of scenarios) {

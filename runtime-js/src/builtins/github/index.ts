@@ -183,17 +183,22 @@ const openTool = defineTool({
       if (unusable !== undefined) {
         throw new Refused(`The installed edits cannot be sent as a pull request: ${unusable}. Edits can only be sent from a build of a commit that is on main.`);
       }
-      // The base commit must be on main (`ahead`: main has moved on; `identical`: it is main). It also gives the tree.
-      const comparing = `/repos/${REPO}/compare/${e.baseCommit}...main?per_page=1`;
+      // The base commit must be on main. Compare main...base (the base commit as head): the answer is `behind` (main has
+      // moved on) or `identical` exactly when the base is an ancestor of main, and then it lists no commits and no files,
+      // so it stays small however far main has moved (comparing base...main would carry every file main changed, over
+      // `MAX_RESPONSE_BYTES`). `ahead` and `diverged` mean the base has commits main lacks.
+      const comparing = `/repos/${REPO}/compare/main...${e.baseCommit}?per_page=1`;
       const cmp = await api(context, "GET", comparing);
-      if (cmp.status === 404 || (cmp.status === 200 && cmp.json?.status !== "ahead" && cmp.json?.status !== "identical")) {
+      if (cmp.status === 404 || (cmp.status === 200 && cmp.json?.status !== "behind" && cmp.json?.status !== "identical")) {
         throw new Refused(
           `The installed edits cannot be sent as a pull request: commit ${e.baseCommit.slice(0, 12)} is not on main of ${REPO}, ` +
             "so the pull request could not be based on it.",
         );
       }
       if (cmp.status < 200 || cmp.status >= 300) throw answered("GET", comparing, cmp);
-      const baseTree = cmp.json?.base_commit?.commit?.tree?.sha;
+      // The base commit's tree, from the commit itself (a small answer).
+      const baseCommit = await ok(context, "GET", `/repos/${REPO}/git/commits/${e.baseCommit}`);
+      const baseTree = baseCommit?.tree?.sha;
       if (typeof baseTree !== "string") throw new Refused("GitHub's answer did not name the base commit's tree.");
       const entries: { path: string; mode: "100644"; type: "blob"; sha: string | null }[] = [];
       for (const f of e.files) {
