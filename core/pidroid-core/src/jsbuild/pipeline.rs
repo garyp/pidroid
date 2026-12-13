@@ -794,7 +794,11 @@ mod tests {
         let second = load_effective(&r.env, &t, no_progress).await.unwrap();
         assert_eq!(r.converter.calls(), 1);
         assert_eq!(r.compiler.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(second, first);
+        assert!(!first.from_cache && second.from_cache);
+        assert_eq!(second.entry, first.entry);
+        assert_eq!(second.chunks, first.chunks);
+        assert_eq!(second.key, first.key);
+        assert_eq!(second.derived, first.derived);
         // What the build derived is cached with it: the hit does not ask the build again.
         assert_eq!(r.compiler.described.load(Ordering::SeqCst), 1);
         assert_eq!(first.derived.builtins["alpha"], ["look"]);
