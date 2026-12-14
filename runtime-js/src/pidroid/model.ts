@@ -1,9 +1,9 @@
 // `pidroid:model`: the fetch an extension's model provider uses to reach its API. `providerFetch(id)` is the global
 // `fetch` with `x-pidroid-provider: <id>` set on every request. Egress reads that tag to attribute the hop to the
 // provider the extension declared, and decides from the provider's declared origins whether the hop and any key it
-// carries may go. The `ext-` check below only catches a typo early: egress is the control, and a tag naming a provider
-// the extension does not own is refused there. PiDroid does not patch the global `fetch`; a provider opts in by using
-// this one. Each extension imports its own instance (build-plugin.mjs; Rust's loader for installed ones).
+// carries may go. The `ext-` check below only catches a typo early: egress is the control. It confines a tagged hop to
+// the named provider's origins and sends a key only where that provider's binding allows. PiDroid does not patch the
+// global `fetch`; a provider opts in by using this one. Each extension imports its own instance (build-plugin.mjs; Rust's loader for installed ones).
 
 /** The request header egress reads to attribute a hop to an extension provider. */
 export const PROVIDER_HEADER = "x-pidroid-provider";
