@@ -86,8 +86,8 @@ use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode, RuntimeError,
-    RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
+    json_host_fn, AgentChunks, AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode,
+    RuntimeError, RuntimeFactory, RuntimeLimits, SandboxRuntime, Trust,
 };
 use crate::runtime_child::{DesktopSpawner, ProcessSandbox, RemoteFactory};
 use crate::secrets::{Credential, CredentialState, SecretCipher, SecretError, SecretStore};
@@ -101,15 +101,40 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-// The agent bundle, embedded by pidroid-runtime's `build.rs`: `DURABLE_VERSION`, the chunks' names
-// and `ENTRY_BYTECODE`, plus, with the engine in this library (`in-process-runtime`),
-// `BUNDLE_BYTECODE` and `BUNDLE_CHUNKS`, and with test hooks `BUNDLE` and `BUNDLE_CHUNK_SOURCES`.
+// The bundle's versions (`DURABLE_VERSION`, `INTERFACE_VERSION`). The bundle's code is
+// built on the phone ([`crate::jsbuild`]), never embedded.
 pub use pidroid_runtime::bundle::*;
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].
 pub const HARNESS_DB: &str = "harness.db";
 
 const MODULE: &str = "agent";
+
+/// The refusal when the loaded JavaScript's `interfaceVersion()` (`js`; `None` if it is no
+/// integer) is not this core's [`INTERFACE_VERSION`].
+fn interface_refusal(js: Option<u32>) -> String {
+    match js {
+        Some(n) => format!("this JavaScript speaks interface {n}, but PiDroid {INTERFACE_VERSION}"),
+        None => {
+            format!("this JavaScript has no interface version, but PiDroid {INTERFACE_VERSION}")
+        }
+    }
+}
+/// Calls `module`'s `interfaceVersion()` and refuses the JavaScript unless it is this core's
+/// [`INTERFACE_VERSION`]. A call that throws, or an export that is missing, refuses it too (as
+/// "no interface version"); a limit or a dead runtime is not a refusal and keeps its own error.
+async fn check_interface_version(rt: &dyn AgentRuntime, module: &str) -> Result<(), RuntimeError> {
+    let js: Option<u32> = match rt.call(module, "interfaceVersion", "[]".into()).await {
+        Ok(js) => serde_json::from_str(&js.json).ok(),
+        Err(RuntimeError::Js(_)) => None,
+        Err(e) => return Err(e),
+    };
+    if js != Some(INTERFACE_VERSION) {
+        return Err(RuntimeError::Js(interface_refusal(js)));
+    }
+    Ok(())
+}
+
 /// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
 /// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
 /// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
@@ -131,7 +156,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default [`AgentConfig::close_timeout`].
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest wait for one installed extension's load (its pin check and transpile, then its
 /// modules and `install` call: fix wave M1). Its CPU is capped by the normal slice; this catches
 /// a load that waits forever (a top-level `await` that never settles), which is treated like a
@@ -437,9 +462,13 @@ pub struct AgentConfig {
     /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
     #[cfg(feature = "test-hooks")]
     pub debug_watch_polling: bool,
-    /// Test-only: boot from [`BUNDLE`] (source) instead of [`BUNDLE_BYTECODE`].
+    /// Where the load of PiDroid's JavaScript is reported ([`crate::jsbuild::JsStatusHub`]); the
+    /// app's UI watches the same one. Default: a hub of its own.
+    pub js_status: crate::jsbuild::JsStatusHub,
+    /// Test-only: the converter and compiler of the JS load, instead of `converter` and the
+    /// runtime factory's child. Lets many agents in one test process share one build of the base.
     #[cfg(feature = "test-hooks")]
-    pub debug_boot_from_source: bool,
+    pub debug_js_pipeline: Option<(Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>)>,
     /// Test-only: the UI feed's window holds `min` to `2 * min` entries (Durable's default:
     /// 50 to 100).
     #[cfg(feature = "test-hooks")]
@@ -470,6 +499,9 @@ pub struct AgentConfig {
     /// [`EXT_LOAD_TIMEOUT`] (30 s).
     #[cfg(feature = "test-hooks")]
     pub debug_ext_load_timeout: Option<Duration>,
+    /// Test-only: how long a runtime may take to load the bundle and boot the harness, instead of [`BOOT_TIMEOUT`] (60 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_boot_timeout: Option<Duration>,
     /// Test-only: the agent's [`ExtTests`] runs each wait at this gate once they hold the
     /// permit ([`ExtTests::debug_hold`]), from the start on.
     #[cfg(feature = "test-hooks")]
@@ -544,8 +576,9 @@ impl AgentConfig {
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
             debug_watch_polling: false,
+            js_status: Default::default(),
             #[cfg(feature = "test-hooks")]
-            debug_boot_from_source: false,
+            debug_js_pipeline: None,
             #[cfg(feature = "test-hooks")]
             debug_ui_window_min: None,
             #[cfg(feature = "test-hooks")]
@@ -560,6 +593,8 @@ impl AgentConfig {
             debug_dns_overrides: Vec::new(),
             #[cfg(feature = "test-hooks")]
             debug_ext_load_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_boot_timeout: None,
             #[cfg(feature = "test-hooks")]
             debug_ext_tests_hold: None,
             #[cfg(feature = "test-hooks")]
@@ -685,6 +720,12 @@ pub enum AgentError {
         default: bool,
         reason: UnavailableReason,
     },
+    /// PiDroid's JavaScript could not be loaded (built, compiled or cached; or its data is from
+    /// an incompatible build). The text is the user's. The app stays up in its `Failed` state and
+    /// [`crate::ui::api::js_build_status`] reports the same; `retryable` says whether trying
+    /// again can help ([`crate::app::App::retry_js_build`]).
+    #[error("{message}")]
+    JsBuild { message: String, retryable: bool },
     /// `policy.db` could not be opened.
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -815,14 +856,32 @@ struct Settings {
     /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
-    /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
-    #[cfg(feature = "test-hooks")]
-    boot_from_source: bool,
+    /// PiDroid's JavaScript as bytecode ([`crate::jsbuild::load_effective`]), loaded at start and
+    /// again for each switch to another generation ([`AgentHost::restart_onto_active`]); every runtime
+    /// loads what it holds when it boots.
+    js_code: std::sync::RwLock<Arc<BundleCode>>,
+    /// What [`load_js`] needs, kept for the loads that follow an install or a rollback.
+    js_inputs: JsInputs,
+    /// Held across a whole install or rollback ([`crate::jsbuild::InstallEnv::lock`]).
+    switch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Set (for good) by [`Agent::close`] and drop: a switch waiting for idle ends instead of restarting a runtime on a
+    /// closed agent, and so lets go of the data directory.
+    closing: tokio::sync::watch::Sender<bool>,
+    /// Test-only: the per-file `/resources` fsync is skipped ([`AgentConfig::debug_skip_resources_sync`]).
+    skip_resources_sync: bool,
     /// Test-only: the egress's DNS overrides.
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
     /// How long a version may load ([`EXT_LOAD_TIMEOUT`]; tests shorten it).
     ext_load_timeout: Duration,
+    /// How long a runtime may take to load the bundle and boot the harness ([`BOOT_TIMEOUT`]; tests shorten it).
+    boot_timeout: Duration,
+    /// Whether the latest [`boot_parts`] got as far as handing the runtime the bundle's code (the boot watchdog counts a
+    /// failed start only then).
+    code_started: std::sync::atomic::AtomicBool,
+    /// The last boot failed because the runtime refused the bytecode itself (loading it), not because it could not start
+    /// ([`Agent::start`]'s drop of a cached base build keys on this).
+    code_refused: std::sync::atomic::AtomicBool,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
@@ -851,6 +910,10 @@ struct Settings {
     transpile: Arc<TranspileCache>,
     /// Runs extensions' tests in the sandbox, over `transpile`.
     tests: Arc<ExtTests>,
+    /// The source change the agent last proposed ([`crate::jsbuild::proposal`]), snapshotted.
+    source_proposals: Arc<crate::jsbuild::SourceProposals>,
+    /// Builds and smoke tests a proposed source change.
+    candidate_env: Arc<crate::jsbuild::CandidateEnv>,
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
@@ -926,9 +989,12 @@ pub struct Agent {
     /// Restarts a runtime that died while nothing called it ([`watch_deaths`]), aborted when
     /// the agent closes or drops.
     deaths: tokio::task::JoinHandle<()>,
+    /// Installs the source change the user approved ([`install_when_approved`]), aborted when the
+    /// agent closes or drops.
+    installer: tokio::task::JoinHandle<()>,
     /// The turns running now (`submit`, `submitUiMessage`, `retryConversation` calls in flight),
     /// by conversation id (`""`: the one shown), for [`Agent::stop_turn`].
-    turns: watch::Sender<std::collections::HashMap<String, usize>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
     /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
     #[cfg(feature = "test-hooks")]
     retests_done: watch::Receiver<()>,
@@ -978,6 +1044,8 @@ impl Drop for Agent {
         self.retests.abort();
         self.waiting.abort();
         self.deaths.abort();
+        self.installer.abort();
+        self.settings.closing.send_replace(true);
         // Settings no longer shows this agent's MCP connections.
         self.settings.mcp.detach_broker(&self.settings.broker);
         // The runtime stops with the agent: unbind Anytype and drop its key (a no-op after
@@ -1103,6 +1171,313 @@ impl AnytypeHook for AgentAnytypeHook {
     }
 }
 
+/// What [`load_js`] takes from the [`AgentConfig`] (cloned before the config is taken apart).
+#[derive(Clone)]
+struct JsInputs {
+    status: crate::jsbuild::JsStatusHub,
+    converter: Arc<dyn Converter>,
+    factory: Arc<dyn RuntimeFactory>,
+    limits: RuntimeLimits,
+    #[cfg(feature = "test-hooks")]
+    pipeline: Option<(Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>)>,
+}
+
+impl JsInputs {
+    /// The converter and bundle compiler of the pipeline: the same two the boot build uses, so a candidate is built as the
+    /// running source is (tests may replace both).
+    fn pipeline(&self) -> (Arc<dyn Converter>, Arc<dyn crate::jsbuild::BundleCompiler>) {
+        let child_compiler: Arc<dyn crate::jsbuild::BundleCompiler> =
+            Arc::new(crate::jsbuild::RuntimeCompiler {
+                factory: self.factory.clone(),
+                limits: self.limits,
+            });
+        #[cfg(feature = "test-hooks")]
+        if let Some(p) = self.pipeline.clone() {
+            return p;
+        }
+        (self.converter.clone(), child_compiler)
+    }
+
+    fn of(cfg: &AgentConfig) -> Self {
+        Self {
+            status: cfg.js_status.clone(),
+            converter: cfg.converter.clone(),
+            factory: cfg.runtime_factory.clone(),
+            limits: cfg.limits,
+            #[cfg(feature = "test-hooks")]
+            pipeline: cfg.debug_js_pipeline.clone(),
+        }
+    }
+}
+
+/// The overlay start [`watchdog_begin`] counted, until it is known to have been the code's: dropping it takes the count
+/// back ([`crate::jsbuild::BootWatchdog::forgive`]), [`Self::keep`] and [`Self::booted`] settle it.
+struct CountedStart {
+    root: std::path::PathBuf,
+    id: Option<u64>,
+}
+
+impl CountedStart {
+    /// The count stands: the code ran and failed.
+    fn keep(&mut self) {
+        self.id = None;
+    }
+
+    /// The boot got through: the count starts again.
+    async fn booted(&mut self, data_dir: &DataDir) {
+        let Some(id) = self.id.take() else { return };
+        let root = data_dir.root().to_path_buf();
+        let done = tokio::task::spawn_blocking(move || {
+            crate::jsbuild::BootWatchdog::new(&root).record_ok(id)
+        })
+        .await;
+        if let Ok(Err(e)) | Err(e) = done.map_err(std::io::Error::other) {
+            log::warn!(target: "pidroid::agent", "the boot watchdog could not record the outcome: {e}");
+        }
+    }
+}
+
+impl Drop for CountedStart {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            if let Err(e) = crate::jsbuild::BootWatchdog::new(&self.root).forgive(id) {
+                log::warn!(target: "pidroid::agent", "the boot watchdog could not take a start back: {e}");
+            }
+        }
+    }
+}
+
+/// The boot watchdog's decision for this start ([`crate::jsbuild::BootWatchdog::begin`]): the overlay generation whose
+/// start was counted (`None`: the base alone boots, or the counting could not be done, which is logged and never stops
+/// the start). A generation that already failed twice is set aside here and an Inbox notice says so.
+async fn watchdog_begin(data_dir: &DataDir, policy: &PolicyStore) -> CountedStart {
+    use crate::jsbuild::{Begun, BootWatchdog, GenerationStore};
+    let root = data_dir.root().to_path_buf();
+    let none = || CountedStart {
+        root: root.clone(),
+        id: None,
+    };
+    let at = root.clone();
+    let begun = tokio::task::spawn_blocking(move || {
+        // A directory that cannot be opened is reported by the load that follows, with its own text.
+        let store = GenerationStore::open(&at).ok()?;
+        Some(BootWatchdog::new(&at).begin(&store))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(begun) = begun else { return none() };
+    match begun {
+        Ok(Begun::Overlay(id)) => CountedStart {
+            root: root.clone(),
+            id: Some(id),
+        },
+        Ok(Begun::BaseOnly) => none(),
+        Ok(Begun::FellBack(reason)) => {
+            log::error!(target: "pidroid::agent", "generation {} kept PiDroid from starting; booting the base", reason.generation);
+            if let Err(e) = policy.add_notice(
+                NoticeKind::SourceBootFallback,
+                json!({ "generation": reason.generation }),
+            ) {
+                log::error!(target: "pidroid::agent", "filing the notice: {e}");
+            }
+            none()
+        }
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "the boot watchdog could not record this start: {e}");
+            none()
+        }
+    }
+}
+
+/// Reconciles the active overlay generation with the installed base ([`crate::jsbuild::reconcile_on_start`]) and files the
+/// one Inbox item it owes, if any. Nothing here fails the start: a reconciliation that cannot finish leaves the old
+/// generation active, and the load that follows reports what is wrong with it (the next start tries again).
+async fn reconcile_after_update(
+    data_dir: &DataDir,
+    evaluator: Arc<crate::jsbuild::CandidateEnv>,
+    policy: &PolicyStore,
+) {
+    let root = data_dir.root().to_path_buf();
+    let report = match crate::jsbuild::reconcile_on_start(
+        &root,
+        evaluator,
+        Arc::new(crate::broker::SystemClock),
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reconciling PiDroid's code edits with the update: {e}");
+            return;
+        }
+    };
+    let Some(report) = report.filter(|r| r.notice_needed()) else {
+        return;
+    };
+    let detail = json!({
+        "files": report.notice_paths(),
+        "count": report.parked.len(),
+        "reason": report.whole,
+    });
+    match policy.add_notice(NoticeKind::SourceEditsParked, detail) {
+        Ok(_) => {
+            // Filed: the record that it was owed goes. A cut between the two files it again, once more.
+            let at = root.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::jsbuild::clear_notice_record(&at)).await;
+        }
+        Err(e) => log::error!(target: "pidroid::agent", "filing the notice: {e}"),
+    }
+}
+
+/// Loads PiDroid's JavaScript for [`Agent::start`]: installs the base (`<data>/js/base`), opens
+/// the bytecode cache (`<data>/js/cache`) and runs [`crate::jsbuild::load_effective`] on the base
+/// tree, reporting its phases on `cfg.js_status`. Everything that goes wrong is an
+/// [`AgentError::JsBuild`] with the user's text, also shown as the status's `Failed`. The last of the result says whether
+/// the build is the base's, read from the bytecode cache (the one that came with the APK, compiled on another machine,
+/// may be one this phone's runtime refuses: [`Agent::start`] then drops it and builds once).
+async fn load_js(
+    cfg: JsInputs,
+    data_dir: &DataDir,
+) -> Result<(Arc<BundleCode>, Arc<crate::jsbuild::Derived>, String, bool), AgentError> {
+    use crate::jsbuild::{install_base, BytecodeCache, JsStatus, PipelineEnv};
+    let status = cfg.status.clone();
+    let fail = |message: String, retryable: bool| {
+        status.set(JsStatus::Failed {
+            message: message.clone(),
+            retryable,
+        });
+        AgentError::JsBuild { message, retryable }
+    };
+    // An unusable data directory is the one failure a retry cannot fix (CLAUDE.md: no migration;
+    // the error says to delete it); the others (a full disk) might.
+    let io_failure = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::InvalidData => fail(e.to_string(), false),
+        _ => fail(
+            format!("PiDroid could not prepare its JavaScript on this phone: {e}"),
+            true,
+        ),
+    };
+    status.set(JsStatus::Building(crate::jsbuild::Phase::Checking));
+    let root = data_dir.root().to_path_buf();
+    let started = std::time::Instant::now();
+    // What the cache is asked for is the effective tree's hash, made from the base manifest's SHA-256s and the active
+    // overlay's entries: no base file is read or hashed on a hit. The files are read, and checked against those
+    // digests, only when the cache misses (`load_effective_lazy`).
+    let (base, overlay, tree_hash, cache) = tokio::task::spawn_blocking(move || {
+        let base = install_base(&root)?;
+        let installed = started.elapsed();
+        let cache = BytecodeCache::open(&root.join("js").join("cache"))?;
+        let overlay = active_overlay(&root)?;
+        let digests = effective_digests(&base, overlay.as_ref())?;
+        let tree_hash = pidroid_bundle::tree_hash_of_digests(&digests);
+        log::info!(
+            target: "pidroid::jsbuild",
+            "js load: install_base_ms={} identity_ms={}",
+            installed.as_millis(),
+            (started.elapsed() - installed).as_millis()
+        );
+        Ok::<_, std::io::Error>((base, overlay, tree_hash, cache))
+    })
+    .await
+    .map_err(|e| fail(format!("preparing PiDroid's JavaScript failed: {e}"), true))?
+    .map_err(io_failure)?;
+    let quickjs = base.manifest.quickjs.clone();
+    let base_alone = overlay.is_none();
+    let (converter, compiler) = cfg.pipeline();
+    let env = PipelineEnv {
+        converter,
+        compiler,
+        cache: Arc::new(cache),
+        rolldown: pidroid_bundle::ROLLDOWN_VERSION.to_string(),
+        quickjs,
+        interface: INTERFACE_VERSION,
+    };
+    let pipeline = std::time::Instant::now();
+    let out = status
+        .load_lazy(&env, tree_hash, move || {
+            let damaged = |e: std::io::Error| match e.kind() {
+                std::io::ErrorKind::InvalidData => {
+                    crate::jsbuild::PipelineError::Damaged(e.to_string())
+                }
+                _ => crate::jsbuild::PipelineError::Disk(e.to_string()),
+            };
+            let tree = base.load_tree_verified().map_err(damaged)?;
+            match overlay {
+                None => Ok(tree),
+                Some((id, overlay)) => overlay
+                    .apply(&tree)
+                    .map_err(|e| crate::jsbuild::PipelineError::Damaged(unfit_overlay(id, &e))),
+            }
+        })
+        .await;
+    log::info!(target: "pidroid::jsbuild", "js load: pipeline_ms={}", pipeline.elapsed().as_millis());
+    match out {
+        Ok(loaded) => Ok((
+            Arc::new(BundleCode::new(loaded.entry, loaded.chunks)),
+            loaded.derived,
+            loaded.key.dir_name(),
+            loaded.from_cache && base_alone,
+        )),
+        // `load` already set the status.
+        Err(e) => Err(AgentError::JsBuild {
+            message: e.to_string(),
+            retryable: e.retryable(),
+        }),
+    }
+}
+
+/// The active generation's overlay (none when the base alone is active). A generation that cannot be read is an
+/// `InvalidData` error whose text points to the failure screen's rollback button and Settings, which can still go back to the original code with the
+/// agent down.
+fn active_overlay(
+    root: &std::path::Path,
+) -> std::io::Result<Option<(u64, crate::jsbuild::Overlay)>> {
+    use crate::jsbuild::{GenerationStore, JsDirError};
+    let store = GenerationStore::open(root).map_err(|e| match e {
+        JsDirError::Incompatible => {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+        }
+        JsDirError::Io(m) => std::io::Error::other(m),
+    })?;
+    match store.read_active() {
+        Ok(active) => Ok(active.map(|(id, overlay, _)| (id, overlay))),
+        Err(e) => {
+            log::error!(target: "pidroid::jsbuild", "the active generation is unreadable: {e}");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("PiDroid's saved code changes cannot be read. {GO_BACK}"),
+            ))
+        }
+    }
+}
+
+const GO_BACK: &str = "To start PiDroid again, go back to the original code with the button on this screen, or in Settings under PiDroid's own code. Your conversations and settings are kept.";
+
+/// The user's text for an overlay that does not apply to this base.
+fn unfit_overlay(id: u64, e: &crate::jsbuild::OverlayError) -> String {
+    log::error!(target: "pidroid::jsbuild", "generation {id} does not apply to the base: {e}");
+    format!(
+        "PiDroid's saved code changes (version {id}) do not fit this version of PiDroid. {GO_BACK}"
+    )
+}
+
+/// The files' SHA-256s of the tree PiDroid runs: the base manifest's with the active overlay applied (the base's
+/// alone when none is active).
+fn effective_digests(
+    base: &crate::jsbuild::BaseTree,
+    overlay: Option<&(u64, crate::jsbuild::Overlay)>,
+) -> std::io::Result<std::collections::BTreeMap<String, [u8; 32]>> {
+    let digests = base.manifest.digests()?;
+    match overlay {
+        None => Ok(digests),
+        Some((id, overlay)) => overlay.apply_digests(&digests).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, unfit_overlay(*id, &e))
+        }),
+    }
+}
+
 impl Agent {
     /// Starts the runtime, loads the bundle and boots the harness (which recovers any work
     /// interrupted in an earlier process).
@@ -1118,6 +1493,16 @@ impl Agent {
             return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
         boot_phases_start();
+        let js_inputs = JsInputs::of(&cfg);
+        // What a proposed source change is built and smoke tested with (`source_propose`).
+        let candidate_env = {
+            let (converter, compiler) = js_inputs.pipeline();
+            Arc::new(crate::jsbuild::CandidateEnv::new(
+                converter,
+                compiler,
+                cfg.sandbox.clone(),
+            ))
+        };
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
         // W10: before any runtime opens `harness.db` (the child is spawned further down), back
@@ -1168,6 +1553,42 @@ impl Agent {
         if registry.usable().is_empty() {
             return Err(AgentError::MissingSecret);
         }
+        // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
+        // bytecode cache. After the checks above (no key, no build); a failure here is reported
+        // to the UI and fails the start, and the user's retry comes back through here.
+        // The boot watchdog first: an overlay generation that already kept the app from starting twice
+        // in a row is set aside here, so the load below builds the base.
+        // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
+        // any other way out of this function takes the count back when `counted` drops.
+        // After an APK update the overlay is reconciled with the new base first: what no longer fits is
+        // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
+        reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
+        let mut counted = watchdog_begin(&data_dir, &policy).await;
+        let (js_code, derived, build_key, cached_base) =
+            match load_js(js_inputs.clone(), &data_dir).await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    // A build that could not be made right now (a converter timeout, a full disk) is not the code's fault;
+                    // any other failure of the load is the code's (it did not build, compile or describe).
+                    if !matches!(
+                        e,
+                        AgentError::JsBuild {
+                            retryable: true,
+                            ..
+                        }
+                    ) {
+                        counted.keep();
+                    }
+                    return Err(e);
+                }
+            };
+        boot_phase("js_pipeline");
+        // The registry, import map, tool views and skills are this build's own (never files the APK was built with);
+        // set before any extension loads or any view is read. The skills go under `/resources/skills`, after the
+        // bundled resources (which replace the whole directory) and stamped by the build.
+        crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+        install_build_skills(&data_dir, &derived, &build_key, skip_sync).await;
+        boot_phase("js_skills");
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
         // extensions, with a notice; it never fails the start.
@@ -1190,7 +1611,7 @@ impl Agent {
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
         ));
-        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone());
+        let tests = ExtTests::new(cfg.sandbox.clone(), transpile.clone(), js_code.clone());
         #[cfg(feature = "test-hooks")]
         tests.debug_hold(cfg.debug_ext_tests_hold);
         #[cfg(feature = "test-hooks")]
@@ -1292,6 +1713,15 @@ impl Agent {
                 let t = EXT_LOAD_TIMEOUT;
                 t
             },
+            code_started: std::sync::atomic::AtomicBool::new(false),
+            code_refused: std::sync::atomic::AtomicBool::new(false),
+            boot_timeout: {
+                #[cfg(feature = "test-hooks")]
+                let t = cfg.debug_boot_timeout.unwrap_or(BOOT_TIMEOUT);
+                #[cfg(not(feature = "test-hooks"))]
+                let t = BOOT_TIMEOUT;
+                t
+            },
             #[cfg(feature = "test-hooks")]
             debug_lose_set_paused: std::sync::atomic::AtomicBool::new(false),
             ui_window: Arc::new(watch::Sender::new(None)),
@@ -1375,14 +1805,19 @@ impl Agent {
             },
             #[cfg(not(feature = "test-hooks"))]
             watch_backend: WatchBackend::Native,
-            #[cfg(feature = "test-hooks")]
-            boot_from_source: cfg.debug_boot_from_source,
+            js_code: std::sync::RwLock::new(js_code.clone()),
+            js_inputs: js_inputs.clone(),
+            switch_lock: Arc::default(),
+            closing: tokio::sync::watch::Sender::new(false),
+            skip_resources_sync: skip_sync,
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
             extensions,
             skills,
             transpile,
             tests,
+            source_proposals: Default::default(),
+            candidate_env,
             known: KnownExtensions::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
@@ -1397,14 +1832,54 @@ impl Agent {
             boots: std::sync::atomic::AtomicU32::new(0),
         };
         boot_phase("stores");
-        let parts = match build_parts(&settings, 0, &[]).await {
+        let mut first = build_parts(&settings, 0, &[]).await;
+        // A cached base build that this phone's runtime refused or crashed on (the APK's own cache is compiled on another
+        // machine, for another CPU) is dropped, and the start tries once more with a build made here.
+        if let (Err(e), true) = (&first, cached_base) {
+            // Only when the runtime refused the bytecode itself (a spawn or handshake failure says nothing about it).
+            if settings
+                .code_refused
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                log::error!(
+                    target: "pidroid::jsbuild",
+                    "the runtime failed on the cached base build {build_key} ({e}); it is dropped and built again"
+                );
+                let dir = settings
+                    .data_dir
+                    .root()
+                    .join("js")
+                    .join("cache")
+                    .join(&build_key);
+                let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+                if let Ok((code, derived, key, _)) =
+                    load_js(js_inputs.clone(), &settings.data_dir).await
+                {
+                    *settings.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+                    settings.tests.set_bundle(code);
+                    crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+                    install_build_skills(&settings.data_dir, &derived, &key, skip_sync).await;
+                    first = build_parts(&settings, 0, &[]).await;
+                }
+            }
+        }
+        let parts = match first {
             Ok(p) => p,
             Err(e) => {
+                // Failing before the runtime was handed the code (it did not spawn) is not the code's fault.
+                if settings
+                    .code_started
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    counted.keep();
+                }
                 // No agent will close it: unbind Anytype now.
                 settings.anytype.detach();
                 return Err(e);
             }
         };
+        // The runtime loaded the bundle, passed the interface and host checks and answered `boot`.
+        counted.booted(&settings.data_dir).await;
         // O4: the oldest staged media go at start too.
         let media = settings.media.clone();
         let _ = tokio::task::spawn_blocking(move || media.evict()).await;
@@ -1446,6 +1921,12 @@ impl Agent {
             Arc::downgrade(&settings),
             Arc::downgrade(&parts),
         ));
+        let turns = Arc::new(watch::Sender::new(Default::default()));
+        let installer = tokio::spawn(install_when_approved(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+            turns.clone(),
+        ));
         Ok(Self {
             settings,
             parts,
@@ -1453,7 +1934,8 @@ impl Agent {
             retests,
             waiting,
             deaths,
-            turns: watch::Sender::new(Default::default()),
+            turns,
+            installer,
             #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
@@ -1737,6 +2219,19 @@ impl Agent {
         while done.changed().await.is_ok() {}
     }
 
+    /// Test-only: makes the agent count as running a turn (`true`) or idle again (`false`), so a switch that waits for idle
+    /// can be held without a real turn (which keeps the app's agent guard, and so a shutdown, waiting too).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_busy(&self, busy: bool) {
+        self.turns.send_modify(|t| {
+            if busy {
+                *t.entry("\u{0}busy".into()).or_default() += 1;
+            } else {
+                t.remove("\u{0}busy");
+            }
+        });
+    }
+
     /// Test-only: how many runtimes this agent booted (one at start, one per restart).
     #[cfg(feature = "test-hooks")]
     pub fn debug_boots(&self) -> u32 {
@@ -2014,6 +2509,53 @@ impl Agent {
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests
+    }
+
+    /// The source change the user is asked about, and its answer.
+    pub fn source_proposals(&self) -> &Arc<crate::jsbuild::SourceProposals> {
+        &self.settings.source_proposals
+    }
+
+    /// Records the user's answer to the source-change card `id` (trusted UI only): Install only after checking that
+    /// the installed source is still the one the proposal was made on.
+    pub fn answer_source_proposal(
+        &self,
+        id: &str,
+        install: bool,
+    ) -> Result<(), crate::jsbuild::proposal::AnswerError> {
+        let root = self.settings.data_dir.root().to_path_buf();
+        self.settings
+            .source_proposals
+            .answer(id, install, |staged| {
+                crate::jsbuild::proposal::is_current_on_disk(staged, &root)
+            })
+    }
+
+    /// Returns once no turn is running (a turn that waits only on the user has ended: it returned parked).
+    pub async fn when_idle(&self) {
+        let mut turns = self.turns.subscribe();
+        let _ = turns.wait_for(|t| t.is_empty()).await;
+    }
+
+    /// Makes generation `id` of PiDroid's own code the active one (`None`: the original code alone, and the
+    /// rollback of every edit) and restarts the runtime onto it once no turn is running (trusted UI only). Returns
+    /// after the restart. A generation that is gone or parked changes nothing; one that will not start is parked and
+    /// the code that ran before runs again ([`crate::jsbuild::InstallError::StartFailed`]).
+    pub async fn set_js_generation(
+        &self,
+        id: Option<u64>,
+    ) -> Result<(), crate::jsbuild::InstallError> {
+        crate::jsbuild::set_generation(&self.install_env(), id).await
+    }
+
+    /// What a switch needs, owning everything it holds: a caller drops its guard on the agent, then waits.
+    pub fn install_env(&self) -> crate::jsbuild::InstallEnv {
+        AgentHost {
+            settings: self.settings.clone(),
+            parts: self.parts.clone(),
+            turns: self.turns.clone(),
+        }
+        .env()
     }
 
     /// Bumped by every change of the installed versions or the pending proposals.
@@ -2660,6 +3202,13 @@ impl Agent {
         // Before the runtime stops: its death here is no crash to restart from.
         self.deaths.abort();
         let _ = (&mut self.deaths).await;
+        // An install under way ends here: its generation is written, so the next start boots it.
+        self.installer.abort();
+        let _ = (&mut self.installer).await;
+        // A switch waiting for idle (Settings' rollback) ends here, and one already restarting finishes first: neither
+        // may hold the data directory or start a runtime once this returns.
+        self.settings.closing.send_replace(true);
+        let switch = self.settings.switch_lock.clone().lock_owned().await;
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         // The harness aborts its running calls: a host call waiting on a card keeps the card for
@@ -2688,6 +3237,7 @@ impl Agent {
             log::error!(target: "pidroid::agent", "a sign-in refresh did not end within {bound:?}");
         }
         // Dropping `self` drops the settings' `DataDir`; with storage closed it was the last.
+        drop(switch);
         drop(self);
         closed.and(parts_closed)
     }
@@ -3068,6 +3618,121 @@ async fn watch_deaths(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
     }
 }
 
+/// The running agent as an install or a rollback sees it ([`crate::jsbuild::InstallHost`]).
+struct AgentHost {
+    settings: Arc<Settings>,
+    parts: Arc<RwLock<Parts>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+}
+
+impl AgentHost {
+    fn env(self) -> crate::jsbuild::InstallEnv {
+        crate::jsbuild::InstallEnv {
+            root: self.settings.data_dir.root().to_path_buf(),
+            proposals: self.settings.source_proposals.clone(),
+            clock: self.settings.clock.clone(),
+            lock: self.settings.switch_lock.clone(),
+            host: Arc::new(self),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::jsbuild::InstallHost for AgentHost {
+    async fn when_idle(&self) -> bool {
+        let mut closing = self.settings.closing.subscribe();
+        let mut turns = self.turns.subscribe();
+        let idle = tokio::select! {
+            _ = closing.wait_for(|c| *c) => false,
+            _ = turns.wait_for(|t| t.is_empty()) => true,
+        };
+        idle && !self.closed()
+    }
+
+    fn closed(&self) -> bool {
+        *self.settings.closing.borrow()
+    }
+
+    /// Loads the active generation's build (the bytecode cache, else a build), makes its registry, import map, tool
+    /// views and skills the running ones (the `DerivedRegistry` is replaced, never kept from the build that ran), then
+    /// restarts the runtime onto it: Durable resumes what it had, as after any restart.
+    async fn restart_onto_active(&self) -> Result<(), crate::jsbuild::RestartFailure> {
+        use crate::jsbuild::RestartFailure;
+        let s = &self.settings;
+        // An in-app switch reports through its own caller (Settings or the Inbox), never on the first-build screen's hub:
+        // that screen is for a start that has no app to show yet, and covers the running app otherwise.
+        let mut inputs = s.js_inputs.clone();
+        inputs.status = Default::default();
+        let (code, derived, key, _) = load_js(inputs, &s.data_dir).await.map_err(|e| match e {
+            AgentError::JsBuild { message, retryable } => RestartFailure {
+                reason: message,
+                retryable,
+            },
+            e => RestartFailure {
+                reason: e.to_string(),
+                retryable: false,
+            },
+        })?;
+        *s.js_code.write().unwrap_or_else(|e| e.into_inner()) = code.clone();
+        s.tests.set_bundle(code);
+        crate::jsbuild::DerivedRegistry::global().set(derived.clone());
+        install_build_skills(&s.data_dir, &derived, &key, s.skip_resources_sync).await;
+        let generation = self.parts.read().await.generation;
+        let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
+        // The built-ins' tool views came from the build: whoever reads them reads them again.
+        s.extensions.touch();
+        restarted.map_err(|e| RestartFailure {
+            reason: e.to_string(),
+            retryable: false,
+        })
+    }
+}
+
+/// Installs the source change the user approved, whenever one waits ([`crate::jsbuild::install_snapshot`]); a failure is
+/// an Inbox notice with the reason. Holds the agent only weakly between attempts.
+async fn install_when_approved(
+    settings: Weak<Settings>,
+    parts: Weak<RwLock<Parts>>,
+    turns: Arc<watch::Sender<std::collections::HashMap<String, usize>>>,
+) {
+    let Some(mut changes) = settings.upgrade().map(|s| s.source_proposals.subscribe()) else {
+        return;
+    };
+    loop {
+        {
+            let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+                return;
+            };
+            if let Some(id) = settings.source_proposals.approved_id() {
+                let policy = settings.policy.clone();
+                let env = AgentHost {
+                    settings,
+                    parts,
+                    turns: turns.clone(),
+                }
+                .env();
+                match crate::jsbuild::install_snapshot(&env, &id).await {
+                    Ok(generation) => {
+                        log::info!(target: "pidroid::agent", "installed source generation {generation}")
+                    }
+                    Err(e) => {
+                        log::error!(target: "pidroid::agent", "installing the source change: {e}");
+                        if let Err(n) = policy.add_notice(
+                            NoticeKind::SourceInstallFailed,
+                            json!({ "reason": e.to_string() }),
+                        ) {
+                            log::error!(target: "pidroid::agent", "filing the notice: {n}");
+                        }
+                    }
+                }
+            }
+        }
+        if changes.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 impl Parts {
     #[cfg(feature = "test-hooks")]
     fn last_restart_took(&self) -> Duration {
@@ -3143,6 +3808,25 @@ async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
         Err(e) => {
             log::error!(target: "pidroid::agent", "cannot install the bundled resources: {e}")
         }
+    }
+}
+
+/// Installs the running build's skills under `/resources/skills` ([`crate::resources::install_skills`]). A failure is
+/// logged, not fatal: the agent runs without them, and the next start tries again.
+async fn install_build_skills(
+    data_dir: &DataDir,
+    derived: &Arc<crate::jsbuild::Derived>,
+    key: &str,
+    skip_sync: bool,
+) {
+    let (vfs_root, derived, key) = (data_dir.vfs_root(), derived.clone(), key.to_string());
+    let res = tokio::task::spawn_blocking(move || {
+        crate::resources::install_skills(&vfs_root, &derived.skills, &key, !skip_sync)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    if let Err(e) = res {
+        log::error!(target: "pidroid::agent", "cannot install the built-in skills: {e}");
     }
 }
 
@@ -3254,6 +3938,12 @@ fn anytype_refusal(
 
 /// [`build_parts`] up to the booted (paused) harness.
 async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+    settings
+        .code_started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    settings
+        .code_refused
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "test-hooks")]
     settings
         .boots
@@ -3379,6 +4069,33 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ext_edit".into(),
         crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
     );
+    // `edit_source` and `propose_source_change`: the `source-edit` built-in's only.
+    host.insert(
+        "source_edit".into(),
+        crate::jsbuild::proposal::edit_host_fn(
+            vfs.clone(),
+            settings.data_dir.root().to_path_buf(),
+            settings.broker.clone(),
+        ),
+    );
+    host.insert(
+        "source_propose".into(),
+        crate::jsbuild::proposal::propose_host_fn(
+            vfs.clone(),
+            settings.data_dir.root().to_path_buf(),
+            settings.source_proposals.clone(),
+            settings.broker.clone(),
+            settings.candidate_env.clone(),
+        ),
+    );
+    // `js_overlay_export`: the `github` built-in's `open_pull_request`.
+    host.insert(
+        "js_overlay_export".into(),
+        crate::jsbuild::export_overlay::host_fn(
+            settings.data_dir.root().to_path_buf(),
+            settings.broker.clone(),
+        ),
+    );
     host.insert(
         "surface_update".into(),
         surface_update_fn(
@@ -3439,17 +4156,31 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    #[cfg(feature = "test-hooks")]
-    let source = settings.boot_from_source.then_some(BUNDLE);
-    #[cfg(not(feature = "test-hooks"))]
-    let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let modules = match source {
-        #[cfg(feature = "test-hooks")]
-        Some(_) => Arc::new(AgentChunks::from_source(ExtModules::new())),
-        _ => Arc::new(AgentChunks::new(ExtModules::new())),
+    // The bundle's code (built on the phone, [`load_js`]). A runtime in this process reads the
+    // chunks' bytecode from the core's source; one in a child process is sent the bytes below,
+    // and the core names a chunk only (the child imports it by name).
+    let code = settings
+        .js_code
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let chunks_in_core = factory.chunks_in_core();
+    let refused = || {
+        settings
+            .code_refused
+            .store(true, std::sync::atomic::Ordering::SeqCst)
     };
+    // Without an in-process engine (the release library) every runtime is a child process.
+    #[cfg(feature = "in-process-runtime")]
+    let modules = Arc::new(if chunks_in_core {
+        AgentChunks::with_bundle(ExtModules::new(), &code).inspect_err(|_| refused())?
+    } else {
+        AgentChunks::new(ExtModules::new(), code.chunk_names())
+    });
+    #[cfg(not(feature = "in-process-runtime"))]
+    let modules = Arc::new(AgentChunks::new(ExtModules::new(), code.chunk_names()));
     let module_source = modules.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, module_source))
         .await
@@ -3467,21 +4198,31 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         restart_took: None,
     };
     let rt = parts.rt.clone();
-    let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
+    let boot_timeout = settings.boot_timeout;
+    let refused_flag = &settings.code_refused;
+    settings
+        .code_started
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let booted = tokio::time::timeout(boot_timeout, async move {
         #[cfg(feature = "test-hooks")]
         rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)
             .await?;
-        match source {
-            Some(source) => {
-                rt.load_module(MODULE, source.to_string(), Trust::Bundled)
-                    .await?
-            }
-            None => {
-                rt.load_bytecode(MODULE, ENTRY_BYTECODE, Trust::Bundled)
-                    .await?
+        if !chunks_in_core {
+            // The chunks first, kept by the child for the entry's imports; then the entry, which
+            // it evaluates.
+            for (name, bytes) in &code.chunks {
+                rt.load_bytecode(name, bytes.clone(), Trust::Bundled)
+                    .await
+                    .inspect_err(|_| refused_flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
             }
         }
+        rt.load_bytecode(MODULE, code.entry.clone(), Trust::Bundled)
+            .await
+            .inspect_err(|_| refused_flag.store(true, std::sync::atomic::Ordering::SeqCst))?;
         boot_phase("load");
+        // The JavaScript must speak the core's interface (this refuses an edited overlay built for
+        // another one) before anything else of it runs.
+        check_interface_version(rt.as_ref(), MODULE).await?;
         rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
             .await?;
         if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
@@ -3496,6 +4237,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             "default": default,
             "providers": providers,
         });
+        // The built-in skills the harness lists (their files are installed under `/resources/skills`).
+        cfg["builtinSkills"] = json!(crate::jsbuild::derived::current()
+            .skills
+            .iter()
+            .map(|s| json!({"name": s.name, "description": s.description}))
+            .collect::<Vec<_>>());
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
         }
@@ -3527,7 +4274,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     .await
     .unwrap_or_else(|_| {
         Err(AgentError::RestartFailed(format!(
-            "boot did not finish within {BOOT_TIMEOUT:?}"
+            "boot did not finish within {boot_timeout:?}"
         )))
     });
     match booted {
@@ -3864,7 +4611,10 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
 /// Whether `v`'s tests last passed against other bundled packages than these
 /// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
 fn is_stale(v: &ExtensionVersion) -> bool {
-    v.tests_stamp.as_deref() != Some(api_stamp())
+    {
+        let stamp = api_stamp();
+        stamp.is_empty() || v.tests_stamp.as_deref() != Some(stamp.as_str())
+    }
 }
 
 /// Why a re-test ([`retest`]) did not pass.
@@ -3921,7 +4671,7 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
 fn record_passed(settings: &Settings, v: &ExtensionVersion) -> Result<(), ExtError> {
     settings
         .extensions
-        .set_tests_stamp(&v.name, &v.version, api_stamp())
+        .set_tests_stamp(&v.name, &v.version, &api_stamp())
 }
 
 /// The hot load of [`Agent::activate`] and of the re-test pass ([`retest_pass`]): loads `v`
@@ -4776,6 +5526,81 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod interface_tests {
+    #[test]
+    fn interface_refusal_names_both_versions() {
+        assert_eq!(
+            super::interface_refusal(Some(super::INTERFACE_VERSION + 1)),
+            format!(
+                "this JavaScript speaks interface {}, but PiDroid {}",
+                super::INTERFACE_VERSION + 1,
+                super::INTERFACE_VERSION
+            )
+        );
+        assert_eq!(
+            super::interface_refusal(None),
+            format!(
+                "this JavaScript has no interface version, but PiDroid {}",
+                super::INTERFACE_VERSION
+            )
+        );
+    }
+
+    /// A throwing or missing `interfaceVersion()` is the interface refusal, not a raw JS error;
+    /// the right number passes, a wrong one names both versions.
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn throwing_or_missing_interface_version_is_refused() {
+        use crate::runtime::{AgentRuntime, HostTable, RuntimeHandle, RuntimeLimits, Trust};
+        let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+        let ok = format!(
+            "export function interfaceVersion() {{ return {}; }}",
+            super::INTERFACE_VERSION
+        );
+        let wrong = format!(
+            "export function interfaceVersion() {{ return {}; }}",
+            super::INTERFACE_VERSION + 1
+        );
+        let cases = [
+            ("ok", ok.as_str(), None),
+            (
+                "wrong",
+                wrong.as_str(),
+                Some(super::interface_refusal(Some(super::INTERFACE_VERSION + 1))),
+            ),
+            (
+                "throws",
+                "export function interfaceVersion() { throw new Error('boom'); }",
+                Some(super::interface_refusal(None)),
+            ),
+            (
+                "missing",
+                "export function other() { return 1; }",
+                Some(super::interface_refusal(None)),
+            ),
+            (
+                "text",
+                "export function interfaceVersion() { return 'x'; }",
+                Some(super::interface_refusal(None)),
+            ),
+        ];
+        for (name, source, want) in cases {
+            AgentRuntime::load_module(&rt, name, source.into(), Trust::Bundled)
+                .await
+                .unwrap();
+            let got = super::check_interface_version(&rt, name).await;
+            match want {
+                None => assert_eq!(got, Ok(()), "{name}"),
+                Some(text) => {
+                    assert_eq!(got, Err(crate::runtime::RuntimeError::Js(text)), "{name}")
+                }
+            }
+        }
+        rt.shutdown().await;
+    }
 }
 
 #[cfg(all(test, not(feature = "test-hooks")))]

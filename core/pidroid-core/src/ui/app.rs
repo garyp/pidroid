@@ -27,10 +27,10 @@ use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
-    UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
+    UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiTemplate, UiToolView,
+    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep, UiSourceFile,
+    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{
@@ -49,8 +49,8 @@ const LOG: &str = "pidroid::ui";
 const CUSTOM_BADGE: &str = "Custom";
 
 impl App {
-    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], embedded from
-    /// `dist/tool-views.json`), then, while the agent runs, every installed version's, active
+    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], from the running build
+    /// [`crate::jsbuild::Derived`]), then, while the agent runs, every installed version's, active
     /// or not ([`crate::a2ui::installed_tool_views`]), each keyed by its extension and version,
     /// so a row stamped with a version takes that version's view. Reread only when the
     /// extension store changed. The built-ins' alone when the agent does not run or the store
@@ -1242,6 +1242,45 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
     })
 }
 
+/// The Inbox's view of the source-change card (Rust built every field).
+fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
+    UiSourceProposal {
+        id: c.id.clone(),
+        description: c.description.clone(),
+        files: c
+            .files
+            .iter()
+            .map(|f| UiSourceFile {
+                path: f.path.clone(),
+                bytes: to_i64(f.bytes),
+                base_hash12: f.base_hash12.clone(),
+                status: f.status.as_str().into(),
+            })
+            .collect(),
+        diff: c
+            .diff
+            .iter()
+            .map(|l| UiDiffLine {
+                kind: l.kind.as_str().into(),
+                text: l.text.clone(),
+            })
+            .collect(),
+        truncated: to_i64(c.truncated),
+        build_ok: c.build_ok,
+        smoke: c
+            .smoke
+            .iter()
+            .map(|s| UiSmokeStep {
+                name: s.name.into(),
+                ok: s.ok,
+                detail: s.detail.clone(),
+            })
+            .collect(),
+        applies_when_idle: c.applies_when_idle,
+        from_commit: c.from_commit.clone(),
+    }
+}
+
 /// `versions` (by name, then install order) grouped by name.
 fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
     let mut out: Vec<UiExtension> = Vec::new();
@@ -1671,6 +1710,29 @@ impl App {
         Ok(())
     }
 
+    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com`
+    /// only ([`crate::secrets::github_binding`]). The `github` built-in sends the placeholder and egress swaps the token in;
+    /// JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
+    /// text never holds the token) when it is empty, over 8 KiB or not visible ASCII.
+    pub async fn set_github_token(&self, token: &str) -> Result<(), AppError> {
+        crate::mcp::config::check_token(token)?;
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        keys.set_token(crate::secrets::github_binding(), token, false)
+    }
+
+    /// Whether a GitHub token is saved. Never the token.
+    pub async fn has_github_token(&self) -> Result<bool, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        Ok(keys
+            .list()?
+            .iter()
+            .any(|(b, _)| b.name == crate::secrets::GITHUB_SECRET))
+    }
+
     /// The user's standing instructions (`<data>/config/instructions.md`); `""` when none are
     /// set. Works whether or not the agent runs.
     pub async fn instructions(&self) -> Result<String, AppError> {
@@ -1763,6 +1825,67 @@ impl App {
                 .map_err(activation_error),
             None => Ok(()),
         }
+    }
+
+    /// Answers the source-change card `id` (trusted UI only; no host function reaches this): Reject drops the proposal;
+    /// Install records the approval after checking, once more, that the installed source is still the one the
+    /// proposal was made on (the install path installs it). A card that was answered, replaced or lost to a restart, or
+    /// a proposal the installed source has since moved past, is [`AppError::Invalid`] with plain text, and the card is gone.
+    pub async fn answer_source_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
+        let slot = self.slot().await;
+        let agent = self.running(&slot)?;
+        agent
+            .answer_source_proposal(&id, install)
+            .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// The kept generations of PiDroid's own code ([`crate::jsbuild::list_generations`]), oldest first.
+    pub fn js_generations(&self) -> Vec<crate::ui::api::types::UiJsGeneration> {
+        crate::jsbuild::list_generations(&self.cfg.agent.data_dir)
+            .into_iter()
+            .map(|g| crate::ui::api::types::UiJsGeneration {
+                id: g.id as i64,
+                created_ms: g.meta.created_ms as i64,
+                description: g.meta.description,
+                parked: g.parked,
+                active: g.active,
+            })
+            .collect()
+    }
+
+    /// Makes generation `id` the one that runs (`None`: the original code alone). With the agent running it waits for
+    /// idle and restarts the runtime onto it ([`Agent::set_js_generation`]); without one only the disk changes and the
+    /// next start boots it. Trusted UI only. A generation that is gone or parked is [`AppError::Invalid`].
+    pub async fn set_js_generation(&self, id: Option<i64>) -> Result<(), AppError> {
+        use crate::jsbuild::InstallError;
+        let id = match id {
+            None => None,
+            Some(n) => Some(
+                u64::try_from(n).map_err(|_| AppError::Invalid(InstallError::Gone.to_string()))?,
+            ),
+        };
+        let out = {
+            // The env owns what it needs: the read guard is dropped before the (unbounded) wait for idle, so a
+            // shutdown queued for the write lock never blocks every reader behind it.
+            let env = self.agent.read().await.as_ref().map(|a| a.install_env());
+            match env {
+                Some(env) => crate::jsbuild::set_generation(&env, id).await,
+                None => {
+                    // No agent: only the disk changes, and no boot may read it half way.
+                    let _boot = self.boot_lock.lock().await;
+                    let root = self.cfg.agent.data_dir.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::jsbuild::set_generation_offline(&root, id)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(InstallError::Disk(e.to_string())))
+                }
+            }
+        };
+        out.map_err(|e| match e {
+            InstallError::Gone | InstallError::Parked => AppError::Invalid(e.to_string()),
+            e => AppError::Failed(e.to_string()),
+        })
     }
 
     /// Makes `version` the active version of installed extension `name`, hot (a rollback or an
@@ -1976,6 +2099,7 @@ impl App {
         mut extensions: watch::Receiver<u64>,
         mut skills: watch::Receiver<u64>,
         mut secrets: watch::Receiver<u64>,
+        mut source: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -1989,6 +2113,7 @@ impl App {
                     extensions.borrow_and_update();
                     skills.borrow_and_update();
                     secrets.borrow_and_update();
+                    source.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -2008,6 +2133,8 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
+                    // A source-change card shown, replaced, answered or dropped.
+                    r = source.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -2041,6 +2168,7 @@ impl App {
             notices: notices.iter().map(|n| notice_view(n, &bindings)).collect(),
             extensions: proposals,
             skills: agent.skills().proposals(),
+            source: agent.source_proposals().card().map(|c| source_view(&c)),
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
@@ -2095,7 +2223,8 @@ impl App {
             let empty = cur.approvals.is_empty()
                 && cur.notices.is_empty()
                 && cur.extensions.is_empty()
-                && cur.skills.is_empty();
+                && cur.skills.is_empty()
+                && cur.source.is_none();
             if !empty {
                 *cur = Arc::new(UiInbox::default());
             }

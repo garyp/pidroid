@@ -60,7 +60,7 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 
 | Item | Version |
 |---|---|
-| Rust | 1.97.0, targets `aarch64-linux-android`, `x86_64-linux-android` |
+| Rust | 1.98.0 (pinned by `rust-toolchain.toml`), targets `aarch64-linux-android`, `x86_64-linux-android` |
 | JDK | 17 or newer (21 used) |
 | Platform | `platforms;android-37.2` (compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
 | build-tools | 37.0.0 |
@@ -159,9 +159,16 @@ cd ui/android
   `scripts/build-android-libs.sh <outDir> <abis> [test-hooks]`, and the variant picks the output
   up as generated `jniLibs` (AGP places it under `app/build/generated/jniLibs/<task>/`). Nothing
   generated is committed.
-- The script builds the JS bundles (`runtime-js`: `npm ci` only if `node_modules` is missing,
-  then `npm run build` and `npm run build:conformance`; the core embeds the agent bundle) and
-  then runs `cargo ndk ... build --release -p pidroid-core` from `core/`:
+- The script builds PiDroid's JS as source (`runtime-js`: `npm ci` only if `node_modules` is
+  missing, then `npm run build` and `npm run build:conformance`; the core embeds `dist/base` as
+  `base.tar.gz`, not a bundle), prefills the bytecode cache on the host (`pidroid-prefill`, which
+  builds that base as the phone does and writes `runtime-js/dist/base-cache`, packed into the same
+  archive; the phone seeds it into its cache so a fresh install's first boot is a hit) and then
+  runs `cargo ndk ... build --release -p pidroid-core` from `core/`. On the phone, Rolldown runs
+  in the isolated converter process (`libpidroid_convert.so`) and bundles the base plus the active
+  overlay of edits; the runtime child compiles the result to QuickJS bytecode and the core caches it
+  (`runtime-js/src/derived.ts` describes the registry that Rust reads from each build). The prefill
+  step runs that same build on the host so the first start is a cache hit. Notes on the cargo step:
   - from `core/`, so `core/.cargo/config.toml` applies (SQLite without `load_extension`);
     cargo-ndk 4.1.2 ignores `--manifest-path`;
   - `LIBCLANG_PATH` and the `BINDGEN_EXTRA_CLANG_ARGS_<triple>` variables are set for rquickjs's
@@ -724,10 +731,11 @@ continuation. The debug channel `app.pidroid.debug/test` (`DebugHooks.configureE
 attachment journey's HEIC photo and text file in the shared Downloads (MediaStore): the document
 picker's files from PiDroid's own providers are refused (F2).
 
-Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
-op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
+Suite `perf` (a measurement, not part of `all`): `boot_cold` and `boot_cached` call the debug
+op `bootTimes {n: 5, cached}`, which boots 5 fresh agents, each in its own
 `cacheDir/boot-<i>` with `test-key` under a plain key and the mock origin, timing
-`Agent::start` and closing the agent before the next boot; each logs
+`Agent::start` and closing the agent before the next boot (cold: each builds PiDroid's JS on the
+phone first; cached: each starts from a copy of a dir whose bytecode cache is full); each logs
 `INFO boot_<mode>: ms=[...] median=... max=...`. Results: `docs/perf/2026-11-26-phase1b-boot.md`.
 `turn_times` (Phase 4 Task 11) runs the agent runtime in process (A) and in the isolated
 `RuntimeService` (B), blocks A B A B, with the debug ops `selectRuntime {remote}`, `bootTimes`

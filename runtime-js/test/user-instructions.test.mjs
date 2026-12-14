@@ -6,19 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "user-instructions-")), "ui.mjs");
-await build({
-  entryPoints: ["src/builtins/user-instructions/index.ts"],
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
-});
+await bundleNode({ entry: "src/builtins/user-instructions/index.ts", out: bundled });
 installFakeHost();
 const { UserInstructions, LEAD, cutUtf8, instructionsSection } = await import(pathToFileURL(bundled).href);
 

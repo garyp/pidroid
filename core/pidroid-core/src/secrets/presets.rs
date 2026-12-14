@@ -71,3 +71,38 @@ impl ApiPreset {
         }
     }
 }
+
+/// The secret that holds the user's GitHub token: the `github` built-in's `open_pull_request` sends the
+/// placeholder `pidroid-secret:github-token` and egress swaps in the token.
+pub const GITHUB_SECRET: &str = "github-token";
+/// The one origin the GitHub token is sent to.
+pub const GITHUB_ORIGIN: &str = "https://api.github.com";
+
+/// The binding of the GitHub token: `authorization: Bearer <token>`, to [`GITHUB_ORIGIN`] and nowhere else.
+pub fn github_binding() -> SecretBinding {
+    SecretBinding {
+        name: GITHUB_SECRET.into(),
+        origins: vec![GITHUB_ORIGIN.into()],
+        auths: vec![AuthSlot {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }],
+        method: "api_key".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_binding_is_one_bearer_header_for_api_github_com() {
+        let b = github_binding();
+        assert_eq!(b.name, "github-token");
+        assert_eq!(b.placeholder(), "pidroid-secret:github-token");
+        assert_eq!(b.origins, vec!["https://api.github.com".to_string()]);
+        assert_eq!(b.auths.len(), 1);
+        assert_eq!(b.auths[0].header, "authorization");
+        assert_eq!(b.auths[0].prefix, "Bearer ");
+    }
+}

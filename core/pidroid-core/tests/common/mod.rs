@@ -301,6 +301,21 @@ pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
     cfg
 }
 
+/// Makes the first boot on `dir` build: a fresh install is a cache hit (the base archive carries a
+/// prefilled entry, which `install_base` seeds), so a test that needs the converter and the compiler to run
+/// installs the base, then removes the archive's `base-cache/` and the seeded entry. The installed base is
+/// stamped, so the boot does not unpack (and seed) it again.
+pub fn without_prefilled_cache(dir: &Path) {
+    let base = pidroid_core::jsbuild::install_base(dir).expect("install the base");
+    std::fs::remove_dir_all(base.dir.join("base-cache")).expect("remove base-cache/");
+    for entry in std::fs::read_dir(dir.join("js/cache")).expect("the cache") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+}
+
 /// [`test_config`] without storing a key.
 pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
     let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));
@@ -309,6 +324,12 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
         .collect();
     cfg.retry_base_delay_ms = Some(100);
     cfg.runtime_factory = factory();
+    // PiDroid's JS builds once per test process (the memoized base build and compile), not once
+    // per agent; `tests/js_boot.rs` runs the real converter and runtime child.
+    cfg.debug_js_pipeline = Some((
+        Arc::new(pidroid_core::jsbuild::test_support::BaseConverter::new()),
+        Arc::new(pidroid_core::jsbuild::test_support::MemoCompiler),
+    ));
     // Desktop only: skip the per-file `/resources` fsync (about a second per start).
     cfg.debug_skip_resources_sync = true;
     cfg
@@ -497,7 +518,7 @@ pub fn install(dir: &Path, snaps: &[Snapshot]) {
     let store = ExtensionStore::new(data, policy).unwrap();
     for snap in snaps {
         let id = store
-            .stage(snap, "{}", pidroid_core::ext::api_stamp())
+            .stage(snap, "{}", &pidroid_core::ext::api_stamp())
             .unwrap();
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();

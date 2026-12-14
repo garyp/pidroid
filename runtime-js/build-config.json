@@ -1,0 +1,90 @@
+{
+  "shims": {
+    "node:buffer-inject": "src/node-shims/buffer-inject.ts",
+    "buffer-inject": "src/node-shims/buffer-inject.ts",
+    "node:child_process": "src/node-shims/child_process.ts",
+    "child_process": "src/node-shims/child_process.ts",
+    "node:cross-spawn": "src/node-shims/cross-spawn.ts",
+    "cross-spawn": "src/node-shims/cross-spawn.ts",
+    "node:crypto": "src/node-shims/crypto.ts",
+    "crypto": "src/node-shims/crypto.ts",
+    "node:fs": "src/node-shims/fs.ts",
+    "fs": "src/node-shims/fs.ts",
+    "node:fs/promises": "src/node-shims/fs__promises.ts",
+    "fs/promises": "src/node-shims/fs__promises.ts",
+    "node:os": "src/node-shims/os.ts",
+    "os": "src/node-shims/os.ts",
+    "node:path": "src/node-shims/path.ts",
+    "path": "src/node-shims/path.ts",
+    "node:process": "src/node-shims/process.ts",
+    "process": "src/node-shims/process.ts",
+    "node:readline": "src/node-shims/readline.ts",
+    "readline": "src/node-shims/readline.ts",
+    "node:stream": "src/node-shims/stream.ts",
+    "stream": "src/node-shims/stream.ts",
+    "node:util": "src/node-shims/util.ts",
+    "util": "src/node-shims/util.ts"
+  },
+  "inject": [
+    "src/node-shims/buffer-inject.ts"
+  ],
+  "otherExtensions": {
+    "fit-images": [],
+    "image-budget": [],
+    "tool-search": [
+      "tool_search"
+    ],
+    "debug-tools": [
+      "debug_image",
+      "debug_count"
+    ]
+  },
+  "pidroidModules": {
+    "surface": [
+      "ext",
+      "update",
+      "apply"
+    ],
+    "device": [
+      "ext",
+      "share",
+      "notify",
+      "open",
+      "calendar"
+    ],
+    "html": [
+      "ext",
+      "toText"
+    ]
+  },
+  "publicBuiltins": [
+    "web-fetch"
+  ],
+  "virtualSpecs": [
+    "@earendil-works/pi-durable",
+    "@earendil-works/pi-durable/tools",
+    "@earendil-works/pi-schema",
+    "@earendil-works/chord/context",
+    "@a2ui/agent"
+  ],
+  "stampedPackages": [
+    "@earendil-works/pi-durable",
+    "@earendil-works/pi-schema",
+    "@earendil-works/chord",
+    "@earendil-works/pi-ai",
+    "@a2ui/agent"
+  ],
+  "banned": [
+    "pi-mcp/dist/transports/stdio.js",
+    "cross-spawn",
+    "pi-mcp/dist/oauth/"
+  ],
+  "required": [
+    "pi-mcp/dist/client.js",
+    "pi-mcp/dist/transports/streamable-http.js"
+  ],
+  "noSideEffects": [
+    "pi-codemode/dist/runtime/(vm|prelude-source).js"
+  ],
+  "preludeMarker": "(function (bridge,"
+}

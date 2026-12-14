@@ -18,7 +18,7 @@ use std::time::Duration;
 use futures::FutureExt;
 
 use crate::runtime::{
-    AgentRuntime, HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox,
+    AgentRuntime, BundleCode, HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox,
     RuntimeError, RuntimeHandle, RuntimeLimits, SandboxError, SandboxJob, SandboxLimits,
     SandboxRuntime, Trust,
 };
@@ -27,7 +27,7 @@ use crate::wire::write_frame;
 use crate::wire::{
     check_message, read_message, read_runtime, write_message, write_runtime, RuntimeChild,
     RuntimeCore, SandboxChild, SandboxCore, WireModule, WireRuntimeError, WireSandboxError,
-    MAX_HEADER_BYTES,
+    MAX_COMPILE_FRAME_BYTES, MAX_COMPILE_MODULES, MAX_COMPILE_NAME_BYTES, MAX_HEADER_BYTES,
 };
 
 /// The child's own wall for the job: the core kills it at the job's wall long before this.
@@ -77,15 +77,6 @@ impl RemoteModules {
     }
 }
 
-/// The embedded bytecode of chunk `name`, or the refusal.
-fn chunk_bytecode(name: &str) -> Result<ModuleCode, String> {
-    crate::bundle::BUNDLE_CHUNKS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, b)| ModuleCode::Bytecode(b))
-        .ok_or_else(|| format!("bytecode {name} names no agent chunk"))
-}
-
 /// Most bytes of the module names in one request: escaped as JSON (at most 6 bytes a byte), they
 /// still fit a frame's header.
 const MAX_NAME_BYTES: usize = MAX_HEADER_BYTES / 8;
@@ -123,7 +114,11 @@ impl ModuleSource for RemoteModules {
         match answer {
             SandboxCore::ModuleReply { result, .. } => match result? {
                 WireModule::Source(s) => Ok(ModuleCode::Source(s)),
-                WireModule::Bytecode { name } => chunk_bytecode(&name),
+                // The bundle's chunks are served by `AgentChunks` from the bytes the job carried;
+                // the core names no other bytecode.
+                WireModule::Bytecode { name } => {
+                    Err(format!("the sandbox holds no bytecode named {name}"))
+                }
             },
             _ => exit_now(),
         }
@@ -159,7 +154,8 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 module,
                 export,
                 args_json,
-                load_bundle,
+                arg_bufs,
+                bundle,
                 heap_bytes,
                 cpu_slice_ms,
                 trusted_load_ms,
@@ -171,9 +167,24 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 pipes: pipes.clone(),
                 next_id: AtomicU64::new(1),
             });
-            // With `load_bundle`, `QuickJsSandbox` wraps it in `AgentChunks`, which serves
-            // the bundle's chunks from the embedded bytecode and asks the core for nothing else.
+            // With a bundle, `QuickJsSandbox` wraps it in `AgentChunks`, which serves the
+            // bundle's chunks from the bytecode the job carried and asks the core for nothing
+            // else. The job's buffers: the arguments', then the entry's and each chunk's.
             let modules = remote;
+            let arg_bufs = arg_bufs as usize;
+            let mut bufs = bufs;
+            let bundle = match bundle {
+                Some(names) if bufs.len() == arg_bufs + 1 + names.len() => {
+                    let mut code = bufs.split_off(arg_bufs).into_iter();
+                    let entry = code.next().expect("the entry's bytecode");
+                    Some(Arc::new(BundleCode::new(
+                        entry,
+                        names.into_iter().zip(code).collect(),
+                    )))
+                }
+                None if bufs.len() == arg_bufs => None,
+                _ => exit_now(),
+            };
             let limits = SandboxLimits {
                 runtime: RuntimeLimits {
                     heap_bytes: usize::try_from(heap_bytes).unwrap_or(usize::MAX),
@@ -186,7 +197,7 @@ pub fn serve_sandbox(input: File, output: File) -> ! {
                 SandboxJob {
                     host: HostTable::new(),
                     modules,
-                    load_bundle,
+                    bundle,
                     module,
                     export,
                     args: Message {
@@ -316,6 +327,10 @@ struct RuntimeShared {
     in_flight: AtomicUsize,
     /// Whether [`RuntimeChild::Limit`] went out.
     limit_sent: AtomicBool,
+    /// The bytecode the core loaded under a name other than `agent` ([`RuntimeCore::LoadBytecode`]),
+    /// by name, for the imports (static or dynamic) that name it. The bytes are leaked: QuickJS
+    /// points into them until the process exits.
+    bytecode: Mutex<HashMap<String, &'static [u8]>>,
 }
 
 type HostWaiter = tokio::sync::oneshot::Sender<(Result<(), String>, Message)>;
@@ -419,7 +434,7 @@ impl ModuleSource for CoreModules {
         }) {
             RuntimeCore::ModuleReply { result, .. } => match result? {
                 WireModule::Source(s) => Ok(ModuleCode::Source(s)),
-                WireModule::Bytecode { name } => chunk_bytecode(&name),
+                WireModule::Bytecode { name } => self.0.loaded_bytecode(&name),
             },
             _ => exit_now(),
         }
@@ -455,19 +470,95 @@ fn remote_host_fn(shared: Arc<RuntimeShared>, name: String) -> HostFn {
     })
 }
 
-/// The embedded bytecode a [`RuntimeCore::LoadBytecode`] names: the agent bundle as `agent`, a
-/// chunk under its manifest name. Nothing else: bytecode never crosses the pipe, so the core
-/// cannot make the child read bytes it did not embed (the runtime's own guard,
-/// `admit_bytecode`, then checks the pair again).
-fn own_bytecode(name: &str) -> Result<&'static [u8], String> {
-    if name == crate::runtime::AGENT_MODULE {
-        return Ok(crate::bundle::BUNDLE_BYTECODE);
+/// The bytecode of module `name`, for an import the core answered with
+/// [`WireModule::Bytecode`]: what the core loaded under that name. A name nothing was loaded
+/// under is an error, never a guess.
+impl RuntimeShared {
+    fn loaded_bytecode(&self, name: &str) -> Result<ModuleCode, String> {
+        self.bytecode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .copied()
+            .map(ModuleCode::Bytecode)
+            .ok_or_else(|| format!("no bytecode was loaded under {name}"))
     }
-    crate::bundle::BUNDLE_CHUNKS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, b)| *b)
-        .ok_or_else(|| format!("the runtime child has no embedded bytecode named {name}"))
+}
+
+/// Loads the bytecode of [`RuntimeCore::LoadBytecode`], which carries exactly one buffer.
+/// `agent` is evaluated now; any other name
+/// is checked (version byte, length) and kept for the imports that name it, which load and
+/// evaluate it when the bundle first needs it (a chunk the bundle imports lazily may never be); the
+/// name it was compiled as is checked then (QuickJS reads a module's imports before the name can be
+/// compared, so a mismatch cannot be found without loading what it imports).
+async fn load_bytecode(
+    shared: Arc<RuntimeShared>,
+    rt: RuntimeHandle,
+    name: String,
+    body: Message,
+    trust: Trust,
+) -> Result<Message, RuntimeError> {
+    if !body.json.is_empty() || body.bufs.len() != 1 {
+        return Err(RuntimeError::Js(
+            "LoadBytecode carries exactly one buffer".into(),
+        ));
+    }
+    let bytes: &'static [u8] =
+        RuntimeHandle::leak_bytecode(body.bufs.into_iter().next().expect("one buffer"))?;
+    if name == crate::runtime::AGENT_MODULE {
+        rt.load_static_bytecode(&name, bytes, trust).await?;
+    } else {
+        crate::runtime::check_bytecode_header(bytes).map_err(RuntimeError::Js)?;
+        shared
+            .bytecode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name, bytes);
+    }
+    Ok(Message::default())
+}
+
+/// Compiles the bundle of [`RuntimeCore::CompileBundle`]: the sources it carries (see there) to
+/// bytecode, in the shape the reply documents.
+async fn compile_bundle(rt: RuntimeHandle, body: Message) -> Result<Message, RuntimeError> {
+    let js = |m: String| RuntimeError::Js(m);
+    let names: Vec<String> = serde_json::from_str(&body.json).map_err(|e| {
+        js(format!(
+            "CompileBundle names are not a JSON array of strings: {e}"
+        ))
+    })?;
+    if names.len() >= MAX_COMPILE_MODULES || body.bufs.len() != names.len() + 1 {
+        return Err(js(format!(
+            "CompileBundle: {} names and {} sources",
+            names.len(),
+            body.bufs.len()
+        )));
+    }
+    if names.iter().any(|n| n.len() > MAX_COMPILE_NAME_BYTES) {
+        return Err(js("CompileBundle: a module name is too long".into()));
+    }
+    if body.buf_bytes() > MAX_COMPILE_FRAME_BYTES {
+        return Err(js("CompileBundle: the sources are over the cap".into()));
+    }
+    let mut sources = body.bufs.into_iter().map(|b| {
+        String::from_utf8(b).map_err(|_| js("CompileBundle: a source is not UTF-8".into()))
+    });
+    let entry = sources.next().expect("the entry's source")?;
+    let modules: Vec<(String, String)> = names
+        .into_iter()
+        .zip(sources)
+        .map(|(n, s)| s.map(|s| (n, s)))
+        .collect::<Result<_, _>>()?;
+    let compiled = rt.compile_bundle(&entry, &modules).await?;
+    if compiled.iter().map(|(_, b)| b.len()).sum::<usize>() > MAX_COMPILE_FRAME_BYTES {
+        return Err(js("CompileBundle: the bytecode is over the cap".into()));
+    }
+    let names: Vec<&str> = compiled.iter().map(|(n, _)| n.as_str()).collect();
+    let json = serde_json::to_string(&names).map_err(|e| js(e.to_string()))?;
+    Ok(Message {
+        json,
+        bufs: compiled.into_iter().map(|(_, b)| b).collect(),
+    })
 }
 
 fn trust(bundled: bool) -> Trust {
@@ -486,8 +577,8 @@ fn trust(bundled: bool) -> Trust {
 ///
 /// - Loads and calls run as tasks; each ends with one [`RuntimeChild::CallReply`], after a
 ///   [`RuntimeChild::Limit`] once the runtime has hit a limit.
-/// - Imports are asked of the core ([`CoreModules`]); a `Bytecode` answer names an agent chunk,
-///   which the child loads from its own copy.
+/// - Imports are asked of the core ([`CoreModules`]); a `Bytecode` answer names bytecode the
+///   core loaded under that name ([`RuntimeCore::LoadBytecode`]).
 /// - While a request is in flight, a thread pings the engine thread about once a second and
 ///   sends [`RuntimeChild::Alive`] when it answers, so the core's wall sees a wedged engine.
 pub fn serve_runtime(input: File, output: File) -> ! {
@@ -534,6 +625,7 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
         next_id: AtomicU64::new(1),
         in_flight: AtomicUsize::new(0),
         limit_sent: AtomicBool::new(false),
+        bytecode: Mutex::default(),
     });
     let host: HostTable = names
         .into_iter()
@@ -587,6 +679,7 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
         let request = match &msg {
             RuntimeCore::LoadModule { id, .. }
             | RuntimeCore::LoadBytecode { id, .. }
+            | RuntimeCore::CompileBundle { id, .. }
             | RuntimeCore::Call { id, .. } => Some(*id),
             _ => None,
         };
@@ -626,17 +719,13 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
                 );
             }
             RuntimeCore::LoadBytecode { id, name, bundled } => {
-                let rt = rt.clone();
                 run(
                     id,
-                    async move {
-                        let bytes = own_bytecode(&name).map_err(RuntimeError::Js)?;
-                        rt.load_bytecode(&name, bytes, trust(bundled))
-                            .await
-                            .map(|()| Message::default())
-                    }
-                    .boxed(),
+                    load_bytecode(shared.clone(), rt.clone(), name, body, trust(bundled)).boxed(),
                 );
+            }
+            RuntimeCore::CompileBundle { id, .. } => {
+                run(id, compile_bundle(rt.clone(), body).boxed());
             }
             // Never answered: in flight for good (test hooks only; `None` in a release).
             RuntimeCore::Call { export, .. } if ignored == Some(export.as_str()) => {}
@@ -684,7 +773,7 @@ fn serve_runtime_ignoring(input: File, output: File, ignored: Option<&str>) -> !
 
 impl RuntimeShared {
     /// Answers `Start` (request 0): [`RuntimeChild::Started`] with this build's Durable version
-    /// and bundle digest, or the error as `CallReply { id: 0 }`.
+    /// and interface version, or the error as `CallReply { id: 0 }`.
     fn reply_start(&self, res: Result<(), RuntimeError>) {
         let msg = match res {
             Ok(()) => started(),
@@ -704,7 +793,7 @@ impl RuntimeShared {
 fn started() -> RuntimeChild {
     RuntimeChild::Started {
         durable: crate::bundle::DURABLE_VERSION.to_string(),
-        bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
+        interface: crate::bundle::INTERFACE_VERSION,
     }
 }
 
@@ -732,7 +821,7 @@ pub fn serve_hostile_runtime(case: &str, input: File, output: File) -> ! {
         },
         "wrong-build" => RuntimeChild::Started {
             durable: "0.0.0-other".into(),
-            bundle_sha256: crate::bundle::BUNDLE_SHA256.to_string(),
+            interface: crate::bundle::INTERFACE_VERSION,
         },
         _ => started(),
     };

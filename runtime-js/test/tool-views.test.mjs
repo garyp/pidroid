@@ -6,24 +6,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
-import { collectToolViews } from "../build-plugin.mjs";
+import { bundleNode, collectToolViews } from "../build-plugin.mjs";
 
 const m = await (async () => {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-views-")), "views.mjs");
-  await build({
-    stdin: {
-      contents:
-        'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\nexport { validatePayload } from "@a2ui/agent";\n',
-      resolveDir: ".",
-      sourcefile: "views-entry.ts",
-      loader: "ts",
-    },
-    outfile: out,
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    logLevel: "silent",
+  await bundleNode({
+    contents: 'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\nexport { validatePayload } from "@a2ui/agent";\n',
+    out,
   });
   return import(pathToFileURL(out).href);
 })();

@@ -6,12 +6,16 @@
 #
 # A committed RELEASE_CERT_SHA256 is tested on a copy of release-check.sh in a temp dir with the
 # constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
-# is removed on exit. Needs ANDROID_HOME, keytool and zip.
+# is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
+# It also tests the two Rolldown steps and the base-archive and loose-bytecode steps
+# on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step is
+# tested on stand-in libraries too.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_APK="${1:?usage: $0 <any.apk>}"
 : "${ANDROID_HOME:?set ANDROID_HOME}"
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 build_tools="$(sed -n 's/^ *buildToolsVersion = "\([0-9.]*\)".*/\1/p' "$ROOT/ui/android/app/build.gradle.kts")"
 apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
 [ -x "$apksigner" ] || { echo "FAIL: no apksigner for buildToolsVersion '$build_tools'" >&2; exit 1; }
@@ -89,8 +93,174 @@ case_ "signed, set differs from committed" fail "differs from the committed" "$F
 case_ "signed, nothing committed or set" pass "NOTE: no release fingerprint" - "$PLAIN" "$T/signed-a.apk"
 case_ "signed with an Android Debug certificate" fail "Android debug certificate" - "$PLAIN" "$T/signed-debug.apk"
 
+# --- Rolldown only in the converter's library; no stray cdylib in the APK ---
+# Stand-in libraries: the checks read the crates' strings (and symbols where there are some), so a
+# file holding a registry path stands for a library that links that crate.
+mkdir "$T/rd"
+printf 'a core with no build in it\n' >"$T/rd/core-clean.so"
+printf 'a debug core\n' >"$T/rd/dbgcore-clean.so"
+printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/conv.so"
+printf 'x /cargo/registry/src/rolldown-1.5.0/src/bundler.rs y\n' >"$T/rd/dbgconv.so"
+printf 'a converter with no bundler\n' >"$T/rd/conv-empty.so"
+printf 'panicked at /cargo/registry/src/rolldown_common-1.5.0/src/x.rs\n' >"$T/rd/core-rolldown.so"
+printf 'panicked at pidroid-bundle/src/build.rs\n' >"$T/rd/core-build.so"
+rd_case() { # name, pass|fail, pattern, core, control core, converter, control converter
+  local name="$1" want="$2" pattern="$3" out rc=0
+  out="$("$PLAIN" --rolldown-only "$T/rd/$4" "$T/rd/$5" "$T/rd/$6" "$T/rd/$7" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$want" ] && grep -q -- "$pattern" <<<"$out"; then
+    echo "ok   $name ($got)"
+  else
+    echo "FAIL $name: wanted $want matching '$pattern', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+rd_case "rolldown: only in the converter" pass "rolldown check passed" core-clean.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: in the release core" fail "libpidroid_core.so contains Rolldown" core-rolldown.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: in the control core" fail "libpidroid_core.so contains Rolldown" core-clean.so core-rolldown.so conv.so dbgconv.so
+rd_case "rolldown: the bundle build's code in the core" fail "libpidroid_core.so contains Rolldown" core-build.so dbgcore-clean.so conv.so dbgconv.so
+rd_case "rolldown: not in the release converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv-empty.so dbgconv.so
+rd_case "rolldown: not in the control converter (reads nothing)" fail "no Rolldown in .*conv-empty.so" core-clean.so dbgcore-clean.so conv.so conv-empty.so
+
+mkdir -p "$T/stray/lib/arm64-v8a"
+for l in libpidroid_core.so libpidroid_convert.so libflutter.so; do echo x >"$T/stray/lib/arm64-v8a/$l"; done
+(cd "$T/stray" && zip -q "$T/libs-ok.apk" lib/arm64-v8a/*)
+echo x >"$T/stray/lib/arm64-v8a/liboxc_sourcemap-0123456789abcdef.so"
+(cd "$T/stray" && zip -q "$T/libs-stray.apk" lib/arm64-v8a/*)
+stray_case() { # name, pass|fail, pattern, apk
+  local out rc=0
+  out="$("$PLAIN" --stray-libs-only "$4" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+stray_case "libraries: ours and Flutter's only" pass "stray-library check passed" "$T/libs-ok.apk"
+stray_case "libraries: liboxc_sourcemap packaged" fail "liboxc_sourcemap-0123456789abcdef.so" "$T/libs-stray.apk"
+
+# --- the base archive in the core library, and no loose bytecode ---
+# Stand-in libraries: junk, a gzip tar as the real build writes (manifest.json, build-config.json, src/, and
+# base-cache/<key>/ when prefilled), junk. The key's tree hash is the files' own unless the variant says otherwise.
+mkdir "$T/ba"
+mk_archive() { # variant: ok | none | loose | stale | two | nochunk
+  local v="$1" d="$T/ba/$1"
+  mkdir -p "$d/src"
+  printf '{}\n' >"$d/build-config.json"
+  printf 'export const a = 1;\n' >"$d/src/a.ts"
+  node - "$ROOT/scripts/base-archive.mjs" "$d" "$v" <<'JS'
+const [script, dir, variant] = process.argv.slice(2);
+const fs = require("fs");
+const { pathToFileURL } = require("url");
+(async () => {
+  const { treeHash } = await import(pathToFileURL(script).href);
+  const files = new Map([["build-config.json", fs.readFileSync(`${dir}/build-config.json`)], ["src/a.ts", fs.readFileSync(`${dir}/src/a.ts`)]]);
+  const manifest = { files: {}, rolldown: "1.5.0", quickjs: "0.14.0", interface_version: 2 };
+  fs.writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest));
+  if (variant === "loose") fs.writeFileSync(`${dir}/agent.qbc`, "bytecode");
+  if (variant === "none") return;
+  fs.mkdirSync(`${dir}/base-cache`, { recursive: true });
+  fs.writeFileSync(`${dir}/base-cache/version`, "2");
+  for (const key of variant === "two" ? ["a".repeat(64), "b".repeat(64)] : ["a".repeat(64)]) {
+    const entry = `${dir}/base-cache/${key}`;
+    fs.mkdirSync(`${entry}/chunks`, { recursive: true });
+    const tree_hash = variant === "stale" ? "0".repeat(64) : treeHash(files);
+    fs.writeFileSync(`${entry}/index.json`, JSON.stringify({ key: { tree_hash, rolldown: "1.5.0", quickjs: "0.14.0", interface: 2 } }));
+    fs.writeFileSync(`${entry}/derived.json`, "{}");
+    fs.writeFileSync(`${entry}/entry.qbc`, "entry bytecode");
+    if (variant !== "nochunk") fs.writeFileSync(`${entry}/chunks/0000.qbc`, "chunk bytecode");
+  }
+})();
+JS
+  local members=(manifest.json build-config.json src)
+  [ ! -d "$d/base-cache" ] || members+=(base-cache)
+  [ ! -f "$d/agent.qbc" ] || members+=(agent.qbc)
+  tar -C "$d" -czf "$d.tgz" "${members[@]}"
+  { head -c 3000 /dev/urandom; cat "$d.tgz"; head -c 3000 /dev/urandom; } >"$T/ba/$v.so"
+}
+for v in ok none loose stale two nochunk; do mk_archive "$v"; done
+printf 'a library with no archive in it\n' >"$T/ba/empty.so"
+ba_case() { # name, pass|fail, pattern, release core, control core
+  local out rc=0
+  out="$("$PLAIN" --base-archive-only "$T/ba/$4" "$T/ba/$5" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+ba_case "base archive: prefilled for its own tree (release and control)" pass "base archive check passed" ok.so ok.so
+ba_case "base archive: none in the release core" fail "no base archive" empty.so ok.so
+ba_case "base archive: none in the control (reads nothing)" fail "no base archive" ok.so empty.so
+ba_case "base archive: no base-cache/" fail "has no base-cache/" none.so ok.so
+ba_case "base archive: bytecode outside base-cache/" fail "outside base-cache/: agent.qbc" loose.so ok.so
+ba_case "base archive: an entry for another tree" fail "for another tree" stale.so ok.so
+ba_case "base archive: two entries" fail "2 entries, not one" two.so ok.so
+ba_case "base archive: an entry with no chunks" fail "no chunk bytecode" nochunk.so ok.so
+
+mkdir -p "$T/loose/assets"
+echo x >"$T/loose/classes.dex"
+(cd "$T/loose" && zip -q "$T/bytecode-ok.apk" classes.dex)
+echo x >"$T/loose/assets/agent.qbc"
+(cd "$T/loose" && zip -q "$T/bytecode-agent.apk" classes.dex assets/agent.qbc)
+mkdir -p "$T/loose/assets/chunks"
+echo x >"$T/loose/assets/chunks/0000.qbc"
+(cd "$T/loose" && zip -q "$T/bytecode-chunk.apk" classes.dex assets/chunks/0000.qbc)
+loose_case() { # name, pass|fail, pattern, apk
+  local out rc=0
+  out="$("$PLAIN" --loose-bytecode-only "$4" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+loose_case "bytecode: none in the APK" pass "loose-bytecode check passed" "$T/bytecode-ok.apk"
+loose_case "bytecode: an agent.qbc in the APK" fail "assets/agent.qbc" "$T/bytecode-agent.apk"
+loose_case "bytecode: a chunks/*.qbc in the APK" fail "assets/chunks/0000.qbc" "$T/bytecode-chunk.apk"
+
+# --- the journey test hooks ---
+mkdir -p "$T/jh"
+printf 'x sourceLoopInstall x sourceRestartAgent x pidroid-journey-loop-at-load x\n' >"$T/jh/all.so"
+printf 'x sourceLoopInstall x sourceRestartAgent x\n' >"$T/jh/no-marker.so"
+printf 'x pidroid-journey-loop-at-load x\n' >"$T/jh/marker-only.so"
+printf 'a release core with none of them\n' >"$T/jh/clean.so"
+hooks_case() { # name, pass|fail, pattern, release core, control core
+  local out rc=0
+  out="$("$PLAIN" --journey-hooks-only "$T/jh/$4" "$T/jh/$5" 2>&1)" || rc=$?
+  local got=pass
+  [ "$rc" = 0 ] || got=fail
+  if [ "$got" = "$2" ] && grep -q -- "$3" <<<"$out"; then
+    echo "ok   $1 ($got)"
+  else
+    echo "FAIL $1: wanted $2 matching '$3', got $got (exit $rc):" >&2
+    sed 's/^/     /' <<<"$out" >&2
+    failures=$((failures + 1))
+  fi
+}
+hooks_case "journey hooks: none in the release core, all in the control" pass "journey hooks check passed" clean.so all.so
+hooks_case "journey hooks: all three in the release core" fail "contains the journey hook 'sourceLoopInstall'" all.so all.so
+hooks_case "journey hooks: the install and restart ops in the release core" fail "contains the journey hook 'sourceLoopInstall'" no-marker.so all.so
+hooks_case "journey hooks: the loop marker in the release core" fail "contains the journey hook 'pidroid-journey-loop-at-load'" marker-only.so all.so
+hooks_case "journey hooks: the control lacks one (reads nothing)" fail "control libpidroid_core.so lacks 'pidroid-journey-loop-at-load'" clean.so no-marker.so
+hooks_case "journey hooks: the control has none" fail "control libpidroid_core.so lacks" clean.so clean.so
+
 if [ "$failures" -gt 0 ]; then
-  echo "FAIL: $failures release-check certificate case(s)" >&2
+  echo "FAIL: $failures release-check case(s)" >&2
   exit 1
 fi
-echo "== release-check certificate cases passed =="
+echo "== release-check certificate, Rolldown, stray-library, base-archive, loose-bytecode and journey-hook cases passed =="

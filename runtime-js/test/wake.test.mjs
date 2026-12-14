@@ -2,7 +2,7 @@
 // wake reported to Rust for it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,14 +10,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wake-"));
 const out = path.join(dir, "wake.mjs");
-await build({
-  entryPoints: ["src/wake.ts"],
-  outfile: out,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-});
+await bundleNode({ entry: "src/wake.ts", out });
 const { isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
   await import(pathToFileURL(out).href);
 

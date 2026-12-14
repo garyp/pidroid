@@ -7,24 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "templates-test-"));
 const bundled = path.join(work, "format.mjs");
-await build({
-  stdin: {
-    contents: `export * from "./src/builtins/prompt-templates/format.ts"; export * from "./src/builtins/prompt-templates/discover.ts"; export { PROMPTS_DIR, MAX_EXPANDED_BYTES, promptTemplates, templateContent, debugTemplatesDeps, stopTemplates } from "./src/builtins/prompt-templates/index.ts";`,
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: `export * from "./src/builtins/prompt-templates/format.ts"; export * from "./src/builtins/prompt-templates/discover.ts"; export { PROMPTS_DIR, MAX_EXPANDED_BYTES, promptTemplates, templateContent, debugTemplatesDeps, stopTemplates } from "./src/builtins/prompt-templates/index.ts";`,
+  out: bundled,
 });
 const F = await import(pathToFileURL(bundled).href);
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));

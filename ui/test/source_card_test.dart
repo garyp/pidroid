@@ -1,0 +1,244 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/arming.dart';
+import 'package:pidroid/trusted/source_card.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'chat_fixtures.dart';
+import 'fake_gateway.dart';
+
+Future<void> pumpCard(
+  WidgetTester tester,
+  UiSourceProposal proposal,
+  FakeGateway gateway, {
+  FakeHost? host,
+}) async {
+  tester.view.physicalSize = const Size(400, 1000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(colorSchemeSeed: Colors.indigo),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: SourceCard(
+            proposal: proposal,
+            gateway: gateway,
+            host: host ?? FakeHost(),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  // Past the arming delay.
+  await tester.pump(Arming.delay);
+  await tester.pumpAndSettle();
+}
+
+bool framed(Finder f) => find
+    .ancestor(of: f, matching: find.byType(AgentContentFrame))
+    .evaluate()
+    .isNotEmpty;
+
+void main() {
+  testWidgets('source_card_shows_files_smoke_and_idle_line', (tester) async {
+    await pumpCard(tester, sourceProposal(), FakeGateway());
+    expect(find.byType(TrustedFrame), findsOneWidget);
+    // The agent's words, set apart in a frame, as plain text.
+    final says = find.text('Greets the user by name in the first reply.');
+    expect(says, findsOneWidget);
+    expect(framed(says), isTrue);
+    // A file line each, with where it came from in the APK.
+    expect(
+      find.text('src/host.ts: edited from 0123456789ab (APK fedcba987654)'),
+      findsOneWidget,
+    );
+    expect(find.text('src/extra.ts: new file'), findsOneWidget);
+    expect(
+      find.text(
+        'src/old.ts: deleted (was ba9876543210 in the APK fedcba987654)',
+      ),
+      findsOneWidget,
+    );
+    expect(framed(find.textContaining('src/host.ts: edited')), isTrue);
+    // The per-file diff.
+    expect(find.text('--- a/src/host.ts'), findsOneWidget);
+    expect(find.text('-const hello = 1;'), findsOneWidget);
+    expect(find.text('+const hello = 2;'), findsOneWidget);
+    // The checks and when it applies.
+    expect(find.text('Build: passed'), findsOneWidget);
+    expect(find.text('boot: passed'), findsOneWidget);
+    expect(find.text('tools: passed'), findsOneWidget);
+    expect(find.text('Applies when the agent is idle'), findsOneWidget);
+    // No fingerprint on this card.
+    expect(find.textContaining('Digest'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsOneWidget);
+  });
+
+  testWidgets('install_sends_one_answer_on_double_tap', (tester) async {
+    final gateway = FakeGateway()..hold = Completer<void>();
+    await pumpCard(tester, sourceProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pump();
+    expect(gateway.calls, ['answerSourceProposal(src_1, true)']);
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_1, true)']);
+  });
+
+  testWidgets('reject_answers_false', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, sourceProposal(), gateway);
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_1, false)']);
+  });
+
+  // Like the extension card (W14), a diff Rust cut takes two taps, the second within 5 s.
+  testWidgets('cut_diff_needs_two_taps', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, sourceProposal(truncated: 120), gateway);
+    final install = find.widgetWithText(
+      FilledButton,
+      'Install without seeing 120 lines',
+    );
+    expect(install, findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Install'), findsNothing);
+    await tester.tap(install);
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+    final again = find.widgetWithText(FilledButton, 'Tap again to install');
+    expect(again, findsOneWidget);
+    // Too late: the confirm state ends after 5 s, and the next tap starts it again.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    expect(install, findsOneWidget);
+    await tester.tap(install);
+    await tester.pump(const Duration(seconds: 4));
+    expect(gateway.calls, isEmpty);
+    await tester.tap(again);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_1, true)']);
+  });
+
+  testWidgets('a_quick_second_tap_does_not_confirm_a_cut_diff', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, sourceProposal(truncated: 3), gateway);
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Install without seeing 3 lines'),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(find.widgetWithText(FilledButton, 'Tap again to install'));
+    await tester.pump();
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('source_card_armed_and_shielded', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost();
+    tester.view.physicalSize = const Size(400, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SourceCard(
+              proposal: sourceProposal(),
+              gateway: gateway,
+              host: host,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(host.shieldCalls, ['setCardShield(true)']);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pump();
+    expect(gateway.calls, isEmpty, reason: 'not armed yet');
+    await tester.pump(Arming.delay);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_1, true)']);
+    await tester.pumpWidget(const SizedBox());
+    expect(host.shieldCalls, ['setCardShield(true)', 'setCardShield(false)']);
+  });
+
+  testWidgets('a_refused_answer_shows_the_text_and_reenables', (tester) async {
+    final gateway = FakeGateway()
+      ..failWith = const UiError(
+        code: 'invalid',
+        message: 'PiDroid\'s source changed after this change was prepared.',
+      );
+    await pumpCard(tester, sourceProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('source changed after'), findsWidgets);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Install'))
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('a_replaced_card_is_answered_by_its_own_id', (tester) async {
+    final gateway = FakeGateway();
+    await pumpCard(tester, sourceProposal(id: 'src_1'), gateway);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SourceCard(
+              key: const ValueKey('src_2'),
+              proposal: sourceProposal(id: 'src_2'),
+              gateway: gateway,
+              host: FakeHost(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(Arming.delay);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Reject'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerSourceProposal(src_2, false)']);
+  });
+
+  // Rust drops the card as it refuses the answer: the text must outlive the card.
+  testWidgets('a_refused_answer_shows_its_text_after_the_card_is_gone', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..hold = Completer<void>()
+      ..failWith = const UiError(
+        code: 'invalid',
+        message: 'PiDroid\'s source changed after this change was prepared.',
+      );
+    await pumpCard(tester, sourceProposal(), gateway);
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pump();
+    // The Inbox removes the card, then the refusal arrives.
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    expect(find.byType(SourceCard), findsNothing);
+    gateway.hold!.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('source changed after'), findsOneWidget);
+  });
+}

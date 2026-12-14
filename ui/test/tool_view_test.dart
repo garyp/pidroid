@@ -36,21 +36,25 @@ List<UiToolView> declaredViews(String ext) {
   ];
 }
 
-/// Every built-in's views, as `npm run build` collects them (`dist/tool-views.json`).
+/// Every built-in's views, as the build derives them: `pidroid.toolViews` of each `src/builtins/<dir>/package.json`
+/// (the core reads the same files, `pidroid_bundle::derive_static`).
 List<UiToolView> builtViews() {
-  final file = File('../runtime-js/dist/tool-views.json');
-  expect(
-    file.existsSync(),
-    isTrue,
-    reason: 'run `npm run build` in runtime-js',
-  );
-  final built = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-  return [
-    for (final MapEntry(key: id, value: tools as Map) in built.entries)
-      for (final MapEntry(key: tool, value: v as Map) in tools.entries)
+  final root = Directory('../runtime-js/src/builtins');
+  expect(root.existsSync(), isTrue, reason: 'run from the ui directory');
+  final dirs = root.listSync().whereType<Directory>().toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+  final views = <UiToolView>[];
+  for (final dir in dirs) {
+    final pkg = File('${dir.path}/package.json');
+    if (!pkg.existsSync()) continue;
+    final json = jsonDecode(pkg.readAsStringSync()) as Map<String, Object?>;
+    final toolViews = (json['pidroid'] as Map?)?['toolViews'] as Map?;
+    if (toolViews == null) continue;
+    for (final MapEntry(key: tool, value: v as Map) in toolViews.entries) {
+      views.add(
         UiToolView(
-          ext: id.split('@').first,
-          ver: id.split('@').last,
+          ext: json['name'] as String,
+          ver: json['version'] as String,
           tool: tool as String,
           displayName: v['displayName'] as String,
           icon: v['icon'] as String,
@@ -60,7 +64,10 @@ List<UiToolView> builtViews() {
               : jsonEncode(v['components']),
           builtin: true,
         ),
-  ];
+      );
+    }
+  }
+  return views;
 }
 
 UiItem fetchItem({String? ext, String? ver, String name = 'web_fetch'}) =>

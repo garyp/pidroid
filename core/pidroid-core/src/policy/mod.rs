@@ -111,11 +111,21 @@ pub enum NoticeKind {
     /// permissions (shared)", P24): one a local day per source. `{source}`: the source's root,
     /// whose declaration's `noticeText` the card shows ([`crate::device::decl`]).
     DevicePermissionOff,
+    /// A source change the user approved could not be installed, or PiDroid could not start with it.
+    /// `{reason}`: Rust's text, ready to show.
+    SourceInstallFailed,
+    /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
+    /// aside and the original code runs. `{generation}`.
+    SourceBootFallback,
+    /// An APK update brought a new version of PiDroid's code, and some of the user's code edits no longer fit it, so they were
+    /// set aside. `{files, count, whole, reason}`: the parked paths (capped), how many, whether the whole
+    /// overlay was set aside, and why.
+    SourceEditsParked,
 }
 
 impl NoticeKind {
     /// Every kind, as stored by name.
-    pub const ALL: [NoticeKind; 15] = [
+    pub const ALL: [NoticeKind; 18] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -131,6 +141,9 @@ impl NoticeKind {
         Self::AnytypeApprovalNeeded,
         Self::McpSignInNeeded,
         Self::DevicePermissionOff,
+        Self::SourceInstallFailed,
+        Self::SourceBootFallback,
+        Self::SourceEditsParked,
     ];
 
     /// The stored name.
@@ -151,6 +164,9 @@ impl NoticeKind {
             Self::AnytypeApprovalNeeded => "AnytypeApprovalNeeded",
             Self::McpSignInNeeded => "McpSignInNeeded",
             Self::DevicePermissionOff => "DevicePermissionOff",
+            Self::SourceInstallFailed => "SourceInstallFailed",
+            Self::SourceBootFallback => "SourceBootFallback",
+            Self::SourceEditsParked => "SourceEditsParked",
         }
     }
 
@@ -594,7 +610,7 @@ mod tests {
 
     #[test]
     fn notice_kinds_round_trip() {
-        assert_eq!(NoticeKind::ALL.len(), 15);
+        assert_eq!(NoticeKind::ALL.len(), 18);
         for k in NoticeKind::ALL {
             assert_eq!(NoticeKind::parse(k.as_str()).unwrap(), k);
         }

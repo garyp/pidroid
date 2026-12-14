@@ -108,7 +108,7 @@ pub struct UiToolCall {
 }
 
 /// A built-in tool's view (spec §7.6), from the `pidroid.toolViews` of the built-ins'
-/// `package.json`s, embedded at build time (`runtime-js/dist/tool-views.json`). Trusted
+/// `package.json`s, read from the running build (`crate::jsbuild::Derived`). Trusted
 /// metadata (PiDroid's own build), but `summary` and `components_json` render agent data:
 /// `summary` placeholders (`{args.<key>}`, `{details.<key>}`) take the call's top-level
 /// values, and the components bind `{args, details, output, status}`.
@@ -422,6 +422,78 @@ pub struct UiInbox {
     pub notices: Vec<UiNotice>,
     pub extensions: Vec<UiExtensionProposal>,
     pub skills: Vec<UiSkillProposal>,
+    /// The source change the user is asked to approve: at most one, a newer proposal
+    /// replaces it.
+    pub source: Option<UiSourceProposal>,
+}
+
+/// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
+/// smoke tests. The description, the paths, the diff and the smoke details come from the agent or
+/// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
+/// plain text. A change that failed its build or smoke tests never gets a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSourceProposal {
+    /// For `answer_source_proposal`; new for every proposal.
+    pub id: String,
+    /// The agent's words, at most 300 characters.
+    pub description: String,
+    /// Every file that differs from the source in use now, in path order.
+    pub files: Vec<UiSourceFile>,
+    /// A unified diff of each, against the source in use now, cut by the extension card's rules.
+    pub diff: Vec<UiDiffLine>,
+    /// Diff lines the card does not show whole: left out past the caps, or cut at 300 characters.
+    pub truncated: i64,
+    /// The candidate built (always true on a card).
+    pub build_ok: bool,
+    /// The smoke tests, in order.
+    pub smoke: Vec<UiSmokeStep>,
+    /// Always true: an installed change applies when the agent is idle.
+    pub applies_when_idle: bool,
+    /// The first 12 characters of the commit of the build this change is made on (the APK's).
+    pub from_commit: String,
+}
+
+/// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsGeneration {
+    /// What `set_js_generation` takes.
+    pub id: i64,
+    /// When it was installed (epoch ms).
+    pub created_ms: i64,
+    /// What the agent said the change was for, as the user saw it on the card.
+    pub description: String,
+    /// Why it was set aside (it kept PiDroid from starting), when it was: it cannot be turned on again.
+    pub parked: Option<String>,
+    /// The code PiDroid runs now.
+    pub active: bool,
+}
+
+/// One file of a proposed source change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSourceFile {
+    pub path: String,
+    /// Its size after the change; 0 when deleted.
+    pub bytes: i64,
+    /// The first 12 hex digits of the APK's version of the file (SHA-256); empty when the APK has none.
+    pub base_hash12: String,
+    /// `edited`, `new` or `deleted`.
+    pub status: String,
+}
+
+/// One line of a source diff, without its newline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDiffLine {
+    /// `header`, `hunk`, `context`, `added` or `removed`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// One smoke test of a proposed source change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSmokeStep {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
 }
 
 /// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
@@ -1333,6 +1405,50 @@ mod tests {
             assert_eq!(ui.phase, phase);
             assert_eq!(ui.message.as_deref(), message);
             assert_eq!(ui.is_terminal(), terminal);
+        }
+    }
+}
+
+/// Where the load of PiDroid's JavaScript is ([`crate::jsbuild`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiJsBuildState {
+    /// Not building: the last load finished, or none started.
+    Idle,
+    /// Loading; [`UiJsBuildStatus::phase`] says which step.
+    Building,
+    /// The load failed; [`UiJsBuildStatus::message`] is why.
+    Failed,
+}
+
+/// The load of PiDroid's JavaScript as the first-build screen shows it: `Idle`,
+/// `Building{phase}` or `Failed{message, retryable}`, as one record (frb's enums with fields
+/// need generated Dart classes this app does not use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiJsBuildStatus {
+    pub state: UiJsBuildState,
+    /// While `Building`: `checking`, `bundling` or `compiling`; empty otherwise.
+    pub phase: String,
+    /// While `Failed`: trusted Rust text for the user; empty otherwise.
+    pub message: String,
+    /// While `Failed`: whether trying again can help; `false` otherwise.
+    pub retryable: bool,
+}
+
+impl From<&crate::jsbuild::JsStatus> for UiJsBuildStatus {
+    fn from(s: &crate::jsbuild::JsStatus) -> Self {
+        use crate::jsbuild::JsStatus;
+        let (state, phase, message, retryable) = match s {
+            JsStatus::Idle => (UiJsBuildState::Idle, "", String::new(), false),
+            JsStatus::Building(p) => (UiJsBuildState::Building, p.text(), String::new(), false),
+            JsStatus::Failed { message, retryable } => {
+                (UiJsBuildState::Failed, "", message.clone(), *retryable)
+            }
+        };
+        Self {
+            state,
+            phase: phase.into(),
+            message,
+            retryable,
         }
     }
 }

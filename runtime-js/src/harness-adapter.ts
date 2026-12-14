@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
 // own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `calendar`, `conversation-meta`, `attachments`, `extension-install`, `source-edit`, `github` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -57,7 +57,8 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { Skills, primeSkills, stopSkills } from "./builtins/skills/index.ts";
+import { Skills, primeSkills, setBuiltinSkills, stopSkills } from "./builtins/skills/index.ts";
+import type { BuiltinSkillInfo } from "./builtins/skills/index.ts";
 import {
   MAX_EXPANDED_BYTES,
   PromptTemplates,
@@ -104,6 +105,10 @@ import calendarPkg from "./builtins/calendar/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
+import { Github } from "./builtins/github/index.ts";
+import githubPkg from "./builtins/github/package.json";
+import { SourceEdit } from "./builtins/source-edit/index.ts";
+import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
@@ -151,6 +156,11 @@ export type BootConfig = {
    * not listed: the most recently updated listed conversation (one is created when none is listed); never root.
    */
   conversationId?: string;
+  /**
+   * The built-in skills' names and descriptions, from the build (`describeDerived().skills`, kept by Rust in the cache
+   * entry): the `skills` built-in lists them, and Rust has installed their files under `/resources/skills`.
+   */
+  builtinSkills?: BuiltinSkillInfo[];
 };
 export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 /** A renderer message that is no turn ([`submitUiMessage`]). */
@@ -380,6 +390,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
   // checks and egress decide what is used.
   installOAuthStubs();
+  setBuiltinSkills(cfg.builtinSkills ?? []);
   const set = new ProviderSet();
   set.apply(cfg.providers);
   const models = set.models;
@@ -422,6 +433,10 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
+  // `edit_source` and `propose_source_change`.
+  installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
+  // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
+  installBuiltin(registry, "github", githubPkg, Github);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
   // each server's extension and `tool-search` are installed while the runtime runs (`startMcp`).
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);

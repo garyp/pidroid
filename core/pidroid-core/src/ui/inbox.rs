@@ -180,11 +180,77 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "Anytype needs approval".into(),
             "Anytype needs your approval again. Open Settings → MCP servers.".into(),
         ),
+        // `reason` is Rust's own text (`InstallError`), written for the user; capped here all the same.
+        NoticeKind::SourceInstallFailed => (
+            "A code change was not installed".into(),
+            n.detail["reason"]
+                .as_str()
+                .map(|r| crate::ext::proposal::clean(&r.chars().take(400).collect::<String>()))
+                .unwrap_or_else(|| "PiDroid could not install the change you approved.".into()),
+        ),
+        // The generation number is Rust's own (the watchdog stored it).
+        NoticeKind::SourceBootFallback => (
+            "PiDroid went back to its original code".into(),
+            match n.detail["generation"].as_u64() {
+                Some(g) => format!(
+                    "Your PiDroid code edit (generation {g}) kept the app from starting, so PiDroid is running the \
+                     original code. You can look at it in Settings."
+                ),
+                None => "A PiDroid code edit kept the app from starting, so PiDroid is running the original \
+                         code. You can look at it in Settings."
+                    .into(),
+            },
+        ),
+        // The paths were checked as source paths when the edit was saved; cleaned and capped here all the same.
+        NoticeKind::SourceEditsParked => (
+            "Some of your code edits need redoing".into(),
+            source_edits_parked_body(&n.detail),
+        ),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
              battery. Open PiDroid, or tap Keep going in its notification, to continue."
                 .into(),
+        ),
+    }
+}
+
+/// The body of a `SourceEditsParked` notice: which edits were set aside after the update, and what to do.
+fn source_edits_parked_body(detail: &serde_json::Value) -> String {
+    let clean = |s: &str| crate::ext::proposal::clean(&s.chars().take(200).collect::<String>());
+    let files: Vec<String> = detail["files"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(clean)
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = detail["count"]
+        .as_u64()
+        .map_or(files.len(), |c| c as usize)
+        .max(files.len());
+    let more = count - files.len();
+    let mut list = files.join(", ");
+    if more > 0 {
+        list.push_str(&format!(" and {more} more"));
+    }
+    let these = if count == 1 { "it" } else { "them" };
+    let tail = format!(
+        "Your versions are kept in {} (one folder for each update). Ask the assistant to put {these} back on the new code.",
+        crate::jsbuild::reconcile::PARKED_DIR
+    );
+    match detail["reason"].as_str() {
+        Some(why) => format!(
+            "PiDroid was updated, and your edits to its own code do not work with the new version ({}), so PiDroid is \
+             running its original code. The edited files are {list}. {tail}",
+            clean(why)
+        ),
+        None => format!(
+            "PiDroid was updated, and {count} of your edits to its own code no longer fit the new version: {list}. \
+             PiDroid is running without {} for now. {tail}",
+            if count == 1 { "that edit" } else { "those edits" }
         ),
     }
 }
@@ -761,6 +827,55 @@ mod tests {
             kind,
             detail,
         }
+    }
+
+    #[test]
+    fn source_boot_fallback_text() {
+        let (title, body) = notice_text(&notice(
+            NoticeKind::SourceBootFallback,
+            json!({"generation": 3}),
+        ));
+        assert_eq!(title, "PiDroid went back to its original code");
+        assert_eq!(
+            body,
+            "Your PiDroid code edit (generation 3) kept the app from starting, so PiDroid is running the original code. You can look at it in Settings."
+        );
+    }
+
+    /// Every kind has its own copy: none reaches the Inbox as a blank or generic card.
+    #[test]
+    fn every_notice_kind_has_a_title_and_a_body() {
+        for kind in NoticeKind::ALL {
+            let (title, body) = notice_text(&notice(kind, json!({})));
+            assert!(
+                !title.trim().is_empty() && !body.trim().is_empty(),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_edits_parked_text() {
+        let (title, body) = notice_text(&notice(
+            NoticeKind::SourceEditsParked,
+            json!({"files": ["src/a.ts", "src/b.ts"], "count": 3, "reason": null}),
+        ));
+        assert_eq!(title, "Some of your code edits need redoing");
+        assert_eq!(
+            body,
+            "PiDroid was updated, and 3 of your edits to its own code no longer fit the new version: src/a.ts, src/b.ts and 1 more. PiDroid is running without those edits for now. Your versions are kept in /workspace/src-parked (one folder for each update). Ask the assistant to put them back on the new code."
+        );
+        let (_, whole) = notice_text(&notice(
+            NoticeKind::SourceEditsParked,
+            json!({"files": ["src/a.ts"], "count": 1, "reason": "smoke step turn: it\u{202e}failed"}),
+        ));
+        assert!(
+            whole.contains("running its original code")
+                && whole.contains("The edited files are src/a.ts."),
+            "{whole}"
+        );
+        assert!(whole.contains("put it back"), "{whole}");
+        assert!(!whole.contains('\u{202e}'), "{whole}");
     }
 
     #[test]

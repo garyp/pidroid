@@ -384,3 +384,54 @@ UiChatAgent chatAgent({
   contextTokens: contextTokens,
   contextWindow: contextWindow,
 );
+
+/// A source-change card with three files, a diff and passed smoke steps.
+UiSourceProposal sourceProposal({
+  String id = 'src_1',
+  String description = 'Greets the user by name in the first reply.',
+  int truncated = 0,
+  List<UiSourceFile>? files,
+  List<UiSmokeStep>? smoke,
+}) => UiSourceProposal(
+  id: id,
+  description: description,
+  files:
+      files ??
+      const [
+        UiSourceFile(
+          path: 'src/host.ts',
+          bytes: 120,
+          baseHash12: '0123456789ab',
+          status: 'edited',
+        ),
+        UiSourceFile(
+          path: 'src/extra.ts',
+          bytes: 10,
+          baseHash12: '',
+          status: 'new',
+        ),
+        UiSourceFile(
+          path: 'src/old.ts',
+          bytes: 0,
+          baseHash12: 'ba9876543210',
+          status: 'deleted',
+        ),
+      ],
+  diff: const [
+    UiDiffLine(kind: 'header', text: '--- a/src/host.ts'),
+    UiDiffLine(kind: 'header', text: '+++ b/src/host.ts'),
+    UiDiffLine(kind: 'hunk', text: '@@ -1,2 +1,2 @@'),
+    UiDiffLine(kind: 'removed', text: '-const hello = 1;'),
+    UiDiffLine(kind: 'added', text: '+const hello = 2;'),
+  ],
+  truncated: truncated,
+  buildOk: true,
+  smoke:
+      smoke ??
+      const [
+        UiSmokeStep(name: 'boot', ok: true, detail: ''),
+        UiSmokeStep(name: 'tools', ok: true, detail: ''),
+      ],
+  appliesWhenIdle: true,
+  fromCommit: 'fedcba987654',
+);

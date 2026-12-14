@@ -118,7 +118,7 @@ pub fn transpile(
                 ConvertError::Timeout => {
                     unavailable(format!("{path}: transpiling took too long"), false)
                 }
-                ConvertError::Crashed(_) => unavailable(
+                ConvertError::Crashed(_) | ConvertError::Panicked(_) => unavailable(
                     format!(
                         "{path}: the transpiler stopped (the file may be too deeply nested or too large)"
                     ),

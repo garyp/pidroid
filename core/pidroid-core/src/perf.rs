@@ -161,6 +161,10 @@ impl SwitchFactory {
 }
 
 impl RuntimeFactory for SwitchFactory {
+    fn chunks_in_core(&self) -> bool {
+        !self.remote_on.load(Ordering::SeqCst)
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,

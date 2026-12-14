@@ -4,21 +4,30 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Test builds without debug info or incremental caches: with them, core/target/debug grew past
 # 30 GB (one ~270 MB binary per test target and feature set, plus stale copies) and filled the
-# disk; without them a full run leaves it at about 4 GB.
+# disk; without them core/target/debug still reaches about 22 GB (measured 2026-12-13): keep that much free.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 echo "== runtime-js =="
 cd "$ROOT/runtime-js"
 npm ci
-# Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
+# The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
+# on first use, but a failure here names the crate).
+(cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
+# Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
 npm run build
 npm run build:conformance
 # The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
 export PIDROID_JS_BUILT=1
+# The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
+# runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
+# needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
+(cd "$ROOT/core" && cargo run --release -p pidroid-core --bin pidroid-prefill \
+  --features convert-child,in-process-runtime -- "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist")
 npm run typecheck
 npm test
 npm run intl-audit
+node --test "$ROOT/scripts/base-archive.test.mjs"
 
 echo "== core: format =="
 cd "$ROOT/core"
@@ -135,7 +144,11 @@ cargo nextest run -p pidroid-core --lib
 echo "== core: workspace with test hooks =="
 # nextest runs each test in its own process, so tests of different binaries overlap; the few that
 # assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
-cargo nextest run --workspace --features pidroid-core/test-hooks
+# A real-tree test (runtime-js/dist/base, built above) that would skip is a failure in this pass too.
+PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --workspace --features pidroid-core/test-hooks
+# The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
+# above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
+PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run -p pidroid-bundle --features build
 # nextest does not run doctests.
 cargo test --workspace --doc --features pidroid-core/test-hooks
 
@@ -319,38 +332,13 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   trap 'rm -f "$so" "$rtl"' EXIT
   unzip -p "$release_apk" lib/x86_64/libpidroid_core.so >"$so"
   unzip -p "$release_apk" lib/x86_64/libpidroid_runtime.so >"$rtl"
-  # Phase 4 Task 12 (preflight F16): the agent's runtime runs in the isolated RuntimeService, so
-  # the release libpidroid_core.so has no agent bundle (release-check.sh checks rquickjs). Checked
-  # by byte patterns of the bundle's bytecode (the entry and its largest chunk), never by a
-  # chunk's name, which the core keeps to resolve the child's imports. Positive control: each
-  # pattern is in the release libpidroid_runtime.so. Here, not in release-check.sh: it needs the
-  # build's own bytecode.
-  echo "== android: the release core has no agent bundle =="
-  # The bytecode build.rs compiled for the Android builds just made (the same bytes on any target).
-  qbc_dir="$(dirname "$(ls -t "$ROOT"/core/target/x86_64-linux-android/release/build/pidroid-runtime-*/out/agent.qbc | head -n 1)")"
-  chunk_qbc="$(ls -S "$qbc_dir"/agent/chunks/*.qbc | head -n 1)"
-  node - "$so" "$rtl" "$qbc_dir/agent.qbc" "$chunk_qbc" <<'JS'
-const fs = require("fs");
-const [core, runtime, ...bytecode] = process.argv.slice(2).map((f) => fs.readFileSync(f));
-let checked = 0;
-for (const [i, bc] of bytecode.entries()) {
-  // Seven 64-byte windows spread over the bytecode.
-  for (let k = 1; k < 8; k++) {
-    const at = Math.floor((bc.length * k) / 8);
-    const pattern = bc.subarray(at, at + 64);
-    if (runtime.indexOf(pattern) < 0) {
-      console.error(`FAIL: bytecode ${i} at ${at} is not in libpidroid_runtime.so: the check finds nothing`);
-      process.exit(1);
-    }
-    if (core.indexOf(pattern) >= 0) {
-      console.error(`FAIL: the release libpidroid_core.so contains the agent bundle (bytecode ${i} at ${at})`);
-      process.exit(1);
-    }
-    checked++;
-  }
-}
-console.log(`the release core holds none of ${checked} bundle patterns`);
-JS
+  # No library holds the agent bundle's bytecode, except as the
+  # prefilled cache entry inside the base archive (`base-cache/` of the gzip tar embedded in libpidroid_core.so). The
+  # entry's and its largest chunk's bytecode (seven 64-byte windows each) are read from that archive; each must be in
+  # the archive's decompressed bytes (the positive control: the check finds something) and in no library as raw bytes,
+  # the core's and the runtime's included. Never by a chunk's name, which the core keeps to resolve the child's imports.
+  echo "== android: the release libraries hold no agent bundle outside the base archive's cache =="
+  node "$ROOT/scripts/base-archive.mjs" patterns "$so" "$rtl"
   # The release core's own feature set (cargo resolves it for `-p pidroid-core` alone, as
   # scripts/build-android-libs.sh builds it) has no `engine` and no rquickjs; the debug core's has.
   core_tree() {

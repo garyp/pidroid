@@ -31,14 +31,14 @@ use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
-use pidroid_runtime::bundle::{BUNDLE_SHA256, DURABLE_VERSION, MAX_DURABLE_VERSION_BYTES};
+use pidroid_runtime::bundle::{DURABLE_VERSION, INTERFACE_VERSION, MAX_DURABLE_VERSION_BYTES};
 use pidroid_runtime::runtime::{
     AgentRuntime, HostFn, HostTable, Message, ModuleSource, RuntimeError, RuntimeFactory,
-    RuntimeLimits, Trust,
+    RuntimeLimits, Trust, AGENT_MODULE, MIN_BYTECODE_BYTES,
 };
 use pidroid_runtime::wire::{
     check_message, read_runtime, write_runtime, RuntimeChild, RuntimeCore, WireModule,
-    WireRuntimeError,
+    WireRuntimeError, MAX_COMPILE_FRAME_BYTES, MAX_COMPILE_MODULES, MAX_COMPILE_NAME_BYTES,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -56,7 +56,7 @@ pub fn remote_wall(slice: Duration) -> Duration {
 }
 
 /// Why a runtime could not start in a child.
-const NO_CHILD: &str = "the runtime child could not start";
+pub(crate) const NO_CHILD: &str = "the runtime child could not start";
 /// Most bytes of an error text the core sends the child.
 const MAX_ERROR_BYTES: usize = 32 << 10;
 /// Most bytes of a module or export name the core sends the child (it must fit a header).
@@ -175,6 +175,11 @@ impl RemoteFactory {
 }
 
 impl RuntimeFactory for RemoteFactory {
+    /// The child imports a chunk by name from the bytes the core sent it ([`AgentRuntime::load_bytecode`]).
+    fn chunks_in_core(&self) -> bool {
+        false
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,
@@ -828,10 +833,7 @@ fn read_loop(
         inner.touch();
         if let Some(tx) = started.take() {
             let res = match msg {
-                RuntimeChild::Started {
-                    durable,
-                    bundle_sha256,
-                } => check_started(&durable, &bundle_sha256),
+                RuntimeChild::Started { durable, interface } => check_started(&durable, interface),
                 RuntimeChild::CallReply { id: 0, result } => match result {
                     Err(WireRuntimeError::Js(e)) => Err(RuntimeError::Js(e)),
                     Err(e) => Err(RuntimeError::Js(format!("{e:?}"))),
@@ -857,13 +859,19 @@ fn read_loop(
 }
 
 /// Checks a child's [`RuntimeChild::Started`] against this core's own build: the same Pi
-/// Durable version ([`DURABLE_VERSION`]) and bundle digest ([`BUNDLE_SHA256`]). A difference
-/// (an APK whose libraries come from two builds) refuses the start; there is no retry. The
-/// strings are compared only, never used otherwise: the backup before an upgrade keys on the
-/// core's own version ([`crate::backup`]), so a hostile child cannot choose it. The texts quoted
-/// in the error are cut to their caps.
-pub(crate) fn check_started(durable: &str, bundle_sha256: &str) -> Result<(), RuntimeError> {
-    if durable == DURABLE_VERSION && bundle_sha256 == BUNDLE_SHA256 {
+/// Durable version ([`DURABLE_VERSION`]) and interface version ([`INTERFACE_VERSION`]). A
+/// difference (an APK whose libraries come from two builds) refuses the start; there is no
+/// retry. The values are compared only, never used otherwise: the backup before an upgrade keys
+/// on the core's own version ([`crate::backup`]), so a hostile child cannot choose it. The
+/// Durable text quoted in the error is cut to its cap.
+pub(crate) fn check_started(durable: &str, interface: u32) -> Result<(), RuntimeError> {
+    if interface != INTERFACE_VERSION {
+        return Err(RuntimeError::Js(format!(
+            "the runtime child speaks interface {interface}, but this core {INTERFACE_VERSION}; \
+             reinstall PiDroid"
+        )));
+    }
+    if durable == DURABLE_VERSION {
         return Ok(());
     }
     let cut = |s: &str, max: usize| -> String {
@@ -877,11 +885,37 @@ pub(crate) fn check_started(durable: &str, bundle_sha256: &str) -> Result<(), Ru
         format!("{}…", s[..end].escape_debug())
     };
     Err(RuntimeError::Js(format!(
-        "the runtime was built with Pi Durable {} (bundle {}), but this core with {DURABLE_VERSION} \
-         (bundle {BUNDLE_SHA256}); reinstall PiDroid",
+        "the runtime was built with Pi Durable {}, but this core with {DURABLE_VERSION}; \
+         reinstall PiDroid",
         cut(durable, MAX_DURABLE_VERSION_BYTES),
-        cut(bundle_sha256, BUNDLE_SHA256.len()),
     )))
+}
+
+/// A runtime child's answer to `CompileBundle`, checked before anyone reads it (the child is
+/// untrusted): the names must be exactly `agent` then `asked`, in order, each with one buffer of
+/// at least [`MIN_BYTECODE_BYTES`], the buffers within [`MAX_COMPILE_FRAME_BYTES`] in all.
+/// Anything else is an error, and nothing in it is loaded.
+fn check_compile_reply(
+    asked: &[&str],
+    reply: Message,
+) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+    let bad = |why: &str| RuntimeError::Js(format!("the runtime child's compile answer {why}"));
+    let got: Vec<String> =
+        serde_json::from_str(&reply.json).map_err(|_| bad("names are not a JSON array"))?;
+    let want = std::iter::once(AGENT_MODULE).chain(asked.iter().copied());
+    if got.len() != asked.len() + 1 || !got.iter().map(String::as_str).eq(want) {
+        return Err(bad("names are not the ones asked for"));
+    }
+    if reply.bufs.len() != got.len() {
+        return Err(bad("has a buffer count that is not its name count"));
+    }
+    if reply.buf_bytes() > MAX_COMPILE_FRAME_BYTES {
+        return Err(bad("is over the size cap"));
+    }
+    if reply.bufs.iter().any(|b| b.len() < MIN_BYTECODE_BYTES) {
+        return Err(bad("holds a module too short to be bytecode"));
+    }
+    Ok(got.into_iter().zip(reply.bufs).collect())
 }
 
 /// An agent runtime in a child process ([`RemoteFactory`]).
@@ -935,22 +969,82 @@ impl AgentRuntime for RemoteRuntime {
             .map(|_| ())
     }
 
-    /// Sends only `name`: the child loads its own embedded bytecode of that name (the agent
-    /// bundle as `agent`, a chunk under its manifest name) or refuses. `bytecode` stays here.
+    /// Sends `bytecode` as the frame's message: the child evaluates `agent` and keeps any other
+    /// name's bytes for the imports that name it (`RuntimeCore::LoadBytecode`). QuickJS does not
+    /// verify bytecode, so the bytes must be the child's own compiler's output
+    /// ([`AgentRuntime::compile_bundle`]), which the core caches by what it was built from.
     async fn load_bytecode(
         &self,
         name: &str,
-        _bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
         let name = short(name)?;
         let bundled = trust == Trust::Bundled;
+        if bytecode.len() > MAX_COMPILE_FRAME_BYTES {
+            return Err(RuntimeError::Js(format!(
+                "bytecode of {} bytes is over the {MAX_COMPILE_FRAME_BYTES}-byte cap",
+                bytecode.len()
+            )));
+        }
         self.inner
-            .request(self.wall(trust), Message::default(), move |id| {
-                RuntimeCore::LoadBytecode { id, name, bundled }
-            })
+            .request(
+                self.wall(trust),
+                Message {
+                    json: String::new(),
+                    bufs: vec![bytecode],
+                },
+                move |id| RuntimeCore::LoadBytecode { id, name, bundled },
+            )
             .await
             .map(|_| ())
+    }
+
+    /// Sends the sources (`RuntimeCore::CompileBundle`) and returns the child's bytecode. The
+    /// child is untrusted, so its answer is checked before anyone reads it: the names must be
+    /// exactly `agent` and the names asked for, in order, one non-empty buffer each, within
+    /// [`MAX_COMPILE_FRAME_BYTES`]; anything else is an error here (the bytes are never loaded).
+    async fn compile_bundle(
+        &self,
+        entry: &str,
+        modules: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+        let js = |m: String| RuntimeError::Js(m);
+        if modules.len() + 1 > MAX_COMPILE_MODULES {
+            return Err(js(format!(
+                "{} modules; one compile takes at most {MAX_COMPILE_MODULES}",
+                modules.len() + 1
+            )));
+        }
+        if modules
+            .iter()
+            .any(|(n, _)| n.len() > MAX_COMPILE_NAME_BYTES)
+        {
+            return Err(js(format!(
+                "a module name is over {MAX_COMPILE_NAME_BYTES} bytes"
+            )));
+        }
+        let bytes = modules.iter().fold(entry.len(), |n, (_, s)| n + s.len());
+        if bytes > MAX_COMPILE_FRAME_BYTES {
+            return Err(js(format!(
+                "{bytes} bytes of source; one compile takes at most {MAX_COMPILE_FRAME_BYTES}"
+            )));
+        }
+        let names: Vec<&str> = modules.iter().map(|(n, _)| n.as_str()).collect();
+        let body = Message {
+            json: serde_json::to_string(&names).map_err(|e| js(e.to_string()))?,
+            bufs: std::iter::once(entry)
+                .chain(modules.iter().map(|(_, s)| s.as_str()))
+                .map(|s| s.as_bytes().to_vec())
+                .collect(),
+        };
+        let reply = self
+            .inner
+            .request(self.wall(Trust::Bundled), body, |id| {
+                RuntimeCore::CompileBundle { id, bundled: true }
+            })
+            .await?;
+        check_compile_reply(&names, reply)
     }
 
     async fn call(
@@ -1021,6 +1115,158 @@ impl Drop for RemoteRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_started_accepts_matching_and_refuses_other() {
+        assert!(check_started(DURABLE_VERSION, INTERFACE_VERSION).is_ok());
+        let e = check_started(DURABLE_VERSION, INTERFACE_VERSION + 1).unwrap_err();
+        assert!(
+            e.to_string().ends_with(&format!(
+                "the runtime child speaks interface {}, but this core {INTERFACE_VERSION}; reinstall PiDroid",
+                INTERFACE_VERSION + 1
+            )),
+            "{e}"
+        );
+        assert!(check_started("0.0.0-other", INTERFACE_VERSION).is_err());
+    }
+
+    fn reply(names: &[&str], sizes: &[usize]) -> Message {
+        Message {
+            json: serde_json::to_string(names).unwrap(),
+            bufs: sizes.iter().map(|n| vec![28; *n]).collect(),
+        }
+    }
+
+    #[test]
+    fn compile_reply_is_checked() {
+        let asked = ["chunks/a.mjs", "chunks/b.mjs"];
+        let good = reply(&["agent", "chunks/a.mjs", "chunks/b.mjs"], &[10, 10, 10]);
+        let out = check_compile_reply(&asked, good).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].0, "agent");
+        let refused = |m: Message, why: &str| {
+            let e = check_compile_reply(&asked, m).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        };
+        refused(Message::json("not json"), "not a JSON array");
+        refused(Message::json("[1,2,3]"), "not a JSON array");
+        // Other names, other order, missing or extra modules, a renamed entry.
+        refused(
+            reply(&["agent", "chunks/b.mjs", "chunks/a.mjs"], &[10, 10, 10]),
+            "not the ones asked for",
+        );
+        refused(
+            reply(&["agent", "chunks/a.mjs", "evil"], &[10, 10, 10]),
+            "not the ones asked for",
+        );
+        refused(
+            reply(&["agent", "chunks/a.mjs"], &[10, 10]),
+            "not the ones asked for",
+        );
+        refused(
+            reply(&["main", "chunks/a.mjs", "chunks/b.mjs"], &[10, 10, 10]),
+            "not the ones asked for",
+        );
+        // Buffers that do not match the names, are too short, or are over the cap.
+        refused(
+            reply(&["agent", "chunks/a.mjs", "chunks/b.mjs"], &[10, 10]),
+            "buffer count",
+        );
+        refused(
+            reply(&["agent", "chunks/a.mjs", "chunks/b.mjs"], &[10, 0, 10]),
+            "too short",
+        );
+        refused(
+            reply(
+                &["agent", "chunks/a.mjs", "chunks/b.mjs"],
+                &[MAX_COMPILE_FRAME_BYTES, 10, 10],
+            ),
+            "over the size cap",
+        );
+    }
+
+    /// Serves the base's chunks to the imports of a loaded entry: relative names resolve against
+    /// the importer, and every chunk loads as the bytecode the core handed the child.
+    #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+    struct Chunks(Vec<String>);
+
+    #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+    impl ModuleSource for Chunks {
+        fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+            if !(name.starts_with("./") || name.starts_with("../")) {
+                return Ok(name.to_string());
+            }
+            let mut parts: Vec<&str> = base.split('/').collect();
+            parts.pop();
+            for seg in name.split('/') {
+                match seg {
+                    "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    s => parts.push(s),
+                }
+            }
+            Ok(parts.join("/"))
+        }
+
+        fn load(&self, name: &str) -> Result<pidroid_runtime::runtime::ModuleCode, String> {
+            // Only the name crosses (`WireModule::Bytecode`): the child holds the bytes.
+            if self.0.iter().any(|n| n == name) {
+                Ok(pidroid_runtime::runtime::ModuleCode::Bytecode(&[]))
+            } else {
+                Err(format!("no module {name}"))
+            }
+        }
+    }
+
+    /// Through a real runtime child: the sources go in, bytecode comes back under the names
+    /// asked for, every module loads from those bytes (the chunks kept for the entry's imports),
+    /// the entry boots and answers `interfaceVersion`. `RemoteFactory::spawn` has already run
+    /// `check_started`. Needs the child binary built with test hooks:
+    /// `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`.
+    #[cfg(all(feature = "test-hooks", feature = "convert-child"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compile_then_load_through_the_pipe() {
+        let Some((entry, chunks)) = crate::jsbuild::test_support::base_sources() else {
+            return;
+        };
+        let spawner = crate::runtime_child::DesktopSpawner::beside_current_exe();
+        assert!(
+            spawner.exe().is_file(),
+            "{} is missing: build it with `cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks`",
+            spawner.exe().display()
+        );
+        let names: Vec<String> = chunks.iter().map(|(n, _)| n.clone()).collect();
+        let rt = RemoteFactory::new(Arc::new(spawner))
+            .spawn(
+                RuntimeLimits::default(),
+                HostTable::new(),
+                Arc::new(Chunks(names.clone())),
+            )
+            .expect("the child starts");
+        let compiled = rt.compile_bundle(&entry, &chunks).await.expect("compiles");
+        assert_eq!(compiled[0].0, AGENT_MODULE);
+        assert_eq!(
+            compiled[1..]
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect::<Vec<_>>(),
+            names
+        );
+        // The chunks first (kept for the imports), then the entry (evaluated).
+        for (name, bytes) in compiled[1..].iter().cloned().chain([compiled[0].clone()]) {
+            rt.load_bytecode(&name, bytes, Trust::Bundled)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+        let version = rt
+            .call(AGENT_MODULE, "interfaceVersion", Message::json("[]"))
+            .await
+            .expect("interfaceVersion");
+        assert_eq!(version.json, INTERFACE_VERSION.to_string());
+        rt.shutdown().await;
+    }
 
     #[test]
     fn cancelled_set_is_capped() {

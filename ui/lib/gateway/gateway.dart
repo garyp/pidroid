@@ -11,6 +11,15 @@ abstract interface class Gateway {
   /// The status, then each change; fails like [statusNow] while no core is attached.
   Stream<UiStatus> status();
 
+  /// The load of PiDroid's JavaScript, then each change: the first start on a phone builds it
+  /// (the first-build screen shows the steps), later starts read it from a cache. Fails like
+  /// [status] while no core is attached.
+  Stream<UiJsBuildStatus> jsBuildStatus();
+
+  /// Tries the load again after a failed one the status called retryable; the status after.
+  /// Throws [UiError] (`not_running`).
+  Future<UiStatus> retryJsBuild();
+
   /// The conversation shown (`UiConversation.conversationId` names it), then each change.
   Stream<UiConversation> conversation();
 
@@ -315,6 +324,14 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
+  /// Seals [token] as the GitHub token (`github-token`), sent only to api.github.com.
+  /// Write-only: the core never returns it. Throws [UiError] (`invalid`) for an empty or over-long token or one with
+  /// characters a token cannot have.
+  Future<void> setGithubToken(String token);
+
+  /// Whether a GitHub token is saved (never the token).
+  Future<bool> hasGithubToken();
+
   /// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
   /// user's; `state`, `error` and the tools are the runtime's and the server's (untrusted).
   Future<List<UiMcpServer>> mcpServers();
@@ -330,6 +347,15 @@ abstract interface class Gateway {
   /// change of `package` or `tier` drops the server's permissions and read-only opt-in. Throws
   /// [UiError] (`invalid`).
   Future<void> saveAnytypeServer(UiAnytypeServerInput input);
+
+  /// Every installed version of PiDroid's own code, newest first, read from disk (it works with
+  /// the agent stopped). Settings → PiDroid's own code.
+  Future<List<UiJsGeneration>> jsGenerations();
+
+  /// Runs version [id] of PiDroid's own code, or, with `null`, the original code only. Waits for
+  /// PiDroid to be idle, then restarts it on that code. Throws [UiError] (`invalid`, with the
+  /// text to show: the version is gone or was set aside).
+  Future<void> setJsGeneration(int? id);
 
   /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
   Future<void> removeMcpServer(String name);
@@ -363,6 +389,12 @@ abstract interface class Gateway {
   /// Throws [UiError] (`invalid`: unknown or answered; `failed`: the new version did not load,
   /// so it is installed but off and the previous version stays).
   Future<void> answerExtensionProposal(String id, bool install);
+
+  /// Answers the source-change card [id] (trusted UI only): [install] records the approval
+  /// (Rust installs it when the agent is idle); otherwise the change is dropped. Throws
+  /// [UiError] (`invalid`, with plain text: the card was answered or replaced, or PiDroid's
+  /// source changed after it was made, so the change must be proposed again).
+  Future<void> answerSourceProposal(String id, bool install);
 
   /// Answers skill proposal [id] from its Inbox card (trusted UI only): [add] writes exactly
   /// the files on the card to `/files/skills/<name>`, replacing the folder there, and turns

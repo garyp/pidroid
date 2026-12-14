@@ -19,6 +19,8 @@ use futures::FutureExt;
 pub use actor::RuntimeHandle;
 pub use cpu::ThreadCpuClock;
 #[cfg(feature = "engine")]
+pub use quickjs::{check_bytecode_header, compile_modules};
+#[cfg(feature = "engine")]
 pub use sandbox::QuickJsSandbox;
 pub use sandbox::{
     SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
@@ -146,9 +148,9 @@ pub enum Trust {
 /// What a module is loaded from.
 pub enum ModuleCode {
     Source(String),
-    /// QuickJS bytecode; QuickJS keeps pointing into it. The QuickJS runtime reads only the
-    /// bytecode `build.rs` embeds, under the name it was compiled as (see
-    /// [`AgentRuntime::load_bytecode`]).
+    /// QuickJS bytecode; QuickJS keeps pointing into it, hence `'static` (see
+    /// [`AgentRuntime::load_bytecode`], which leaks the bytes it is given). The QuickJS runtime
+    /// reads it only if it passes the header check and was compiled under the name it is loaded as.
     Bytecode(&'static [u8]),
 }
 
@@ -163,19 +165,33 @@ pub trait AgentRuntime: Send + Sync {
         source: String,
         trust: Trust,
     ) -> Result<(), RuntimeError>;
-    /// Loads an ES module from QuickJS bytecode written by this core's `rquickjs` (the agent
-    /// bundle, compiled in `build.rs`) and evaluates it like [`AgentRuntime::load_module`].
-    /// QuickJS keeps pointing into `bytecode`, hence `'static`. QuickJS does not verify
-    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::bundle::BUNDLE_BYTECODE`]
-    /// as `agent` and each [`crate::bundle::BUNDLE_CHUNKS`] entry under its own name, byte for
-    /// byte (the same guard covers bytecode a [`ModuleSource`] serves an import).
-    /// A load failure is an error; there is no fallback to source.
+    /// Loads an ES module from QuickJS bytecode written by this build's compiler
+    /// ([`AgentRuntime::compile_bundle`], in this process or a runtime child of the same build)
+    /// and evaluates it like [`AgentRuntime::load_module`]. The bytes are leaked into a `'static`
+    /// buffer that the runtime keeps for its lifetime (QuickJS points into them; a child process
+    /// frees them when it exits). QuickJS does not verify bytecode: the runtime refuses bytes
+    /// that cannot be this build's (a short slice, another version byte) and bytecode compiled
+    /// under another name than `name` (QuickJS registers the compiled-in name), and nothing deeper
+    /// can be checked, so the bytes must come from this build's compiler. A load failure is an
+    /// error; there is no fallback to source.
     async fn load_bytecode(
         &self,
         name: &str,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: Trust,
     ) -> Result<(), RuntimeError>;
+    /// Compiles PiDroid's JS to QuickJS bytecode, in the runtime's own process: `entry` as the
+    /// module `agent`, each of `modules` (name, source) under its own name (the manifest's
+    /// `chunks/<file>.mjs`). Returns `agent` first, then the modules in order. Every module is
+    /// compiled in a runtime of its own, with `strip_source` and little-endian. The bytes load with [`AgentRuntime::load_bytecode`], here
+    /// or in a later process of the same build; a runtime that cannot compile refuses.
+    async fn compile_bundle(
+        &self,
+        _entry: &str,
+        _modules: &[(String, String)],
+    ) -> Result<Vec<(String, Vec<u8>)>, RuntimeError> {
+        Err(RuntimeError::Js("this runtime cannot compile".into()))
+    }
     /// Calls export `export` of module `module`. `args.json` is a boundary-encoded JSON array,
     /// spread as arguments; the (awaited) return value comes back boundary-encoded.
     async fn call(
@@ -214,7 +230,7 @@ pub trait ModuleSource: Send + Sync {
     /// The name of module `name` as imported by the module named `base`.
     fn resolve(&self, base: &str, name: &str) -> Result<String, String>;
     /// The code of resolved module `name`: ES module source, or bytecode, which the runtime
-    /// admits only as [`AgentRuntime::load_bytecode`] does.
+    /// checks as [`AgentRuntime::load_bytecode`] does.
     fn load(&self, name: &str) -> Result<ModuleCode, String>;
 }
 
@@ -228,63 +244,161 @@ impl<M: ModuleSource + ?Sized> ModuleSource for Arc<M> {
     }
 }
 
+/// The fewest bytes a module's bytecode can have: the version byte and QuickJS's headers. A real
+/// module is far longer; the floor only refuses the obviously empty or cut-off before QuickJS
+/// reads it (and a compile answer too short to be one).
+pub const MIN_BYTECODE_BYTES: usize = 8;
+
 /// The module name the agent bundle's entry is loaded under.
 pub const AGENT_MODULE: &str = "agent";
 
 /// Why [`AgentChunks`] refused an import.
 pub const NOT_A_CHUNK: &str = "not an agent chunk";
 
+/// The agent bundle's code as the core hands it to a runtime: the entry's bytecode and each
+/// chunk's, by chunk name (`chunks/<file>.mjs`, as the build named them: a bundle built on the
+/// phone has its own names). The bytecode is what [`AgentRuntime::compile_bundle`] returned, or
+/// the core's cache holds for the same tree.
+pub struct BundleCode {
+    pub entry: Vec<u8>,
+    pub chunks: Vec<(String, Vec<u8>)>,
+    #[cfg(feature = "engine")]
+    leaked: std::sync::OnceLock<LeakedBundle>,
+}
+
+/// [`BundleCode`] as `'static` slices, which a runtime in this process keeps pointing into.
+#[cfg(feature = "engine")]
+#[derive(Debug)]
+pub struct LeakedBundle {
+    pub entry: &'static [u8],
+    pub chunks: Vec<(String, &'static [u8])>,
+}
+
+impl std::fmt::Debug for BundleCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BundleCode")
+            .field("entry_bytes", &self.entry.len())
+            .field("chunks", &self.chunks.len())
+            .finish()
+    }
+}
+
+impl BundleCode {
+    pub fn new(entry: Vec<u8>, chunks: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            entry,
+            chunks,
+            #[cfg(feature = "engine")]
+            leaked: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The chunks' names, in order.
+    pub fn chunk_names(&self) -> Vec<String> {
+        self.chunks.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    /// The bytes as `'static` slices, leaked once per `BundleCode` (so once per build, however
+    /// many runtimes in this process boot from it). Each passes the header check
+    /// ([`check_bytecode_header`]). Only a runtime in this process needs it; one in a child
+    /// process is sent the bytes.
+    #[cfg(feature = "engine")]
+    pub fn leaked(&self) -> Result<&LeakedBundle, RuntimeError> {
+        if let Some(done) = self.leaked.get() {
+            return Ok(done);
+        }
+        let made = LeakedBundle {
+            entry: RuntimeHandle::leak_bytecode(self.entry.clone())?,
+            chunks: self
+                .chunks
+                .iter()
+                .map(|(n, b)| Ok((n.clone(), RuntimeHandle::leak_bytecode(b.clone())?)))
+                .collect::<Result<_, RuntimeError>>()?,
+        };
+        Ok(self.leaked.get_or_init(|| made))
+    }
+}
+
+/// What [`AgentChunks`] serves a chunk as.
+enum ChunkCode {
+    /// Names only: a [`ModuleCode::Bytecode`] with no bytes, for a runtime in a child process,
+    /// which holds the bytes the core sent it ([`AgentRuntime::load_bytecode`]) and is told only
+    /// the name.
+    Names,
+    /// The chunks' bytecode, for a runtime in this process.
+    #[cfg(feature = "engine")]
+    Bytecode(Vec<(String, &'static [u8])>),
+    /// Test-only: the chunks' source.
+    #[cfg(feature = "test-hooks")]
+    Source(Vec<(String, String)>),
+}
+
 /// The [`ModuleSource`] of a runtime that loads the agent bundle (spec C24, plan 2g Decision
-/// 24): it serves the bundle's chunks ([`crate::bundle::BUNDLE_CHUNKS`], the build's manifest)
-/// and passes every other name to the source it wraps unchanged.
+/// 24): it serves the bundle's chunks (named by the build that produced them) and passes every
+/// other name to the source it wraps unchanged.
 ///
 /// - A relative import from `agent` or from a chunk that lands in `chunks/` resolves to that
-///   manifest name; a chunk name not in the manifest is refused ([`NOT_A_CHUNK`]).
+///   chunk's name; a chunk name the build does not have is refused ([`NOT_A_CHUNK`]).
 /// - Any other module (an extension, a test probe, code `eval` compiled) naming a chunk, by its
-///   manifest name or a relative path into `chunks/`, is refused: only the bundle loads chunks.
-/// - A name the wrapped source resolves to that is named like a chunk (a manifest name, alone
+///   name or a relative path into `chunks/`, is refused: only the bundle loads chunks.
+/// - A name the wrapped source resolves to that is named like a chunk (a chunk name, alone
 ///   or as its last path segments, such as an extension's file `chunks/<name>-<hash>.mjs`) is
 ///   refused too, so an extension module can neither be nor pass for a chunk.
 ///
-/// A chunk loads as its embedded bytecode (or, in a test-hooks source boot, its source); the
-/// runtime's bytecode guard then admits it only under its own name. Without the `engine` feature
-/// this library holds no bytecode: a chunk loads as empty bytecode, which a runtime child
-/// ([`crate::wire::WireModule::Bytecode`] names the chunk) replaces with its own embedded copy.
+/// A chunk loads as bytecode (or, for a test, source); the runtime's bytecode check then admits
+/// it only under its own name. A chunk the build does not have is never served: a missing chunk
+/// is an error.
 ///
 /// The bundle has non-literal `import(` sites (pi-ai's OAuth and Node module loaders); each is
 /// called with a literal, but a shared-realm extension could steer one by patching built-ins.
-/// That gains nothing: the result is either a manifest chunk (the bundle's own bytecode) or a
+/// That gains nothing: the result is either a chunk (the bundle's own bytecode) or a
 /// name the wrapped source serves, which the extension could import itself (final review, T16).
 pub struct AgentChunks<M: ModuleSource> {
     inner: M,
-    /// Serve [`crate::bundle::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
-    #[cfg(feature = "test-hooks")]
-    from_source: bool,
+    names: std::collections::HashSet<String>,
+    code: ChunkCode,
     /// The chunks loaded, in load order.
     #[cfg(feature = "test-hooks")]
     loaded: std::sync::Mutex<Vec<String>>,
 }
 
 impl<M: ModuleSource> AgentChunks<M> {
-    /// Chunks as bytecode, every other name from `inner`.
-    pub fn new(inner: M) -> Self {
+    fn make(inner: M, names: Vec<String>, code: ChunkCode) -> Self {
         Self {
             inner,
-            #[cfg(feature = "test-hooks")]
-            from_source: false,
+            names: names.into_iter().collect(),
+            code,
             #[cfg(feature = "test-hooks")]
             loaded: Default::default(),
         }
     }
 
-    /// Test-only: chunks as source ([`crate::bundle::BUNDLE_CHUNK_SOURCES`]), for a runtime that
-    /// loads the bundle's entry from source ([`crate::bundle::BUNDLE`]).
+    /// The chunks `names`, each served as a bytecode with no bytes: for a runtime in a child
+    /// process (see [`ChunkCode::Names`]); every other name from `inner`.
+    pub fn new(inner: M, names: Vec<String>) -> Self {
+        Self::make(inner, names, ChunkCode::Names)
+    }
+
+    /// `bundle`'s chunks as bytecode, for a runtime in this process; every other name from `inner`.
+    #[cfg(feature = "engine")]
+    pub fn with_bundle(inner: M, bundle: &BundleCode) -> Result<Self, RuntimeError> {
+        let leaked = bundle.leaked()?;
+        Ok(Self::make(
+            inner,
+            bundle.chunk_names(),
+            ChunkCode::Bytecode(leaked.chunks.clone()),
+        ))
+    }
+
+    /// Test-only: `chunks` (name, source) as source, for a runtime that loads the bundle's entry
+    /// from source.
     #[cfg(feature = "test-hooks")]
-    pub fn from_source(inner: M) -> Self {
-        Self {
-            from_source: true,
-            ..Self::new(inner)
-        }
+    pub fn from_source(inner: M, chunks: Vec<(String, String)>) -> Self {
+        Self::make(
+            inner,
+            chunks.iter().map(|(n, _)| n.clone()).collect(),
+            ChunkCode::Source(chunks),
+        )
     }
 
     /// The source this one wraps.
@@ -292,7 +406,7 @@ impl<M: ModuleSource> AgentChunks<M> {
         &self.inner
     }
 
-    /// Test-only: the chunks loaded so far, by manifest name, in load order.
+    /// Test-only: the chunks loaded so far, by name, in load order.
     #[cfg(feature = "test-hooks")]
     pub fn loaded(&self) -> Vec<String> {
         self.loaded
@@ -300,19 +414,19 @@ impl<M: ModuleSource> AgentChunks<M> {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-}
 
-/// Whether `name` is a chunk of the build's manifest.
-fn is_chunk(name: &str) -> bool {
-    crate::bundle::BUNDLE_CHUNK_NAMES.contains(&name)
-}
+    /// Whether `name` is one of the build's chunks.
+    fn is_chunk(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
 
-/// Whether `name` is a manifest chunk name or ends with one after a `/`.
-fn named_like_chunk(name: &str) -> bool {
-    crate::bundle::BUNDLE_CHUNK_NAMES.iter().any(|c| {
-        name.strip_suffix(c)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
-    })
+    /// Whether `name` is a chunk name or ends with one after a `/`.
+    fn named_like_chunk(&self, name: &str) -> bool {
+        self.names.iter().any(|c| {
+            name.strip_suffix(c.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+        })
+    }
 }
 
 /// The path import `name` names from module `base`, if it is in the chunk directory: a relative
@@ -341,39 +455,44 @@ fn chunk_path(base: &str, name: &str) -> Option<String> {
 impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
     fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
         if let Some(path) = chunk_path(base, name) {
-            let from_bundle = base == AGENT_MODULE || is_chunk(base);
-            return if from_bundle && is_chunk(&path) {
+            let from_bundle = base == AGENT_MODULE || self.is_chunk(base);
+            return if from_bundle && self.is_chunk(&path) {
                 Ok(path)
             } else {
                 Err(format!("{NOT_A_CHUNK}: {name}"))
             };
         }
         let resolved = self.inner.resolve(base, name)?;
-        if named_like_chunk(&resolved) {
+        if self.named_like_chunk(&resolved) {
             return Err(format!("{NOT_A_CHUNK}: {name}"));
         }
         Ok(resolved)
     }
 
     fn load(&self, name: &str) -> Result<ModuleCode, String> {
-        if let Some(bytecode) = crate::bundle::chunk_bytecode(name) {
+        if self.is_chunk(name) {
             #[cfg(feature = "test-hooks")]
-            {
-                self.loaded
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(name.to_string());
-                if self.from_source {
-                    let (_, source) = crate::bundle::BUNDLE_CHUNK_SOURCES
-                        .iter()
-                        .find(|(n, _)| *n == name)
-                        .expect("every chunk has its source");
-                    return Ok(ModuleCode::Source(source.to_string()));
-                }
-            }
-            return Ok(ModuleCode::Bytecode(bytecode));
+            self.loaded
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(name.to_string());
+            return match &self.code {
+                ChunkCode::Names => Ok(ModuleCode::Bytecode(&[])),
+                #[cfg(feature = "engine")]
+                ChunkCode::Bytecode(chunks) => chunks
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, b)| ModuleCode::Bytecode(b))
+                    .ok_or_else(|| format!("{name} has no bytecode")),
+                #[cfg(feature = "test-hooks")]
+                ChunkCode::Source(chunks) => chunks
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, s)| ModuleCode::Source(s.clone()))
+                    .ok_or_else(|| format!("{name} has no source")),
+            };
         }
-        if named_like_chunk(name) {
+        if self.named_like_chunk(name) {
             return Err(format!("{NOT_A_CHUNK}: {name}"));
         }
         self.inner.load(name)
@@ -433,6 +552,13 @@ pub fn imports_core_module(base: &str, name: &str) -> bool {
 
 /// Makes runtimes; the agent spawns one at start and another after each discard.
 pub trait RuntimeFactory: Send + Sync {
+    /// Whether the runtimes this makes keep the bundle's chunk bytecode in the core's
+    /// [`AgentChunks`] (a runtime in this process: the default) or hold the bytes the core sends
+    /// them ([`AgentRuntime::load_bytecode`] under each chunk's name: a runtime in a child
+    /// process, which returns `false`).
+    fn chunks_in_core(&self) -> bool {
+        true
+    }
     /// Starts a runtime with `host` installed and its imports served by `modules`, blocking
     /// until it is ready.
     fn spawn(
@@ -501,11 +627,11 @@ mod tests {
     /// extension has, against names that try to reach a chunk sideways.
     #[test]
     fn chunk_resolution_table() {
-        let chunks = AgentChunks::new(Paths);
-        let real = crate::bundle::BUNDLE_CHUNKS
-            .first()
-            .expect("the bundle has chunks")
-            .0;
+        let real = "chunks/api-1a2b3c.mjs";
+        let chunks = AgentChunks::new(
+            Paths,
+            vec![real.to_string(), "chunks/other-4d5e6f.mjs".into()],
+        );
         let file = real.strip_prefix("chunks/").expect("a chunks/ name");
         let ext = "ext:g@1/index.ts";
         let refused = |name: &str| Err::<String, String>(format!("{NOT_A_CHUNK}: {name}"));
@@ -575,9 +701,9 @@ mod tests {
         for (base, name, want) in cases {
             assert_eq!(chunks.resolve(base, &name), want, "{base} imports {name}");
         }
-        assert!(named_like_chunk(real));
-        assert!(named_like_chunk(&format!("ext:g@1/{real}")));
-        assert!(!named_like_chunk(&format!("x{real}")));
+        assert!(chunks.named_like_chunk(real));
+        assert!(chunks.named_like_chunk(&format!("ext:g@1/{real}")));
+        assert!(!chunks.named_like_chunk(&format!("x{real}")));
         assert_eq!(chunk_path("agent", "../x"), None);
         assert_eq!(chunk_path(ext, &format!("./{real}")), None);
     }

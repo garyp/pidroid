@@ -82,7 +82,7 @@ async fn install(agent: &Agent, snap: &Snapshot) -> ProposalCard {
     let store = agent.extensions().clone();
     let c = card(&store, snap).unwrap();
     let id = store
-        .stage(snap, &serde_json::to_string(&c).unwrap(), api_stamp())
+        .stage(snap, &serde_json::to_string(&c).unwrap(), &api_stamp())
         .unwrap();
     let v = store.install(&id).unwrap();
     within("activate", agent.activate(&v.name, &v.version))

@@ -6,36 +6,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
-import { pidroidModules } from "../build-plugin.mjs";
+import { bundleNode } from "../build-plugin.mjs";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "requests-"));
 
 /** Bundles `entry` (each built-in on its own, as the other built-in tests do) and imports it. */
-async function bundle(name, entry, plugins = [], platform = "neutral") {
+async function bundle(name, entry) {
   const outfile = path.join(work, `${name}.mjs`);
-  await build({
-    stdin: { contents: entry, resolveDir: ".", sourcefile: `${name}-entry.ts`, loader: "ts" },
-    outfile,
-    format: "esm",
-    bundle: true,
-    platform,
-    mainFields: ["module", "main"],
-    logLevel: "silent",
-    plugins,
-  });
+  await bundleNode({ contents: entry, out: outfile });
   return import(pathToFileURL(outfile).href);
 }
 
 const API = 'export { declarationOf, declareCapabilities, mcpRequest, resolveTemplate } from "./src/approvals.ts";';
-const m = await bundle(
-  "device",
-  ['import "./src/builtins/device/index.ts";', API, 'export { fillRequests } from "./src/extensions.ts";'].join("\n"),
-  [pidroidModules({ roots: ["src/builtins"] })],
-  "node",
-);
+const m = await bundle("device", ['import "./src/builtins/device/index.ts";', API, 'export { fillRequests } from "./src/extensions.ts";'].join("\n"));
 const skills = await bundle("skills", ['import "./src/builtins/skills/index.ts";', API].join("\n"));
-const extInstall = await bundle("ext-install", ['import "./src/builtins/extension-install/index.ts";', API].join("\n"), [], "node");
+const extInstall = await bundle("ext-install", ['import "./src/builtins/extension-install/index.ts";', API].join("\n"));
 
 const VERBS = new Set(["read", "write", "call"]);
 

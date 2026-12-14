@@ -6,36 +6,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
-
-/** The same alias map `build.mjs` builds from `src/node-shims`. */
-function shimAliases() {
-  return Object.fromEntries(
-    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
-      const n = f.slice(0, -3).replace(/__/g, "/");
-      const p = path.resolve("src/node-shims", f);
-      return [[`node:${n}`, p], [n, p]];
-    }),
-  );
-}
+import { bundleNode } from "../build-plugin.mjs";
 
 /** Bundles `contents` (TypeScript) as `build.mjs` bundles the runtime (shims, Buffer inject) and imports the result. */
 async function bundled(contents) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-mcp-shims-"));
   try {
     const out = path.join(tmp, "probe.mjs");
-    await build({
-      stdin: { contents, resolveDir: ".", sourcefile: "probe.ts", loader: "ts" },
-      outfile: out,
-      bundle: true,
-      format: "esm",
-      platform: "neutral",
-      mainFields: ["module", "main"],
-      conditions: ["import", "default"],
-      alias: shimAliases(),
-      inject: ["src/node-shims/buffer-inject.ts"],
-      logLevel: "silent",
-    });
+    await bundleNode({ contents, out, agent: true });
     return await import(pathToFileURL(out).href);
   } finally {
     // The module is already evaluated; nothing reads the file again.
@@ -72,20 +50,17 @@ test("pi_mcp_long_name_matches_node", async () => {
 });
 
 test("bundle_excludes_stdio_and_oauth", () => {
-  // `dist/agent.mjs` has no MCP built-in until Task 5; the conformance bundle holds the probe, so it carries the
-  // positive check, and both bundles carry the exclusions. The metafile's `inputs` lists every file esbuild parsed,
-  // tree-shaken ones too (stdio.js is parsed: the package index re-exports it), so "bundled" is `bytesInOutput > 0`
-  // in the outputs, as build.mjs checks.
-  const meta = name => JSON.parse(fs.readFileSync(`dist/${name}.meta.json`, "utf8"));
-  const bundled = name =>
-    Object.values(meta(name).outputs)
-      .flatMap(o => Object.entries(o.inputs))
-      .filter(([, i]) => i.bytesInOutput > 0)
-      .map(([p]) => p);
-  assert.ok(Object.keys(meta("conformance").inputs).some(p => p.endsWith("pi-mcp/dist/client.js")), "pi-mcp client.js is an input of the conformance bundle");
-  assert.ok(bundled("conformance").some(p => p.endsWith("pi-mcp/dist/client.js")), "pi-mcp client.js is in the conformance bundle");
-  for (const name of ["agent", "conformance"]) {
-    const bad = bundled(name).filter(p => p.includes("pi-mcp/dist/transports/stdio.js") || p.includes("cross-spawn") || p.includes("pi-mcp/dist/oauth/"));
-    assert.deepEqual(bad, [], `${name} bundle excludes stdio, cross-spawn and oauth`);
-  }
+  // The agent bundle's `dist/agent/modules.json` lists the modules with bytes in each output (a tree-shaken module has
+  // none, though the package index parses it: stdio.js is parsed because the index re-exports it); the build itself
+  // fails if a banned one has (checks.rs). `dist/conformance.mjs` holds the probe, so it carries the positive check,
+  // and the same banned code stays out of it: no output of either bundle names the stdio or OAuth classes.
+  const report = JSON.parse(fs.readFileSync("dist/agent/modules.json", "utf8"));
+  const inAgent = Object.values(report).flatMap(o => Object.keys(o.modules));
+  assert.ok(inAgent.some(p => p.endsWith("pi-mcp/dist/client.js")), "pi-mcp client.js is in the agent bundle");
+  assert.ok(inAgent.some(p => p.endsWith("pi-mcp/dist/transports/streamable-http.js")), "the streamable HTTP transport is in the agent bundle");
+  const banned = p => p.includes("pi-mcp/dist/transports/stdio.js") || p.includes("cross-spawn") || p.includes("pi-mcp/dist/oauth/");
+  assert.deepEqual(inAgent.filter(banned), [], "agent bundle excludes stdio, cross-spawn and oauth");
+  const conformance = fs.readFileSync("dist/conformance.mjs", "utf8");
+  assert.match(conformance, /\bMcpInitializeRejectedError\b/, "pi-mcp's client is in the conformance bundle");
+  assert.doesNotMatch(conformance, /\b(StdioTransport|OAuthCallbackServer|McpOAuthProvider)\b/, "conformance bundle excludes stdio and oauth");
 });

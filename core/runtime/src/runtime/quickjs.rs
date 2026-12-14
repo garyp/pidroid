@@ -22,7 +22,7 @@ use rquickjs::{
 use super::cpu::ThreadCpuClock;
 use super::{
     HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS,
-    MAX_CALL_BYTES,
+    MAX_CALL_BYTES, MIN_BYTECODE_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
@@ -598,7 +598,7 @@ impl Engine {
         trust: Trust,
     ) -> Result<(), RuntimeError> {
         if let ModuleCode::Bytecode(bytes) = &code {
-            admit_bytecode(&name, bytes).map_err(RuntimeError::Js)?;
+            check_bytecode_header(bytes).map_err(RuntimeError::Js)?;
         }
         let refused = match trust {
             Trust::Bundled => self.slice.start_trusted(),
@@ -615,8 +615,7 @@ impl Engine {
                 let res: rquickjs::Result<Namespace> = async {
                     let declared = match code {
                         ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source)?,
-                        // SAFETY: `admit_bytecode` passed them (checked above).
-                        ModuleCode::Bytecode(bytes) => unsafe { Module::load(ctx.clone(), bytes)? },
+                        ModuleCode::Bytecode(bytes) => load_bytecode_as(&ctx, &name, bytes)?,
                     };
                     let (module, done) = declared.eval()?;
                     done.into_future::<Value>().await?;
@@ -681,36 +680,135 @@ impl Engine {
     }
 }
 
-/// The bytecode guard. QuickJS does not verify bytecode, so crafted bytes could corrupt memory:
-/// only the bytecode this crate's build script wrote is ever read, byte for byte, and only under
-/// the name it was compiled as: [`crate::bundle::BUNDLE_BYTECODE`] as `agent`, each
-/// [`crate::bundle::BUNDLE_CHUNKS`] entry under its manifest name. The name inside the bytecode is
-/// the one QuickJS registers, so loading it under another would not rename it. A refusal's text
-/// becomes the load's error.
+/// The version byte of the bytecode this build writes and reads (QuickJS's `BC_VERSION`), which
+/// is the first byte of every module's bytecode. Taken from the compiler itself rather than
+/// copied, so it cannot drift from the pinned QuickJS. A probe compile that fails is a hard
+/// failure (a panic: an engine that cannot compile an empty module is broken, and a version of 0
+/// would only turn that into a confusing refusal of every bytecode later).
+fn bytecode_version() -> u8 {
+    static VERSION: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        compile_one("v", "export {};", &[])
+            .unwrap_or_else(|e| panic!("QuickJS cannot compile its probe module: {e}"))
+            .first()
+            .copied()
+            .expect("the probe module's bytecode is empty")
+    })
+}
+
+/// The bytecode check. QuickJS does not verify bytecode, so bytes crafted to be read as bytecode
+/// could corrupt memory; nothing here can make that safe. The runtime child that reads them is an
+/// isolated process of its own (the core is not in it), and the bytes come from the core, which
+/// had them from this crate's own compiler ([`compile_modules`]). This only refuses the bytes
+/// that cannot be this build's: shorter than [`MIN_BYTECODE_BYTES`], or with another version
+/// byte (an older cache, or bytes from another QuickJS). A refusal's text becomes the load's
+/// error.
+pub fn check_bytecode_header(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < MIN_BYTECODE_BYTES {
+        return Err(format!(
+            "not QuickJS bytecode: {} bytes, fewer than the {MIN_BYTECODE_BYTES} of the smallest module",
+            bytes.len()
+        ));
+    }
+    let want = bytecode_version();
+    if bytes[0] != want {
+        return Err(format!(
+            "not this build's QuickJS bytecode: version byte {}, not {want}",
+            bytes[0]
+        ));
+    }
+    Ok(())
+}
+
+/// Reads module bytecode that passed [`check_bytecode_header`] and checks it was compiled as
+/// `name`: QuickJS registers a module under the name compiled into its bytecode, so loading it
+/// under another name would not rename it, and an import of that other name would not find it.
+/// `bytes` are `'static` because QuickJS keeps pointing into them (strings are not copied).
 ///
-/// Bytes it admits may be given to `Module::load`: they were written by `build.rs` with this
-/// crate's pinned rquickjs (same QuickJS source and BC_VERSION, which the reader checks), and
-/// they are `'static` because QuickJS keeps pointing into them.
-pub(super) fn admit_bytecode(name: &str, bytes: &[u8]) -> Result<(), String> {
-    use crate::bundle::{BUNDLE_BYTECODE, BUNDLE_CHUNKS};
-    let own = if name == super::AGENT_MODULE {
-        Some(BUNDLE_BYTECODE)
-    } else {
-        BUNDLE_CHUNKS
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, b)| *b)
-    };
-    if own == Some(bytes) {
-        return Ok(());
+/// After a refusal the runtime is clean: `JS_ReadObject` does not register the module it reads
+/// (only linking and evaluating does), so the module is dropped with the error and nothing of it,
+/// under either name, stays in the context (`failed_name_check_leaves_no_stray_module`). The
+/// imports QuickJS read on the way (served by the [`ModuleSource`]) may have been loaded; that
+/// is the same as after any failed import. The runtime stays usable.
+fn load_bytecode_as<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    bytes: &'static [u8],
+) -> rquickjs::Result<Module<'js, Declared>> {
+    // SAFETY: the bytes passed `check_bytecode_header`; QuickJS does not verify them further (see
+    // there for who may supply them), and they outlive the runtime, being `'static`.
+    let module = unsafe { Module::load(ctx.clone(), bytes)? };
+    let compiled: String = module.name()?;
+    if compiled != name {
+        return Err(Exception::throw_message(
+            ctx,
+            &format!("bytecode compiled as module {compiled:?} cannot load as {name:?}: it loads only under the name it was compiled with"),
+        ));
     }
-    if bytes == BUNDLE_BYTECODE {
-        Err("the agent bundle bytecode loads only as module \"agent\"".into())
-    } else if BUNDLE_CHUNKS.iter().any(|(_, b)| *b == bytes) {
-        Err("an agent chunk's bytecode loads only under its own name".into())
-    } else {
-        Err("only the embedded agent bundle bytecode can be loaded".into())
+    Ok(module)
+}
+
+/// Compiles module `name` from `source` to QuickJS bytecode, in a runtime of its own whose loader
+/// declares `chunks` (name, source) for the imports QuickJS resolves while compiling (quickjs-ng
+/// `__JS_EvalInternal` calls `js_resolve_module` also for `JS_EVAL_FLAG_COMPILE_ONLY`): upstream's
+/// `BuiltinResolver` (relative names against the importer's directory) and `BuiltinLoader`
+/// (rquickjs 0.14.0 `src/loader/builtin_{resolver,loader}.rs`). Only the module's own function is
+/// written; its imports stay names, resolved again at load.
+///
+/// Written little-endian, as every target ABI is. `strip_source` keeps the functions' source text
+/// out of the bytecode (`Function.prototype.toString` cannot return it); debug info (file
+/// names, line numbers) is kept for readable stack traces and for `import()`, which resolves
+/// against the name of the function that runs it. `strip_source` only differs from `strip_debug`
+/// because the latter is false: stripping debug info would drop the source text as well.
+fn compile_one(name: &str, source: &str, chunks: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    use rquickjs::loader::{BuiltinLoader, BuiltinResolver};
+    use rquickjs::{Context, Runtime, WriteOptions, WriteOptionsEndianness};
+
+    let rt = Runtime::new().map_err(|e| format!("QuickJS runtime: {e}"))?;
+    let mut resolver = BuiltinResolver::default();
+    let mut loader = BuiltinLoader::default();
+    for (n, s) in chunks {
+        resolver.add_module(*n);
+        loader.add_module(*n, *s);
     }
+    rt.set_loader(resolver, loader);
+    let ctx = Context::full(&rt).map_err(|e| format!("QuickJS context: {e}"))?;
+    ctx.with(|ctx| {
+        let module = Module::declare(ctx.clone(), name, source).map_err(|e| {
+            let detail = ctx.catch();
+            format!("compiling {name}: {e}: {detail:?}")
+        })?;
+        module
+            .write(WriteOptions {
+                endianness: WriteOptionsEndianness::Little,
+                strip_source: true,
+                strip_debug: false,
+                ..Default::default()
+            })
+            .map_err(|e| format!("write {name} bytecode: {e}"))
+    })
+}
+
+/// Compiles the agent bundle: the entry as `agent` (first in the result) and each of `modules`
+/// (name, source) under its own name, as [`compile_one`] does, every module in a runtime of its
+/// own. Blocking and CPU-heavy (about seconds for the base); run it off an async thread.
+pub fn compile_modules(
+    entry: &str,
+    modules: &[(String, String)],
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let chunks: Vec<(&str, &str)> = modules
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let mut out = Vec::with_capacity(modules.len() + 1);
+    out.push((
+        super::AGENT_MODULE.to_string(),
+        compile_one(super::AGENT_MODULE, entry, &chunks)?,
+    ));
+    for (name, source) in modules {
+        out.push((name.clone(), compile_one(name, source, &chunks)?));
+    }
+    Ok(out)
 }
 
 /// Runs a [`ModuleSource`] call for QuickJS's module hooks: import attributes are refused, a
@@ -753,8 +851,8 @@ impl Resolver for SourceResolver {
 }
 
 /// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
-/// yet: it declares the source under that name, or reads bytecode that [`admit_bytecode`] admits
-/// under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
+/// yet: it declares the source under that name, or reads bytecode that passes
+/// [`check_bytecode_header`] and was compiled under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
 /// `src/loader/bundle.rs`); QuickJS links and evaluates it.
 struct SourceLoader(Arc<dyn ModuleSource>);
 
@@ -772,9 +870,8 @@ impl Loader for SourceLoader {
             |code| match code {
                 ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source),
                 ModuleCode::Bytecode(bytes) => {
-                    admit_bytecode(name, bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
-                    // SAFETY: `admit_bytecode` passed them.
-                    unsafe { Module::load(ctx.clone(), bytes) }
+                    check_bytecode_header(bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
+                    load_bytecode_as(ctx, name, bytes)
                 }
             },
         )

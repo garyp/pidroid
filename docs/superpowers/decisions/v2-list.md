@@ -115,3 +115,9 @@ second-pass table from Phase 9 on.
 | 17 | A surface pane per conversation |
 | 18 | Binary files |
 | 19 | Projects |
+
+## Phase 7 done (2026-12-13)
+
+Phase 7, editing PiDroid's own JS on the phone, is built. Its emulator journeys, boot gates (one missed by 10 ms,
+accepted), full test run and final review passed; arm64 bytecode loading is checked on the owner's phone. Its decisions,
+execution rulings and results are in `2026-12-12-phase7-decisions.md`. Phase 8 (extension surfaces and UI slots) is next.

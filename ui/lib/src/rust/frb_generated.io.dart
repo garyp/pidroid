@@ -63,6 +63,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<UiInbox> dco_decode_StreamSink_ui_inbox_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<UiJsBuildStatus> dco_decode_StreamSink_ui_js_build_status_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<UiLive> dco_decode_StreamSink_ui_live_Sse(dynamic raw);
 
   @protected
@@ -120,6 +125,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSkillReview dco_decode_box_autoadd_ui_skill_review(dynamic raw);
 
   @protected
+  UiSourceProposal dco_decode_box_autoadd_ui_source_proposal(dynamic raw);
+
+  @protected
   UiSurfaceInput dco_decode_box_autoadd_ui_surface_input(dynamic raw);
 
   @protected
@@ -168,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiDeviceSource> dco_decode_list_ui_device_source(dynamic raw);
 
   @protected
+  List<UiDiffLine> dco_decode_list_ui_diff_line(dynamic raw);
+
+  @protected
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
 
   @protected
@@ -193,6 +204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiItem> dco_decode_list_ui_item(dynamic raw);
+
+  @protected
+  List<UiJsGeneration> dco_decode_list_ui_js_generation(dynamic raw);
 
   @protected
   List<UiMcpServer> dco_decode_list_ui_mcp_server(dynamic raw);
@@ -234,6 +248,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSlot> dco_decode_list_ui_slot(dynamic raw);
 
   @protected
+  List<UiSmokeStep> dco_decode_list_ui_smoke_step(dynamic raw);
+
+  @protected
+  List<UiSourceFile> dco_decode_list_ui_source_file(dynamic raw);
+
+  @protected
   List<UiSurface> dco_decode_list_ui_surface(dynamic raw);
 
   @protected
@@ -268,6 +288,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiSkillReview? dco_decode_opt_box_autoadd_ui_skill_review(dynamic raw);
+
+  @protected
+  UiSourceProposal? dco_decode_opt_box_autoadd_ui_source_proposal(dynamic raw);
 
   @protected
   UiToolCall? dco_decode_opt_box_autoadd_ui_tool_call(dynamic raw);
@@ -339,6 +362,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDeviceSource dco_decode_ui_device_source(dynamic raw);
 
   @protected
+  UiDiffLine dco_decode_ui_diff_line(dynamic raw);
+
+  @protected
   UiError dco_decode_ui_error(dynamic raw);
 
   @protected
@@ -382,6 +408,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiItemKind dco_decode_ui_item_kind(dynamic raw);
+
+  @protected
+  UiJsBuildState dco_decode_ui_js_build_state(dynamic raw);
+
+  @protected
+  UiJsBuildStatus dco_decode_ui_js_build_status(dynamic raw);
+
+  @protected
+  UiJsGeneration dco_decode_ui_js_generation(dynamic raw);
 
   @protected
   UiLive dco_decode_ui_live(dynamic raw);
@@ -465,6 +500,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSlot dco_decode_ui_slot(dynamic raw);
 
   @protected
+  UiSmokeStep dco_decode_ui_smoke_step(dynamic raw);
+
+  @protected
+  UiSourceFile dco_decode_ui_source_file(dynamic raw);
+
+  @protected
+  UiSourceProposal dco_decode_ui_source_proposal(dynamic raw);
+
+  @protected
   UiStatus dco_decode_ui_status(dynamic raw);
 
   @protected
@@ -531,6 +575,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<UiInbox> sse_decode_StreamSink_ui_inbox_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<UiJsBuildStatus> sse_decode_StreamSink_ui_js_build_status_Sse(
     SseDeserializer deserializer,
   );
 
@@ -608,6 +657,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UiSourceProposal sse_decode_box_autoadd_ui_source_proposal(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiSurfaceInput sse_decode_box_autoadd_ui_surface_input(
     SseDeserializer deserializer,
   );
@@ -668,6 +722,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiDiffLine> sse_decode_list_ui_diff_line(SseDeserializer deserializer);
+
+  @protected
   List<UiExtension> sse_decode_list_ui_extension(SseDeserializer deserializer);
 
   @protected
@@ -703,6 +760,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiItem> sse_decode_list_ui_item(SseDeserializer deserializer);
+
+  @protected
+  List<UiJsGeneration> sse_decode_list_ui_js_generation(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<UiMcpServer> sse_decode_list_ui_mcp_server(SseDeserializer deserializer);
@@ -752,6 +814,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSlot> sse_decode_list_ui_slot(SseDeserializer deserializer);
 
   @protected
+  List<UiSmokeStep> sse_decode_list_ui_smoke_step(SseDeserializer deserializer);
+
+  @protected
+  List<UiSourceFile> sse_decode_list_ui_source_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiSurface> sse_decode_list_ui_surface(SseDeserializer deserializer);
 
   @protected
@@ -792,6 +862,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiSkillReview? sse_decode_opt_box_autoadd_ui_skill_review(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiSourceProposal? sse_decode_opt_box_autoadd_ui_source_proposal(
     SseDeserializer deserializer,
   );
 
@@ -877,6 +952,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiDeviceSource sse_decode_ui_device_source(SseDeserializer deserializer);
 
   @protected
+  UiDiffLine sse_decode_ui_diff_line(SseDeserializer deserializer);
+
+  @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
 
   @protected
@@ -924,6 +1002,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiItemKind sse_decode_ui_item_kind(SseDeserializer deserializer);
+
+  @protected
+  UiJsBuildState sse_decode_ui_js_build_state(SseDeserializer deserializer);
+
+  @protected
+  UiJsBuildStatus sse_decode_ui_js_build_status(SseDeserializer deserializer);
+
+  @protected
+  UiJsGeneration sse_decode_ui_js_generation(SseDeserializer deserializer);
 
   @protected
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
@@ -1009,6 +1096,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSlot sse_decode_ui_slot(SseDeserializer deserializer);
 
   @protected
+  UiSmokeStep sse_decode_ui_smoke_step(SseDeserializer deserializer);
+
+  @protected
+  UiSourceFile sse_decode_ui_source_file(SseDeserializer deserializer);
+
+  @protected
+  UiSourceProposal sse_decode_ui_source_proposal(SseDeserializer deserializer);
+
+  @protected
   UiStatus sse_decode_ui_status(SseDeserializer deserializer);
 
   @protected
@@ -1086,6 +1182,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_ui_inbox_Sse(
     RustStreamSink<UiInbox> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_ui_js_build_status_Sse(
+    RustStreamSink<UiJsBuildStatus> self,
     SseSerializer serializer,
   );
 
@@ -1177,6 +1279,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_source_proposal(
+    UiSourceProposal self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_surface_input(
     UiSurfaceInput self,
     SseSerializer serializer,
@@ -1255,6 +1363,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_diff_line(
+    List<UiDiffLine> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_extension(
     List<UiExtension> self,
     SseSerializer serializer,
@@ -1298,6 +1412,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_ui_item(List<UiItem> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ui_js_generation(
+    List<UiJsGeneration> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_ui_mcp_server(
@@ -1363,6 +1483,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_slot(List<UiSlot> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_smoke_step(
+    List<UiSmokeStep> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_source_file(
+    List<UiSourceFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_surface(
     List<UiSurface> self,
     SseSerializer serializer,
@@ -1419,6 +1551,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ui_skill_review(
     UiSkillReview? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ui_source_proposal(
+    UiSourceProposal? self,
     SseSerializer serializer,
   );
 
@@ -1519,6 +1657,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ui_diff_line(UiDiffLine self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
 
   @protected
@@ -1580,6 +1721,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_item_kind(UiItemKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_js_build_state(
+    UiJsBuildState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_js_build_status(
+    UiJsBuildStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_js_generation(
+    UiJsGeneration self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_live(UiLive self, SseSerializer serializer);
@@ -1688,6 +1847,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_slot(UiSlot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_smoke_step(UiSmokeStep self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_source_file(UiSourceFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_source_proposal(
+    UiSourceProposal self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_status(UiStatus self, SseSerializer serializer);

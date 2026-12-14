@@ -16,6 +16,7 @@ fetch_open
 fetch_read
 html_text
 image_prepare
+js_overlay_export
 mcp_config
 mcp_status
 mcp_unauthorized
@@ -23,6 +24,8 @@ run_failed
 skill_propose
 skills_check
 skills_extension_dirs
+source_edit
+source_propose
 sql_all
 sql_begin
 sql_close

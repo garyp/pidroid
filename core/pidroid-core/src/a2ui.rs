@@ -11,18 +11,13 @@
 //! upstream does for an agent's payload).
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::ext::ExtensionVersion;
 use crate::ui::api::types::UiToolView;
-
-/// The built-ins' tool views (spec §7.6), as `runtime-js/build.mjs` writes them after checking
-/// each view's components with `@a2ui/agent`'s `validatePayload`: `{"<ext>@<ver>": {"<tool>":
-/// view}}`. `tests/tool_views.rs` checks each with [`check_tool_view`].
-pub const TOOL_VIEWS: &str = include_str!("../../../runtime-js/dist/tool-views.json");
 
 /// The icons a tool view may name.
 pub const TOOL_VIEW_ICONS: [&str; 11] = [
@@ -92,21 +87,17 @@ pub fn check_tool_view(view: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// [`TOOL_VIEWS`] as a list, by extension then tool; parsed once. Empty (and logged) if the
-/// embedded file does not parse, which `tests/tool_views.rs` rules out.
+/// The built-ins' tool views (spec §7.6) of the build that is running (`jsbuild::derived`: each built-in's
+/// `pidroid.toolViews`, read from the tree and checked with [`check_tool_view`] when the build was derived), as a list
+/// by extension then tool. Empty before the first boot.
 pub fn tool_views() -> Arc<Vec<UiToolView>> {
-    static VIEWS: LazyLock<Arc<Vec<UiToolView>>> = LazyLock::new(|| {
-        Arc::new(parse_tool_views(TOOL_VIEWS).unwrap_or_else(|e| {
-            log::error!(target: "pidroid::a2ui", "tool-views.json: {e}");
-            Vec::new()
-        }))
-    });
-    VIEWS.clone()
+    Arc::new(crate::jsbuild::derived::current().tool_view_list())
 }
 
-fn parse_tool_views(json: &str) -> Result<Vec<UiToolView>, String> {
+/// `{"<ext>@<ver>": {"<tool>": view}}` as a list, by extension then tool, each marked as a built-in's.
+pub(crate) fn tool_views_of(views: &Value) -> Result<Vec<UiToolView>, String> {
     let all: BTreeMap<String, BTreeMap<String, ToolViewDecl>> =
-        serde_json::from_str(json).map_err(|e| e.to_string())?;
+        serde_json::from_value(views.clone()).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for (key, views) in all {
         let (ext, ver) = key

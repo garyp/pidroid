@@ -284,9 +284,43 @@ impl ModuleSource for ForeignBytecode {
     }
 }
 
-/// The child loads only its own embedded bytecode: a `load_bytecode` of any other name, and an
-/// import the core answers with bytecode under a name that is no agent chunk, are refused in the
-/// child, and the runtime goes on working.
+/// A corrupt load answers an error, not a hang or a death, and the child still serves a good load
+/// after it (the child is untrusted by the core, but the core's boot must see an error).
+#[tokio::test(flavor = "multi_thread")]
+async fn child_survives_a_corrupt_load() {
+    let factory = remote();
+    let rt = factory
+        .spawn(limits(64 * MIB, 2000), HashMap::new(), Arc::new(NoModules))
+        .unwrap();
+    let pid = factory.last_pid().expect("the desktop child's pid");
+    let good = pidroid_core::runtime::compile_modules("export function v() { return 7; }", &[])
+        .unwrap()
+        .remove(0)
+        .1;
+    let mut corrupt = vec![good[0]];
+    corrupt.extend_from_slice(&good[1..good.len() / 2]);
+    let mut wrong_version = good.clone();
+    wrong_version[0] = wrong_version[0].wrapping_add(1);
+    for (what, name, bytes) in [
+        ("cut short", "agent", corrupt),
+        ("wrong version", "agent", wrong_version),
+        ("empty", "agent", Vec::new()),
+        ("a chunk of nothing", "chunks/x.mjs", vec![0u8; 64]),
+    ] {
+        let res = within(what, rt.load_bytecode(name, bytes, Trust::Bundled)).await;
+        assert!(matches!(res, Err(RuntimeError::Js(_))), "{what}: {res:?}");
+        assert!(alive(pid), "{what}: the child died");
+    }
+    within("good load", rt.load_bytecode("agent", good, Trust::Bundled))
+        .await
+        .unwrap();
+    assert_eq!(rt.call("agent", "v", "[]".into()).await.unwrap().json, "7");
+    rt.shutdown().await;
+}
+
+/// The child refuses bytes that cannot be this build's bytecode, and an import the core answers
+/// with bytecode under a name that is no agent chunk (nothing was loaded under it, and the child
+/// embeds none), and the runtime goes on working.
 #[tokio::test(flavor = "multi_thread")]
 async fn foreign_bytecode_refused_in_child() {
     let factory = remote();
@@ -298,11 +332,11 @@ async fn foreign_bytecode_refused_in_child() {
         )
         .unwrap();
     let err = rt
-        .load_bytecode("foreign", b"\x02not bytecode", Trust::Bundled)
+        .load_bytecode("foreign", b"\x02not bytecode".to_vec(), Trust::Bundled)
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, RuntimeError::Js(e) if e.contains("the runtime child has no embedded bytecode named foreign")),
+        matches!(&err, RuntimeError::Js(e) if e.contains("not this build's QuickJS bytecode")),
         "{err:?}"
     );
     let err = rt
@@ -314,7 +348,7 @@ async fn foreign_bytecode_refused_in_child() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, RuntimeError::Js(e) if e.contains("bytecode x names no agent chunk")),
+        matches!(&err, RuntimeError::Js(e) if e.contains("no bytecode was loaded under x")),
         "{err:?}"
     );
     rt.load_module("ok", "export const v = 7".into(), Trust::Untrusted)
@@ -736,6 +770,10 @@ async fn close_restarts_nothing() {
 struct Counted(Arc<AtomicUsize>, Arc<RemoteFactory>);
 
 impl RuntimeFactory for Counted {
+    fn chunks_in_core(&self) -> bool {
+        self.1.chunks_in_core()
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,
@@ -1001,7 +1039,7 @@ async fn cancelled_request_leaves_no_wall() {
     let rt = factory
         .spawn(lim, echo_host(), Arc::new(NoModules))
         .unwrap();
-    let load = rt.load_bytecode("agent", b"", Trust::Bundled);
+    let load = rt.load_bytecode("agent", Vec::new(), Trust::Bundled);
     assert!(tokio::time::timeout(Duration::from_millis(200), load)
         .await
         .is_err());

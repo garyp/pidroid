@@ -3,9 +3,13 @@
 //! An export is an `age` passphrase (scrypt) file around a `tar` archive:
 //!
 //! ```text
-//! manifest.json        {"format":2,"createdMs":…,"pidroidCore":"<crate version>",
-//!                       "durable":"<Pi Durable version that last opened harness.db>"}
-//!                      (`durable` optional: absent when the data directory had no stamp)
+//! manifest.json        {"format":3,"createdMs":…,"pidroidCore":"<crate version>",
+//!                       "durable":"<Pi Durable version that last opened harness.db>",
+//!                       "jsInterface":<u32>,"baseCommit":"<build commit>"}
+//!                      (`durable` optional: absent when the data directory had no stamp;
+//!                      `jsInterface` and `baseCommit` are the exporting build's JS interface
+//!                      version and commit: what the generations below were made on, for the
+//!                      reader; a restore reconciles against its own build, not these)
 //! db/**.db             a backup-API snapshot of every facade database
 //! policy/policy.db     a backup-API snapshot of the policy database
 //! vfs/files/**         regular files and directories; symlinks are skipped
@@ -19,11 +23,26 @@
 //! config/providers.json    the custom providers, when any (at most 256 KiB;
 //!                          crate::providers::custom); their keys are secrets, so a restored
 //!                          provider that takes a key needs it again
+//! js/overlay/version       the overlay generations (crate::jsbuild::GenerationStore), when the
+//! js/overlay/active        device has any: the layout version, the active generation's id (when
+//! js/overlay/<id>/…        there is one) and each generation's `meta.json`, `index.json`,
+//!                          `files/**` and `parked` reason (parked ones too). Never the bytecode
+//!                          cache, the boot watchdog's `boot.json`, `reconcile-*.json` or a
+//!                          `pending` marker: those are this device's own state (format 3)
 //! ```
 //!
-//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
-//! Attachments are part of backups (owner 2026-11-28, plan 2a Task 0): format 2 added
-//! `vfs/inbox`, and a format 1 archive is refused (no migration before release).
+//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported (so the
+//! parked edits' readable copies in `workspace/src-parked` are not: the generations that hold
+//! them are). Attachments are part of backups (owner 2026-11-28): format 2 added
+//! `vfs/inbox`; format 3 added the overlay generations. An older archive is
+//! refused (no migration before release).
+//!
+//! A restore replaces `js/overlay` as one directory, in the same swap as the others, so the
+//! generations and `active` arrive together or not at all; the restored `active` is kept as
+//! exported. Nothing is compared with the base here: the first start after the restore
+//! reconciles the active generation with the installed base when its commit or a base hash
+//! differs ([`crate::jsbuild::reconcile`]), which parks what no longer fits. A restored
+//! generation starts with no boot count, as `boot.json` is not restored.
 //!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
@@ -72,10 +91,12 @@ use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
 use crate::skills::MAX_RECORD_BYTES;
 
 /// The archive format this build writes and restores.
-pub const FORMAT: u64 = 2;
+pub const FORMAT: u64 = 3;
 const MANIFEST: &str = "manifest.json";
 const POLICY_DB: &str = "policy/policy.db";
 const SURFACES_DB: &str = "db/surfaces.db";
+/// The overlay generations' directory in the archive (and under the data directory).
+const OVERLAY_DIR: &str = "js/overlay";
 /// The VFS mounts that are exported.
 const VFS_EXPORTED: [&str; 3] = ["vfs/files", "vfs/extensions", "vfs/inbox"];
 /// How long a snapshot waits between tries while its database is busy.
@@ -161,6 +182,9 @@ pub enum ExportError {
     /// The archive's `harness.db` was last opened by a newer Pi Durable than this build's.
     #[error("the archive's data was saved by Pi Durable {0}, newer than this build's")]
     NewerDurable(String),
+    /// A generation of PiDroid's own code edits is over the overlay size caps, so it cannot be backed up whole.
+    #[error("generation {generation} of the code edits is over the size caps: {why}")]
+    OverlayTooLarge { generation: u64, why: String },
 }
 
 impl ExportError {
@@ -185,6 +209,9 @@ impl ExportError {
                  restore it."
                     .into()
             }
+            Self::OverlayTooLarge { .. } => "PiDroid could not make the backup: your edits to \
+                 PiDroid's own code are larger than a backup can hold."
+                .into(),
         }
     }
 }
@@ -336,6 +363,9 @@ fn write_archive(
     if let Some(durable) = crate::backup::current_stamp(&root.join("db")) {
         manifest["durable"] = Value::String(durable);
     }
+    // What the generations were made on, for a reader of the archive.
+    manifest["jsInterface"] = json!(pidroid_runtime::bundle::INTERFACE_VERSION);
+    manifest["baseCommit"] = json!(crate::ui::debug_info::GIT_COMMIT);
     let manifest = manifest.to_string();
     append(
         &mut tar,
@@ -362,6 +392,7 @@ fn write_archive(
             append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
         })?;
     }
+    append_overlay(&mut tar, root, &tar_err)?;
     // The user's instructions: replaced atomically, so the file read is one whole version. One
     // over the cap (changed outside PiDroid) is exported cut, as the agent sees it and as a
     // restore accepts it.
@@ -414,6 +445,75 @@ fn write_archive(
         files,
         bytes,
     })
+}
+
+/// Appends the overlay generations ([`OVERLAY_DIR`]): the layout version, `active`, and for each generation the files
+/// its store lists (never a `pending` marker, never the device's own `boot.json`, cache or reconcile records).
+/// Nothing is written when the device has no generation. A generation over the overlay caps refuses the export.
+fn append_overlay<W: Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    tar_err: &dyn Fn(io::Error) -> ExportError,
+) -> Result<(), ExportError> {
+    use crate::jsbuild::generations::{BackupError, GenerationStore};
+    let Some(store) = GenerationStore::peek(root) else {
+        return Ok(());
+    };
+    let set = store.for_backup().map_err(|e| match e {
+        BackupError::Io(e) => io_err(store.dir())(e),
+        BackupError::TooLarge { generation, why } => {
+            ExportError::OverlayTooLarge { generation, why }
+        }
+    })?;
+    if set.ids.is_empty() {
+        return Ok(());
+    }
+    let dir = store.dir();
+    let version = std::fs::read(dir.join("version")).map_err(io_err(dir))?;
+    for rel in ["js", OVERLAY_DIR] {
+        append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err)?;
+    }
+    let version_rel = format!("{OVERLAY_DIR}/version");
+    let len = version.len() as u64;
+    append(tar, &version_rel, Some((&version[..], len))).map_err(tar_err)?;
+    // `active` last among the layout files, as the store writes it; the archive is read whole either way.
+    for id in &set.ids {
+        let gen_rel = format!("{OVERLAY_DIR}/{id}");
+        append(tar, &gen_rel, None::<(&[u8], u64)>).map_err(tar_err)?;
+        walk(
+            &store.generation_dir(*id),
+            &gen_rel,
+            &mut |path, rel, is_dir| {
+                // Only the names the store owns: what a restore accepts (`check_entry`), so a leftover temp file of a
+                // crashed park (`parked.tmp`) or a `pending` marker never makes a backup that cannot be restored.
+                let own = match rel.strip_prefix(&gen_rel).and_then(|r| r.strip_prefix('/')) {
+                    Some("meta.json" | "index.json" | "parked" | "files") => true,
+                    Some(r) => r.starts_with("files/"),
+                    None => false,
+                };
+                if !own {
+                    return Ok(());
+                }
+                if is_dir {
+                    return append(tar, rel, None::<(&[u8], u64)>).map_err(tar_err);
+                }
+                let f = File::open(path).map_err(io_err(path))?;
+                let len = f.metadata().map_err(io_err(path))?.len();
+                append(tar, rel, Some((f, len))).map_err(tar_err)
+            },
+        )?;
+    }
+    if let Some(active) = set.active {
+        let bytes = active.to_string();
+        let len = bytes.len() as u64;
+        append(
+            tar,
+            &format!("{OVERLAY_DIR}/active"),
+            Some((bytes.as_bytes(), len)),
+        )
+        .map_err(tar_err)?;
+    }
+    Ok(())
 }
 
 /// The bytes to archive for the instructions file at `path`: `None` when it is absent, the
@@ -660,10 +760,16 @@ fn restore_inner(
         })
         .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
     drop(policy);
+    // The overlay directory is swapped like the others, so the live one must exist, with its `js/version`: a bare
+    // `js/overlay` would read as foreign JS data. This refuses JS data of another version (delete the data
+    // directory), as every start does.
+    crate::jsbuild::generations::GenerationStore::open(root)
+        .map_err(|e| ExportError::Io(e.to_string()))?;
     for rel in SWAPPED {
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
     }
+    // An overlay-less backup leaves an empty directory: the restore replaces this device's generations with none.
     // The restored `harness.db` keeps the exporting install's stamp, marked as restored: the
     // next start backs up nothing (the archive is the copy) and refuses nothing older
     // (crate::backup).
@@ -686,6 +792,7 @@ fn restore_inner(
     let mut moves = 0;
     let swapped = (|| -> io::Result<bool> {
         std::fs::create_dir_all(replaced.join("vfs"))?;
+        std::fs::create_dir_all(replaced.join("js"))?;
         for rel in SWAPPED {
             for (from, to) in [
                 (root.join(rel), replaced.join(rel)),
@@ -700,6 +807,7 @@ fn restore_inner(
         }
         sync_dir(root)?;
         sync_dir(&root.join("vfs"))?;
+        sync_dir(&root.join("js"))?;
         Ok(true)
     })();
     match swapped {
@@ -848,6 +956,10 @@ fn stage(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&staging.join(MCP_CONFIG))(e)),
     }
+    // And the overlay generations: untrusted input like the rest. Whether they fit this build's base is
+    // reconciliation's job at the next start.
+    crate::jsbuild::generations::GenerationStore::check_archived(staging)
+        .map_err(|e| corrupt(format!("{OVERLAY_DIR}: {e}")))?;
     // And the custom providers.
     match std::fs::read(staging.join(PROVIDERS_CONFIG)) {
         Ok(bytes) => crate::providers::custom::check_config(&bytes)
@@ -1017,6 +1129,18 @@ fn check_entry(
         ["config", "skills.json"] => !is_dir,
         ["config", "mcp.json"] => !is_dir,
         ["config", "providers.json"] => !is_dir,
+        ["js"] | ["js", "overlay"] => is_dir,
+        ["js", "overlay", "version" | "active"] => !is_dir,
+        ["js", "overlay", id, rest @ ..]
+            if id.parse::<u64>().is_ok_and(|n| n.to_string() == *id) =>
+        {
+            match rest {
+                [] | ["files"] => is_dir,
+                ["meta.json" | "index.json" | "parked"] => !is_dir,
+                ["files", ..] => true,
+                _ => false,
+            }
+        }
         _ => false,
     };
     if !allowed {
@@ -1033,6 +1157,21 @@ fn check_entry(
     }
     if rel == PROVIDERS_CONFIG && size > MAX_PROVIDERS_BYTES as u64 {
         return unsafe_("providers.json is over 256 KiB");
+    }
+    // The generations' own files are bounded by the overlay caps; the rest are small records.
+    if let ["js", "overlay", .., last] = parts.as_slice() {
+        let cap = match *last {
+            "version" | "active" => 32,
+            "parked" => 64 * 1024,
+            "meta.json" | "index.json" => 1024 * 1024,
+            _ if parts.get(3) == Some(&"files") && !is_dir => {
+                crate::jsbuild::overlay::MAX_FILE_BYTES as u64
+            }
+            _ => u64::MAX,
+        };
+        if !is_dir && size > cap {
+            return unsafe_("an overlay file over its size cap");
+        }
     }
     Ok((rel, is_dir))
 }

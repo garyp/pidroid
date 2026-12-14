@@ -1095,10 +1095,20 @@ async fn app_publishes_skills_and_test_hook_approves() {
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 
-/// The built-in skills the runtime bundles (`runtime-js/dist/skills.json`).
+/// The built-in skills the running build carries (`Derived::skills`, from the build's `describeDerived`), as
+/// `{name, description, location}`. Valid once an agent has started and set the build's facts.
 fn builtin_skills() -> Vec<Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/skills.json");
-    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    pidroid_core::jsbuild::derived::current()
+        .skills
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "description": s.description,
+                "location": format!("/resources/skills/{}/SKILL.md", s.name),
+            })
+        })
+        .collect()
 }
 
 /// A fixture as one `Chunk` per SSE event, then `End` ([`common::script`]).

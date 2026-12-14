@@ -1,20 +1,35 @@
 // Prints the bytes of each output of the bundle (the entry and each chunk, C24) and the bytes each provider-related
-// group adds to it, from esbuild's metafile (plan 2g Task 1):
-//   node scripts/bundle-size.mjs dist/agent.meta.json
+// group adds to it, from the CLI's dist/agent/modules.json (the report of each output's modules):
+//   node scripts/bundle-size.mjs dist/agent/modules.json
 // Groups, by input path: `openai` (node_modules/openai/), each other third-party package (`sdk:<name>`), each pi-ai
 // provider (`provider:<id>`, dist/providers/<id>*.js and its catalog data), each pi-ai API (`api:<api>`,
 // dist/api/<api>.js and its .lazy.js), and `other` for the rest. Bytes are `bytesInOutput`: what reaches the output,
-// not what esbuild parsed and tree-shook. An input shared by several providers (pi-ai's own utils, an SDK) counts once,
+// not what the bundler parsed and tree-shook. An input shared by several providers (pi-ai's own utils, an SDK) counts once,
 // in its own group, so a build with the required part (the `openai` SDK and `api:openai-completions`) measured against
 // one with the candidates on top gives each candidate's marginal bytes.
 import fs from "node:fs";
+import path from "node:path";
 
 const file = process.argv[2];
 if (!file) {
-  console.error("usage: node scripts/bundle-size.mjs <metafile>");
+  console.error("usage: node scripts/bundle-size.mjs <modules.json>");
   process.exit(2);
 }
-const meta = JSON.parse(fs.readFileSync(file, "utf8"));
+// modules.json: per output, its entry point and the bytes of each module in it; the rest of this script reads a metafile's shape.
+const report = JSON.parse(fs.readFileSync(file, "utf8"));
+const dir = path.dirname(file);
+const meta = {
+  outputs: Object.fromEntries(
+    Object.entries(report).map(([name, o]) => [
+      name,
+      {
+        bytes: fs.statSync(path.join(dir, name)).size,
+        entryPoint: o.entryPoint ?? undefined,
+        inputs: Object.fromEntries(Object.entries(o.modules).map(([p, bytesInOutput]) => [p, { bytesInOutput }])),
+      },
+    ]),
+  ),
+};
 
 /** The group of input path `p`. */
 export function groupOf(p) {

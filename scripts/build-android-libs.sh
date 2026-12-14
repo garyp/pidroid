@@ -7,7 +7,8 @@
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #
 # <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so,
-# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# <abi>/libpidroid_codemode.so and <abi>/libpidroid_runtime.so, and nothing else (a dependency's cdylib such as
+# liboxc_sourcemap-*.so, which cargo-ndk copies too, is removed); <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
 # no features (the device build). Both are --release builds.
 set -euo pipefail
@@ -27,10 +28,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-# The agent bundle (runtime-js/dist/agent/: the entry and the chunks its manifest.json lists) is embedded at compile
-# time in libpidroid_runtime.so, and, with test hooks only, in libpidroid_core.so too (`in-process-runtime`, Phase 4
-# Task 12: the device build's core runs the agent's runtime in the isolated RuntimeService and holds only the chunks'
-# names).
+# PiDroid's JavaScript ships as source, not as a bundle: `npm run build` writes runtime-js/dist/base (src, build-config.json
+# and the npm files the build reads), which libpidroid_core.so embeds as base.tar.gz. The phone builds it (Rolldown in the
+# converter, QuickJS in the runtime child) and caches the bytecode. No bytecode is embedded in any library; the one
+# prefilled cache entry below goes inside that archive (`base-cache/`), so a fresh install's first boot is a cache hit.
 cd "$ROOT/runtime-js"
 # scripts/test.sh exports PIDROID_JS_BUILT=1 after its own build, so each Gradle Rust task does not repeat it.
 # (A repeat is harmless anyway: build.mjs rewrites a file only when its content changed.)
@@ -41,6 +42,15 @@ if [ -z "${PIDROID_JS_BUILT:-}" ]; then
   npm run build
   npm run build:conformance
 fi
+
+# The prefilled cache: the same loading path as the phone's, run here on the host (Rolldown and QuickJS in
+# this process), written to runtime-js/dist/base-cache, which pidroid-core's build.rs packs into base.tar.gz. Before any
+# Android cargo step, so the core's build embeds it; the host binary is never packaged. The output is left untouched when
+# nothing changed, so a rebuild with no JS change does not rebuild the core.
+cd "$ROOT/core"
+cargo run --release -p pidroid-core --bin pidroid-prefill --features convert-child,in-process-runtime -- \
+  "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist"
+[ -f "$ROOT/runtime-js/dist/base-cache/version" ] || { echo "build-android-libs: the prefill wrote no base-cache" >&2; exit 1; }
 
 # Bindgen (rquickjs on Android) needs the NDK's libclang and an API-versioned target: NDK r30's
 # sys/cdefs.h refuses unversioned triples, and cargo-ndk 4.1.2 passes unversioned ones. The
@@ -87,3 +97,15 @@ env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-andro
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-runtime --lib --features jni
+# cargo-ndk copies every cdylib a build writes, and Rolldown's dependency oxc_sourcemap is one
+# (`liboxc_sourcemap-<hash>.so`, built by the converter's build above): it is no library of ours, and
+# the APK must not carry it (scripts/release-check.sh fails if it does). Keep the four, and libc++_shared.so if
+# cargo-ndk copied it (it does so only for a library that links the shared C++ runtime, which then needs it at load).
+for abi in "${ABI_LIST[@]}"; do
+  for f in "$OUT/$abi"/*; do
+    case "$(basename "$f")" in
+      libpidroid_core.so | libpidroid_convert.so | libpidroid_codemode.so | libpidroid_runtime.so | libc++_shared.so) ;;
+      *) echo "build-android-libs: dropping $f (not one of our libraries)"; rm -f "$f" ;;
+    esac
+  done
+done

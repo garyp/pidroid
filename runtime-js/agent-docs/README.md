@@ -4,7 +4,7 @@
 
 PiDroid is an AI assistant for Android, built on Pi Durable, a minimal, extensible agent harness.
 
-Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md), and reaches the user's [MCP servers](docs/mcp.md). The user can also keep [prompt templates](docs/prompt-templates.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
+Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md), and reaches the user's [MCP servers](docs/mcp.md). The user can also keep [prompt templates](docs/prompt-templates.md). You can change PiDroid's own code too: see [docs/own-code.md](docs/own-code.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
 
 The user talks to PiDroid in the app: Home shows surfaces they pinned, Inbox shows approvals and notices, and each conversation shows its turns with tool calls as rows and generated UI inline. Work keeps going while the app is in the background, and a turn that waits for the user (an approval) holds no process until they answer.
 
@@ -32,6 +32,8 @@ The user sets up model providers and their API keys in Settings → Providers, a
 PiDroid's extensions are TypeScript modules that call `defineExtension` from `@earendil-works/pi-durable`. Read [docs/extensions.md](docs/extensions.md) before writing one, and the package sources under `/resources/src/<package>/` for the exact API: each has its `README.md`, its `.d.ts` types and its compiled `.js`.
 
 To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card. To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise `version`, and call `propose_extension`. The card shows what changed (see [docs/extensions.md](docs/extensions.md)).
+
+To change PiDroid itself, call `edit_source`, edit the draft, and call `propose_source_change`; the user reviews a card, and the change applies when the agent is idle. `open_pull_request` sends the installed changes to git. See [docs/own-code.md](docs/own-code.md).
 
 ## License
 

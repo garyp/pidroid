@@ -4,7 +4,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const doc = fs.readFileSync("agent-docs/docs/extensions.md", "utf8");
-const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
+// The import map the build derives (`describeDerived().importMap`): the same one Rust serves.
+const { describeDerived } = await (async () => {
+  const { bundleNode } = await import("../build-plugin.mjs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { pathToFileURL } = await import("node:url");
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-docs-")), "derived.mjs");
+  await bundleNode({ contents: 'export { describeDerived } from "./src/derived.ts";\n', out, agent: true });
+  return import(pathToFileURL(out).href);
+})();
+const map = describeDerived().importMap;
 
 /** The "Available Imports" section, up to the next heading of its level. */
 function section(title) {
@@ -234,4 +244,30 @@ test("codemode_doc_names_providers", () => {
       assert.ok(!new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(line), `the key line names ${word}`);
     }
   }
+});
+
+// The own-code page is listed in the README, and the tools it names are real. The source of truth for
+// tool names is the registry the build derives (`describeDerived().builtins`, src/derived.ts), the same one Rust reads.
+test("own_code_doc_listed_and_names_real_tools", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("(docs/own-code.md)"), "README links docs/own-code.md");
+  const page = fs.readFileSync("agent-docs/docs/own-code.md", "utf8");
+  assert.ok(page.startsWith("# Editing PiDroid's own code\n"));
+  const tools = new Set(Object.values(describeDerived().builtins).flat());
+  const named = new Set([...page.matchAll(/`(edit_source|propose_source_change|open_pull_request)`/g)].map(m => m[1]));
+  assert.deepEqual([...named].sort(), ["edit_source", "open_pull_request", "propose_source_change"]);
+  for (const name of named) assert.ok(tools.has(name), `${name} is not a built-in tool`);
+  for (const text of [
+    "Applies when the agent is idle",
+    "/workspace/src-drafts/",
+    "/workspace/src-parked/<build commit>/",
+    "Settings → PiDroid's own code",
+    "Settings → Secrets",
+    "garyp/pidroid",
+    "cannot be turned on again from Settings",
+  ]) {
+    assert.ok(page.includes(text), text);
+  }
+  // The README tells the agent about the flow in the words the tools use.
+  for (const name of ["edit_source", "propose_source_change", "open_pull_request"]) assert.ok(readme.includes(`\`${name}\``), name);
 });

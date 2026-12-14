@@ -1,137 +1,151 @@
-// The `pidroid:*` modules (spec §7.2, §7.7): each built-in extension gets its own instance.
-// `pidroid:<m>` imported from `<root>/<ext>/**` resolves to a virtual module, one per (module, extension), whose
-// exports are `bind("<ext>")` of `src/pidroid/<m>.ts`. Importing one from anywhere else fails the build, naming the file.
+// The Node side of the build: calls to the `pidroid-bundle` CLI (core/bundle, Rolldown), the public-import check, and
+// the test helpers that import the built-ins in Node (`checkBuiltins`, `collectToolViews`). The bundling itself, the
+// `pidroid:*` modules, the Node shims, the codemode prelude plugin and the banned/required/prelude checks are Rust
+// (build-config.json holds their data).
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { promisify } from "node:util";
 import { isExtension } from "./src/extension-shape.js";
+import { toolViewProblems } from "./src/tool-views-check.js";
 
-/** The sources of the `pidroid:*` modules. */
-const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src", "pidroid");
+const run = promisify(execFile);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/** Each module's exports: the keys of what its `bind(ext)` returns (declared for `tsc` in src/pidroid/modules.d.ts). */
-export const PIDROID_MODULES = {
-  surface: ["ext", "update", "apply"],
-  device: ["ext", "share", "notify", "open", "calendar"],
-  html: ["ext", "toText"],
-};
+/** build-config.json: the data the Rust build and this file share. */
+export const BUILD_CONFIG = JSON.parse(fs.readFileSync(path.join(HERE, "build-config.json"), "utf8"));
+/** Each `pidroid:*` module's exports (declared for `tsc` in src/pidroid/modules.d.ts). */
+export const PIDROID_MODULES = BUILD_CONFIG.pidroidModules;
+/** The built-ins built as an installed extension would be (`import`s only the import map). */
+export const PUBLIC_BUILTINS = BUILD_CONFIG.publicBuiltins;
 
-/** `^[a-z0-9-]{1,64}$`: the extension names (directory names under a root). */
-const EXT_NAME = /^[a-z0-9-]{1,64}$/;
+let binary;
+/**
+ * The `pidroid-bundle` binary, built (release, feature `build`) on first use in this process. `cargo build` is a no-op
+ * when it is current; `PIDROID_BUNDLE_BIN` names a ready binary instead (CI, or a build already run).
+ */
+export async function bundlerBinary() {
+  if (process.env.PIDROID_BUNDLE_BIN) return process.env.PIDROID_BUNDLE_BIN;
+  binary ??= (async () => {
+    const manifest = path.join(HERE, "..", "core", "Cargo.toml");
+    const args = ["build", "-q", "-p", "pidroid-bundle", "--features", "build", "--release", "--manifest-path", manifest];
+    try {
+      await run("cargo", args, { maxBuffer: 1 << 26 });
+    } catch (e) {
+      throw new Error(`cargo ${args.join(" ")} failed:\n${e.stderr ?? e.message}`);
+    }
+    const { stdout } = await run("cargo", ["metadata", "--no-deps", "--format-version", "1", "--manifest-path", manifest], { maxBuffer: 1 << 26 });
+    return path.join(JSON.parse(stdout).target_directory, "release", "pidroid-bundle");
+  })();
+  return binary;
+}
 
-/** The extension `importer` belongs to: the first directory under one of `roots`, or `undefined`. */
-function extensionOf(importer, roots) {
-  if (!path.isAbsolute(importer)) return undefined;
-  for (const root of roots) {
-    const rel = path.relative(root, importer);
-    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-    const parts = rel.split(path.sep);
-    // A file directly in the root belongs to no extension.
-    if (parts.length < 2) continue;
-    return EXT_NAME.test(parts[0]) ? parts[0] : undefined;
+/** Runs the CLI with `args`; a failure throws an Error whose message is the CLI's own. */
+export async function runBundler(args) {
+  const bin = await bundlerBinary();
+  try {
+    await run(bin, args, { maxBuffer: 1 << 26 });
+  } catch (e) {
+    const text = String(e.stderr ?? e.message).trim().replace(/^pidroid-bundle: /, "");
+    throw new Error(text);
   }
-  return undefined;
 }
 
 /**
- * The esbuild plugin. `roots` are the directories whose subdirectories are built-in extensions (relative to the
- * working directory, or absolute); `build.mjs` passes `["src/builtins"]`.
+ * A copy of `root`'s build inputs in a temp dir (`node_modules` and `dist` are links), with each directory under `overlay`
+ * added as a built-in, `src/builtins/<name>/` (test fixtures: the real built-ins stay). The caller removes the directory.
  */
-export function pidroidModules({ roots }) {
-  const absRoots = roots.map(r => path.resolve(r));
-  return {
-    name: "pidroid-modules",
-    setup(build) {
-      build.onResolve({ filter: /^pidroid:/ }, args => {
-        const module = args.path.slice("pidroid:".length);
-        const where = args.importer || "(entry point)";
-        if (!Object.hasOwn(PIDROID_MODULES, module)) {
-          return { errors: [{ text: `unknown module ${args.path}, imported from ${where}` }] };
-        }
-        const ext = extensionOf(args.importer, absRoots);
-        if (ext === undefined) {
-          return {
-            errors: [
-              {
-                text:
-                  `${args.path} imported from ${where}: only a built-in extension ` +
-                  `(a file under ${roots.map(r => `${r}/<ext>/`).join(" or ")}) may import pidroid:* modules`,
-              },
-            ],
-          };
-        }
-        return { path: `${args.path}@${ext}`, namespace: "pidroid-virtual", pluginData: { ext, module } };
-      });
-      build.onLoad({ filter: /.*/, namespace: "pidroid-virtual" }, args => {
-        const { ext, module } = args.pluginData;
-        const source = path.join(PIDROID_DIR, `${module}.ts`);
-        return {
-          contents:
-            `import { bind } from ${JSON.stringify(source)};\n` +
-            `export const { ${PIDROID_MODULES[module].join(", ")} } = bind(${JSON.stringify(ext)});\n`,
-          loader: "ts",
-          resolveDir: PIDROID_DIR,
-        };
-      });
-    },
-  };
+function treeWithOverlay(root, overlay) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tree-"));
+  for (const link of ["node_modules", "dist"]) fs.symlinkSync(path.resolve(root, link), path.join(dir, link), "dir");
+  fs.copyFileSync(path.join(root, "build-config.json"), path.join(dir, "build-config.json"));
+  fs.cpSync(path.join(root, "src"), path.join(dir, "src"), { recursive: true });
+  fs.cpSync(overlay, path.join(dir, "src", "builtins"), { recursive: true });
+  return dir;
 }
 
 /**
- * The built-in tool extensions built exactly as an installed extension would be (plan 2c, owner answer 1): each may
- * import only the import map (`virtual` specs and `pidroid:*`) and its own files, so a copy of it installed through the
- * ordinary path works the same. The "core-only by design" built-ins (plan 2c Audit) are not listed.
+ * Bundles one ESM file with the CLI (`pidroid-bundle node`) and returns its path. The entry is `entry` (a tree path:
+ * `src/...`) or `contents`, the text of a module at the tree root, so `"./src/x.ts"` in it is `src/x.ts`. `out`
+ * defaults to a new temp file. With `agent`, built as the agent is (neutral, shims, checks, one
+ * file; `nodeExternal` leaves `node:*` imports for Node to resolve when the result is imported; `unchecked` skips the
+ * prelude and banned checks, for a bundle that holds the codemode sandbox on purpose); with `publicCheck`, `entry`'s imports are policed as an installed extension's. `builtins` is a directory
+ * whose subdirectories are laid over `src/builtins` (the fixtures). Throws the CLI's message on failure.
  */
-export const PUBLIC_BUILTINS = ["web-fetch"];
+export async function bundleNode({ entry, contents, out, root = HERE, agent = false, nodeExternal = false, unchecked = false, publicCheck = false, overlay }) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-bundle-"));
+  let tree;
+  try {
+    const args = ["node", root, entry ?? "bundle-entry.ts", out ?? path.join(tmp, "out.mjs")];
+    if (overlay !== undefined) {
+      tree = treeWithOverlay(root, overlay);
+      args[1] = tree;
+    }
+    if (contents !== undefined) {
+      const src = path.join(tmp, "entry.txt");
+      fs.writeFileSync(src, contents);
+      args.push("--source", src);
+    }
+    if (agent) args.push("--agent");
+    if (nodeExternal) args.push("--node-external");
+    if (unchecked) args.push("--no-checks");
+    if (publicCheck) args.push("--public");
+    await runBundler(args);
+    if (out === undefined) {
+      // The caller imports it later: leave it where it is, in a directory of its own.
+      return args[3];
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return out;
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    throw e;
+  } finally {
+    if (tree) fs.rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+/** `bundleNode`, then imports the result. */
+export async function bundleAndImport(options) {
+  const file = await bundleNode(options);
+  return import(pathToFileURL(file).href);
+}
 
 /**
- * Fails, naming each import, unless every module of the extension in `dir` imports only `virtualSpecs`, the
- * `pidroid:*` modules and files under `dir`, as the loader of installed extensions allows (`import type` is erased, so
- * it is not checked). Bundles `dir/index.ts` with esbuild for that; nothing is written.
+ * Fails, naming each import, unless every module of the extension in `dir` (a tree path, `src/builtins/<name>`)
+ * imports only the import map (build-config.json `virtualSpecs`, the `pidroid:*` modules) and files under `dir`, as
+ * the loader of installed extensions allows (`import type` is erased, so it is not checked). The Rust build does the
+ * check (`pidroid-bundle node --public`); nothing is kept.
  */
-export async function checkPublicImports(dir, virtualSpecs) {
-  const absDir = path.resolve(dir);
-  const allowed = new Set([...virtualSpecs, ...Object.keys(PIDROID_MODULES).map(m => `pidroid:${m}`)]);
-  const bad = [];
-  await build({
-    entryPoints: [path.join(absDir, "index.ts")],
-    bundle: true,
-    write: false,
-    format: "esm",
-    platform: "neutral",
-    logLevel: "silent",
-    plugins: [
-      {
-        name: "public-imports",
-        setup(b) {
-          b.onResolve({ filter: /.*/ }, async args => {
-            if (args.kind === "entry-point") return undefined;
-            const from = path.relative(absDir, args.importer);
-            if (allowed.has(args.path)) return { path: args.path, external: true };
-            if (args.path.startsWith(".")) {
-              const target = path.resolve(args.resolveDir, args.path);
-              const rel = path.relative(absDir, target);
-              if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) return undefined;
-            }
-            bad.push(`${path.basename(absDir)}/${from} imports ${args.path}`);
-            return { path: args.path, external: true };
-          });
-        },
-      },
-    ],
-  });
-  if (bad.length > 0) {
-    throw new Error(`a built-in built as an installed extension imports outside the import map:\n${bad.join("\n")}`);
+export async function checkPublicImports(dir) {
+  const abs = path.resolve(dir);
+  const inTree = path.relative(path.join(HERE, "src"), abs);
+  const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-public-")), "out.mjs");
+  let overlay;
+  try {
+    if (!inTree.startsWith("..") && !path.isAbsolute(inTree)) {
+      await runBundler(["node", HERE, `src/${inTree.split(path.sep).join("/")}/index.ts`, out, "--public"]);
+    } else {
+      // A directory outside the tree (a copy of a built-in): laid over src/builtins, as the extension it would be.
+      overlay = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-overlay-"));
+      fs.cpSync(abs, path.join(overlay, path.basename(abs)), { recursive: true });
+      await bundleNode({ entry: `src/builtins/${path.basename(abs)}/index.ts`, out, overlay, publicCheck: true });
+    }
+  } finally {
+    fs.rmSync(path.dirname(out), { recursive: true, force: true });
+    if (overlay) fs.rmSync(overlay, { recursive: true, force: true });
   }
 }
 
 /**
  * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
- * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node and imports them to read the
- * last; their module code must run without the host (it does: tools are only defined at load). Resolves with each
- * built-in's tool names, `{ "<name>": ["<tool>", …] }`, for `dist/builtins.json`.
+ * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node (the CLI) and imports them to
+ * read the last; their module code must run without the host (it does: tools are only defined at load). Resolves
+ * with each built-in's tool names, `{ "<name>": ["<tool>", …] }`. The build does not call it
+ * (`describeDerived().builtins` is that list, computed at boot): tests use it as the reference. `root` is
+ * `src/builtins` or another directory laid out the same (the tests' fixtures).
  */
 export async function checkBuiltins(root) {
   const absRoot = path.resolve(root);
@@ -148,28 +162,11 @@ export async function checkBuiltins(root) {
     if (pkg?.name !== dir) errors.push(`built-in ${dir}: package.json name is ${JSON.stringify(pkg?.name)}, not "${dir}"`);
     if (typeof pkg?.version !== "string") errors.push(`built-in ${dir}: package.json has no version`);
   }
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-builtins-"));
+  const real = absRoot === path.join(HERE, "src", "builtins");
+  const contents = dirs.map((d, i) => `export * as m${i} from "./src/builtins/${d}/index.ts";\n`).join("");
+  const file = await bundleNode({ contents, ...(real ? {} : { overlay: absRoot }) });
   try {
-    const out = path.join(tmp, "builtins.mjs");
-    await build({
-      stdin: {
-        contents: dirs.map((d, i) => `export * as m${i} from ${JSON.stringify(path.join(absRoot, d, "index.ts"))};\n`).join(""),
-        resolveDir: absRoot,
-        sourcefile: "builtins-check.ts",
-        loader: "ts",
-      },
-      outfile: out,
-      bundle: true,
-      format: "esm",
-      platform: "node",
-      // A package's `node` export may be CommonJS that requires Node built-ins (`yaml` 2.9.1, which the `skills`
-      // built-in imports, `dist/index.js` requires `process`); an ESM bundle needs a `require` for that. The agent
-      // bundle is unaffected: it is built for `neutral` and takes `yaml`'s ESM `default` export (`browser/index.js`).
-      banner: { js: 'import { createRequire as __pidroidCreateRequire } from "node:module"; const require = __pidroidCreateRequire(import.meta.url);' },
-      logLevel: "silent",
-      plugins: [pidroidModules({ roots: [absRoot] })],
-    });
-    const m = await import(pathToFileURL(out).href);
+    const m = await import(pathToFileURL(file).href);
     dirs.forEach((dir, i) => {
       const exts = Object.values(m[`m${i}`]).filter(isExtension);
       const names = exts.map(e => e.name);
@@ -180,7 +177,7 @@ export async function checkBuiltins(root) {
       }
     });
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
   }
   if (errors.length > 0) throw new Error(`built-in names disagree:\n${errors.join("\n")}`);
   return tools;
@@ -188,7 +185,8 @@ export async function checkBuiltins(root) {
 
 /**
  * The tool views the built-ins under `root` declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
- * `{ "<ext>@<ver>": { "<tool>": view } }`, for `dist/tool-views.json`. A view with `components` is checked as a
+ * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper: Rust derives the views at boot, and the catalog check runs
+ * in the smoke step (`src/smoke.ts`, the same `toolViewProblems`). A view with `components` is checked as a
  * renderer holding `catalog` would check a surface made of them (`validatePayload` from `@a2ui/agent`, passed in by the
  * caller, which bundles it); the first that fails throws, naming its extension and tool. Rust checks the rest of each
  * view (icon, summary placeholders, shape and size) in a test.
@@ -204,17 +202,9 @@ export function collectToolViews(root, catalog, validatePayload) {
     const views = pkg.pidroid?.toolViews;
     if (views === undefined) continue;
     const key = `${pkg.name}@${pkg.version}`;
-    for (const [tool, view] of Object.entries(views)) {
-      if (view.components === undefined) continue;
-      try {
-        validatePayload(
-          [catalog],
-          [{ version: "1.0", createSurface: { surfaceId: "tool-view", catalogId: catalog.id, components: view.components } }],
-        );
-      } catch (e) {
-        throw new Error(`${key} tool ${tool}: invalid view components: ${e.message}`);
-      }
-    }
+    // The smoke suite's check (src/tool-views-check.js), so the two cannot drift.
+    const problems = toolViewProblems({ [key]: views }, catalog, validatePayload);
+    if (problems.length > 0) throw new Error(problems[0]);
     out[key] = views;
   }
   return out;

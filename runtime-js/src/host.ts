@@ -7,10 +7,21 @@
 // not a hard boundary until the Phase 4 process split; Rust still authorizes every host call.
 import { decode, encode } from "./boundary.ts";
 
-type HostTable = Record<string, (json: string, bufs: Uint8Array[]) => Promise<[string, Uint8Array[]]>>;
+export type HostTable = Record<string, (json: string, bufs: Uint8Array[]) => Promise<[string, Uint8Array[]]>>;
 
-const HOST = (globalThis as { __host?: HostTable }).__host;
+let HOST = (globalThis as { __host?: HostTable }).__host;
 delete (globalThis as { __host?: HostTable }).__host;
+
+/**
+ * The smoke suite's seam (`src/smoke.ts`, in a sandbox runtime that has no host functions): replaces the table this
+ * module calls and returns the one it had, so the suite can run the bundle's own `hostCall` against a recording host
+ * and put the table back. Only code inside the bundle can reach it; Rust still authorizes every real host call.
+ */
+export function swapHost(table: HostTable | undefined): HostTable | undefined {
+  const before = HOST;
+  HOST = table;
+  return before;
+}
 
 export async function hostCall<T>(name: string, args: unknown): Promise<T> {
   const fn = HOST?.[name];

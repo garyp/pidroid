@@ -20,6 +20,11 @@ default = []
 # bundle's bytes), for running the agent runtime in process (`runtime::QuickJsFactory`). Only
 # `test-hooks` turns it on: tests and the debug build may still run the runtime in process.
 in-process-runtime = ["pidroid-runtime/engine"]
+# The converter's child process below, and pidroid-convert with it. Off in the Android builds (and so in
+# libpidroid_core.so): pidroid-convert enables Rolldown (`pidroid-bundle/build`), and a package that has it in
+# its graph builds that for its library too (cargo's features are per package, not per target). The CLI and this
+# package's own tests (the dev-dependency on itself below) turn it on.
+convert-child = ["dep:pidroid-convert"]
 # Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
 # C25), which the debug JNI starts. A release build links neither.
 test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runtime"]
@@ -30,6 +35,17 @@ test-hooks = ["dep:test-support", "pidroid-runtime/test-hooks", "in-process-runt
 [[bin]]
 name = "pidroid-convert"
 path = "src/bin/pidroid-convert.rs"
+required-features = ["convert-child"]
+test = false
+doc = false
+
+# The host tool that prefills the base archive's bytecode cache (`jsbuild::prefill`). It builds the
+# base with Rolldown and compiles it with the engine, as the phone does, so it needs both features. Not in any Android
+# library: the device builds turn neither on.
+[[bin]]
+name = "pidroid-prefill"
+path = "src/bin/pidroid-prefill.rs"
+required-features = ["convert-child", "in-process-runtime"]
 test = false
 doc = false
 
@@ -37,6 +53,8 @@ doc = false
 # The JS runtime, its shims, the boundary encoding and the agent bundle (Phase 4 Task 3), re-exported
 # as `runtime`, `shims`, `boundary` and in `agent`. It never depends on this crate.
 pidroid-runtime = { path = "../runtime", default-features = false }
+# The source tree type only (no `build` feature: Rolldown stays in libpidroid_convert.so).
+pidroid-bundle = { path = "../bundle" }
 tokio = { workspace = true }
 futures = { workspace = true }
 thiserror = { workspace = true }
@@ -62,7 +80,7 @@ globset = { workspace = true }
 # the only user of pidroid-convert) or Android's isolated service; the library itself uses only
 # the wire format, so libpidroid_core.so never contains html2text or an image decoder.
 pidroid-convert-wire = { path = "../convert-wire" }
-pidroid-convert = { path = "../convert" }
+pidroid-convert = { path = "../convert", optional = true }
 # Codemode scripts run in a child process per script (plan 2c Task 1b: the `pidroid-codemode`
 # binary, or Android's isolated CodemodeService); the library links only the crate's frames and
 # message types, never its VM (scripts/test.sh checks libpidroid_core.so).
@@ -110,12 +128,17 @@ serde_json = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
 sha2 = { workspace = true }
+# The Rolldown version the base manifest records (no `build` feature).
+pidroid-bundle = { path = "../bundle" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
 android_logger = { workspace = true }
 
 [dev-dependencies]
+# This package's tests start the converter's child process: the self-dependency turns on `convert-child` for
+# `cargo test` and nextest only, never for a build of the library.
+pidroid-core = { path = ".", features = ["convert-child"] }
 test-support = { path = "../test-support" }
 # Runs transpiled extension code in a bare QuickJS (tests/ext_transpile.rs).
 rquickjs = { workspace = true }
@@ -447,6 +470,10 @@ name = "ext_edit"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "source_edit"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "templates"
 required-features = ["test-hooks"]
 
@@ -512,4 +539,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "device_decl"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "interface_pin"
 required-features = ["test-hooks"]

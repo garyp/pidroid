@@ -1,10 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 
-// The agent bundle (C24): an entry and the chunks esbuild splits off, listed by dist/agent/manifest.json.
+// The agent bundle (C24): an entry and the chunks the build splits off, listed by dist/agent/manifest.json. The CLI
+// (core/bundle) also writes dist/agent/modules.json, a metafile's role: per output, its static and `import()` imports, the
+// module it is the entry of, and the bytes each module has in it (a tree-shaken module has none).
 const DIR = "dist/agent";
 const manifest = () => JSON.parse(fs.readFileSync(`${DIR}/manifest.json`, "utf8"));
+const modulesReport = () => JSON.parse(fs.readFileSync(`${DIR}/modules.json`, "utf8"));
+/** Tree paths of the modules with bytes in some output. */
+const inOutputs = () => Object.values(modulesReport()).flatMap(o => Object.keys(o.modules));
 /** Every output file of the agent bundle, entry first, by manifest name. */
 const outputs = () => {
   const m = manifest();
@@ -12,10 +18,19 @@ const outputs = () => {
 };
 
 test("bundle is self-contained and Node-free", () => {
-  const meta = JSON.parse(fs.readFileSync("dist/agent.meta.json", "utf8"));
-  const inputs = Object.keys(meta.inputs);
-  const externals = Object.values(meta.outputs).flatMap(o => o.imports).filter(i => i.external);
-  assert.deepEqual(externals, [], "no external (unbundled) imports");
+  const names = new Set([manifest().entry, ...manifest().chunks]);
+  const report = modulesReport();
+  assert.deepEqual(Object.keys(report).sort(), [...names].sort(), "the report lists every output");
+  // Every import of an output is another output (a relative path), never a bare or `node:` specifier.
+  const specifiers = [];
+  for (const { name, src } of outputs()) {
+    // The top-level static imports (the build puts each at a line start; a `from "x"` in a string or a comment is not one).
+    for (const m of src.matchAll(/^import\b[^\n]*?\bfrom\s*"([^"]+)";$|^import\s*"([^"]+)";$/gm)) specifiers.push([name, m[1] ?? m[2]]);
+  }
+  assert.ok(specifiers.length > 0, "the scan sees imports");
+  assert.deepEqual(specifiers.filter(([, s]) => !s.startsWith("./")), [], "no external (unbundled) imports");
+  for (const [from, s] of specifiers) assert.ok(names.has(s.slice(2)) || names.has(`chunks/${s.slice(2)}`) || names.has(path.posix.normalize(path.posix.join(path.posix.dirname(from), s))), `${from} imports ${s}, which is not an output`);
+  const inputs = inOutputs();
   assert.ok(!inputs.some(p => /^node:|^(fs|path|os|crypto|child_process|http|https|net|stream|url|util|zlib|buffer|events)$/.test(p)), "no Node built-ins reached as inputs");
   for (const { name, src } of outputs()) {
     assert.ok(!/\brequire\(/.test(src), name);
@@ -24,7 +39,7 @@ test("bundle is self-contained and Node-free", () => {
   }
   assert.match(fs.readFileSync(`${DIR}/agent.mjs`, "utf8"), /export\s*\{[^}]*\bboot\b/);
   for (const pkg of ["@earendil-works/pi-durable", "@earendil-works/pi-ai", "@earendil-works/chord", "@a2ui/agent"]) {
-    const bytes = Object.values(meta.outputs).flatMap(o => Object.entries(o.inputs)).filter(([p]) => p.includes(`node_modules/${pkg}/`)).reduce((n, [, i]) => n + i.bytesInOutput, 0);
+    const bytes = Object.values(modulesReport()).flatMap(o => Object.entries(o.modules)).filter(([p]) => p.includes(`node_modules/${pkg}/`)).reduce((n, [, b]) => n + b, 0);
     assert.ok(bytes > 0, `${pkg} is in the bundle`);
   }
 });
@@ -36,8 +51,9 @@ test("pi_packages_are_1_8_0", () => {
     const v = JSON.parse(fs.readFileSync(`node_modules/@earendil-works/${p}/package.json`, "utf8")).version;
     assert.equal(v, "1.8.0", `${p} installed version`);
   }
-  const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
-  assert.match(map.stamp, /@earendil-works\/pi-durable@1\.8\.0/);
+  // The API stamp starts with the stamped packages' versions (Rust adds them to the import map's hash).
+  const config = JSON.parse(fs.readFileSync("build-config.json", "utf8"));
+  assert.ok(config.stampedPackages.includes("@earendil-works/pi-durable"));
 });
 
 /**
@@ -50,11 +66,7 @@ test("bundle_holds_every_shipped_factory", () => {
   const size = name => fs.statSync(`${DIR}/${name}`).size;
   const total = files.reduce((n, f) => n + size(f.name), 0);
   console.log(`${DIR}: ${total} bytes in ${files.length} files (entry ${size("agent.mjs")})`);
-  const meta = JSON.parse(fs.readFileSync("dist/agent.meta.json", "utf8"));
-  const inOutput = Object.values(meta.outputs)
-    .flatMap(o => Object.entries(o.inputs))
-    .filter(([, i]) => i.bytesInOutput > 0)
-    .map(([p]) => p.replaceAll("\\", "/"));
+  const inOutput = inOutputs();
   const table = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
   const generated = fs.readFileSync("src/providers.generated.ts", "utf8");
   const modules = [...generated.matchAll(/^import \{ \w+ \} from "@earendil-works\/pi-ai\/providers\/([\w-]+)";$/gm)].map(m => m[1]);
@@ -90,22 +102,20 @@ const API_SDKS = {
  * both API chunks import.
  */
 test("chunks_split_per_api", () => {
-  const meta = JSON.parse(fs.readFileSync("dist/agent.meta.json", "utf8"));
+  const report = modulesReport();
   const m = manifest();
-  const name = out => out.replaceAll("\\", "/").slice(`${DIR}/`.length);
-  assert.deepEqual(Object.keys(meta.outputs).map(name).sort(), [m.entry, ...m.chunks].sort(), "the manifest lists every output");
+  assert.deepEqual(Object.keys(report).sort(), [m.entry, ...m.chunks].sort(), "the manifest lists every output");
   assert.equal(m.entry, "agent.mjs");
-  for (const c of m.chunks) assert.match(c, /^chunks\/[\w-]+-[A-Z0-9]{8}\.mjs$/, "a hashed chunk name");
-  const byName = Object.fromEntries(Object.entries(meta.outputs).map(([k, o]) => [name(k), o]));
+  // Rolldown's chunk names: `chunks/<name>-<hash>.mjs`, the hash 8 base-36 characters.
+  for (const c of m.chunks) assert.match(c, /^chunks\/[\w-]+-[0-9a-z]{8}\.mjs$/, "a hashed chunk name");
   // The outputs loaded at boot: the entry and, transitively, its static imports.
   const boot = new Set([m.entry]);
   for (const todo = [m.entry]; todo.length > 0; ) {
-    for (const i of byName[todo.pop()].imports.filter(i => i.kind === "import-statement")) {
-      const n = name(i.path);
+    for (const n of report[todo.pop()].imports) {
       if (!boot.has(n)) boot.add(n), todo.push(n);
     }
   }
-  const holding = pred => Object.entries(byName).filter(([, o]) => Object.entries(o.inputs).some(([p, i]) => i.bytesInOutput > 0 && pred(p.replaceAll("\\", "/")))).map(([n]) => n);
+  const holding = pred => Object.entries(report).filter(([, o]) => Object.keys(o.modules).some(pred)).map(([n]) => n);
   const table = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
   const apis = [...new Set(table.flatMap(r => r.apis))];
   assert.ok(apis.length > 0, "at least one shipped API");
@@ -115,7 +125,7 @@ test("chunks_split_per_api", () => {
     const own = holding(p => p.endsWith(file));
     assert.equal(own.length, 1, `${api}: in one output (${own})`);
     assert.ok(m.chunks.includes(own[0]), `${api}: in a chunk, not the entry`);
-    assert.ok(byName[own[0]].entryPoint?.endsWith(file), `${api}: its own chunk (${own[0]})`);
+    assert.ok(report[own[0]].entryPoint?.endsWith(file), `${api}: its own chunk (${own[0]})`);
     assert.ok(!boot.has(own[0]), `${api}: not loaded at boot`);
     const sdk = API_SDKS[api];
     if (sdk === null) continue;

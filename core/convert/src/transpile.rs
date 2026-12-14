@@ -4,12 +4,12 @@
 //! depth limit, so a deep enough file overflows any stack and aborts the process, and the
 //! memory a deep file takes stays outside the app.
 //!
-//! [`transpile`] follows oxc's own example (`oxc_transformer/examples/transformer.rs`, 0.158.0):
+//! [`transpile`] follows oxc's own example (`oxc_transformer/examples/transformer.rs`, 0.162.0):
 //! `Parser` → `SemanticBuilder::build` → `Transformer::build_with_scoping` → `Codegen`, with
 //! `TransformOptions::from_target("esnext")`, which lowers no syntax: only the TypeScript is
 //! stripped. QuickJS then runs the output as an ES module.
 //!
-//! Stack: measured on the deepest input a 512 KiB file can hold, release builds needed up to
+//! Stack: measured on oxc 0.158 (not re-measured on 0.162, which Rolldown 1.5.0 pulls in), on the deepest input a 512 KiB file can hold, release builds needed up to
 //! 512 MiB (524,288 unclosed `(`, `[` or `{`) and at most 256 MiB for chains (`!!!…x`,
 //! `1+1+…`, `x=x=…`, `a.b.b…`, `` `${`${… ``, `A<A<…>>`, `x?1:…`); real code needs a few
 //! hundred KiB. [`STACK_BYTES`] serves real code with a wide margin; deeper files crash this

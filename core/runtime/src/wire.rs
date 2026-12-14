@@ -251,10 +251,9 @@ pub fn read_message<M: Payload + DeserializeOwned>(
 pub enum WireModule {
     /// ES module source.
     Source(String),
-    /// The embedded bytecode of the agent bundle's chunk `name` ([`crate::bundle::BUNDLE_CHUNKS`]):
-    /// the bytes never cross the pipe, and the child refuses a name with no chunk. QuickJS does
-    /// not verify bytecode, and the runtime admits a chunk's bytecode only under its own name,
-    /// so no other bytecode could load anyway.
+    /// The bytecode of module `name`, which the core loaded into the child under that name
+    /// ([`RuntimeCore::LoadBytecode`]); the bytes do not cross again. The child refuses a name it
+    /// holds nothing under. QuickJS then reads it only if it was compiled under `name`.
     Bytecode { name: String },
 }
 
@@ -270,12 +269,15 @@ pub enum WireSandboxError {
 /// Core to child (sandbox protocol).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SandboxCore {
-    /// Once, first. `args_json` is the payload; the arguments' buffers follow it.
+    /// Once, first. `args_json` is the payload; the `arg_bufs` arguments' buffers follow it. With
+    /// `bundle` (the chunks' names, in order) the agent bundle's bytecode follows them: the
+    /// entry's, then each chunk's, one buffer each.
     Job {
         module: String,
         export: String,
         args_json: String,
-        load_bundle: bool,
+        arg_bufs: u32,
+        bundle: Option<Vec<String>>,
         heap_bytes: u64,
         cpu_slice_ms: u64,
         trusted_load_ms: u64,
@@ -380,6 +382,22 @@ impl Payload for SandboxChild {
 /// ([`MAX_CALL_BYTES`], [`MAX_CALL_BUFS`]); the text gets the same byte cap.
 pub const MAX_MESSAGE_JSON_BYTES: usize = MAX_CALL_BYTES;
 
+/// Most bytes of one compile exchange's body in either direction
+/// ([`RuntimeCore::CompileBundle`]'s sources, its reply's bytecode): the sum of the buffers. The
+/// base measures 7,628,417 bytes of source in (33 modules) and 4,439,719 bytes of bytecode out
+/// (printed by
+/// `compile_frame_cap_fits_the_base`), so this is about 3 times the larger. It is also what the
+/// core accepts from a child: a reply over it is a breach. A message this size crosses as several
+/// frames ([`write_runtime`]); it stays under `boundary.rs`'s [`MAX_CALL_BYTES`].
+pub const MAX_COMPILE_FRAME_BYTES: usize = 24 << 20;
+const _: () = assert!(MAX_COMPILE_FRAME_BYTES <= MAX_CALL_BYTES);
+/// Most modules (the entry and the chunks) in one compile exchange, either direction. The base has
+/// about 40 chunks; the reply's buffers and names count the same.
+pub const MAX_COMPILE_MODULES: usize = 256;
+const _: () = assert!(MAX_COMPILE_MODULES < MAX_CALL_BUFS);
+/// Most bytes of one module name in a compile exchange (a manifest name is `chunks/<file>.mjs`).
+pub const MAX_COMPILE_NAME_BYTES: usize = 256;
+
 /// [`crate::runtime::RuntimeError`] as the child reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireRuntimeError {
@@ -411,13 +429,23 @@ pub enum RuntimeCore {
         source: String,
         bundled: bool,
     },
-    /// [`crate::runtime::AgentRuntime::load_bytecode`]: only the name crosses; the child loads
-    /// its own embedded bytecode of that name or refuses.
+    /// [`crate::runtime::AgentRuntime::load_bytecode`]. The bytecode is the frame's message
+    /// (its one buffer, the text empty); `name` is the module it is loaded as. The child
+    /// evaluates `agent` and keeps any other name's bytes for the imports that name it. A message
+    /// without its one buffer is refused.
     LoadBytecode {
         id: u64,
         name: String,
         bundled: bool,
     },
+    /// [`crate::runtime::AgentRuntime::compile_bundle`]: the frame's message holds the module
+    /// names (the text, a JSON array of strings, the manifest's chunks in order) and, as its
+    /// buffers, the entry's source then each chunk's, UTF-8, in that order. The child answers with
+    /// `CallReply` whose message holds the names (`agent` first, then those it was sent) as its
+    /// text and each module's bytecode as a buffer in the same order. Both directions stay within
+    /// [`MAX_COMPILE_FRAME_BYTES`] and [`MAX_COMPILE_MODULES`]. `bundled`: the compile's wall is
+    /// a trusted load's.
+    CompileBundle { id: u64, bundled: bool },
     /// [`crate::runtime::AgentRuntime::call`]; the arguments are the frame's message.
     Call {
         id: u64,
@@ -444,14 +472,11 @@ pub enum RuntimeCore {
 /// `Load`) share one sequence, each larger than the last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeChild {
-    /// The answer to `Start` when the engine is up: the Pi Durable version and the bundle digest
-    /// the child was built with ([`crate::bundle::DURABLE_VERSION`],
-    /// [`crate::bundle::BUNDLE_SHA256`]). The core compares both with its own and refuses to start
-    /// on a difference; it never acts on the child's strings otherwise (Phase 4b G8).
-    Started {
-        durable: String,
-        bundle_sha256: String,
-    },
+    /// The answer to `Start` when the engine is up: the Pi Durable version and the interface
+    /// version the child was built with ([`crate::bundle::DURABLE_VERSION`],
+    /// [`crate::bundle::INTERFACE_VERSION`]). The core compares both with its own and refuses to
+    /// start on a difference; it never acts on the child's values otherwise.
+    Started { durable: String, interface: u32 },
     /// The answer to core request `id`; an `Ok` reply is the frame's message (empty for a load).
     CallReply {
         id: u64,
@@ -507,7 +532,10 @@ fn put_into(field: &mut String, text: String) -> Result<(), String> {
 impl RuntimeFrame for RuntimeCore {
     fn body(&self) -> Body {
         match self {
-            Self::Call { .. } | Self::HostReply { result: Ok(()), .. } => Body::Message,
+            Self::Call { .. }
+            | Self::LoadBytecode { .. }
+            | Self::CompileBundle { .. }
+            | Self::HostReply { result: Ok(()), .. } => Body::Message,
             Self::LoadModule { .. }
             | Self::ModuleReply {
                 result: Ok(WireModule::Source(_)),

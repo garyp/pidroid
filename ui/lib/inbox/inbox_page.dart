@@ -12,6 +12,7 @@ import '../trusted/approval_card.dart';
 import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart';
 import '../trusted/skill_card.dart';
+import '../trusted/source_card.dart';
 
 /// The Inbox: every pending approval as its trusted card, newest first, then each extension
 /// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
@@ -58,6 +59,7 @@ class _InboxPageState extends State<InboxPage> {
     if (inbox.approvals.isEmpty &&
         inbox.extensions.isEmpty &&
         inbox.skills.isEmpty &&
+        inbox.source == null &&
         inbox.notices.isEmpty) {
       return const _Centered('Nothing needs you.');
     }
@@ -93,6 +95,17 @@ class _InboxPageState extends State<InboxPage> {
             child: ExtensionCard(
               key: ValueKey(p.id),
               proposal: p,
+              gateway: gateway,
+              host: widget.host,
+            ),
+          ),
+        if (inbox.source case final s?)
+          Padding(
+            key: ValueKey('source:${s.id}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: SourceCard(
+              key: ValueKey(s.id),
+              proposal: s,
               gateway: gateway,
               host: widget.host,
             ),

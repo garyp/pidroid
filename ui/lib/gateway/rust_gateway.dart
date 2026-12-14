@@ -13,6 +13,12 @@ class RustGateway implements Gateway {
   Stream<UiStatus> status() => api.watchStatus();
 
   @override
+  Stream<UiJsBuildStatus> jsBuildStatus() => api.jsBuildStatus();
+
+  @override
+  Future<UiStatus> retryJsBuild() => api.retryJsBuild();
+
+  @override
   Stream<UiConversation> conversation() => api.watchConversation();
 
   @override
@@ -298,6 +304,12 @@ class RustGateway implements Gateway {
   Future<void> removeSecret(String name) => api.removeSecret(name: name);
 
   @override
+  Future<void> setGithubToken(String token) => api.setGithubToken(token: token);
+
+  @override
+  Future<bool> hasGithubToken() => api.hasGithubToken();
+
+  @override
   Future<List<UiMcpServer>> mcpServers() => api.mcpServers();
 
   @override
@@ -310,6 +322,12 @@ class RustGateway implements Gateway {
   @override
   Future<void> saveAnytypeServer(UiAnytypeServerInput input) =>
       api.saveAnytypeServer(input: input);
+
+  @override
+  Future<List<UiJsGeneration>> jsGenerations() => api.jsGenerations();
+
+  @override
+  Future<void> setJsGeneration(int? id) => api.setJsGeneration(id: id);
 
   @override
   Future<void> removeMcpServer(String name) => api.removeMcpServer(name: name);
@@ -331,6 +349,10 @@ class RustGateway implements Gateway {
 
   @override
   Future<List<UiToolView>> toolViews() => api.toolViews();
+
+  @override
+  Future<void> answerSourceProposal(String id, bool install) =>
+      api.answerSourceProposal(id: id, install: install);
 
   @override
   Future<void> answerExtensionProposal(String id, bool install) =>

@@ -1,0 +1,64 @@
+[package]
+name = "pidroid-bundle"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Rolldown build of PiDroid's JS tree (`runtime-js`): the same build on the phone (in the isolated
+# converter) and on the host (cache prefill). It must never depend on pidroid-core.
+#
+# Rolldown lives only in `libpidroid_convert.so`: the `build` feature, off by default,
+# holds everything that bundles. Without it the crate is the `Tree` type, its hash and tar form, and the result
+# types, which pidroid-core can share without linking Rolldown (tests/no_rolldown_without_build.rs checks).
+[features]
+default = []
+build = [
+    "dep:rolldown",
+    "dep:rolldown_common",
+    "dep:rolldown_fs",
+    "dep:rolldown_plugin",
+    "dep:rolldown_resolver",
+    "dep:rolldown_error",
+    "dep:arcstr",
+    "dep:anyhow",
+    "dep:tokio",
+    "dep:regex",
+    "dep:oxc_resolver",
+]
+
+[dependencies]
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+rolldown = { version = "=1.5.0", optional = true }
+rolldown_common = { version = "=1.5.0", optional = true }
+rolldown_fs = { version = "=1.5.0", features = ["memory"], optional = true }
+rolldown_plugin = { version = "=1.5.0", optional = true }
+rolldown_resolver = { version = "=1.5.0", optional = true }
+rolldown_error = { version = "=1.5.0", optional = true }
+arcstr = { version = "=1.2.0", optional = true }
+anyhow = { version = "=1.0.105", optional = true }
+regex = { workspace = true, optional = true }
+# Named only for `FileMetadata` in the recording file system (treefs.rs); in Rolldown's own tree.
+oxc_resolver = { version = "=11.25.0", optional = true }
+tokio = { workspace = true, optional = true }
+
+[[bin]]
+name = "pidroid-bundle"
+path = "src/bin/pidroid-bundle.rs"
+required-features = ["build"]
+
+[[test]]
+name = "plugins"
+required-features = ["build"]
+
+[[test]]
+name = "cli"
+required-features = ["build"]
+
+[[test]]
+name = "build"
+required-features = ["build"]
+
+[dev-dependencies]
+regex = { workspace = true }

@@ -159,6 +159,42 @@ async fn budget_reads_without_agent() {
     assert_eq!(b.usage_json, "{}");
 }
 
+/// The GitHub token is sealed whether or not the agent runs: `has_github_token` says it is saved, the
+/// sealed file never holds it in the clear, and a token the rule refuses stores nothing and is not echoed.
+#[tokio::test]
+async fn github_token_is_sealed_without_an_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(
+        config_without_key(dir.path(), NO_SERVER),
+        Duration::from_secs(30),
+    );
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    assert!(!app.has_github_token().await.unwrap());
+    for bad in ["", "has a space", "caf\u{e9}", &"x".repeat(9000)] {
+        let e = app.set_github_token(bad).await.unwrap_err();
+        assert!(matches!(e, AppError::Mcp(_)), "{e:?}");
+        assert!(bad.is_empty() || !e.to_string().contains(bad), "{e}");
+    }
+    assert!(!app.has_github_token().await.unwrap());
+    within("save", app.set_github_token("test-key"))
+        .await
+        .unwrap();
+    assert!(app.has_github_token().await.unwrap());
+    let sealed = DataDir::open(dir.path().to_path_buf())
+        .unwrap()
+        .secrets_file();
+    let bytes = std::fs::read(sealed).unwrap();
+    assert!(!bytes.windows(8).any(|w| w == b"test-key"));
+    // Saving another replaces it.
+    within("replace", app.set_github_token("test-key-2"))
+        .await
+        .unwrap();
+    assert!(app.has_github_token().await.unwrap());
+}
+
 /// A process start (say the alarm recovering a kill) must not cancel the stored alarm or stop
 /// the service before the boot settles: nothing is applied while the boot is held (the
 /// waker's first pass, the `Starting` change and an alarm included); once the first resume
@@ -237,6 +273,35 @@ async fn paused_start_does_not_boot() {
     );
     assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
     assert!(app.boot_ms().is_some());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A first build that cannot run fails the start as `JsBuild`; the status is `Failed` and the
+/// JS status says retryable; `retry_boot` re-enters the pipeline and the app comes up. A retry
+/// while running changes nothing (it is not `app_opened`).
+#[tokio::test]
+async fn failed_js_build_retries_into_running() {
+    use pidroid_core::jsbuild::test_support::{BaseConverter, MemoCompiler};
+    use pidroid_core::jsbuild::JsStatus;
+    let dir = tempfile::tempdir().unwrap();
+    common::without_prefilled_cache(dir.path());
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    let converter = Arc::new(BaseConverter::failing_first(1));
+    cfg.debug_js_pipeline = Some((converter.clone(), Arc::new(MemoCompiler)));
+    let (app, _p) = app_with(cfg, Duration::from_secs(30));
+    let status = within("start", app.start(false)).await;
+    assert!(matches!(status, AppStatus::Failed(_)), "{status:?}");
+    match app.js_status().get() {
+        JsStatus::Failed { retryable, .. } => assert!(retryable),
+        other => panic!("{other:?}"),
+    }
+    let status = within("retry", app.retry_boot()).await;
+    assert_eq!(status, AppStatus::Running);
+    assert_eq!(app.js_status().get(), JsStatus::Idle);
+    assert_eq!(converter.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Not failed: a retry leaves the app alone (no reboot, no change).
+    assert_eq!(within("again", app.retry_boot()).await, AppStatus::Running);
+    assert_eq!(converter.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

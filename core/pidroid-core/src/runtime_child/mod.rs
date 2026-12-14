@@ -28,6 +28,7 @@ use pidroid_runtime::wire::{
 
 pub(crate) use desktop::{beside_current_exe, spawn_capped};
 pub use desktop::{DesktopSpawner, RUNTIME_CHILD_EXE, RUNTIME_CHILD_MEMORY_BYTES};
+pub(crate) use remote::NO_CHILD;
 pub use remote::{
     remote_wall, RemoteFactory, RemoteRuntime, MAX_CANCELLED, MAX_HOST_BYTES, MAX_HOST_CALLS,
     MAX_QUEUED_BYTES, MAX_QUEUED_FRAMES, MIN_REMOTE_WALL,
@@ -152,8 +153,7 @@ fn stopped() -> SandboxError {
 }
 
 /// `modules`'s answer for `load(name)` as the wire carries it. Bytecode is named by the module
-/// it was asked for: the child admits only an agent chunk's embedded bytecode under that
-/// chunk's own name.
+/// it was asked for: the child admits only bytecode the core loaded into it under that name.
 fn wire_module(modules: &dyn ModuleSource, name: &str) -> Result<WireModule, String> {
     let load = std::panic::AssertUnwindSafe(|| modules.load(name));
     match std::panic::catch_unwind(load)
@@ -232,7 +232,7 @@ impl SandboxRuntime for ProcessSandbox {
         let SandboxJob {
             host,
             modules,
-            load_bundle,
+            bundle,
             module,
             export,
             args,
@@ -267,14 +267,22 @@ impl SandboxRuntime for ProcessSandbox {
             module,
             export,
             args_json: args.json,
-            load_bundle,
+            arg_bufs: u32::try_from(args.bufs.len()).map_err(|_| stopped())?,
+            bundle: bundle
+                .as_ref()
+                .map(|b| b.chunks.iter().map(|(n, _)| n.clone()).collect()),
             heap_bytes: limits.runtime.heap_bytes as u64,
             cpu_slice_ms: ms(limits.runtime.cpu_slice),
             trusted_load_ms: ms(limits.runtime.trusted_load_slice),
         };
-        let driving = tokio::task::spawn_blocking(move || {
-            drive(to_child, from_child, frame, args.bufs, modules)
-        });
+        // The arguments' buffers, then the bundle's bytecode: the entry's and each chunk's.
+        let mut bufs = args.bufs;
+        if let Some(b) = &bundle {
+            bufs.push(b.entry.clone());
+            bufs.extend(b.chunks.iter().map(|(_, bytes)| bytes.clone()));
+        }
+        let driving =
+            tokio::task::spawn_blocking(move || drive(to_child, from_child, frame, bufs, modules));
         let res = match tokio::time::timeout_at(deadline, driving).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(stopped()),

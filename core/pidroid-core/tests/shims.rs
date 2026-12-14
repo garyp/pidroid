@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::FutureExt;
-use pidroid_core::agent::BUNDLE;
 use pidroid_core::runtime::{
     AgentChunks, HostFn, Message, ModuleCode, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
     RuntimeLimits,
@@ -476,13 +475,15 @@ async fn form_data_is_inert() {
 #[tokio::test]
 async fn bundle_boots_without_reference_errors() {
     // The entry's source; its chunks from source too.
+    let (entry, chunks) = pidroid_core::jsbuild::test_support::base_sources()
+        .expect("the base builds (the real tree is needed)");
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         HashMap::new(),
-        std::sync::Arc::new(AgentChunks::from_source(NoModules)),
+        std::sync::Arc::new(AgentChunks::from_source(NoModules, chunks)),
     )
     .unwrap();
-    match rt.load_module("agent", BUNDLE.to_string()).await {
+    match rt.load_module("agent", entry).await {
         Ok(()) => {}
         Err(RuntimeError::Js(msg)) if msg.contains("ReferenceError") => {
             panic!("bundle needs a missing global: {msg}")
@@ -515,17 +516,19 @@ async fn buf_codecs_agree() {
             Err(format!("{name} is not loaded"))
         }
     }
+    let (entry, chunks) = pidroid_core::jsbuild::test_support::base_sources()
+        .expect("the base builds (the real tree is needed)");
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         host,
-        std::sync::Arc::new(AgentChunks::from_source(Loaded)),
+        std::sync::Arc::new(AgentChunks::from_source(Loaded, chunks)),
     )
     .unwrap();
     // The bundle takes `__host` off the global as it loads: keep it for this probe first.
     rt.load_module("raw", "export const host = globalThis.__host;".into())
         .await
         .unwrap();
-    rt.load_module("agent", BUNDLE.to_string()).await.unwrap();
+    rt.load_module("agent", entry).await.unwrap();
     let body = r#"
         import { boundaryEncode, boundaryDecode } from "agent";
         import { host as __host } from "raw";

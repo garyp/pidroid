@@ -840,6 +840,22 @@ impl App {
         self.status()
     }
 
+    /// Tries the boot again when it failed (the first-build screen's **Retry**): from `Failed`
+    /// only, boots the agent and wakes it. In any other status it changes nothing, so a stray
+    /// call cannot unpause, mark the UI visible or reset the resume counter as
+    /// [`App::app_opened`] does.
+    pub async fn retry_boot(self: &Arc<Self>) -> AppStatus {
+        if !matches!(self.status(), AppStatus::Failed(_)) {
+            return self.status();
+        }
+        self.boot().await;
+        if matches!(self.status(), AppStatus::Running) {
+            self.wake();
+            self.reapply().await;
+        }
+        self.status()
+    }
+
     /// The user tapped **Keep going** on the awake cap's notification: clears that pause
     /// (only that one; a user Stop stays), wakes the agent and starts a new window. Without a
     /// pause it changes nothing.
@@ -900,6 +916,12 @@ impl App {
 
     pub fn status(&self) -> AppStatus {
         self.status.borrow().clone()
+    }
+
+    /// The load of PiDroid's JavaScript ([`crate::jsbuild::JsStatusHub`]): what the first-build
+    /// screen shows. A failed start leaves it `Failed`; [`App::retry_boot`] tries again.
+    pub fn js_status(&self) -> crate::jsbuild::JsStatusHub {
+        self.cfg.agent.js_status.clone()
     }
 
     /// The status, as it changes.
@@ -1305,6 +1327,7 @@ impl App {
                     agent.extension_changes(),
                     agent.skills().proposal_changes(),
                     agent.secret_changes(),
+                    agent.source_proposals().subscribe(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -1334,8 +1357,12 @@ impl App {
             // The status did not change; the waker task picks up the new wake state.
             self.kick.send_replace(());
         }
-        if let Some((approvals, notices, surfaces, extensions, skills, secrets)) = inbox_changes {
-            self.spawn_inbox(approvals, notices, surfaces, extensions, skills, secrets);
+        if let Some((approvals, notices, surfaces, extensions, skills, secrets, source)) =
+            inbox_changes
+        {
+            self.spawn_inbox(
+                approvals, notices, surfaces, extensions, skills, secrets, source,
+            );
         }
         self.reapply().await;
         status

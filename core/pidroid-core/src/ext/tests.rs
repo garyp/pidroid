@@ -1,5 +1,5 @@
 //! An extension's tests (spec §7.8; plan 2b Task 5): its `pidroid.test` file runs in a fresh
-//! [`SandboxRuntime`] job with an empty host table and the embedded bundle loaded as `agent`, so
+//! [`SandboxRuntime`] job with an empty host table and the built bundle loaded as `agent`, so
 //! the Pi Durable under test is the one extensions run on. The test imports `vitest` (the
 //! bundle's vitest-shaped runner), pi-ai's `models` and `providers/faux`, the 2a import map, and
 //! `pidroid:*` mocks shared with the extension's own code ([`ExtModules::sandbox`]).
@@ -16,7 +16,9 @@ use serde::Deserialize;
 
 use super::loader::{prepare, ExtModules};
 use super::{Snapshot, TranspileCache, TranspileError};
-use crate::runtime::{HostTable, Message, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime};
+use crate::runtime::{
+    BundleCode, HostTable, Message, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime,
+};
 
 /// Most bytes of `runTests()`'s JSON report Rust parses; a larger one is refused.
 pub const MAX_REPORT_BYTES: usize = 1 << 20;
@@ -102,6 +104,8 @@ struct RawFailure {
 pub struct ExtTests {
     sandbox: Arc<dyn SandboxRuntime>,
     cache: Arc<TranspileCache>,
+    /// The agent bundle every run loads as `agent` (the core's bytecode of PiDroid's JS).
+    bundle: std::sync::RwLock<Arc<BundleCode>>,
     /// One permit: at most one sandbox heap beside the agent's.
     one: tokio::sync::Semaphore,
     limits: SandboxLimits,
@@ -115,11 +119,16 @@ pub struct ExtTests {
 
 impl ExtTests {
     /// Runs over `sandbox`, transpiling through `cache`, with [`SandboxLimits::default`] (its
-    /// wall is the 30 s cap of one run).
-    pub fn new(sandbox: Arc<dyn SandboxRuntime>, cache: Arc<TranspileCache>) -> Self {
+    /// wall is the 30 s cap of one run); each run loads `bundle` as the agent bundle.
+    pub fn new(
+        sandbox: Arc<dyn SandboxRuntime>,
+        cache: Arc<TranspileCache>,
+        bundle: Arc<BundleCode>,
+    ) -> Self {
         Self {
             sandbox,
             cache,
+            bundle: std::sync::RwLock::new(bundle),
             one: tokio::sync::Semaphore::new(1),
             limits: SandboxLimits::default(),
             #[cfg(feature = "test-hooks")]
@@ -127,6 +136,11 @@ impl ExtTests {
             #[cfg(feature = "test-hooks")]
             runs: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// From now on each run loads `bundle` as the agent bundle (the build changed: an install or a rollback).
+    pub fn set_bundle(&self, bundle: Arc<BundleCode>) {
+        *self.bundle.write().unwrap_or_else(|e| e.into_inner()) = bundle;
     }
 
     /// Test-only: other sandbox limits.
@@ -191,9 +205,10 @@ impl ExtTests {
         let (prepared, test) = tokio::time::timeout(wall, preparing)
             .await
             .map_err(|_| {
-                TestError::ConverterFailed(load_error_text(
-                    "preparing its files took longer than 30 s",
-                ))
+                TestError::ConverterFailed(load_error_text(&format!(
+                    "preparing its files took longer than {} s",
+                    wall.as_secs()
+                )))
             })?
             .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
         let modules = ExtModules::sandbox();
@@ -203,7 +218,12 @@ impl ExtTests {
         let job = SandboxJob {
             host: HostTable::new(),
             modules: Arc::new(modules),
-            load_bundle: true,
+            bundle: Some(
+                self.bundle
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
             module,
             export: "run".into(),
             args: Message::json("[]"),

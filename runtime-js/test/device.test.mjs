@@ -6,34 +6,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
 import { compile } from "@earendil-works/pi-schema";
 import { formats } from "@earendil-works/pi-schema/formats";
-import { pidroidModules } from "../build-plugin.mjs";
+import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
 
 // `src/host.ts` takes the host table as the bundle loads.
 installFakeHost();
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "device-")), "device.mjs");
-await build({
-  stdin: {
-    contents: [
-      'export * from "./src/builtins/device/index.ts";',
-      'export { bindCall, declarationOf } from "./src/approvals.ts";',
-      'export { bind as bindDevice, DeviceError } from "./src/pidroid/device.ts";',
-      'export { modelJson } from "./src/device-tool.ts";',
-    ].join("\n"),
-    resolveDir: ".",
-    sourcefile: "device-entry.ts",
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
-  plugins: [pidroidModules({ roots: ["src/builtins"] })],
+await bundleNode({
+  contents: [
+    'export * from "./src/builtins/device/index.ts";',
+    'export { bindCall, declarationOf } from "./src/approvals.ts";',
+    'export { bind as bindDevice, DeviceError } from "./src/pidroid/device.ts";',
+    'export { modelJson } from "./src/device-tool.ts";',
+  ].join("\n"),
+  out: bundled,
 });
 const m = await import(pathToFileURL(bundled).href);
 

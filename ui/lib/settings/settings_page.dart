@@ -23,6 +23,7 @@ import 'mcp_servers_page.dart';
 import 'providers_page.dart';
 import 'secrets_page.dart';
 import 'skills_page.dart';
+import 'source_page.dart';
 
 /// The Settings tab: the default model and thinking level new conversations start from
 /// ([DefaultAgentTiles]), then one tile per section; each opens its own page.
@@ -115,6 +116,12 @@ class SettingsPage extends StatelessWidget {
         'Folders',
         'Folders PiDroid can read',
         (_) => FoldersPage(host: host),
+      ),
+      (
+        Icons.code,
+        "PiDroid's own code",
+        'Changes you approved, and going back to the original',
+        (_) => SourcePage(gateway: gateway, host: host),
       ),
       (
         Icons.backup_outlined,

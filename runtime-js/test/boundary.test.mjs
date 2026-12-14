@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +9,7 @@ import path from "node:path";
 // boundary.ts is TypeScript; transpile it on the fly so the test needs no extra tooling.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "boundary-"));
 const out = path.join(dir, "boundary.mjs");
-await build({ entryPoints: ["src/boundary.ts"], outfile: out, format: "esm", bundle: true, platform: "neutral" });
+await bundleNode({ entry: "src/boundary.ts", out });
 const { encode, decode } = await import(pathToFileURL(out).href);
 
 test("roundtrip", () => {

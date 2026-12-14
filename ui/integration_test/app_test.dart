@@ -67,10 +67,11 @@ import 'package:pidroid/trusted/arming.dart';
 import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
+import 'package:pidroid/trusted/source_card.dart';
 
 import 'live_binding.dart';
 
-const _expected = 44;
+const _expected = 49;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -121,6 +122,7 @@ void _cardLine(WidgetTester tester, Finder card, String event) {
     ApprovalCard(:final approval) => (approval.tool, approval.id),
     ExtensionCard(:final proposal) => ('extension', proposal.id),
     SkillCard(:final proposal) => ('skill', proposal.id),
+    SourceCard(:final proposal) => ('source', proposal.id),
     _ => (w.runtimeType.toString(), '${identityHashCode(w)}'),
   };
   final line = 'CARD $event ${kind.replaceAll(RegExp(r'\s+'), '_')} $id';
@@ -1491,16 +1493,88 @@ Future<void> signInWithChatGpt(WidgetTester tester, String name) async {
 Future<Map<String, Object?>> mockMcpOAuth(
   String op, [
   Map<String, Object?> args = const {},
+]) => debugOp(op, args);
+
+/// A debug op of the core (`DebugHooks.configureEngine`'s `debugCall`): its JSON, or a failure naming the op.
+Future<Map<String, Object?>> debugOp(
+  String op, [
+  Map<String, Object?> args = const {},
+  bool allowError = false,
 ]) async {
   final out = await _debug.invokeMethod<String>('debugCall', {
     'op': op,
     'args': jsonEncode(args),
   });
   final json = out == null ? null : jsonDecode(out);
-  if (json is! Map<String, Object?> || json.containsKey('error')) {
+  if (json is! Map<String, Object?> ||
+      (!allowError && json.containsKey('error'))) {
     throw StateError('$op: $out');
   }
   return json;
+}
+
+/// Runs [body], logging an `INFO progress:` line every 15 s meanwhile, so the run's quiet watchdog (60 s without a
+/// test line) does not stop a long wait (a build on the phone, a start that fails slowly).
+Future<T> withProgress<T>(String what, Future<T> Function() body) async {
+  final timer = Timer.periodic(
+    const Duration(seconds: 15),
+    (_) => _log('INFO progress: still waiting for $what'),
+  );
+  try {
+    return await body();
+  } finally {
+    timer.cancel();
+  }
+}
+
+/// The versions of PiDroid's own code as Settings lists them (read from disk), as `3*` (running) or
+/// `3 (set aside: why)` per row.
+String _generationsText(List<UiJsGeneration> list) => [
+  for (final g in list)
+    '${g.id}${g.active ? '*' : ''}${g.parked != null ? ' (set aside: ${g.parked})' : ''}',
+].join(', ');
+
+/// Polls the generations until [ok] holds, or fails after [timeout] naming [what].
+Future<List<UiJsGeneration>> waitGenerations(
+  WidgetTester tester,
+  bool Function(List<UiJsGeneration>) ok,
+  String what, {
+  Duration timeout = const Duration(seconds: 60),
+}) async {
+  final end = DateTime.now().add(timeout);
+  while (true) {
+    final list = await RustGateway().jsGenerations();
+    if (ok(list)) return list;
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException(
+        'not within $timeout: $what (generations: ${_generationsText(list)})',
+      );
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+}
+
+/// `edit_source` (replace) of [path], then an `edit` of the draft that replaces [from] with [to]: the first two
+/// steps of the agent changing PiDroid's own code. Both answers come without a card (the workspace).
+Future<void> draftSourceEdit(
+  WidgetTester tester,
+  String path,
+  String from,
+  String to,
+) async {
+  const drafts = '/workspace/src-drafts';
+  var before = await callTool(tester, 'edit_source', {
+    'path': path,
+    'replace': true,
+  });
+  await answerWithoutCard(tester, before, 'Tool result: Created $drafts/$path');
+  before = await callTool(tester, 'edit', {
+    'path': '$drafts/$path',
+    'edits': [
+      {'oldText': from, 'newText': to},
+    ],
+  });
+  await answerWithoutCard(tester, before, 'Tool result:');
 }
 
 /// How many refreshes the mock's MCP authorization server has served.
@@ -4286,6 +4360,271 @@ void journeys() {
       throw StateError(
         'the conversation changed: ${_conv?.items.length} items, was $items',
       );
+    }
+  });
+
+  pidroidTest('edit_builtin', (tester) async {
+    // J55: the agent changes a harmless line of PiDroid's own code, the Inbox card shows it,
+    // Install puts it in (the agent restarts at idle), a later turn shows the changed text, and `Original code` in
+    // Settings brings the original text back. The change is `edit_source`'s own "a copy of the file" wording, seen
+    // by `edit_source` on another file. Logs how long the candidate's build and smoke tests took.
+    const file = 'src/builtins/source-edit/index.ts';
+    const seen = 'src/interface-version.ts';
+    const edited = 'a copy of the file (edited on this phone)';
+    await startApp(tester);
+    final baseline = (await waitGenerations(
+      tester,
+      (l) => !l.any((g) => g.active),
+      'the original code runs',
+    )).length;
+    await openNewConversation(tester);
+    await draftSourceEdit(
+      tester,
+      file,
+      ': "a copy of the file";',
+      ': "$edited";',
+    );
+    final built = Stopwatch()..start();
+    var before = await callTool(tester, 'propose_source_change', {
+      'description': 'Journey: say where the draft copy was made.',
+    });
+    await withProgress(
+      'the candidate build and smoke tests',
+      () => waitAnswer(
+        tester,
+        before,
+        'Snapshotted 1 changed file',
+        timeout: const Duration(minutes: 3),
+      ),
+    );
+    _log(
+      'INFO edit_builtin: the candidate was built and smoke tested in about '
+      '${built.elapsedMilliseconds} ms',
+    );
+    await goTo(tester, 'Inbox');
+    final card = find.byType(SourceCard);
+    await waitFor(tester, card, timeout: const Duration(seconds: 20));
+    await waitFor(
+      tester,
+      find.descendant(of: card, matching: anyText(edited)),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: card, matching: anyText('Build: passed')),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitArmed(tester, card);
+    cardAnswered(tester, card);
+    await tap(
+      tester,
+      find.descendant(
+        of: card,
+        matching: find.widgetWithText(FilledButton, 'Install'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => card.evaluate().isEmpty,
+      'the source card answered',
+      timeout: const Duration(seconds: 30),
+    );
+    final list = await waitGenerations(
+      tester,
+      (l) => l.where((g) => g.active).length == 1,
+      'the approved change is the running code',
+    );
+    if (list.length != baseline + 1 ||
+        list.where((g) => g.active).single.parked != null) {
+      throw StateError('generations: ${_generationsText(list)}');
+    }
+    // The agent restarts once it is idle, then answers from the new code. A turn that comes before the restart
+    // (the restart waits for it to end) still shows the original text, so ask again until the new one shows.
+    await goTo(tester, 'Chat');
+    await waitUntil(tester, () => _conv != null, 'a conversation shown');
+    var answer = '';
+    for (var attempt = 1; attempt <= 6 && !answer.contains(edited); attempt++) {
+      before = await callTool(tester, 'edit_source', {
+        'path': seen,
+        'replace': true,
+      });
+      try {
+        answer = await waitAnswer(
+          tester,
+          before,
+          'Tool result: Created /workspace/src-drafts/$seen',
+          timeout: const Duration(seconds: 60),
+        );
+      } on TimeoutException catch (e) {
+        _log('INFO edit_builtin: attempt $attempt: ${e.message}');
+      }
+    }
+    if (!answer.contains(edited)) {
+      throw StateError('the changed text never showed: $answer');
+    }
+    // Rollback to the original code alone: Settings → PiDroid's own code → Original code.
+    await openSettings(tester, "PiDroid's own code");
+    await tap(tester, find.text('Original code'));
+    final original = find.descendant(
+      of: find.byKey(const ValueKey('original')),
+      matching: find.byIcon(Icons.radio_button_checked),
+    );
+    await waitFor(tester, original, timeout: const Duration(seconds: 90));
+    await waitGenerations(
+      tester,
+      (l) => l.isNotEmpty && !l.any((g) => g.active),
+      'the original code runs again',
+    );
+    // Back out of the pushed settings page: the drawer is on the shell's pages only.
+    await settledBack(tester);
+    await goTo(tester, 'Chat');
+    before = await callTool(tester, 'edit_source', {
+      'path': seen,
+      'replace': true,
+    });
+    answer = await waitAnswer(
+      tester,
+      before,
+      'Tool result: Created /workspace/src-drafts/$seen',
+    );
+    if (answer.contains(edited) || !answer.contains('a copy of the file.')) {
+      throw StateError('the original text did not come back: $answer');
+    }
+  });
+
+  pidroidTest('broken_edit', (tester) async {
+    // J56: an edit that does not build never gets a card. The agent's `propose_source_change`
+    // fails and its result names the file the build refused; the Inbox has no source card and nothing is installed.
+    const file = 'src/builtins/source-edit/index.ts';
+    await startApp(tester);
+    final installed = (await RustGateway().jsGenerations()).length;
+    await openNewConversation(tester);
+    await draftSourceEdit(
+      tester,
+      file,
+      ': "a copy of the file";',
+      ': "a copy of the file;',
+    );
+    final before = await callTool(tester, 'propose_source_change', {
+      'description': 'Journey: a change that cannot build.',
+    });
+    await withProgress(
+      'the failed candidate build',
+      () => waitToolFailed(tester, before, timeout: const Duration(minutes: 3)),
+    );
+    final text = toolOutput('propose_source_change');
+    _log('INFO broken_edit: the agent was told: $text');
+    if (!text.contains('The change was not proposed to the user') ||
+        !RegExp(r'source-edit/index\.ts:\d+:\d+: ').hasMatch(text)) {
+      throw StateError('the refusal does not give a located error: $text');
+    }
+    await goTo(tester, 'Inbox');
+    await tester.pump(const Duration(seconds: 1));
+    if (find.byType(SourceCard).evaluate().isNotEmpty ||
+        _inbox?.source != null) {
+      throw StateError('a source card showed for a change that does not build');
+    }
+    final after = await RustGateway().jsGenerations();
+    if (after.length != installed || after.any((g) => g.active)) {
+      throw StateError('generations changed: ${_generationsText(after)}');
+    }
+  });
+
+  pidroidTest('looping_edit_watchdog', (tester) async {
+    // J57: a change that loops at load and got past every check (the debug op `sourceLoopInstall`
+    // installs it with the smoke gate skipped: a looping change never passes the real one) keeps PiDroid from
+    // starting. Two starts of the agent fail, counted before the code runs; the third does not boot it: the boot
+    // watchdog sets the version aside, the original code runs, and the Inbox says so. `sourceRestartAgent` is a
+    // start of the agent without ending the process.
+    await startApp(tester);
+    await waitGenerations(
+      tester,
+      (l) => !l.any((g) => g.active),
+      'the original code runs',
+    );
+    final id = (await debugOp('sourceLoopInstall'))['generation']! as int;
+    for (var start = 1; start <= 2; start++) {
+      final status = await withProgress(
+        'start $start',
+        () => debugOp('sourceRestartAgent'),
+      );
+      _log('INFO looping_edit_watchdog: start $start: $status');
+      if (status['status'] != 'failed') {
+        throw StateError('start $start did not fail: $status');
+      }
+      final list = await RustGateway().jsGenerations();
+      final now = list.where((g) => g.id == id).firstOrNull;
+      if (now == null || !now.active || now.parked != null) {
+        throw StateError('after start $start: ${_generationsText(list)}');
+      }
+    }
+    final status = await withProgress(
+      'start 3',
+      () => debugOp('sourceRestartAgent'),
+    );
+    _log('INFO looping_edit_watchdog: start 3: $status');
+    if (status['status'] != 'running') {
+      throw StateError(
+        'the third start did not run the original code: $status',
+      );
+    }
+    final list = await RustGateway().jsGenerations();
+    final parked = list.where((g) => g.id == id).firstOrNull?.parked;
+    if (list.any((g) => g.active) ||
+        parked == null ||
+        !parked.contains('kept PiDroid from starting')) {
+      throw StateError('generations: ${_generationsText(list)}');
+    }
+    await goTo(tester, 'Inbox');
+    await waitFor(
+      tester,
+      find.text('PiDroid went back to its original code'),
+      timeout: const Duration(seconds: 30),
+    );
+    final notices = [
+      for (final n in _inbox?.notices ?? const <UiNotice>[])
+        if (n.kind == 'SourceBootFallback') n,
+    ];
+    if (notices.isEmpty) {
+      throw StateError('no SourceBootFallback notice: ${_inbox?.notices}');
+    }
+    for (final n in notices) {
+      await RustGateway().dismissNotice(n.id);
+    }
+    // The agent answers again, on the original code.
+    await goTo(tester, 'Chat');
+    await openNewConversation(tester);
+    final before = _answers().length;
+    await send(tester, 'hello');
+    await waitAnswer(tester, before, 'Hello there.');
+  });
+
+  pidroidTest('cold_start_timing', (tester) async {
+    // The cold-start timing line. A first start in a fresh data directory (the base unpacked, its
+    // prefilled bytecode cache seeded, then loaded) against a start with the build already cached, each with the
+    // phases of `Agent::start` (`bootTimes`, the measure of suite `perf`). Not a gate.
+    await startApp(tester);
+    final first = await debugOp('bootTimes', {'n': 1, 'cached': false});
+    final cached = await debugOp('bootTimes', {'n': 3, 'cached': true});
+    double phase(Map<String, Object?> run, String name) {
+      for (final p in (run['phases']! as List).cast<List<Object?>>()) {
+        if (p[0] == name) return (p[1]! as num).toDouble();
+      }
+      return double.nan;
+    }
+
+    String ms(double v) => v.isFinite ? '${v.round()} ms' : 'n/a';
+    String js(Map<String, Object?> run) =>
+        'js_pipeline ${ms(phase(run, 'js_pipeline'))}, load ${ms(phase(run, 'load'))}';
+    final firstMs = (first['median']! as num).toDouble();
+    final cachedMs = (cached['median']! as num).toDouble();
+    _log(
+      'INFO cold_start: first start ${ms(firstMs)} (${js(first)}), '
+      'cached boot ${ms(cachedMs)} (${js(cached)}), '
+      'phases first ${first['phases']}, cached ${cached['phases']}',
+    );
+    if (!(firstMs > 0 && cachedMs > 0)) {
+      throw StateError('timings: first $firstMs ms, cached $cachedMs ms');
     }
   });
 

@@ -64,7 +64,7 @@ fn job(src: &str, args: &str) -> SandboxJob {
             sources: [("m".to_string(), src.to_string())].into(),
             bytecode: Vec::new(),
         }),
-        load_bundle: false,
+        bundle: None,
         module: "m".into(),
         export: "main".into(),
         args: Message::json(args),
@@ -190,7 +190,13 @@ fn inline(name: &str, test_ts: &str) -> Snapshot {
 async fn report_cap_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Arc::new(TranspileCache::new(dir.path().join("ext-js"), converter()));
-    let tests = ExtTests::new(Arc::new(sandbox()), cache);
+    let tests = ExtTests::new(
+        Arc::new(sandbox()),
+        cache,
+        pidroid_core::jsbuild::test_support::base_code()
+            .expect("the base builds")
+            .clone(),
+    );
     let big = inline(
         "big-report",
         // The runner keeps 300 characters of a name: 7,000 of them are over 2 MiB of report.
@@ -215,7 +221,7 @@ async fn report_cap_enforced() {
     assert!(report.ok(), "{report:?}");
 }
 
-/// The child refuses bytecode that names no agent chunk: no bytes but the bundle's load.
+/// The child refuses bytecode that names nothing it was sent: the core supplies every chunk.
 #[tokio::test]
 async fn bytecode_name_unknown_refused() {
     let src = "import { x } from \"./b\";\nexport const main = () => x;";
@@ -226,7 +232,7 @@ async fn bytecode_name_unknown_refused() {
         bytecode: vec!["b".into()],
     });
     match sandbox().run(j).await {
-        Err(SandboxError::Js(e)) => assert!(e.contains("bytecode b names no agent chunk"), "{e}"),
+        Err(SandboxError::Js(e)) => assert!(e.contains("holds no bytecode named b"), "{e}"),
         other => panic!("{other:?}"),
     }
 }
@@ -312,7 +318,8 @@ fn core_msg() -> impl Strategy<Value = SandboxCore> {
             ".{0,16}",
             ".{0,16}",
             ".{0,64}",
-            any::<bool>(),
+            any::<u32>(),
+            proptest::option::of(proptest::collection::vec(".{0,8}", 0..3)),
             any::<u64>(),
             any::<u64>(),
             any::<u64>()
@@ -322,7 +329,8 @@ fn core_msg() -> impl Strategy<Value = SandboxCore> {
                     module,
                     export,
                     args_json,
-                    load_bundle,
+                    arg_bufs,
+                    bundle,
                     heap_bytes,
                     cpu_slice_ms,
                     trusted_load_ms,
@@ -331,7 +339,8 @@ fn core_msg() -> impl Strategy<Value = SandboxCore> {
                         module,
                         export,
                         args_json,
-                        load_bundle,
+                        arg_bufs,
+                        bundle,
                         heap_bytes,
                         cpu_slice_ms,
                         trusted_load_ms,

@@ -37,7 +37,7 @@ fn install_sleeper(dir: &Path, stale: bool) {
     let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
     let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
     let store = ExtensionStore::new(data, policy).unwrap();
-    let id = store.stage(&snap, "{}", api_stamp()).unwrap();
+    let id = store.stage(&snap, "{}", &api_stamp()).unwrap();
     let v = store.install(&id).unwrap();
     store.set_active(&v.name, Some(&v.version)).unwrap();
     if stale {

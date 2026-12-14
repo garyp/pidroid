@@ -22,6 +22,9 @@ const calendarSource = UiDeviceSource(
 /// controllers and set the `next*` results; every Dart test uses it.
 class FakeGateway implements Gateway {
   final statusController = StreamController<UiStatus>.broadcast(sync: true);
+  final jsBuildController = StreamController<UiJsBuildStatus>.broadcast(
+    sync: true,
+  );
   final conversationController = StreamController<UiConversation>.broadcast(
     sync: true,
   );
@@ -63,12 +66,18 @@ class FakeGateway implements Gateway {
   /// What [budget] answers; the defaults (300 requests, 100 MiB) when null.
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
+
+  /// What [hasGithubToken] answers; [setGithubToken] sets it and keeps the value in [savedGithubToken] (never in
+  /// [calls]).
+  bool nextHasGithubToken = false;
+  String? savedGithubToken;
   String nextInstructions = '';
   List<UiToolView> nextToolViews = const [];
   List<UiExtension> nextExtensions = const [];
   String nextConversationId = '2';
   List<UiSkill> nextSkills = const [];
   List<UiMcpServer> nextMcpServers = const [];
+  List<UiJsGeneration> nextJsGenerations = const [];
   UiAnytypeFind nextAnytypeFind = const UiAnytypeFind(
     trusted: [],
     untrusted: [],
@@ -117,6 +126,15 @@ class FakeGateway implements Gateway {
     if (detached case final e?) return Stream.error(e);
     return statusController.stream;
   }
+
+  @override
+  Stream<UiJsBuildStatus> jsBuildStatus() {
+    if (detached case final e?) return Stream.error(e);
+    return jsBuildController.stream;
+  }
+
+  @override
+  Future<UiStatus> retryJsBuild() => _call('retryJsBuild', _status);
 
   @override
   Stream<UiConversation> conversation() => conversationController.stream;
@@ -648,6 +666,16 @@ class FakeGateway implements Gateway {
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
 
   @override
+  Future<void> setGithubToken(String token) async {
+    await _call('setGithubToken', null);
+    savedGithubToken = token;
+    nextHasGithubToken = true;
+  }
+
+  @override
+  Future<bool> hasGithubToken() => _call('hasGithubToken', nextHasGithubToken);
+
+  @override
   Future<List<UiMcpServer>> mcpServers() => _call('mcpServers', nextMcpServers);
 
   @override
@@ -670,6 +698,13 @@ class FakeGateway implements Gateway {
   );
 
   @override
+  Future<List<UiJsGeneration>> jsGenerations() =>
+      _call('jsGenerations', nextJsGenerations);
+
+  @override
+  Future<void> setJsGeneration(int? id) => _call('setJsGeneration($id)', null);
+
+  @override
   Future<void> removeMcpServer(String name) =>
       _call('removeMcpServer($name)', null);
 
@@ -690,6 +725,10 @@ class FakeGateway implements Gateway {
 
   @override
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);
+
+  @override
+  Future<void> answerSourceProposal(String id, bool install) =>
+      _call('answerSourceProposal($id, $install)', null);
 
   @override
   Future<void> answerExtensionProposal(String id, bool install) =>

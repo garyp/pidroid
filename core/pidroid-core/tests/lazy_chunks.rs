@@ -1,10 +1,10 @@
 //! Plan 2g Task 16 (spec C24, plan Decisions 12 and 24): the agent bundle is an entry and chunks,
 //! and pi-ai's `api/*.lazy.js` `import()`s load each API's implementation and SDK on its first
-//! request. The runtime serves only the build's own chunks (`agent::BUNDLE_CHUNKS`, as bytecode
+//! request. The runtime serves only the build's own chunks (the pipeline's, as bytecode
 //! under their own names); nothing else may import or shadow one.
 //!
-//! Which chunk holds which API comes from the build's metafile (`runtime-js/dist/agent.meta.json`:
-//! a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name (C21).
+//! Which chunk holds which API comes from the build's module report (`runtime-js/dist/agent/modules.json`,
+//! written by `pidroid-bundle agent`: a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name.
 //! Rows are data: the keyed built-in is [`common::keyed_row`]; the custom provider is an
 //! OpenAI-compatible loopback mock. No test uses a real key.
 
@@ -17,13 +17,13 @@ use common::{
     chat_path, config_without_key, inline, install, keyed_row, row_models, script, test_config,
     text_sse, within, TEXT_ANSWER,
 };
-use pidroid_core::agent::{Agent, SubmitOutcome, BUNDLE_CHUNKS};
+use pidroid_core::agent::{Agent, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::models::AgentChoice;
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::runtime::{
-    AgentChunks, HostTable, ModuleCode, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
-    RuntimeLimits, Trust,
+    AgentChunks, AgentRuntime, HostTable, ModuleCode, ModuleSource, NoModules, RuntimeError,
+    RuntimeHandle, RuntimeLimits, Trust,
 };
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -31,15 +31,31 @@ use test_support::ScriptedServer;
 
 const NOT_A_CHUNK: &str = "not an agent chunk";
 
+/// The base's chunks as the pipeline compiled them: name and bytecode, in build order.
+fn chunk_list() -> &'static [(String, Vec<u8>)] {
+    &pidroid_core::jsbuild::test_support::base_code()
+        .expect("the base builds (the real tree is needed)")
+        .chunks
+}
+
+/// The base's code, to serve its chunks from.
+fn base_chunks<M: ModuleSource>(inner: M) -> AgentChunks<M> {
+    AgentChunks::with_bundle(
+        inner,
+        pidroid_core::jsbuild::test_support::base_code().expect("the base builds"),
+    )
+    .unwrap()
+}
+
 /// The API chunks of the build, by manifest name: each chunk whose entry point is pi-ai's
 /// `dist/api/<api>.js`, with `<api>`.
 fn api_chunks() -> BTreeMap<String, String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../runtime-js/dist/agent.meta.json"
+        "/../../runtime-js/dist/agent/modules.json"
     );
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let chunks: BTreeMap<String, String> = meta["outputs"]
+    let chunks: BTreeMap<String, String> = meta
         .as_object()
         .unwrap()
         .iter()
@@ -49,15 +65,13 @@ fn api_chunks() -> BTreeMap<String, String> {
                 .split("@earendil-works/pi-ai/dist/api/")
                 .nth(1)?
                 .strip_suffix(".js")?;
-            let name = out.replace('\\', "/");
-            let name = name.strip_prefix("dist/agent/")?;
-            Some((name.to_string(), api.to_string()))
+            Some((out.replace('\\', "/"), api.to_string()))
         })
         .collect();
     for name in chunks.keys() {
         assert!(
-            BUNDLE_CHUNKS.iter().any(|(n, _)| n == name),
-            "{name} is not embedded: the metafile and the build differ (run `npm run build`)"
+            chunk_list().iter().any(|(n, _)| n == name),
+            "{name} is not embedded: the module report and the build differ (run `npm run build`)"
         );
     }
     assert!(!chunks.is_empty(), "the build has no API chunk");
@@ -208,7 +222,7 @@ async fn unknown_chunk_refused() {
     )
     .await
     .unwrap();
-    let real = &BUNDLE_CHUNKS[0].0;
+    let real = &chunk_list()[0].0;
     for spec in [
         "./chunks/x-0000.mjs".to_string(),
         "chunks/x-0000.mjs".to_string(),
@@ -233,7 +247,7 @@ async fn unknown_chunk_refused() {
 /// named like a chunk is refused at install: neither loads.
 #[tokio::test]
 async fn extension_cannot_import_chunk() {
-    let chunk = BUNDLE_CHUNKS[0].0;
+    let chunk = chunk_list()[0].0.as_str();
     let dir = tempfile::tempdir().unwrap();
     let importer = inline(
         "imports-chunk",
@@ -291,64 +305,80 @@ impl ModuleSource for Swapped {
     }
 }
 
-/// QuickJS does not verify bytecode: only manifest bytecode loads, byte-identical and under its
-/// own name, whether loaded directly or through the module loader.
+/// QuickJS does not verify bytecode; the runtime refuses bytes that cannot be this build's and
+/// bytecode loaded under another name than it was compiled as, whether loaded directly or through
+/// the module loader.
 #[tokio::test]
-async fn bytecode_only_from_manifest() {
+async fn bytecode_checked_by_header_and_name() {
     assert!(
-        BUNDLE_CHUNKS.len() >= 2,
+        chunk_list().len() >= 2,
         "the bundle has fewer than two chunks"
     );
-    let (a, a_bytes) = BUNDLE_CHUNKS[0];
-    let (b, _) = BUNDLE_CHUNKS[1];
+    let (a, a_bytes) = (chunk_list()[0].0.as_str(), chunk_list()[0].1.as_slice());
+    let b = chunk_list()[1].0.as_str();
     let refused = |res: Result<(), RuntimeError>, want: &str, what: &str| match res {
         Err(RuntimeError::Js(m)) if m.contains(want) => {}
         other => panic!("{what}: {other:?}"),
     };
 
-    // Directly: a's bytes under b's name, under "agent", and bytes from nowhere.
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    // Directly: a's bytes under b's name, under "agent", and bytes from nowhere. QuickJS reads a
+    // module's imports before the name can be compared, so the runtime serves the chunks.
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HostTable::new(),
+        Arc::new(base_chunks(NoModules)),
+    )
+    .unwrap();
     refused(
-        rt.load_bytecode(b, a_bytes, Trust::Bundled).await,
-        "own name",
+        AgentRuntime::load_bytecode(&rt, b, a_bytes.to_vec(), Trust::Bundled).await,
+        "cannot load as",
         "a chunk under another chunk's name",
     );
     refused(
-        rt.load_bytecode("agent", a_bytes, Trust::Bundled).await,
-        "own name",
+        AgentRuntime::load_bytecode(&rt, "agent", a_bytes.to_vec(), Trust::Bundled).await,
+        "cannot load as",
         "a chunk as agent",
     );
-    let copy: &'static [u8] = Box::leak(a_bytes.to_vec().into_boxed_slice());
-    let mut tampered = a_bytes.to_vec();
-    *tampered.last_mut().unwrap() ^= 1;
-    let tampered: &'static [u8] = Box::leak(tampered.into_boxed_slice());
     refused(
-        rt.load_bytecode(a, tampered, Trust::Bundled).await,
-        "only the embedded",
-        "altered bytes under the chunk's name",
-    );
-    refused(
-        rt.load_bytecode(a, b"not bytecode", Trust::Bundled).await,
-        "only the embedded",
+        AgentRuntime::load_bytecode(&rt, a, b"not bytecode".to_vec(), Trust::Bundled).await,
+        "not this build's QuickJS bytecode",
         "foreign bytes",
     );
     rt.shutdown().await;
 
-    // Through the loader: an import served a's bytes as b, and bytes from nowhere.
+    // Through the loader: an import served a chunk's bytes as another's name, and bytes from
+    // nowhere. The chunk is one with no imports of its own (it loads in a bare runtime under its
+    // own name), or the swapped import would import itself until the stack ran out.
+    let mut leaf = None;
+    for (name, bytes) in chunk_list() {
+        let bare = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+        let loaded = AgentRuntime::load_bytecode(&bare, name, bytes.to_vec(), Trust::Bundled).await;
+        bare.shutdown().await;
+        if loaded.is_ok() {
+            leaf = Some((name.as_str(), bytes.as_slice()));
+            break;
+        }
+    }
+    let (leaf_name, leaf_bytes) = leaf.expect("a chunk with no imports");
+    let other = chunk_list()
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .find(|n| *n != leaf_name)
+        .unwrap();
     for (src, want) in [
         (
             Swapped {
-                as_name: b,
-                bytes: a_bytes,
+                as_name: other,
+                bytes: leaf_bytes,
             },
-            "own name",
+            "cannot load as",
         ),
         (
             Swapped {
                 as_name: a,
                 bytes: b"not bytecode",
             },
-            "only the embedded",
+            "not this build's QuickJS bytecode",
         ),
     ] {
         let rt = RuntimeHandle::spawn_with_modules(
@@ -365,19 +395,19 @@ async fn bytecode_only_from_manifest() {
         rt.shutdown().await;
     }
 
-    // An identical copy of a chunk's bytes, under its own name, is the same code: admitted (the
-    // guard compares bytes). It then links its own imports, which a bare runtime refuses.
+    // A copy of a chunk's bytes, under its own name, is the same code: it passes both checks. It
+    // then links its own imports, which a bare runtime refuses.
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         HostTable::new(),
-        Arc::new(AgentChunks::new(NoModules)),
+        Arc::new(base_chunks(NoModules)),
     )
     .unwrap();
-    match rt.load_bytecode(a, copy, Trust::Bundled).await {
+    match AgentRuntime::load_bytecode(&rt, a, a_bytes.to_vec(), Trust::Bundled).await {
         Ok(()) => {}
         Err(RuntimeError::Js(m)) => {
             assert!(
-                !m.contains("only the embedded") && !m.contains("own name"),
+                !m.contains("not this build's") && !m.contains("cannot load as"),
                 "{m}"
             )
         }

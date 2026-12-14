@@ -19,6 +19,16 @@ UiStatus uiStatus() => RustLib.instance.api.crateUiApiUiStatus();
 /// The status, then each change.
 Stream<UiStatus> watchStatus() => RustLib.instance.api.crateUiApiWatchStatus();
 
+/// The load of PiDroid's JavaScript (the first start on a phone builds it; later starts read it
+/// from a cache), then each change.
+Stream<UiJsBuildStatus> jsBuildStatus() =>
+    RustLib.instance.api.crateUiApiJsBuildStatus();
+
+/// Tries the load of PiDroid's JavaScript again after a `Failed` one the status called
+/// retryable; the status after. While the app is not `Failed` it changes nothing.
+Future<UiStatus> retryJsBuild() =>
+    RustLib.instance.api.crateUiApiRetryJsBuild();
+
 /// The conversation, then each change.
 Stream<UiConversation> watchConversation() =>
     RustLib.instance.api.crateUiApiWatchConversation();
@@ -361,6 +371,30 @@ Future<void> answerExtensionProposal({
   install: install,
 );
 
+/// Answers the source-change card `id` (Inbox, Phase 7 Task 13): `install` records the approval, Task 14 installs it;
+/// otherwise the change is dropped. Throws `invalid` with plain text for a card that was answered or replaced, or
+/// when PiDroid's source changed since the card was made (the card is then gone).
+Future<void> answerSourceProposal({
+  required String id,
+  required bool install,
+}) => RustLib.instance.api.crateUiApiAnswerSourceProposal(
+  id: id,
+  install: install,
+);
+
+/// The kept generations of PiDroid's own code, oldest first (Settings → PiDroid's own code). Read from the disk, so it
+/// works while the agent is not running. The original code alone is always there and is not listed: it is
+/// `set_js_generation(null)`, and is the active one while no listed generation is.
+Future<List<UiJsGeneration>> jsGenerations() =>
+    RustLib.instance.api.crateUiApiJsGenerations();
+
+/// Makes generation `id` of PiDroid's own code the one that runs, or with `null` the original code alone (rolling every
+/// edit back), once the agent is idle. Returns after the switch. Works while the agent is not running: the change
+/// applies at the next start. Throws `invalid` for a generation that is gone or was set aside, and `failed` with the
+/// reason when PiDroid cannot start with it (the code that ran before runs again).
+Future<void> setJsGeneration({PlatformInt64? id}) =>
+    RustLib.instance.api.crateUiApiSetJsGeneration(id: id);
+
 /// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
 /// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
 /// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written
@@ -418,6 +452,16 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 /// Removes a secret (never the provider key).
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
+
+/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com`. Write-only: the token is
+/// moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: empty, over 8 KiB or not
+/// visible ASCII.
+Future<void> setGithubToken({required String token}) =>
+    RustLib.instance.api.crateUiApiSetGithubToken(token: token);
+
+/// Whether a GitHub token is saved (never the token).
+Future<bool> hasGithubToken() =>
+    RustLib.instance.api.crateUiApiHasGithubToken();
 
 /// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
 /// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.

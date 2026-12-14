@@ -19,7 +19,7 @@ use std::time::Duration;
 
 #[cfg(feature = "engine")]
 use super::{AgentChunks, RuntimeHandle, Trust, AGENT_MODULE};
-use super::{HostTable, Message, ModuleSource, RuntimeError, RuntimeLimits};
+use super::{BundleCode, HostTable, Message, ModuleSource, RuntimeError, RuntimeLimits};
 
 /// The sandbox's heap cap.
 pub const SANDBOX_HEAP_BYTES: usize = 128 << 20;
@@ -49,12 +49,13 @@ impl Default for SandboxLimits {
 }
 
 /// One job: a fresh engine with exactly `host`, its imports from `modules`; optionally the
-/// embedded bundle loaded as `agent` first (its chunks then served by [`AgentChunks`] over
-/// `modules`); then `module` loaded and `export` called with `args`.
+/// agent bundle (the core's bytecode, [`BundleCode`]) loaded as `agent` first (its chunks then
+/// served by [`AgentChunks`] over `modules`); then `module` loaded and `export` called with
+/// `args`.
 pub struct SandboxJob {
     pub host: HostTable,
     pub modules: Arc<dyn ModuleSource>,
-    pub load_bundle: bool,
+    pub bundle: Option<Arc<BundleCode>>,
     pub module: String,
     pub export: String,
     pub args: Message,
@@ -107,16 +108,20 @@ impl SandboxRuntime for QuickJsSandbox {
         let SandboxJob {
             host,
             modules,
-            load_bundle,
+            bundle,
             module,
             export,
             args,
             limits,
         } = job;
-        let modules: Arc<dyn ModuleSource> = if load_bundle {
-            Arc::new(AgentChunks::new(modules))
-        } else {
-            modules
+        // Leaked once per bundle (not per job): the runtime keeps pointing into the bytes.
+        let leaked = match &bundle {
+            Some(b) => Some(b.leaked()?),
+            None => None,
+        };
+        let modules: Arc<dyn ModuleSource> = match &bundle {
+            Some(b) => Arc::new(AgentChunks::with_bundle(modules, b)?),
+            None => modules,
         };
         let source = modules.clone();
         // `spawn_named` blocks until the engine is set up.
@@ -127,8 +132,8 @@ impl SandboxRuntime for QuickJsSandbox {
         .map_err(|e| SandboxError::Start(e.to_string()))?
         .map_err(|e| SandboxError::Start(e.to_string()))?;
         let work = async {
-            if load_bundle {
-                rt.load_bytecode(AGENT_MODULE, crate::bundle::BUNDLE_BYTECODE, Trust::Bundled)
+            if let Some(leaked) = leaked {
+                rt.load_static_bytecode(AGENT_MODULE, leaked.entry, Trust::Bundled)
                     .await?;
             }
             let load = std::panic::AssertUnwindSafe(|| modules.load(&module));

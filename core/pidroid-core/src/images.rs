@@ -145,7 +145,7 @@ pub fn prepare_within(
                 started.elapsed().as_millis()
             );
             let msg = match e {
-                ConvertError::Timeout | ConvertError::Crashed(_) => {
+                ConvertError::Timeout | ConvertError::Crashed(_) | ConvertError::Panicked(_) => {
                     "the image is too complex to prepare"
                 }
                 ConvertError::Failed(_) => "the image could not be prepared",

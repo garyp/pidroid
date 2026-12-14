@@ -611,6 +611,13 @@ mod tests {
         }
     }
 
+    /// As [`code`], for the GitHub test's fake value.
+    fn r_code(r: Result<(), EgressError>) -> String {
+        let msg = r.unwrap_err().to_string();
+        assert!(!msg.contains("test-key"), "{msg}");
+        msg
+    }
+
     fn code(r: Result<(), EgressError>) -> String {
         let msg = r.unwrap_err().to_string();
         assert!(!msg.contains("sk-secret"), "{msg}");
@@ -714,6 +721,54 @@ mod tests {
             None,
         );
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));
+    }
+
+    /// The GitHub token is bound to `https://api.github.com` only: its placeholder is substituted there,
+    /// and a request to any other origin (another host, another scheme, another port, a look-alike) is refused before a
+    /// byte is sent, with no value in the message.
+    #[test]
+    fn github_binding_is_bound_to_api_github_com_only() {
+        let b = vec![(crate::secrets::github_binding(), "test-key".to_string())];
+        let header = [("authorization", "Bearer pidroid-secret:github-token")];
+        let mut ok = req(
+            "https://api.github.com/repos/garyp/pidroid/pulls",
+            &header,
+            Some(b"{}"),
+        );
+        check_and_substitute(&mut ok, &b).unwrap();
+        assert_eq!(ok.headers[0].value, "Bearer test-key");
+        assert_eq!(
+            ok.headers[0].secret_origins,
+            Some(vec!["https://api.github.com".to_string()])
+        );
+        for url in [
+            "https://github.com/",
+            "https://uploads.github.com/",
+            "https://api.github.com.evil.example/",
+            "https://evil.example/https://api.github.com/",
+            "https://api.github.com:8443/",
+            "http://api.github.com/",
+            "https://example.com/",
+        ] {
+            let mut r = req(url, &header, None);
+            let msg = r_code(check_and_substitute(&mut r, &b));
+            assert!(
+                msg.starts_with("PlaceholderMisuse: pidroid-secret:github-token"),
+                "{url}: {msg}"
+            );
+            assert!(r.headers[0].secret_origins.is_none(), "{url}");
+            assert_eq!(r.headers[0].value, "Bearer pidroid-secret:github-token");
+        }
+        // The header it fills is `authorization` only.
+        let mut other = req(
+            "https://api.github.com/",
+            &[("x-api-key", "pidroid-secret:github-token")],
+            None,
+        );
+        assert!(r_code(check_and_substitute(&mut other, &b)).starts_with("PlaceholderMisuse:"));
+        // Without a stored token the placeholder is refused everywhere, api.github.com included.
+        let mut none = req("https://api.github.com/", &header, None);
+        assert!(r_code(check_and_substitute(&mut none, &[])).starts_with("PlaceholderMisuse:"));
     }
 
     /// Provider `p`'s key in `authorization: Bearer` and `q`'s in `x-api-key`, both bound to

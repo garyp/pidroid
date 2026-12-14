@@ -5,10 +5,6 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { BUILTIN_FACTORIES } from "./providers.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import * as durableTools from "@earendil-works/pi-durable/tools";
-import * as schema from "@earendil-works/pi-schema";
-import * as chordContext from "@earendil-works/chord/context";
-import * as a2uiAgent from "@a2ui/agent";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
@@ -64,6 +60,12 @@ export {
   deliverApproval,
 } from "./harness-adapter.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
+import { INTERFACE_VERSION } from "./interface-version.ts";
+
+/** The interface this JavaScript speaks (see `interface-version.ts`); the core refuses a boot when it differs from its own. */
+export function interfaceVersion(): number {
+  return INTERFACE_VERSION;
+}
 // Rust calls it when Settings → Skills changes the review record (`Agent::skills_changed`).
 export { skillsChanged } from "./builtins/skills/index.ts";
 // Rust lists the composer's prompt templates (`Agent::prompt_templates`, plan 2f Task 2).
@@ -72,20 +74,15 @@ export { promptTemplates } from "./builtins/prompt-templates/index.ts";
 export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
 export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 
-/**
- * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as
- * pi-coding-agent 1.8.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
- * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
- * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. build.mjs writes each
- * spec's export names to `dist/import-map.json`, which Rust embeds.
- */
-export const virtualModules: Record<string, object> = Object.freeze({
-  "@earendil-works/pi-durable": durable,
-  "@earendil-works/pi-durable/tools": durableTools,
-  "@earendil-works/pi-schema": schema,
-  "@earendil-works/chord/context": chordContext,
-  "@a2ui/agent": a2uiAgent,
-});
+// The bundle's own module namespaces that installed extensions import by package name (`virtualModules`)
+// are defined in virtual-modules.ts, which `describeDerived` also reads (the import map); Rust serves them.
+export { virtualModules } from "./virtual-modules.ts";
+// Rust reads the registry, the import map, the skills and the catalog digests this build has from here, once per build;
+// the tool views come from the tree's `package.json` files.
+export { describeDerived } from "./derived.ts";
+// Rust runs the smoke suite on a candidate build, in a sandbox runtime; `runBuiltinTool` shows that a
+// tool an edit added is callable.
+export { runSmoke, runBuiltinTool } from "./smoke.ts";
 
 /**
  * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting

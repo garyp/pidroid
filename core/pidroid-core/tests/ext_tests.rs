@@ -35,7 +35,13 @@ fn process_sandbox() -> Arc<ProcessSandbox> {
 /// An `ExtTests` over the process sandbox and a transpile cache under `dir` with the real converter.
 fn ext_tests(dir: &Path) -> ExtTests {
     let cache = Arc::new(TranspileCache::new(dir.join("ext-js"), converter()));
-    ExtTests::new(process_sandbox(), cache)
+    ExtTests::new(
+        process_sandbox(),
+        cache,
+        pidroid_core::jsbuild::test_support::base_code()
+            .expect("the base builds")
+            .clone(),
+    )
 }
 
 fn fixture(name: &str) -> Snapshot {
@@ -342,7 +348,14 @@ async fn slow_transpile_is_converter_failed() {
             dir.join("ext-js"),
             Arc::new(Slow(Duration::from_millis(delay_ms))),
         ));
-        ExtTests::new(process_sandbox(), cache).with_limits(SandboxLimits {
+        ExtTests::new(
+            process_sandbox(),
+            cache,
+            pidroid_core::jsbuild::test_support::base_code()
+                .expect("the base builds")
+                .clone(),
+        )
+        .with_limits(SandboxLimits {
             wall: Duration::from_secs(wall_s),
             ..SandboxLimits::default()
         })
@@ -350,6 +363,12 @@ async fn slow_transpile_is_converter_failed() {
     // Two files at 1.5 s each, then a test that never settles: 4 s in all, not 3 + 4.
     let dir = tempfile::tempdir().unwrap();
     let hangs = inline("hangs", INDEX_TS, "await new Promise(() => {});\n");
+    // Two things are memoized per process and cost seconds the first time: the base's build, and
+    // the derived registry (its first read compiles and evaluates the base's `describeDerived()`;
+    // the manifest check reads it inside the preparing step, which the wall clock covers). Pay
+    // both before the clock starts.
+    pidroid_core::jsbuild::test_support::base_code().expect("the base builds");
+    pidroid_core::jsbuild::derived::current();
     let t0 = Instant::now();
     assert_eq!(
         failed(run(&slow(dir.path(), 1_500, 4), &hangs).await),
@@ -366,7 +385,7 @@ async fn slow_transpile_is_converter_failed() {
     match run(&slow(dir.path(), 3_000, 1), &hangs).await {
         Err(TestError::ConverterFailed(e)) => assert_eq!(
             e,
-            "its tests failed to load: preparing its files took longer than 30 s"
+            "its tests failed to load: preparing its files took longer than 1 s"
         ),
         other => panic!("expected ConverterFailed, got {other:?}"),
     }
@@ -485,7 +504,7 @@ fn install(dir: &Path, snaps: &[Snapshot]) {
     let store = ExtensionStore::new(data, policy).unwrap();
     for snap in snaps {
         let id = store
-            .stage(snap, "{}", pidroid_core::ext::api_stamp())
+            .stage(snap, "{}", &pidroid_core::ext::api_stamp())
             .unwrap();
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();

@@ -11,31 +11,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundleNode } from "../build-plugin.mjs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-invoke-test-"));
 const bundled = path.join(work, "invoke.mjs");
-await build({
-  stdin: {
-    contents: [
-      `export { skillFromText } from "./src/builtins/skills/format.ts";`,
-      `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/builtins/skills/invoke.ts";`,
-      `export { skillInvocation, debugSkillsDeps } from "./src/builtins/skills/index.ts";`,
-      `export { shapeEntries } from "./src/ui-feed.ts";`,
-    ].join("\n"),
-    resolveDir: process.cwd(),
-    loader: "ts",
-  },
-  outfile: bundled,
-  format: "esm",
-  bundle: true,
-  platform: "neutral",
-  mainFields: ["module", "main"],
-  logLevel: "silent",
+await bundleNode({
+  contents: [
+    `export { skillFromText } from "./src/builtins/skills/format.ts";`,
+    `export { skillBlock, invocationContent, MAX_INVOKE_BYTES } from "./src/builtins/skills/invoke.ts";`,
+    `export { skillInvocation, debugSkillsDeps, setBuiltinSkills } from "./src/builtins/skills/index.ts";`,
+    `export { shapeEntries } from "./src/ui-feed.ts";`,
+  ].join("\n"),
+  out: bundled,
 });
-const { skillFromText, skillBlock, invocationContent, MAX_INVOKE_BYTES, skillInvocation, debugSkillsDeps, shapeEntries } =
+const { skillFromText, skillBlock, invocationContent, MAX_INVOKE_BYTES, skillInvocation, debugSkillsDeps, setBuiltinSkills, shapeEntries } =
   await import(pathToFileURL(bundled).href);
 
 const ctx = BACKGROUND_CONTEXT;
@@ -179,6 +170,8 @@ test("invocation_refuses_oversize_body", async () => {
 
 test("invocation_of_builtin_reads_resources", async () => {
   const reads = [];
+  // The built-in skills are the boot value (Rust passes what the build generated).
+  setBuiltinSkills([{ name: "a2ui", description: "d" }]);
   const a2ui = "---\nname: a2ui\ndescription: d\n---\nBuilt-in body.\n";
   await fakeRust(REVIEWED, {
     builtin: async p => {
@@ -192,5 +185,6 @@ test("invocation_of_builtin_reads_resources", async () => {
     content,
     '<skill name="a2ui" location="/resources/skills/a2ui/SKILL.md">\nReferences are relative to /resources/skills/a2ui.\n\nBuilt-in body.\n</skill>\n\ndraw',
   );
+  setBuiltinSkills([]);
   await debugSkillsDeps();
 });

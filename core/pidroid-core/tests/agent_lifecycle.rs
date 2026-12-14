@@ -46,6 +46,10 @@ struct CountingFactory {
 }
 
 impl RuntimeFactory for CountingFactory {
+    fn chunks_in_core(&self) -> bool {
+        self.inner.chunks_in_core()
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,
@@ -242,6 +246,10 @@ struct OneRuntimeFactory {
 }
 
 impl RuntimeFactory for OneRuntimeFactory {
+    fn chunks_in_core(&self) -> bool {
+        common::factory().chunks_in_core()
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,
@@ -415,34 +423,27 @@ async fn close_timeout_releases_dir() {
     DataDir::open(dir.path().to_path_buf()).expect("released by close");
 }
 
-/// `strip_source` (Q13): booted from bytecode, the bundle's functions have no source text, so
-/// `Function.prototype.toString` gives QuickJS's `[native code]` stub; booted from source (the
-/// control) it gives the real text. The probe (a `debug_eval` module) imports the loaded `agent`.
+/// `strip_source`: the bundle's functions have no source text in the bytecode the pipeline
+/// compiled, so `Function.prototype.toString` gives QuickJS's `[native code]` stub. The probe (a
+/// `debug_eval` module) imports the loaded `agent`.
 #[tokio::test]
 async fn bytecode_has_no_function_source() {
-    for from_source in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = test_config(dir.path(), NO_SERVER);
-        cfg.debug_boot_from_source = from_source;
-        let agent = within("start", Agent::start(cfg)).await.unwrap();
-        for export in ["boot", "transcript"] {
-            let body =
-                format!(r#"const agent = await import("agent"); return String(agent.{export});"#);
-            let text = within("src", agent.debug_eval(&body)).await.unwrap();
-            let text: String = serde_json::from_str(&text).unwrap();
-            if from_source {
-                assert!(!text.contains("[native code]"), "{export}: {text}");
-                assert!(text.contains(';'), "{export} source: {text}");
-            } else {
-                assert!(text.contains("[native code]"), "{export}: {text}");
-                assert!(!text.contains(';'), "{export} leaked source: {text}");
-            }
-        }
-        within("close", agent.close()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = test_config(dir.path(), NO_SERVER);
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    for export in ["boot", "transcript"] {
+        let body =
+            format!(r#"const agent = await import("agent"); return String(agent.{export});"#);
+        let text = within("src", agent.debug_eval(&body)).await.unwrap();
+        let text: String = serde_json::from_str(&text).unwrap();
+        assert!(text.contains("[native code]"), "{export}: {text}");
+        assert!(!text.contains(';'), "{export} leaked source: {text}");
     }
+    within("close", agent.close()).await.unwrap();
 }
 
-/// QuickJS does not verify bytecode, so the runtime reads none but the embedded bundle's.
+/// QuickJS does not verify bytecode; the runtime at least refuses bytes that cannot be this
+/// build's (it reads what the core hands it, not only the embedded bundle).
 #[tokio::test]
 async fn foreign_bytecode_refused() {
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
@@ -451,64 +452,50 @@ async fn foreign_bytecode_refused() {
         AgentRuntime::load_bytecode(
             &rt,
             "x",
-            b"not bytecode",
+            b"not bytecode".to_vec(),
             pidroid_core::runtime::Trust::Bundled,
         ),
     )
     .await;
     assert!(
-        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("only the embedded")),
+        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("not this build's QuickJS bytecode")),
         "{res:?}"
     );
     rt.shutdown().await;
 }
 
-/// The embedded bytecode is the module named "agent": it is never loaded under another name.
+/// The entry's bytecode is the module named "agent": QuickJS registers the compiled-in name, so
+/// it never loads under another name.
 #[tokio::test]
 async fn agent_bytecode_only_as_agent() {
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    let Some(code) = pidroid_core::jsbuild::test_support::base_code() else {
+        return;
+    };
+    // QuickJS reads the bundle's imports before it can compare the name: serve the chunks.
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HostTable::new(),
+        Arc::new(
+            pidroid_core::runtime::AgentChunks::with_bundle(pidroid_core::runtime::NoModules, code)
+                .unwrap(),
+        ),
+    )
+    .unwrap();
     let res = within(
         "load",
         AgentRuntime::load_bytecode(
             &rt,
             "other",
-            pidroid_core::agent::BUNDLE_BYTECODE,
+            code.entry.clone(),
             pidroid_core::runtime::Trust::Bundled,
         ),
     )
     .await;
     assert!(
-        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("only as module \"agent\"")),
+        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("compiled as module \"agent\" cannot load as \"other\"")),
         "{res:?}"
     );
     rt.shutdown().await;
-}
-
-/// A measurement, not a test: the median of 5 `Agent::start` times booting from bytecode and
-/// from source. Run with `--ignored --nocapture`.
-#[tokio::test]
-#[ignore = "measurement; run with --ignored --nocapture"]
-async fn boot_times_source_vs_bytecode() {
-    for from_source in [false, true] {
-        let mut times = Vec::new();
-        for _ in 0..5 {
-            let dir = tempfile::tempdir().unwrap();
-            let mut cfg = test_config(dir.path(), NO_SERVER);
-            cfg.debug_boot_from_source = from_source;
-            let t0 = std::time::Instant::now();
-            let agent = within("start", Agent::start(cfg)).await.unwrap();
-            times.push(t0.elapsed());
-            let phases: Vec<String> = pidroid_core::agent::debug_boot_phases()
-                .iter()
-                .map(|(n, ms)| format!("{n}={ms:.1}"))
-                .collect();
-            eprintln!("  phases (ms): {}", phases.join(" "));
-            within("close", agent.close()).await.unwrap();
-        }
-        times.sort();
-        let mode = if from_source { "source" } else { "bytecode" };
-        eprintln!("boot from {mode}: median {:?} of {times:?}", times[2]);
-    }
 }
 
 /// A runtime that puts global `name` back on `globalThis` right after the bundle loads, as a
@@ -535,11 +522,15 @@ impl AgentRuntime for Replants {
     async fn load_bytecode(
         &self,
         name: &str,
-        bytecode: &'static [u8],
+        bytecode: Vec<u8>,
         trust: pidroid_core::runtime::Trust,
     ) -> Result<(), RuntimeError> {
         self.inner.load_bytecode(name, bytecode, trust).await?;
-        self.replant().await
+        // Once the entry is in: the chunks only wait for the imports that name them.
+        if name == "agent" {
+            self.replant().await?;
+        }
+        Ok(())
     }
     async fn call(
         &self,
@@ -569,6 +560,10 @@ impl Replants {
 struct ReplantFactory(&'static str);
 
 impl RuntimeFactory for ReplantFactory {
+    fn chunks_in_core(&self) -> bool {
+        common::factory().chunks_in_core()
+    }
+
     fn spawn(
         &self,
         limits: RuntimeLimits,

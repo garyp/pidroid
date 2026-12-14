@@ -1,0 +1,432 @@
+//! The approval card of a proposed source change, built in Rust from a staged proposal and the
+//! candidate report that passed. It is the source-change twin of the extension install card
+//! ([`crate::ext::proposal::ProposalCard`]): the user sees the files, a diff of each against the source they run now,
+//! the smoke results and when it applies, and answers Install or Reject. The core builds every field; the agent's
+//! description, paths and the sandbox's smoke text are untrusted, so each has card-unsafe characters replaced and a
+//! length cap, and the UI shows them as plain text.
+//!
+//! The diff is cut by the extension card's own constants and routine ([`diff_detail`]), against the effective source:
+//! a stale draft copy that would silently revert an approved edit shows as a diff the user can see. There is no
+//! fingerprint on this card (spec decision 5).
+
+use pidroid_bundle::Tree;
+
+use super::candidate::{CandidateReport, SmokeStep};
+use super::overlay::hex_sha256;
+use super::proposal::StagedSource;
+use crate::ext::proposal::{clean, diff_detail, MAX_DESCRIPTION_CHARS};
+use std::collections::BTreeMap;
+
+/// Longest file path on the card, in characters.
+pub const MAX_PATH_CHARS: usize = 200;
+/// Longest smoke detail on the card, in characters.
+pub const MAX_SMOKE_DETAIL_CHARS: usize = 200;
+/// The base's commit as the card shows it, in characters.
+pub const COMMIT_CHARS: usize = 12;
+/// A file's hash as the card shows it, in hex digits.
+pub const HASH_CHARS: usize = 12;
+
+/// What the card says about a file, against the source the user runs now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Edited,
+    New,
+    Deleted,
+}
+
+impl FileStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Edited => "edited",
+            Self::New => "new",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// One file the change touches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardFile {
+    /// The tree path (`src/host.ts`), cleaned and cut.
+    pub path: String,
+    /// Its size after the change (0 when deleted).
+    pub bytes: u64,
+    /// The first 12 hex digits of the SHA-256 of the file in the APK's base; empty when the base has no such file.
+    pub base_hash12: String,
+    pub status: FileStatus,
+}
+
+/// What a diff line is, for colouring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    /// `--- a/path` and `+++ b/path`.
+    Header,
+    /// `@@ -1,3 +1,4 @@`.
+    Hunk,
+    Context,
+    Added,
+    Removed,
+}
+
+impl DiffKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Hunk => "hunk",
+            Self::Context => "context",
+            Self::Added => "added",
+            Self::Removed => "removed",
+        }
+    }
+}
+
+/// One line of the diff, without its trailing newline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+/// The card of a proposed source change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceCard {
+    /// For `answer_source_proposal`: random, and new for every proposal.
+    pub id: String,
+    /// The agent's words, at most [`MAX_DESCRIPTION_CHARS`] characters.
+    pub description: String,
+    /// Every file that differs from the current source, in path order.
+    pub files: Vec<CardFile>,
+    /// A unified diff of each, against the current source (the effective tree), cut by the extension card's rules.
+    pub diff: Vec<DiffLine>,
+    /// Diff lines the user does not see whole: left out past the line or byte cap, plus shown lines cut at the
+    /// character cap. Install then needs a second tap.
+    pub truncated: u64,
+    /// The candidate built (always true: a card is only built for a passed report).
+    pub build_ok: bool,
+    /// The smoke steps, in order, details cleaned and cut.
+    pub smoke: Vec<SmokeStep>,
+    /// Always true: an installed change applies once the agent is idle.
+    pub applies_when_idle: bool,
+    /// The base build's commit (the APK's), at most [`COMMIT_CHARS`] characters.
+    pub from_commit: String,
+}
+
+pub(crate) fn cut_chars(s: &str, max: usize) -> String {
+    clean(&s.chars().take(max).collect::<String>())
+}
+
+fn id() -> Result<String, String> {
+    let mut raw = [0u8; 8];
+    getrandom::fill(&mut raw).map_err(|e| format!("random: {e}"))?;
+    Ok(crate::ext::store::hex(&raw))
+}
+
+/// The `src/` files of `t`.
+fn src_files(t: &Tree) -> BTreeMap<String, Vec<u8>> {
+    t.files
+        .iter()
+        .filter(|(p, _)| p.starts_with("src/"))
+        .map(|(p, b)| (p.clone(), b.clone()))
+        .collect()
+}
+
+/// The card of `staged`, whose candidate `report` passed, against `effective` (the source the user runs now: the base
+/// with the active overlay) and `base` (the APK's base tree, which the overlay applies to). `commit` is the base
+/// build's commit. `Err`, for the core's log and never a card, when the report did not pass or is not of `staged`.
+pub fn card(
+    staged: &StagedSource,
+    effective: &Tree,
+    base: &Tree,
+    report: &CandidateReport,
+    commit: &str,
+) -> Result<SourceCard, String> {
+    if !report.passed {
+        return Err("a card is only built for a candidate that passed".into());
+    }
+    if report.digest != staged.drafts.digest
+        || report.based_on != staged.based_on
+        || report.base_commit != staged.base_commit
+    {
+        return Err("the candidate report is not of this proposal".into());
+    }
+    let candidate = staged
+        .drafts
+        .overlay
+        .apply(base)
+        .map_err(|e| format!("the edits do not apply to the base: {e}"))?;
+    let (old, new) = (src_files(effective), src_files(&candidate));
+    // Only what differs: a carried-over edit the candidate leaves alone is not part of this answer.
+    let mut paths: Vec<&String> = old.keys().chain(new.keys()).collect();
+    paths.sort();
+    paths.dedup();
+    let changed: Vec<&String> = paths
+        .into_iter()
+        .filter(|p| old.get(*p) != new.get(*p))
+        .collect();
+    let files = changed
+        .iter()
+        .map(|p| {
+            let status = match (old.get(*p), new.get(*p)) {
+                (_, None) => FileStatus::Deleted,
+                (None, Some(_)) => FileStatus::New,
+                _ => FileStatus::Edited,
+            };
+            CardFile {
+                path: cut_chars(p, MAX_PATH_CHARS),
+                bytes: new.get(*p).map_or(0, |b| b.len() as u64),
+                base_hash12: base
+                    .files
+                    .get(*p)
+                    .map(|b| hex_sha256(b).chars().take(HASH_CHARS).collect())
+                    .unwrap_or_default(),
+                status,
+            }
+        })
+        .collect();
+    let pick = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
+        changed
+            .iter()
+            .filter_map(|p| m.get(*p).map(|b| ((*p).clone(), b.clone())))
+            .collect()
+    };
+    let shown = diff_detail(&pick(&old), &pick(&new));
+    let mut lines: Vec<&str> = shown.text.lines().collect();
+    if shown.more > 0 {
+        // diff_detail's own `… N more lines` ends its text; `truncated` says it.
+        lines.pop();
+    }
+    let diff = lines
+        .into_iter()
+        .map(|l| DiffLine {
+            kind: if l.starts_with("---") || l.starts_with("+++") {
+                DiffKind::Header
+            } else if l.starts_with("@@") {
+                DiffKind::Hunk
+            } else if l.starts_with('+') {
+                DiffKind::Added
+            } else if l.starts_with('-') {
+                DiffKind::Removed
+            } else {
+                DiffKind::Context
+            },
+            text: l.to_string(),
+        })
+        .collect();
+    Ok(SourceCard {
+        id: id()?,
+        description: cut_chars(staged.description.trim(), MAX_DESCRIPTION_CHARS),
+        files,
+        diff,
+        truncated: shown.more + shown.cut_lines,
+        build_ok: report.build.is_ok(),
+        smoke: report
+            .smoke
+            .iter()
+            .map(|s| SmokeStep {
+                name: s.name,
+                ok: s.ok,
+                detail: cut_chars(&s.detail, MAX_SMOKE_DETAIL_CHARS),
+            })
+            .collect(),
+        applies_when_idle: true,
+        from_commit: cut_chars(commit, COMMIT_CHARS),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jsbuild::overlay::{Overlay, OverlayEntry};
+    use crate::jsbuild::proposal::DraftSet;
+    use std::sync::Arc;
+
+    fn tree(files: &[(&str, &str)]) -> Tree {
+        Tree {
+            files: files
+                .iter()
+                .map(|(p, b)| (p.to_string(), b.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    fn base() -> Tree {
+        tree(&[
+            ("src/a.ts", "a1\na2\n"),
+            ("src/b.ts", "b\n"),
+            ("build-config.json", "{}"),
+        ])
+    }
+
+    fn staged(overlay: Overlay, description: &str) -> StagedSource {
+        let digest = overlay.digest();
+        StagedSource {
+            description: description.into(),
+            drafts: Arc::new(DraftSet { overlay, digest }),
+            based_on: None,
+            base_commit: "0123456789abcdef".into(),
+        }
+    }
+
+    fn edited(base: &Tree, path: &str, text: &str) -> (String, OverlayEntry) {
+        (
+            path.to_string(),
+            OverlayEntry::Edited {
+                bytes: text.as_bytes().to_vec(),
+                base_hash: hex_sha256(&base.files[path]),
+            },
+        )
+    }
+
+    fn overlay(entries: Vec<(String, OverlayEntry)>) -> Overlay {
+        Overlay {
+            files: entries.into_iter().collect(),
+        }
+    }
+
+    fn passed(s: &StagedSource) -> CandidateReport {
+        CandidateReport::for_test(
+            s,
+            true,
+            vec![SmokeStep {
+                name: "boot",
+                ok: true,
+                detail: "ok\u{202e}".into(),
+            }],
+        )
+    }
+
+    #[test]
+    fn card_diff_cuts_like_the_extension_card() {
+        let b = base();
+        let big: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        let s = staged(overlay(vec![edited(&b, "src/a.ts", &big)]), "big");
+        let c = card(&s, &b, &b, &passed(&s), "0123456789abcdef").unwrap();
+        assert!(c.truncated > 0, "{}", c.truncated);
+        assert!(c.diff.len() <= crate::ext::proposal::MAX_DIFF_LINES);
+        assert!(c
+            .diff
+            .iter()
+            .all(|l| l.kind != DiffKind::Context || l.text.len() < 400));
+        // A line past the character cap is cut and counted, though no line is left out.
+        let long = format!(
+            "{}\n",
+            "x".repeat(crate::ext::proposal::MAX_DIFF_LINE_CHARS + 50)
+        );
+        let s = staged(overlay(vec![edited(&b, "src/a.ts", &long)]), "long");
+        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        assert_eq!(c.truncated, 1);
+        // A small change is cut nowhere.
+        let s = staged(
+            overlay(vec![edited(&b, "src/a.ts", "a1\nchanged\n")]),
+            "small",
+        );
+        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        assert_eq!(c.truncated, 0);
+        assert!(c
+            .diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Added && l.text == "+changed"));
+        assert!(c
+            .diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Removed && l.text == "-a2"));
+        assert!(c.diff.iter().any(|l| l.kind == DiffKind::Header));
+        assert!(c.diff.iter().any(|l| l.kind == DiffKind::Hunk));
+    }
+
+    #[test]
+    fn card_never_built_for_a_failed_candidate() {
+        let b = base();
+        let s = staged(overlay(vec![edited(&b, "src/a.ts", "x\n")]), "d");
+        let failed = CandidateReport::for_test(&s, false, vec![]);
+        assert!(card(&s, &b, &b, &failed, "c").is_err());
+        // Nor for another proposal's report.
+        let other = staged(overlay(vec![edited(&b, "src/b.ts", "y\n")]), "d");
+        assert!(card(&s, &b, &b, &passed(&other), "c").is_err());
+    }
+
+    #[test]
+    fn card_lists_base_hash_per_file() {
+        let b = base();
+        let mut o = overlay(vec![edited(&b, "src/a.ts", "new a\n")]);
+        o.files.insert(
+            "src/new.ts".into(),
+            OverlayEntry::New {
+                bytes: b"n\n".to_vec(),
+            },
+        );
+        let s = staged(o, "two");
+        let c = card(&s, &b, &b, &passed(&s), "0123456789abcdefXYZ").unwrap();
+        assert_eq!(c.from_commit, "0123456789ab");
+        assert!(c.applies_when_idle && c.build_ok);
+        let a = &c.files[0];
+        assert_eq!(
+            (a.path.as_str(), a.status),
+            ("src/a.ts", FileStatus::Edited)
+        );
+        assert_eq!(a.base_hash12, hex_sha256(&b.files["src/a.ts"])[..12]);
+        assert_eq!(a.bytes, 6);
+        let n = &c.files[1];
+        assert_eq!((n.path.as_str(), n.status), ("src/new.ts", FileStatus::New));
+        assert_eq!(n.base_hash12, "");
+        // Smoke text is cleaned.
+        assert_eq!(c.smoke[0].detail, "ok\u{FFFD}");
+    }
+
+    #[test]
+    fn card_for_a_deleted_file() {
+        let b = base();
+        let s = staged(
+            overlay(vec![(
+                "src/b.ts".into(),
+                OverlayEntry::Deleted {
+                    base_hash: hex_sha256(&b.files["src/b.ts"]),
+                },
+            )]),
+            "drop b",
+        );
+        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        assert_eq!(c.files.len(), 1);
+        assert_eq!(c.files[0].status, FileStatus::Deleted);
+        assert_eq!(c.files[0].bytes, 0);
+        assert_eq!(c.files[0].base_hash12, hex_sha256(b"b\n")[..12]);
+        assert!(c
+            .diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Removed && l.text == "-b"));
+    }
+
+    /// The overlay is whole: a draft copy made before an approved edit would revert it. The card diffs against what the
+    /// user runs now, so the revert shows, and a carried-over edit the candidate keeps does not.
+    #[test]
+    fn card_diffs_against_the_effective_source() {
+        let b = base();
+        // The user runs a.ts edited ("approved") and b.ts edited ("kept").
+        let mut eff = b.clone();
+        eff.files.insert("src/a.ts".into(), b"approved\n".to_vec());
+        eff.files.insert("src/b.ts".into(), b"kept\n".to_vec());
+        // The candidate keeps b.ts, and a stale draft puts a.ts back to the base's text: no overlay entry for it.
+        let s = staged(overlay(vec![edited(&b, "src/b.ts", "kept\n")]), "stale");
+        let c = card(&s, &eff, &b, &passed(&s), "c").unwrap();
+        assert_eq!(c.files.len(), 1, "{:?}", c.files);
+        assert_eq!(c.files[0].path, "src/a.ts");
+        assert!(c
+            .diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Removed && l.text == "-approved"));
+        assert!(c
+            .diff
+            .iter()
+            .any(|l| l.kind == DiffKind::Added && l.text == "+a1"));
+    }
+
+    #[test]
+    fn card_text_from_the_agent_is_cleaned_and_capped() {
+        let b = base();
+        let desc = format!("see\u{202e} this {}", "d".repeat(400));
+        let s = staged(overlay(vec![edited(&b, "src/a.ts", "x\n")]), &desc);
+        let c = card(&s, &b, &b, &passed(&s), "c").unwrap();
+        assert_eq!(c.description.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(c.description.starts_with("see\u{FFFD} this"));
+    }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "source-edit",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "edit_source": {
+        "displayName": "Edit source",
+        "icon": "tool",
+        "summary": "{args.path}"
+      },
+      "propose_source_change": {
+        "displayName": "Propose source change",
+        "icon": "tool",
+        "summary": "{args.description}"
+      }
+    }
+  }
+}

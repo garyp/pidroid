@@ -35,70 +35,30 @@
 //! JS already in memory, and the loader never reads the disk after the pin check.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
-
-use serde::Deserialize;
+use std::sync::{Arc, Mutex, RwLock};
 
 use super::snapshot::snapshot_key;
-use super::{builtin_extensions, Manifest, Snapshot, TranspileCache, TranspileError};
+use super::{Manifest, Snapshot, TranspileCache, TranspileError};
+use crate::jsbuild::derived::Derived;
 use crate::runtime::{imports_core_module, ModuleCode, ModuleSource};
 
-/// `runtime-js/dist/import-map.json`, written by `build.mjs`: the package specs the bundle serves
-/// installed extensions (`virtualModules`) with their export names, the `pidroid:*` modules'
-/// keys, the specs only tests import (`testModules`), and the API stamp.
-pub const IMPORT_MAP: &str = include_str!("../../../../runtime-js/dist/import-map.json");
-
-#[derive(Debug, Default, Deserialize)]
-struct ImportMap {
-    #[serde(rename = "virtual")]
-    specs: BTreeMap<String, Vec<String>>,
-    pidroid: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    test: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    stamp: String,
+/// The build's facts ([`crate::jsbuild::derived`]): the package specs the bundle serves installed extensions
+/// (`virtualModules`) with their export names, the `pidroid:*` modules' keys, the specs only tests import
+/// (`testModules`) and the API stamp. They come from the build of the tree the agent runs, set at every boot.
+fn derived() -> Arc<Derived> {
+    crate::jsbuild::derived::current()
 }
 
-/// [`IMPORT_MAP`], parsed once; empty (every import refused, logged) if it does not parse, which
-/// `tests/ext_loader.rs` rules out.
-fn import_map() -> &'static ImportMap {
-    static PARSED: OnceLock<ImportMap> = OnceLock::new();
-    PARSED.get_or_init(|| {
-        let mut m: ImportMap = serde_json::from_str(IMPORT_MAP).unwrap_or_else(|e| {
-            log::error!(target: "pidroid::ext", "import-map.json: {e}");
-            ImportMap::default()
-        });
-        // Only names that can be bindings go into a generated `export const { … }`.
-        for names in m
-            .specs
-            .values_mut()
-            .chain(m.pidroid.values_mut())
-            .chain(m.test.values_mut())
-        {
-            names.retain(|n| is_identifier(n) && n != "default");
-        }
-        m
-    })
-}
-
-/// The API stamp (`import-map.json` `"stamp"`): the bundled packages' versions and a hash of the
-/// import map. An installed version whose tests passed under another stamp is tested again. `""`
-/// if the map has none, so every version is stale.
-pub fn api_stamp() -> &'static str {
-    &import_map().stamp
-}
-
-/// `^[A-Za-z_$][A-Za-z0-9_$]*$`.
-fn is_identifier(s: &str) -> bool {
-    let mut b = s.bytes();
-    b.next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'$')
-        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+/// The API stamp: the bundled packages' versions and a hash of the import map. An installed version whose tests passed
+/// under another stamp is tested again. `""` before the first boot, so every version is stale.
+pub fn api_stamp() -> String {
+    derived().api_stamp.clone()
 }
 
 /// The specs an extension may import (in the sandbox, its tests too), for the refusal text.
 fn available(sandbox: bool) -> String {
-    let m = import_map();
+    let d = derived();
+    let m = &d.import_map;
     let tests = m.test.keys().filter(|_| sandbox);
     m.specs
         .keys()
@@ -272,7 +232,7 @@ impl ExtModules {
 
     /// Whether `spec` is a test spec this source serves (sandbox only).
     fn is_test_spec(&self, spec: &str) -> bool {
-        self.sandbox && import_map().test.contains_key(spec)
+        self.sandbox && derived().import_map.test.contains_key(spec)
     }
 }
 
@@ -309,7 +269,8 @@ fn join(from: &str, spec: &str) -> Option<String> {
 
 impl ModuleSource for ExtModules {
     fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
-        let map = import_map();
+        let derived = derived();
+        let map = &derived.import_map;
         if let Some((key, path)) = split_ext(base) {
             let v = self.version(key).ok_or("imports are not available")?;
             if name.starts_with("./") || name.starts_with("../") {
@@ -377,7 +338,8 @@ impl ModuleSource for ExtModules {
 impl ExtModules {
     /// The ES module source of resolved module `name` ([`ModuleSource::load`]).
     fn source(&self, name: &str) -> Result<String, String> {
-        let map = import_map();
+        let derived = derived();
+        let map = &derived.import_map;
         if let Some((key, path)) = split_ext(name) {
             if let Some(js) = self.version(key).and_then(|v| v.js.get(path).cloned()) {
                 return Ok(js);
@@ -463,7 +425,7 @@ impl KnownExtensions {
     /// `BadHandle: unknown extension <ext>`.
     pub fn check<'a>(&self, ext: Option<&'a str>) -> Result<&'a str, String> {
         let known = ext.filter(|e| {
-            builtin_extensions().contains_key(*e)
+            crate::jsbuild::derived::current().builtins.contains_key(*e)
                 || self
                     .0
                     .read()
@@ -491,6 +453,71 @@ impl KnownExtensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jsbuild::derived::{embedded_catalogs, ImportMap, JsDerived};
+    use pidroid_bundle::StaticDerived;
+
+    /// Sets the registry to a small build as the agent's boot would (the same one every time, so tests may share a
+    /// process): the specs and `pidroid:*` modules these tests import, and a `device` built-in.
+    fn known_build() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let js = JsDerived {
+            builtins: BTreeMap::from([("device".to_owned(), vec![])]),
+            import_map: ImportMap {
+                specs: BTreeMap::from([
+                    (
+                        "@earendil-works/pi-durable".to_owned(),
+                        names(&["ToolTask", "defineExtension"]),
+                    ),
+                    (
+                        "@earendil-works/pi-durable/tools".to_owned(),
+                        names(&["tool"]),
+                    ),
+                    ("@earendil-works/pi-schema".to_owned(), names(&["Type"])),
+                    (
+                        "@earendil-works/chord/context".to_owned(),
+                        names(&["context"]),
+                    ),
+                    ("@a2ui/agent".to_owned(), names(&["SkillGenerator"])),
+                ]),
+                pidroid: BTreeMap::from([(
+                    "device".to_owned(),
+                    names(&["ext", "share", "notify", "open", "calendar"]),
+                )]),
+                test: BTreeMap::from([
+                    (
+                        "vitest".to_owned(),
+                        names(&[
+                            "afterEach",
+                            "beforeEach",
+                            "describe",
+                            "expect",
+                            "it",
+                            "test",
+                            "vi",
+                        ]),
+                    ),
+                    (
+                        "@earendil-works/pi-ai/models".to_owned(),
+                        names(&["getModel"]),
+                    ),
+                    (
+                        "@earendil-works/pi-ai/providers/faux".to_owned(),
+                        names(&["fauxProvider"]),
+                    ),
+                ]),
+            },
+            skills: vec![],
+            catalogs: embedded_catalogs(),
+        };
+        let stat = StaticDerived {
+            builtin_dirs: names(&["device"]),
+            other_extensions: BTreeMap::new(),
+            tool_views: serde_json::json!({}),
+            versions: names(&["@earendil-works/pi-durable@1.2.3"]),
+        };
+        crate::jsbuild::DerivedRegistry::global()
+            .set(Arc::new(Derived::compute(js, stat).unwrap()));
+    }
 
     fn modules() -> ExtModules {
         let m = ExtModules::new();
@@ -551,6 +578,7 @@ mod tests {
 
     #[test]
     fn only_mapped_names_resolve() {
+        known_build();
         let m = modules();
         assert_eq!(
             m.resolve(BASE, "@earendil-works/pi-durable").unwrap(),
@@ -605,6 +633,7 @@ mod tests {
 
     #[test]
     fn generated_modules() {
+        known_build();
         let m = modules();
         let install = m.source("install:greeter@1.0.0").unwrap();
         assert!(
@@ -640,6 +669,7 @@ mod tests {
 
     #[test]
     fn sandbox_serves_tests() {
+        known_build();
         let version = || {
             let js = |p: &str| (p.to_string(), String::new());
             Prepared(Version {
@@ -701,7 +731,7 @@ mod tests {
         assert!(vitest.contains("testModules[\"vitest\"]"), "{vitest}");
         assert!(
             vitest
-                .contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"),
+                .contains("export const { afterEach, beforeEach, describe, expect, it, test, vi }"),
             "{vitest}"
         );
         let device = m.source("pidroid:device@greeter").unwrap();
@@ -718,13 +748,22 @@ mod tests {
 
     #[test]
     fn api_stamp_is_the_maps() {
+        // Before a build is loaded the stamp is empty (nothing can be recorded under it, `ExtensionStore`); the
+        // build the agent loads sets it.
+        let empty = crate::jsbuild::DerivedRegistry::default();
+        assert_eq!(empty.current().api_stamp, "");
+        known_build();
         let s = api_stamp();
-        assert!(s.starts_with("@earendil-works/pi-durable@"), "{s}");
-        assert!(s.contains(" map:"), "{s}");
+        assert!(
+            s.starts_with("@earendil-works/pi-durable@1.2.3 map:"),
+            "{s}"
+        );
+        assert_eq!(s.len(), "@earendil-works/pi-durable@1.2.3 map:".len() + 12);
     }
 
     #[test]
     fn known_extensions() {
+        known_build();
         let k = KnownExtensions::default();
         assert_eq!(k.check(Some("device")), Ok("device"));
         assert_eq!(

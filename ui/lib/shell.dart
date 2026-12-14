@@ -14,6 +14,7 @@ import 'conversation/conversation_page.dart';
 import 'conversation/model_picker.dart'
     show newConversationWithPick, withModelPick;
 import 'gateway/gateway.dart';
+import 'home/first_build_screen.dart';
 import 'home/home_page.dart';
 import 'host.dart';
 import 'host_facts.dart';
@@ -51,7 +52,12 @@ class PidroidApp extends StatelessWidget {
         // ignore: deprecated_member_use
         for (final l in kMaterialSupportedLanguages) Locale(l),
       ],
-      home: PidroidShell(gateway: gateway, host: host),
+      // The first start builds PiDroid's JavaScript on the phone: its progress shows over the
+      // shell, but only once it has taken more than a moment.
+      home: FirstBuildGate(
+        gateway: gateway,
+        child: PidroidShell(gateway: gateway, host: host),
+      ),
     );
   }
 }

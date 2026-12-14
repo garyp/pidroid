@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pidroid_core::agent::BUNDLE;
 use pidroid_core::runtime::{AgentChunks, NoModules, RuntimeHandle, RuntimeLimits};
 use serde_json::Value;
 
@@ -55,13 +54,15 @@ async fn intl_members_work() {
     // about 0.8 s each on the load); each smoke call is its own module, so one that throws leaves
     // the others unaffected.
     // The entry's source; its chunks from source too (the audit covers every chunk).
+    let (entry, chunks) = pidroid_core::jsbuild::test_support::base_sources()
+        .expect("the base builds (the real tree is needed)");
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         HashMap::new(),
-        std::sync::Arc::new(AgentChunks::from_source(NoModules)),
+        std::sync::Arc::new(AgentChunks::from_source(NoModules, chunks)),
     )
     .unwrap();
-    rt.load_module("agent", BUNDLE.to_string()).await.unwrap();
+    rt.load_module("agent", entry).await.unwrap();
     let mut failures = Vec::new();
     for (i, member) in members.keys().enumerate() {
         let Some(expr) = smoke(member) else {

@@ -18,6 +18,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub use pidroid_bundle::BuildOutput;
 pub use pidroid_convert_wire::{ImageLimits, Op};
 
 /// The child's address space cap for HTML (`RLIMIT_AS`, desktop). Real 4 MiB pages peak at
@@ -33,6 +34,14 @@ pub const IMAGE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 /// stack and oxc's arenas for a 512 KiB file (a few times its size), with ample room; a file
 /// deep enough to need more crashes the child.
 pub const TRANSPILE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+/// The child's address space cap for a bundle (desktop): 2 GiB. The isolated process is at
+/// +228 MB resident for the base tree; with `RLIMIT_AS` 768 MiB the build
+/// fails and 1 GiB passes with little room (Rolldown's runtime threads, arenas and the mapped
+/// binary all count), so the cap has a factor of two over the passing value. On Android no cap
+/// is added: the service process is already isolated.
+pub const BUNDLE_CHILD_MEMORY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The most encoded output a bundle may return: 32 MiB, four times the base tree's 7.6 MB output.
+pub const BUNDLE_MAX_OUTPUT_BYTES: usize = 32 << 20;
 
 /// Why a conversion gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +50,9 @@ pub enum ConvertError {
     Timeout,
     /// The converter died (a signal, running out of memory, the service process gone).
     Crashed(String),
+    /// The converter panicked (Rust's exit status 101 on a child, or a panic its JNI entry turned
+    /// into an error on Android): it fails the same way on the same input.
+    Panicked(String),
     /// The converter could not be run or reported an error.
     Failed(String),
     /// An earlier call held the converter until the deadline (Android's `ConvertClient` runs one
@@ -56,8 +68,35 @@ impl std::fmt::Display for ConvertError {
         match self {
             Self::Timeout => write!(f, "timed out"),
             Self::Crashed(e) => write!(f, "crashed: {e}"),
+            Self::Panicked(e) => write!(f, "panicked: {e}"),
             Self::Failed(e) => write!(f, "failed: {e}"),
             Self::Busy => write!(f, "waited for an earlier conversion"),
+        }
+    }
+}
+
+/// Why [`Converter::bundle`] gave no build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BundleError {
+    /// The tree does not build: the build's error text, written for the agent that edited the
+    /// tree (or the converter refused the input). Asking again gives the same answer.
+    Refused(String),
+    /// The converter gave no answer this time: it timed out, was busy or could not start. The
+    /// same tree may build when asked again.
+    Unavailable(String),
+    /// The converter died (a signal, running out of memory): retryable.
+    Killed,
+}
+
+impl std::fmt::Display for BundleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(e) => f.write_str(e),
+            Self::Unavailable(e) => write!(f, "the JS build did not run: {e}"),
+            Self::Killed => write!(
+                f,
+                "the JS build was stopped (the converter ran out of memory or crashed)"
+            ),
         }
     }
 }
@@ -73,7 +112,73 @@ pub trait Converter: Send + Sync {
         read_limit: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, ConvertError>;
+
+    /// PiDroid's JS build of the tree in `tree_tar` (`pidroid_bundle::Tree::to_tar`), Rolldown
+    /// run in the converter, within about `timeout` ([`BUNDLE_DEADLINE`](pidroid_convert_wire::BUNDLE_DEADLINE)
+    /// is the usual). Blocking. The tree's own failure is [`BundleError::Refused`].
+    fn bundle(&self, tree_tar: &[u8], timeout: Duration) -> Result<BuildOutput, BundleError> {
+        use pidroid_convert_wire::{bundle_read_limit, decode_bundle, WireError, BUNDLE_MAX_INPUT};
+        if tree_tar.len() > BUNDLE_MAX_INPUT {
+            return Err(BundleError::Refused(format!(
+                "the tree is {} bytes; at most {BUNDLE_MAX_INPUT}",
+                tree_tar.len()
+            )));
+        }
+        let max_out = BUNDLE_MAX_OUTPUT_BYTES;
+        let out = self
+            .run(
+                Op::Bundle { max_out },
+                tree_tar,
+                bundle_read_limit(max_out),
+                timeout,
+            )
+            .map_err(|e| {
+                log::warn!(target: "pidroid::jsbuild", "bundling {} bytes: {e}", tree_tar.len());
+                match e {
+                    // A panic is the build tool failing on this very tree: asking again gives
+                    // the same answer, so it is a refusal, not a kill. A signal or another exit
+                    // (the allocator aborting under the cap, the low-memory killer) may not
+                    // repeat. On a child the exit code says so; on Android the JNI entry
+                    // catches the panic and throws, which arrives as `Failed` (a refusal).
+                    ConvertError::Panicked(m) => {
+                        BundleError::Refused(format!(
+                            "the JS build tool crashed on this source ({m}); editing the source is the only change that can help"
+                        ))
+                    }
+                    ConvertError::Crashed(_) => BundleError::Killed,
+                    ConvertError::Timeout => BundleError::Unavailable("timed out".into()),
+                    ConvertError::Busy => BundleError::Unavailable(BUSY.into()),
+                    // The converter could not run at all: not the tree's fault.
+                    ConvertError::Failed(m)
+                        if [CANNOT_START, "wait: ", "no converter", BRIDGE_ERROR]
+                            .iter()
+                            .any(|p| m.starts_with(p)) =>
+                    {
+                        BundleError::Unavailable(m)
+                    }
+                    ConvertError::Failed(m) => BundleError::Refused(m),
+                }
+            })?;
+        match decode_bundle(out, max_out) {
+            Ok(Ok(build)) => Ok(build),
+            Ok(Err(text)) => Err(BundleError::Refused(text)),
+            Err(WireError::Incomplete) => Err(BundleError::Killed),
+            Err(e @ WireError::Invalid(_)) => Err(BundleError::Unavailable(e.to_string())),
+        }
+    }
 }
+
+/// The exit status of a Rust panic: a converter child that exits with it is [`ConvertError::Panicked`].
+const PANIC_EXIT_CODE: i32 = 101;
+
+/// How a [`ConvertError::Failed`] begins when the Android bridge's own call into the service
+/// failed (not the converter): not the tree's fault. A panic inside the Android converter is
+/// caught by its JNI entry and thrown as a `RuntimeException`, which the service reports as a
+/// plain `Failed` (a refusal, as on a child); an abort is a dead service, `Crashed`.
+const BRIDGE_ERROR: &str = "convert: ";
+
+/// How a [`ConvertError::Failed`] begins when the converter could not be started at all.
+const CANNOT_START: &str = "cannot start ";
 
 /// The converter in a child process (desktop, the CLI and tests).
 #[derive(Debug, Clone)]
@@ -144,6 +249,7 @@ impl Converter for ChildRunner {
             Op::Html { .. } => CHILD_MEMORY_BYTES,
             Op::Image { .. } => IMAGE_CHILD_MEMORY_BYTES,
             Op::Transpile { .. } => TRANSPILE_CHILD_MEMORY_BYTES,
+            Op::Bundle { .. } => BUNDLE_CHILD_MEMORY_BYTES,
         });
         // The CPU backstop: the deadline plus a margin, in whole seconds.
         let cpu = timeout.as_secs() + 2;
@@ -171,7 +277,7 @@ impl Converter for ChildRunner {
             });
         }
         let mut child = cmd.spawn().map_err(|e| {
-            ConvertError::Failed(format!("cannot start {}: {e}", self.exe.display()))
+            ConvertError::Failed(format!("{CANNOT_START}{}: {e}", self.exe.display()))
         })?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = child.stdout.take().expect("piped stdout");
@@ -214,6 +320,8 @@ impl Converter for ChildRunner {
                 // panic, 101, an allocation that failed under the cap) is a crash.
                 return Err(if matches!(status.code(), Some(2 | 3)) {
                     ConvertError::Failed(msg)
+                } else if status.code() == Some(PANIC_EXIT_CODE) {
+                    ConvertError::Panicked(msg)
                 } else {
                     ConvertError::Crashed(msg)
                 });

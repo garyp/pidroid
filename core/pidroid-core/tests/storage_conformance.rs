@@ -85,8 +85,8 @@ fn newest_mtime(dir: &std::path::Path) -> std::time::SystemTime {
     newest
 }
 
-/// `build.rs` embeds the agent bundle (`dist/agent/`: the entry and its chunks), and tests load
-/// `conformance.mjs`; a stale bundle silently tests old JS. Each must be at least as new as
+/// Tests load the agent build (`dist/agent/`: the entry and its chunks) and `conformance.mjs`; a stale
+/// bundle silently tests old JS. Each must be at least as new as
 /// everything under `runtime-js/src` (the agent bundle by its newest file).
 #[test]
 fn conformance_bundle_fresh() {
