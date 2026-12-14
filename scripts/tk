@@ -2,8 +2,8 @@
 # The project's ticket tracker: wedow/ticket (`tk`), pinned. Tickets are Markdown files in `.tickets/`
 # (conventions in .agents/skills/tickets/SKILL.md). Usage: scripts/tk <command> [args]; `scripts/tk help` lists commands.
 #
-# The pinned script is fetched once into ~/.cache (a cloud session starts with an empty cache) and checked
-# against the pinned commit. To upgrade: read upstream's CHANGELOG.md, then change VERSION and COMMIT together.
+# The pinned script is fetched once into ~/.cache (a cloud session starts with an empty cache), pinned
+# by commit. To upgrade: read upstream's CHANGELOG.md, then change VERSION (the cache label) and COMMIT together.
 set -euo pipefail
 VERSION=v0.3.2
 COMMIT=266b9d38d5090f1af4e5184afd21b183b3bbe878
@@ -13,17 +13,26 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pidroid-ticket/$VERSION"
 if [ ! -x "$CACHE/ticket" ]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$VERSION" https://github.com/wedow/ticket "$tmp/src"
-  got="$(git -C "$tmp/src" rev-parse HEAD)"
-  if [ "$got" != "$COMMIT" ]; then
-    echo "FAIL: wedow/ticket $VERSION is $got, expected $COMMIT" >&2
+  # Fetch the pinned commit itself, so a moved or deleted upstream tag can't change what runs.
+  if ! { git init -q "$tmp/src" &&
+    git -C "$tmp/src" fetch -q --depth 1 https://github.com/wedow/ticket "$COMMIT" &&
+    git -C "$tmp/src" -c advice.detachedHead=false checkout -q FETCH_HEAD; }; then
+    echo "scripts/tk: could not fetch wedow/ticket from github.com. Tickets are plain Markdown in .tickets/ and can" >&2
+    echo "be read directly; if github.com is blocked, ask the owner to allow it." >&2
     exit 1
   fi
   mkdir -p "$CACHE/pidroid"
-  install -m 755 "$tmp/src/ticket" "$CACHE/ticket"
+  # Install under a temporary name and rename, so a concurrent run never executes a half-written file.
+  install -m 755 "$tmp/src/ticket" "$CACHE/ticket.$$"
+  mv -f "$CACHE/ticket.$$" "$CACHE/ticket"
+  rm -rf "$tmp"
+  trap - EXIT
 fi
 
-export TICKETS_DIR="${TICKETS_DIR:-$ROOT/.tickets}"
+TICKETS_DIR="${TICKETS_DIR:-$ROOT/.tickets}"
+# Absolute, because tk runs from another directory below.
+case "$TICKETS_DIR" in /*) ;; *) TICKETS_DIR="$PWD/$TICKETS_DIR" ;; esac
+export TICKETS_DIR
 mkdir -p "$TICKETS_DIR"
 # tk takes the ID prefix from the working directory's name. Run it from a directory named `pidroid`, so every
 # ticket is `pid-xxxx` whatever the checkout or worktree is called (TICKETS_DIR is absolute, so nothing else

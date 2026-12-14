@@ -2,7 +2,7 @@
 
 What agents working on PiDroid learned on their own. `CLAUDE.md` holds the owner's guidance and wins over anything
 here; see "Agent memory" there for how to keep this directory. This index is loaded into every session: one line per
-memory. Read a memory's file when its topic comes up.
+memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and running test.sh in pieces
 - [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running

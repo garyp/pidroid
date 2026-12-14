@@ -89,7 +89,7 @@
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.
 
-## Models and environment (owner)
+## Models and environment (owner, recorded 2026-12-14)
 
 - Credits are limited: use cheaper models such as Sonnet for routine subagent work (implementers, task reviewers,
   mechanical edits) when they can do it.
@@ -103,9 +103,10 @@
 - This file holds the owner's guidance. `docs/agent-memory/` holds what agents learned on their own: environment
   quirks, test lessons, working habits. Keep the two apart: something the owner tells you goes here, with
   "(owner, date)"; something you work out yourself goes in the memory directory.
-- Layout: one memory per topic file, with frontmatter `name`, `description` (one line, used to judge relevance) and
-  `last-checked` (a date). `MEMORY.md` is the index, loaded above: one line per memory, a link and a short hook, no
-  content of its own. Keep it under about 100 lines. Read a memory's file when its topic comes up.
+- Layout: one memory per topic file, with frontmatter `name`, `description` and `last-checked` (a date).
+  `MEMORY.md` is the index, loaded above: one line per memory, a link and a short hook, no content of its own. The
+  hook is the description, shortened; change both together. Keep the index under about 100 lines. Read a memory's
+  file when its topic comes up.
 - Maintain the directory without asking the owner: add what a future agent would otherwise have to rediscover,
   update an existing file before creating a new one, correct memories that turn out wrong, and delete ones that are
   stale or no longer earn their place. Keep the index in step, and bump `last-checked` when you confirm a memory.
@@ -118,7 +119,8 @@
 
 - All open work is in tickets: roadmap phases, plan tasks, follow-ups, deferred review findings, flaky tests and
   owner actions. Work found and not done now gets a ticket before the session ends.
-- At session start, run `scripts/tk ready` and `scripts/tk ls --status=in_progress`.
+- At the start of a session (not in a subagent given a specific task), run `scripts/tk ready` and
+  `scripts/tk ls --status=in_progress`.
 - Use the `tickets` skill (`.agents/skills/tickets/SKILL.md`) for the CLI and the conventions before you create,
   change or close tickets.
 
