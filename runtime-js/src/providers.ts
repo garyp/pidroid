@@ -121,6 +121,32 @@ export function isProvider(v: unknown): v is Provider {
   return typeof p.id === "string" && typeof p.name === "string" && typeof p.getModels === "function" && p.auth !== null && typeof p.auth === "object";
 }
 
+/**
+ * `provider` as registered under `id`: pi-ai resolves a credential by `provider.id` at call time and routes a model by
+ * its `provider` field (`dist/auth/resolve.js`, `dist/models.js` `getAuth`), so an extension's object is not trusted
+ * with either. The wrapper reports `id` whatever the object says, and every model list it returns is cut to the models
+ * whose `provider` is `id`; every other member is the object's own, called on it.
+ */
+function pinnedProvider(id: string, provider: Provider): Provider {
+  const only = <M extends { provider: string }>(models: readonly M[]): readonly M[] => models.filter(m => m.provider === id);
+  const filtered = new Set<PropertyKey>(["getModels", "getAllModels", "filterModels", "filterAllModels"]);
+  return new Proxy(provider, {
+    get(target, key) {
+      if (key === "id") return id;
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (filtered.has(key)) {
+        const isFilter = key === "filterModels" || key === "filterAllModels";
+        return (...args: unknown[]) => {
+          if (isFilter) args[0] = only(args[0] as readonly { provider: string }[]);
+          return only((value as (...a: unknown[]) => readonly { provider: string }[]).apply(target, args));
+        };
+      }
+      return value.bind(target);
+    },
+  });
+}
+
 /** The prefix every extension provider's id carries (Rust's manifest check enforces it too). */
 const EXT_PROVIDER_PREFIX = "ext-";
 
@@ -150,11 +176,11 @@ export class ProviderSet {
   /** Registered custom provider id → its definition as last applied (JSON), to skip unchanged ones. */
   #customs = new Map<string, string>();
   /** Extension name → the `Provider`s its entry modules export (installed extensions and built-ins). */
-  #offered = new Map<string, Provider[]>();
+  #offered = new Map<string, Map<string, Provider>>();
   /** The extension provider entries of the list last applied: provider id → its extension. */
   #listed = new Map<string, string>();
-  /** The extension providers registered in `models`: id → the registered object. */
-  #registered = new Map<string, Provider>();
+  /** The extension providers registered in `models`: id → the offered object and the wrapper registered for it. */
+  #registered = new Map<string, { source: Provider; wrapper: Provider }>();
 
   constructor() {
     const placeholders = this.#placeholders;
@@ -187,7 +213,8 @@ export class ProviderSet {
    * Makes the runtime's providers `list`: registers each listed built-in not registered yet (a key change does not
    * re-register one), upserts each listed custom provider whose definition changed (`Models.setProvider`, pi-ai 1.8.0
    * `dist/models.d.ts` L208–213), deletes each custom provider no longer listed (`deleteProvider`), and replaces the
-   * stored keys with the listed placeholders. The whole list is checked first: a bad entry (`invalid: …`) changes
+   * stored keys with the listed placeholders. An `extension` entry whose id lacks the `ext-` prefix or that names no
+   * extension is skipped silently, so a stray entry cannot block the other changes. The whole list is checked first: a bad entry (`invalid: …`) changes
    * nothing.
    */
   apply(list: BootProvider[]): void {
@@ -261,7 +288,8 @@ export class ProviderSet {
    * the caller). They register only while Rust's list has an `extension` entry with the same id and `ext`.
    */
   offerExtension(ext: string, providers: Provider[]): void {
-    this.#offered.set(ext, [...providers]);
+    // Keyed by the id each has now: a provider whose `id` later changes is still the one listed under this id.
+    this.#offered.set(ext, new Map(providers.map(p => [p.id, p])));
     this.#syncExtensions();
   }
 
@@ -279,21 +307,22 @@ export class ProviderSet {
   #syncExtensions(): void {
     const wanted = new Map<string, Provider>();
     for (const [id, ext] of this.#listed) {
-      const provider = this.#offered.get(ext)?.find(p => p.id === id);
+      const provider = this.#offered.get(ext)?.get(id);
       if (provider === undefined) continue;
       // Never over another kind's provider of the same id.
       if (this.models.getProvider(id) !== undefined && !this.#registered.has(id)) continue;
       wanted.set(id, provider);
     }
     for (const [id, registered] of [...this.#registered]) {
-      if (wanted.get(id) === registered) continue;
+      if (wanted.get(id) === registered.source) continue;
       this.models.deleteProvider(id);
       this.#registered.delete(id);
     }
     for (const [id, provider] of wanted) {
       if (this.#registered.has(id)) continue;
-      this.models.setProvider(provider);
-      this.#registered.set(id, provider);
+      const wrapper = pinnedProvider(id, provider);
+      this.models.setProvider(wrapper);
+      this.#registered.set(id, { source: provider, wrapper });
     }
   }
 

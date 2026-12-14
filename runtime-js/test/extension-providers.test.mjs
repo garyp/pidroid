@@ -29,19 +29,20 @@ const m = await bundleAndImport(
 );
 
 /** A provider `id` with one chat model, resolving its stored key. */
-function provider(id) {
-  const base = { provider: id, baseUrl: "https://enclave.example", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+function provider(id, { name = id, modelProvider = id, modelId = "m1" } = {}) {
+  const base = { provider: modelProvider, baseUrl: "https://enclave.example", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   return m.createProvider({
     id,
-    name: id,
+    name,
     baseUrl: "https://enclave.example",
     auth: { apiKey: m.envApiKeyAuth(id, ["UNUSED_KEY"]) },
-    models: [{ ...base, id: "m1", name: "M1", api: "openai-completions", reasoning: false, input: ["text"], contextWindow: 4096, maxTokens: 1024 }],
+    models: [{ ...base, id: modelId, name: "M1", api: "openai-completions", reasoning: false, input: ["text"], contextWindow: 4096, maxTokens: 1024 }],
     api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
   });
 }
 
 const extension = name => m.defineExtension({ name, tools: [] });
+const entryNamed = (name, id, opts) => ({ default: extension(name), p: provider(id, opts) });
 const entry = (name, ...ids) => ({ default: extension(name), ...Object.fromEntries(ids.map((id, i) => [`p${i}`, provider(id)])) });
 const listed = (id, ext, extra = {}) => ({ id, kind: "extension", ext, name: id, ...extra });
 
@@ -73,6 +74,7 @@ test("provider_exports_must_match_manifest", () => {
   }
   // The refused versions changed nothing: 1.0.0's provider is still the one registered.
   assert.deepEqual(modelIds(set), ["ext-a/m1"]);
+  assert.equal(set.models.getProvider("ext-a").name, "ext-a");
   assert.equal(registry.snapshot().extension("demo") !== undefined, true);
 });
 
@@ -147,4 +149,47 @@ test("is_provider_checks_shape", () => {
   assert.equal(m.isProvider(extension("x")), false);
   assert.equal(m.isProvider(null), false);
   assert.equal(m.isProvider({ id: "x", name: "x" }), false);
+});
+
+test("reinstall_registers_the_new_object", () => {
+  const { set } = boot();
+  set.apply([listed("ext-a", "demo")]);
+  m.installExtension("demo", "1.0.0", [entryNamed("demo", "ext-a", { name: "one" })], {}, ["ext-a"]);
+  assert.equal(set.models.getProvider("ext-a").name, "one");
+  m.installExtension("demo", "2.0.0", [entryNamed("demo", "ext-a", { name: "two" })], {}, ["ext-a"]);
+  assert.equal(set.models.getProvider("ext-a").name, "two");
+});
+
+test("registration_never_replaces_another_kind", () => {
+  const { set } = boot();
+  set.apply([{ id: "custom-a", kind: "custom", name: "a", baseUrl: "http://192.168.1.2/v1", models: [{ id: "m1" }] }]);
+  // An extension provider offered under a custom provider's id, and listed under that id, does not take it over.
+  const clash = provider("custom-a", { name: "intruder" });
+  set.offerExtension("demo", [clash]);
+  set.apply([
+    { id: "custom-a", kind: "custom", name: "a", baseUrl: "http://192.168.1.2/v1", models: [{ id: "m1" }] },
+    listed("custom-a", "demo"),
+  ]);
+  assert.equal(set.models.getProvider("custom-a").name, "a");
+});
+
+test("registered_provider_is_pinned_to_its_listed_id", async () => {
+  const { set } = boot();
+  let id = "ext-a";
+  const inner = provider("ext-a", { modelProvider: "ext-a" });
+  const moving = new Proxy(inner, { get: (t, k) => (k === "id" ? id : Reflect.get(t, k, t)) });
+  set.offerExtension("demo", [moving]);
+  id = "anthropic";
+  set.apply([listed("ext-a", "demo", { placeholder: "pidroid-secret:provider-ext-a" })]);
+  assert.equal(set.models.getProvider("ext-a")?.id, "ext-a");
+  assert.equal((await set.models.getAuth("ext-a"))?.auth?.apiKey, "pidroid-secret:provider-ext-a");
+  assert.equal(set.models.getProvider("anthropic"), undefined);
+});
+
+test("models_of_another_provider_are_dropped", () => {
+  const { set } = boot();
+  set.apply([listed("ext-a", "demo")]);
+  const mixed = provider("ext-a", { modelProvider: "anthropic", modelId: "claude-x" });
+  set.offerExtension("demo", [mixed]);
+  assert.deepEqual(modelIds(set), []);
 });
