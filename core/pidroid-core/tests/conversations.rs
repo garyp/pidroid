@@ -810,7 +810,7 @@ async fn last_conversation_replaced() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Task 0, no migration (CLAUDE.md): a conversation list that names root (an older layout) is
+/// Task 0, no migration (AGENTS.md): a conversation list that names root (an older layout) is
 /// refused with a "Clear storage" instruction.
 #[tokio::test]
 async fn listed_root_refused() {

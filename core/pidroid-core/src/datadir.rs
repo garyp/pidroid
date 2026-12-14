@@ -48,7 +48,7 @@
 //! ## Stored formats
 //!
 //! Every format PiDroid stores, and the constant that versions it. Pre-release, a change that
-//! breaks one bumps its constant and refuses older data (`CLAUDE.md`); the test
+//! breaks one bumps its constant and refuses older data (`AGENTS.md`); the test
 //! `format_versions_pinned` (`tests/backup.rs`) pins each to the 2.0.0 release fixture
 //! (`tests/fixtures/datadir-2.0.0/`), so after the tag a bump fails a test instead of refusing a
 //! user's data. A new file or a new audit kind is not a bump.

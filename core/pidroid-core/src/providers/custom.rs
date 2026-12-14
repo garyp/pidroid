@@ -19,7 +19,7 @@
 //! (pi-coding-agent 1.8.0 `docs/models-configuration.md` L26–58); the runtime fills the rest with
 //! `modelFromJson`'s defaults (`dist/core/provider-composer.js` L98–116).
 //!
-//! Another `version` is refused with a "Clear storage" instruction (CLAUDE.md: no migration).
+//! Another `version` is refused with a "Clear storage" instruction (AGENTS.md: no migration).
 //! Every change is written atomically (a synced temporary file renamed over the old one, then
 //! the directory synced, as `mcp/config.rs` does) before it takes effect in memory: a failed
 //! write changes nothing.
@@ -80,7 +80,7 @@ const INPUT_RULE: &str = "Model input must be [\"text\"] or [\"text\",\"image\"]
 /// Why a provider could not be saved, or the store not read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProvidersError {
-    /// Another `providers.json` format (no migration: CLAUDE.md).
+    /// Another `providers.json` format (no migration: AGENTS.md).
     #[error("providers.json version {0} is not supported; clear PiDroid's storage (Android Settings → Apps → PiDroid → Storage & cache → Clear storage)")]
     Unsupported(u32),
     /// The file is not one this build wrote.

@@ -73,7 +73,7 @@
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
-# Claude cloud session the proxy injects the real key, so a dummy one is set (CLAUDE.md).
+# Claude cloud session the proxy injects the real key, so a dummy one is set (AGENTS.md).
 set -euo pipefail
 
 # The W16 card table (markdown) from the printed test lines in $1, for commit $2. A test's lines come

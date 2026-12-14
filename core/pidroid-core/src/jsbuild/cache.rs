@@ -19,7 +19,7 @@
 //! parent, as [`crate::resources`] installs the base; one that is interrupted leaves a `*.tmp`
 //! directory, which the next [`BytecodeCache::open`] sweeps.
 //!
-//! Pre-release data policy (`CLAUDE.md`): `version` is [`CACHE_VERSION`]; [`BytecodeCache::open`]
+//! Pre-release data policy (`AGENTS.md`): `version` is [`CACHE_VERSION`]; [`BytecodeCache::open`]
 //! refuses another one with [`crate::jsbuild::JsDirError::Incompatible`]'s text.
 
 use std::io;

@@ -74,7 +74,7 @@ rm -rf app/build/outputs/apk
 
 From this release on, a user's data must survive every later release. Before the tag:
 
-- [ ] Change `CLAUDE.md`'s "Pre-release data policy" to the post-release policy: migrations for every stored format,
+- [ ] Change `AGENTS.md`'s "Pre-release data policy" to the post-release policy: migrations for every stored format,
   never a refusal of a user's data.
 - [ ] Re-capture the data-dir fixture at the tag (`bash scripts/capture-datadir-fixture.sh <version>`, into
   `core/pidroid-core/tests/fixtures/datadir-<version>/`, never overwriting an older one) and commit it.
