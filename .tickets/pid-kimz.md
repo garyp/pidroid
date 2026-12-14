@@ -6,7 +6,7 @@ links: []
 created: 2026-12-14T21:37:02Z
 type: task
 priority: 3
-tags: [phase-7b, runtime-js]
+tags: [ext-providers, runtime-js]
 ---
 # Move Tinfoil and NEAR AI from built-ins to installed extensions
 

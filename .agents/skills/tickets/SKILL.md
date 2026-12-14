@@ -49,11 +49,13 @@ resolves.
 
 ## Fields
 
-- **Types:** `epic` is one roadmap phase, titled `Phase N: <name>` (the phases are in
-  `docs/superpowers/decisions/v2-list.md`); `feature` is a user-visible capability; `task` is engineering work,
+- **Types:** `epic` is one roadmap phase or one unnumbered epic. The numbered phases, titled `Phase N: <name>`, are
+  in `docs/superpowers/decisions/v2-list.md`. New epics get no number, since work now runs in parallel: title them by
+  name only (owner, 2026-12-14). `feature` is a user-visible capability; `task` is engineering work,
   including design and planning; `bug` is wrong behaviour; `chore` is tests, tooling, docs and cleanup.
 - **Priority:** 0 blocks current work or a release; 1 this phase; 2 the default, soon; 3 later; 4 someday.
-- **Tags:** `phase-N` for work tied to a phase. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
+- **Tags:** `phase-N` for work tied to a numbered phase; for an unnumbered epic, a short kebab-case tag chosen for it,
+  named in the epic's description and carried by the epic and its children. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
   `tooling`, `docs`, `security`, `ux`. `review` is a deferred review finding; `flaky` is a flaky test; `upstream`
   waits on or reports to an upstream project. `owner` needs the owner's decision or action: don't close an `owner`
   ticket without the owner's answer. `design` marks design work. Use these tags; add a new one to this list in the
@@ -66,7 +68,8 @@ resolves.
 
 ## Phases and dependencies
 
-- Each phase epic depends on the one before it (`scripts/tk dep`), so the order is the owner's.
+- Each phase epic depends on the one before it (`scripts/tk dep`), so the order is the owner's. An unnumbered epic
+  gets `dep`s only where the owner orders it against other work.
 - Phase planning starts with one design ticket under the epic (`--parent`). When the plan is written, each plan task
   gets a child ticket of the epic, with `dep`s in the plan's order. The SDD ledger stays the per-plan execution log.
 - At phase end, every deferred finding still open becomes a ticket: one per item, or one ticket listing small ones.

@@ -7,7 +7,7 @@ created: 2026-12-14T21:31:00Z
 type: task
 priority: 1
 parent: pid-0bg8
-tags: [phase-7b, core, security]
+tags: [ext-providers, core, security]
 ---
 # Registry, secrets and routes for extension providers
 

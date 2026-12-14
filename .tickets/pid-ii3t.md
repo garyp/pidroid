@@ -7,7 +7,7 @@ created: 2026-12-14T21:31:00Z
 type: chore
 priority: 1
 parent: pid-0bg8
-tags: [phase-7b, tests, docs]
+tags: [ext-providers, tests, docs]
 ---
 # Extension providers: journey, phase-end run, docs
 

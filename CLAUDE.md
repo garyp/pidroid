@@ -124,6 +124,11 @@
 - Use the `tickets` skill (`.agents/skills/tickets/SKILL.md`) for the CLI and the conventions before you create,
   change or close tickets.
 
+## Epics (owner, 2026-12-14)
+
+- New work gets no phase number: work now runs in parallel. Keep the existing numbered phases; make each new epic an
+  unnumbered epic titled by name (the `tickets` skill says how to tag it).
+
 ## Skills (owner, 2026-12-14)
 
 - Project skills live in `.agents/skills/<name>/SKILL.md`. Each has a symlink `.claude/skills/<name>` →
