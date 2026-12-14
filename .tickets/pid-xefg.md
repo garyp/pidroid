@@ -1,7 +1,7 @@
 ---
 id: pid-xefg
-status: in_progress
-deps: [pid-ysfy]
+status: closed
+deps: []
 links: []
 created: 2026-12-14T03:15:49Z
 type: epic
@@ -16,3 +16,9 @@ Design: docs/superpowers/specs/2026-12-12-pidroid-v2-phase7-editable-js-design.m
 Decisions, rulings and results: docs/superpowers/decisions/2026-12-12-phase7-decisions.md.
 Close when #113 is merged (after the arm64 phone check).
 
+
+## Notes
+
+**2026-12-14T04:27:28Z**
+
+Merged in garyp/pidroid#113 (2026-12-14). The owner's arm64 check (pid-ysfy) stays open on its own; Phase 8 doesn't wait for it.

@@ -85,6 +85,31 @@
 - Add or change user-facing text, including error messages, whenever needed, without owner approval. Ask the owner
   only when there is a specific reason their input is needed (e.g. legal, brand or policy wording).
 
+## Git (owner, 2026-12-14)
+
+- To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.
+
+## Models and environment (owner)
+
+- Credits are limited: use cheaper models such as Sonnet for routine subagent work (implementers, task reviewers,
+  mechanical edits) when they can do it.
+- When a site you need is blocked, ask the owner to allow it rather than deciding with incomplete information.
+- The owner declined adding the Android NDK install to the cloud environment's setup script; don't propose it again.
+
+## Agent memory (owner, 2026-12-14)
+
+@docs/agent-memory.md
+
+- This file holds the owner's guidance. `docs/agent-memory.md` (loaded above) holds what agents learned on their own:
+  environment quirks, test lessons, working habits. Keep the two apart: something the owner tells you goes here,
+  with "(owner, date)"; something you work out yourself goes in the memory file.
+- Maintain the memory file without asking the owner: add what a future agent would otherwise have to rediscover,
+  correct entries that turn out wrong, and delete ones that are stale or no longer earn their place. Date each
+  entry with when it was last checked. Commit changes to it with the work they came from.
+- The memory file is secondary to this file: where they disagree, this file wins, and fix the memory entry. Entries
+  can go out of date: recheck one before relying on it when it matters.
+- Not for the memory file: open work (that's a ticket), design (specs and plans), secrets or personal information.
+
 ## Tickets (owner, 2026-12-13)
 
 This project uses a CLI ticket system for task management: `scripts/tk` (wedow/ticket, pinned; it fetches itself
