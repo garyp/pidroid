@@ -2,7 +2,7 @@
 id: pid-ejl9
 status: open
 deps: [pid-ba05]
-links: [pid-ep7e]
+links: [pid-ep7e, pid-i7dp]
 created: 2026-12-14T21:45:15Z
 type: task
 priority: 3
