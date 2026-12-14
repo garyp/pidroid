@@ -1,6 +1,6 @@
 # PiDroid v2: the v2 list
 
-> Open work is tracked as tickets in `.tickets/` since 2026-12-13 (`scripts/tk`, conventions in CLAUDE.md); this
+> Open work is tracked as tickets in `.tickets/` since 2026-12-13 (`scripts/tk`, conventions in the `tickets` skill, .agents/skills/tickets/SKILL.md); this
 > file keeps the background.
 
 The owner's prioritized work after Phase 4 (owner, 2026-12-07). It replaces the order in §12 "Later" of the

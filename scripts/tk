@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The project's ticket tracker: wedow/ticket (`tk`), pinned. Tickets are Markdown files in `.tickets/`
-# (conventions in CLAUDE.md, "Tickets"). Usage: scripts/tk <command> [args]; `scripts/tk help` lists commands.
+# (conventions in .agents/skills/tickets/SKILL.md). Usage: scripts/tk <command> [args]; `scripts/tk help` lists commands.
 #
 # The pinned script is fetched once into ~/.cache (a cloud session starts with an empty cache) and checked
 # against the pinned commit. To upgrade: read upstream's CHANGELOG.md, then change VERSION and COMMIT together.
