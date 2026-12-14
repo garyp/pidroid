@@ -1,0 +1,16 @@
+# Agent memory
+
+What agents working on PiDroid learned on their own. `CLAUDE.md` holds the owner's guidance and wins over anything
+here; see "Agent memory" there for how to keep this directory. This index is loaded into every session: one line per
+memory. Read a memory's file when its topic comes up.
+
+- [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and running test.sh in pieces
+- [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running
+- [GitHub access](github-access.md): only `gh api` REST works; tag pushes are blocked
+- [Timing tests and load](test-timing.md): warm lazy globals before a clock; nextest CPU budgets
+- [Feature-gated tests](feature-gated-tests.md): default runs skip them; grep when changing shared types
+- [Bundle-leak check false positives](bundle-leak-check.md): look at the matched bytes before assuming a leak
+- [Commits and generated code](commits-and-generated-code.md): commit by path; never format generated code
+- [Parallel subagents](parallel-subagents.md): disjoint files; don't commit their work mid-edit
+- [Signing keys](signing-keys.md): throwaway keys on emulators only; release key never in a session
+- [Anytype](anytype.md): nothing from the owner's fork is committed

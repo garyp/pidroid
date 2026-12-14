@@ -98,17 +98,21 @@
 
 ## Agent memory (owner, 2026-12-14)
 
-@docs/agent-memory.md
+@docs/agent-memory/MEMORY.md
 
-- This file holds the owner's guidance. `docs/agent-memory.md` (loaded above) holds what agents learned on their own:
-  environment quirks, test lessons, working habits. Keep the two apart: something the owner tells you goes here,
-  with "(owner, date)"; something you work out yourself goes in the memory file.
-- Maintain the memory file without asking the owner: add what a future agent would otherwise have to rediscover,
-  correct entries that turn out wrong, and delete ones that are stale or no longer earn their place. Date each
-  entry with when it was last checked. Commit changes to it with the work they came from.
-- The memory file is secondary to this file: where they disagree, this file wins, and fix the memory entry. Entries
-  can go out of date: recheck one before relying on it when it matters.
-- Not for the memory file: open work (that's a ticket), design (specs and plans), secrets or personal information.
+- This file holds the owner's guidance. `docs/agent-memory/` holds what agents learned on their own: environment
+  quirks, test lessons, working habits. Keep the two apart: something the owner tells you goes here, with
+  "(owner, date)"; something you work out yourself goes in the memory directory.
+- Layout: one memory per topic file, with frontmatter `name`, `description` (one line, used to judge relevance) and
+  `last-checked` (a date). `MEMORY.md` is the index, loaded above: one line per memory, a link and a short hook, no
+  content of its own. Keep it under about 100 lines. Read a memory's file when its topic comes up.
+- Maintain the directory without asking the owner: add what a future agent would otherwise have to rediscover,
+  update an existing file before creating a new one, correct memories that turn out wrong, and delete ones that are
+  stale or no longer earn their place. Keep the index in step, and bump `last-checked` when you confirm a memory.
+  Commit memory changes with the work they came from.
+- Memories are secondary to this file: where they disagree, this file wins, and fix the memory. They can go out of
+  date: recheck one before relying on it when it matters.
+- Not for memories: open work (that's a ticket), design (specs and plans), secrets or personal information.
 
 ## Tickets (owner, 2026-12-13)
 
