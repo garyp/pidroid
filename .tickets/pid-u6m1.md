@@ -1,0 +1,18 @@
+---
+id: pid-u6m1
+status: open
+deps: []
+links: []
+created: 2026-11-24T22:04:00Z
+type: epic
+priority: 3
+tags: [phase-3]
+---
+# Phase 3: On-device models (deferred)
+
+Local models and the separate inference process. Deferred: needs the owner's physical device (owner, v2 list 2026-12-07: "the separate inference process stays with Phase 3").
+
+Lessons from v1's local-model work, for spec §7.5 (survey of unmerged v1 branches, 2026-12-03):
+- The NPU path needs `<uses-native-library>` for the vendor driver (`libedgetpu_litert.so`); without it `Engine.initialize()` aborts the process (v1 `claude/gemma4-npu-runtime-bundle-pmgxoq`, `docs/architecture/local-llm.md` L522).
+- A model is ready when its file matches the SHA-256 recorded at download, not when a download record says so (v1 `claude/qwen3-download-state-bug-t47ajn`).
+- The agent prompt needs about 8K context; 2048 overflowed (v1 `claude/local-model-tool-output-h8lm8p`).
