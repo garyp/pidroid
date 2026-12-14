@@ -2244,7 +2244,7 @@ class UiProvider {
   final String id;
   final String name;
 
-  /// `"builtin"` or `"custom"`.
+  /// `"builtin"`, `"custom"` or `"extension"`.
   final String kind;
   final UiProviderStatus status;
 
@@ -2258,7 +2258,8 @@ class UiProvider {
   /// Who signed in (a later phase); `None` in 2g.
   final String? accountLabel;
 
-  /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
+  /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
+  /// extension provider's declared hint).
   final String? keyHint;
 
   /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
@@ -2274,14 +2275,20 @@ class UiProvider {
   /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
   final bool takesKey;
 
-  /// A custom provider's model count; a built-in's is its models in the running agent's list
-  /// (0 while stopped).
+  /// A custom provider's model count; a built-in's or an extension provider's is its models in
+  /// the running agent's list (0 while stopped).
   final int modelCount;
 
   /// Custom providers only.
   final String? baseUrl;
   final bool? localNetwork;
   final List<UiCustomModel>? models;
+
+  /// The extension that declares the provider (`kind` `"extension"` only: a built-in
+  /// extension's or an installed one's name). With [`UiProvider::name`] and
+  /// [`UiProvider::key_hint`] it is the extension's text, Rust-checked but untrusted:
+  /// show it in an agent frame.
+  final String? extensionName;
 
   const UiProvider({
     required this.id,
@@ -2301,6 +2308,7 @@ class UiProvider {
     this.baseUrl,
     this.localNetwork,
     this.models,
+    this.extensionName,
   });
 
   @override
@@ -2321,7 +2329,8 @@ class UiProvider {
       modelCount.hashCode ^
       baseUrl.hashCode ^
       localNetwork.hashCode ^
-      models.hashCode;
+      models.hashCode ^
+      extensionName.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2344,7 +2353,8 @@ class UiProvider {
           modelCount == other.modelCount &&
           baseUrl == other.baseUrl &&
           localNetwork == other.localNetwork &&
-          models == other.models;
+          models == other.models &&
+          extensionName == other.extensionName;
 }
 
 /// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show

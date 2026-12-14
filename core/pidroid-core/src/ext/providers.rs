@@ -110,6 +110,18 @@ impl ExtProviderDecl {
         })
     }
 
+    /// Whether the key may be stored for the local network: every key origin is a declared
+    /// origin with `local_network`. A key origin on the public internet makes it false.
+    pub fn key_origins_local(&self) -> bool {
+        self.key.as_ref().is_some_and(|k| {
+            k.origins.iter().all(|o| {
+                self.origins
+                    .iter()
+                    .any(|d| &d.origin == o && d.local_network)
+            })
+        })
+    }
+
     /// Where the provider may be reached: one route per declared origin, in order.
     pub fn routes(&self) -> Vec<ModelRoute> {
         self.origins

@@ -510,6 +510,10 @@ name = "providers_config"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "providers_ext"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "providers_fetch"
 required-features = ["test-hooks"]
 

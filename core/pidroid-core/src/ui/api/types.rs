@@ -815,7 +815,7 @@ pub struct UiProvider {
     /// The pi-ai id (`custom-<name>` for a custom provider).
     pub id: String,
     pub name: String,
-    /// `"builtin"` or `"custom"`.
+    /// `"builtin"`, `"custom"` or `"extension"`.
     pub kind: String,
     pub status: UiProviderStatus,
     /// The status as Settings shows it (Copy, "Provider statuses").
@@ -825,7 +825,8 @@ pub struct UiProvider {
     pub active_method: Option<String>,
     /// Who signed in (a later phase); `None` in 2g.
     pub account_label: Option<String>,
-    /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
+    /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
+    /// extension provider's declared hint).
     pub key_hint: Option<String>,
     /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
     /// <name> API key.` Built-ins only.
@@ -836,13 +837,18 @@ pub struct UiProvider {
     pub has_key: bool,
     /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
     pub takes_key: bool,
-    /// A custom provider's model count; a built-in's is its models in the running agent's list
-    /// (0 while stopped).
+    /// A custom provider's model count; a built-in's or an extension provider's is its models in
+    /// the running agent's list (0 while stopped).
     pub model_count: u32,
     /// Custom providers only.
     pub base_url: Option<String>,
     pub local_network: Option<bool>,
     pub models: Option<Vec<UiCustomModel>>,
+    /// The extension that declares the provider (`kind` `"extension"` only: a built-in
+    /// extension's or an installed one's name). With [`UiProvider::name`] and
+    /// [`UiProvider::key_hint`] it is the extension's text, Rust-checked but untrusted:
+    /// show it in an agent frame.
+    pub extension_name: Option<String>,
 }
 
 /// A custom provider's model (`providers.json`).

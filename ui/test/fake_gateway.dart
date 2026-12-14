@@ -843,6 +843,10 @@ UiProvider fakeProvider(
   int? modelCount,
   List<UiAuthMethod>? methods,
 
+  /// The declaring extension of an `extension` row, and its key hint.
+  String? extension,
+  String? keyHint,
+
   /// An OAuth method id (`chatgpt`, `openrouter_oauth`) makes the row signed in (or [expired]);
   /// `api_key` is the stored key. Without it, the key decides.
   String? activeMethod,
@@ -858,10 +862,7 @@ UiProvider fakeProvider(
     _ when oauth => (UiProviderStatus.signedIn, 'Signed in'),
     _ when noModels => (UiProviderStatus.noModels, 'No models'),
     (true, true) => (UiProviderStatus.keyStored, 'Key stored'),
-    (true, false) when kind == 'custom' => (
-      UiProviderStatus.keyNeeded,
-      'Key needed',
-    ),
+    (true, false) when !builtin => (UiProviderStatus.keyNeeded, 'Key needed'),
     (true, false) => (UiProviderStatus.noKey, 'No key'),
     (false, _) => (UiProviderStatus.noKeyNeeded, 'No key needed'),
   };
@@ -881,6 +882,7 @@ UiProvider fakeProvider(
           ),
         ],
     activeMethod: activeMethod ?? (hasKey ? 'api_key' : null),
+    keyHint: keyHint,
     keyHelp: builtin ? 'Get a key at https://$id.example.test/keys.' : null,
     originHost: kind == 'custom' ? 'example.test' : '$id.example.test',
     hasKey: hasKey,
@@ -890,6 +892,7 @@ UiProvider fakeProvider(
     baseUrl: baseUrl,
     localNetwork: localNetwork,
     models: models,
+    extensionName: extension,
   );
 }
 
@@ -905,6 +908,8 @@ UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
   models: p.models,
   modelCount: p.modelCount,
   methods: p.methods,
+  extension: p.extensionName,
+  keyHint: p.keyHint,
 );
 
 /// The OpenAI row's methods (Rust's order: the OAuth method, then `API key`).

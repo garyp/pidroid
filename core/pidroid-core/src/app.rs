@@ -2607,6 +2607,7 @@ pub(crate) enum McpKeys<'a> {
         secrets: SecretStore,
         grants: GrantAdmin,
         policy: Arc<PolicyStore>,
+        dir: Arc<DataDir>,
     },
 }
 
@@ -2624,7 +2625,22 @@ impl<'a> McpKeys<'a> {
             secrets,
             grants,
             policy,
+            dir,
         })
+    }
+
+    /// The model providers extensions declare ([`current_ext_providers`]): the running agent's
+    /// extension store, or, with no agent, the data directory's own, read without the sweep a
+    /// boot makes.
+    pub(crate) fn ext_providers(&self) -> Vec<crate::providers::extension::ExtProvider> {
+        match self {
+            Self::Agent(a) => crate::providers::extension::current_ext_providers(a.extensions()),
+            Self::Offline { dir, policy, .. } => {
+                crate::providers::extension::current_ext_providers(
+                    &crate::ext::ExtensionStore::unswept(dir.clone(), policy.clone()),
+                )
+            }
+        }
     }
 
     /// The policy store of the agent in the slot, or the data directory's own while none runs

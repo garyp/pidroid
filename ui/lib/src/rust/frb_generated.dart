@@ -4590,8 +4590,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiProvider dco_decode_ui_provider(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return UiProvider(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -4610,6 +4610,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       baseUrl: dco_decode_opt_String(arr[14]),
       localNetwork: dco_decode_opt_box_autoadd_bool(arr[15]),
       models: dco_decode_opt_list_ui_custom_model(arr[16]),
+      extensionName: dco_decode_opt_String(arr[17]),
     );
   }
 
@@ -6798,6 +6799,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_baseUrl = sse_decode_opt_String(deserializer);
     var var_localNetwork = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_models = sse_decode_opt_list_ui_custom_model(deserializer);
+    var var_extensionName = sse_decode_opt_String(deserializer);
     return UiProvider(
       id: var_id,
       name: var_name,
@@ -6816,6 +6818,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       baseUrl: var_baseUrl,
       localNetwork: var_localNetwork,
       models: var_models,
+      extensionName: var_extensionName,
     );
   }
 
@@ -8833,6 +8836,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.baseUrl, serializer);
     sse_encode_opt_box_autoadd_bool(self.localNetwork, serializer);
     sse_encode_opt_list_ui_custom_model(self.models, serializer);
+    sse_encode_opt_String(self.extensionName, serializer);
   }
 
   @protected
