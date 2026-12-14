@@ -91,7 +91,7 @@ test("install_extension_checks_then_installs_before_stamp", () => {
     m.installExtension("greeter", "1.0.0", [{ Greeter: ext("greeter", ["greet"]) }], {
       greet: [{ verb: "write", file: "{args.path}" }],
     }),
-    { tools: ["greet"] },
+    { tools: ["greet"], providers: [] },
   );
   assert.deepEqual(names(registry), ["fs-tools", "greeter", "stamp"]);
   assert.deepEqual(m.ownerOf("greet"), { ext: "greeter", ver: "1.0.0" });

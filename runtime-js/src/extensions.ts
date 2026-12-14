@@ -8,12 +8,16 @@
 // and `stamp` is re-installed last after each install, so its `afterTool` still runs after every other hook.
 import type { Extension, Registry } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
+import type { Provider } from "@earendil-works/pi-ai/models";
 import { isExtension } from "./extension-shape.js";
+import { isProvider, type ProviderSet } from "./providers.ts";
 import { declareCapabilities, resolveTemplate, undeclareCapabilities, type Request } from "./approvals.ts";
 import { stampTool, toolOwners } from "./builtins/install.ts";
 
 let registry: Registry | undefined;
 let stamp: Extension | undefined;
+/** The runtime's providers, which the `Provider`s an extension exports are offered to. */
+let providerSet: ProviderSet | undefined;
 /** The prefix of MCP tool names, which no installed extension may use. */
 const MCP_TOOL_PREFIX = "mcp__";
 /** The installed extensions' names (not the built-ins'). */
@@ -27,6 +31,35 @@ export function bindRegistry(r: Registry, last: Extension): void {
   stamp = last;
   // A new registry holds none of the runtime's own extensions yet.
   runtimeInstalled.clear();
+}
+
+/** Called by `boot`, before any extension is installed: where exported `Provider`s are offered. */
+export function bindProviders(set: ProviderSet): void {
+  providerSet = set;
+}
+
+/**
+ * The `Provider`s exported by `namespaces` (module namespaces of an extension's entries), checked against `ids`, the
+ * ids its manifest declares: every exported provider's id must be declared, and every declared id exported exactly
+ * once. Throws before anything changes.
+ */
+export function collectProviders(name: string, namespaces: object[], ids: string[]): Provider[] {
+  const found = [...new Set(namespaces.flatMap(ns => Object.values(ns).filter(isProvider)))];
+  const seen = new Set<string>();
+  for (const p of found) {
+    if (!ids.includes(p.id)) throw new Error(`${name} exports provider "${p.id}", which its manifest does not declare`);
+    if (seen.has(p.id)) throw new Error(`${name} exports provider "${p.id}" more than once`);
+    seen.add(p.id);
+  }
+  for (const id of ids) {
+    if (!seen.has(id)) throw new Error(`${name} declares provider "${id}" but does not export it`);
+  }
+  return found;
+}
+
+/** Offers extension `name`'s providers to the runtime's `ProviderSet`; Rust's list decides which register. */
+export function offerProviders(name: string, providers: Provider[]): void {
+  providerSet?.offerExtension(name, providers);
 }
 
 function booted(): { registry: Registry; stamp: Extension } {
@@ -56,14 +89,16 @@ function forgetTools(name: string): void {
  * place. Each entry must export exactly one extension, named `name`; their tools, sections, hooks, wraps and tasks
  * are joined in entry order. Every check runs before the registry changes, so a refused version leaves the old one
  * installed. `capabilities` are the manifest's declarations (Rust validated each template): each tool's requests are
- * filled from a call's arguments by `fillRequests`.
+ * filled from a call's arguments by `fillRequests`. `providerIds` are the manifest's model provider ids: the entries
+ * must export a pi-ai `Provider` for each and no other, and they are offered to the runtime's `ProviderSet`.
  */
 export function installExtension(
   name: string,
   version: string,
   entries: object[],
   capabilities: Record<string, unknown[]>,
-): { tools: string[] } {
+  providerIds: string[] = [],
+): { tools: string[]; providers: string[] } {
   const { registry: r, stamp: last } = booted();
   if (r.snapshot().extension(name) !== undefined && !installed.has(name)) {
     throw new Error(`${name} is the name of a built-in extension`);
@@ -97,7 +132,9 @@ export function installExtension(
   for (const tool of Object.keys(capabilities)) {
     if (!seen.has(tool)) throw new Error(`capabilities name "${tool}", which ${name} does not define`);
   }
+  const providers = collectProviders(name, entries, providerIds);
   r.install({ ...ext, tools: ext.tools?.map(t => stampTool(t, name, version)) });
+  offerProviders(name, providers);
   forgetTools(name);
   for (const tool of tools) {
     toolOwners.set(tool, { ext: name, ver: version });
@@ -107,7 +144,7 @@ export function installExtension(
   installed.add(name);
   r.uninstall(last);
   r.install(last);
-  return { tools };
+  return { tools, providers: providers.map(p => p.id) };
 }
 
 /**
@@ -145,6 +182,7 @@ export function uninstallExtension(name: string): void {
   if (!installed.has(name)) throw new Error(`${name} is not an installed extension`);
   r.uninstall({ name });
   forgetTools(name);
+  providerSet?.withdrawExtension(name);
   installed.delete(name);
 }
 

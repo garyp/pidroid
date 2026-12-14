@@ -75,6 +75,8 @@ struct Version {
     version: String,
     js: BTreeMap<String, String>,
     entries: Vec<String>,
+    /// The ids of the model providers the manifest declares: the entries must export exactly these.
+    providers: Vec<String>,
     /// The `pidroid.test` file run by `test:<name>@<version>` ([`ExtModules::add_test`]).
     test: Option<String>,
 }
@@ -126,6 +128,7 @@ pub fn prepare(
         version: m.version.clone(),
         js,
         entries,
+        providers: m.providers.iter().map(|p| p.id.clone()).collect(),
         test: None,
     }))
 }
@@ -214,9 +217,10 @@ impl ExtModules {
             .collect::<Vec<_>>()
             .join(", ");
         src += &format!(
-            "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities); }}\n",
+            "export function install(capabilities) {{ return installExtension({}, {}, [{list}], capabilities, {}); }}\n",
             q(&v.name),
-            q(&v.version)
+            q(&v.version),
+            serde_json::to_string(&v.providers).expect("strings serialize")
         );
         Some(src)
     }
@@ -535,6 +539,7 @@ mod tests {
             .into_iter()
             .collect(),
             entries: vec!["index.ts".into()],
+            providers: vec!["ext-greet".into()],
             test: None,
         }));
         m
@@ -641,7 +646,9 @@ mod tests {
             install.contains("import * as e0 from \"ext:greeter@1.0.0/index.ts\";"),
             "{install}"
         );
-        assert!(install.contains("installExtension(\"greeter\", \"1.0.0\", [e0], capabilities)"));
+        assert!(install.contains(
+            "installExtension(\"greeter\", \"1.0.0\", [e0], capabilities, [\"ext-greet\"])"
+        ));
         let device = m.source("pidroid:device@greeter").unwrap();
         assert!(
             device.contains("pidroidBind(\"device\", \"greeter\")"),
@@ -678,6 +685,7 @@ mod tests {
                 version: "1.0.0".into(),
                 js: [js("index.ts"), js("test.ts")].into_iter().collect(),
                 entries: vec!["index.ts".into()],
+                providers: Vec::new(),
                 test: None,
             })
         };

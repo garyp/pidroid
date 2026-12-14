@@ -15,7 +15,7 @@ import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@e
 import type { JsonValue } from "@earendil-works/chord/json";
 import { withCancel } from "@earendil-works/chord/context";
 import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf, threadOf } from "../approvals.ts";
-import { fillRequests } from "../extensions.ts";
+import { collectProviders, fillRequests, offerProviders } from "../extensions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -100,16 +100,25 @@ export function ownerOf(name: string): { ext: string; ver: string } | undefined 
 }
 
 /** What `installBuiltin` reads from a built-in's `package.json`. */
-export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]> } & Record<string, unknown> };
+export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]>; providers?: Record<string, unknown> } & Record<string, unknown> };
 
 /**
  * Installs built-in `extension` (named `ext`) from its `package.json` `pkg`: at its version, with every tool stamped
- * and each tool in `pidroid.capabilities` declared as an installed extension's is (`fillRequests`).
+ * and each tool in `pidroid.capabilities` declared as an installed extension's is (`fillRequests`). `exports` is the
+ * built-in's module namespace: the `Provider`s it exports must be exactly the ids `pidroid.providers` declares (the
+ * same check as an installed extension's), and are offered to the runtime's `ProviderSet`.
  */
-export function installBuiltin(registry: Registry, ext: string, pkg: BuiltinManifest, extension: Extension): void {
+export function installBuiltin(
+  registry: Registry,
+  ext: string,
+  pkg: BuiltinManifest,
+  extension: Extension,
+  exports: object = {},
+): void {
   if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
   const version = pkg.version;
   const capabilities = pkg.pidroid?.capabilities ?? {};
+  const providers = collectProviders(ext, [exports], Object.keys(pkg.pidroid?.providers ?? {}));
   const tools = new Set((extension.tools ?? []).map(t => t.name));
   for (const tool of Object.keys(capabilities)) {
     if (!tools.has(tool)) throw new Error(`built-in ${ext}: capabilities name "${tool}", which it does not define`);
@@ -119,4 +128,5 @@ export function installBuiltin(registry: Registry, ext: string, pkg: BuiltinMani
   for (const [tool, templates] of Object.entries(capabilities)) {
     declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
   }
+  offerProviders(ext, providers);
 }

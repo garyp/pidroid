@@ -99,7 +99,9 @@ export function customProvider(p: CustomProviderDef): Provider {
  */
 export type BootProvider = {
   id: string;
-  kind: "builtin" | "custom";
+  kind: "builtin" | "custom" | "extension";
+  /** An `extension` entry: the extension (installed or built-in) whose exported `Provider` has this id. */
+  ext?: string;
   env?: string;
   placeholder?: string;
   /** How the placeholder reaches pi-ai (C19): an OpenRouter-style key, or a sign-in's token (stub OAuth flows). Absent: `api_key`. */
@@ -108,6 +110,19 @@ export type BootProvider = {
   name?: string;
   models?: CustomModelDef[];
 };
+
+/**
+ * Whether `v` has the shape of a pi-ai `Provider` (`dist/models.d.ts` `Provider`): an id and name, an auth and a
+ * `getModels` function. An extension's entry may export any number of them next to its one Durable extension.
+ */
+export function isProvider(v: unknown): v is Provider {
+  if (v === null || typeof v !== "object") return false;
+  const p = v as Record<string, unknown>;
+  return typeof p.id === "string" && typeof p.name === "string" && typeof p.getModels === "function" && p.auth !== null && typeof p.auth === "object";
+}
+
+/** The prefix every extension provider's id carries (Rust's manifest check enforces it too). */
+const EXT_PROVIDER_PREFIX = "ext-";
 
 /** Why the credential store refuses a write: keys are Rust's (`set_provider_key`), never pi-ai's. */
 const READ_ONLY = "read-only: provider keys are stored in Settings → Providers";
@@ -134,6 +149,12 @@ export class ProviderSet {
   #kinds = new Map<string, "api_key" | "oauth">();
   /** Registered custom provider id → its definition as last applied (JSON), to skip unchanged ones. */
   #customs = new Map<string, string>();
+  /** Extension name → the `Provider`s its entry modules export (installed extensions and built-ins). */
+  #offered = new Map<string, Provider[]>();
+  /** The extension provider entries of the list last applied: provider id → its extension. */
+  #listed = new Map<string, string>();
+  /** The extension providers registered in `models`: id → the registered object. */
+  #registered = new Map<string, Provider>();
 
   constructor() {
     const placeholders = this.#placeholders;
@@ -173,6 +194,7 @@ export class ProviderSet {
     if (!Array.isArray(list)) throw new Error("invalid: providers must be a list");
     const customs = new Map<string, { def: CustomProviderDef; json: string }>();
     const builtins: string[] = [];
+    const listed = new Map<string, string>();
     const placeholders = new Map<string, string>();
     const kinds = new Map<string, "api_key" | "oauth">();
     for (const p of list) {
@@ -199,7 +221,11 @@ export class ProviderSet {
         };
         customs.set(p.id, { def, json: JSON.stringify(def) });
       } else if (p.kind === "extension") {
-        // Its `Provider` object comes from the extension's own entry; only its placeholder is kept here.
+        // Its `Provider` object comes from the extension's own entry (`offerExtension`); here only the entry that
+        // lets it register, and its placeholder, are kept. An entry that is not `ext-` prefixed or names no extension
+        // is ignored whole: nothing registers for it and no key reaches it.
+        if (!p.id.startsWith(EXT_PROVIDER_PREFIX) || typeof p.ext !== "string" || p.ext === "") continue;
+        listed.set(p.id, p.ext);
       } else {
         throw new Error(`invalid: bad provider kind for ${p.id}`);
       }
@@ -222,10 +248,53 @@ export class ProviderSet {
       this.models.setProvider(customProvider(def));
       this.#customs.set(id, json);
     }
+    this.#listed = listed;
+    this.#syncExtensions();
     this.#placeholders.clear();
     this.#kinds.clear();
     for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
     for (const [id, kind] of kinds) this.#kinds.set(id, kind);
+  }
+
+  /**
+   * Replaces extension `ext`'s offered providers (the `Provider`s its entries export, checked against its manifest by
+   * the caller). They register only while Rust's list has an `extension` entry with the same id and `ext`.
+   */
+  offerExtension(ext: string, providers: Provider[]): void {
+    this.#offered.set(ext, [...providers]);
+    this.#syncExtensions();
+  }
+
+  /** Drops everything extension `ext` offered, and deletes its registered providers. */
+  withdrawExtension(ext: string): void {
+    this.#offered.delete(ext);
+    this.#syncExtensions();
+  }
+
+  /**
+   * Makes the registered extension providers exactly those offered by an extension that Rust's list names: deletes
+   * each registered one no longer wanted or replaced by another object, then registers (`Models.setProvider`) each
+   * wanted one not registered.
+   */
+  #syncExtensions(): void {
+    const wanted = new Map<string, Provider>();
+    for (const [id, ext] of this.#listed) {
+      const provider = this.#offered.get(ext)?.find(p => p.id === id);
+      if (provider === undefined) continue;
+      // Never over another kind's provider of the same id.
+      if (this.models.getProvider(id) !== undefined && !this.#registered.has(id)) continue;
+      wanted.set(id, provider);
+    }
+    for (const [id, registered] of [...this.#registered]) {
+      if (wanted.get(id) === registered) continue;
+      this.models.deleteProvider(id);
+      this.#registered.delete(id);
+    }
+    for (const [id, provider] of wanted) {
+      if (this.#registered.has(id)) continue;
+      this.models.setProvider(provider);
+      this.#registered.set(id, provider);
+    }
   }
 
   /** The ambient env pi-ai's resolvers ask: nothing. Keys are stored credentials (see the class doc). */
