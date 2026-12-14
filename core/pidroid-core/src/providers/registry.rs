@@ -154,6 +154,28 @@ impl Registry {
         self.customs.iter().find(|c| c.id() == id)
     }
 
+    /// `read`, the stored secrets with their values, without the keys egress must not apply: an
+    /// extension provider's key this registry does not count (its binding differs from the
+    /// declared one, or the provider is no longer declared). The secret stays stored, so the user
+    /// can still remove it; egress neither injects it nor treats the provider as keyed.
+    pub fn live_bindings(
+        &self,
+        read: Vec<(SecretBinding, String)>,
+    ) -> Vec<(SecretBinding, String)> {
+        read.into_iter()
+            .filter(|(b, _)| {
+                match b
+                    .name
+                    .strip_prefix(PROVIDER_SECRET_PREFIX)
+                    .filter(|id| id.starts_with(EXT_ID_PREFIX))
+                {
+                    Some(id) => self.has_usable_credential(id),
+                    None => true,
+                }
+            })
+            .collect()
+    }
+
     /// Extension provider `id` (`ext-<name>`).
     pub fn ext(&self, id: &str) -> Option<&ExtProvider> {
         id.strip_prefix(EXT_ID_PREFIX)?;

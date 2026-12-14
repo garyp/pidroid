@@ -198,6 +198,8 @@ export class ProviderSet {
           ...(p.env === undefined ? {} : { env: p.env }),
         };
         customs.set(p.id, { def, json: JSON.stringify(def) });
+      } else if (p.kind === "extension") {
+        // Its `Provider` object comes from the extension's own entry; only its placeholder is kept here.
       } else {
         throw new Error(`invalid: bad provider kind for ${p.id}`);
       }

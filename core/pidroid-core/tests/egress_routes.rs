@@ -1555,3 +1555,62 @@ async fn shared_origin_between_providers_allowed() {
     }
     assert_eq!(server.requests().len(), 2);
 }
+
+/// The stored secrets `read` as egress applies them for `reg`.
+fn live(reg: &Registry, read: &[(SecretBinding, String)]) -> Vec<(SecretBinding, String)> {
+    reg.live_bindings(read.to_vec())
+}
+
+/// An update that moves the key's origins leaves the old key stored but not applied: the
+/// placeholder on a hop to the old key origin gets nothing injected and is refused.
+#[tokio::test]
+async fn rebound_ext_key_not_injected() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let old = ext_decl("ext-a", true);
+    let mut new = old.clone();
+    new.origins.push(ExtOrigin {
+        origin: OUTSIDE_ORIGIN.into(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    });
+    new.key.as_mut().unwrap().origins = vec![OUTSIDE_ORIGIN.into()];
+    let stored = old.binding().unwrap();
+    let reg = ext_registry(&[new], std::slice::from_ref(&stored));
+    assert!(!reg.has_usable_credential("ext-a"));
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(stored, KEY.into())]),
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    refused(
+        &f.fetch("POST", &format!("{EXT_ORIGIN}/v1/x"), placeholder("ext-a"))
+            .await,
+        "PlaceholderMisuse",
+    );
+    assert!(server.requests().is_empty());
+}
+
+/// An update that drops the key leaves a stale one stored: tagged keyless hops still pass.
+#[tokio::test]
+async fn keyless_after_update_ignores_stale_key() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let stored = ext_decl("ext-a", true).binding().unwrap();
+    let reg = ext_registry(&[ext_decl("ext-a", false)], &[]);
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(stored, KEY.into())]),
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), json!([tag("ext-a")]))
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(authorizations(&server), [None]);
+}

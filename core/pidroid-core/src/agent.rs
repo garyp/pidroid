@@ -303,32 +303,34 @@ impl AgentSecrets<'_> {
     /// cleared under the same lock.
     fn refresh(&self) -> Result<(), SecretError> {
         self.live.replace_with(|| {
-            let read = self.store.bindings_with_values();
-            match &read {
-                Ok(_) => {
-                    let customs = self
-                        .customs
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    match self.store.list() {
-                        Ok(stored) => apply_registry(
-                            &Registry::new(customs, current_ext_providers(self.extensions), stored),
-                            self.routes,
-                            self.broker,
-                        ),
-                        Err(_) => {
-                            self.routes.replace(Vec::new());
-                            self.broker.set_model_providers(Vec::new());
-                        }
-                    }
+            let fail_closed = || {
+                self.routes.replace(Vec::new());
+                self.broker.set_model_providers(Vec::new());
+            };
+            let read = match self.store.bindings_with_values() {
+                Ok(read) => read,
+                Err(e) => {
+                    fail_closed();
+                    return Err(e);
                 }
-                Err(_) => {
-                    self.routes.replace(Vec::new());
-                    self.broker.set_model_providers(Vec::new());
+            };
+            let customs = self
+                .customs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            match self.store.list() {
+                Ok(stored) => {
+                    let reg =
+                        Registry::new(customs, current_ext_providers(self.extensions), stored);
+                    apply_registry(&reg, self.routes, self.broker);
+                    Ok(reg.live_bindings(read))
+                }
+                Err(e) => {
+                    fail_closed();
+                    Err(e)
                 }
             }
-            read
         })
     }
 }
@@ -1559,8 +1561,8 @@ impl Agent {
             .to_vec();
         // Built-ins and extensions are not known yet (the JS build and the store come after this
         // check), so only a built-in or custom provider can let the agent start.
-        let registry = Registry::new(customs, Vec::new(), stored);
-        if registry.usable().is_empty() {
+        let gate = Registry::new(customs.clone(), Vec::new(), stored.clone());
+        if gate.usable().is_empty() {
             return Err(AgentError::MissingSecret);
         }
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
@@ -1635,6 +1637,8 @@ impl Agent {
         let tests = Arc::new(tests);
         // The routes, and the providers `model:<id>` is allowed for, from the registry; every
         // change through `Agent::secrets` or `Agent::apply_providers` rebuilds both.
+        let registry = Registry::new(customs, current_ext_providers(&extensions), stored);
+        let bindings = registry.live_bindings(bindings);
         let model_routes = EgressRoutes::new(registry.routes());
         let defaults = Defaults {
             model_providers: std::sync::RwLock::new(Arc::new(registry.routed())),
