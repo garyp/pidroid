@@ -20,8 +20,9 @@ attributes hops by placeholder or tag and confines keys to their bindings.
 
 - Rust is the only place keys live and the only judge of where a key goes. JS sees only `pidroid-secret:provider-<id>`
   placeholders.
-- Extension provider ids: `ext-` plus 1–32 of `[a-z0-9-]`; at most 4 providers per extension; 1–8 origins each; 1–4
-  key origins, each also listed in `origins`; key header and prefix one of the presets `authorization`/`Bearer `,
+- Extension provider ids: `ext-` plus 1–32 of `[a-z0-9-]`. No count limits on providers, origins or key origins
+  (owner, 2026-12-14); at least one origin, and each key origin also listed in `origins`. Name 1–40 characters, key
+  hint at most 120 (display only). Key header and prefix one of the presets `authorization`/`Bearer `,
   `x-api-key`/``, `x-goog-api-key`/``.
 - Any provider may share an origin with any other provider; a provider never shares one with an MCP server.
 - No migration code (`CLAUDE.md`, "Pre-release data policy"). The manifest change is additive.
@@ -119,7 +120,7 @@ A failed S1 or S2 stops that extension: file an `owner` ticket with the findings
 - [ ] **Step 1: Write the failing tests:** `parses_full_declaration` (the design's Tinfoil example round-trips), and
   one refusal test each, asserting the error's field prefix: `id_needs_ext_prefix`, `id_charset_and_length`,
   `builtin_id_refused`, `name_length_1_to_40`, `key_origin_not_in_origins`, `key_header_not_a_preset`,
-  `too_many_origins` (9), `too_many_providers` (5), `http_origin_needs_local_network`, `unknown_field_refused`,
+  `origins_empty_refused`, `http_origin_needs_local_network`, `unknown_field_refused`,
   `origin_not_canonical` (`https://Example.com/` refused; origins compare as `Url::origin` serializes), and in
   `jsbuild::derived` tests `builtin_providers_derived` and `builtin_provider_error_names_builtin`.
 - [ ] **Step 2:** Run `cargo nextest run -p pidroid-core ext::providers` → FAIL (module missing).

@@ -136,18 +136,19 @@ The origins above illustrate the shape. The extension tasks find the real lists 
 - **name:** 1–40 characters, the same character rules as a custom provider's name. Shown as "*name* (from extension
   *ext*)" (see Trusted text).
 - **keyHint:** optional, ≤ 120 characters, plain text, card-unsafe characters replaced.
-- **key:** optional. Absent means a keyless provider. `origins` lists 1–4 https origins (exact, as
+- **key:** optional. Absent means a keyless provider. `origins` lists one or more https origins (exact, as
   `Url::origin` serializes; plain http only for a `localNetwork` origin), each of which must also be in `origins`.
   `header` and `prefix` come from a closed set, the existing header presets (`secrets/presets.rs`):
   `authorization`/`Bearer `, `x-api-key`/``, `x-goog-api-key`/``. One slot only (OpenRouter-style two-slot bindings
   are not needed yet).
-- **origins:** 1–8 entries. Each is `{origin, pathPrefix?, methods?, localNetwork?}`, one `ModelRoute` each, with the
+- **origins:** one or more entries. Each is `{origin, pathPrefix?, methods?, localNetwork?}`, one `ModelRoute` each, with the
   route rules custom providers use (`routes.rs`). Each origin is reachable without a `net:` card and is metered by the
   budget. Any origin, key origins included, may be shared with any other provider of any kind: since Phase 2i a request
   names its provider (by its placeholder or its tag) and egress keys routes and bindings by provider, never by address
   ([2i design](2026-12-07-pidroid-v2-phase2i-provider-keys-design.md), Intent). The one refusal is the existing rule
   that a provider and an MCP server never share an origin (spec §7.3).
-- At most 4 providers per extension.
+- There are no count limits on providers or origins (owner, 2026-12-14): the snapshot is size-capped already, and
+  Rust enforces whatever is declared.
 
 Rust validates all of this when the manifest is parsed. A bad entry refuses the proposal with a message naming the
 field, as other manifest errors do.
@@ -226,7 +227,9 @@ both lines use the styling Settings uses for extension-supplied names today. Sta
 ### WebCrypto subset (runtime shim)
 
 The Tinfoil verifier needs `crypto.subtle.importKey` and `verify`. The runtime shim gains a **verify-only** subset backed
-by Rust natives over `ring` (already in `Cargo.lock` via rustls): `importKey` for `spki`/`jwk`/`raw` public keys, and
+by Rust natives over `ring` (already in `Cargo.lock` via rustls; owner, 2026-12-14). No ready-made WebCrypto fits:
+AWS LLRT's `llrt_crypto` targets rquickjs 0.11 and is a beta, `@peculiar/webcrypto` needs Node, and `webcrypto-liner`
+only fills gaps in a native WebCrypto. `ring` gives native speed, which matters for AMD's RSA-4096 chain: `importKey` for `spki`/`jwk`/`raw` public keys, and
 `verify` for ECDSA P-256/SHA-256 and P-384/SHA-384, RSASSA-PKCS1-v1_5 and RSA-PSS with SHA-256/384/512, and Ed25519.
 No private-key operations, `encrypt`, `deriveKey` or `generateKey`. Spike 1 confirms the exact list the verifier
 calls, and the subset grows only to that. It is generic runtime capability, not provider code, and also serves any
