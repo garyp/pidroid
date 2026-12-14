@@ -68,6 +68,18 @@
   weigh the importance and priority of risks and open issues (§9 rows, deferred review minors, adversarial findings).
 - Fable advises; the controller stays the owner and decision maker. Record its advice and the ruling taken.
 
+## Code comments (owner, 2026-12-14)
+
+- Write comments for someone reading the code in the future, not for someone reviewing the diff. They describe the
+  code as it is now: what it does and why.
+- Don't narrate how the code used to be or how it got here ("now", "no longer", "instead of the old …", "was
+  replaced by"). A future reader never saw the old version. Keep history only when it's needed to understand today's
+  code. Words like "old" and "previous" are fine for run-time states (the old generation, the previous boot).
+- Don't label comments with the development process: plan or task numbers, review-finding ids, rulings, commit
+  hashes. If a design document explains the code, cite it by path and section instead. Spec section references are
+  fine.
+- Commit messages, PR descriptions, plans and decision docs are where change history belongs.
+
 ## Copy and error messages (owner, 2026-12-07)
 
 - Add or change user-facing text, including error messages, whenever needed, without owner approval. Ask the owner
