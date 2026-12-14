@@ -1128,10 +1128,7 @@ mod tests {
             None,
         );
         check_and_substitute(&mut r, &b).unwrap();
-        assert_eq!(
-            r.headers[0].value,
-            "Basic eC1hY2Nlc3MtdG9rZW46dGVzdC1rZXk="
-        );
+        assert_eq!(r.headers[0].value, "Basic eC1hY2Nlc3MtdG9rZW46dGVzdC1rZXk=");
     }
 
     /// The `Bearer ` slot of the same binding still sends the raw token.
@@ -1151,7 +1148,11 @@ mod tests {
     #[test]
     fn basic_placeholder_to_other_origin_refused() {
         let b = github_with("test-key");
-        for url in ["https://evil.example/", "http://github.com/", "https://gist.github.com/"] {
+        for url in [
+            "https://evil.example/",
+            "http://github.com/",
+            "https://gist.github.com/",
+        ] {
             let mut r = req(
                 url,
                 &[("authorization", "Basic pidroid-secret:github-token")],
