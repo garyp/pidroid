@@ -35,18 +35,12 @@ use crate::providers::custom::CUSTOM_ID_PREFIX;
 
 /// The prefix of every extension provider's id.
 pub const EXT_ID_PREFIX: &str = "ext-";
-/// Most providers one extension declares.
-pub const MAX_PROVIDERS: usize = 4;
 /// Longest id after [`EXT_ID_PREFIX`].
 const MAX_ID_SUFFIX: usize = 32;
 /// Longest display name, in characters.
 pub const MAX_NAME_CHARS: usize = 40;
 /// Longest key hint, in characters.
 pub const MAX_KEY_HINT_CHARS: usize = 120;
-/// Most origins one provider declares.
-pub const MAX_ORIGINS: usize = 8;
-/// Most origins a key may be sent to.
-pub const MAX_KEY_ORIGINS: usize = 4;
 /// Longest `pathPrefix`, in bytes.
 const MAX_PATH_PREFIX_BYTES: usize = 256;
 /// The methods a route may be limited to.
@@ -77,7 +71,7 @@ pub struct ExtProviderDecl {
 /// Where a provider's key may go, and in which header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtKey {
-    /// 1-4 origins (as [`Url::origin`] serializes them), each also one of the provider's
+    /// The origins (at least one, as [`Url::origin`] serializes them), each also one of the provider's
     /// `origins`.
     pub origins: Vec<String>,
     /// One of the presets' headers (`authorization`, `x-api-key`, `x-goog-api-key`).
@@ -131,18 +125,11 @@ impl ExtProviderDecl {
     }
 }
 
-/// Reads and checks `pidroid.providers`: an object of at most [`MAX_PROVIDERS`] declarations by
-/// id. They come back in the order the object iterates (by id). Errors start `pidroid.providers…`.
+/// Reads and checks `pidroid.providers`: an object of declarations by id. They come back in the order the object iterates (by id). Errors start `pidroid.providers…`.
 pub fn parse_providers(v: &Value) -> Result<Vec<ExtProviderDecl>, String> {
     let Value::Object(providers) = v else {
         return Err("pidroid.providers: not an object".into());
     };
-    if providers.len() > MAX_PROVIDERS {
-        return Err(format!(
-            "pidroid.providers: {} providers; at most {MAX_PROVIDERS}",
-            providers.len()
-        ));
-    }
     providers
         .iter()
         .map(|(id, decl)| parse_one(id, decl))
@@ -254,11 +241,8 @@ fn origins(at: &str, v: Option<&Value>) -> Result<Vec<ExtOrigin>, String> {
     let Some(Value::Array(list)) = v else {
         return Err(format!("{field}: missing or not a list"));
     };
-    if list.is_empty() || list.len() > MAX_ORIGINS {
-        return Err(format!(
-            "{field}: {} origins; 1 to {MAX_ORIGINS}",
-            list.len()
-        ));
+    if list.is_empty() {
+        return Err(format!("{field}: an empty list; at least one origin"));
     }
     let mut out: Vec<ExtOrigin> = Vec::new();
     for (i, e) in list.iter().enumerate() {
@@ -364,11 +348,8 @@ fn key(at: &str, v: &Value, origins: &[ExtOrigin]) -> Result<ExtKey, String> {
     let Some(Value::Array(list)) = obj.get("origins") else {
         return Err(format!("{at}.origins: missing or not a list"));
     };
-    if list.is_empty() || list.len() > MAX_KEY_ORIGINS {
-        return Err(format!(
-            "{at}.origins: {} origins; 1 to {MAX_KEY_ORIGINS}",
-            list.len()
-        ));
+    if list.is_empty() {
+        return Err(format!("{at}.origins: an empty list; at least one origin"));
     }
     let declared: BTreeSet<&str> = origins.iter().map(|o| o.origin.as_str()).collect();
     let mut key_origins: Vec<String> = Vec::new();
@@ -609,29 +590,9 @@ mod tests {
     }
 
     #[test]
-    fn too_many_origins() {
-        let e = refused(|p| {
-            p["origins"] = json!((0..9)
-                .map(|i| json!({"origin": format!("https://h{i}.example")}))
-                .collect::<Vec<_>>());
-            p.as_object_mut().unwrap().remove("key");
-        });
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.origins:"), "{e}");
+    fn origins_empty_refused() {
         let e = refused(|p| p["origins"] = json!([]));
         assert!(e.starts_with("pidroid.providers.ext-tinfoil.origins:"), "{e}");
-    }
-
-    #[test]
-    fn too_many_providers() {
-        let one = json!({"name": "T", "origins": [{"origin": "https://a.example"}]});
-        let mut m = Map::new();
-        for i in 0..5 {
-            m.insert(format!("ext-p{i}"), one.clone());
-        }
-        let e = parse_providers(&Value::Object(m.clone())).unwrap_err();
-        assert!(e.starts_with("pidroid.providers:"), "{e}");
-        m.remove("ext-p4");
-        assert_eq!(parse_providers(&Value::Object(m)).unwrap().len(), 4);
     }
 
     #[test]
