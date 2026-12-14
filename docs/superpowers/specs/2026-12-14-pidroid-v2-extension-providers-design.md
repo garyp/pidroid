@@ -242,21 +242,41 @@ extension that checks a signature.
 
 ### The NEAR AI extension
 
-- OpenAI chat completions to `cloud-api.near.ai/v1`, which egress keys as usual.
-- Verifies the attestation report with a fresh nonce before first use of each model (TDX quote, the GPU attestation,
-  the report's signing key). After each response it fetches the response's signature and checks it against the
-  attested key. A mismatch fails the generation with a provider error. The response has already streamed by then, so
-  the error says the answer could not be verified. It can't un-show text.
+Upstream: NEAR's own JS SDK, `@nearai/inference-sdk` 0.4.0
+([JavaScript SDK](https://docs.near.ai/cloud/inference-sdk/javascript.md),
+[E2EE Chat Completions](https://docs.near.ai/cloud/guides/e2ee-chat-completions.md),
+[TLS binding](https://docs.near.ai/cloud/verification/cloud-api/tls.md), read 2026-12-14). The extension uses the
+SDK's lower-level helpers (attestation, `prepareE2eeV4Request`, response decryption, `verifyResponse`) inside its pi-ai
+`Provider`, not the SDK's `InferenceClient`, which wraps the `openai` and `@anthropic-ai/sdk` clients the runtime
+already has through pi-ai. Spike 2 checks how much of the SDK's dependency tree the helpers pull in (`ethers`,
+`@phala/dcap-qvl`, which is pure JS, `@freedomofpress/sigstore-browser`, `hpke`, `@noble/*`). Bundling it needs the
+owner's yes (a lesser-known package, `CLAUDE.md`).
+
+- **E2EE v4 always on.** Before the first request to a model, fetch `/v1/attestation/report` with a fresh nonce,
+  verify the model reports (Intel TDX quote, GPU evidence, nonce, signer) and take the attested Ed25519 model key.
+  Encrypt the whole request body to it (X25519 ECDH, HKDF-SHA256, XChaCha20-Poly1305, Padme padding;
+  `X-Encryption-Version: 4`, `X-Model-Pub-Key`, `X-Client-Pub-Key`). Decrypt `encrypted_response` or each
+  `encrypted_event`, and require the authenticated `encrypted_end` before treating a stream as complete. A model
+  without a verified key, or a reply with plaintext payload fields, fails the request. It never falls back to plain
+  requests. E2EE is opt-in on NEAR's side and covers chat completions, so the extension offers only the models whose
+  reports carry a model key.
+- **What the gateway still sees:** the model id, `stream`, the public keys, padded sizes, timing and token usage
+  (E2EE guide, "Privacy Boundaries"). The prompt and the answer are opaque to it, and to PiDroid's egress.
+- **No gateway TLS binding.** NEAR's TLS binding compares the gateway certificate's SPKI hash on the live connection
+  with the attested one. JS cannot see the peer certificate here, because Rust ends TLS (the docs note the same limit
+  for browsers). With E2EE v4 the request is encrypted to the model key, so an unverified gateway sees the metadata
+  above and the API key, not the content. Accepted, and noted in the extension's status tool.
+- **Response signatures** stay as a second check: after each reply, fetch its signature and verify it against the
+  exact request and response bytes and the attested signer. A mismatch fails the generation with a provider error.
 - A `near_status` tool shows the last verification, as for Tinfoil.
-- Pure JS libraries for the TDX quote and signature checks (secp256k1 / Ed25519 from `@noble/curves`, already widely
-  used). Any further library needs the owner's approval per `CLAUDE.md`.
 
 ### Build order
 
 0. **Spikes**, each a throwaway on the desktop runtime:
    1. `@tinfoilsh/verifier` and `ehbp` run on PiDroid's QuickJS runtime against Tinfoil's live service: which
       WebCrypto calls are missing, the bundle size, the time to verify. Needs the owner's Tinfoil key (owner action).
-   2. NEAR AI's report and signature checks in pure JS, same measurements. Needs a NEAR key.
+   2. `@nearai/inference-sdk`'s attestation, E2EE v4 and signature helpers on the runtime, same measurements, plus
+      the bundle size of the dependencies they pull in. Needs a NEAR key.
    If a spike shows a verifier cannot run in QuickJS within reason (verification > 10 s on the phone, or a missing API
    other than WebCrypto), stop and bring it to the owner before building that extension.
 1. Manifest parsing and validation of `pidroid.providers`, and the install-card section.
@@ -287,7 +307,8 @@ extension that checks a signature.
 | Verification is slow in interpreted QuickJS | Measure in the spike; cache per runtime life; verify once per run, not per request |
 | A malicious or buggy extension claims "verified" falsely | Accepted (owner, 2026-12-14): the claim is the extension's, shown as untrusted content; keys and origins stay Rust's |
 | Upstream verification hosts change (Sigstore, AMD KDS, NVIDIA NRAS) | They are manifest data; an extension update changes them, with the install card showing the change |
-| NEAR's after-the-fact signature check cannot stop an answer that already streamed | Stated in the error; buffering whole answers would give up streaming, so it is not done |
+| NEAR's after-the-fact signature check cannot stop an answer that already streamed | E2EE v4 authenticates each event and the end of the stream as it arrives; the signature is a second check |
+| NEAR's gateway TLS binding cannot run in JS | Accepted: E2EE v4 keeps content from the gateway; see the NEAR section |
 | pi-ai `Provider` shape changes on the 1.10 upgrade | Shape check and the extension tests run on upgrade, like other conformance |
 
 ### Models, lifecycle and the budget
