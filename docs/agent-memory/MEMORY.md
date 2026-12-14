@@ -1,6 +1,6 @@
 # Agent memory
 
-What agents working on PiDroid learned on their own. `CLAUDE.md` holds the owner's guidance and wins over anything
+What agents working on PiDroid learned on their own. `AGENTS.md` holds the owner's guidance and wins over anything
 here; see "Agent memory" there for how to keep this directory. This index is loaded into every session: one line per
 memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 

@@ -9,7 +9,7 @@
 //! `<data>/js/cache/` when its entry is absent, so a fresh install's first boot is a cache hit. It
 //! is an ordinary cache entry, checked by its hashes on `get`, and not part of the manifest.
 //!
-//! `<data>/js/version` holds [`JS_DATA_VERSION`]. Pre-release there is no migration (`CLAUDE.md`):
+//! `<data>/js/version` holds [`JS_DATA_VERSION`]. Pre-release there is no migration (`AGENTS.md`):
 //! [`open_js_dir`] refuses another version.
 
 use std::collections::BTreeMap;

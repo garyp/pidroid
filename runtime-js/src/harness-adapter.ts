@@ -480,7 +480,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   // conversation included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   try {
-    // No migration (CLAUDE.md): storage of a build that used root (created it, or listed it) is refused. This assumes
+    // No migration (AGENTS.md): storage of a build that used root (created it, or listed it) is refused. This assumes
     // pi-durable never creates root by itself (true for 1.6.1 through 1.8.0: only `Harness.root()` does, 1.8.0
     // `dist/harness/harness.js` L252–253, L288–289, the one caller of `createRootConversation`); re-check it on
     // every Pi Durable upgrade, or this refuses every data dir.

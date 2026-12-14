@@ -27,13 +27,13 @@
 #
 # If a restore keeps nothing (`--restore-state` falls back to a clean device) or an install over
 # it fails, the script stops and prints the session and asset ids: install the asset over that
-# session by hand (the run.cloud MCP `install_app` tool; CLAUDE.md allows it for installs), then
+# session by hand (the run.cloud MCP `install_app` tool; AGENTS.md allows it for installs), then
 # run `--verify <session> debug|release`. Record which path worked in the rulings file (F1).
 #
 # Every failure exits non-zero; every emulator this run creates is deleted on exit (except one the
 # script stops on for a hand install, which it names). Needs ANDROID_HOME, ANDROID_NDK_HOME,
 # Flutter (ui/android/README.md), keytool, and RUN_CLOUD_API_KEY (a Claude cloud session's proxy
-# injects the real key; a dummy is set, CLAUDE.md).
+# injects the real key; a dummy is set, AGENTS.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -266,7 +266,7 @@ stop_for_hand_install() { # $1 session, $2 asset, $3 kind, $4 why
   cat >&2 <<EOF
 STOPPED: $4
   The update path through --save-state/--restore-state did not hold (F1). Session $1 is kept.
-  Install asset $2 over it with the run.cloud MCP install_app tool (CLAUDE.md allows it for
+  Install asset $2 over it with the run.cloud MCP install_app tool (AGENTS.md allows it for
   installs), then run:   scripts/emulator-release.sh --verify $1 $3
   and record which path worked in the rulings file. Delete the session afterwards.
 EOF
@@ -394,7 +394,7 @@ if create --restore-state "$STATE" --install-asset "$A_RC" 2>"$WORK/control.err"
   fail "the APK signed with key B installed over n+1 on $EMU: the restore did not keep n+1 (a clean device), so the pair proves nothing"
 fi
 echo "refused, as expected: $(tr '\n' ' ' <"$WORK/control.err" | cut -c1-400)" >&2
-# run.cloud reports any failed install as a generic 502 (CLAUDE.md), so show that the key-B APK
+# run.cloud reports any failed install as a generic 502 (AGENTS.md), so show that the key-B APK
 # itself installs on a clean device: the refusal above is then the signature mismatch.
 create --install-asset "$A_RC" ||
   fail "the key-B APK does not install on a clean device either: the refusal above proves nothing"

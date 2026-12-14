@@ -180,7 +180,7 @@ cd ui/android
 
 ## Run on a run.cloud emulator
 
-No adb on run.cloud. Upload with the `runcloud` CLI (see `CLAUDE.md` for its setup) and drive
+No adb on run.cloud. Upload with the `runcloud` CLI (see `AGENTS.md` for its setup) and drive
 the emulator with `runcloud android ...`:
 
 ```sh
