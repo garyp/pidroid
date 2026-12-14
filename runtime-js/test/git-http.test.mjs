@@ -1,4 +1,4 @@
-// The isomorphic-git `http` adapter (`src/git-http.ts`) against a loopback `git http-backend` server.
+// The isomorphic-git `http` adapter (`src/builtins/git/http.ts`) against a loopback `git http-backend` server.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,7 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-http-"));
 const bundled = path.join(tmp, "git-http.mjs");
 await bundleNode({
   contents: [
-    'export { fetchHttp } from "./src/git-http.ts";',
+    'export { fetchHttp } from "./src/builtins/git/http.ts";',
     'export { default as git } from "isomorphic-git";',
   ].join("\n"),
   out: bundled,
@@ -44,13 +44,15 @@ test("github_origin_gets_the_placeholder_and_others_do_not", async () => {
   const seen = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    seen.push({ url: String(url), headers: init.headers });
+    seen.push({ url: String(url), headers: init.headers, signal: init.signal });
     return new Response("ok", { status: 200, statusText: "OK", headers: { "X-Thing": "1" } });
   };
   try {
-    const http = m.fetchHttp(new AbortController().signal);
+    const signal = new AbortController().signal;
+    const http = m.fetchHttp(signal);
     const res = await http.request({ url: "https://github.com/o/r.git/info/refs?service=git-upload-pack", method: "GET", headers: {} });
     assert.equal(seen[0].headers.authorization, "Basic pidroid-secret:github-token");
+    assert.equal(seen[0].signal, signal);
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers["x-thing"], "1");
     const chunks = [];

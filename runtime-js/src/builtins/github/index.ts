@@ -131,6 +131,15 @@ async function ok(context: Context, method: "GET" | "POST", path: string, body?:
   throw answered(method, path, res);
 }
 
+/** Opens a pull request on `repo` (`owner/name`) as the user's token; returns GitHub's pull request object. */
+export function createPullRequest(
+  context: Context,
+  repo: string,
+  fields: { title: string; head: string; base: string; body?: string },
+): Promise<any> {
+  return ok(context, "POST", `/repos/${repo}/pulls`, fields);
+}
+
 /** Why `commit` cannot be the parent of a pull request, or `undefined`. */
 function unusableCommit(commit: string): string | undefined {
   if (commit === "unknown") return "this build of PiDroid does not record which commit it was built from";
@@ -216,7 +225,7 @@ const openTool = defineTool({
       await ok(context, "POST", `/repos/${REPO}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
       let pr: any;
       try {
-        pr = await ok(context, "POST", `/repos/${REPO}/pulls`, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
+        pr = await createPullRequest(context, REPO, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
       } catch (err) {
         if (context.abortSignal?.aborted) throw err;
         // The branch exists now: say so, or neither the user nor the agent can clean it up, and a retry makes another.

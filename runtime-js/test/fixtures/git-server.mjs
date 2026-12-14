@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 
-const BACKEND = "/usr/lib/git-core/git-http-backend";
+const BACKEND = path.join(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "git-http-backend");
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com",
   GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com",
@@ -41,7 +41,8 @@ export async function startGitServer({ repos }) {
     requests.push({ method: req.method, url: req.url, headers: { ...req.headers } });
     const u = new URL(req.url, "http://localhost");
     const env = {
-      ...process.env,
+      PATH: process.env.PATH,
+      HOME: root,
       ...GIT_ENV,
       GIT_PROJECT_ROOT: root,
       GIT_HTTP_EXPORT_ALL: "1",

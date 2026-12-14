@@ -23,7 +23,7 @@ export interface GitHttpResponse {
   statusCode: number;
   statusMessage: string;
   headers: Record<string, string>;
-  body: AsyncIterable<Uint8Array>;
+  body: AsyncIterableIterator<Uint8Array>;
 }
 
 async function collect(body: GitHttpRequest["body"]): Promise<Uint8Array | undefined> {
@@ -46,13 +46,19 @@ async function collect(body: GitHttpRequest["body"]): Promise<Uint8Array | undef
 async function* readBody(body: ReadableStream<Uint8Array> | null): AsyncGenerator<Uint8Array> {
   if (!body) return;
   const reader = body.getReader();
+  let finished = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done) {
+        finished = true;
+        return;
+      }
       if (value) yield value;
     }
   } finally {
+    // A consumer that stops early must not leave the response stream open.
+    if (!finished) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

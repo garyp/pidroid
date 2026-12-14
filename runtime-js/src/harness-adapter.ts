@@ -105,6 +105,8 @@ import calendarPkg from "./builtins/calendar/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
+import { Git } from "./builtins/git/index.ts";
+import gitPkg from "./builtins/git/package.json";
 import { Github } from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
@@ -435,6 +437,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
   // `edit_source` and `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
+  // `git`: isomorphic-git on a folder of the file system.
+  installBuiltin(registry, "git", gitPkg, Git);
   // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
   installBuiltin(registry, "github", githubPkg, Github);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);

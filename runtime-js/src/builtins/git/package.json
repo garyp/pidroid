@@ -1,0 +1,14 @@
+{
+  "name": "git",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "git": {
+        "displayName": "Git",
+        "icon": "tool",
+        "summary": "{args.op} {args.dir}"
+      }
+    }
+  }
+}

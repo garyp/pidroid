@@ -1,19 +1,24 @@
-// The isomorphic-git `fs` adapter (`src/git-fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
+// The isomorphic-git `fs` adapter (`src/builtins/git/fs.ts`) over a Node-backed `ExecutionEnv` in a temp directory,
 // then isomorphic-git itself over it.
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { bundleNode } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+import { vfsHostOver } from "./fixtures/fake-vfs-host.mjs";
 
+installFakeHost();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-fs-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const bundled = path.join(tmp, "git-fs.mjs");
 await bundleNode({
   contents: [
-    'export { envFs } from "./src/git-fs.ts";',
+    'export { envFs } from "./src/builtins/git/fs.ts";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
+    'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { default as git } from "isomorphic-git";',
   ].join("\n"),
@@ -24,7 +29,8 @@ const m = await import(pathToFileURL(bundled).href);
 function setup() {
   const root = fs.mkdtempSync(path.join(tmp, "env-"));
   const env = new m.NodeExecutionEnv({ cwd: root });
-  return { root, fs: m.envFs(env, m.BACKGROUND_CONTEXT).promises, gitFs: m.envFs(env, m.BACKGROUND_CONTEXT) };
+  const gitFs = m.envFs(env, m.BACKGROUND_CONTEXT);
+  return { root, fs: gitFs.promises, gitFs };
 }
 const code = p => p.then(() => assert.fail("should reject"), e => e.code);
 
@@ -53,6 +59,10 @@ test("errors_carry_posix_codes", async () => {
   await f.unlink(`${root}/d/f`);
   await f.rmdir(`${root}/d`);
   assert.equal(await code(f.stat(`${root}/d`)), "ENOENT");
+  assert.equal(await code(f.readFile(`${root}`)), "EISDIR");
+  await f.writeFile(`${root}/plain`, "x");
+  assert.equal(await code(f.rmdir(`${root}/plain`)), "ENOTDIR");
+  assert.equal(await code(f.rmdir(`${root}/nothing`)), "ENOENT");
   assert.equal(await code(f.readlink(`${root}/a`)), "ENOTSUP");
   assert.equal(await code(f.symlink("t", `${root}/l`)), "ENOTSUP");
   await f.chmod(`${root}/a`, 0o755);
@@ -91,4 +101,24 @@ test("isomorphic_git_init_add_commit_log", async () => {
   ]);
   // The repository is real: Node's git reads the same files.
   assert.ok(fs.existsSync(`${root}/.git/HEAD`));
+});
+
+test("isomorphic_git_round_trip_over_vfs_execution_env", async () => {
+  const root = fs.mkdtempSync(path.join(tmp, "vfs-"));
+  fs.mkdirSync(path.join(root, "files/r"), { recursive: true });
+  useHost(vfsHostOver(root));
+  const gitFs = m.envFs(new m.VfsExecutionEnv("/files"), m.BACKGROUND_CONTEXT);
+  const dir = "/files/r";
+  await m.git.init({ fs: gitFs, dir, defaultBranch: "main" });
+  await gitFs.promises.writeFile(`${dir}/a.txt`, "hi\n");
+  await gitFs.promises.mkdir(`${dir}/sub`);
+  await gitFs.promises.writeFile(`${dir}/sub/b.bin`, new Uint8Array([0, 255, 1]));
+  await m.git.add({ fs: gitFs, dir, filepath: "a.txt" });
+  await m.git.add({ fs: gitFs, dir, filepath: "sub/b.bin" });
+  await m.git.commit({ fs: gitFs, dir, message: "first", author: { name: "T", email: "t@example.com" } });
+  const log = await m.git.log({ fs: gitFs, dir });
+  assert.equal(log.length, 1);
+  assert.equal(log[0].commit.message.trim(), "first");
+  assert.ok(fs.existsSync(path.join(root, "files/r/.git/HEAD")));
+  useHost({});
 });
