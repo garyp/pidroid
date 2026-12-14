@@ -7,6 +7,10 @@
 //! - no other header of the request holds the same placeholder (C1: never in both slots);
 //! - the request origin is one of the binding's origins.
 //!
+//! A slot whose prefix is exactly `"Basic "` (case-sensitive) sends HTTP Basic credentials: the substituted value is
+//! `Basic <base64(GITHUB_BASIC_USER:<value>)>`, the form github.com's git smart-HTTP endpoints accept. Any other
+//! prefix is kept as is, followed by the raw value.
+//!
 //! The substring `pidroid-secret:` anywhere else (method, URL, any other header name or value,
 //! body) refuses the request with `PlaceholderMisuse` before any byte is sent.
 //!
@@ -27,6 +31,12 @@ use super::{origin_of, EgressError, PROVIDER_TAG};
 
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
+
+/// The user name sent with a secret in a `"Basic "` slot (GitHub accepts any non-empty name with a token).
+pub const GITHUB_BASIC_USER: &str = "x-access-token";
+
+/// The prefix that makes a slot send HTTP Basic credentials.
+const BASIC_PREFIX: &str = "Basic ";
 
 /// Most header slots one binding has (C1: OpenRouter's `x-api-key` and `authorization`; A15:
 /// OpenCode's three).
@@ -551,7 +561,16 @@ pub fn check_and_substitute(
         if secret.is_empty() {
             return Err(misuse(p, format!("header:{}", h.name), "has no value"));
         }
-        h.value = format!("{}{}", slot.prefix, secret);
+        h.value = if slot.prefix == BASIC_PREFIX {
+            use base64::Engine as _;
+            let creds = format!("{GITHUB_BASIC_USER}:{secret}");
+            format!(
+                "{BASIC_PREFIX}{}",
+                base64::engine::general_purpose::STANDARD.encode(creds)
+            )
+        } else {
+            format!("{}{}", slot.prefix, secret)
+        };
         h.secret_origins = Some(origins);
         h.provider_key = b.provider().map(str::to_string);
     }
@@ -723,7 +742,7 @@ mod tests {
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));
     }
 
-    /// The GitHub token is bound to `https://api.github.com` only: its placeholder is substituted there,
+    /// The GitHub token is bound to `https://api.github.com` and `https://github.com` only: its placeholder is substituted there,
     /// and a request to any other origin (another host, another scheme, another port, a look-alike) is refused before a
     /// byte is sent, with no value in the message.
     #[test]
@@ -739,10 +758,12 @@ mod tests {
         assert_eq!(ok.headers[0].value, "Bearer test-key");
         assert_eq!(
             ok.headers[0].secret_origins,
-            Some(vec!["https://api.github.com".to_string()])
+            Some(vec![
+                "https://api.github.com".to_string(),
+                "https://github.com".to_string()
+            ])
         );
         for url in [
-            "https://github.com/",
             "https://uploads.github.com/",
             "https://api.github.com.evil.example/",
             "https://evil.example/https://api.github.com/",
@@ -1088,5 +1109,53 @@ mod tests {
             "127.0.0.1:31009".parse().unwrap()
         ))
         .is_none());
+    }
+    fn github_with(token: &str) -> Vec<(SecretBinding, String)> {
+        vec![(crate::secrets::github_binding(), token.to_string())]
+    }
+
+    /// A `Basic ` slot sends `Basic base64("x-access-token:<value>")` to github.com.
+    #[test]
+    fn basic_slot_sends_base64_user_and_secret() {
+        let b = github_with("test-key");
+        let mut r = req(
+            "https://github.com/garyp/pidroid.git/info/refs?service=git-upload-pack",
+            &[("authorization", "Basic pidroid-secret:github-token")],
+            None,
+        );
+        check_and_substitute(&mut r, &b).unwrap();
+        assert_eq!(
+            r.headers[0].value,
+            "Basic eC1hY2Nlc3MtdG9rZW46dGVzdC1rZXk="
+        );
+    }
+
+    /// The `Bearer ` slot of the same binding still sends the raw token.
+    #[test]
+    fn bearer_slot_unchanged_beside_basic() {
+        let b = github_with("test-key");
+        let mut r = req(
+            "https://api.github.com/user",
+            &[("authorization", "Bearer pidroid-secret:github-token")],
+            None,
+        );
+        check_and_substitute(&mut r, &b).unwrap();
+        assert_eq!(r.headers[0].value, "Bearer test-key");
+    }
+
+    /// The Basic placeholder is refused toward an origin the binding does not list.
+    #[test]
+    fn basic_placeholder_to_other_origin_refused() {
+        let b = github_with("test-key");
+        for url in ["https://evil.example/", "http://github.com/", "https://gist.github.com/"] {
+            let mut r = req(
+                url,
+                &[("authorization", "Basic pidroid-secret:github-token")],
+                None,
+            );
+            let msg = r_code(check_and_substitute(&mut r, &b));
+            assert!(msg.starts_with("PlaceholderMisuse:"), "{url}: {msg}");
+            assert_eq!(r.headers[0].value, "Basic pidroid-secret:github-token");
+        }
     }
 }

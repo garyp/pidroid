@@ -21,7 +21,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Sent only to api.github.com'), findsOneWidget);
+    expect(
+      find.text('Sent only to api.github.com and github.com (git)'),
+      findsOneWidget,
+    );
     expect(find.textContaining('A token is saved'), findsNothing);
     // Nothing to save yet.
     expect(
@@ -75,7 +78,11 @@ void main() {
     );
     // The list row, with its origin and Remove.
     expect(find.text('github-token'), findsOneWidget);
-    expect(find.text('Sent only to api.github.com'), findsNWidgets(2));
+    expect(find.text('Sent only to api.github.com'), findsOneWidget);
+    expect(
+      find.text('Sent only to api.github.com and github.com (git)'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Remove'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Remove'));

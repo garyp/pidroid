@@ -1710,7 +1710,7 @@ impl App {
         Ok(())
     }
 
-    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com`
+    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com` and `https://github.com` (git)
     /// only ([`crate::secrets::github_binding`]). The `github` built-in sends the placeholder and egress swaps the token in;
     /// JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
     /// text never holds the token) when it is empty, over 8 KiB or not visible ASCII.

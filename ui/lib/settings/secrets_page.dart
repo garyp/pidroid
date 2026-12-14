@@ -16,8 +16,8 @@ import 'settings_page.dart';
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 ///
 /// Above the list is the GitHub token field: write-only (the value is hidden as it is typed, cleared
-/// once saved and never read back), sent only to api.github.com. A saved token is one row of the list like any other
-/// secret, so it is removed the same way.
+/// once saved and never read back), sent only to api.github.com and, for git, github.com. A saved token is one row of the
+/// list like any other secret, so it is removed the same way.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway, required this.host});
 
@@ -157,7 +157,7 @@ class _SecretsPageState extends State<SecretsPage> {
             'Fine-grained token for garyp/pidroid: Contents and Pull '
             'requests, read and write',
           ),
-          const Text('Sent only to api.github.com'),
+          const Text('Sent only to api.github.com and github.com (git)'),
           if (_hasToken)
             const Text('A token is saved. Saving another replaces it.'),
           const SizedBox(height: 8),

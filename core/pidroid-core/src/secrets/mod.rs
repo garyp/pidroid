@@ -45,7 +45,7 @@ use crate::policy::{AuditEvent, AuditKind, AuditSink};
 pub(crate) use cipher::key_file_head;
 pub use cipher::{FileKeyCipher, KeyWrapper, PlainKey, KEY_FILE, KEY_FILE_FORMAT};
 pub use file::FORMAT as SECRETS_FORMAT;
-pub use presets::{github_binding, ApiPreset, GITHUB_ORIGIN, GITHUB_SECRET};
+pub use presets::{github_binding, ApiPreset, GITHUB_GIT_ORIGIN, GITHUB_ORIGIN, GITHUB_SECRET};
 
 /// The sealed secrets file's name inside the keys directory.
 pub const SECRETS_FILE: &str = "secrets.sealed";
