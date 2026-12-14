@@ -1,7 +1,7 @@
 ---
 id: pid-0mux
 status: open
-deps: [pid-j3pg]
+deps: [pid-j3pg, pid-ckq6]
 links: []
 created: 2026-12-14T21:31:00Z
 type: task

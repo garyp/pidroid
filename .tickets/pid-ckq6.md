@@ -1,7 +1,7 @@
 ---
 id: pid-ckq6
 status: open
-deps: [pid-xefg]
+deps: [pid-xefg, pid-j3pg]
 links: []
 created: 2026-12-14T21:31:00Z
 type: task
