@@ -16,8 +16,8 @@ void main() {
 
     expect(
       find.text(
-        'Fine-grained token for garyp/pidroid: Contents and Pull requests, '
-        'read and write',
+        'Fine-grained token: Contents and Pull requests, read and write, '
+        'on the repositories you use',
       ),
       findsOneWidget,
     );

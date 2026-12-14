@@ -4,16 +4,17 @@
 // placeholder egress swaps).
 //
 // The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
-// a push may do. Approvals govern the rest: a call declares `write` on the directory and the remote's origin, and a force
-// push declares one more request (`destructivePushRequest`) so it is asked about on its own.
+// a push may do. Approvals govern the rest: a call declares `read` and `write` on the directory and the page requests it
+// makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
+// repository does not cover pushing to it. A force push declares one more request (`destructivePushRequest`) so it is
+// asked about on its own.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
-import { declareCapabilities, fsRequest, netRequest, type Request } from "../../approvals.ts";
-import { netOriginPath } from "../../paths.ts";
-import { resolveToolPath } from "../../tool-paths.ts";
+import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
+import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
 import { createPullRequest } from "../github/index.ts";
 import { envFs } from "./fs.ts";
 import { fetchHttp } from "./http.ts";
@@ -55,21 +56,43 @@ function isObject(v: unknown): v is Record<string, unknown> {
  * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
  * with `/force-push` added. Nothing is ever requested there; the request exists so the gate asks about the call itself. A grant that
  * covers the whole origin (or the repository's path as a prefix) also covers this path, so only a grant narrower than
- * that, or a fresh card, stops it.
+ * that, or a fresh card, stops it. The ordinary push requests sit beside it (`/git-receive-pack`), not under it.
  */
 function destructivePushRequest(url: string): Request {
   return netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`);
 }
 
+/** The commands that fetch from a remote (in the sense of git's upload-pack service). */
+const FETCH_OPS = new Set(["clone", "fetch", "pull", "getRemoteInfo", "getRemoteInfo2", "listServerRefs"]);
+
+/**
+ * The page requests a command makes to the remote at `url`: the ref advertisement (`GET <url>/info/refs`) and the
+ * service it then calls (`POST <url>/git-upload-pack` to fetch, `POST <url>/git-receive-pack` to push). None for a
+ * command that does not reach the remote.
+ */
+function remoteRequests(op: unknown, url: string): Request[] {
+  const base = url.replace(/\/+$/, "");
+  if (op === "push") {
+    return [netRequest("GET", `${base}/info/refs?service=git-receive-pack`), netRequest("POST", `${base}/git-receive-pack`)];
+  }
+  if (typeof op === "string" && FETCH_OPS.has(op)) {
+    return [netRequest("GET", `${base}/info/refs?service=git-upload-pack`), netRequest("POST", `${base}/git-upload-pack`)];
+  }
+  return [];
+}
+
+declareToolTraits("git", { untrustedContent: true });
+
 declareCapabilities("git", (args, cwd) => {
   if (typeof args.dir !== "string") return [];
-  const requests: Request[] = fsRequest("write", resolveToolPath(args.dir, cwd));
+  const dir = resolveToolPath(args.dir, cwd);
+  const requests: Request[] = [...fsRequest("read", dir), ...fsRequest("write", dir)];
   const a = isObject(args.args) ? args.args : {};
   // The remote is known up front only when the call names it; a remote read from the repository's config is reached
   // by a request that the net gate asks about as it is made.
   if (typeof a.url === "string") {
     try {
-      requests.push({ verb: "read", path: netOriginPath(a.url) }, { verb: "call", path: netOriginPath(a.url) });
+      requests.push(...remoteRequests(args.op, a.url));
       if (args.op === "push" && (a.force || a.delete)) requests.push(destructivePushRequest(a.url));
       const pr = pullRequestTarget(a.url);
       if (args.op === "push" && isObject(a.pullRequest) && pr !== undefined) {
@@ -163,8 +186,10 @@ const tool = defineTool({
     const env = api.env;
     if (env === undefined) return failure("No execution environment is configured.");
     const signal = context.abortSignal ?? new AbortController().signal;
+    let pushesToGitHub = false;
     try {
-      const abs = await env.absolutePath(input.dir, context);
+      // The same folder the approval declaration names.
+      const abs = await env.absolutePath(normalizeToolPath(input.dir), context);
       if (!abs.ok) return failure(abs.error.message);
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };
@@ -214,6 +239,7 @@ const tool = defineTool({
       }
       // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
       const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
+      if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       const result = await (git as any)[op]({ ...base, ...options });
       let shown = result;
       if (plan !== undefined) {
@@ -236,10 +262,32 @@ const tool = defineTool({
       return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(shown) as any }) };
     } catch (e) {
       if (signal.aborted) throw e;
-      return failure(e instanceof Error ? e.message : String(e));
+      const why = e instanceof Error ? e.message : String(e);
+      return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
     }
   },
 });
+
+/** What a refused push to github.com needs. */
+const NEEDS_TOKEN =
+  "GitHub refused the push. Save a GitHub token with Contents read and write access to this repository in Settings → Secrets " +
+  "(save it again if it was saved in an earlier version of PiDroid), then try again.";
+
+/** The address `options` pushes to or fetches from: `options.url`, else the configured remote's. */
+async function remoteUrl(fs: ReturnType<typeof envFs>, dir: string, options: Record<string, any>): Promise<string | undefined> {
+  if (typeof options.url === "string") return options.url;
+  const remote: string = options.remote ?? "origin";
+  return (await git.getConfig({ fs, dir, path: `remote.${remote}.url` })) ?? undefined;
+}
+
+/** Whether `url` is on github.com. */
+function isGitHub(url: string | undefined): boolean {
+  try {
+    return url !== undefined && new URL(url).origin === "https://github.com";
+  } catch {
+    return false;
+  }
+}
 
 /** Removes everything inside `dir`, keeping `dir`. */
 async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promise<Result<void, FileError>> {
@@ -269,8 +317,7 @@ async function planPullRequest(
   options: Record<string, any>,
 ): Promise<{ target: string; head: string; base: string }> {
   if (options.delete) throw new Refused("A pull request cannot be opened for a delete.");
-  const remote: string = options.remote ?? "origin";
-  const url: string | undefined = options.url ?? (await git.getConfig({ fs, dir, path: `remote.${remote}.url` }));
+  const url = await remoteUrl(fs, dir, options);
   const target = url === undefined ? undefined : pullRequestTarget(url);
   if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
   const named: string | undefined = options.remoteRef ?? options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;

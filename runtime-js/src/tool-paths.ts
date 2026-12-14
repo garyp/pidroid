@@ -6,7 +6,7 @@ import { resolveVfsPath } from "./vfs-env.ts";
 
 const UNICODE_SPACES = /[  -   　]/g;
 
-function normalizeToolPath(path: string): string {
+export function normalizeToolPath(path: string): string {
   const normalized = path.replace(UNICODE_SPACES, " ");
   return normalized.startsWith("@") ? normalized.slice(1) : normalized;
 }

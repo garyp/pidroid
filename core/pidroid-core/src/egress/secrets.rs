@@ -32,7 +32,9 @@ use super::{origin_of, EgressError, PROVIDER_TAG};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
-/// The user name sent with a secret in a `"Basic "` slot (GitHub accepts any non-empty name with a token).
+/// The user name sent with a secret in a `"Basic "` slot. It is GitHub's convention (any non-empty name works with a
+/// token), and only the GitHub token's binding has a `"Basic "` slot; a binding for another service that used one would
+/// need its own user name.
 pub const GITHUB_BASIC_USER: &str = "x-access-token";
 
 /// The prefix that makes a slot send HTTP Basic credentials.

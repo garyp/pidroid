@@ -453,9 +453,9 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
-/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com`. Write-only: the token is
-/// moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: empty, over 8 KiB or not
-/// visible ASCII.
+/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com` and (for git)
+/// `https://github.com`. Write-only: the token is moved into `Zeroizing` as the call's first step and never returned or
+/// logged. `invalid`: empty, over 8 KiB or not visible ASCII.
 Future<void> setGithubToken({required String token}) =>
     RustLib.instance.api.crateUiApiSetGithubToken(token: token);
 

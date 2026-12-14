@@ -154,8 +154,8 @@ class _SecretsPageState extends State<SecretsPage> {
           Text('GitHub token', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 4),
           const Text(
-            'Fine-grained token for garyp/pidroid: Contents and Pull '
-            'requests, read and write',
+            'Fine-grained token: Contents and Pull requests, read and '
+            'write, on the repositories you use',
           ),
           const Text('Sent only to api.github.com and github.com (git)'),
           if (_hasToken)

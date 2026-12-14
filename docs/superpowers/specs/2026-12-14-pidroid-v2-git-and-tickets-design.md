@@ -109,7 +109,7 @@ session.
 Left out: `edit` (field changes replace it), `migrate-beads`. Parity tests run the library and the pinned `tk` on the
 same fixtures and compare files and listings.
 
-A prompt section of one line appears only when a clone under `/files/repos/` has `.tickets/`, naming the tools and the
+A prompt section of one line appears only when a folder the git tool cloned into has `.tickets/`, naming the tools and the
 repo's skill. A prompt template "what's ready" lists `ticket_list` ready rows.
 
 ### Rust

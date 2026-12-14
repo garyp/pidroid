@@ -35,6 +35,8 @@ To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `pro
 
 To change PiDroid itself, call `edit_source`, edit the draft, and call `propose_source_change`; the user reviews a card, and the change applies when the agent is idle. `open_pull_request` sends the installed changes to git. See [docs/own-code.md](docs/own-code.md).
 
+The `git` tool (deferred: find it with `tool_search`) runs isomorphic-git on a folder of the file system: clone, commit, push and open a pull request on a GitHub repository, using the GitHub token saved in Settings → Secrets.
+
 ## License
 
 MIT. PiDroid's documentation is adapted from pi-coding-agent's (see /resources/LICENSE-pi-coding-agent.md); the Pi Durable examples carry their own `LICENSE`.

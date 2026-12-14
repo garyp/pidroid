@@ -91,3 +91,31 @@ test("aborted_signal_rejects", async () => {
   const http = m.fetchHttp(ac.signal);
   await assert.rejects(http.request({ url: `${server.url}/demo.git/info/refs?service=git-upload-pack`, method: "GET", headers: {} }));
 });
+
+test("github_without_a_bound_token_is_retried_once_without_authorization", async () => {
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push(init.headers.authorization);
+    if (init.headers.authorization !== undefined) {
+      throw new Error("PlaceholderMisuse: pidroid-secret:github-token is only allowed as the whole value of its bound header");
+    }
+    return new Response("ok", { status: 200 });
+  };
+  try {
+    const http = m.fetchHttp(new AbortController().signal);
+    const res = await http.request({ url: "https://github.com/o/r.git/info/refs", method: "GET", headers: {} });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(seen, ["Basic pidroid-secret:github-token", undefined]);
+    // Any other failure is not retried.
+    seen.length = 0;
+    globalThis.fetch = async (url, init) => {
+      seen.push(init.headers.authorization);
+      throw new Error("CapabilityDenied: no");
+    };
+    await assert.rejects(http.request({ url: "https://github.com/o/r.git/info/refs", method: "GET", headers: {} }), /CapabilityDenied/);
+    assert.equal(seen.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

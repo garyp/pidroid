@@ -13,7 +13,7 @@ const GIT_ENV = {
 };
 
 function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, env: { ...process.env, ...GIT_ENV }, encoding: "utf8" });
+  return execFileSync("git", args, { cwd, env: { ...process.env, ...GIT_ENV }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 /**

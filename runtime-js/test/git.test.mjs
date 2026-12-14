@@ -18,7 +18,7 @@ await bundleNode({
   contents: [
     'export { Git } from "./src/builtins/git/index.ts";',
     'export { describeDerived } from "./src/derived.ts";',
-    'export { declarationOf } from "./src/approvals.ts";',
+    'export { declarationOf, toolTraits } from "./src/approvals.ts";',
     'export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";',
     'export { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";',
   ].join("\n"),
@@ -183,20 +183,62 @@ test("force_push_is_allowed_with_a_url_and_is_gated_by_a_declared_request", asyn
 
 test("capabilities_name_the_directory_and_the_remote", () => {
   const { declare } = m.declarationOf("git");
-  const reqs = declare({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git" } }, "/files", "c");
-  assert.ok(reqs.some(r => r.verb === "write" && r.path === "/fs/files/repo"), JSON.stringify(reqs));
-  assert.ok(reqs.some(r => r.verb === "call" && r.path.startsWith("/net/https/")));
-  assert.ok(!reqs.some(r => JSON.stringify(r).includes("force-push")));
-  const forced = declare({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", force: true } }, "/files", "c");
+  const gh = "https://github.com/o/r.git";
+  const nets = reqs => reqs.filter(r => r.path.startsWith("/net/")).map(r => `${r.verb} ${r.args.method} ${r.args.url}`);
+  const push = declare({ op: "push", dir: "repo", args: { url: gh } }, "/files", "c");
+  assert.ok(push.some(r => r.verb === "write" && r.path === "/fs/files/repo"), JSON.stringify(push));
+  assert.ok(push.some(r => r.verb === "read" && r.path === "/fs/files/repo"), JSON.stringify(push));
+  assert.deepEqual(nets(push), [
+    `read GET ${gh}/info/refs?service=git-receive-pack`,
+    `call POST ${gh}/git-receive-pack`,
+  ]);
+  assert.ok(!push.some(r => r.path === "/net/https/com.github/"), "no origin-wide request");
+  for (const op of ["clone", "fetch", "pull", "getRemoteInfo", "listServerRefs"]) {
+    const reqs = declare({ op, dir: "repo", args: { url: gh } }, "/files", "c");
+    assert.deepEqual(nets(reqs), [
+      `read GET ${gh}/info/refs?service=git-upload-pack`,
+      `call POST ${gh}/git-upload-pack`,
+    ], op);
+  }
+  assert.deepEqual(nets(declare({ op: "addRemote", dir: "repo", args: { url: gh, remote: "o" } }, "/files", "c")), []);
+  const forced = declare({ op: "push", dir: "repo", args: { url: gh, force: true } }, "/files", "c");
   const f = forced.find(r => JSON.stringify(r).includes("force-push"));
   assert.ok(f && f.verb === "call", JSON.stringify(forced));
-  const del = declare({ op: "push", dir: "repo", args: { url: "https://github.com/o/r.git", delete: true, ref: "x" } }, "/files", "c");
+  const del = declare({ op: "push", dir: "repo", args: { url: gh, delete: true, ref: "x" } }, "/files", "c");
   assert.ok(del.some(r => JSON.stringify(r).includes("force-push") && r.verb === "call"), JSON.stringify(del));
-  const fetchReqs = declare({ op: "getRemoteInfo", dir: "repo", args: { url: "https://example.com/r.git" } }, "/files", "c");
-  assert.ok(fetchReqs.some(r => r.path.startsWith("/net/https/")));
   const local = declare({ op: "commit", dir: "/files/repo", args: {} }, "/files", "c");
-  assert.deepEqual(local.map(r => r.verb), ["write"]);
+  assert.deepEqual(local.map(r => r.verb), ["read", "write"]);
   assert.deepEqual(declare({ op: "log", dir: 5 }, "/files", "c"), []);
+  // The declaration and the call name the same folder: a leading `@` is dropped by both.
+  const at = declare({ op: "commit", dir: "@repo", args: {} }, "/files", "c");
+  assert.ok(at.every(r => r.path === "/fs/files/repo"), JSON.stringify(at));
+});
+
+test("results_are_declared_untrusted_content", () => {
+  assert.equal(m.toolTraits("git").untrustedContent, true);
+});
+
+test("an_at_prefixed_dir_is_the_folder_the_card_names", async () => {
+  const dir = fresh();
+  const rel = `@${path.basename(dir)}`;
+  assert.equal((await run("clone", rel, { url })).isError, false);
+  assert.ok(fs.existsSync(path.join(dir, "README.md")));
+});
+
+test("a_github_push_refused_with_401_says_to_save_the_token", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response("denied", { status: 401, statusText: "Unauthorized" });
+  try {
+    const r = await run("push", dir, { ref: "main", url: "https://github.com/o/demo.git" });
+    assert.ok(r.isError);
+    assert.match(r.text, /Settings → Secrets/);
+    const other = await run("push", dir, { ref: "main", url: "https://example.com/o/demo.git" });
+    assert.ok(other.isError && !/Settings/.test(other.text), other.text);
+  } finally {
+    globalThis.fetch = real;
+  }
 });
 
 test("push_with_pullRequest_opens_a_pull_request_to_the_default_branch", async () => {
