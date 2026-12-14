@@ -54,6 +54,7 @@ test("describe_derived_import_map_matches_node_exports", async () => {
     surface: ["ext", "update", "apply"],
     device: ["ext", "share", "notify", "open", "calendar"],
     html: ["ext", "toText"],
+    model: ["ext", "providerFetch"],
   });
   // The bundle's `virtualModules` serves exactly these specs.
   assert.deepEqual(Object.keys(m.virtualModules).sort(), Object.keys(importMap.virtual).sort());

@@ -55,6 +55,10 @@
     "html": [
       "ext",
       "toText"
+    ],
+    "model": [
+      "ext",
+      "providerFetch"
     ]
   },
   "publicBuiltins": [
