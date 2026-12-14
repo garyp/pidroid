@@ -55,7 +55,7 @@ resolves.
 - **Priority:** 0 blocks current work or a release; 1 this phase; 2 the default, soon; 3 later; 4 someday.
 - **Tags:** `phase-N` for work tied to a phase. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
   `tooling`, `docs`, `security`, `ux`. `review` is a deferred review finding; `flaky` is a flaky test; `upstream`
-  waits on or reports to an upstream project. `ext-providers` is the extension model providers epic (not yet a numbered phase). `owner` needs the owner's decision or action: don't close an `owner`
+  waits on or reports to an upstream project. `owner` needs the owner's decision or action: don't close an `owner`
   ticket without the owner's answer. `design` marks design work. Use these tags; add a new one to this list in the
   same commit when none fits.
 - **Links:** `--external-ref gh-<n>` for a garyp/pidroid PR or issue. `scripts/tk link` connects related tickets,

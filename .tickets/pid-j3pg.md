@@ -7,7 +7,7 @@ created: 2026-12-14T21:31:00Z
 type: feature
 priority: 1
 parent: pid-0bg8
-tags: [ext-providers, core, ui]
+tags: [phase-7b, core, ui]
 ---
 # Settings rows and keys for extension providers
 

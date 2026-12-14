@@ -6,9 +6,9 @@ links: []
 created: 2026-12-14T21:31:00Z
 type: epic
 priority: 1
-tags: [ext-providers]
+tags: [phase-7b]
 ---
-# Extension model providers (Tinfoil, NEAR AI)
+# Phase 7b: Extension model providers (Tinfoil, NEAR AI)
 
-Installed extensions declare model providers in package.json (pidroid.providers) and implement them as pi-ai Providers; Tinfoil and NEAR AI ship first, with enclave verification and E2EE in JS. Owner request and approvals 2026-12-14. Design: docs/superpowers/specs/2026-12-14-pidroid-v2-extension-providers-design.md. Plan: docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md. Not yet placed in the v2-list.md phase order (owner to place).
+Installed extensions declare model providers in package.json (pidroid.providers) and implement them as pi-ai Providers; Tinfoil and NEAR AI ship first, with enclave verification and E2EE in JS. Owner request and approvals 2026-12-14. Design: docs/superpowers/specs/2026-12-14-pidroid-v2-extension-providers-design.md. Plan: docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md. Placed before Phase 8 (owner, 2026-12-14).
 

@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Installed extensions can declare model providers in `package.json` and implement them as pi-ai `Provider`s;
-Tinfoil and NEAR AI ship as the first two, with enclave verification and end-to-end encryption in JS.
+Tinfoil and NEAR AI ship as the first two, as built-ins, with enclave verification and end-to-end encryption in JS.
 
 **Architecture:** Rust reads `pidroid.providers` from the verified manifest. It shows the declarations on the install
 card, and from the active versions it derives secrets bindings, model routes and Settings rows, through the existing
@@ -25,8 +25,10 @@ attributes hops by placeholder or tag and confines keys to their bindings.
   `x-api-key`/``, `x-goog-api-key`/``.
 - Any provider may share an origin with any other provider; a provider never shares one with an MCP server.
 - No migration code (`CLAUDE.md`, "Pre-release data policy"). The manifest change is additive.
-- New dependencies: only those the owner approved (`ehbp`, Tinfoil's verifier, `@nearai/inference-sdk`, each bundled
-  inside its own extension). No new crate: `ring` is already in `Cargo.lock`.
+- New dependencies: only those the owner approved (`ehbp`, `@tinfoilsh/verifier`, `@nearai/inference-sdk`), added to
+  `runtime-js/package.json` at exact versions. No new crate: `ring` is already in `Cargo.lock`.
+- Tinfoil and NEAR are **built-ins** (`runtime-js/src/builtins/tinfoil/`, `builtins/near-ai/`), not installed
+  extensions (owner, 2026-12-14).
 - Comments describe the code as it is, with no task numbers or review ids (`CLAUDE.md`, "Code comments").
 - Tests never use a real key: `test-key` against loopback mocks.
 - Each task runs its focused tests. The full `scripts/test.sh` and the emulator journeys run at Task 12, after
@@ -72,11 +74,9 @@ blocked).
 |---|---|
 | S1 runs on QuickJS with at most the WebCrypto verify subset added | no WASM, no Node-only API |
 | S2 verification time on desktop | ≤ 2 s (≈10 s on a phone) |
-| S3 bundle fits the extension snapshot limits | ≤ 512 KiB per file, ≤ 2 MiB total (`ext/snapshot.rs`) |
+| S3 added bundle size (minified) and first on-phone build time | reported, not gated |
 
 A failed S1 or S2 stops that extension: file an `owner` ticket with the findings and skip its task (Tasks 10/11).
-A failed S3 only resizes: Task 9 raises `MAX_FILE_BYTES`/`MAX_TOTAL_BYTES` to the measured size plus 25%, and the
-ruling goes in the results doc.
 
 - [ ] **Step 5:** Commit the results doc.
 
@@ -86,7 +86,11 @@ ruling goes in the results doc.
 
 **Files:**
 - Create: `core/pidroid-core/src/ext/providers.rs` (declaration types and validation)
-- Modify: `core/pidroid-core/src/ext/manifest.rs` (`PIDROID_KEYS`, `Manifest.providers`), `core/pidroid-core/src/ext/mod.rs`
+- Modify: `core/pidroid-core/src/ext/manifest.rs` (`PIDROID_KEYS`, `Manifest.providers`), `core/pidroid-core/src/ext/mod.rs`;
+  for built-ins, `core/bundle` (`derive_static` reads each built-in's `pidroid.providers` into `StaticDerived.providers`,
+  keyed like `tool_views`) and `core/pidroid-core/src/jsbuild/derived.rs` (`Derived.providers: BTreeMap<String,
+  Vec<ExtProviderDecl>>` by built-in name, checked in `Derived::compute` with `parse_providers`; an error names the
+  built-in, as tool-view errors do)
 - Test: `core/pidroid-core/src/ext/providers.rs` (`#[cfg(test)]`)
 
 **Interfaces:**
@@ -116,7 +120,8 @@ ruling goes in the results doc.
   one refusal test each, asserting the error's field prefix: `id_needs_ext_prefix`, `id_charset_and_length`,
   `builtin_id_refused`, `name_length_1_to_40`, `key_origin_not_in_origins`, `key_header_not_a_preset`,
   `too_many_origins` (9), `too_many_providers` (5), `http_origin_needs_local_network`, `unknown_field_refused`,
-  `origin_not_canonical` (`https://Example.com/` refused; origins compare as `Url::origin` serializes).
+  `origin_not_canonical` (`https://Example.com/` refused; origins compare as `Url::origin` serializes), and in
+  `jsbuild::derived` tests `builtin_providers_derived` and `builtin_provider_error_names_builtin`.
 - [ ] **Step 2:** Run `cargo nextest run -p pidroid-core ext::providers` → FAIL (module missing).
 - [ ] **Step 3:** Implement. Reuse the custom-provider name rules (`providers/custom.rs`) and the route path/method rules
   (`egress/routes.rs`). Card-unsafe characters in `key_hint` are replaced (`broker::capability::card_unsafe`).
@@ -136,7 +141,8 @@ ruling goes in the results doc.
 - Produces:
   ```rust
   pub struct ExtProvider { pub decl: ExtProviderDecl, pub ext: String, pub enabled: bool }
-  pub fn ext_providers(versions: &[ExtensionVersion]) -> Vec<ExtProvider>; // active version if any, else latest; enabled = has active
+  pub fn ext_providers(derived: &Derived, versions: &[ExtensionVersion]) -> Vec<ExtProvider>;
+  // built-ins first (enabled, ext = built-in name), then installed: active version if any, else latest; enabled = has active
   impl Registry {
       pub fn new(customs: Vec<CustomProvider>, exts: Vec<ExtProvider>,
                  stored: Vec<(SecretBinding, CredentialState)>) -> Self;
@@ -161,6 +167,7 @@ ruling goes in the results doc.
   - `disabled_ext_provider_not_routed` (status `ExtensionOff`)
   - `key_binding_change_uncounts_key` (Review Focus 1)
   - `boot_providers_lists_extension_kind` (exact JSON)
+  - `builtin_provider_always_enabled`
   - `ext_provider_hop_outside_routes_refused` (Review Focus 2): an egress test with a keyed hop and a tagged keyless hop
     to an undeclared origin, both refused
   - `tagged_keyless_hop_to_declared_origin_metered`
@@ -186,7 +193,9 @@ ruling goes in the results doc.
   - `Your key for it is sent only to <hosts joined ", ">.` (omitted when keyless)
   - `It can reach without asking: <reach joined ", ">.`
   - on a change from the active version: `Changed from <previous>` above the lines.
-- Clash refusal at stage and at activate:
+- The Phase 7 source-edit card lists a built-in's provider declaration changes with the same lines (find the card
+  builder with `rg 'fn .*card' core/pidroid-core/src/jsbuild core/pidroid-core/src/ext`).
+- Clash refusal at stage and at activate (a built-in's ids count as taken):
   `pidroid.providers.<id>: extension <other> already declares this provider`.
 - Any activate, deactivate or load-error deactivation calls `apply_providers` with `current_registry`.
 
@@ -290,30 +299,19 @@ ruling goes in the results doc.
 - [ ] **Step 2:** Run `cargo nextest run -p runtime webcrypto` → FAIL. **Step 3:** Implement over `ring::signature`.
   **Step 4:** Run → PASS. **Step 5:** Commit.
 
-### Task 9: Install an extension from a package file
+### Task 9: (dropped)
 
-**Files:**
-- Modify: `core/pidroid-core/src/pi_package.rs` (recognize a package with a `pidroid` key), the import staging path that
-  2f Task 7 built, `ext/proposal.rs` (stage a snapshot from an archive), `ext/snapshot.rs` (limits, if spike S3 says so)
-- Test: `pi_package.rs` tests, `ext/proposal.rs` tests, a fixture `.tgz` in `core/pidroid-core/tests/fixtures/`
-
-**Interfaces:**
-- An imported `.tgz` or `.zip` whose `package.json` has `pidroid.extensions` becomes an extension proposal. Its files
-  under `package/` are snapshotted with the same rules and limits as an agent draft, its tests run in the sandbox, and
-  the user sees the install card in the Inbox.
-- Skills and prompts in the same package are handled as today.
-- The import refusal text for a package that fails the manifest: `Not an extension: <manifest error>`.
-
-- [ ] **Step 1:** Write failing tests: `import_extension_package_stages_proposal`, `import_extension_package_refused_on_bad_manifest`,
-  `import_extension_package_respects_snapshot_limits`.
-- [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS. **Step 5:** Commit.
+Installing extensions from a package file is not needed: Tinfoil and NEAR are built-ins (owner, 2026-12-14). The
+number is kept so the tickets' order stays readable.
 
 ### Task 10: The Tinfoil extension
 
 **Files:**
-- Create: `extensions/tinfoil/` (`package.json`, `src/index.ts`, `src/provider.ts`, `test.ts`, `build.mjs`,
-  `package-lock.json`); `scripts/pack-extension.sh <dir>` (esbuild bundle into `dist/`, then `npm pack`)
-- Test: `extensions/tinfoil/test.ts` (runs in the sandbox), recorded fixtures under `extensions/tinfoil/fixtures/`
+- Create: `runtime-js/src/builtins/tinfoil/` (`package.json`, `index.ts`, `provider.ts`), registered as the other
+  built-ins are (`runtime-js/src/builtins/install.ts`)
+- Modify: `runtime-js/package.json` and lockfile (`ehbp` 0.8.0, `@tinfoilsh/verifier` 2.1.0, exact), the import map if
+  built-ins' packages must be listed there
+- Test: `runtime-js/test/builtins/tinfoil.test.ts`, recorded fixtures under `runtime-js/test/fixtures/tinfoil/`
 
 **Interfaces:**
 - Consumes: `pidroid:model` `providerFetch` (Task 6), Provider exports (Task 5), the manifest (Task 2).
@@ -332,12 +330,14 @@ ruling goes in the results doc.
   - `key_change_reverifies`
   - `status_tool_reports`
   - `requests_carry_tag_or_placeholder`
-- [ ] **Step 2:** Run the extension's tests through the sandbox runner → FAIL. **Step 3:** Implement.
-  **Step 4:** Run → PASS, and the packed `.tgz` imports on desktop (Task 9). **Step 5:** Commit.
+- [ ] **Step 2:** Run `cd runtime-js && npm test -- tinfoil` → FAIL. **Step 3:** Implement.
+  **Step 4:** Run → PASS, and the desktop runtime boots with the built-in (`cargo nextest run -p pidroid-core jsbuild`).
+  **Step 5:** Commit.
 
 ### Task 11: The NEAR AI extension
 
-**Files:** `extensions/near-ai/`, laid out as Tinfoil's.
+**Files:** `runtime-js/src/builtins/near-ai/` and `runtime-js/test/builtins/near-ai.test.ts`, laid out as Tinfoil's;
+`@nearai/inference-sdk` 0.4.0 in `runtime-js/package.json`.
 
 **Interfaces:**
 - Manifest: provider `ext-near-ai`, name `NEAR AI`, key to `https://cloud-api.near.ai` (`authorization`/`Bearer `),
@@ -365,19 +365,19 @@ ruling goes in the results doc.
 ### Task 12: Journey, phase-end run and owner actions
 
 **Files:**
-- Create: `ui/integration_test/fixtures/ext-provider-mock/` (a minimal extension declaring `ext-mock` against a
-  loopback OpenAI-compatible mock)
+- Create: `ui/integration_test/fixtures/ext-provider-mock/` (a minimal installed extension declaring `ext-mock`
+  against a loopback OpenAI-compatible mock, installed through the existing extension-proposal journey helpers)
 - Modify: `ui/integration_test/app_test.dart`, `shards.txt`
 
 - [ ] **Step 1:** Add journey `ext_provider_lifecycle`:
-  1. Import the mock extension package and approve the card.
+  1. Install the mock extension and approve the card.
   2. Enter `test-key` in Settings → Providers, pick its model, and chat.
   3. Disable the extension: the row reads `Extension off`, and sending asks to pick a model.
   4. Re-enable it: the conversation works again without asking.
 - [ ] **Step 2:** Run the full `scripts/test.sh` and the emulator journeys (PATH exports above). Confirm no emulator is
   left running (`docs/agent-memory/runcloud-emulators.md`).
-- [ ] **Step 3:** File an `owner` ticket: a live check of both extensions with real keys on a phone (install the packed
-  `.tgz`, chat, read the status tool).
+- [ ] **Step 3:** File an `owner` ticket: a live check of both built-ins with real keys on a phone (enter the key, chat,
+  read the status tool).
 - [ ] **Step 4:** Update the architecture spec §7.3 and §7.7 for extension providers, and write the decisions record
   `docs/superpowers/decisions/2026-12-14-extension-providers-decisions.md` (questions decided during the work).
 - [ ] **Step 5:** Commit.

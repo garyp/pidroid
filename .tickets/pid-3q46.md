@@ -1,7 +1,7 @@
 ---
 id: pid-3q46
 status: open
-deps: [pid-xefg]
+deps: [pid-xefg, pid-0bg8]
 links: []
 created: 2026-12-07T00:00:00Z
 type: epic

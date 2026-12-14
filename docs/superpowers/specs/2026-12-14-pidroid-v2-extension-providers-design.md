@@ -38,8 +38,9 @@ enclave before trusting it:
    origins.
 3. Rust stays the only place keys live and the only place that decides where a key may go. The runtime still sees only
    placeholders.
-4. Two first-party-authored extensions, **Tinfoil** and **NEAR AI**, that verify the enclave in JS and refuse to send a
-   prompt to an enclave that fails verification.
+4. Two **built-in** extensions, **Tinfoil** and **NEAR AI** (`runtime-js/src/builtins/`), that verify the enclave in
+   JS and refuse to send a prompt to an enclave that fails verification. Built-ins and installed extensions declare
+   providers the same way.
 
 ## Non-goals
 
@@ -84,8 +85,9 @@ enclave before trusting it:
    2.1.0 depends on `@freedomofpress/crypto-browser`, `sigstore-browser` and `tuf-browser`, which need
    `crypto.subtle.importKey` and `verify` (ECDSA P-256/P-384, RSA, possibly Ed25519). `ehbp` 0.8.0 uses
    `@panva/hpke-noble`, which is pure JS. QuickJS has no WebAssembly.
-6. **Extensions may bundle npm packages** ("vendored packages", spec §7.7). An extension's packages are its own; the
-   `ehbp` approval is the owner's (2026-12-14).
+6. **Built-ins import npm packages through the import map**; an installed extension cannot (`ext/loader.rs`,
+   `resolve`). So Tinfoil's and NEAR's packages become `runtime-js` dependencies, which Rolldown bundles on the phone
+   (Phase 7). The owner approved `ehbp`, Tinfoil's verifier and `@nearai/inference-sdk` (2026-12-14).
 
 ## Approaches
 
@@ -164,8 +166,8 @@ provider approval.
 
 ### Registry, secrets and routes (Rust)
 
-`providers::Registry` gains a third kind, **extension providers**, from the active versions of enabled extensions
-(`ext::store`):
+`providers::Registry` gains a third kind, **extension providers**, from the built-ins' declarations and from the
+installed extensions (`ext::store`; the active version, else the latest):
 
 - **Secret:** `provider-<id>` (e.g. `provider-ext-tinfoil`), placeholder `pidroid-secret:provider-<id>`. Its binding is
   `{origins: key.origins, auths: [key slot], method: "api_key"}`. As for custom providers, a stored key counts only
@@ -271,15 +273,14 @@ owner's yes (a lesser-known package, `CLAUDE.md`).
   exact request and response bytes and the attested signer. A mismatch fails the generation with a provider error.
 - A `near_status` tool shows the last verification, as for Tinfoil.
 
-### Installing the first-party extensions
+### Built-in providers
 
-The extension loader resolves only an extension's own files, `pidroid:*` modules and the import map
-(`core/pidroid-core/src/ext/loader.rs`, `resolve`), within the snapshot limits (`ext/snapshot.rs`: 512 KiB a file,
-2 MiB in all). So the Tinfoil and NEAR extensions live in the repo under `extensions/<name>/`, and a script bundles each
-one and its npm packages into a few ESM files and packs a `.tgz`. Package import (`pi_package.rs`, which today takes
-skills and prompts) also accepts a package with a `pidroid` key and stages it as an extension proposal, with the
-same card, tests and limits as an agent draft. If the spikes measure a bundle over the limits, the limits are raised to
-fit.
+Tinfoil and NEAR live with the other built-ins, in `runtime-js/src/builtins/tinfoil/` and `builtins/near-ai/` (owner,
+2026-12-14). Each one's `package.json` carries `pidroid.providers`, which Rust reads from the build of the tree, as it
+reads built-ins' tool views (`core/pidroid-core/src/jsbuild/derived.rs`, `pidroid_bundle::derive_static`), and checks
+with the same rules as an installed extension's. A built-in is always enabled, so its provider is never `Extension off`.
+An on-phone edit that changes a built-in's declarations goes through the Phase 7 source-edit card, which lists provider
+changes with the install card's lines.
 
 ### Build order
 
