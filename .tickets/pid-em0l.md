@@ -1,6 +1,6 @@
 ---
 id: pid-em0l
-status: in_progress
+status: closed
 deps: [pid-wi63]
 links: []
 created: 2026-12-14T21:31:00Z
