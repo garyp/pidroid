@@ -2,7 +2,7 @@
 id: pid-ba05
 status: open
 deps: []
-links: []
+links: [pid-yh90]
 created: 2026-12-14T12:25:07Z
 type: epic
 priority: 1
