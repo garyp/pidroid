@@ -1,4 +1,4 @@
-// The `source-edit` built-in (Phase 7 Task 11): the agent's two tools for editing PiDroid's own JavaScript. `edit_source`
+// The `source-edit` built-in: the agent's two tools for editing PiDroid's own JavaScript. `edit_source`
 // copies a file of the current source (the base the APK carries, with the active generation's overlay applied) into the
 // drafts directory; `propose_source_change` asks Rust to snapshot the drafts. Rust (host calls `source_edit` and
 // `source_propose`, core/pidroid-core/src/jsbuild/proposal.rs) reads the source, checks every path and cap and pins the

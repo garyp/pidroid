@@ -1,4 +1,4 @@
-// The base (Phase 7 Task 4): PiDroid's JS as source, which the APK carries and the phone unpacks and builds.
+// The base: PiDroid's JS as source, which the APK carries and the phone unpacks and builds.
 // Writes `dist/base/`: `src/**`, `build-config.json` and the `node_modules` files the
 // agent build read (`dist/agent/inputs.json`, which includes the consulted package.json files). The same set as
 // `Tree::from_dir(root, Some(closure))` in core/bundle. No tests, no source maps. `core/pidroid-core/build.rs` hashes
@@ -41,7 +41,7 @@ export function packSource(root = ".") {
     fs.mkdirSync(path.dirname(path.join(out, rel)), { recursive: true });
     writeIfChanged(path.join(out, rel), data);
   }
-  // Drop what the base no longer holds.
+  // Drop files the base does not hold.
   const stale = new Map();
   if (fs.existsSync(out)) walk(out, "", stale);
   for (const rel of stale.keys()) {

@@ -246,7 +246,7 @@ test("codemode_doc_names_providers", () => {
   }
 });
 
-// Phase 7 Task 19: the own-code page is listed in the README, and the tools it names are real. The source of truth for
+// The own-code page is listed in the README, and the tools it names are real. The source of truth for
 // tool names is the registry the build derives (`describeDerived().builtins`, src/derived.ts), the same one Rust reads.
 test("own_code_doc_listed_and_names_real_tools", () => {
   const readme = fs.readFileSync("agent-docs/README.md", "utf8");

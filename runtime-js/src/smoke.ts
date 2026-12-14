@@ -1,4 +1,4 @@
-// The smoke suite (Phase 7 Task 12, ruling R6): what PiDroid runs on a candidate build of its own JavaScript before the
+// The smoke suite: what PiDroid runs on a candidate build of its own JavaScript before the
 // user is asked to approve it. Rust boots the candidate bundle in a sandbox runtime child (no network, no data
 // directory, no secrets, no host functions) and calls `runSmoke`, which exercises the bundle's own code:
 //

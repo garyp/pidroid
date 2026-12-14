@@ -74,13 +74,13 @@ export { promptTemplates } from "./builtins/prompt-templates/index.ts";
 export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
 export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 
-// The bundle's own module namespaces that installed extensions import by package name (`virtualModules`, plan 2a Task 7)
+// The bundle's own module namespaces that installed extensions import by package name (`virtualModules`)
 // are defined in virtual-modules.ts, which `describeDerived` also reads (the import map); Rust serves them.
 export { virtualModules } from "./virtual-modules.ts";
-// Rust reads the registry, the import map, the skills and the catalog digests this build has from here, once per build
-// (Phase 7 Task 8a); the tool views come from the tree's `package.json` files.
+// Rust reads the registry, the import map, the skills and the catalog digests this build has from here, once per build;
+// the tool views come from the tree's `package.json` files.
 export { describeDerived } from "./derived.ts";
-// Rust runs the smoke suite on a candidate build, in a sandbox runtime (Phase 7 Task 12); `runBuiltinTool` shows that a
+// Rust runs the smoke suite on a candidate build, in a sandbox runtime; `runBuiltinTool` shows that a
 // tool an edit added is callable.
 export { runSmoke, runBuiltinTool } from "./smoke.ts";
 

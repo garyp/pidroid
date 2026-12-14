@@ -1,4 +1,4 @@
-// What Rust needs to know about the build that only the built code can say (Phase 7 Task 8a, ruling R1): the built-ins
+// What Rust needs to know about the build that only the built code can say: the built-ins
 // and their tools, the names a bundle serves installed extensions (the import map), the built-in skills' files and the
 // catalogs' digests. `describeDerived()` is pure: it calls no host function, so any runtime that loads the bundle can
 // evaluate it (a build on the phone, a host prefill), and the result is the same for the same tree. Rust reads it once

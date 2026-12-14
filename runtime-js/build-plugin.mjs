@@ -1,6 +1,7 @@
 // The Node side of the build: calls to the `pidroid-bundle` CLI (core/bundle, Rolldown), the public-import check, and
-// the test helpers that import the built-ins in Node (`checkBuiltins`, `collectToolViews`). The bundling itself, the `pidroid:*` modules, the Node shims, the
-// codemode prelude plugin and the banned/required/prelude checks are Rust (build-config.json holds their data).
+// the test helpers that import the built-ins in Node (`checkBuiltins`, `collectToolViews`). The bundling itself, the
+// `pidroid:*` modules, the Node shims, the codemode prelude plugin and the banned/required/prelude checks are Rust
+// (build-config.json holds their data).
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -67,8 +68,8 @@ function treeWithOverlay(root, overlay) {
 
 /**
  * Bundles one ESM file with the CLI (`pidroid-bundle node`) and returns its path. The entry is `entry` (a tree path:
- * `src/...`) or `contents`, the text of a module at the tree root, so `"./src/x.ts"` in it is `src/x.ts` (esbuild's
- * `stdin`). `out` defaults to a new temp file. With `agent`, built as the agent is (neutral, shims, checks, one
+ * `src/...`) or `contents`, the text of a module at the tree root, so `"./src/x.ts"` in it is `src/x.ts`. `out`
+ * defaults to a new temp file. With `agent`, built as the agent is (neutral, shims, checks, one
  * file; `nodeExternal` leaves `node:*` imports for Node to resolve when the result is imported; `unchecked` skips the
  * prelude and banned checks, for a bundle that holds the codemode sandbox on purpose); with `publicCheck`, `entry`'s imports are policed as an installed extension's. `builtins` is a directory
  * whose subdirectories are laid over `src/builtins` (the fixtures). Throws the CLI's message on failure.
@@ -142,8 +143,9 @@ export async function checkPublicImports(dir) {
  * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
  * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node (the CLI) and imports them to
  * read the last; their module code must run without the host (it does: tools are only defined at load). Resolves
- * with each built-in's tool names, `{ "<name>": ["<tool>", …] }`. The build no longer calls it (`describeDerived().builtins` is that list, computed at boot, Phase 7 Task 8a): tests use it as the reference. `root` is `src/builtins`
- * or another directory laid out the same (the tests' fixtures).
+ * with each built-in's tool names, `{ "<name>": ["<tool>", …] }`. The build does not call it
+ * (`describeDerived().builtins` is that list, computed at boot): tests use it as the reference. `root` is
+ * `src/builtins` or another directory laid out the same (the tests' fixtures).
  */
 export async function checkBuiltins(root) {
   const absRoot = path.resolve(root);
@@ -183,7 +185,8 @@ export async function checkBuiltins(root) {
 
 /**
  * The tool views the built-ins under `root` declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
- * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper since Phase 7 Task 8a (Rust derives the views at boot; the catalog check moves to the smoke step, `src/smoke.ts`, which runs the same `toolViewProblems`). A view with `components` is checked as a
+ * `{ "<ext>@<ver>": { "<tool>": view } }`. A test helper: Rust derives the views at boot, and the catalog check runs
+ * in the smoke step (`src/smoke.ts`, the same `toolViewProblems`). A view with `components` is checked as a
  * renderer holding `catalog` would check a surface made of them (`validatePayload` from `@a2ui/agent`, passed in by the
  * caller, which bundles it); the first that fails throws, naming its extension and tool. Rust checks the rest of each
  * view (icon, summary placeholders, shape and size) in a test.

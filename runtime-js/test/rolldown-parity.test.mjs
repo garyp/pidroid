@@ -1,4 +1,4 @@
-// Phase 7 Task 3: the build is the `pidroid-bundle` CLI (core/bundle, Rolldown), esbuild is gone, and the checks that
+// The build is the `pidroid-bundle` CLI (core/bundle, Rolldown); the checks that
 // need Node (the a2ui catalog and the built-ins' names, the public imports) still run.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -11,12 +11,12 @@ test("agent_bundle_is_from_rolldown", () => {
   const manifest = JSON.parse(fs.readFileSync("dist/agent/manifest.json", "utf8"));
   assert.equal(manifest.entry, "agent.mjs");
   assert.ok(manifest.chunks.length > 1, "the bundle is split");
-  // The CLI writes the inputs and the per-output module report beside the manifest; esbuild's metafiles are gone.
+  // The CLI writes the inputs and the per-output module report beside the manifest; there are no esbuild metafiles.
   assert.ok(fs.existsSync("dist/agent/inputs.json"));
   assert.ok(fs.existsSync("dist/agent/modules.json"));
   assert.ok(!fs.existsSync("dist/agent.meta.json"), "no esbuild metafile for the agent bundle");
   assert.ok(!fs.existsSync("dist/conformance.meta.json"), "no esbuild metafile for the conformance bundle");
-  // Rolldown's own runtime chunk is the one esbuild's output never had.
+  // Rolldown's own runtime chunk.
   assert.ok(manifest.chunks.some(c => /^chunks\/rolldown-runtime-[0-9a-z]{8}\.mjs$/.test(c)), manifest.chunks.join(", "));
 });
 
@@ -45,7 +45,7 @@ function builtinsRoot(spec) {
 
 test("a2ui_catalog_checks_still_run", async () => {
   // build.mjs runs the public-import check between the a2ui catalog step and the agent bundle; a failure fails
-  // `npm run build`. The built-ins' names are checked at boot now (`describeDerived`, `derive_static`), so
+  // `npm run build`. The built-ins' names are checked at boot (`describeDerived`, `derive_static`), so
   // `checkBuiltins` is a reference for the tests only.
   const build = fs.readFileSync("build.mjs", "utf8");
   assert.doesNotMatch(build, /checkBuiltins/);

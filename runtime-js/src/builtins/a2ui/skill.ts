@@ -1,6 +1,7 @@
-// The `a2ui` skill (plan 1d Task 5, ruling 1d-R1), generated at boot (`describeDerived().skills`, which Rust installs
-// under `/resources/skills/a2ui/`, Phase 7 Task 8a). The A2UI instructions are read on demand, not put in the system prompt (owner,
-// 2026-11-27): the `skills` section lists this skill, and the model reads its files when it wants to draw UI.
+// The `a2ui` skill, generated at boot (`describeDerived().skills`, which Rust installs under
+// `/resources/skills/a2ui/`).
+// The A2UI instructions are read on demand, not put in the system prompt (owner, 2026-11-27): the `skills` section
+// lists this skill, and the model reads its files when it wants to draw UI.
 //
 // The text is upstream's: `SkillGenerator(new ExpressFormat([catalog]))` from `@a2ui/agent` (`src/skill/generator.d.ts`)
 // gives the `a2ui-core` skill (`generateCoreSkill`: the Express output contract, grammar rules and system functions,
@@ -18,7 +19,7 @@ export const SKILL_DESCRIPTION =
   "Show interactive UI (lists, forms, cards, summaries) in the conversation and on Home. Read before calling render_ui.";
 
 /**
- * `SKILL.md`'s body (plan 1d Task 5, exact; its update paragraph and error sentence: 2026-12-03 Task 4, P5), plain
+ * `SKILL.md`'s body, plain
  * Markdown in `skill-body.md`, imported as text. The last paragraph is upstream's `appInstructions` pattern for actions.
  */
 const SKILL_BODY: string = skillBody;

@@ -1,5 +1,5 @@
 // Prints the bytes of each output of the bundle (the entry and each chunk, C24) and the bytes each provider-related
-// group adds to it, from the CLI's dist/agent/modules.json (plan 2g Task 1; a metafile's role since Phase 7):
+// group adds to it, from the CLI's dist/agent/modules.json (the report of each output's modules):
 //   node scripts/bundle-size.mjs dist/agent/modules.json
 // Groups, by input path: `openai` (node_modules/openai/), each other third-party package (`sdk:<name>`), each pi-ai
 // provider (`provider:<id>`, dist/providers/<id>*.js and its catalog data), each pi-ai API (`api:<api>`,

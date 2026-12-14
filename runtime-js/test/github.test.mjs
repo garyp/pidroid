@@ -1,4 +1,4 @@
-// The `github` built-in (Phase 7 Task 17): `open_pull_request` turns the active overlay generation into a pull request
+// The `github` built-in: `open_pull_request` turns the active overlay generation into a pull request
 // through GitHub's Git Data API. Rust's `js_overlay_export` supplies the generation and does its own checks; the fetches
 // go to Rust's egress, which swaps the placeholder for the sealed token. This covers what the JS owns, with a fake `net`
 // (a stand-in for the global `fetch`, which acts as egress does: it substitutes a fake token on the wire and records
@@ -204,7 +204,7 @@ test("refuses_when_the_commit_is_unknown_dirty_or_not_on_main", async () => {
 });
 
 test("the_ancestry_check_does_not_read_main_s_changed_files", async () => {
-  // Comparing base...main would carry every file main changed (final review I3): 300 files with patches is over the
+  // Comparing base...main would carry every file main changed: 300 files with patches is over the
   // 1 MiB read cap. The flow asks main...base instead, whose answer is small, and reads the tree from the commit.
   const huge = { status: "ahead", files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}`, patch: "x".repeat(8000) })) };
   const routes = okRoutes({ [`GET ${REPO}/compare/${BASE}...main`]: () => [200, huge] });

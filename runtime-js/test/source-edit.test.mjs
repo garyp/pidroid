@@ -1,4 +1,4 @@
-// The `source-edit` built-in (Phase 7 Task 11): `edit_source` and `propose_source_change` call Rust's `source_edit` and
+// The `source-edit` built-in: `edit_source` and `propose_source_change` call Rust's `source_edit` and
 // `source_propose` as `source-edit`; Rust does the checks (core/pidroid-core/src/jsbuild/proposal.rs), so this covers
 // what the JS owns: the arguments sent, the text the agent reads, a host refusal passing through, the registration.
 import test from "node:test";

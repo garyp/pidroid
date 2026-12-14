@@ -1,4 +1,4 @@
-// The smoke suite (Phase 7 Task 12, R6): `runSmoke` of src/smoke.ts, run in Node with the fake host. Rust runs the same
+// The smoke suite: `runSmoke` of src/smoke.ts, run in Node with the fake host. Rust runs the same
 // function in a sandbox runtime child on a candidate build (core/pidroid-core/src/jsbuild/candidate.rs).
 import test from "node:test";
 import assert from "node:assert/strict";

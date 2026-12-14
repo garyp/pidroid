@@ -433,9 +433,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
-  // `edit_source` and `propose_source_change` (Phase 7 Task 11).
+  // `edit_source` and `propose_source_change`.
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
-  // `open_pull_request` (Phase 7 Task 17): the active generation as a pull request, through the sealed GitHub token.
+  // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
   installBuiltin(registry, "github", githubPkg, Github);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
   // each server's extension and `tool-search` are installed while the runtime runs (`startMcp`).

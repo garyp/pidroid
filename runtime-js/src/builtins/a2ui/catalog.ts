@@ -1,11 +1,11 @@
-// The one A2UI catalog (plan 1d, ruling G3): the basic v1 catalog from `@a2ui/web_core`, under its own id, with the
+// The one A2UI catalog: the basic v1 catalog from `@a2ui/web_core`, under its own id, with the
 // upstream examples cut from its instructions and PiDroid's notes added. Nothing is pruned.
 //
 // The catalog is web_core's own JSON document (`src/v1_0/schemas/catalogs/basic/catalog.json`, the published one,
 // which has no DOM), not `basicCatalog` (whose Lit renderers extend `HTMLElement` when the module loads, and QuickJS has
 // no DOM). The package's `exports` do not list the file, so it is imported by its path inside `node_modules`;
-// `build.mjs` and Node tests import this module directly. Phase 7 Task 8a: the runtime
-// imports this module like any other built-in, `describeDerived().catalogs.basic` digests the document, and Rust
+// `build.mjs` and Node tests import this module directly. The runtime
+// imports it like any other built-in, `describeDerived().catalogs.basic` digests the document, and Rust
 // refuses an edit that changes it (the app draws those components). `build.mjs` also writes it to
 // `dist/a2ui-catalog.json`, which a Flutter test checks the renderer against.
 import { CatalogConfig, InMemoryCatalogProvider } from "@a2ui/agent";

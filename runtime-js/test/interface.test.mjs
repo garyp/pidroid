@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-// The interface version (Phase 7 Task 6): one integer shared by the Rust core (core/runtime/src/bundle.rs) and this JS.
+// The interface version: one integer shared by the Rust core (core/runtime/src/bundle.rs) and this JS.
 // The entry exports it as `interfaceVersion()`; the core calls it after loading the agent and refuses a different one.
 const DIR = "dist/agent";
 

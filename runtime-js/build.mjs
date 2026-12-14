@@ -30,8 +30,8 @@ fs.mkdirSync("dist", { recursive: true });
 // with these files' digests at every boot, so an edit that changes a catalog is refused until a new APK carries it). The
 // catalog modules have no DOM and import nothing generated, so Node reads them directly (type stripping, JSON import
 // attributes): the document, the skill and the runtime's catalog cannot drift. Everything else the app learns from the
-// build (the registry, the import map, the tool views, the skills) comes from the build itself at every boot (Phase 7
-// Task 8a): `describeDerived()` and the tree's `package.json` files, read by core/pidroid-core/src/jsbuild/derived.rs.
+// build (the registry, the import map, the tool views, the skills) comes from the build itself at every boot:
+// `describeDerived()` and the tree's `package.json` files, read by core/pidroid-core/src/jsbuild/derived.rs.
 {
   const { pidroidCatalogDocument } = await import("./src/builtins/a2ui/catalog.ts");
   const { chartsDocument } = await import("./src/builtins/a2ui/charts.ts");
@@ -48,16 +48,15 @@ console.log(`dist/resources: ${resources.files} files, ${resources.bytes} bytes`
 // and `pidroidModules`), or the build fails. The CLI's agent build checks the rest.
 for (const dir of PUBLIC_BUILTINS) await checkPublicImports(`src/builtins/${dir}`);
 
-// The bundles are the CLI's (core/bundle). The agent bundle is an entry and chunks (spec C24, plan 2g Decision 24): pi-ai
+// The bundles are the CLI's (core/bundle). The agent bundle is an entry and chunks (spec C24): pi-ai
 // imports each API's implementation with `import()` (`dist/api/<api>.lazy.js`), and the build puts each such import, with
 // what only it uses (its SDK), in a chunk of its own, which the runtime loads on the API's first request. Code shared by
 // several imports lands in shared chunks. Names are hashed; dist/agent/manifest.json lists the entry and every chunk,
 // dist/agent/inputs.json every tree file the build read, and core/runtime/build.rs compiles exactly the manifest's files
 // to bytecode. The banned, required and prelude checks (pi-mcp's stdio and OAuth code out, its client in, the codemode
 // prelude in no output) are the CLI's, as is dropping a stale chunk. The conformance bundle stays one module.
-// The metafiles of the esbuild build are gone; a stale one is removed.
-// The files earlier builds wrote for Rust to embed (the registry, import map, tool views and skills) are derived at
-// every boot now (Phase 7 Task 8a); a stale one is removed so nothing reads it.
+// Files that earlier builds wrote (metafiles, and the registry, import map, tool views and skills that Rust derives at
+// every boot) are removed so nothing reads a stale one.
 for (const stale of ["dist/agent.meta.json", "dist/conformance.meta.json", "dist/builtins.json", "dist/import-map.json", "dist/tool-views.json", "dist/skills.json"]) {
   fs.rmSync(stale, { force: true });
 }
@@ -69,7 +68,7 @@ if (conformance) {
   });
 } else {
   await runBundler(["agent", ".", "dist/agent"]);
-  // The base the APK carries (Phase 7 Task 4): the sources the agent build read, which the phone unpacks and builds.
+  // The base the APK carries: the sources the agent build read, which the phone unpacks and builds.
   const base = packSource(".");
   console.log(`dist/base: ${base.files} files, ${base.bytes} bytes`);
 }

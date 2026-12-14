@@ -1,4 +1,4 @@
-// What the build derives for Rust (Phase 7 Task 8a, ruling R1): `describeDerived()` lists the built-ins and their tools,
+// What the build derives for Rust: `describeDerived()` lists the built-ins and their tools,
 // the import map's export names, the built-in skills and the catalogs' digests, from the bundle's own code. It is pure.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +28,7 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const nodeNames = async spec => Object.keys(await import(spec)).filter(n => n !== "default" && IDENTIFIER.test(n)).sort();
 
 test("describe_derived_lists_every_builtin_and_its_tools", async () => {
-  // What `checkBuiltins` (the build's own check until Task 8a) reads from the same directories.
+  // What `checkBuiltins` reads from the same directories.
   const want = await checkBuiltins("src/builtins");
   assert.deepEqual(m.describeDerived().builtins, want);
   assert.ok(Object.keys(want).length >= 18, JSON.stringify(Object.keys(want)));

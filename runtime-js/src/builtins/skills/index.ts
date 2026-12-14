@@ -1,6 +1,6 @@
-// The `skills` built-in (plan 2d Task 3; spec §7.7 L532, L539–541): the `skills` system-prompt section, listing the
+// The `skills` built-in (spec §7.7): the `skills` system-prompt section, listing the
 // built-in skills (the boot value `builtinSkills`, always on) and the user's skills under `/files/skills` that Rust's review record
-// reports on (owner answer 2). The model reads a listed skill's files with the ordinary `read` tool.
+// reports on. The model reads a listed skill's files with the ordinary `read` tool.
 //
 // Upstream: pi-coding-agent 1.8.0 (latest, `npm view`, 2026-12-04). The section text is `formatSkillsForPrompt` for a
 // `read` tool (`dist/core/skills.js` L283–308) with its `escapeXml` (L309–316), moved here from the `docs` built-in
@@ -54,7 +54,7 @@
 // first). No watch is needed: an installed version never changes, so each directory is read once
 // (`extensionFound`), and Rust calls `skillsChanged` on install and activation.
 //
-// Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`,
+// Core-only by design: `yaml` (bundled), `VfsExecutionEnv`,
 // `declareCapabilities`/`fsRequest`, and the host calls `skills_check` / `ui_skills` / `skill_propose` /
 // `skills_extension_dirs`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
 // not a boundary (plan 2d "Security"): Rust's broker decides every read and write, and skill files grant nothing.
@@ -130,7 +130,7 @@ export function skillsSection(skills: readonly Skill[]): string | undefined {
 /** A built-in skill as Rust hands it to `boot` (`BootConfig.builtinSkills`): its name and description. */
 export type BuiltinSkillInfo = { name: string; description: string };
 
-/** The built-in skills' files are installed by Rust under `/resources/skills/<name>/` (Phase 7 Task 8a). */
+/** The built-in skills' files are installed by Rust under `/resources/skills/<name>/`. */
 export const BUILTIN_SKILLS_DIR = "/resources/skills";
 
 /** The built-in skills, from the boot value (`setBuiltinSkills`): what the build generated (`describeDerived().skills`). */

@@ -1,4 +1,4 @@
-// The `github` built-in (Phase 7 Task 17, spec D): `open_pull_request` turns the active overlay generation (the user's
+// The `github` built-in (spec D): `open_pull_request` turns the active overlay generation (the user's
 // approved edits to PiDroid's own JavaScript) into a pull request against `main` of garyp/pidroid, with GitHub's REST Git
 // Data API: a blob per file, a tree on the base commit's tree, a commit whose parent is the base commit, a branch, and the
 // pull request. No git runs on the phone.
@@ -11,7 +11,7 @@
 //
 // Rust's `js_overlay_export` (core/pidroid-core/src/jsbuild/export_overlay.rs) supplies the generation. Only a running
 // `open_pull_request` call of this built-in may call it. Rust cannot see GitHub, so this code does the checks that need it:
-// the base commit must be a real commit (not `unknown`, not `-dirty`) that is an ancestor of `main` (the plan's R8).
+// the base commit must be a real commit (not `unknown`, not `-dirty`) that is an ancestor of `main`.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
