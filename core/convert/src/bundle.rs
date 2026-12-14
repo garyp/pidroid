@@ -29,6 +29,7 @@ pub use pidroid_convert_wire::{BUNDLE_DEADLINE, BUNDLE_MAX_INPUT as MAX_INPUT_BY
 /// Builds the tree in `tar` and returns the wire output, or an error that is not a crash. A tree
 /// that does not build, or output over `max_out` bytes, is a refusal on the wire, not an error.
 pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    init_thread_pool();
     let built = Tree::from_tar(tar)
         // `build_agent` blocks on its own Tokio runtime, so it must never run inside one. This is
         // the converter's own thread (the desktop child's main thread, or the Android service's
@@ -43,4 +44,25 @@ pub fn bundle(tar: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
         )));
     }
     Ok(wire)
+}
+
+/// Builds rayon's global pool, which Rolldown's build runs on, before the tree is read or built.
+/// Rayon otherwise creates it on first use in the middle of the build, when the memory cap may be
+/// nearly spent: thread creation then fails and rayon panics, which reads as a crash in the
+/// input. Built here, the threads' stacks are reserved while memory is free, so a build that
+/// exhausts the cap later is stopped by the cap (the allocator aborts) as any other overrun is.
+/// A pool that cannot be built is out of memory (or threads) in the same way, so it aborts too.
+/// A pool that already exists (built by an earlier use in this process, as on the Android service,
+/// which calls `bundle` many times) is fine: only an I/O error, the one kind that has a source,
+/// is a failure to build.
+fn init_thread_pool() {
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(|| {
+        if let Err(e) = rayon::ThreadPoolBuilder::new().build_global() {
+            if std::error::Error::source(&e).is_some() {
+                eprintln!("building the thread pool: {e}");
+                std::process::abort();
+            }
+        }
+    });
 }

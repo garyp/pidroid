@@ -3640,6 +3640,7 @@ dependencies = [
  "oxc_codegen",
  "pidroid-bundle",
  "pidroid-convert-wire",
+ "rayon",
  "serde_json",
 ]
 
