@@ -1,6 +1,7 @@
 # PiDroid v2: model providers from extensions (design)
 
-- **Date:** 2026-12-14. Status: draft for owner review.
+- **Date:** 2026-12-14. Status: approved by the owner, 2026-12-14 (with bundling `@nearai/inference-sdk` in the NEAR
+  extension). Plan: `docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md`.
 - **Owner decisions in the brainstorm (2026-12-14):** approach 3 below (manifest declares, JS implements); the first
   users are **Tinfoil** and **NEAR AI** TEE models; enclave verification runs **in the extension** (JS), not in Rust;
   the Tinfoil extension may bundle Tinfoil's `ehbp` package.
@@ -177,8 +178,8 @@ provider approval.
 - **Statuses:** `Key stored`, `Key needed`, `No key needed`, plus **`Extension off`** while the extension is disabled
   (the row stays visible so the key can be removed).
 - **Disabling** an extension drops its routes and its provider from `boot_providers` and the broker's `model:` list,
-  through the existing `apply_providers` path. The key is kept. **Removing** an extension (every version) deletes its
-  providers' keys.
+  through the existing `apply_providers` path. The key is kept, and the user can remove it from the row. (PiDroid has
+  no way to remove an installed extension yet; when one comes, it deletes its providers' keys.)
 - `provider_origins()` includes extension providers, so the MCP save refuses their origins.
 
 `boot_providers` lists an extension provider as `{id, kind: "extension", ext, name, placeholder?}`. There's no
@@ -269,6 +270,16 @@ owner's yes (a lesser-known package, `CLAUDE.md`).
 - **Response signatures** stay as a second check: after each reply, fetch its signature and verify it against the
   exact request and response bytes and the attested signer. A mismatch fails the generation with a provider error.
 - A `near_status` tool shows the last verification, as for Tinfoil.
+
+### Installing the first-party extensions
+
+The extension loader resolves only an extension's own files, `pidroid:*` modules and the import map
+(`core/pidroid-core/src/ext/loader.rs`, `resolve`), within the snapshot limits (`ext/snapshot.rs`: 512 KiB a file,
+2 MiB in all). So the Tinfoil and NEAR extensions live in the repo under `extensions/<name>/`, and a script bundles each
+one and its npm packages into a few ESM files and packs a `.tgz`. Package import (`pi_package.rs`, which today takes
+skills and prompts) also accepts a package with a `pidroid` key and stages it as an extension proposal, with the
+same card, tests and limits as an agent draft. If the spikes measure a bundle over the limits, the limits are raised to
+fit.
 
 ### Build order
 
