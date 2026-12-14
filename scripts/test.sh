@@ -8,7 +8,73 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
-echo "== runtime-js =="
+# Sections, in run order. Each `if section NAME; then ... fi` block below is left unindented to keep the
+# script's diff readable; every section sets its own working directory and needs only files that the
+# sections before it leave on disk, so a run can start at any of them.
+SECTIONS="runtime-js format deny npm-audit no-hooks workspace remote cleanup ui android"
+usage() {
+  cat <<EOF
+usage: scripts/test.sh [--from SECTION] [--skip-flutter] [--skip-android]
+  --from SECTION   skip the sections before SECTION (a rerun after a fix); one of:
+                   $SECTIONS
+  --skip-flutter   do not run the ui and android sections (also PIDROID_SKIP_FLUTTER=1)
+  --skip-android   do not run the android section (also PIDROID_SKIP_ANDROID=1)
+Without a skip flag, a missing Flutter or Android toolchain fails the run.
+PIDROID_MIN_FREE_GB (default 25) is the free space the build directory's disk needs; 0 skips the check.
+EOF
+}
+FROM="${PIDROID_TEST_FROM:-}"
+SKIP_FLUTTER="${PIDROID_SKIP_FLUTTER:-0}"
+SKIP_ANDROID="${PIDROID_SKIP_ANDROID:-0}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --from) FROM="${2:?--from needs a section name}"; shift 2 ;;
+    --from=*) FROM="${1#--from=}"; shift ;;
+    --skip-flutter) SKIP_FLUTTER=1; shift ;;
+    --skip-android) SKIP_ANDROID=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) echo "FAIL: unknown argument $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+# The Android build goes through Flutter, so skipping Flutter skips it too.
+if [ "$SKIP_FLUTTER" = "1" ]; then SKIP_ANDROID=1; fi
+if [ -n "$FROM" ] && ! grep -qw -- "$FROM" <<<"$SECTIONS"; then
+  echo "FAIL: unknown section '$FROM'" >&2
+  usage >&2
+  exit 2
+fi
+started=0
+if [ -z "$FROM" ]; then started=1; fi
+# Succeeds, announcing the section, when section $1 should run; otherwise says it is skipped.
+section() {
+  if [ "$started" = 0 ] && [ "$1" = "$FROM" ]; then started=1; fi
+  if [ "$started" = 1 ]; then
+    echo "== $1 =="
+  else
+    echo "== $1: skipped (--from $FROM) =="
+    return 1
+  fi
+}
+# A section that needs a toolchain the run does not have fails, unless its skip flag is given.
+need_toolchain() {
+  echo "FAIL: $1 is not available. Put it on PATH (CLAUDE.md, Testing cadence; scripts/install-flutter.sh) or pass $2." >&2
+  exit 1
+}
+
+# core/target/debug reaches about 22 GB; a run that starts without that much room fills the disk part-way.
+min_free_gb="${PIDROID_MIN_FREE_GB:-25}"
+if [ "$min_free_gb" != 0 ]; then
+  mkdir -p "$ROOT/core/target"
+  free_gb="$(df -Pk "$ROOT/core/target" | awk 'NR == 2 { print int($4 / 1048576) }')"
+  if [ "$free_gb" -lt "$min_free_gb" ]; then
+    echo "FAIL: ${free_gb} GB free beside core/target, below the ${min_free_gb} GB a run needs: delete core/target/debug (docs/agent-memory/cloud-disk.md) or set PIDROID_MIN_FREE_GB" >&2
+    exit 1
+  fi
+fi
+# The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
+export PIDROID_JS_BUILT=1
+
+if section runtime-js; then
 cd "$ROOT/runtime-js"
 npm ci
 # The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
@@ -17,8 +83,6 @@ npm ci
 # Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
 npm run build
 npm run build:conformance
-# The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
-export PIDROID_JS_BUILT=1
 # The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
 # runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
 # needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
@@ -28,8 +92,9 @@ npm run typecheck
 npm test
 npm run intl-audit
 node --test "$ROOT/scripts/base-archive.test.mjs"
+fi
 
-echo "== core: format =="
+if section format; then
 cd "$ROOT/core"
 cargo fmt --all --check
 # `cargo fmt` finds modules by their `mod` items, and those inside a macro call are not items to
@@ -56,7 +121,9 @@ fi
 edition="$(sed -n 's/^edition = "\([0-9]*\)"/\1/p' "$ROOT/core/Cargo.toml")"
 # shellcheck disable=SC2086
 rustfmt --check --edition "$edition" $hidden $hidden_ui
+fi
 
+cd "$ROOT/core"
 if ! cargo nextest --version >/dev/null 2>&1; then
   echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
   exit 1
@@ -76,7 +143,7 @@ audit_unreachable() {
   fi
 }
 
-echo "== supply chain: cargo deny =="
+if section deny; then
 # core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
 # The fetch is a separate step so that "no network" is told apart from a finding.
 if cargo deny fetch db; then
@@ -84,8 +151,9 @@ if cargo deny fetch db; then
 else
   audit_unreachable "cargo deny"
 fi
+fi
 
-echo "== supply chain: npm audit =="
+if section npm-audit; then
 # npm has no ignore list: findings listed in NPM_AUDIT_IGNORE (GHSA id, reason, review date) are
 # filtered out; any other high or critical advisory fails.
 npm_audit_json="$(mktemp)"
@@ -120,8 +188,15 @@ if (failing.length) {
 }
 JS
 rm -f "$npm_audit_json"
+fi
 
-echo "== core: no test hooks =="
+# The runtime and codemode children the core's tests run, built with the test hooks.
+build_test_children() {
+  (cd "$ROOT/core" && cargo build -p pidroid-codemode --bins && cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks)
+}
+
+if section no-hooks; then
+cd "$ROOT/core"
 # pidroid-core's codemode and sandbox tests run the `pidroid-codemode` and `pidroid-runtime` binaries,
 # other packages', which `cargo nextest run -p pidroid-core` does not build: build them first, so
 # they are never missing or stale (F10).
@@ -134,25 +209,33 @@ if grep -a -q -E 'stall-mid-frame|oversize-frame|request-with-buffers' target/de
   exit 1
 fi
 cargo nextest run -p pidroid-core --features test-hooks --test sandbox_process job_runs_in_child
-cargo build -p pidroid-runtime --bins --features pidroid-runtime/test-hooks
+build_test_children
 # The lib's unit tests only, which include the one test of the no-hooks build
 # (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
 # integration test has the same assertions in the test-hooks pass below, so repeating them here
 # only cost time. This pass still compiles the `not(test-hooks)` code paths.
 cargo nextest run -p pidroid-core --lib
+fi
 
-echo "== core: workspace with test hooks =="
+if section workspace; then
+cd "$ROOT/core"
+build_test_children
 # nextest runs each test in its own process, so tests of different binaries overlap; the few that
 # assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
+# --no-fail-fast: nextest otherwise stops after the first failure (with the retries), hiding later ones, even
+# with NEXTEST_NO_FAIL_FAST=1. A failing command still ends the section.
 # A real-tree test (runtime-js/dist/base, built above) that would skip is a failure in this pass too.
-PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --workspace --features pidroid-core/test-hooks
+PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast --workspace --features pidroid-core/test-hooks
 # The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
 # above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
-PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run -p pidroid-bundle --features build
+PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast -p pidroid-bundle --features build
 # nextest does not run doctests.
 cargo test --workspace --doc --features pidroid-core/test-hooks
+fi
 
-echo "== core: agent and adversarial suites on the remote runtime =="
+if section remote; then
+cd "$ROOT/core"
+build_test_children
 # The device and the CLI run the agent's runtime in a `pidroid-runtime` child (RemoteFactory,
 # Phase 4 Task 12); the pass above boots most agent tests in process (tests/common `factory()`).
 # These suites run again with each runtime in a child (the test-hooks `pidroid-runtime` built
@@ -160,12 +243,14 @@ echo "== core: agent and adversarial suites on the remote runtime =="
 # Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
 # frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
 # which build their own child over test pipes) do not depend on it.
-PIDROID_TEST_RUNTIME=remote cargo nextest run -p pidroid-core --features test-hooks \
+PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks \
   --test turn --test agent_lifecycle --test retry --test ext_propose \
   --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
   --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
   --test adversarial_persist --test adversarial_secrets
+fi
 
+if section cleanup; then
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
 # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
 # files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
@@ -173,6 +258,7 @@ PIDROID_TEST_RUNTIME=remote cargo nextest run -p pidroid-core --features test-ho
 # target dir keeps what it just built or reused (access times can be off on a noatime mount, where
 # only the modification time protects a binary). Any failure here skips the cleanup; it never fails
 # the run.
+# `cargo nextest list` rebuilds any test binary that is missing: start --from an earlier section after deleting binaries.
 (cd "$ROOT/core" && node - <<'JS'
 const { execFileSync } = require("child_process");
 const fs = require("fs");
@@ -210,8 +296,12 @@ try {
 }
 JS
 ) || echo "== stale test binary cleanup skipped =="
+fi
 
-if command -v flutter >/dev/null; then
+if [ "$SKIP_FLUTTER" = 1 ]; then
+  echo "== ui: skipped (--skip-flutter) =="
+elif section ui; then
+  command -v flutter >/dev/null || need_toolchain "flutter" "--skip-flutter"
   for tool in flutter_rust_bridge_codegen cargo-expand; do
     if ! command -v "$tool" >/dev/null; then
       echo "FAIL: Flutter is installed but $tool is missing: run scripts/install-flutter.sh" >&2
@@ -250,11 +340,14 @@ if command -v flutter >/dev/null; then
     echo "FAIL: pigeon changed its output (pigeons/host.dart): commit the regenerated files" >&2
     exit 1
   fi
-else
-  echo "SKIPPED: Flutter (run scripts/install-flutter.sh)" >&2
 fi
 
-if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
+if [ "$SKIP_ANDROID" = 1 ]; then
+  echo "== android: skipped (--skip-android or --skip-flutter) =="
+elif section android; then
+  if [ -z "${ANDROID_HOME:-}" ] || [ -z "${ANDROID_NDK_HOME:-}" ]; then
+    need_toolchain "the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME)" "--skip-android"
+  fi
   # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
   # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
   echo "== android: unit tests and both APKs (x86_64) =="
@@ -362,9 +455,5 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
     exit 1
   fi
-  echo "== all steps passed =="
-else
-  echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2
-  echo "SKIPPED: gen-notices --check (the About page's notices; it needs the Android section's anytype-client.sh)" >&2
-  echo "== all non-Android steps passed; Android SKIPPED =="
 fi
+echo "== all selected steps passed =="

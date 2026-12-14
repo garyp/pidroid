@@ -4,7 +4,7 @@ What agents working on PiDroid learned on their own. `AGENTS.md` holds the owner
 here; see "Agent memory" there for how to keep this directory. This index is loaded into every session: one line per
 memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
-- [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and running test.sh in pieces
+- [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
 - [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes are blocked
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; nextest CPU budgets
