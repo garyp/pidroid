@@ -8,9 +8,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
-# Sections, in run order. Each `if section NAME; then ... fi` block below is left unindented to keep the
-# script's diff readable; every section sets its own working directory and needs only files that the
-# sections before it leave on disk, so a run can start at any of them.
+# Sections, in run order. Each sets its own working directory and needs only files that the sections before it
+# leave on disk, so a run can start at any of them.
 SECTIONS="runtime-js format deny npm-audit no-hooks workspace remote cleanup ui android"
 usage() {
   cat <<EOF
@@ -75,52 +74,52 @@ fi
 export PIDROID_JS_BUILT=1
 
 if section runtime-js; then
-cd "$ROOT/runtime-js"
-npm ci
-# The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
-# on first use, but a failure here names the crate).
-(cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
-# Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
-npm run build
-npm run build:conformance
-# The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
-# runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
-# needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
-(cd "$ROOT/core" && cargo run --release -p pidroid-core --bin pidroid-prefill \
-  --features convert-child,in-process-runtime -- "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist")
-npm run typecheck
-npm test
-npm run intl-audit
-node --test "$ROOT/scripts/base-archive.test.mjs"
+  cd "$ROOT/runtime-js"
+  npm ci
+  # The JS build is the `pidroid-bundle` CLI (core/bundle, Rolldown); build it first (the npm build would build it
+  # on first use, but a failure here names the crate).
+  (cd "$ROOT/core" && cargo build -p pidroid-bundle --features build --release)
+  # Build first: the tests read dist/ (the catalogs the core embeds, the agent and base bundles).
+  npm run build
+  npm run build:conformance
+  # The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
+  # runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
+  # needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
+  (cd "$ROOT/core" && cargo run --release -p pidroid-core --bin pidroid-prefill \
+    --features convert-child,in-process-runtime -- "$ROOT/runtime-js/dist/base" "$ROOT/runtime-js/dist")
+  npm run typecheck
+  npm test
+  npm run intl-audit
+  node --test "$ROOT/scripts/base-archive.test.mjs"
 fi
 
 if section format; then
-cd "$ROOT/core"
-cargo fmt --all --check
-# `cargo fmt` finds modules by their `mod` items, and those inside a macro call are not items to
-# it: the `frb_hidden!` modules of pidroid-core (lib.rs, ui/mod.rs) are checked here, each file
-# directly (rustfmt follows their own `mod` items; Anytype phase carry k, Phase 4b G4). The
-# generated builtin_table.rs is `#[rustfmt::skip]`: its generator keeps its layout.
-frb_hidden_files() {
-  local dir="$1" root="$1/lib.rs" mod
-  [ -f "$root" ] || root="$dir/mod.rs"
-  for mod in $(awk '/^frb_hidden! \{/ { inside = 1; next } inside && /^\}/ { inside = 0 } inside' "$root" |
-    grep -oE 'mod [a-z_0-9]+;' | awk '{ print $2 }' | tr -d ';'); do
-    if [ -f "$dir/$mod.rs" ]; then echo "$dir/$mod.rs"; elif [ -f "$dir/$mod/mod.rs" ]; then echo "$dir/$mod/mod.rs"; else
-      echo "FAIL: no file for frb_hidden module $mod in $dir" >&2
-      return 1
-    fi
-  done
-}
-core_src="$ROOT/core/pidroid-core/src"
-hidden="$(frb_hidden_files "$core_src")" && hidden_ui="$(frb_hidden_files "$core_src/ui")" || exit 1
-if [ "$(wc -l <<<"$hidden")" -lt 30 ] || [ "$(wc -l <<<"$hidden_ui")" -lt 5 ]; then
-  echo "FAIL: found only $(wc -l <<<"$hidden") + $(wc -l <<<"$hidden_ui") frb_hidden module files: the rustfmt check reads too little" >&2
-  exit 1
-fi
-edition="$(sed -n 's/^edition = "\([0-9]*\)"/\1/p' "$ROOT/core/Cargo.toml")"
-# shellcheck disable=SC2086
-rustfmt --check --edition "$edition" $hidden $hidden_ui
+  cd "$ROOT/core"
+  cargo fmt --all --check
+  # `cargo fmt` finds modules by their `mod` items, and those inside a macro call are not items to
+  # it: the `frb_hidden!` modules of pidroid-core (lib.rs, ui/mod.rs) are checked here, each file
+  # directly (rustfmt follows their own `mod` items; Anytype phase carry k, Phase 4b G4). The
+  # generated builtin_table.rs is `#[rustfmt::skip]`: its generator keeps its layout.
+  frb_hidden_files() {
+    local dir="$1" root="$1/lib.rs" mod
+    [ -f "$root" ] || root="$dir/mod.rs"
+    for mod in $(awk '/^frb_hidden! \{/ { inside = 1; next } inside && /^\}/ { inside = 0 } inside' "$root" |
+      grep -oE 'mod [a-z_0-9]+;' | awk '{ print $2 }' | tr -d ';'); do
+      if [ -f "$dir/$mod.rs" ]; then echo "$dir/$mod.rs"; elif [ -f "$dir/$mod/mod.rs" ]; then echo "$dir/$mod/mod.rs"; else
+        echo "FAIL: no file for frb_hidden module $mod in $dir" >&2
+        return 1
+      fi
+    done
+  }
+  core_src="$ROOT/core/pidroid-core/src"
+  hidden="$(frb_hidden_files "$core_src")" && hidden_ui="$(frb_hidden_files "$core_src/ui")" || exit 1
+  if [ "$(wc -l <<<"$hidden")" -lt 30 ] || [ "$(wc -l <<<"$hidden_ui")" -lt 5 ]; then
+    echo "FAIL: found only $(wc -l <<<"$hidden") + $(wc -l <<<"$hidden_ui") frb_hidden module files: the rustfmt check reads too little" >&2
+    exit 1
+  fi
+  edition="$(sed -n 's/^edition = "\([0-9]*\)"/\1/p' "$ROOT/core/Cargo.toml")"
+  # shellcheck disable=SC2086
+  rustfmt --check --edition "$edition" $hidden $hidden_ui
 fi
 
 cd "$ROOT/core"
@@ -144,21 +143,21 @@ audit_unreachable() {
 }
 
 if section deny; then
-# core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
-# The fetch is a separate step so that "no network" is told apart from a finding.
-if cargo deny fetch db; then
-  cargo deny --offline check advisories bans sources
-else
-  audit_unreachable "cargo deny"
-fi
+  # core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
+  # The fetch is a separate step so that "no network" is told apart from a finding.
+  if cargo deny fetch db; then
+    cargo deny --offline check advisories bans sources
+  else
+    audit_unreachable "cargo deny"
+  fi
 fi
 
 if section npm-audit; then
-# npm has no ignore list: findings listed in NPM_AUDIT_IGNORE (GHSA id, reason, review date) are
-# filtered out; any other high or critical advisory fails.
-npm_audit_json="$(mktemp)"
-(cd "$ROOT/runtime-js" && npm audit --omit=dev --audit-level=high --json >"$npm_audit_json" 2>/dev/null) || true
-NPM_AUDIT_IGNORE='{
+  # npm has no ignore list: findings listed in NPM_AUDIT_IGNORE (GHSA id, reason, review date) are
+  # filtered out; any other high or critical advisory fails.
+  npm_audit_json="$(mktemp)"
+  (cd "$ROOT/runtime-js" && npm audit --omit=dev --audit-level=high --json >"$npm_audit_json" 2>/dev/null) || true
+  NPM_AUDIT_IGNORE='{
   "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in 4.6.6) comes in through @a2ui/web_core 0.17.0 and @a2ui/agent 0.3.0, both latest, which pin zod ^3 (@a2ui/agent through @a2ui/web_core); no fix exists. It exhausts memory on oversized constrained collections, bounded by the JS heap limits of the isolated child (Rust is the boundary). Review at the end of Phase 7 (triaged 2026-12-07; rechecked 2026-12-10: still no fixed path)."
 }' node - "$npm_audit_json" <<'JS'
 const fs = require("fs");
@@ -187,7 +186,7 @@ if (failing.length) {
   process.exit(1);
 }
 JS
-rm -f "$npm_audit_json"
+  rm -f "$npm_audit_json"
 fi
 
 # The runtime and codemode children the core's tests run, built with the test hooks.
@@ -196,70 +195,70 @@ build_test_children() {
 }
 
 if section no-hooks; then
-cd "$ROOT/core"
-# pidroid-core's codemode and sandbox tests run the `pidroid-codemode` and `pidroid-runtime` binaries,
-# other packages', which `cargo nextest run -p pidroid-core` does not build: build them first, so
-# they are never missing or stale (F10).
-cargo build -p pidroid-codemode --bins
-# F9: the sandbox child as it ships, without test hooks: it has no hostile mode, and a job still
-# runs in it (`job_runs_in_child`). Every later pass uses the test-hooks child built after it.
-cargo build -p pidroid-runtime --bins
-if grep -a -q -E 'stall-mid-frame|oversize-frame|request-with-buffers' target/debug/pidroid-runtime; then
-  echo "FAIL: pidroid-runtime built without test hooks has the hostile mode" >&2
-  exit 1
-fi
-cargo nextest run -p pidroid-core --features test-hooks --test sandbox_process job_runs_in_child
-build_test_children
-# The lib's unit tests only, which include the one test of the no-hooks build
-# (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
-# integration test has the same assertions in the test-hooks pass below, so repeating them here
-# only cost time. This pass still compiles the `not(test-hooks)` code paths.
-cargo nextest run -p pidroid-core --lib
+  cd "$ROOT/core"
+  # pidroid-core's codemode and sandbox tests run the `pidroid-codemode` and `pidroid-runtime` binaries,
+  # other packages', which `cargo nextest run -p pidroid-core` does not build: build them first, so
+  # they are never missing or stale (F10).
+  cargo build -p pidroid-codemode --bins
+  # F9: the sandbox child as it ships, without test hooks: it has no hostile mode, and a job still
+  # runs in it (`job_runs_in_child`). Every later pass uses the test-hooks child built after it.
+  cargo build -p pidroid-runtime --bins
+  if grep -a -q -E 'stall-mid-frame|oversize-frame|request-with-buffers' target/debug/pidroid-runtime; then
+    echo "FAIL: pidroid-runtime built without test hooks has the hostile mode" >&2
+    exit 1
+  fi
+  cargo nextest run -p pidroid-core --features test-hooks --test sandbox_process job_runs_in_child
+  build_test_children
+  # The lib's unit tests only, which include the one test of the no-hooks build
+  # (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
+  # integration test has the same assertions in the test-hooks pass below, so repeating them here
+  # only cost time. This pass still compiles the `not(test-hooks)` code paths.
+  cargo nextest run -p pidroid-core --lib
 fi
 
 if section workspace; then
-cd "$ROOT/core"
-build_test_children
-# nextest runs each test in its own process, so tests of different binaries overlap; the few that
-# assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
-# --no-fail-fast: nextest otherwise stops after the first failure (with the retries), hiding later ones, even
-# with NEXTEST_NO_FAIL_FAST=1. A failing command still ends the section.
-# A real-tree test (runtime-js/dist/base, built above) that would skip is a failure in this pass too.
-PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast --workspace --features pidroid-core/test-hooks
-# The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
-# above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
-PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast -p pidroid-bundle --features build
-# nextest does not run doctests.
-cargo test --workspace --doc --features pidroid-core/test-hooks
+  cd "$ROOT/core"
+  build_test_children
+  # nextest runs each test in its own process, so tests of different binaries overlap; the few that
+  # assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
+  # --no-fail-fast: nextest otherwise stops after the first failure (with the retries), hiding later ones, even
+  # with NEXTEST_NO_FAIL_FAST=1. A failing command still ends the section.
+  # A real-tree test (runtime-js/dist/base, built above) that would skip is a failure in this pass too.
+  PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast --workspace --features pidroid-core/test-hooks
+  # The JS build crate: its `build` feature (Rolldown) is off in the workspace pass. After the npm build
+  # above, so the real tree and the generated files it imports exist; a skipped test is a failure here.
+  PIDROID_REQUIRE_REAL_TREE=1 cargo nextest run --no-fail-fast -p pidroid-bundle --features build
+  # nextest does not run doctests.
+  cargo test --workspace --doc --features pidroid-core/test-hooks
 fi
 
 if section remote; then
-cd "$ROOT/core"
-build_test_children
-# The device and the CLI run the agent's runtime in a `pidroid-runtime` child (RemoteFactory,
-# Phase 4 Task 12); the pass above boots most agent tests in process (tests/common `factory()`).
-# These suites run again with each runtime in a child (the test-hooks `pidroid-runtime` built
-# above), so the shipped path has the same agent-level and adversarial evidence (final review I1).
-# Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
-# frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
-# which build their own child over test pipes) do not depend on it.
-PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks \
-  --test turn --test agent_lifecycle --test retry --test ext_propose \
-  --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
-  --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
-  --test adversarial_persist --test adversarial_secrets
+  cd "$ROOT/core"
+  build_test_children
+  # The device and the CLI run the agent's runtime in a `pidroid-runtime` child (RemoteFactory,
+  # Phase 4 Task 12); the pass above boots most agent tests in process (tests/common `factory()`).
+  # These suites run again with each runtime in a child (the test-hooks `pidroid-runtime` built
+  # above), so the shipped path has the same agent-level and adversarial evidence (final review I1).
+  # Every runtime-facing adversarial suite joins this pass (Phase 4b preflight G12). Only the pure
+  # frame proptests (`adversarial_boundary`'s Parts A and B and its converter and codemode frames,
+  # which build their own child over test pipes) do not depend on it.
+  PIDROID_TEST_RUNTIME=remote cargo nextest run --no-fail-fast -p pidroid-core --features test-hooks \
+    --test turn --test agent_lifecycle --test retry --test ext_propose \
+    --test adversarial_exfil --test adversarial_approvals --test adversarial_mcp --test adversarial_spend \
+    --test adversarial_oauth --test adversarial_boundary --test adversarial_egress \
+    --test adversarial_persist --test adversarial_secrets
 fi
 
 if section cleanup; then
-# Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
-# source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
-# files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
-# in debug/deps, and only when neither modified nor read for an hour, so a checkout sharing this
-# target dir keeps what it just built or reused (access times can be off on a noatime mount, where
-# only the modification time protects a binary). Any failure here skips the cleanup; it never fails
-# the run.
-# `cargo nextest list` rebuilds any test binary that is missing: start --from an earlier section after deleting binaries.
-(cd "$ROOT/core" && node - <<'JS'
+  # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
+  # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
+  # files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
+  # in debug/deps, and only when neither modified nor read for an hour, so a checkout sharing this
+  # target dir keeps what it just built or reused (access times can be off on a noatime mount, where
+  # only the modification time protects a binary). Any failure here skips the cleanup; it never fails
+  # the run.
+  # `cargo nextest list` rebuilds any test binary that is missing: start --from an earlier section after deleting binaries.
+  (cd "$ROOT/core" && node - <<'JS'
 const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -295,165 +294,165 @@ try {
   console.log(`== stale test binary cleanup skipped: ${e.message.split("\n")[0]} ==`);
 }
 JS
-) || echo "== stale test binary cleanup skipped =="
+  ) || echo "== stale test binary cleanup skipped =="
 fi
 
 if [ "$SKIP_FLUTTER" = 1 ]; then
   echo "== ui: skipped (--skip-flutter) =="
 elif section ui; then
-  command -v flutter >/dev/null || need_toolchain "flutter" "--skip-flutter"
-  for tool in flutter_rust_bridge_codegen cargo-expand; do
-    if ! command -v "$tool" >/dev/null; then
-      echo "FAIL: Flutter is installed but $tool is missing: run scripts/install-flutter.sh" >&2
+    command -v flutter >/dev/null || need_toolchain "flutter" "--skip-flutter"
+    for tool in flutter_rust_bridge_codegen cargo-expand; do
+      if ! command -v "$tool" >/dev/null; then
+        echo "FAIL: Flutter is installed but $tool is missing: run scripts/install-flutter.sh" >&2
+        exit 1
+      fi
+    done
+    echo "== ui: format, analyze, test =="
+    cd "$ROOT/ui"
+    flutter pub get
+    # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).
+    find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
+      xargs -0 dart format --output=none --set-exit-if-changed
+    flutter analyze
+    flutter test
+
+    echo "== ui: the frb output is fresh =="
+    # Hashes, not `git diff`: the check must not depend on what is staged (R4).
+    frb_hash() {
+      (cd "$ROOT" && find ui/lib/src/rust core/pidroid-core/src/frb_generated.rs -type f -print0 |
+        sort -z | xargs -0 sha256sum)
+    }
+    before="$(frb_hash)"
+    flutter_rust_bridge_codegen generate
+    if [ "$(frb_hash)" != "$before" ]; then
+      echo "FAIL: flutter_rust_bridge_codegen generate changed its output: commit the regenerated files" >&2
       exit 1
     fi
-  done
-  echo "== ui: format, analyze, test =="
-  cd "$ROOT/ui"
-  flutter pub get
-  # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).
-  find lib test integration_test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
-    xargs -0 dart format --output=none --set-exit-if-changed
-  flutter analyze
-  flutter test
 
-  echo "== ui: the frb output is fresh =="
-  # Hashes, not `git diff`: the check must not depend on what is staged (R4).
-  frb_hash() {
-    (cd "$ROOT" && find ui/lib/src/rust core/pidroid-core/src/frb_generated.rs -type f -print0 |
-      sort -z | xargs -0 sha256sum)
-  }
-  before="$(frb_hash)"
-  flutter_rust_bridge_codegen generate
-  if [ "$(frb_hash)" != "$before" ]; then
-    echo "FAIL: flutter_rust_bridge_codegen generate changed its output: commit the regenerated files" >&2
-    exit 1
-  fi
-
-  echo "== ui: the Pigeon output is fresh =="
-  pigeon_hash() {
-    (cd "$ROOT" && sha256sum ui/lib/src/host_api.g.dart ui/android/app/src/main/java/app/pidroid/HostApi.g.kt)
-  }
-  before="$(pigeon_hash)"
-  (cd "$ROOT/ui" && dart run pigeon --input pigeons/host.dart)
-  if [ "$(pigeon_hash)" != "$before" ]; then
-    echo "FAIL: pigeon changed its output (pigeons/host.dart): commit the regenerated files" >&2
-    exit 1
-  fi
+    echo "== ui: the Pigeon output is fresh =="
+    pigeon_hash() {
+      (cd "$ROOT" && sha256sum ui/lib/src/host_api.g.dart ui/android/app/src/main/java/app/pidroid/HostApi.g.kt)
+    }
+    before="$(pigeon_hash)"
+    (cd "$ROOT/ui" && dart run pigeon --input pigeons/host.dart)
+    if [ "$(pigeon_hash)" != "$before" ]; then
+      echo "FAIL: pigeon changed its output (pigeons/host.dart): commit the regenerated files" >&2
+      exit 1
+    fi
 fi
 
 if [ "$SKIP_ANDROID" = 1 ]; then
   echo "== android: skipped (--skip-android or --skip-flutter) =="
 elif section android; then
-  if [ -z "${ANDROID_HOME:-}" ] || [ -z "${ANDROID_NDK_HOME:-}" ]; then
-    need_toolchain "the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME)" "--skip-android"
-  fi
-  # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
-  # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
-  echo "== android: unit tests and both APKs (x86_64) =="
-  if ! command -v flutter >/dev/null; then
-    echo "FAIL: the Android build needs Flutter: run scripts/install-flutter.sh" >&2
-    exit 1
-  fi
-  # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
-  (cd "$ROOT/ui" && flutter pub get)
-  # The release build compiles GeneratedPluginRegistrant, which `pub get` writes with the
-  # dev-dependency plugins (integration_test) that release builds leave off the classpath; this
-  # rewrites it without them. The debug APK then registers no integration_test plugin, which
-  # only the `ui` test build uses (scripts/emulator-selftest.sh runs `pub get` again).
-  # Flutter's Android migrators may rewrite tracked files in ui/android (Task 10 found
-  # gradle.properties edited): the committed state must be what they leave. Compared before and
-  # after, so edits not yet committed do not fail the run.
-  android_diff() { git -C "$ROOT" diff -- ui/android | sha256sum; }
-  before_android="$(android_diff)"
-  (cd "$ROOT/ui" && flutter build apk --release --config-only)
-  if [ "$(android_diff)" != "$before_android" ]; then
-    git -C "$ROOT" diff --stat -- ui/android >&2
-    echo "FAIL: flutter build apk --config-only changed tracked files in ui/android: commit what it wants or pin the setting" >&2
-    exit 1
-  fi
-  # The Anytype bridge client is built locally once (not on Maven); tests run via a plain anytype-client.sh.
-  "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests
-  # The About page's bundled files are current: the third-party notices (Rust, npm and the api-bridge-client license
-  # the line above keeps) and the copy of docs/release/known-limits.md (Phase 4b Task 2, G3, G21).
-  echo "== android: the About page's notices and known limits are current =="
-  node "$ROOT/scripts/gen-notices.mjs" --check
-  cd "$ROOT/ui/android"
-  ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
-    :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-  # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
-  # above never have Robolectric on their classpath. It builds no APK.
-  echo "== android: Robolectric unit tests =="
-  ./gradlew -Ppidroid.abis=x86_64 -Ppidroid.robolectric :app:testDebugUnitTest
-  # F18: the one release APK name this run's signing state gives (app/build.gradle.kts
-  # `releaseSigning`): `app-release.apk` when a key is configured (the PIDROID_KEY* variables, or
-  # ui/android/keystore.properties; Gradle refuses a partial set), else `app-release-unsigned.apk`. The other name must not
-  # exist, so a stale APK is never the one checked.
-  if [ -n "${PIDROID_KEYSTORE:-}${PIDROID_KEYSTORE_PASSWORD:-}${PIDROID_KEY_ALIAS:-}${PIDROID_KEY_PASSWORD:-}" ] ||
-     [ -f "$ROOT/ui/android/keystore.properties" ]; then
-    release_apk=app/build/outputs/apk/release/app-release.apk
-    stale_apk=app/build/outputs/apk/release/app-release-unsigned.apk
-  else
-    release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
-    stale_apk=app/build/outputs/apk/release/app-release.apk
-  fi
-  debug_apk=app/build/outputs/apk/debug/app-debug.apk
-  if [ ! -s "$release_apk" ]; then
-    echo "FAIL: the release build gave no $release_apk" >&2
-    exit 1
-  fi
-  if [ -e "$stale_apk" ]; then
-    echo "FAIL: $stale_apk exists beside $release_apk (a build with the other signing state): delete it and run again" >&2
-    exit 1
-  fi
-  # Gradle's own record of the APK it just wrote.
-  listed="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(m.elements.map((e) => e.outputFile).join(" "))' app/build/outputs/apk/release/output-metadata.json)"
-  if [ "$listed" != "$(basename "$release_apk")" ]; then
-    echo "FAIL: the release build's output-metadata.json lists '$listed', not $(basename "$release_apk")" >&2
-    exit 1
-  fi
+    if [ -z "${ANDROID_HOME:-}" ] || [ -z "${ANDROID_NDK_HOME:-}" ]; then
+      need_toolchain "the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME)" "--skip-android"
+    fi
+    # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
+    # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
+    echo "== android: unit tests and both APKs (x86_64) =="
+    if ! command -v flutter >/dev/null; then
+      echo "FAIL: the Android build needs Flutter: run scripts/install-flutter.sh" >&2
+      exit 1
+    fi
+    # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
+    (cd "$ROOT/ui" && flutter pub get)
+    # The release build compiles GeneratedPluginRegistrant, which `pub get` writes with the
+    # dev-dependency plugins (integration_test) that release builds leave off the classpath; this
+    # rewrites it without them. The debug APK then registers no integration_test plugin, which
+    # only the `ui` test build uses (scripts/emulator-selftest.sh runs `pub get` again).
+    # Flutter's Android migrators may rewrite tracked files in ui/android (Task 10 found
+    # gradle.properties edited): the committed state must be what they leave. Compared before and
+    # after, so edits not yet committed do not fail the run.
+    android_diff() { git -C "$ROOT" diff -- ui/android | sha256sum; }
+    before_android="$(android_diff)"
+    (cd "$ROOT/ui" && flutter build apk --release --config-only)
+    if [ "$(android_diff)" != "$before_android" ]; then
+      git -C "$ROOT" diff --stat -- ui/android >&2
+      echo "FAIL: flutter build apk --config-only changed tracked files in ui/android: commit what it wants or pin the setting" >&2
+      exit 1
+    fi
+    # The Anytype bridge client is built locally once (not on Maven); tests run via a plain anytype-client.sh.
+    "$ROOT/scripts/anytype-client.sh" --if-missing --skip-tests
+    # The About page's bundled files are current: the third-party notices (Rust, npm and the api-bridge-client license
+    # the line above keeps) and the copy of docs/release/known-limits.md (Phase 4b Task 2, G3, G21).
+    echo "== android: the About page's notices and known limits are current =="
+    node "$ROOT/scripts/gen-notices.mjs" --check
+    cd "$ROOT/ui/android"
+    ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
+      :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+    # The second kind of unit test (ui/android/TESTING.md): src/testRobolectric, run on its own so the plain tests
+    # above never have Robolectric on their classpath. It builds no APK.
+    echo "== android: Robolectric unit tests =="
+    ./gradlew -Ppidroid.abis=x86_64 -Ppidroid.robolectric :app:testDebugUnitTest
+    # F18: the one release APK name this run's signing state gives (app/build.gradle.kts
+    # `releaseSigning`): `app-release.apk` when a key is configured (the PIDROID_KEY* variables, or
+    # ui/android/keystore.properties; Gradle refuses a partial set), else `app-release-unsigned.apk`. The other name must not
+    # exist, so a stale APK is never the one checked.
+    if [ -n "${PIDROID_KEYSTORE:-}${PIDROID_KEYSTORE_PASSWORD:-}${PIDROID_KEY_ALIAS:-}${PIDROID_KEY_PASSWORD:-}" ] ||
+       [ -f "$ROOT/ui/android/keystore.properties" ]; then
+      release_apk=app/build/outputs/apk/release/app-release.apk
+      stale_apk=app/build/outputs/apk/release/app-release-unsigned.apk
+    else
+      release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
+      stale_apk=app/build/outputs/apk/release/app-release.apk
+    fi
+    debug_apk=app/build/outputs/apk/debug/app-debug.apk
+    if [ ! -s "$release_apk" ]; then
+      echo "FAIL: the release build gave no $release_apk" >&2
+      exit 1
+    fi
+    if [ -e "$stale_apk" ]; then
+      echo "FAIL: $stale_apk exists beside $release_apk (a build with the other signing state): delete it and run again" >&2
+      exit 1
+    fi
+    # Gradle's own record of the APK it just wrote.
+    listed="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(m.elements.map((e) => e.outputFile).join(" "))' app/build/outputs/apk/release/output-metadata.json)"
+    if [ "$listed" != "$(basename "$release_apk")" ]; then
+      echo "FAIL: the release build's output-metadata.json lists '$listed', not $(basename "$release_apk")" >&2
+      exit 1
+    fi
 
-  # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1),
-  # with the debug APK as their positive control (G9). The owner runs the same script on the
-  # exact arm64 file to publish (docs/release/checklist.md).
-  "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
-  # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
-  "$ROOT/scripts/release-check-test.sh" "$debug_apk"
+    # The release checks (manifest, libraries, ABI, certificate; Phase 4b Task 1, preflight R1),
+    # with the debug APK as their positive control (G9). The owner runs the same script on the
+    # exact arm64 file to publish (docs/release/checklist.md).
+    "$ROOT/scripts/release-check.sh" --abi x86_64 --control "$debug_apk" "$release_apk"
+    # Its certificate rules on small signed and unsigned APKs (throwaway keys, removed on exit).
+    "$ROOT/scripts/release-check-test.sh" "$debug_apk"
 
-  so="$(mktemp)"
-  rtl="$(mktemp)"
-  trap 'rm -f "$so" "$rtl"' EXIT
-  unzip -p "$release_apk" lib/x86_64/libpidroid_core.so >"$so"
-  unzip -p "$release_apk" lib/x86_64/libpidroid_runtime.so >"$rtl"
-  # No library holds the agent bundle's bytecode, except as the
-  # prefilled cache entry inside the base archive (`base-cache/` of the gzip tar embedded in libpidroid_core.so). The
-  # entry's and its largest chunk's bytecode (seven 64-byte windows each) are read from that archive; each must be in
-  # the archive's decompressed bytes (the positive control: the check finds something) and in no library as raw bytes,
-  # the core's and the runtime's included. Never by a chunk's name, which the core keeps to resolve the child's imports.
-  echo "== android: the release libraries hold no agent bundle outside the base archive's cache =="
-  node "$ROOT/scripts/base-archive.mjs" patterns "$so" "$rtl"
-  # The release core's own feature set (cargo resolves it for `-p pidroid-core` alone, as
-  # scripts/build-android-libs.sh builds it) has no `engine` and no rquickjs; the debug core's has.
-  core_tree() {
-    (cd "$ROOT/core" && cargo tree -p pidroid-core "$@" --target x86_64-linux-android -e normal --prefix none -f '{p} [{f}]')
-  }
-  release_tree="$(core_tree)"
-  if grep -E '^pidroid-runtime .*engine|^rquickjs' <<<"$release_tree"; then
-    echo "FAIL: the release core's feature set has pidroid-runtime's engine or rquickjs" >&2
-    exit 1
-  fi
-  core_tree --features test-hooks | grep -E '^pidroid-runtime .*engine' >/dev/null
-  # Only the seam names the bridge client in the shared sources (preflight F2).
-  echo "== android: only LibraryAnytypePort.kt names the Anytype library =="
-  # grep exits 1 when nothing matches (then the comparison below fails loudly), 2 on an error.
-  named="$(cd "$ROOT/ui/android/app" && { grep -rl 'io\.anytype' src/main || [ $? -eq 1 ]; } | sort)" || {
-    echo "FAIL: could not search ui/android/app/src/main for io.anytype" >&2
-    exit 1
-  }
-  if [ "$named" != src/main/java/app/pidroid/anytype/LibraryAnytypePort.kt ]; then
-    printf '%s\n' "$named" >&2
-    echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
-    exit 1
-  fi
+    so="$(mktemp)"
+    rtl="$(mktemp)"
+    trap 'rm -f "$so" "$rtl"' EXIT
+    unzip -p "$release_apk" lib/x86_64/libpidroid_core.so >"$so"
+    unzip -p "$release_apk" lib/x86_64/libpidroid_runtime.so >"$rtl"
+    # No library holds the agent bundle's bytecode, except as the
+    # prefilled cache entry inside the base archive (`base-cache/` of the gzip tar embedded in libpidroid_core.so). The
+    # entry's and its largest chunk's bytecode (seven 64-byte windows each) are read from that archive; each must be in
+    # the archive's decompressed bytes (the positive control: the check finds something) and in no library as raw bytes,
+    # the core's and the runtime's included. Never by a chunk's name, which the core keeps to resolve the child's imports.
+    echo "== android: the release libraries hold no agent bundle outside the base archive's cache =="
+    node "$ROOT/scripts/base-archive.mjs" patterns "$so" "$rtl"
+    # The release core's own feature set (cargo resolves it for `-p pidroid-core` alone, as
+    # scripts/build-android-libs.sh builds it) has no `engine` and no rquickjs; the debug core's has.
+    core_tree() {
+      (cd "$ROOT/core" && cargo tree -p pidroid-core "$@" --target x86_64-linux-android -e normal --prefix none -f '{p} [{f}]')
+    }
+    release_tree="$(core_tree)"
+    if grep -E '^pidroid-runtime .*engine|^rquickjs' <<<"$release_tree"; then
+      echo "FAIL: the release core's feature set has pidroid-runtime's engine or rquickjs" >&2
+      exit 1
+    fi
+    core_tree --features test-hooks | grep -E '^pidroid-runtime .*engine' >/dev/null
+    # Only the seam names the bridge client in the shared sources (preflight F2).
+    echo "== android: only LibraryAnytypePort.kt names the Anytype library =="
+    # grep exits 1 when nothing matches (then the comparison below fails loudly), 2 on an error.
+    named="$(cd "$ROOT/ui/android/app" && { grep -rl 'io\.anytype' src/main || [ $? -eq 1 ]; } | sort)" || {
+      echo "FAIL: could not search ui/android/app/src/main for io.anytype" >&2
+      exit 1
+    }
+    if [ "$named" != src/main/java/app/pidroid/anytype/LibraryAnytypePort.kt ]; then
+      printf '%s\n' "$named" >&2
+      echo "FAIL: src/main files other than LibraryAnytypePort.kt name io.anytype (or it does not)" >&2
+      exit 1
+    fi
 fi
 echo "== all selected steps passed =="
