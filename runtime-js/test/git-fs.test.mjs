@@ -68,6 +68,14 @@ test("errors_carry_posix_codes", async () => {
   await f.chmod(`${root}/a`, 0o755);
 });
 
+// A directory made by a concurrent call between `mkdir`'s existence check and its `createDir` is still `EEXIST`.
+test("concurrent_mkdir_of_one_directory_is_eexist", async () => {
+  const { root, fs: f } = setup();
+  const results = await Promise.allSettled(Array.from({ length: 8 }, () => f.mkdir(`${root}/same`)));
+  assert.ok(results.some(r => r.status === "fulfilled"));
+  for (const r of results) if (r.status === "rejected") assert.equal(r.reason.code, "EEXIST");
+});
+
 test("stat_reports_modes", async () => {
   const { root, fs: f } = setup();
   await f.writeFile(`${root}/a`, "abc");

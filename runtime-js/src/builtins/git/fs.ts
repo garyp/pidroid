@@ -114,7 +114,13 @@ export function envFs(env: ExecutionEnv, context: Context): { promises: IsoGitFs
     async mkdir(path) {
       if (value(await env.exists(path, context), path)) throw new FsError("EEXIST", `${path} already exists`, path);
       // `createDir` makes missing parents unless told not to; isomorphic-git expects `ENOENT` and creates them itself.
-      value(await env.createDir(path, { recursive: false }, context), path);
+      const made = await env.createDir(path, { recursive: false }, context);
+      if (made.ok) return;
+      // isomorphic-git creates directories concurrently: one that appeared since the check above is `EEXIST`, which it
+      // continues past, whatever error `createDir` reported for it.
+      const now = await env.fileInfo(path, context);
+      if (now.ok && now.value.kind === "directory") throw new FsError("EEXIST", `${path} already exists`, path);
+      throw fail(made.error, path);
     },
     async rmdir(path) {
       const entries = value(await env.listDir(path, context), path);

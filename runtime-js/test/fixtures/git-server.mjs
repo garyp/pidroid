@@ -17,10 +17,11 @@ function git(cwd, ...args) {
 }
 
 /**
- * Starts the server. `repos` names the bare repositories to create, served at `<url>/<name>.git`.
+ * Starts the server. `repos` names the bare repositories to create, served at `<url>/<name>.git`. `seed(dir)`, if given,
+ * may add more files to each repository's working tree before the seed commit.
  * Returns `{ url, requests, refs(repo), close() }`; `requests` records `{ method, url, headers }` for every request.
  */
-export async function startGitServer({ repos }) {
+export async function startGitServer({ repos, seed }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "git-server-"));
   for (const name of repos) {
     const bare = path.join(root, `${name}.git`);
@@ -30,7 +31,8 @@ export async function startGitServer({ repos }) {
     git(root, "clone", bare, work);
     git(work, "checkout", "-b", "main");
     fs.writeFileSync(path.join(work, "README.md"), `# ${name}\n`);
-    git(work, "add", "README.md");
+    seed?.(work);
+    git(work, "add", "-A");
     git(work, "commit", "-m", "seed");
     git(work, "push", "origin", "main");
     fs.rmSync(work, { recursive: true, force: true });
