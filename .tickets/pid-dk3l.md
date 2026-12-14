@@ -1,7 +1,7 @@
 ---
 id: pid-dk3l
 status: open
-deps: []
+deps: [pid-0bg8]
 links: [pid-gykd, pid-z0h7, pid-vx3n, pid-8z7s, pid-s9q7, pid-2l6x, pid-lsyg]
 created: 2026-12-14T03:15:49Z
 type: task

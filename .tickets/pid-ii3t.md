@@ -1,0 +1,15 @@
+---
+id: pid-ii3t
+status: open
+deps: [pid-ynmo]
+links: []
+created: 2026-12-14T21:31:00Z
+type: chore
+priority: 1
+parent: pid-0bg8
+tags: [ext-providers, tests, docs]
+---
+# Extension providers: journey, phase-end run, docs
+
+Journey ext_provider_lifecycle, full test.sh and emulator journeys, architecture spec updates, decisions record, owner live-check ticket. Plan: docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md, Task 12. Design: docs/superpowers/specs/2026-12-14-pidroid-v2-extension-providers-design.md.
+

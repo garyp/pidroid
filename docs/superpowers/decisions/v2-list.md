@@ -6,6 +6,9 @@ numbers in earlier documents, and the owner's standing decisions about the roadm
 
 ## Phases
 
+New work gets no phase number (owner, 2026-12-14): it is an unnumbered epic in `.tickets/`, since work now runs in
+parallel. The numbered phases below keep their numbers.
+
 Phases 0–2i, 4–6b and 7 are done. Phase 3 (on-device models, with the separate inference process) is deferred.
 
 | Phase | What | Notes |
