@@ -1,0 +1,136 @@
+// The `fs` object isomorphic-git runs on (https://isomorphic-git.org/docs/en/fs), backed by a Pi Durable
+// `ExecutionEnv`. Only the promise API is provided; isomorphic-git detects `promises` and uses it.
+//
+// `ExecutionEnv` has no symlinks, modes or inode numbers, so every file reports mode 100644 and every directory
+// 40000, `lstat` is `stat`, `readlink` and `symlink` reject with `ENOTSUP`, and `chmod` does nothing. isomorphic-git
+// tolerates all three (its `FileSystem` wrapper treats a failed `readlink` as "not a symlink").
+//
+// Errors carry the POSIX `code` isomorphic-git branches on (`ENOENT` to create missing parents or treat a path as
+// absent, `EEXIST` and `ENOTEMPTY` to continue). `ExecutionEnv`'s `FileErrorCode` has no equivalent of the last two,
+// so `mkdir` and `rmdir` check for them first.
+import type { Context } from "@earendil-works/chord/context";
+import type { ExecutionEnv, FileError, FileInfo, Result } from "@earendil-works/pi-durable/env";
+
+/** An `Error` with a POSIX `code`, as Node's `fs` raises. */
+export class FsError extends Error {
+  code: string;
+  path?: string;
+  constructor(code: string, message: string, path?: string) {
+    super(`${code}: ${message}`);
+    this.name = "FsError";
+    this.code = code;
+    this.path = path;
+  }
+}
+
+const CODES: Record<FileError["code"], string> = {
+  aborted: "ABORT_ERR",
+  not_found: "ENOENT",
+  permission_denied: "EACCES",
+  not_directory: "ENOTDIR",
+  is_directory: "EISDIR",
+  invalid: "EINVAL",
+  not_supported: "ENOTSUP",
+  unknown: "EIO",
+};
+
+function fail(error: FileError, path: string): FsError {
+  return new FsError(CODES[error.code] ?? "EIO", error.message, path);
+}
+
+function value<T>(result: Result<T, FileError>, path: string): T {
+  if (!result.ok) throw fail(result.error, path);
+  return result.value;
+}
+
+/** The fields of Node's `fs.Stats` that isomorphic-git reads. */
+export interface Stats {
+  type: "file" | "dir";
+  mode: number;
+  size: number;
+  ino: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  uid: number;
+  gid: number;
+  dev: number;
+  isFile(): boolean;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+function toStats(info: FileInfo): Stats {
+  const dir = info.kind === "directory";
+  return {
+    type: dir ? "dir" : "file",
+    mode: dir ? 0o40000 : 0o100644,
+    size: dir ? 0 : info.size,
+    ino: 0,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.mtimeMs,
+    uid: 1,
+    gid: 1,
+    dev: 1,
+    isFile: () => !dir,
+    isDirectory: () => dir,
+    isSymbolicLink: () => false,
+  };
+}
+
+export interface IsoGitFsPromises {
+  readFile(path: string, options?: string | { encoding?: string }): Promise<Uint8Array | string>;
+  writeFile(path: string, data: string | Uint8Array, options?: unknown): Promise<void>;
+  unlink(path: string): Promise<void>;
+  readdir(path: string): Promise<string[]>;
+  mkdir(path: string, options?: unknown): Promise<void>;
+  rmdir(path: string): Promise<void>;
+  stat(path: string): Promise<Stats>;
+  lstat(path: string): Promise<Stats>;
+  readlink(path: string): Promise<string>;
+  symlink(target: string, path: string): Promise<void>;
+  chmod(path: string, mode: number): Promise<void>;
+}
+
+/** `env`'s files as isomorphic-git's `fs`; every call runs under `context` (its cancellation and approvals). */
+export function envFs(env: ExecutionEnv, context: Context): { promises: IsoGitFsPromises } {
+  const stat = async (path: string): Promise<Stats> => toStats(value(await env.fileInfo(path, context), path));
+  const promises: IsoGitFsPromises = {
+    async readFile(path, options) {
+      const encoding = typeof options === "string" ? options : options?.encoding;
+      if (encoding === "utf8" || encoding === "utf-8") return value(await env.readTextFile(path, context), path);
+      return value(await env.readBinaryFile(path, context), path);
+    },
+    async writeFile(path, data) {
+      value(await env.writeFile(path, data, context), path);
+    },
+    async unlink(path) {
+      const info = value(await env.fileInfo(path, context), path);
+      if (info.kind === "directory") throw new FsError("EISDIR", `${path} is a directory`, path);
+      value(await env.remove(path, undefined, context), path);
+    },
+    async readdir(path) {
+      return value(await env.listDir(path, context), path).map(entry => entry.name);
+    },
+    async mkdir(path) {
+      if (value(await env.exists(path, context), path)) throw new FsError("EEXIST", `${path} already exists`, path);
+      // `createDir` makes missing parents unless told not to; isomorphic-git expects `ENOENT` and creates them itself.
+      value(await env.createDir(path, { recursive: false }, context), path);
+    },
+    async rmdir(path) {
+      const entries = value(await env.listDir(path, context), path);
+      if (entries.length > 0) throw new FsError("ENOTEMPTY", `${path} is not empty`, path);
+      // `remove` refuses a directory without `recursive`; this one is empty.
+      value(await env.remove(path, { recursive: true }, context), path);
+    },
+    stat,
+    lstat: stat,
+    async readlink(path) {
+      throw new FsError("ENOTSUP", "symbolic links are not supported", path);
+    },
+    async symlink(_target, path) {
+      throw new FsError("ENOTSUP", "symbolic links are not supported", path);
+    },
+    async chmod() {},
+  };
+  return { promises };
+}
