@@ -5,12 +5,12 @@
 **Goal:** The agent in the app can clone any git repo, branch, commit and push to a branch (with a GitHub PR) through
 one deferred `git` tool that passes calls through to isomorphic-git, callable from code mode.
 
-**Architecture:** A new built-in `runtime-js/src/builtins/git/` wraps isomorphic-git 1.45.11 with an `fs` adapter over
+**Architecture:** A new built-in `runtime-js/src/builtins/git/` wraps isomorphic-git 1.45.12 with an `fs` adapter over
 Pi Durable's `ExecutionEnv` and an `http` adapter over the runtime's `fetch` (so Rust egress, grants and cards apply).
 Rust gains one thing: the GitHub token may go to `https://github.com` as Basic auth. A fast follow adds native SHA-1
 and compression streams to the runtime.
 
-**Tech Stack:** TypeScript (runtime-js, QuickJS), isomorphic-git 1.45.11, Pi Durable 1.8.0, Rust (pidroid-core egress,
+**Tech Stack:** TypeScript (runtime-js, QuickJS), isomorphic-git 1.45.12, Pi Durable 1.8.0, Rust (pidroid-core egress,
 core/runtime shims), Node test runner.
 
 **Spec:** `docs/superpowers/specs/2026-12-14-pidroid-v2-git-and-tickets-design.md` ("Phase 7b", "Rust").
@@ -19,9 +19,11 @@ core/runtime shims), Node test runner.
 
 - Never use or commit a real token: `test-key` against loopback mocks only.
 - Secrets never enter JS: JS only sends the placeholder `pidroid-secret:github-token`.
-- isomorphic-git pinned exactly: `"isomorphic-git": "1.45.11"` in `runtime-js/package.json`.
-- The tool never force-pushes and never pushes to the remote's default branch (owner, 2026-12-14).
-- Clones live under `/files/repos/<repo>/`; `<repo>` matches `^[a-z0-9][a-z0-9._-]{0,63}$` and is not `.`/`..`.
+- isomorphic-git pinned exactly: `"isomorphic-git": "1.45.12"` in `runtime-js/package.json`.
+- Owner changes during Task 4 (2026-12-14) supersede the task text below where they conflict: the tool takes `dir`
+  (any folder, governed by the user's approval) instead of a repo name under `/files/repos/`; `op` is any
+  isomorphic-git command (no allowlist); pushes to the default branch are allowed; force push and remote delete are
+  allowed behind their own approval request. Review Focus 1 and 2 no longer apply. See the decisions doc.
 - The tool is `deferred: true`; its results are JSON-safe (code mode reads them).
 - Code comments follow `CLAUDE.md` "Code comments"; no backwards-compatibility code (`CLAUDE.md` "Pre-release data policy").
 - Commit by explicit path; never stage `runtime-js/dist`. Close tickets in the commit that finishes them, id in the message.

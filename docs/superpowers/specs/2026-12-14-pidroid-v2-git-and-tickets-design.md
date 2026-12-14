@@ -38,7 +38,7 @@ Owner answers (2026-12-14):
 
 ## Upstream check
 
-- **isomorphic-git 1.45.11** (latest on npm, 2026-12-14; `index.d.ts`): `clone` (with `depth`, `singleBranch`),
+- **isomorphic-git 1.45.12** (latest on npm, 2026-12-14; `index.d.ts`): `clone` (with `depth`, `singleBranch`),
   `fetch`, `pull`, `fastForward`, `merge` (`abortOnConflict: false` leaves conflict markers), `cherryPick`, `commit`,
   `add`, `remove`, `status`, `statusMatrix`, `branch`, `checkout`, `push`, `log`, `listBranches`. No `rebase`: it is
   `cherryPick` of each local commit onto the new base. It takes an `fs` object (promise API: `readFile`, `writeFile`,
@@ -64,17 +64,18 @@ behind a tool that scripts call.
 
 ### Phase 7b: the `git` tool
 
-One deferred tool, `git`: `{ op, repo, args }`.
-- `op` is an isomorphic-git command (`clone`, `fetch`, `pull`, `fastForward`, `merge`, `cherryPick`, `commit`, `add`,
-  `remove`, `status`, `statusMatrix`, `branch`, `checkout`, `push`, `log`, `listBranches`, `resolveRef`, ...); `args`
-  are its arguments, minus what the tool supplies. The description lists the commands and links isomorphic-git's
-  docs, and says how to rebase (`cherryPick` each local commit onto the fetched base; the owner's rule is rebase, not
-  merge, `CLAUDE.md` "Git").
-- `repo` names a clone under `/files/repos/<repo>/`; the tool supplies `fs`, `http`, `dir` and `cache`. Any repo
-  works: the remote is whatever `clone` was given. The agent's `read`, `write` and `edit` tools work on the working
-  tree like any other file.
-- Guards: no force push, and no push to the remote's default branch (changes go to a branch, owner 2026-12-14).
-  Author name and email come from settings.
+One deferred tool, `git`: `{ op, dir, args }`. It is generic and kept simple (owner, 2026-12-14).
+- `op` is any command isomorphic-git exports (`clone`, `fetch`, `pull`, `fastForward`, `merge`, `cherryPick`,
+  `commit`, `add`, `push`, `log`, `init`, `tag`, ...); names that aren't commands (constants, `Errors`) are refused.
+  `args` are its arguments, minus what the tool supplies; callback options (`walk`, `filter`) can't pass through
+  JSON. The description links isomorphic-git's docs and says how to rebase (`cherryPick` each local commit onto the
+  fetched base; the owner's rule is rebase, not merge, `CLAUDE.md` "Git").
+- `dir` is any folder path; the user's normal approval for that folder governs it. The tool supplies `fs`, `http`,
+  `dir` and `cache`. The agent's `read`, `write` and `edit` tools work on the working tree like any other file.
+- No guard on pushing to the default branch: that is the remote's policy (branch protection), not the tool's. Force
+  push and remote branch delete (`force` or `delete` truthy) are allowed but declare their own approval request; a
+  standing grant on the origin still covers it until an always-ask request exists (`pid-yh90`). The default author is
+  neutral (`PiDroid agent <agent@pidroid.invalid>`) unless the call gives one.
 - `push` can also open a pull request, for GitHub remotes (the REST call `open_pull_request` already makes).
 - Results are plain data (JSON), so scripts can use them; long operations name the tool call (`signal`), so they show
   progress and can be cancelled.
@@ -121,7 +122,8 @@ Only what the core lacks:
    on other hosts work without a token (public) until a secret is bound to them.
 2. **Fast follow: hashing and compression in the runtime** (owner, 2026-12-14). SHA-1 in `crypto.subtle.digest`, and
    native `CompressionStream` and `DecompressionStream` (`deflate`, `deflate-raw`, `gzip`) in the runtime's shims
-   (`core/runtime/src/shims/globals.js` and its Rust side). isomorphic-git uses both when present.
+   (`core/runtime/src/shims/globals.js` and its Rust side). isomorphic-git 1.45.12 uses only the SHA-1: it never
+   feature-tests `DecompressionStream` (`pid-ep7e`), and its deflate test needs `Blob` (`pid-ejl9`).
 
 ### Editing PiDroid's own code (Phase 7)
 
