@@ -140,10 +140,10 @@ The origins above illustrate the shape. The extension tasks find the real lists 
   are not needed yet).
 - **origins:** 1–8 entries. Each is `{origin, pathPrefix?, methods?, localNetwork?}`, one `ModelRoute` each, with the
   route rules custom providers use (`routes.rs`). Each origin is reachable without a `net:` card and is metered by the
-  budget. An origin also owned by a built-in, a custom provider or an MCP server is refused (spec §7.3: "A provider and
-  an MCP server never share an origin"). Public services that two extensions both need, such as Sigstore's TUF CDN,
-  get one exception: **extension providers may share a non-key origin with each other, and with nothing else; a key
-  origin is never shared.** Egress already attributes by provider, not address (Phase 2i).
+  budget. Any origin, key origins included, may be shared with any other provider of any kind: since Phase 2i a request
+  names its provider (by its placeholder or its tag) and egress keys routes and bindings by provider, never by address
+  ([2i design](2026-12-07-pidroid-v2-phase2i-provider-keys-design.md), Intent). The one refusal is the existing rule
+  that a provider and an MCP server never share an origin (spec §7.3).
 - At most 4 providers per extension.
 
 Rust validates all of this when the manifest is parsed. A bad entry refuses the proposal with a message naming the
@@ -313,7 +313,6 @@ extension that checks a signature.
    the bundle is the extension's.
 2. **Spikes gate only their extension.** Build steps 1–3 and 7 are generic and go ahead regardless. Step 4 (WebCrypto)
    is built only if spike 1 passes. A failed spike parks that extension in a ticket with the findings for the owner.
-3. **Shared origins** (above): non-key origins may be shared between extension providers only.
 
 ## Left to the builder
 
