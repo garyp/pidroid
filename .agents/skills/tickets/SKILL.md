@@ -40,8 +40,11 @@ resolves.
 - **All open work:** roadmap phases, plan tasks, follow-ups, deferred review findings, flaky tests and owner actions.
   Work found and not done now gets a ticket before the session ends, not only a note in a ledger, a scratch file or
   a chat message (`.superpowers/` is gitignored and deleted at phase end).
-- **Not the detail:** specs, plans and decision docs keep it; a ticket names the file and section instead of
-  copying it.
+- **Self-contained:** the ticket body holds the item itself: what and why, the owner's words and decisions on it, and
+  open questions. Don't keep work items in a separate list and point at it. Long design detail stays in specs, plans
+  and decision docs, which a ticket names by file and section.
+- **Created date:** when the item was first written down (in a spec, plan, decision doc, review or owner message) and
+  that date is known, set `created:` to it rather than the day the ticket was made.
 - **Never** secrets or personal information.
 
 ## Fields
