@@ -1,4 +1,4 @@
-//! APK-update reconciliation (Phase 7 Task 16): on the first start after an APK update brings a new base, the active
+//! APK-update reconciliation: on the first start after an APK update brings a new base, the active
 //! overlay generation is checked against it, and whatever no longer fits is parked.
 //!
 //! Spec C, per overlay file, against the new base's manifest:
@@ -17,7 +17,7 @@
 //!
 //! 1. the parked files, readable by the agent under `/workspace/src-parked/` ([`PARKED_DIR`]), and a notice record
 //!    (`<data>/js/overlay/reconcile-notice.json`) that the Inbox item is still owed;
-//! 2. the kept files as a new generation, whose `base_commit` is the new base's build commit (R8: a kept file's base
+//! 2. the kept files as a new generation, whose `base_commit` is the new base's build commit (a kept file's base
 //!    hash is unchanged, so its base content is the same at both commits), and the active one
 //!    ([`GenerationStore::install`]: the generation is written and synced, then `active` is flipped, last);
 //! 3. the old generation, parked.
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(report.dropped, vec!["src/b.ts".to_string()]);
         assert!(read_notice_record(f.dir.path()).is_none());
         assert!(!parked_dir(f.dir.path()).exists());
-        // The new generation: only the kept file, stamped with the new base (R8), and a later proposal is current on it.
+        // The new generation: only the kept file, stamped with the new base, and a later proposal is current on it.
         let id = report.generation.unwrap();
         assert_ne!(id, f.old_id);
         let (active, overlay, meta) = env.store.read_active().unwrap().unwrap();

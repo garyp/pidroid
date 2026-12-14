@@ -1,11 +1,11 @@
-//! The candidate pipeline (Phase 7 Task 12): what runs on a staged source proposal ([`super::DraftSet`]) before the user
-//! is asked to approve it. Only a candidate that passes reaches the approval card (Task 13).
+//! The candidate pipeline: what runs on a staged source proposal ([`super::DraftSet`]) before the user
+//! is asked to approve it. Only a candidate that passes reaches the approval card ([`super::card`]).
 //!
 //! In order, stopping at the first failure:
 //!
 //! 1. the candidate tree: the draft's overlay applied to the base tree;
 //! 2. the build and the compile ([`build_and_compile`]: Rolldown in the converter, QuickJS in a runtime child). A
-//!    candidate never writes the bytecode cache: only an install does (Task 14);
+//!    candidate never writes the bytecode cache: only an install does ([`super::install`]);
 //! 3. the tree's static facts ([`pidroid_bundle::derive_static`]: every built-in directory is named as its
 //!    `package.json`);
 //! 4. the smoke suite, in a sandbox runtime child ([`SandboxRuntime`]): the candidate bundle is loaded as `agent` and
@@ -112,7 +112,7 @@ pub struct CandidateReport {
     /// Build, every smoke step and the catalog guard all passed.
     pub passed: bool,
     /// The digest of the [`super::DraftSet`] this candidate was made from, the generation it was built on top of and the
-    /// base commit: what ties an install to the card it came from (Task 14 checks all three).
+    /// base commit: what ties an install to the card it came from (the install checks all three).
     pub digest: [u8; 32],
     pub based_on: Option<u64>,
     pub base_commit: String,
@@ -173,7 +173,7 @@ impl CandidateReport {
         report
     }
 
-    /// The candidate's bytecode (what the install caches, Task 14, and what [`run_tool_turn`] boots): only a candidate
+    /// The candidate's bytecode (what the install caches, and what [`run_tool_turn`] boots): only a candidate
     /// that passed has one, so an install that forgets to check `passed` cannot install a failing build.
     pub fn bundle(&self) -> Option<&Arc<BundleCode>> {
         if self.passed {

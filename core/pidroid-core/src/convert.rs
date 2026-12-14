@@ -34,8 +34,8 @@ pub const IMAGE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 /// stack and oxc's arenas for a 512 KiB file (a few times its size), with ample room; a file
 /// deep enough to need more crashes the child.
 pub const TRANSPILE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
-/// The child's address space cap for a bundle (desktop): 2 GiB. The Phase 7 spike measured the
-/// isolated process at +228 MB resident for the base tree; with `RLIMIT_AS` 768 MiB the build
+/// The child's address space cap for a bundle (desktop): 2 GiB. The isolated process is at
+/// +228 MB resident for the base tree; with `RLIMIT_AS` 768 MiB the build
 /// fails and 1 GiB passes with little room (Rolldown's runtime threads, arenas and the mapped
 /// binary all count), so the cap has a factor of two over the passing value. On Android no cap
 /// is added: the service process is already isolated.

@@ -72,7 +72,7 @@ impl ApiPreset {
     }
 }
 
-/// The secret that holds the user's GitHub token (Phase 7 Task 17): the `github` built-in's `open_pull_request` sends the
+/// The secret that holds the user's GitHub token: the `github` built-in's `open_pull_request` sends the
 /// placeholder `pidroid-secret:github-token` and egress swaps in the token.
 pub const GITHUB_SECRET: &str = "github-token";
 /// The one origin the GitHub token is sent to.

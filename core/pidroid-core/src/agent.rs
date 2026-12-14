@@ -1556,11 +1556,11 @@ impl Agent {
         // PiDroid's JavaScript: the base in `<data>/js/base`, built and compiled, or read from the
         // bytecode cache. After the checks above (no key, no build); a failure here is reported
         // to the UI and fails the start, and the user's retry comes back through here.
-        // The boot watchdog first (Phase 7 Task 15): an overlay generation that already kept the app from starting twice
+        // The boot watchdog first: an overlay generation that already kept the app from starting twice
         // in a row is set aside here, so the load below builds the base.
         // The start it counted stands only once the code has run (its build described itself, or the runtime booted it);
         // any other way out of this function takes the count back when `counted` drops.
-        // After an APK update the overlay is reconciled with the new base first (Phase 7 Task 16): what no longer fits is
+        // After an APK update the overlay is reconciled with the new base first: what no longer fits is
         // parked, the rest becomes a new generation. It is not a boot, so the watchdog does not see it.
         reconcile_after_update(&data_dir, candidate_env.clone(), &policy).await;
         let mut counted = watchdog_begin(&data_dir, &policy).await;
@@ -4069,7 +4069,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ext_edit".into(),
         crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
     );
-    // `edit_source` and `propose_source_change` (Phase 7 Task 11): the `source-edit` built-in's only.
+    // `edit_source` and `propose_source_change`: the `source-edit` built-in's only.
     host.insert(
         "source_edit".into(),
         crate::jsbuild::proposal::edit_host_fn(
@@ -4088,7 +4088,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.candidate_env.clone(),
         ),
     );
-    // `js_overlay_export` (Phase 7 Task 17): the `github` built-in's `open_pull_request`.
+    // `js_overlay_export`: the `github` built-in's `open_pull_request`.
     host.insert(
         "js_overlay_export".into(),
         crate::jsbuild::export_overlay::host_fn(

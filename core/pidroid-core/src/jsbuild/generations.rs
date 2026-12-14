@@ -29,7 +29,7 @@ use super::overlay::{check_path, Overlay, OverlayEntry};
 use super::source::{open_js_dir, JsDirError};
 
 /// The version of the layout under `<data>/js/overlay/`, stored in its `version` file. 2: a generation's `meta.json`
-/// carries the description the user approved (Phase 7 Task 14).
+/// carries the description the user approved.
 pub const OVERLAY_VERSION: u32 = 2;
 
 const VERSION_FILE: &str = "version";
@@ -612,7 +612,7 @@ impl GenerationStore {
         self.gen_dir(id)
     }
 
-    /// What a backup carries (spec: Task 18): every generation [`Self::list`] shows (parked ones too, with their
+    /// What a backup carries: every generation [`Self::list`] shows (parked ones too, with their
     /// `parked` marker; a half-installed one is not shown), and which one is active. Each is read whole and checked
     /// against the overlay size caps, so a backup is never cut to fit: one over a cap refuses the export.
     pub(crate) fn for_backup(&self) -> Result<BackupSet, BackupError> {

@@ -562,7 +562,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         }
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
-        // Phase 7 Task 20, journey `looping_edit_watchdog`: see [`source_loop_install`].
+        // Journey `looping_edit_watchdog`: see [`source_loop_install`].
         "sourceLoopInstall" => source_loop_install(core()?),
         "sourceRestartAgent" => source_restart_agent(core()?),
         _ => Err(format!("unknown op {op:?}")),
@@ -1435,7 +1435,7 @@ fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
 /// its name is in a test-hooks library only (`scripts/release-check.sh` looks for it).
 const LOOP_AT_LOAD: &str = "\n// pidroid-journey-loop-at-load\nfor (;;) {}\n";
 
-/// Journey `looping_edit_watchdog`'s smoke-gate skip (Phase 7 Task 20): installs ONE fixed generation, the base's
+/// Journey `looping_edit_watchdog`'s smoke-gate skip: installs ONE fixed generation, the base's
 /// `src/host.ts` with a loop at load appended, as the active generation, with no proposal, no card, no candidate build
 /// and no smoke suite. A change that loops at load never passes the smoke gate, so no approved change can be of this
 /// kind; the boot watchdog is for the one that slips through, and this is the way to make one. It takes no arguments, so

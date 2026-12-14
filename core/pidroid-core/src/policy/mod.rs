@@ -111,14 +111,14 @@ pub enum NoticeKind {
     /// permissions (shared)", P24): one a local day per source. `{source}`: the source's root,
     /// whose declaration's `noticeText` the card shows ([`crate::device::decl`]).
     DevicePermissionOff,
-    /// A source change the user approved could not be installed, or PiDroid could not start with it (Phase 7 Task 14).
+    /// A source change the user approved could not be installed, or PiDroid could not start with it.
     /// `{reason}`: Rust's text, ready to show.
     SourceInstallFailed,
     /// An overlay generation of PiDroid's own code kept the app from starting twice in a row, so the boot watchdog set it
-    /// aside and the original code runs (Phase 7 Task 15). `{generation}`.
+    /// aside and the original code runs. `{generation}`.
     SourceBootFallback,
     /// An APK update brought a new version of PiDroid's code, and some of the user's code edits no longer fit it, so they were
-    /// set aside (Phase 7 Task 16). `{files, count, whole, reason}`: the parked paths (capped), how many, whether the whole
+    /// set aside. `{files, count, whole, reason}`: the parked paths (capped), how many, whether the whole
     /// overlay was set aside, and why.
     SourceEditsParked,
 }

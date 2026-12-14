@@ -1,4 +1,4 @@
-//! The boot watchdog (Phase 7 Task 15): an overlay generation that keeps PiDroid from starting is set aside, and the
+//! The boot watchdog: an overlay generation that keeps PiDroid from starting is set aside, and the
 //! original code boots instead.
 //!
 //! Every start ([`crate::agent::Agent::start`]) that boots an overlay generation first writes a start counter for it to

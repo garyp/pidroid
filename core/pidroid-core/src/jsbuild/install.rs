@@ -1,4 +1,4 @@
-//! Installing an approved source change, and rolling back (Phase 7 Task 14).
+//! Installing an approved source change, and rolling back.
 //!
 //! An install consumes the user's approval ([`SourceProposals::take_approved`]) on every attempt, whether it then
 //! succeeds or fails: while the approval stays, no new proposal can be staged. It installs exactly what the card showed:
@@ -279,7 +279,7 @@ pub async fn set_generation(env: &InstallEnv, id: Option<u64>) -> Result<(), Ins
             std::io::ErrorKind::InvalidInput => InstallError::Parked,
             _ => disk(e),
         })?;
-        // What the user chose runs; a check an update left to repeat (Task 16) must not undo it.
+        // What the user chose runs; a check an update left to repeat ([`super::reconcile`]) must not undo it.
         super::reconcile::clear_deferred(&root);
         Ok(previous)
     })

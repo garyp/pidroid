@@ -723,7 +723,7 @@ mod tests {
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));
     }
 
-    /// The GitHub token (Phase 7 Task 17) is bound to `https://api.github.com` only: its placeholder is substituted there,
+    /// The GitHub token is bound to `https://api.github.com` only: its placeholder is substituted there,
     /// and a request to any other origin (another host, another scheme, another port, a look-alike) is refused before a
     /// byte is sent, with no value in the message.
     #[test]

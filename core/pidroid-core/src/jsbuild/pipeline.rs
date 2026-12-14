@@ -1,4 +1,4 @@
-//! The one loading path (Phase 7): the tree, then the converter's Rolldown build
+//! The one loading path: the tree, then the converter's Rolldown build
 //! ([`Converter::bundle`]), then the runtime child's compile ([`BundleCompiler`]), then the
 //! bytecode cache ([`BytecodeCache`], keyed by the tree's hash), then boot.
 //!

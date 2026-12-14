@@ -1,4 +1,4 @@
-//! The prefilled bytecode cache (Phase 7 Task 9): the APK build runs the phone's own loading path on the host,
+//! The prefilled bytecode cache: the APK build runs the phone's own loading path on the host,
 //! so a fresh install's first boot is a cache hit.
 //!
 //! [`prefill`] is [`load_effective`](super::pipeline::load_effective) itself, with the two processes of the phone

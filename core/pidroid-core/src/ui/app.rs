@@ -1710,7 +1710,7 @@ impl App {
         Ok(())
     }
 
-    /// Seals `token` as the GitHub token (Phase 7 Task 17): the secret `github-token`, bound to `https://api.github.com`
+    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com`
     /// only ([`crate::secrets::github_binding`]). The `github` built-in sends the placeholder and egress swaps the token in;
     /// JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
     /// text never holds the token) when it is empty, over 8 KiB or not visible ASCII.
@@ -1829,8 +1829,8 @@ impl App {
 
     /// Answers the source-change card `id` (trusted UI only; no host function reaches this): Reject drops the proposal;
     /// Install records the approval after checking, once more, that the installed source is still the one the
-    /// proposal was made on (Task 14 does the install). A card that was answered, replaced or lost to a restart, or a
-    /// proposal the installed source has since moved past, is [`AppError::Invalid`] with plain text, and the card is gone.
+    /// proposal was made on (the install path installs it). A card that was answered, replaced or lost to a restart, or
+    /// a proposal the installed source has since moved past, is [`AppError::Invalid`] with plain text, and the card is gone.
     pub async fn answer_source_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
@@ -2133,7 +2133,7 @@ impl App {
                     r = skills.changed() => if r.is_err() { return } else { inbox = true },
                     // A saved key added or removed: a notice's key note follows it (C22).
                     r = secrets.changed() => if r.is_err() { return } else { inbox = true },
-                    // A source-change card shown, replaced, answered or dropped (Phase 7 Task 13).
+                    // A source-change card shown, replaced, answered or dropped.
                     r = source.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }

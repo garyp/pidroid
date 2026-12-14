@@ -1,4 +1,4 @@
-//! What the build derives for the core (Phase 7 Task 8a, ruling R1): the built-in registry, the import
+//! What the build derives for the core: the built-in registry, the import
 //! map and API stamp, the tool views and the built-in skills come from the build of the tree itself, not from files
 //! `build.mjs` wrote when the APK was built, so an on-phone edit to the JavaScript cannot drift from what Rust believes.
 //!

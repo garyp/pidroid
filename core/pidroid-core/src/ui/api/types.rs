@@ -422,13 +422,13 @@ pub struct UiInbox {
     pub notices: Vec<UiNotice>,
     pub extensions: Vec<UiExtensionProposal>,
     pub skills: Vec<UiSkillProposal>,
-    /// The source change the user is asked to approve (Phase 7 Task 13): at most one, a newer proposal
+    /// The source change the user is asked to approve: at most one, a newer proposal
     /// replaces it.
     pub source: Option<UiSourceProposal>,
 }
 
 /// A proposed change to PiDroid's own JavaScript, built in Rust from the staged proposal and its passed build and
-/// smoke tests (Phase 7 Task 13). The description, the paths, the diff and the smoke details come from the agent or
+/// smoke tests. The description, the paths, the diff and the smoke details come from the agent or
 /// from running its code: Rust replaced card-unsafe characters and capped each, and the UI shows them as untrusted
 /// plain text. A change that failed its build or smoke tests never gets a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -453,7 +453,7 @@ pub struct UiSourceProposal {
     pub from_commit: String,
 }
 
-/// One kept generation of PiDroid's own code (Settings, PiDroid's own code; Phase 7 Task 14).
+/// One kept generation of PiDroid's own code (Settings, PiDroid's own code).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiJsGeneration {
     /// What `set_js_generation` takes.

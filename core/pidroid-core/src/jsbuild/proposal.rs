@@ -1,4 +1,4 @@
-//! The agent's two source-editing host functions (Phase 7 Task 11): `source_edit` copies a file
+//! The agent's two source-editing host functions: `source_edit` copies a file
 //! of the effective source (the base with the active generation's overlay applied) into the
 //! agent's drafts directory `/workspace/src-drafts`, and `source_propose` snapshots the drafts
 //! into an [`Overlay`] ([`snapshot_drafts`]) and stages it. Only the `source-edit` built-in may
@@ -17,7 +17,7 @@
 //!
 //! The effective tree is read from disk per call (`<data>/js/base` plus the active generation,
 //! read-only through [`GenerationStore::peek`]), so these functions need no handle on the running
-//! build: Task 14 boots from a generation, and these read the same two places.
+//! build: [`super::install`] boots from a generation, and these read the same two places.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -87,7 +87,7 @@ impl DraftSet {
     }
 }
 
-/// One source proposal, snapshotted and waiting for the build and the user (Tasks 12-14).
+/// One source proposal, snapshotted and waiting for the build and the user.
 #[derive(Clone, Debug)]
 pub struct StagedSource {
     pub description: String,
@@ -101,13 +101,13 @@ pub struct StagedSource {
 
 impl StagedSource {
     /// Whether the snapshot still matches what is installed: the same generation is active and the
-    /// base is the same build. Tasks 12-14 ask before building and again before installing.
+    /// base is the same build. The candidate build asks before building and the install again before installing.
     pub fn is_current(&self, store: &GenerationStore, base_commit: &str) -> bool {
         self.based_on == store.active_generation() && self.base_commit == base_commit
     }
 }
 
-/// What the user is asked: the card, and what Install would install (Task 14).
+/// What the user is asked: the card, and what Install would install ([`super::install`]).
 #[derive(Clone, Debug)]
 pub struct Pending {
     pub card: Arc<SourceCard>,

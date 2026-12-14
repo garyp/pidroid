@@ -1,4 +1,4 @@
-//! The bytecode cache (Phase 7, spec step 4): what the runtime child compiled from a build, kept
+//! The bytecode cache: what the runtime child compiled from a build, kept
 //! under `<data>/js/cache/<key>/` so a start that finds its tree there skips the build and the
 //! compile.
 //!
@@ -33,7 +33,7 @@ use super::derived::Derived;
 use super::source::JsDirError;
 
 /// The layout version of the cache directory. Bump it when the layout changes; `open` then refuses
-/// the older cache. 2: an entry holds `derived.json` (Phase 7 Task 8a).
+/// the older cache. 2: an entry holds `derived.json`.
 pub const CACHE_VERSION: u32 = 2;
 
 const VERSION_FILE: &str = "version";

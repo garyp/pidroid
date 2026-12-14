@@ -33,8 +33,8 @@
 //!
 //! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported (so the
 //! parked edits' readable copies in `workspace/src-parked` are not: the generations that hold
-//! them are). Attachments are part of backups (owner 2026-11-28, plan 2a Task 0): format 2 added
-//! `vfs/inbox`; format 3 added the overlay generations (Phase 7 Task 18). An older archive is
+//! them are). Attachments are part of backups (owner 2026-11-28): format 2 added
+//! `vfs/inbox`; format 3 added the overlay generations. An older archive is
 //! refused (no migration before release).
 //!
 //! A restore replaces `js/overlay` as one directory, in the same swap as the others, so the

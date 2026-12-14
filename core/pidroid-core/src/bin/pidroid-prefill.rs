@@ -1,6 +1,6 @@
 //! `pidroid-prefill <base-dir> <out-dir>`: builds the base at `<base-dir>` (`runtime-js/dist/base`) as the phone does
 //! and writes the bytecode cache entry for it to `<out-dir>/base-cache/`, which `build.rs` packs into the
-//! base archive (Phase 7 Task 9). Host tool of the APK build (`scripts/build-android-libs.sh`, `scripts/test.sh`); it
+//! base archive. Host tool of the APK build (`scripts/build-android-libs.sh`, `scripts/test.sh`); it
 //! needs Rolldown and the JS engine, so it is built with `--features convert-child,in-process-runtime` and is
 //! in no Android library.
 

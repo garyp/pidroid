@@ -1,4 +1,4 @@
-//! The approval card of a proposed source change (Phase 7 Task 13), built in Rust from a staged proposal and the
+//! The approval card of a proposed source change, built in Rust from a staged proposal and the
 //! candidate report that passed. It is the source-change twin of the extension install card
 //! ([`crate::ext::proposal::ProposalCard`]): the user sees the files, a diff of each against the source they run now,
 //! the smoke results and when it applies, and answers Install or Reject. The core builds every field; the agent's

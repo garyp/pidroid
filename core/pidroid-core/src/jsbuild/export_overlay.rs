@@ -1,10 +1,10 @@
-//! The active overlay generation, as the `github` built-in's `open_pull_request` sends it (Phase 7 Task 17, spec D):
+//! The active overlay generation, as the `github` built-in's `open_pull_request` sends it (spec D):
 //! [`export_overlay`] reads it and [`host_fn`] answers the host function `js_overlay_export` with it.
 //!
 //! The answer is `{generation, baseCommit, buildCommit, files: [{path, content}], smoke: [{name, passed, detail?}]}`:
 //! - `generation`: the active generation's id (parked generations are never active, so never exported);
 //! - `baseCommit`: the commit the generation was made against (`GenMeta::base_commit`, re-stamped when an APK update
-//!   kept its files, Task 16): the pull request's parent. `buildCommit` is the commit of the installed APK;
+//!   kept its files, [`super::reconcile`]): the pull request's parent. `buildCommit` is the installed APK's commit;
 //! - `files`: each changed path in the tree's own form (`src/...`, sorted), its bytes in base64, or `content: null` for a
 //!   file the overlay deletes (the `<path>.deleted` marker of a draft; the pull request deletes it);
 //! - `smoke`: what the smoke suite found when the generation was approved.

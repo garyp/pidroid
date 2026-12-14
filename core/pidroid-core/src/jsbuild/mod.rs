@@ -1,4 +1,4 @@
-//! PiDroid's JavaScript as source on the phone (Phase 7): the base the APK carries
+//! PiDroid's JavaScript as source on the phone: the base the APK carries
 //! ([`source`]), unpacked into `<data>/js/base/`, and the JS data directory's version.
 
 pub mod cache;
