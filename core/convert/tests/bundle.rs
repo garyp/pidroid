@@ -1,4 +1,4 @@
-//! The converter's bundle op (Phase 7 Task 5): a tree's tar in, Rolldown's build out, in the
+//! The converter's bundle op: a tree's tar in, Rolldown's build out, in the
 //! converter's own process on every platform.
 
 use pidroid_bundle::{build_agent, Tree};

@@ -1,4 +1,4 @@
-//! pidroid-core's library never has Rolldown in its dependency graph (Phase 7 Task 5): Rolldown lives in
+//! pidroid-core's library never has Rolldown in its dependency graph: Rolldown lives in
 //! the converter alone (`libpidroid_convert.so`, the desktop `pidroid-convert` child). Cargo features are per
 //! package, so one stray dependency of this package on `pidroid-convert` (which turns on
 //! `pidroid-bundle/build`) would build Rolldown into the library's graph and link some of it into

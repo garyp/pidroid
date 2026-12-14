@@ -1,4 +1,4 @@
-//! Tool views (plan 1d Task 13): the built-ins' views, derived from the running build (`Derived::tool_views`)
+//! Tool views: the built-ins' views, derived from the running build (`Derived::tool_views`)
 //! and checked here, and the `{ext, ver}` stamp on every built-in tool row, the results the
 //! Harness writes itself (a call the gate blocked) included.
 
@@ -223,10 +223,9 @@ async fn blocked_row_carries_stamp() {
     );
 }
 
-/// Plan 2a P13: every extension the runtime installs (debug tools included) is in
-/// the booted registry (`Derived::builtins`, from the build's own `describeDerived`), with the same tools, so an installed extension can take neither its
-/// name nor its tools. With an MCP server configured (plan 2e Task 6), so `tool-search` is
-/// installed too; the servers' own `mcp__<server>` extensions are reserved by their prefix
+/// Every extension the runtime installs (debug tools included) is in the booted registry (`Derived::builtins`, from
+/// the build's own `describeDerived`), with the same tools, so an installed extension can take neither its name nor
+/// its tools. With an MCP server configured, so `tool-search` is installed too; the servers' own `mcp__<server>` extensions are reserved by their prefix
 /// instead (`ext/manifest.rs` `mcp_reserved`).
 #[tokio::test]
 async fn registry_names_are_reserved_against_the_booted_registry() {

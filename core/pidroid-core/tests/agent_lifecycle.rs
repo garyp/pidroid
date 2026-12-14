@@ -423,7 +423,7 @@ async fn close_timeout_releases_dir() {
     DataDir::open(dir.path().to_path_buf()).expect("released by close");
 }
 
-/// `strip_source` (Q13): the bundle's functions have no source text in the bytecode the pipeline
+/// `strip_source`: the bundle's functions have no source text in the bytecode the pipeline
 /// compiled, so `Function.prototype.toString` gives QuickJS's `[native code]` stub. The probe (a
 /// `debug_eval` module) imports the loaded `agent`.
 #[tokio::test]
@@ -443,7 +443,7 @@ async fn bytecode_has_no_function_source() {
 }
 
 /// QuickJS does not verify bytecode; the runtime at least refuses bytes that cannot be this
-/// build's (Phase 7 Task 7: it reads what the core hands it, not only the embedded bundle).
+/// build's (it reads what the core hands it, not only the embedded bundle).
 #[tokio::test]
 async fn foreign_bytecode_refused() {
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();

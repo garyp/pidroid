@@ -17,8 +17,8 @@ use pidroid_core::convert::ChildRunner;
 use pidroid_core::jsbuild::JsStatus;
 use pidroid_core::runtime_child::{DesktopSpawner, RemoteFactory};
 
-/// A sanity ceiling only. The first build's real gate (Phase 7 spec: under 20 s, with a progress screen) is for a release
-/// build on the emulator at the end of the phase; a debug host binary under parallel test load measures nothing about
+/// A sanity ceiling only. The first build's real gate (spec: under 20 s, with a progress screen) is for a release
+/// build on the emulator; a debug host binary under parallel test load measures nothing about
 /// it (it once took 21.6 s here). The time is printed (`JS_BOOT cold_ms`) for reading.
 const COLD_CEILING: Duration = Duration::from_secs(60);
 

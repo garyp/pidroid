@@ -1,4 +1,4 @@
-//! `Converter::bundle` through the real child process (Phase 7 Task 5): Rolldown runs in
+//! `Converter::bundle` through the real child process: Rolldown runs in
 //! `pidroid-convert`, capped and killable, never in this process.
 
 use std::io::Write;
@@ -73,7 +73,7 @@ fn bundle_refusal_carries_the_build_error() {
 }
 
 /// An address space cap under which the converter starts, loads the tar and builds a tiny tree, but
-/// not the real one (the spike: the real build needs about 1 GiB of address space).
+/// not the real one (the real build needs about 1 GiB of address space).
 const TIGHT_CAP: u64 = 512 << 20;
 
 #[test]

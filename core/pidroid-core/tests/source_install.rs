@@ -1,6 +1,6 @@
-//! Installing an approved source change (Phase 7 Task 14): the approval is consumed, the generation the card showed is
+//! Installing an approved source change: the approval is consumed, the generation the card showed is
 //! written, and once no turn is running the runtime restarts onto the new build, whose registry, tool views and skills
-//! replace the old build's. Rolling back is the same switch. The end-to-end proof of ruling R1 adds a tool to a built-in
+//! replace the old build's. Rolling back is the same switch. The end-to-end proof adds a tool to a built-in
 //! from the phone's own source, calls it, and rolls it away again.
 
 #![cfg(all(feature = "test-hooks", feature = "convert-child"))]
@@ -383,7 +383,7 @@ async fn add_echo_tool(rig: &Rig) -> String {
         .clone()
 }
 
-/// R1 end to end: an edit to the phone's own source adds a tool to a built-in; after the install the registry, the tool
+/// End to end: an edit to the phone's own source adds a tool to a built-in; after the install the registry, the tool
 /// views and the model's tool list follow the new build, a turn calls the tool, and rolling back to the original code
 /// takes it away again.
 #[tokio::test]
@@ -534,7 +534,7 @@ fn install_empty_generation(dir: &Path) -> u64 {
         .unwrap()
 }
 
-/// A rollback that waits for idle ends when the agent closes (final review I2): it neither keeps the data directory nor
+/// A rollback that waits for idle ends when the agent closes: it neither keeps the data directory nor
 /// restarts a runtime on the closed agent, and the next agent starts on the directory at once. What the user chose stays
 /// chosen on disk.
 #[tokio::test]
@@ -573,7 +573,7 @@ async fn a_rollback_waiting_for_idle_ends_when_the_agent_closes() {
     within("close", again.close()).await.unwrap();
 }
 
-/// An in-app switch never shows the first-build screen's status (final review M5): the hub stays idle.
+/// An in-app switch never shows the first-build screen's status: the hub stays idle.
 #[tokio::test]
 async fn an_in_app_switch_leaves_the_first_build_status_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -597,7 +597,7 @@ async fn an_in_app_switch_leaves_the_first_build_status_alone() {
 }
 
 /// A cached base build that the runtime refuses (the APK's own cache is compiled on another machine) is dropped, and the
-/// start builds it here once (final review I5): the start succeeds, and the cache holds a build the runtime accepts.
+/// start builds it here once: the start succeeds, and the cache holds a build the runtime accepts.
 #[tokio::test]
 async fn a_cached_base_build_the_runtime_refuses_is_dropped_and_rebuilt() {
     let dir = tempfile::tempdir().unwrap();
@@ -698,7 +698,7 @@ async fn a_failed_boot_on_the_active_generation_recovers_by_rolling_back_to_the_
     let base = pidroid_core::jsbuild::install_base(dir.path()).unwrap();
     {
         // A generation that cannot be read (a damaged index). One that merely does not fit the base is reconciled at
-        // the start (Task 16) and never reaches a failed boot.
+        // the start and never reaches a failed boot.
         let mut overlay = Overlay::default();
         overlay.files.insert(
             HOST.to_string(),
@@ -813,7 +813,7 @@ async fn an_overlay_that_no_longer_fits_is_parked_at_start_with_one_inbox_item()
     within("close", agent.close()).await.unwrap();
 }
 
-/// Phase 7 Task 18: a backup made against another build is restored with its generation active (a restore compares
+/// A backup made against another build is restored with its generation active (a restore compares
 /// nothing with the base), and the first start reconciles it as after an APK update: the edit that no longer fits is
 /// parked and readable, the base boots, one Inbox item says so, and no watchdog count carried over.
 #[tokio::test]
@@ -918,7 +918,7 @@ fn install_overlay(dir: &Path, file: &str, from: &str, to: &str, description: &s
         .unwrap()
 }
 
-/// The boot watchdog's end to end (Phase 7 Task 15): the active generation fails two starts in a row, and the third boots
+/// The boot watchdog's end to end: the active generation fails two starts in a row, and the third boots
 /// the base, with the generation parked and one Inbox item.
 async fn overlay_that_cannot_start_ends_on_the_base(dir: &Path, id: u64) {
     let cfg = || {

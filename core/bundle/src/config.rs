@@ -1,4 +1,4 @@
-//! `build-config.json`: the build's constants, which lived in `build.mjs` and `build-plugin.mjs`, now data in
+//! `build-config.json`: the build's constants, kept as data in
 //! the tree so the on-device build and the host build read the same values.
 
 use std::collections::BTreeMap;

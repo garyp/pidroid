@@ -72,13 +72,13 @@ clap = { version = "=4.6.10", features = ["derive"] }
 rpassword = "=7.5.5"
 # Strips TypeScript from installed extensions (plan 2a Task 5), in the converter only
 # (convert/src/transpile.rs); libpidroid_core.so never links it (scripts/test.sh checks).
-# 0.162.0: the version Rolldown 1.5.0 (the on-device bundler, Phase 7) depends on, so the tree
+# 0.162.0: the version Rolldown 1.5.0 (the on-device bundler) depends on, so the tree
 # holds one copy of oxc (convert/tests/one_oxc.rs). oxc 0.159.0 and later need rustc 1.98, which
 # rust-toolchain.toml pins.
 oxc = { version = "=0.162.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }
 # oxc's printer, without its default `sourcemap` feature (oxc's own `codegen` feature turns it on):
 # oxc_sourcemap is also built as a cdylib, which cargo-ndk would copy into the APK unused. Rolldown
-# (Phase 7) needs it anyway, so scripts/build-android-libs.sh removes the copy and release-check.sh
+# needs it anyway, so scripts/build-android-libs.sh removes the copy and release-check.sh
 # fails if an APK carries one.
 oxc_codegen = { version = "=0.162.0", default-features = false }
 # The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.

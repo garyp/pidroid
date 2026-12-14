@@ -4,7 +4,7 @@
 //! under their own names); nothing else may import or shadow one.
 //!
 //! Which chunk holds which API comes from the build's module report (`runtime-js/dist/agent/modules.json`,
-//! written by `pidroid-bundle agent`: a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name (C21).
+//! written by `pidroid-bundle agent`: a chunk whose entry point is pi-ai's `dist/api/<api>.js`), never from a provider name.
 //! Rows are data: the keyed built-in is [`common::keyed_row`]; the custom provider is an
 //! OpenAI-compatible loopback mock. No test uses a real key.
 

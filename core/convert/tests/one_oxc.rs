@@ -1,5 +1,5 @@
-//! The workspace carries exactly one copy of oxc, 0.162.0: Rolldown 1.5.0 (the on-device bundler,
-//! Phase 7) depends on oxc 0.162.0, and a second copy would link twice.
+//! The workspace carries exactly one copy of oxc, 0.162.0: Rolldown 1.5.0 (the on-device bundler)
+//! depends on oxc 0.162.0, and a second copy would link twice.
 
 use std::process::Command;
 

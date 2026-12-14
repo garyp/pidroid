@@ -392,8 +392,7 @@ async fn bad_restores_change_nothing() {
         corrupt,
     );
 
-    // Format 1 (before `vfs/inbox` was archived, Task 0), format 2 (before the overlay generations, Phase 7 Task 18)
-    // and a later one are refused.
+    // Format 1 (no `vfs/inbox`), format 2 (no overlay generations) and a later one are refused.
     for format in [1, 2, 4] {
         let other = dir.join(format!("format{format}.age"));
         rebuild(
@@ -1649,7 +1648,7 @@ async fn export_mcp_oauth_has_no_token() {
     assert!(!contains(&plain, b"mcp-refresh-"));
 }
 
-// ---- Phase 7 Task 18: the overlay generations are part of a backup (format 3) ----
+// ---- the overlay generations are part of a backup (format 3) ----
 
 mod overlay_backup {
     use super::*;
@@ -1897,7 +1896,7 @@ mod overlay_backup {
         assert_eq!(got.active_generation(), Some(2));
     }
 
-    /// A crash between a park's temp write and its rename leaves `parked.tmp` in the generation (final review I4): the
+    /// A crash between a park's temp write and its rename leaves `parked.tmp` in the generation: the
     /// backup holds only the store's own names and still restores, and the next open of the store removes the leftover.
     #[test]
     fn a_leftover_park_temp_file_never_makes_an_unrestorable_backup() {

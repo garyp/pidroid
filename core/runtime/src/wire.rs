@@ -385,7 +385,7 @@ pub const MAX_MESSAGE_JSON_BYTES: usize = MAX_CALL_BYTES;
 /// Most bytes of one compile exchange's body in either direction
 /// ([`RuntimeCore::CompileBundle`]'s sources, its reply's bytecode): the sum of the buffers. The
 /// base measures 7,628,417 bytes of source in (33 modules) and 4,439,719 bytes of bytecode out
-/// (the plan guessed 9 MB; Phase 7 Task 7, printed by
+/// (printed by
 /// `compile_frame_cap_fits_the_base`), so this is about 3 times the larger. It is also what the
 /// core accepts from a child: a reply over it is a breach. A message this size crosses as several
 /// frames ([`write_runtime`]); it stays under `boundary.rs`'s [`MAX_CALL_BYTES`].
@@ -475,7 +475,7 @@ pub enum RuntimeChild {
     /// The answer to `Start` when the engine is up: the Pi Durable version and the interface
     /// version the child was built with ([`crate::bundle::DURABLE_VERSION`],
     /// [`crate::bundle::INTERFACE_VERSION`]). The core compares both with its own and refuses to
-    /// start on a difference; it never acts on the child's values otherwise (Phase 4b G8).
+    /// start on a difference; it never acts on the child's values otherwise.
     Started { durable: String, interface: u32 },
     /// The answer to core request `id`; an `Ok` reply is the frame's message (empty for a load).
     CallReply {

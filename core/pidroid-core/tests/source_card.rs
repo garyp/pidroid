@@ -1,7 +1,7 @@
-//! The source-change card (Phase 7 Task 13): `propose_source_change` stages the drafts, **waits** for the candidate to be
+//! The source-change card: `propose_source_change` stages the drafts, **waits** for the candidate to be
 //! built and smoke tested, and only a candidate that passed gets a card in the Inbox. The user's answer is recorded
-//! (Task 14 installs it); a newer proposal replaces a pending one; an install is refused when the installed source moved
-//! on after the card was made.
+//! (`source_install.rs` covers the install); a newer proposal replaces a pending one; an install is refused when the
+//! installed source moved on after the card was made.
 
 mod common;
 
@@ -160,7 +160,7 @@ async fn propose_waits_for_the_candidate_then_shows_the_card_and_records_the_ans
     inbox_until(&app, "the card gone", |i| i.source.is_none()).await;
     let again = app.answer_source_proposal(c.id.clone(), true).await;
     assert!(matches!(again, Err(AppError::Invalid(_))), "{again:?}");
-    // The answer installs it (Task 14): the change becomes the active generation once the agent is idle.
+    // The answer installs it: the change becomes the active generation once the agent is idle.
     within("installed", async {
         while GenerationStore::peek_or_empty(dir.path())
             .active_generation()

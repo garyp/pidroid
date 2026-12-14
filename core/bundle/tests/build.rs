@@ -27,7 +27,7 @@ fn base_builds_and_has_the_manifest_shape() {
         "no output holds the codemode prelude"
     );
     assert!(all_output(&out).contains("export"), "an ES module");
-    // Every input is a tree file, and they include package.json files esbuild's metafile does not list.
+    // Every input is a tree file, and they include package.json files, which a bundler's module list does not show.
     assert!(
         out.inputs.iter().all(|p| tree.files.contains_key(p)),
         "inputs are tree files"

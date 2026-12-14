@@ -1,7 +1,6 @@
 //! Untrusted content conversion (plan 1d Tasks 8b and 11b): HTML to text for `web_fetch`
 //! ([`html`]), image prepare for the model ([`image`]), and extensions' TypeScript to
-//! JavaScript ([`transpile`], plan 2a Task 5), and PiDroid's JS build with Rolldown ([`bundle`],
-//! Phase 7 Task 5).
+//! JavaScript ([`transpile`]), and PiDroid's JS build with Rolldown ([`bundle`]).
 //!
 //! **Where it runs.** Never inside the security boundary. html5ever and html2text have no
 //! limits, and image decoders parse hostile bytes, so pidroid-core runs this code only in a

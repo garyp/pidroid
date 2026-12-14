@@ -756,11 +756,10 @@ fn load_bytecode_as<'js>(
 /// written; its imports stay names, resolved again at load.
 ///
 /// Written little-endian, as every target ABI is. `strip_source` keeps the functions' source text
-/// out of the bytecode (Q13: `Function.prototype.toString` cannot return it); debug info (file
+/// out of the bytecode (`Function.prototype.toString` cannot return it); debug info (file
 /// names, line numbers) is kept for readable stack traces and for `import()`, which resolves
 /// against the name of the function that runs it. `strip_source` only differs from `strip_debug`
-/// because the latter is false: stripping debug info would drop the source text as well. These are
-/// the flags the build-time compile once used.
+/// because the latter is false: stripping debug info would drop the source text as well.
 fn compile_one(name: &str, source: &str, chunks: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     use rquickjs::loader::{BuiltinLoader, BuiltinResolver};
     use rquickjs::{Context, Runtime, WriteOptions, WriteOptionsEndianness};

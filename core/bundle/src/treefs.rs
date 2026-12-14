@@ -1,7 +1,7 @@
 //! The file system Rolldown reads: the tree in memory (`rolldown_fs`'s `MemoryFileSystem`), under a root that
 //! exists on no real file system, with a record of every file read. The record is the build's `inputs`:
 //! the modules and also the `package.json` files the resolver consulted, which a bundler's own module list
-//! does not show (R2).
+//! does not show.
 
 use std::collections::BTreeSet;
 use std::io;

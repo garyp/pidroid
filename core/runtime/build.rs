@@ -2,7 +2,7 @@ use std::path::Path;
 
 fn main() {
     // Pi Durable's version only. The agent bundle's code is built from source on the phone
-    // (Phase 7 `pidroid-core::jsbuild`) and never embedded here, and the interface version is a
+    // (`pidroid-core::jsbuild`) and never embedded here, and the interface version is a
     // plain constant (`bundle::INTERFACE_VERSION`).
     embed_durable_version();
 }

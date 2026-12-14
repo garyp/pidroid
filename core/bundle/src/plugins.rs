@@ -198,8 +198,8 @@ impl Plugin for NodeShims {
 /// dropped when none of their exports is used. Upstream text is not touched. If upstream ever makes one of
 /// their exports live, the prelude check after the build fails.
 ///
-/// Only relative specifiers are handled, resolved here against the importer: a plugin's `ctx.resolve` returned
-/// NotFound for them in the Phase 7 spike. pi-codemode imports both files that way.
+/// Only relative specifiers are handled, resolved here against the importer: a plugin's `ctx.resolve` returns
+/// NotFound for them. pi-codemode imports both files that way.
 #[derive(Debug)]
 pub struct UnusedPrelude {
     pub config: Arc<BuildConfig>,

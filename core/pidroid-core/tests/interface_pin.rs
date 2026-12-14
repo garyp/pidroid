@@ -1,4 +1,4 @@
-//! The interface between the core and PiDroid's JavaScript (Phase 7 Task 6): an integer
+//! The interface between the core and PiDroid's JavaScript: an integer
 //! ([`INTERFACE_VERSION`], also `runtime-js/src/interface-version.ts`) and a pin that fails when
 //! the interface changes without it being bumped.
 //!
@@ -128,7 +128,7 @@ async fn host_list_and_wire_types_are_pinned() {
     );
 }
 
-/// The smoke suite probes one function per host-function group (`jsbuild::candidate::HOST_GROUPS`, Phase 7 Task 12):
+/// The smoke suite probes one function per host-function group (`jsbuild::candidate::HOST_GROUPS`):
 /// a group the host table gains must be added there and in `runtime-js/src/smoke.ts` (`PROBES`), or the candidate
 /// pipeline would not exercise it.
 #[tokio::test]

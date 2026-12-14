@@ -1052,7 +1052,7 @@ async fn no_runtime_path_installs() {
             ext_callers.push(rel);
         }
     }
-    // Every call of the extension store's `install` and `reject` is in the trusted UI's code (as strict as ever).
+    // Every call of the extension store's `install` and `reject` is in the trusted UI's code.
     assert_eq!(ext_callers, vec!["ui/app.rs".to_string()]);
     // `GenerationStore::install` / `activate`, none reachable from the JS runtime (no host fn names jsbuild):
     // `install.rs` (the user's approval of the source card, via `answer_source_proposal`, and Settings'

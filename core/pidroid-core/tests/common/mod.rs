@@ -301,7 +301,7 @@ pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
     cfg
 }
 
-/// Makes the first boot on `dir` build: a fresh install is a cache hit now (the base archive carries a
+/// Makes the first boot on `dir` build: a fresh install is a cache hit (the base archive carries a
 /// prefilled entry, which `install_base` seeds), so a test that needs the converter and the compiler to run
 /// installs the base, then removes the archive's `base-cache/` and the seeded entry. The installed base is
 /// stamped, so the boot does not unpack (and seed) it again.

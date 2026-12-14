@@ -159,7 +159,7 @@ async fn budget_reads_without_agent() {
     assert_eq!(b.usage_json, "{}");
 }
 
-/// The GitHub token (Phase 7 Task 17) is sealed whether or not the agent runs: `has_github_token` says it is saved, the
+/// The GitHub token is sealed whether or not the agent runs: `has_github_token` says it is saved, the
 /// sealed file never holds it in the clear, and a token the rule refuses stores nothing and is not echoed.
 #[tokio::test]
 async fn github_token_is_sealed_without_an_agent() {

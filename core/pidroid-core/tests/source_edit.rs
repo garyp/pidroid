@@ -1,4 +1,4 @@
-//! The `source-edit` built-in's host functions (Phase 7 Task 11): `source_edit` copies a file of the effective source
+//! The `source-edit` built-in's host functions: `source_edit` copies a file of the effective source
 //! (the base with the active generation's overlay applied) into `/workspace/src-drafts`, and `source_propose`
 //! snapshots the drafts. Only `source-edit` may call them. The snapshot's own rules are unit-tested in
 //! `jsbuild/proposal.rs`; this goes through the booted agent's host table.
@@ -239,7 +239,7 @@ async fn only_source_edit_may_call_the_host_fns() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// `js_overlay_export` answers only a running `open_pull_request` call of `github` (Phase 7 Task 17): the `ext` argument
+/// `js_overlay_export` answers only a running `open_pull_request` call of `github`: the `ext` argument
 /// is a claim, and a call without a lease of that tool (none, a made-up token, or another tool's) is refused, whatever
 /// overlay is installed.
 #[tokio::test]

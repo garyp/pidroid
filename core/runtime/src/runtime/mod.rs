@@ -183,8 +183,7 @@ pub trait AgentRuntime: Send + Sync {
     /// Compiles PiDroid's JS to QuickJS bytecode, in the runtime's own process: `entry` as the
     /// module `agent`, each of `modules` (name, source) under its own name (the manifest's
     /// `chunks/<file>.mjs`). Returns `agent` first, then the modules in order. Every module is
-    /// compiled in a runtime of its own, with `strip_source` and little-endian, as `build.rs`
-    /// compiled the bundle at build time. The bytes load with [`AgentRuntime::load_bytecode`], here
+    /// compiled in a runtime of its own, with `strip_source` and little-endian. The bytes load with [`AgentRuntime::load_bytecode`], here
     /// or in a later process of the same build; a runtime that cannot compile refuses.
     async fn compile_bundle(
         &self,

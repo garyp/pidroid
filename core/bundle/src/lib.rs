@@ -1,9 +1,9 @@
-//! PiDroid's JS build (Phase 7): a Rolldown build of the `runtime-js` tree, the ported esbuild plugins
+//! PiDroid's JS build: a Rolldown build of the `runtime-js` tree, the plugins
 //! (`pidroid:*` modules, the codemode prelude) and the build checks, run on the phone (in the isolated
 //! converter) and on the host (cache prefill, `pidroid-core`'s `jsbuild::prefill`: it needs the core's cache and `Derived`, so it
 //! lives there and calls `build_agent` from here).
 //!
-//! Rolldown lives only in `libpidroid_convert.so` (Phase 7 Global Constraints), so everything that bundles
+//! Rolldown lives only in `libpidroid_convert.so`, so everything that bundles
 //! sits behind the `build` feature, off by default. Without it this crate is the data model, which
 //! pidroid-core can share without linking Rolldown: [`Tree`] (the files of a build, with a tar form and a
 //! hash), [`BuildOutput`], [`BuildError`], [`StaticDerived`], [`derive_static`] and [`ROLLDOWN_VERSION`]. With it,
@@ -50,7 +50,7 @@ pub struct Tree {
 
 impl Tree {
     /// Reads `src/**`, `node_modules/**` and `build-config.json` under `root`. With `closure`, only the
-    /// `node_modules` files it lists are read (the device holds only the closure, R2); `src` and the config
+    /// `node_modules` files it lists are read (the device holds only the closure); `src` and the config
     /// are always read whole. Dot-entries directly under `node_modules` (`.bin`, `.package-lock.json`) are
     /// skipped, and so are symlinks to directories; a symlink to a file is read as that file.
     pub fn from_dir(root: &Path, closure: Option<&[String]>) -> io::Result<Tree> {
@@ -230,8 +230,7 @@ pub fn tree_hash(t: &Tree) -> [u8; 32] {
 pub struct BuildOutput {
     /// The entry's name, `agent.mjs`.
     pub entry: String,
-    /// The entry's source. The brief's `BuildOutput` has no place for it (`chunks` lists only
-    /// `chunks/<name>-<hash>.mjs`), so it is this added field.
+    /// The entry's source (`chunks` lists only `chunks/<name>-<hash>.mjs`).
     pub entry_source: Vec<u8>,
     /// `(chunks/<name>-<hash>.mjs, source)`, sorted by name.
     pub chunks: Vec<(String, Vec<u8>)>,
@@ -239,7 +238,7 @@ pub struct BuildOutput {
     /// entry first, then the chunks by name.
     pub report: Vec<ChunkReport>,
     /// Every tree file the build read (modules and the `package.json` files the resolver consulted), sorted:
-    /// the closure the phone must hold (R2).
+    /// the closure the phone must hold.
     pub inputs: Vec<String>,
 }
 

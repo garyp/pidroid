@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Rolldown build of PiDroid's JS tree (`runtime-js`), Phase 7: the same build on the phone (in the isolated
+# Rolldown build of PiDroid's JS tree (`runtime-js`): the same build on the phone (in the isolated
 # converter) and on the host (cache prefill). It must never depend on pidroid-core.
 #
-# Rolldown lives only in `libpidroid_convert.so` (Global Constraints): the `build` feature, off by default,
+# Rolldown lives only in `libpidroid_convert.so`: the `build` feature, off by default,
 # holds everything that bundles. Without it the crate is the `Tree` type, its hash and tar form, and the result
 # types, which pidroid-core can share without linking Rolldown (tests/no_rolldown_without_build.rs checks).
 [features]

@@ -1,4 +1,4 @@
-//! Phase 7 Task 7: the runtime compiles PiDroid's JS modules to QuickJS bytecode on request and
+//! The runtime compiles PiDroid's JS modules to QuickJS bytecode on request and
 //! loads bytecode it is handed. The real tree (`runtime-js`) is built once per test process by
 //! `pidroid-bundle` (Rolldown), as pidroid-core's `jsbuild::test_support` does.
 

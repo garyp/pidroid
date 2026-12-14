@@ -1,4 +1,4 @@
-//! The prefilled cache (Phase 7 Task 9): what the APK build writes on the host is what the phone would
+//! The prefilled cache: what the APK build writes on the host is what the phone would
 //! build, byte for byte. The phone's path is the real one (the converter child runs Rolldown, a runtime
 //! child compiles with QuickJS and evaluates `describeDerived()`); the host's is `jsbuild::prefill`
 //! (Rolldown and the engine in process). If the two ever differ (a QuickJS flag, a Rolldown setting only

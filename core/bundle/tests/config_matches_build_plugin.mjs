@@ -21,7 +21,7 @@ for (const f of fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") &
 }
 assert.deepEqual(config.shims, shims, "shims derive from src/node-shims");
 
-// The sources import nothing generated: the build derives everything else (Phase 7 Task 8a).
+// The sources import nothing generated: the build derives everything else.
 assert.equal(config.extraFiles, undefined, "no extraFiles");
 const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 for (const f of walk("src").filter(f => /\.(ts|js|mjs)$/.test(f))) {

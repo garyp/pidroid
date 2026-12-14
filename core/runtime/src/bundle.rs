@@ -1,6 +1,6 @@
 //! What the runtime knows of the agent bundle: the Pi Durable version it is built from and the
 //! interface version. The bundle's code is not here: the core builds it from source
-//! on the phone (Phase 7, `pidroid-core`'s `jsbuild`) and hands its bytecode to the runtime
+//! on the phone (`pidroid-core`'s `jsbuild`) and hands its bytecode to the runtime
 //! ([`AgentRuntime::load_bytecode`](crate::runtime::AgentRuntime)).
 
 /// The version of `@earendil-works/pi-durable` installed in `runtime-js` (the pin in

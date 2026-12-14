@@ -1,4 +1,4 @@
-//! PiDroid's JS build on the phone (Phase 7 Task 5): Rolldown runs here, in the converter's
+//! PiDroid's JS build on the phone: Rolldown runs here, in the converter's
 //! isolated process (the desktop child, Android's `ConvertService`), and never in
 //! `libpidroid_core.so`. The input is a tree's tar (`pidroid_bundle::Tree::to_tar`: the agent's
 //! `src`, the `node_modules` closure and `build-config.json`); the output is
@@ -9,7 +9,7 @@
 //! pidroid-core and `pidroid-convert-wire` use the crate without it. `scripts/release-check.sh`
 //! greps the release `libpidroid_core.so` for Rolldown (it must hold none).
 //!
-//! **Limits** (Phase 7 spike, Task 1; the numbers the constants and the callers' limits come from):
+//! **Limits** (measured; the numbers the constants and the callers' limits come from):
 //!
 //! - the input is capped at [`MAX_INPUT_BYTES`], 64 MiB;
 //! - the base tree's tar is about 10.9 MB raw (1,272 files) and the build's output about 7.6 MB;

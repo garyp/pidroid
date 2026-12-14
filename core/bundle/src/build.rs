@@ -368,7 +368,7 @@ fn node_bundle(
 }
 
 /// Bundles the agent: `src/entry.ts` and the lazy chunks Rolldown splits off at each `import()`, with the
-/// ported plugins, then the checks. The result's `inputs` are every tree file the build read.
+/// plugins, then the checks. The result's `inputs` are every tree file the build read.
 pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     let config = Arc::new(BuildConfig::from_tree(tree)?);
     require_entry(tree, AGENT_ENTRY)?;

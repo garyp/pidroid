@@ -102,7 +102,7 @@ pub enum Op {
     /// An extension's TypeScript or JavaScript file as JavaScript (plan 2a Task 5), at most
     /// `max_out` bytes of it.
     Transpile { max_out: usize },
-    /// A tree's tar built into PiDroid's agent bundle (Phase 7, Rolldown), at most `max_out` bytes
+    /// A tree's tar built into PiDroid's agent bundle (Rolldown), at most `max_out` bytes
     /// of encoded output.
     Bundle { max_out: usize },
 }
@@ -469,7 +469,7 @@ pub fn decode_transpiled(
 pub const BUNDLE_MAX_INPUT: usize = 64 << 20;
 
 /// How long a bundle may take, the converter's start included: 30 s. A cold build measured 0.81
-/// to 0.94 s on the Android emulator (Phase 7 spike); the transpile deadline is 10 s.
+/// to 0.94 s on the Android emulator; the transpile deadline is 10 s.
 pub const BUNDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The first byte of a bundle's output that holds the build ([`REFUSED`] holds the error).

@@ -1,4 +1,4 @@
-//! The ported plugins and checks over tiny in-memory trees.
+//! The plugins and checks over tiny in-memory trees.
 
 mod common;
 

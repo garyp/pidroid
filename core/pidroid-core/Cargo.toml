@@ -39,7 +39,7 @@ required-features = ["convert-child"]
 test = false
 doc = false
 
-# The host tool that prefills the base archive's bytecode cache (Phase 7 Task 9, `jsbuild::prefill`). It builds the
+# The host tool that prefills the base archive's bytecode cache (`jsbuild::prefill`). It builds the
 # base with Rolldown and compiles it with the engine, as the phone does, so it needs both features. Not in any Android
 # library: the device builds turn neither on.
 [[bin]]
