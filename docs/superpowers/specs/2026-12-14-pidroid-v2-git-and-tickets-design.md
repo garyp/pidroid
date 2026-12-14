@@ -1,4 +1,4 @@
-# PiDroid v2: git and tickets in the app (Phase 7b)
+# PiDroid v2: git and tickets in the app (Phases 7b and 7c)
 
 Status: design, 2026-12-14. Owner requests and answers are dated in place.
 
@@ -11,14 +11,17 @@ changes back to GitHub (owner, 2026-12-14). The agent in the app has no bash, so
 Owner answers (2026-12-14):
 - Ticket changes go to a branch, not straight to `main`.
 - It must work offline; changes go to GitHub later.
-- Build it now, before Phase 8 (the two don't depend on each other; Phase 8 follows in a day or two). Hard-code
-  garyp/pidroid for now; making it generic is later work.
+- Build it now, before Phase 8 (the two don't depend on each other; Phase 8 follows in a day or two).
+- Phase 7b: expose isomorphic-git through one thin tool that code mode can call, rather than a set of git tools, to
+  get started. Phase 7c: the tickets tools, a priority, so the agent has something better than editing ticket files
+  by hand. Then, as a fast follow: native SHA-1 and compression in the runtime.
+- The git tool needn't be limited to garyp/pidroid: generic costs nothing extra.
 - Git on the phone: start with isomorphic-git, as a plain Pi Durable extension. Move hot paths into Rust only if it
   turns out too slow. Disk space for clones is not a concern.
 - No Rust changes unless the core has a real gap for this.
 - The tickets tools must be generic (the owner will use the same setup on other projects) and must cost little context
   in conversations that don't work on code.
-- Concern: building a whole git extension before tickets work. Answer: build a minimal git first (below).
+- Concern: building a whole git extension before tickets work. Answer: one passthrough tool first (Phase 7b).
 
 ## Approaches considered
 
@@ -27,7 +30,9 @@ Owner answers (2026-12-14):
    with anything else the owner wants to do with repos on the phone.
 2. **A git extension on isomorphic-git, and a tickets extension over plain files (chosen).** Tickets edit files in a
    local clone; git commits and pushes them. Each piece is generic and useful alone, and offline work is git's normal
-   mode.
+   mode. For git, a set of purpose-built tools (clone, status, pull, branch, commit, push) was weighed against one
+   passthrough tool; the passthrough came first (owner, 2026-12-14): it covers every isomorphic-git command with
+   little code, and scripts can build workflows on it.
 3. **Git in Rust (`gix` or `git2`).** Faster, but needs Rust work the owner wants to avoid, and `git2` is C code to
    build for Android. Kept as the fallback for hot paths.
 
@@ -49,43 +54,50 @@ Owner answers (2026-12-14):
 
 ## Design
 
-Two built-in extensions in `runtime-js/src/builtins/`, both generic in code, with garyp/pidroid as the only
-configured repo for now. Built in, not installed: they bring npm packages (isomorphic-git and its dependencies), which
-installed extensions can't until Phase 9. As built-ins, Phase 7's own-code editing covers them.
+Built-in extensions in `runtime-js/src/builtins/`, generic in code. Built in, not installed: `git` brings npm packages
+(isomorphic-git and its dependencies), which installed extensions can't until Phase 9. As built-ins, Phase 7's
+own-code editing covers them.
 
-### `git` (minimal first)
+Code mode scripts can't run isomorphic-git themselves: a script runs in its own sandboxed process and reaches files
+and the network only through tools (binary-capable code mode is Phase 18). So isomorphic-git runs in the main runtime,
+behind a tool that scripts call.
 
-Clones live under `/files/repos/<name>/` (for now one: `/files/repos/pidroid`, from `https://github.com/garyp/pidroid`).
-The agent's `read`, `write` and `edit` tools work on the working tree like any other file.
+### Phase 7b: the `git` tool
 
-Minimal tool set, all deferred:
-
-| Tool | Does |
-|------|------|
-| `git_clone` | Shallow, single-branch clone of `main` into `/files/repos/<name>`. Refuses if the folder exists. |
-| `git_status` | Current branch, ahead/behind the remote branch as last fetched, changed files. |
-| `git_pull` | Fetch, then fast-forward the current branch. If it can't fast-forward, says so and changes nothing. |
-| `git_branch` | Create a branch from the current commit and switch to it, or switch to an existing one. |
-| `git_commit` | Stage the given paths (or all changes) and commit, with author from settings. |
-| `git_push` | Push the current branch to `origin` under the same name; never `main`, never force. Optionally open a PR to `main` (the REST call `open_pull_request` already makes). |
-
-Later, in this phase if time allows, otherwise tickets: `git_rebase` (cherry-pick onto the fetched `main`; the owner's
-rule is rebase, not merge, `CLAUDE.md` "Git"), merges with conflict markers, `git_log`, `git_diff`, deleting branches.
+One deferred tool, `git`: `{ op, repo, args }`.
+- `op` is an isomorphic-git command (`clone`, `fetch`, `pull`, `fastForward`, `merge`, `cherryPick`, `commit`, `add`,
+  `remove`, `status`, `statusMatrix`, `branch`, `checkout`, `push`, `log`, `listBranches`, `resolveRef`, ...); `args`
+  are its arguments, minus what the tool supplies. The description lists the commands and links isomorphic-git's
+  docs, and says how to rebase (`cherryPick` each local commit onto the fetched base; the owner's rule is rebase, not
+  merge, `CLAUDE.md` "Git").
+- `repo` names a clone under `/files/repos/<repo>/`; the tool supplies `fs`, `http`, `dir` and `cache`. Any repo
+  works: the remote is whatever `clone` was given. The agent's `read`, `write` and `edit` tools work on the working
+  tree like any other file.
+- Guards: no force push, and no push to the remote's default branch (changes go to a branch, owner 2026-12-14).
+  Author name and email come from settings.
+- `push` can also open a pull request, for GitHub remotes (the REST call `open_pull_request` already makes).
+- Results are plain data (JSON), so scripts can use them; long operations name the tool call (`signal`), so they show
+  progress and can be cancelled.
 
 Pieces:
 - An `fs` adapter from `ExecutionEnv` to isomorphic-git's `fs` (stat fields from `fileInfo`; `lstat` = `stat`;
   symlink and chmod unsupported; mode 100644 for every file).
 - An `http` adapter over the runtime's `fetch`, so every request goes through Rust egress and its normal `net` grants
-  and cards: reads of `github.com` ask once, pushes ask as writes do. The token is egress's placeholder, never the
-  value.
-- Long operations name the tool call (`signal`), so they show progress and can be cancelled.
+  and cards: reads of a host ask once, pushes ask as writes do. Credentials are egress placeholders, never values.
+- A short note in the repo's `tickets` skill for agents without `scripts/tk`: until Phase 7c, edit `.tickets/` files
+  directly, following the format, and list ready tickets with a code mode script.
 
-### `tickets`
+The flow: clone once; pull `main`; branch (e.g. `tickets/2026-12-14`); edit tickets, offline or not; commit; push with
+a PR when online. One ticket per file keeps conflicts rare.
+
+### Phase 7c: `tickets`
 
 A TypeScript library for wedow/ticket's file format and rules (frontmatter fields, id scheme with a prefix, `ready` and
-`blocked` from `deps`, `dep cycle`), and tools over it, all deferred. It works on a folder's `.tickets/` (for now the
-clone's); nothing in it is PiDroid-specific. Conventions stay in each repo's own `tickets` skill
-(`.agents/skills/tickets/SKILL.md`), which the agent reads from the clone.
+`blocked` from `deps`, `dep cycle`), and tools over it, all deferred. It works on any folder's `.tickets/`; nothing in
+it is PiDroid-specific. Conventions stay in each repo's own `tickets` skill (`.agents/skills/tickets/SKILL.md`), which
+the agent reads from the clone. Everything is JS in the extension, using packages the bundle already has (`yaml`), so
+the on-device agent can build it through Phase 7's own-code editing, with tests and parity checks added from a cloud
+session.
 
 | Tool | Covers (`tk`) |
 |------|------|
@@ -96,21 +108,20 @@ clone's); nothing in it is PiDroid-specific. Conventions stay in each repo's own
 Left out: `edit` (field changes replace it), `migrate-beads`. Parity tests run the library and the pinned `tk` on the
 same fixtures and compare files and listings.
 
-A prompt section of one line appears only when a configured repo is cloned and has `.tickets/`, naming the tools and the
+A prompt section of one line appears only when a clone under `/files/repos/` has `.tickets/`, naming the tools and the
 repo's skill. A prompt template "what's ready" lists `ticket_list` ready rows.
-
-The flow: clone once; `git_pull` on `main`; `git_branch` (e.g. `tickets/2026-12-14`); edit tickets, offline or not;
-`git_commit`; `git_push` with a PR when online. One ticket per file keeps conflicts rare; a PR that conflicts is
-resolved by the owner on GitHub until `git_rebase` exists.
 
 ### Rust
 
 Only what the core lacks:
-1. **The GitHub token on `github.com` (needed).** `secrets/presets.rs` `github_binding` binds the token to
+1. **Phase 7b: the GitHub token on `github.com`.** `secrets/presets.rs` `github_binding` binds the token to
    `https://api.github.com` with `Bearer`. Git's HTTP traffic goes to `https://github.com`. First step of the build:
    find out whether GitHub's git endpoint accepts `Authorization: Bearer <token>`. If yes, add the origin. If it only
-   takes Basic (`x-access-token:<token>` base64), egress needs a Basic auth slot that encodes after the swap.
-2. **Speed, only if measured too slow:** SHA-1 in `crypto.subtle.digest` and a native `DecompressionStream`.
+   takes Basic (`x-access-token:<token>` base64), egress needs a Basic auth slot that encodes after the swap. Remotes
+   on other hosts work without a token (public) until a secret is bound to them.
+2. **Fast follow: hashing and compression in the runtime** (owner, 2026-12-14). SHA-1 in `crypto.subtle.digest`, and
+   native `CompressionStream` and `DecompressionStream` (`deflate`, `deflate-raw`, `gzip`) in the runtime's shims
+   (`core/runtime/src/shims/globals.js` and its Rust side). isomorphic-git uses both when present.
 
 ### Editing PiDroid's own code (Phase 7)
 
@@ -124,15 +135,15 @@ change; JS git must not write it. Two smaller wins are possible later, as ticket
 
 ## Testing
 
-- Node tests of the `fs` and `http` adapters, the tickets library (parity with `tk`) and the tools, against a local
-  git server fixture (a bare repo served over HTTP on loopback) with `test-key`.
-- A runtime test that clones, commits and pushes in QuickJS against the fixture, with a timing line for a clone of the
-  real repo size.
-- One emulator journey: clone, create a ticket, commit, push to the fixture. Lean, per the owner.
+- Node tests of the `fs` and `http` adapters and the `git` tool's guards, against a local git server fixture (a bare
+  repo served over HTTP on loopback) with `test-key`.
+- A runtime test that clones, commits and pushes in QuickJS against the fixture, with a timing line for a clone the
+  size of the real repo, before and after the fast follow.
+- Phase 7c: the tickets library's parity with `tk`, and the tools.
+- One emulator journey: clone, change a ticket, commit, push to the fixture. Lean, per the owner.
 
 ## Later (tickets)
 
-- Generic repos: which repos a conversation works on, per project (Phase 19), not the one hard-coded repo.
-- `git_rebase`, merges with conflict markers, log and diff, if not done in this phase.
+- Which repos a conversation works on, per project, and tokens for git hosts other than GitHub (Phase 19).
 - The tickets dashboard as an extension surface (after Phase 8).
-- Rust fast paths if clones are slow.
+- More Rust fast paths if clones are still slow after the fast follow.
