@@ -1,6 +1,6 @@
 ---
 id: pid-j3pg
-status: open
+status: in_progress
 deps: [pid-2czo]
 links: []
 created: 2026-12-14T21:31:00Z
