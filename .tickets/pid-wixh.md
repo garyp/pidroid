@@ -1,7 +1,7 @@
 ---
 id: pid-wixh
 status: open
-deps: []
+deps: [pid-xefg]
 links: []
 created: 2026-12-14T03:15:50Z
 type: bug

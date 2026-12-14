@@ -104,6 +104,8 @@ committed with the work they describe.
   planning starts with one design ticket under the epic (`--parent`). When the plan is written, each plan task gets
   a child ticket of the epic, with `dep`s in the plan's order. The SDD ledger stays the per-plan execution log. At
   phase end, every deferred finding still open becomes a ticket: one per item, or one ticket listing small ones.
+  A follow-up to work that isn't merged yet depends on that phase's epic, and a phase-N child that can't start
+  before the previous phase ends depends on that phase's epic. Check with `scripts/tk dep cycle` after adding deps.
 - **Priority:** 0 blocks current work or a release; 1 this phase; 2 the default, soon; 3 later; 4 someday.
 - **Tags:** `phase-N` for work tied to a phase. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
   `tooling`, `docs`, `security`, `ux`. `review` is a deferred review finding; `flaky` is a flaky test; `upstream`

@@ -1,7 +1,7 @@
 ---
 id: pid-7xvc
 status: open
-deps: []
+deps: [pid-xefg]
 links: []
 created: 2026-12-14T03:15:50Z
 type: chore

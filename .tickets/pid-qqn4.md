@@ -1,7 +1,7 @@
 ---
 id: pid-qqn4
 status: open
-deps: []
+deps: [pid-xefg, pid-ysfy]
 links: []
 created: 2026-12-14T03:15:50Z
 type: task

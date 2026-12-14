@@ -1,7 +1,7 @@
 ---
 id: pid-z0h7
 status: open
-deps: []
+deps: [pid-xefg]
 links: [pid-dk3l]
 created: 2026-12-14T03:15:50Z
 type: bug
