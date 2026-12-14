@@ -2049,9 +2049,14 @@ impl App {
         };
         // An MCP server shares no origin with a model provider.
         let providers = crate::providers::custom::CustomStore::open(&self.config_dir())?;
-        let taken =
-            crate::providers::registry::Registry::new(providers.providers().to_vec(), vec![])
-                .provider_origins();
+        let taken = crate::providers::registry::Registry::new(
+            providers.providers().to_vec(),
+            slot.as_ref()
+                .map(|a| crate::providers::extension::current_ext_providers(a.extensions()))
+                .unwrap_or_default(),
+            vec![],
+        )
+        .provider_origins();
         let prepared = store.prepare(server, original_name.as_deref(), &taken)?;
         let effect = prepared.effect;
         let saved = prepared.server.clone();

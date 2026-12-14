@@ -275,6 +275,7 @@ mod tests {
                     input: None,
                 }],
             }],
+            vec![],
             stored,
         )
     }
@@ -461,6 +462,7 @@ mod tests {
                 models: vec![],
                 ..x
             }],
+            vec![],
             vec![],
         );
         assert!(

@@ -20,6 +20,7 @@ use crate::app::{App, AppError, AppStatus, McpKeys};
 use crate::egress::origin_of;
 use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
+use crate::providers::extension::current_ext_providers;
 use crate::providers::fetch::{fetch_models, FetchedModels};
 use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding, builtin_owners, secret_name, BUILTINS};
@@ -81,7 +82,11 @@ impl App {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
-        let reg = self.registry(&CustomStore::open(&self.config_dir())?, &keys)?;
+        let reg = self.registry(
+            slot.as_ref(),
+            &CustomStore::open(&self.config_dir())?,
+            &keys,
+        )?;
         // The running agent's model list, the one `App::models` filters; none while stopped.
         let mut counts = HashMap::<String, u32>::new();
         if let Some(agent) = slot.as_ref() {
@@ -214,7 +219,11 @@ impl App {
             let (store, key_write) = self.save_custom(&keys, input, original, key)?;
             self.apply(slot.as_ref(), &store, &keys).await?;
             key_write?;
-            slot.is_none() && !self.registry(&store, &keys)?.usable().is_empty()
+            slot.is_none()
+                && !self
+                    .registry(slot.as_ref(), &store, &keys)?
+                    .usable()
+                    .is_empty()
         };
         if boot {
             self.boot_locked().await;
@@ -240,7 +249,7 @@ impl App {
             let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
             let store = CustomStore::open(&self.config_dir())?;
             let provider = store.get(name).cloned().ok_or_else(|| no_provider(name))?;
-            let reg = self.registry(&store, &keys)?;
+            let reg = self.registry(Some(agent), &store, &keys)?;
             let placeholder = (provider.key && reg.has_usable_credential(&provider.id()))
                 .then(|| provider.binding().placeholder());
             (agent.private_fetch().await?, provider, placeholder)
@@ -340,9 +349,22 @@ impl App {
         removed
     }
 
-    /// The registry of `store` and the credentials in `keys`.
-    fn registry(&self, store: &CustomStore, keys: &McpKeys<'_>) -> Result<Registry, AppError> {
-        Ok(Registry::new(store.providers().to_vec(), keys.list()?))
+    /// The registry of `store`, the extension providers of the running `agent` (none while
+    /// stopped) and the credentials in `keys`.
+    fn registry(
+        &self,
+        agent: Option<&Agent>,
+        store: &CustomStore,
+        keys: &McpKeys<'_>,
+    ) -> Result<Registry, AppError> {
+        let exts = agent
+            .map(|a| current_ext_providers(a.extensions()))
+            .unwrap_or_default();
+        Ok(Registry::new(
+            store.providers().to_vec(),
+            exts,
+            keys.list()?,
+        ))
     }
 
     /// Applies `store`'s providers and the keys stored now to a running `agent` (C4); nothing
@@ -354,7 +376,9 @@ impl App {
         keys: &McpKeys<'_>,
     ) -> Result<(), AppError> {
         if let Some(agent) = agent {
-            agent.apply_providers(&self.registry(store, keys)?).await?;
+            agent
+                .apply_providers(&self.registry(Some(agent), store, keys)?)
+                .await?;
         }
         Ok(())
     }

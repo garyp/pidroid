@@ -82,6 +82,7 @@ use crate::models::{check_choice, parse_models, read_default, store_default, Age
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::providers::custom::{CustomProvider, CustomStore};
+use crate::providers::extension::current_ext_providers;
 use crate::providers::registry::Registry;
 use crate::providers::{builtin, builtin_binding};
 use crate::resources::install_resources;
@@ -212,7 +213,11 @@ fn current_registry(settings: &Settings) -> Result<Registry, AgentError> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    Ok(Registry::new(customs, settings.secrets.list()?))
+    Ok(Registry::new(
+        customs,
+        current_ext_providers(&settings.extensions),
+        settings.secrets.list()?,
+    ))
 }
 
 /// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress, its
@@ -224,6 +229,8 @@ pub struct AgentSecrets<'a> {
     broker: &'a Broker,
     /// The saved custom providers the routes are built from ([`Agent::apply_providers`]).
     customs: &'a std::sync::RwLock<Vec<CustomProvider>>,
+    /// The installed extensions, whose providers' routes are built from their versions.
+    extensions: &'a ExtensionStore,
 }
 
 impl AgentSecrets<'_> {
@@ -306,7 +313,7 @@ impl AgentSecrets<'_> {
                         .clone();
                     match self.store.list() {
                         Ok(stored) => apply_registry(
-                            &Registry::new(customs, stored),
+                            &Registry::new(customs, current_ext_providers(self.extensions), stored),
                             self.routes,
                             self.broker,
                         ),
@@ -340,6 +347,7 @@ fn agent_secrets(settings: &Settings) -> AgentSecrets<'_> {
         routes: &settings.model_routes,
         broker: &settings.broker,
         customs: &settings.customs,
+        extensions: &settings.extensions,
     }
 }
 
@@ -1549,7 +1557,9 @@ impl Agent {
         let customs = CustomStore::open(&data_dir.config_dir())?
             .providers()
             .to_vec();
-        let registry = Registry::new(customs, stored);
+        // Built-ins and extensions are not known yet (the JS build and the store come after this
+        // check), so only a built-in or custom provider can let the agent start.
+        let registry = Registry::new(customs, Vec::new(), stored);
         if registry.usable().is_empty() {
             return Err(AgentError::MissingSecret);
         }
@@ -4019,7 +4029,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "ui_conversation".into(),
-        ui_conversation_fn(settings.ui_window.clone(), settings.customs.clone()),
+        ui_conversation_fn(
+            settings.ui_window.clone(),
+            settings.customs.clone(),
+            settings.extensions.clone(),
+        ),
     );
     host.insert(
         "ui_conversations".into(),
@@ -5062,20 +5076,24 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
 /// runtime's view of the selected conversation, parsed strictly and capped ([`UiPush::parse`]),
 /// published to [`Agent::ui_window`]. A push without `entries` keeps the previous push's
 /// `before` and `entries` when that push showed the same conversation. A refused push changes
-/// nothing. The model's provider gets its display name from Rust's providers (`customs` and the
-/// built-in table), never from the runtime.
+/// nothing. The model's provider gets its display name from Rust's providers (`customs`, the
+/// extension providers and the built-in table), never from the runtime.
 fn ui_conversation_fn(
     window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
     customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
+    extensions: Arc<ExtensionStore>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let window = window.clone();
         let customs = customs.clone();
+        let extensions = extensions.clone();
         async move {
             let mut push = UiPush::parse(&json)?;
             if let Some(agent) = push.live.agent.as_mut() {
                 let customs = customs.read().unwrap_or_else(|e| e.into_inner()).clone();
-                agent.provider_name = Registry::new(customs, Vec::new()).name(&agent.provider);
+                agent.provider_name =
+                    Registry::new(customs, current_ext_providers(&extensions), Vec::new())
+                        .name(&agent.provider);
             }
             window.send_modify(|last| {
                 // A live-only push keeps the window of the push before it, so a window not yet

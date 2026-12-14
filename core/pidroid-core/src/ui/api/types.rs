@@ -771,6 +771,8 @@ impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
             S::NoModels => Self::NoModels,
             S::SignedIn => Self::SignedIn,
             S::Expired => Self::Expired,
+            // Settings has no status of its own for it.
+            S::ExtensionOff => Self::NoKey,
         }
     }
 }

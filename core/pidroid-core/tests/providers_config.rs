@@ -153,7 +153,11 @@ fn registry_of(dir: &Path) -> Registry {
     let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
     let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir), policy);
     let customs = CustomStore::open(&dd.config_dir()).unwrap();
-    Registry::new(customs.providers().to_vec(), secrets.list().unwrap())
+    Registry::new(
+        customs.providers().to_vec(),
+        Vec::new(),
+        secrets.list().unwrap(),
+    )
 }
 
 fn mcp_input(name: &str, url: &str) -> UiMcpServerInput {
@@ -1215,7 +1219,7 @@ fn registry_with(binding: SecretBinding, credential: Credential) -> Registry {
     let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
     let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy);
     secrets.put_credential(binding, credential).unwrap();
-    Registry::new(Vec::new(), secrets.list().unwrap())
+    Registry::new(Vec::new(), Vec::new(), secrets.list().unwrap())
 }
 
 fn chatgpt_tokens(refresh: &str) -> Credential {

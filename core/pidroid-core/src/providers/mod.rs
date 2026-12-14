@@ -16,6 +16,7 @@ pub mod builtin;
 #[rustfmt::skip]
 mod builtin_table;
 pub mod custom;
+pub mod extension;
 pub mod fetch;
 pub mod oauth;
 pub mod registry;
