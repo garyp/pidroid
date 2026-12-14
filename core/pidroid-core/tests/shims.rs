@@ -452,6 +452,67 @@ async fn pipe_through_a_compression_stream_and_empty_input() {
     assert_eq!(v, json!({"gz": true, "emptyDeflate": true}));
 }
 
+#[tokio::test]
+async fn decompression_stream_refuses_a_bomb() {
+    // 20 MiB of zeros packs to a few KB and unpacks past the per-call output limit.
+    let body = format!(
+        r#"{STREAM_HELPERS}
+        const whole = async (bytes, ts) => {{
+            const w = ts.writable.getWriter();
+            const done = w.write(bytes).then(() => w.close());
+            const out = new Uint8Array(await new Response(ts.readable).arrayBuffer());
+            await done;
+            return out;
+        }};
+        const packed = await whole(new Uint8Array(20 * 1024 * 1024), new CompressionStream("deflate"));
+        let name = "ok";
+        try {{ await whole(packed, new DecompressionStream("deflate")); }} catch (e) {{ name = e.name; }}
+        // The runtime still works and the failed stream freed its slot.
+        const again = await pipe(new TextEncoder().encode("hi"), new CompressionStream("gzip"));
+        return {{ small: packed.length < 100000, name, again: again.length > 0 }};"#
+    );
+    assert_eq!(
+        run(&body).await,
+        json!({"small": true, "name": "TypeError", "again": true})
+    );
+}
+
+#[tokio::test]
+async fn compression_stream_slots_are_capped_and_freed() {
+    let v = run(r#"const open = async (fmt = "deflate") => {
+                       const cs = new CompressionStream(fmt);
+                       const w = cs.writable.getWriter();
+                       await w.write(new Uint8Array([1, 2, 3]));
+                       return { cs, w };
+                   };
+                   const err = async (f) => { try { await f(); return "ok"; } catch (e) { return e.name; } };
+                   const held = [];
+                   for (let i = 0; i < 64; i++) held.push(await open());
+                   const full = await err(() => open());
+                   // An unused stream takes no slot.
+                   const unused = new CompressionStream("gzip");
+                   const stillFull = await err(() => open());
+                   // Closing frees a slot.
+                   const a = held.pop();
+                   await a.w.close();
+                   const afterClose = await err(() => open().then((h) => held.push(h)));
+                   // Cancelling the readable side frees a slot.
+                   const b = held.pop();
+                   await b.cs.readable.cancel("done");
+                   const afterCancel = await err(() => open().then((h) => held.push(h)));
+                   // Aborting the writable side frees a slot.
+                   const c = held.pop();
+                   await c.w.abort("stop");
+                   const afterAbort = await err(() => open().then((h) => held.push(h)));
+                   return { full, stillFull, afterClose, afterCancel, afterAbort, unused: unused instanceof CompressionStream };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"full": "TypeError", "stillFull": "TypeError", "afterClose": "ok", "afterCancel": "ok",
+               "afterAbort": "ok", "unused": true})
+    );
+}
+
 // ---- clone, misc ----
 
 #[tokio::test]

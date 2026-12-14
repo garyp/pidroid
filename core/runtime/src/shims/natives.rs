@@ -102,6 +102,38 @@ fn sha<'js>(
     TypedArray::new_copy(ctx, digest)
 }
 
+/// The most output one `zFeed` or `zEnd` call may produce. The codec writes into Rust memory that
+/// QuickJS's heap cap does not see, and deflate expands about 1000:1, so the output is bounded here.
+const ZLIB_CALL_OUTPUT_MAX: usize = 16 * 1024 * 1024;
+/// The most output one stream may produce over its life.
+const ZLIB_STREAM_OUTPUT_MAX: usize = 64 * 1024 * 1024;
+/// The most streams one runtime may have open at once.
+const ZLIB_LIVE_MAX: usize = 64;
+
+/// The output of a codec: a buffer that refuses to grow past the per-call or per-stream limit, so a
+/// decoder stops expanding instead of allocating.
+#[derive(Default)]
+struct BoundedSink {
+    buf: Vec<u8>,
+    total: usize,
+}
+
+impl std::io::Write for BoundedSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() + data.len() > ZLIB_CALL_OUTPUT_MAX
+            || self.total + data.len() > ZLIB_STREAM_OUTPUT_MAX
+        {
+            return Err(std::io::Error::other("output exceeds the size limit"));
+        }
+        self.buf.extend_from_slice(data);
+        self.total += data.len();
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// An incremental compressor or decompressor of one stream format.
 trait Codec: Send {
     /// Feeds `input` and returns the output produced so far.
@@ -115,21 +147,21 @@ macro_rules! codec {
         impl Codec for $ty {
             fn feed(&mut self, input: &[u8]) -> std::io::Result<Vec<u8>> {
                 std::io::Write::write_all(self, input)?;
-                Ok(std::mem::take(self.get_mut()))
+                Ok(std::mem::take(&mut self.get_mut().buf))
             }
             fn end(self: Box<Self>) -> std::io::Result<Vec<u8>> {
-                (*self).finish()
+                Ok((*self).finish()?.buf)
             }
         }
     )*};
 }
 codec!(
-    flate2::write::ZlibEncoder<Vec<u8>>,
-    flate2::write::DeflateEncoder<Vec<u8>>,
-    flate2::write::GzEncoder<Vec<u8>>,
-    flate2::write::ZlibDecoder<Vec<u8>>,
-    flate2::write::DeflateDecoder<Vec<u8>>,
-    flate2::write::GzDecoder<Vec<u8>>
+    flate2::write::ZlibEncoder<BoundedSink>,
+    flate2::write::DeflateEncoder<BoundedSink>,
+    flate2::write::GzEncoder<BoundedSink>,
+    flate2::write::ZlibDecoder<BoundedSink>,
+    flate2::write::DeflateDecoder<BoundedSink>,
+    flate2::write::GzDecoder<BoundedSink>
 );
 
 #[derive(Default)]
@@ -141,7 +173,8 @@ struct Codecs {
 /// `zNew(format, compress)` starts a stream and returns its id (`format` is a CompressionStream
 /// format; an unknown one throws `TypeError`); `zFeed(id, chunk)` returns the output for `chunk`;
 /// `zEnd(id)` returns the rest and releases the stream; `zFree(id)` releases it unfinished. A
-/// corrupt, truncated or over-long input throws `TypeError`, which releases the stream.
+/// corrupt, truncated, over-long or over-expanding input throws `TypeError`, which releases the
+/// stream; at most `ZLIB_LIVE_MAX` streams are open at once.
 fn install_zlib<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
     use flate2::write::{
         DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
@@ -155,16 +188,21 @@ fn install_zlib<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
             ctx.clone(),
             move |ctx: Ctx<'js>, format: String, compress: bool| -> rquickjs::Result<u64> {
                 let codec: Box<dyn Codec> = match (format.as_str(), compress) {
-                    ("deflate", true) => {
-                        Box::new(ZlibEncoder::new(Vec::new(), Compression::default()))
-                    }
-                    ("deflate-raw", true) => {
-                        Box::new(DeflateEncoder::new(Vec::new(), Compression::default()))
-                    }
-                    ("gzip", true) => Box::new(GzEncoder::new(Vec::new(), Compression::default())),
-                    ("deflate", false) => Box::new(ZlibDecoder::new(Vec::new())),
-                    ("deflate-raw", false) => Box::new(DeflateDecoder::new(Vec::new())),
-                    ("gzip", false) => Box::new(GzDecoder::new(Vec::new())),
+                    ("deflate", true) => Box::new(ZlibEncoder::new(
+                        BoundedSink::default(),
+                        Compression::default(),
+                    )),
+                    ("deflate-raw", true) => Box::new(DeflateEncoder::new(
+                        BoundedSink::default(),
+                        Compression::default(),
+                    )),
+                    ("gzip", true) => Box::new(GzEncoder::new(
+                        BoundedSink::default(),
+                        Compression::default(),
+                    )),
+                    ("deflate", false) => Box::new(ZlibDecoder::new(BoundedSink::default())),
+                    ("deflate-raw", false) => Box::new(DeflateDecoder::new(BoundedSink::default())),
+                    ("gzip", false) => Box::new(GzDecoder::new(BoundedSink::default())),
                     _ => {
                         return Err(Exception::throw_type(
                             &ctx,
@@ -173,6 +211,12 @@ fn install_zlib<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
                     }
                 };
                 let mut c = c.lock().unwrap();
+                if c.live.len() >= ZLIB_LIVE_MAX {
+                    return Err(Exception::throw_type(
+                        &ctx,
+                        "too many open compression streams",
+                    ));
+                }
                 c.next += 1;
                 let id = c.next;
                 c.live.insert(id, codec);

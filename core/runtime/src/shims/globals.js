@@ -1084,6 +1084,9 @@
         start(c) {
           out = c;
         },
+        cancel: (reason) => {
+          transformer.cancel?.(reason);
+        },
       });
       this.#writable = new WritableStream({
         start: () => transformer.start?.(out),
@@ -1124,24 +1127,40 @@
 
   // ---- CompressionStream, DecompressionStream (deflate, deflate-raw, gzip; the codec runs in Rust) ----
 
+  const codecFormats = new Set(["deflate", "deflate-raw", "gzip"]);
   const codecStream = (name, compress) => {
     const cls = class extends TransformStream {
       constructor(format) {
-        const id = N.zNew(String(format), compress);
+        format = String(format);
+        if (!codecFormats.has(format)) throw new TypeError(`${name}: unsupported format "${format}"`);
+        // The native codec exists only between the first chunk (or the end) and the end, an
+        // error, an abort or a cancel of the readable side.
+        let id = null;
+        const native = () => (id ??= N.zNew(format, compress));
+        const release = () => {
+          if (id !== null) N.zFree(id);
+          id = null;
+        };
         super({
           transform(chunk, out) {
             const bytes = toBytes(chunk, `${name} chunk`);
             if (bytes.length === 0) return;
-            const piece = N.zFeed(id, bytes);
-            if (piece.length > 0) out.enqueue(piece);
+            try {
+              const piece = N.zFeed(native(), bytes);
+              if (piece.length > 0) out.enqueue(piece);
+            } catch (e) {
+              id = null;
+              throw e;
+            }
           },
           flush(out) {
-            const piece = N.zEnd(id);
+            const done = native();
+            id = null;
+            const piece = N.zEnd(done);
             if (piece.length > 0) out.enqueue(piece);
           },
-          abort() {
-            N.zFree(id);
-          },
+          abort: release,
+          cancel: release,
         });
       }
     };
