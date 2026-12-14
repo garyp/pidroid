@@ -469,7 +469,10 @@ mod tests {
         let d = decl("ext-a", true, &[ORIGIN]);
         let read = || vec![(d.binding().unwrap(), "test-key".to_owned())];
         let names = |reg: &Registry| -> Vec<String> {
-            reg.live_bindings(read()).into_iter().map(|(b, _)| b.name).collect()
+            reg.live_bindings(read())
+                .into_iter()
+                .map(|(b, _)| b.name)
+                .collect()
         };
         let on = Registry::new(vec![], vec![ext(d.clone(), true)], vec![stored(&d)]);
         assert_eq!(names(&on), ["provider-ext-a"]);

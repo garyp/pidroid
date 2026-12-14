@@ -236,11 +236,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .map(|d| clean(&d.chars().take(MAX_DESCRIPTION_CHARS).collect::<String>())),
         digest12: hex(&snap.digest())[..12].to_string(),
         capabilities: capability_changes(&old_caps, &m.capabilities),
-        providers: provider_entries(
-            &old_providers,
-            previous_version.as_deref(),
-            &m.providers,
-        ),
+        providers: provider_entries(&old_providers, previous_version.as_deref(), &m.providers),
         files: snap
             .files
             .iter()
@@ -258,9 +254,21 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
     })
 }
 
-/// The host of `origin` (`https://api.example.com:8443` is `api.example.com:8443`), cleaned.
-fn host_of(origin: &str) -> String {
-    clean(origin.split_once("://").map_or(origin, |(_, h)| h))
+/// `origin` as the card shows it, cleaned: the host (`https://api.example.com:8443` is
+/// `api.example.com:8443`), with `http://` kept for a plain-http origin and ` (local network)`
+/// after an origin allowed to reach the local network.
+fn host_of(origin: &str, local_network: bool) -> String {
+    let (scheme, host) = origin.split_once("://").unwrap_or(("https", origin));
+    let host = if scheme == "http" {
+        format!("http://{host}")
+    } else {
+        host.to_owned()
+    };
+    if local_network {
+        clean(&format!("{host} (local network)"))
+    } else {
+        clean(&host)
+    }
 }
 
 /// The card entries of the providers `new` declares and `old` (the active version, `previous`)
@@ -289,14 +297,27 @@ pub(crate) fn provider_entries(
         let key_origins: Vec<String> = d
             .key
             .iter()
-            .flat_map(|k| k.origins.iter().map(|o| host_of(o)))
+            .flat_map(|k| {
+                k.origins.iter().map(|o| {
+                    let local = d.origins.iter().any(|x| x.origin == *o && x.local_network);
+                    host_of(o, local)
+                })
+            })
             .collect();
         let reach: Vec<String> = d
             .origins
             .iter()
             .map(|o| match &o.methods {
-                Some(m) => format!("{} ({})", host_of(&o.origin), m.join(", ")),
-                None => host_of(&o.origin),
+                Some(m) => {
+                    let host = host_of(&o.origin, false);
+                    let local = if o.local_network {
+                        " (local network)"
+                    } else {
+                        ""
+                    };
+                    format!("{host} ({}){local}", m.join(", "))
+                }
+                None => host_of(&o.origin, o.local_network),
             })
             .collect();
         let mut lines = vec![match change {
@@ -334,7 +355,11 @@ pub(crate) fn provider_entries(
         .map(|d| match old.iter().find(|o| o.id == d.id) {
             None => entry(d, Change::Added, None),
             Some(o) if o == d => entry(d, Change::Same, None),
-            Some(_) => entry(d, Change::Added, Some(previous.unwrap_or("the active version"))),
+            Some(_) => entry(
+                d,
+                Change::Added,
+                Some(previous.unwrap_or("the active version")),
+            ),
         })
         .collect();
     out.extend(dropped.into_iter().map(|d| entry(d, Change::Removed, None)));
@@ -785,7 +810,12 @@ mod tests {
         assert_eq!(lines[1], "- case 0: e0");
     }
 
-    fn decl(id: &str, name: &str, key_origin: Option<&str>, origins: &[(&str, Option<&[&str]>)]) -> ExtProviderDecl {
+    fn decl(
+        id: &str,
+        name: &str,
+        key_origin: Option<&str>,
+        origins: &[(&str, Option<&[&str]>)],
+    ) -> ExtProviderDecl {
         use crate::ext::{ExtKey, ExtOrigin};
         ExtProviderDecl {
             id: id.into(),
@@ -802,7 +832,7 @@ mod tests {
                     origin: (*o).into(),
                     path_prefix: None,
                     methods: m.map(|m| m.iter().map(|s| s.to_string()).collect()),
-                    local_network: false,
+                    local_network: o.starts_with("http://"),
                 })
                 .collect(),
         }
@@ -818,6 +848,7 @@ mod tests {
                 ("https://inference.tinfoil.sh", None),
                 ("https://kdsintf.amd.com", Some(&["GET"][..])),
                 ("https://x.example:8443", Some(&["GET", "HEAD"][..])),
+                ("http://192.168.1.5:11434", None),
             ],
         );
         let free = decl("ext-free", "Free", None, &[("https://free.example", None)]);
@@ -838,7 +869,8 @@ mod tests {
             [
                 "inference.tinfoil.sh",
                 "kdsintf.amd.com (GET)",
-                "x.example:8443 (GET, HEAD)"
+                "x.example:8443 (GET, HEAD)",
+                "http://192.168.1.5:11434 (local network)"
             ]
         );
         assert_eq!(
@@ -846,26 +878,59 @@ mod tests {
             [
                 "Adds a model provider: Tin\u{FFFD}foil",
                 "Your key for it is sent only to inference.tinfoil.sh.",
-                "It can reach without asking: inference.tinfoil.sh, kdsintf.amd.com (GET), x.example:8443 (GET, HEAD)."
+                "It can reach without asking: inference.tinfoil.sh, kdsintf.amd.com (GET), x.example:8443 (GET, HEAD), http://192.168.1.5:11434 (local network)."
             ]
         );
-        assert!(got.iter().all(|e| e.change == Change::Added && e.previous.is_none()));
+        assert!(got
+            .iter()
+            .all(|e| e.change == Change::Added && e.previous.is_none()));
+    }
+
+    #[test]
+    fn card_shows_local_network_key_origin() {
+        let d = decl(
+            "ext-lan",
+            "Lan",
+            Some("http://10.0.0.2:8080"),
+            &[("http://10.0.0.2:8080", None)],
+        );
+        let got = provider_entries(&[], None, &[d]);
+        assert_eq!(
+            got[0].lines[1],
+            "Your key for it is sent only to http://10.0.0.2:8080 (local network)."
+        );
     }
 
     #[test]
     fn card_marks_changed_provider() {
-        let old = decl("ext-a", "A", Some("https://a.example"), &[("https://a.example", None)]);
-        let moved = decl("ext-a", "A", Some("https://b.example"), &[("https://a.example", None), ("https://b.example", None)]);
+        let old = decl(
+            "ext-a",
+            "A",
+            Some("https://a.example"),
+            &[("https://a.example", None)],
+        );
+        let moved = decl(
+            "ext-a",
+            "A",
+            Some("https://b.example"),
+            &[("https://a.example", None), ("https://b.example", None)],
+        );
         let got = provider_entries(&[old.clone()], Some("1.0.0"), &[moved]);
         assert_eq!(got[0].previous.as_deref(), Some("1.0.0"));
         assert_eq!(got[0].lines[0], "Adds a model provider: A");
         assert_eq!(got[0].lines[1], "Changed from 1.0.0");
-        assert_eq!(got[0].lines[2], "Your key for it is sent only to b.example.");
+        assert_eq!(
+            got[0].lines[2],
+            "Your key for it is sent only to b.example."
+        );
         // Unchanged and dropped ones.
         let gone = decl("ext-z", "Z", None, &[("https://z.example", None)]);
         let got = provider_entries(&[old.clone(), gone], Some("1.0.0"), &[old]);
         assert_eq!(got.len(), 2);
-        assert_eq!((got[0].change, got[0].previous.clone()), (Change::Same, None));
+        assert_eq!(
+            (got[0].change, got[0].previous.clone()),
+            (Change::Same, None)
+        );
         assert_eq!(got[1].change, Change::Removed);
         assert_eq!(got[1].lines, ["Removes a model provider: Z"]);
     }

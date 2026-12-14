@@ -12,9 +12,9 @@
 use pidroid_bundle::Tree;
 
 use super::candidate::{CandidateReport, SmokeStep};
+use super::derived::Derived;
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
-use super::derived::Derived;
 use crate::ext::proposal::{
     clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
 };

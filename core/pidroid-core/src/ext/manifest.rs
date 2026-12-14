@@ -62,7 +62,13 @@ pub struct Manifest {
 }
 
 /// The keys `pidroid` may have.
-const PIDROID_KEYS: [&str; 5] = ["extensions", "test", "capabilities", "toolViews", "providers"];
+const PIDROID_KEYS: [&str; 5] = [
+    "extensions",
+    "test",
+    "capabilities",
+    "toolViews",
+    "providers",
+];
 
 /// Parses and checks `package.json`. The error starts with the field it is about
 /// (`version: …`, `pidroid.capabilities.fetch[0].mount: …`).

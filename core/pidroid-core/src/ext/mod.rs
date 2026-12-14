@@ -16,8 +16,8 @@ pub mod transpile;
 
 pub use loader::{api_stamp, prepare, ExtModules, KnownExtensions, Prepared};
 pub use manifest::{parse_manifest, Manifest};
-pub use providers::{parse_providers, ExtKey, ExtOrigin, ExtProviderDecl};
 pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
+pub use providers::{parse_providers, ExtKey, ExtOrigin, ExtProviderDecl};
 pub use skills::{extension_skills, ExtSkill, ExtSkills};
 pub use snapshot::{read_draft, read_installed, ReadError, Snapshot};
 pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};

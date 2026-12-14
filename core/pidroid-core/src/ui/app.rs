@@ -26,11 +26,11 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiProviderCard, UiConversation, UiConversationMeta,
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
     UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
-    UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep, UiSourceFile,
-    UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiOpenLink, UiProviderCard, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep,
+    UiSourceFile, UiSourceProposal, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::attachments;
 use crate::ui::conversation::{

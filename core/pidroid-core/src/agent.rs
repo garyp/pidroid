@@ -2339,7 +2339,12 @@ impl Agent {
     async fn reapply_providers(&self) {
         let applied = match current_registry(&self.settings) {
             Ok(reg) => self.apply_providers(&reg).await,
-            Err(e) => Err(e),
+            // The registry could not be read: egress is refreshed all the same, and fails closed
+            // on the same error, so a turned-off extension keeps no route or key.
+            Err(e) => {
+                let _ = agent_secrets(&self.settings).refresh();
+                Err(e)
+            }
         };
         if let Err(e) = applied {
             log::error!(target: "pidroid::agent", "applying providers after an extension change: {e}");
@@ -2352,7 +2357,12 @@ impl Agent {
     /// failure is logged and tried again next time.
     async fn sync_providers(&self) -> Result<(), AgentError> {
         let mut stale = self.settings.providers_stale.lock().await;
-        if *stale || self.settings.providers_dirty.load(std::sync::atomic::Ordering::SeqCst) {
+        if *stale
+            || self
+                .settings
+                .providers_dirty
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
             self.send_providers(&mut stale).await?;
         }
         Ok(())

@@ -278,9 +278,10 @@ fn origins(at: &str, v: Option<&Value>) -> Result<Vec<ExtOrigin>, String> {
             None => None,
             Some(m) => Some(methods(&format!("{at}.methods"), m)?),
         };
-        if out.iter().any(|o| {
-            o.origin == origin && o.path_prefix == path_prefix && o.methods == methods
-        }) {
+        if out
+            .iter()
+            .any(|o| o.origin == origin && o.path_prefix == path_prefix && o.methods == methods)
+        {
             return Err(format!("{at}: the same route is listed twice"));
         }
         out.push(ExtOrigin {
@@ -362,9 +363,7 @@ fn key(at: &str, v: &Value, origins: &[ExtOrigin]) -> Result<ExtKey, String> {
         if !declared.contains(o.as_str()) {
             return Err(format!("{at}: {o} is not one of the provider's origins"));
         }
-        if o.starts_with("http://")
-            && !origins.iter().any(|d| d.origin == o && d.local_network)
-        {
+        if o.starts_with("http://") && !origins.iter().any(|d| d.origin == o && d.local_network) {
             return Err(format!(
                 "{at}: {o} is plain http, which needs \"localNetwork\": true on its origin"
             ));
@@ -476,7 +475,9 @@ mod tests {
     #[test]
     fn absent_providers_is_an_empty_object() {
         assert!(parse_providers(&json!({})).unwrap().is_empty());
-        assert!(parse_providers(&json!([])).unwrap_err().starts_with("pidroid.providers:"));
+        assert!(parse_providers(&json!([]))
+            .unwrap_err()
+            .starts_with("pidroid.providers:"));
     }
 
     #[test]
@@ -509,7 +510,8 @@ mod tests {
             "ext-under_score".to_owned(),
             format!("ext-{}", "a".repeat(33)),
         ] {
-            let v = json!({id.clone(): {"name": "T", "origins": [{"origin": "https://a.example"}]}});
+            let v =
+                json!({id.clone(): {"name": "T", "origins": [{"origin": "https://a.example"}]}});
             let e = parse_providers(&v).unwrap_err();
             assert!(e.starts_with(&format!("pidroid.providers.{id}:")), "{e}");
         }
@@ -530,7 +532,12 @@ mod tests {
 
     #[test]
     fn name_length_1_to_40() {
-        for name in ["".to_owned(), "n".repeat(41), "bad\nname".into(), " padded".into()] {
+        for name in [
+            "".to_owned(),
+            "n".repeat(41),
+            "bad\nname".into(),
+            " padded".into(),
+        ] {
             let e = refused(|p| p["name"] = json!(name));
             assert!(e.starts_with("pidroid.providers.ext-tinfoil.name:"), "{e}");
         }
@@ -553,7 +560,10 @@ mod tests {
         let ok = accepted(|p| p["keyHint"] = json!("a\u{202e}b\nc"));
         assert_eq!(ok[0].key_hint.as_deref(), Some("a b c"));
         let e = refused(|p| p["keyHint"] = json!("h".repeat(121)));
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.keyHint:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-tinfoil.keyHint:"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -564,21 +574,34 @@ mod tests {
             "{e}"
         );
         let e = refused(|p| p["key"]["origins"] = json!([]));
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.key.origins:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-tinfoil.key.origins:"),
+            "{e}"
+        );
         let e = refused(|p| {
-            p["key"]["origins"] = json!(["https://inference.tinfoil.sh", "https://inference.tinfoil.sh"])
+            p["key"]["origins"] = json!([
+                "https://inference.tinfoil.sh",
+                "https://inference.tinfoil.sh"
+            ])
         });
         assert!(e.contains("listed twice"), "{e}");
     }
 
     #[test]
     fn key_header_not_a_preset() {
-        for (h, pre) in [("x-custom", ""), ("authorization", ""), ("x-api-key", "Bearer ")] {
+        for (h, pre) in [
+            ("x-custom", ""),
+            ("authorization", ""),
+            ("x-api-key", "Bearer "),
+        ] {
             let e = refused(|p| {
                 p["key"]["header"] = json!(h);
                 p["key"]["prefix"] = json!(pre);
             });
-            assert!(e.starts_with("pidroid.providers.ext-tinfoil.key.header:"), "{e}");
+            assert!(
+                e.starts_with("pidroid.providers.ext-tinfoil.key.header:"),
+                "{e}"
+            );
         }
         for (h, pre) in [("x-api-key", ""), ("x-goog-api-key", "")] {
             let ok = accepted(|p| {
@@ -592,14 +615,20 @@ mod tests {
     #[test]
     fn origins_empty_refused() {
         let e = refused(|p| p["origins"] = json!([]));
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.origins:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-tinfoil.origins:"),
+            "{e}"
+        );
     }
 
     #[test]
     fn http_origin_needs_local_network() {
         let v = json!({"ext-lan": {"name": "LAN", "origins": [{"origin": "http://192.168.1.2"}]}});
         let e = parse_providers(&v).unwrap_err();
-        assert!(e.starts_with("pidroid.providers.ext-lan.origins[0].origin:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-lan.origins[0].origin:"),
+            "{e}"
+        );
         // A key may not go to a plain-http origin that is not on the local network either.
         let v = json!({"ext-lan": {"name": "LAN",
             "key": {"origins": ["http://192.168.1.2"], "header": "x-api-key", "prefix": ""},
@@ -610,9 +639,15 @@ mod tests {
     #[test]
     fn unknown_field_refused() {
         let e = refused(|p| p["colour"] = json!("red"));
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.colour:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-tinfoil.colour:"),
+            "{e}"
+        );
         let e = refused(|p| p["key"]["slot"] = json!(1));
-        assert!(e.starts_with("pidroid.providers.ext-tinfoil.key.slot:"), "{e}");
+        assert!(
+            e.starts_with("pidroid.providers.ext-tinfoil.key.slot:"),
+            "{e}"
+        );
         let e = refused(|p| p["origins"][0]["tls"] = json!(false));
         assert!(
             e.starts_with("pidroid.providers.ext-tinfoil.origins[0].tls:"),
@@ -658,7 +693,9 @@ mod tests {
         ] {
             let e = refused(|p| p["origins"][0][field] = value.clone());
             assert!(
-                e.starts_with(&format!("pidroid.providers.ext-tinfoil.origins[0].{field}:")),
+                e.starts_with(&format!(
+                    "pidroid.providers.ext-tinfoil.origins[0].{field}:"
+                )),
                 "{field}={value}: {e}"
             );
         }
@@ -667,7 +704,8 @@ mod tests {
     #[test]
     fn duplicate_route_refused() {
         let e = refused(|p| {
-            p["origins"] = json!([{"origin": "https://a.example"}, {"origin": "https://a.example"}]);
+            p["origins"] =
+                json!([{"origin": "https://a.example"}, {"origin": "https://a.example"}]);
             p.as_object_mut().unwrap().remove("key");
         });
         assert!(e.contains("origins[1]") && e.contains("twice"), "{e}");
