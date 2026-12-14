@@ -1,6 +1,6 @@
 ---
 id: pid-j3z4
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-14T12:32:26Z

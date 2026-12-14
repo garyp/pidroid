@@ -356,6 +356,102 @@ async fn crypto_subtle_digest_sha256() {
     );
 }
 
+#[tokio::test]
+async fn crypto_subtle_digest_sha1() {
+    let v = run(r#"const hex = async (d) => [...new Uint8Array(await crypto.subtle.digest(d, new TextEncoder().encode("abc")))]
+                       .map(b => b.toString(16).padStart(2, "0")).join("");
+                   return [await hex("SHA-1"), await hex({ name: "sha-1" })];"#)
+    .await;
+    let want = "a9993e364706816aba3e25717850c26c9cd0d89d";
+    assert_eq!(v, json!([want, want]));
+}
+
+// ---- CompressionStream, DecompressionStream ----
+
+/// JS helpers: `pipe(bytes, ts)` runs `bytes` through a transform stream in 3-byte chunks.
+const STREAM_HELPERS: &str = r#"
+    const pipe = async (bytes, ts) => {
+        const w = ts.writable.getWriter();
+        const done = (async () => { for (let i = 0; i < bytes.length; i += 3) await w.write(bytes.slice(i, i + 3)); await w.close(); })();
+        const out = new Uint8Array(await new Response(ts.readable).arrayBuffer());
+        await done;
+        return out;
+    };
+    const hex = (u) => [...u].map(b => b.toString(16).padStart(2, "0")).join("");
+"#;
+
+#[tokio::test]
+async fn compression_streams_round_trip() {
+    let body = format!(
+        r#"{STREAM_HELPERS}
+        const text = "hello hello hello hello ".repeat(500);
+        const input = new TextEncoder().encode(text);
+        const res = {{}};
+        for (const fmt of ["deflate", "deflate-raw", "gzip"]) {{
+            const packed = await pipe(input, new CompressionStream(fmt));
+            const back = await pipe(packed, new DecompressionStream(fmt));
+            res[fmt] = {{ smaller: packed.length < input.length / 4, same: new TextDecoder().decode(back) === text,
+                         head: fmt === "deflate-raw" ? "" : hex(packed.slice(0, 2)) }};
+        }}
+        return res;"#
+    );
+    let v = run(&body).await;
+    assert_eq!(
+        v,
+        json!({
+            "deflate": {"smaller": true, "same": true, "head": "789c"},
+            "deflate-raw": {"smaller": true, "same": true, "head": ""},
+            "gzip": {"smaller": true, "same": true, "head": "1f8b"},
+        })
+    );
+}
+
+#[tokio::test]
+async fn decompression_stream_known_zlib_vector() {
+    // zlib.compress(b"hello") at the default level.
+    let body = format!(
+        r#"{STREAM_HELPERS}
+        const z = Uint8Array.from([0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15]);
+        return new TextDecoder().decode(await pipe(z, new DecompressionStream("deflate")));"#
+    );
+    assert_eq!(run(&body).await, json!("hello"));
+}
+
+#[tokio::test]
+async fn decompression_stream_corrupt_input_errors() {
+    let body = format!(
+        r#"{STREAM_HELPERS}
+        const bad = async (bytes) => {{
+            try {{ await pipe(bytes, new DecompressionStream("deflate")); return "ok"; }}
+            catch (e) {{ return e.name; }}
+        }};
+        const z = Uint8Array.from([0x78, 0x9c, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x06, 0x2c, 0x02, 0x15]);
+        return [await bad(new Uint8Array([1, 2, 3, 4, 5])), await bad(z.slice(0, 8))];"#
+    );
+    assert_eq!(run(&body).await, json!(["TypeError", "TypeError"]));
+}
+
+#[tokio::test]
+async fn compression_stream_unknown_format_throws_type_error() {
+    let v = run(r#"const name = (f) => { try { f(); return "ok"; } catch (e) { return e.name; } };
+                   return [name(() => new CompressionStream("brotli")), name(() => new DecompressionStream("zstd")),
+                           name(() => new CompressionStream())];"#)
+    .await;
+    assert_eq!(v, json!(["TypeError", "TypeError", "TypeError"]));
+}
+
+#[tokio::test]
+async fn pipe_through_a_compression_stream_and_empty_input() {
+    let v = run(r#"const src = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("abc")); c.close(); } });
+                   const z = new Uint8Array(await new Response(src.pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+                   const empty = new CompressionStream("deflate");
+                   empty.writable.getWriter().close();
+                   const e = new Uint8Array(await new Response(empty.readable).arrayBuffer());
+                   return { gz: z.length > 10 && z[0] === 0x1f, emptyDeflate: e.length > 0 };"#)
+    .await;
+    assert_eq!(v, json!({"gz": true, "emptyDeflate": true}));
+}
+
 // ---- clone, misc ----
 
 #[tokio::test]

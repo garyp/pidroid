@@ -45,6 +45,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     )?;
     n.set("randomFill", Function::new(ctx.clone(), random_fill)?)?;
     n.set("sha", Function::new(ctx.clone(), sha)?)?;
+    install_zlib(ctx, &n)?;
     n.set("log", Function::new(ctx.clone(), log_line)?)?;
     install_utf8(ctx, &n)?;
     install_timers(ctx, &n)?;
@@ -87,6 +88,7 @@ fn sha<'js>(
 ) -> rquickjs::Result<TypedArray<'js, u8>> {
     let data = bytes_arg(&ctx, &data)?;
     let digest = match alg.as_str() {
+        "SHA-1" => sha1::Sha1::digest(&data).to_vec(),
         "SHA-256" => sha2::Sha256::digest(&data).to_vec(),
         "SHA-384" => sha2::Sha384::digest(&data).to_vec(),
         "SHA-512" => sha2::Sha512::digest(&data).to_vec(),
@@ -98,6 +100,140 @@ fn sha<'js>(
         }
     };
     TypedArray::new_copy(ctx, digest)
+}
+
+/// An incremental compressor or decompressor of one stream format.
+trait Codec: Send {
+    /// Feeds `input` and returns the output produced so far.
+    fn feed(&mut self, input: &[u8]) -> std::io::Result<Vec<u8>>;
+    /// Ends the stream and returns the remaining output; a truncated compressed input is an error.
+    fn end(self: Box<Self>) -> std::io::Result<Vec<u8>>;
+}
+
+macro_rules! codec {
+    ($($ty:ty),*) => {$(
+        impl Codec for $ty {
+            fn feed(&mut self, input: &[u8]) -> std::io::Result<Vec<u8>> {
+                std::io::Write::write_all(self, input)?;
+                Ok(std::mem::take(self.get_mut()))
+            }
+            fn end(self: Box<Self>) -> std::io::Result<Vec<u8>> {
+                (*self).finish()
+            }
+        }
+    )*};
+}
+codec!(
+    flate2::write::ZlibEncoder<Vec<u8>>,
+    flate2::write::DeflateEncoder<Vec<u8>>,
+    flate2::write::GzEncoder<Vec<u8>>,
+    flate2::write::ZlibDecoder<Vec<u8>>,
+    flate2::write::DeflateDecoder<Vec<u8>>,
+    flate2::write::GzDecoder<Vec<u8>>
+);
+
+#[derive(Default)]
+struct Codecs {
+    next: u64,
+    live: HashMap<u64, Box<dyn Codec>>,
+}
+
+/// `zNew(format, compress)` starts a stream and returns its id (`format` is a CompressionStream
+/// format; an unknown one throws `TypeError`); `zFeed(id, chunk)` returns the output for `chunk`;
+/// `zEnd(id)` returns the rest and releases the stream; `zFree(id)` releases it unfinished. A
+/// corrupt, truncated or over-long input throws `TypeError`, which releases the stream.
+fn install_zlib<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
+    use flate2::write::{
+        DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
+    };
+    use flate2::Compression;
+    let codecs = Arc::new(Mutex::new(Codecs::default()));
+    let c = codecs.clone();
+    n.set(
+        "zNew",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, format: String, compress: bool| -> rquickjs::Result<u64> {
+                let codec: Box<dyn Codec> = match (format.as_str(), compress) {
+                    ("deflate", true) => {
+                        Box::new(ZlibEncoder::new(Vec::new(), Compression::default()))
+                    }
+                    ("deflate-raw", true) => {
+                        Box::new(DeflateEncoder::new(Vec::new(), Compression::default()))
+                    }
+                    ("gzip", true) => Box::new(GzEncoder::new(Vec::new(), Compression::default())),
+                    ("deflate", false) => Box::new(ZlibDecoder::new(Vec::new())),
+                    ("deflate-raw", false) => Box::new(DeflateDecoder::new(Vec::new())),
+                    ("gzip", false) => Box::new(GzDecoder::new(Vec::new())),
+                    _ => {
+                        return Err(Exception::throw_type(
+                            &ctx,
+                            &format!("unsupported compression format: {format}"),
+                        ))
+                    }
+                };
+                let mut c = c.lock().unwrap();
+                c.next += 1;
+                let id = c.next;
+                c.live.insert(id, codec);
+                Ok(id)
+            },
+        )?,
+    )?;
+    let c = codecs.clone();
+    n.set(
+        "zFeed",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  id: u64,
+                  chunk: TypedArray<'js, u8>|
+                  -> rquickjs::Result<TypedArray<'js, u8>> {
+                let chunk = bytes_arg(&ctx, &chunk)?;
+                let mut c = c.lock().unwrap();
+                let codec = c
+                    .live
+                    .get_mut(&id)
+                    .ok_or_else(|| Exception::throw_type(&ctx, "unknown compression stream"))?;
+                match codec.feed(&chunk) {
+                    Ok(out) => TypedArray::new_copy(ctx, out),
+                    Err(e) => {
+                        c.live.remove(&id);
+                        Err(Exception::throw_type(
+                            &ctx,
+                            &format!("compression stream: {e}"),
+                        ))
+                    }
+                }
+            },
+        )?,
+    )?;
+    let c = codecs.clone();
+    n.set(
+        "zEnd",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, id: u64| -> rquickjs::Result<TypedArray<'js, u8>> {
+                let codec = c
+                    .lock()
+                    .unwrap()
+                    .live
+                    .remove(&id)
+                    .ok_or_else(|| Exception::throw_type(&ctx, "unknown compression stream"))?;
+                let out = codec.end().map_err(|e| {
+                    Exception::throw_type(&ctx, &format!("compression stream: {e}"))
+                })?;
+                TypedArray::new_copy(ctx, out)
+            },
+        )?,
+    )?;
+    n.set(
+        "zFree",
+        Function::new(ctx.clone(), move |id: u64| {
+            codecs.lock().unwrap().live.remove(&id);
+        })?,
+    )?;
+    Ok(())
 }
 
 fn log_line(level: String, msg: String) {
