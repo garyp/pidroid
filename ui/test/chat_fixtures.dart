@@ -385,7 +385,7 @@ UiChatAgent chatAgent({
   contextWindow: contextWindow,
 );
 
-/// A source-change card (Phase 7 Task 13) with three files, a diff and passed smoke steps.
+/// A source-change card with three files, a diff and passed smoke steps.
 UiSourceProposal sourceProposal({
   String id = 'src_1',
   String description = 'Greets the user by name in the first reply.',

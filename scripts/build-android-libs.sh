@@ -43,7 +43,7 @@ if [ -z "${PIDROID_JS_BUILT:-}" ]; then
   npm run build:conformance
 fi
 
-# The prefilled cache (Phase 7 Task 9): the same loading path as the phone's, run here on the host (Rolldown and QuickJS in
+# The prefilled cache: the same loading path as the phone's, run here on the host (Rolldown and QuickJS in
 # this process), written to runtime-js/dist/base-cache, which pidroid-core's build.rs packs into base.tar.gz. Before any
 # Android cargo step, so the core's build embeds it; the host binary is never packaged. The output is left untouched when
 # nothing changed, so a rebuild with no JS change does not rebuild the core.

@@ -207,7 +207,7 @@ object SelfTest {
         UPDATE_SEED to listOf("update_seed" to ::updateSeed),
         UPDATE_CHECK to listOf("update_check" to ::updateCheck),
         PERF to listOf(
-            // Phase 7: PiDroid's JS is built on the phone. `boot_cold` boots 5 fresh data dirs (each
+            // PiDroid's JS is built on the phone. `boot_cold` boots 5 fresh data dirs (each
             // bundles and compiles first); `boot_cached` boots from a dir whose bytecode cache is full.
             "boot_cold" to { ctx -> bootTimes(ctx, cached = false) },
             "boot_cached" to { ctx -> bootTimes(ctx, cached = true) },

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The base archive (`base.tar.gz`) inside libpidroid_core.so (Phase 7 Task 9): PiDroid's JS as source, with the
+// The base archive (`base.tar.gz`) inside libpidroid_core.so: PiDroid's JS as source, with the
 // prefilled bytecode cache in `base-cache/`. `core/pidroid-core/build.rs` packs it and `include_bytes!` embeds it, so
 // there is no such file in the APK: it is a gzip stream inside the library, which this script finds.
 //

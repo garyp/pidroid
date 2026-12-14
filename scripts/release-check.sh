@@ -31,17 +31,17 @@
 #     html2text, an image decoder, oxc, codemode's VM, rquickjs or the Anytype test pin, or holds
 #     `pidroid-test-client`, or `Sign in with ChatGPT` or `dynamic_agent_client` while
 #     `PIDROID_OPENAI_SIWC_CLIENT_ID` is unset or empty;
-#   - libpidroid_core.so, release or control, holds Rolldown or the bundle build's code (Phase 7: the
+#   - libpidroid_core.so, release or control, holds Rolldown or the bundle build's code (the
 #     JS build runs only in the converter's library, which is where the check finds Rolldown, the
 #     positive control), or the APK packages a library besides the four and Flutter's (cargo-ndk
 #     also writes `liboxc_sourcemap-*.so`, a cdylib of Rolldown's dependencies);
 #   - libpidroid_core.so holds no base archive (`base.tar.gz`, embedded in the library: PiDroid's JS as source) or
-#     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache, Phase 7 Task 9), or
+#     one without a `base-cache/` entry built from its own tree (the prefilled bytecode cache), or
 #     the APK packages a precompiled `agent.qbc` or `chunks/*.qbc` anywhere (the only bytecode is the archive's
 #     own `base-cache/`; the control APK's archive is the positive control);
-#   - libpidroid_core.so holds a journey test hook of Phase 7 (the debug ops `sourceLoopInstall` and `sourceRestartAgent`,
+#   - libpidroid_core.so holds a journey test hook (the debug ops `sourceLoopInstall` and `sourceRestartAgent`,
 #     which install the one looping source change that skips the smoke gate, and the marker of the code it installs), where
-#     the debug core, the control, must have all three (Phase 7 Task 20);
+#     the debug core, the control, must have all three;
 #   - libpidroid_codemode.so or libpidroid_runtime.so holds pidroid-core, or the runtime's
 #     library has the hostile test modes;
 #   - it is signed with an Android debug certificate or v1's public keystore, with JAR (v1)
@@ -156,7 +156,7 @@ check_certificate() {
   fi
 }
 
-# Rolldown (the JS build, Phase 7) lives only in the converter's library: the core, release or control,
+# Rolldown (the JS build) lives only in the converter's library: the core, release or control,
 # holds neither Rolldown's crates nor pidroid-bundle's build modules, whatever cargo unified the
 # `build` feature into (a package that builds with pidroid-convert in its graph sees it on). Reads the
 # crates' strings (panic locations, registry paths) and, where symbols are kept, llvm-nm. The positive
@@ -200,7 +200,7 @@ check_base_archive() {
 }
 # The APK packages no precompiled bundle: no `agent.qbc`, no `chunks/*.qbc`, no `.qbc` file at all (the cache entry's
 # bytecode is inside the archive, inside the library).
-# check_journey_hooks <core.so> <control-core.so> (Phase 7 Task 20): the journey `looping_edit_watchdog`'s hook, which skips the
+# check_journey_hooks <core.so> <control-core.so>: the journey `looping_edit_watchdog`'s hook, which skips the
 # smoke gate for one fixed looping change, is a debug op of the test-hooks core, so only the debug core may hold its name, the
 # name of the op that restarts the agent for it, and the marker of the code it installs. Positive control: the debug core.
 check_journey_hooks() {

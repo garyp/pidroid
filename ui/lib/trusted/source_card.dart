@@ -13,7 +13,7 @@ import 'arming.dart';
 import 'extension_card.dart';
 import 'trusted_frame.dart';
 
-/// The approval card of a change to PiDroid's own source (Phase 7 Task 13), drawn in a
+/// The approval card of a change to PiDroid's own source, drawn in a
 /// [TrustedFrame]. Rust built every field from the staged proposal and its passed build and
 /// smoke tests; a change that failed either never gets a card. The agent's description, the
 /// file paths and the diff are shown as untrusted plain text: no Markdown, no links, in an

@@ -7,8 +7,8 @@
 # A committed RELEASE_CERT_SHA256 is tested on a copy of release-check.sh in a temp dir with the
 # constant filled in; the repository's copy is never changed. The keys live in that temp dir, which
 # is removed on exit. Needs ANDROID_HOME, ANDROID_NDK_HOME (llvm-nm, for the Rolldown cases), keytool and zip.
-# It also tests the two Rolldown steps (Phase 7 Task 5) and the base-archive and loose-bytecode steps (Phase 7 Task 9)
-# on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step (Phase 7 Task 20) is
+# It also tests the two Rolldown steps and the base-archive and loose-bytecode steps
+# on small stand-in libraries and APKs. Needs node and tar for the latter. The journey-hook step is
 # tested on stand-in libraries too.
 set -euo pipefail
 
@@ -93,7 +93,7 @@ case_ "signed, set differs from committed" fail "differs from the committed" "$F
 case_ "signed, nothing committed or set" pass "NOTE: no release fingerprint" - "$PLAIN" "$T/signed-a.apk"
 case_ "signed with an Android Debug certificate" fail "Android debug certificate" - "$PLAIN" "$T/signed-debug.apk"
 
-# --- Rolldown only in the converter's library; no stray cdylib in the APK (Phase 7 Task 5) ---
+# --- Rolldown only in the converter's library; no stray cdylib in the APK ---
 # Stand-in libraries: the checks read the crates' strings (and symbols where there are some), so a
 # file holding a registry path stands for a library that links that crate.
 mkdir "$T/rd"
@@ -145,7 +145,7 @@ stray_case() { # name, pass|fail, pattern, apk
 stray_case "libraries: ours and Flutter's only" pass "stray-library check passed" "$T/libs-ok.apk"
 stray_case "libraries: liboxc_sourcemap packaged" fail "liboxc_sourcemap-0123456789abcdef.so" "$T/libs-stray.apk"
 
-# --- the base archive in the core library, and no loose bytecode (Phase 7 Task 9) ---
+# --- the base archive in the core library, and no loose bytecode ---
 # Stand-in libraries: junk, a gzip tar as the real build writes (manifest.json, build-config.json, src/, and
 # base-cache/<key>/ when prefilled), junk. The key's tree hash is the files' own unless the variant says otherwise.
 mkdir "$T/ba"
@@ -233,7 +233,7 @@ loose_case "bytecode: none in the APK" pass "loose-bytecode check passed" "$T/by
 loose_case "bytecode: an agent.qbc in the APK" fail "assets/agent.qbc" "$T/bytecode-agent.apk"
 loose_case "bytecode: a chunks/*.qbc in the APK" fail "assets/chunks/0000.qbc" "$T/bytecode-chunk.apk"
 
-# --- the journey test hooks (Phase 7 Task 20) ---
+# --- the journey test hooks ---
 mkdir -p "$T/jh"
 printf 'x sourceLoopInstall x sourceRestartAgent x pidroid-journey-loop-at-load x\n' >"$T/jh/all.so"
 printf 'x sourceLoopInstall x sourceRestartAgent x\n' >"$T/jh/no-marker.so"

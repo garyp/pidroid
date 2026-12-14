@@ -104,7 +104,7 @@ void main() {
     expect(gateway.calls, ['answerSourceProposal(src_1, false)']);
   });
 
-  // The extension card's W14 rule: a diff Rust cut takes two taps, the second within 5 s.
+  // Like the extension card (W14), a diff Rust cut takes two taps, the second within 5 s.
   testWidgets('cut_diff_needs_two_taps', (tester) async {
     final gateway = FakeGateway();
     await pumpCard(tester, sourceProposal(truncated: 120), gateway);

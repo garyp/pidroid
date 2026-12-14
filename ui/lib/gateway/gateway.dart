@@ -324,9 +324,9 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
-  /// Seals [token] as the GitHub token (`github-token`), sent only to api.github.com (Phase 7
-  /// Task 17). Write-only: the core never returns it. Throws [UiError] (`invalid`) for an empty
-  /// or over-long token or one with characters a token cannot have.
+  /// Seals [token] as the GitHub token (`github-token`), sent only to api.github.com.
+  /// Write-only: the core never returns it. Throws [UiError] (`invalid`) for an empty or over-long token or one with
+  /// characters a token cannot have.
   Future<void> setGithubToken(String token);
 
   /// Whether a GitHub token is saved (never the token).

@@ -15,7 +15,7 @@ import 'settings_page.dart';
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
 /// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 ///
-/// Above the list is the GitHub token field (Phase 7 Task 17): write-only (the value is hidden as it is typed, cleared
+/// Above the list is the GitHub token field: write-only (the value is hidden as it is typed, cleared
 /// once saved and never read back), sent only to api.github.com. A saved token is one row of the list like any other
 /// secret, so it is removed the same way.
 class SecretsPage extends StatefulWidget {

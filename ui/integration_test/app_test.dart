@@ -1534,7 +1534,7 @@ String _generationsText(List<UiJsGeneration> list) => [
     '${g.id}${g.active ? '*' : ''}${g.parked != null ? ' (set aside: ${g.parked})' : ''}',
 ].join(', ');
 
-/// Polls the generations (Phase 7) until [ok] holds, or fails after [timeout] naming [what].
+/// Polls the generations until [ok] holds, or fails after [timeout] naming [what].
 Future<List<UiJsGeneration>> waitGenerations(
   WidgetTester tester,
   bool Function(List<UiJsGeneration>) ok,
@@ -4364,7 +4364,7 @@ void journeys() {
   });
 
   pidroidTest('edit_builtin', (tester) async {
-    // J55 (Phase 7 Task 20): the agent changes a harmless line of PiDroid's own code, the Inbox card shows it,
+    // J55: the agent changes a harmless line of PiDroid's own code, the Inbox card shows it,
     // Install puts it in (the agent restarts at idle), a later turn shows the changed text, and `Original code` in
     // Settings brings the original text back. The change is `edit_source`'s own "a copy of the file" wording, seen
     // by `edit_source` on another file. Logs how long the candidate's build and smoke tests took.
@@ -4493,7 +4493,7 @@ void journeys() {
   });
 
   pidroidTest('broken_edit', (tester) async {
-    // J56 (Phase 7 Task 20): an edit that does not build never gets a card. The agent's `propose_source_change`
+    // J56: an edit that does not build never gets a card. The agent's `propose_source_change`
     // fails and its result names the file the build refused; the Inbox has no source card and nothing is installed.
     const file = 'src/builtins/source-edit/index.ts';
     await startApp(tester);
@@ -4531,7 +4531,7 @@ void journeys() {
   });
 
   pidroidTest('looping_edit_watchdog', (tester) async {
-    // J57 (Phase 7 Task 20): a change that loops at load and got past every check (the debug op `sourceLoopInstall`
+    // J57: a change that loops at load and got past every check (the debug op `sourceLoopInstall`
     // installs it with the smoke gate skipped: a looping change never passes the real one) keeps PiDroid from
     // starting. Two starts of the agent fail, counted before the code runs; the third does not boot it: the boot
     // watchdog sets the version aside, the original code runs, and the Inbox says so. `sourceRestartAgent` is a
@@ -4600,9 +4600,9 @@ void journeys() {
   });
 
   pidroidTest('cold_start_timing', (tester) async {
-    // Phase 7 Task 20: the cold-start timing line. A first start in a fresh data directory (the base unpacked, its
+    // The cold-start timing line. A first start in a fresh data directory (the base unpacked, its
     // prefilled bytecode cache seeded, then loaded) against a start with the build already cached, each with the
-    // phases of `Agent::start` (`bootTimes`, the measure of suite `perf`). Not a gate: Task 21 reads the line.
+    // phases of `Agent::start` (`bootTimes`, the measure of suite `perf`). Not a gate.
     await startApp(tester);
     final first = await debugOp('bootTimes', {'n': 1, 'cached': false});
     final cached = await debugOp('bootTimes', {'n': 3, 'cached': true});

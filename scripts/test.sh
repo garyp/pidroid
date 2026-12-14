@@ -19,7 +19,7 @@ npm run build
 npm run build:conformance
 # The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
 export PIDROID_JS_BUILT=1
-# The prefilled bytecode cache (Phase 7 Task 9), before any build of pidroid-core: its build.rs packs
+# The prefilled bytecode cache, before any build of pidroid-core: its build.rs packs
 # runtime-js/dist/base-cache into the base archive, and `jsbuild::source::tests::prefilled_entry_is_seeded_and_hit`
 # needs it there. The host tool builds the base as the phone does (Rolldown and QuickJS in process).
 (cd "$ROOT/core" && cargo run --release -p pidroid-core --bin pidroid-prefill \
@@ -332,7 +332,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   trap 'rm -f "$so" "$rtl"' EXIT
   unzip -p "$release_apk" lib/x86_64/libpidroid_core.so >"$so"
   unzip -p "$release_apk" lib/x86_64/libpidroid_runtime.so >"$rtl"
-  # Phase 4 Task 12 (preflight F16), as of Phase 7 Task 9: no library holds the agent bundle's bytecode, except as the
+  # No library holds the agent bundle's bytecode, except as the
   # prefilled cache entry inside the base archive (`base-cache/` of the gzip tar embedded in libpidroid_core.so). The
   # entry's and its largest chunk's bytecode (seven 64-byte windows each) are read from that archive; each must be in
   # the archive's decompressed bytes (the positive control: the check finds something) and in no library as raw bytes,
