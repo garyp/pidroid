@@ -91,6 +91,7 @@
 ## Git (owner, 2026-12-14)
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.
+- Open a PR when its work is ready for review, not as a draft while it is in progress (owner, 2026-12-14).
 
 ## Models and environment (owner, recorded 2026-12-14)
 
