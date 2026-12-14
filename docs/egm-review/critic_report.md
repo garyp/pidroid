@@ -1,7 +1,7 @@
 # Stage 7: Critic Review — Round 1
 
 - **Target:** `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`. Full file (the FeatureRange), the draft at commit `ac10dc9`.
-- **GoldfishContext:** `egm-review/context/*`.
+- **GoldfishContext:** `docs/egm-review/context/*`.
 
 | Reviewer | Persona | Standard | Status |
 |---|---|---|---|

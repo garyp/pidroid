@@ -39,7 +39,7 @@ fn convert(json: &str) -> Result<Request, String> {
 
 fn examples(dir: &str) -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../schema/examples")
+        .join("../schema/tests/examples")
         .join(dir);
     let mut out: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()

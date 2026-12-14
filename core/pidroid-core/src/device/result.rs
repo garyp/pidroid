@@ -71,19 +71,19 @@ const RELEASE_SCHEMAS: &[(&str, &str)] = &[
 const TEST_SCHEMAS: &[(&str, &str)] = &[
     (
         "test-items/list.json",
-        include_str!("../../../schema/device/test-items/list.json"),
+        include_str!("../../../schema/tests/device/test-items/list.json"),
     ),
     (
         "test-items/items.json",
-        include_str!("../../../schema/device/test-items/items.json"),
+        include_str!("../../../schema/tests/device/test-items/items.json"),
     ),
     (
         "test-items/entry.json",
-        include_str!("../../../schema/device/test-items/entry.json"),
+        include_str!("../../../schema/tests/device/test-items/entry.json"),
     ),
     (
         "test-items/rows.json",
-        include_str!("../../../schema/device/test-items/rows.json"),
+        include_str!("../../../schema/tests/device/test-items/rows.json"),
     ),
 ];
 #[cfg(not(feature = "test-hooks"))]

@@ -2,7 +2,7 @@
 //!
 //! Each device source is one entry in a data file Rust compiles in:
 //! `core/schema/device-sources.json` (share, notify, open) and, with test hooks only,
-//! `core/schema/device-sources.test.json` (`/device/test-items`). `build.rs` generates the wire
+//! `core/schema/tests/device-sources.test.json` (`/device/test-items`). `build.rs` generates the wire
 //! types ([`wire`]) from `core/schema/device-sources.schema.json` with typify, as it does for
 //! the capability schema; this module converts them into the domain types below, checks a
 //! request's arguments against them ([`validate_args`]), fills an op's resource template
@@ -34,7 +34,7 @@ pub mod wire {
 const RELEASE: &str = include_str!("../../../schema/device-sources.json");
 /// The test source's declarations (P32): compiled only with test hooks.
 #[cfg(feature = "test-hooks")]
-const TEST: Option<&str> = Some(include_str!("../../../schema/device-sources.test.json"));
+const TEST: Option<&str> = Some(include_str!("../../../schema/tests/device-sources.test.json"));
 #[cfg(not(feature = "test-hooks"))]
 const TEST: Option<&str> = None;
 

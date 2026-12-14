@@ -208,7 +208,7 @@ Because of the number and depth of the fixes, the doc will be **rewritten**, not
 - **Severity:** 🟡 Major. Covers CO-1, CO-8, CO-12, CO-13, ST-1-16 and SY-1-21.
 - **Fix:**
   - Add a glossary of the Durable and A2UI terms the doc relies on, plus local terms (UIDT, principal, builder, and so on).
-  - Link the sources: in-repo copies under `egm-review/context/`, plus upstream URLs.
+  - Link the sources: in-repo copies under `docs/egm-review/context/`, plus upstream URLs.
 
 ### T16. Phasing: a minimal SDK in Phase 1
 

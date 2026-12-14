@@ -1,12 +1,12 @@
 //! Resource paths, verbs and matching (Phase 6a Task 1; design "Paths", "Matching", B2, B3,
-//! B14, B39): the shared vectors in `core/schema/path-vectors.json`, which the runtime's TS
+//! B14, B39): the shared vectors in `core/schema/tests/path-vectors.json`, which the runtime's TS
 //! helpers also pass (`runtime-js/test/paths.test.mjs`).
 
 use pidroid_core::broker::path::{self, covers, Match, ResourcePath, Root, Verb};
 use proptest::prelude::*;
 use serde_json::Value;
 
-const VECTORS: &str = include_str!("../../schema/path-vectors.json");
+const VECTORS: &str = include_str!("../../schema/tests/path-vectors.json");
 
 fn vectors() -> Value {
     serde_json::from_str(VECTORS).expect("path-vectors.json is JSON")

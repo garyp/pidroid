@@ -32,7 +32,7 @@ dev_dependencies:
   flutter_lints: 6.0.0
   integration_test:
     sdk: flutter
-  # Reads the vendored upstream A2UI conformance YAML (core/schema/a2ui/upstream).
+  # Reads the vendored upstream A2UI conformance YAML (core/schema/tests/a2ui/upstream).
   yaml: 3.1.4
   # The host channel's Dart and Kotlin (pigeons/host.dart); output committed, checked by scripts/test.sh.
   pigeon: 30.0.4

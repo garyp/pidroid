@@ -23,7 +23,7 @@ use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 /// A `render_ui` call whose `ui` is upstream e2e `login_form_action`'s first-turn Express
-/// (`core/schema/a2ui/upstream/e2e/login_form_action.yaml`; `runtime-js/test/a2ui.test.mjs`
+/// (`core/schema/tests/a2ui/upstream/e2e/login_form_action.yaml`; `runtime-js/test/a2ui.test.mjs`
 /// checks that it still is).
 const RENDER_UI: &str = include_str!("fixtures/anthropic_render_ui.sse");
 /// That scenario's `expectWire` messages (also checked by `a2ui.test.mjs`).

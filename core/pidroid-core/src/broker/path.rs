@@ -5,7 +5,7 @@
 //! `/`-separated string whose first segment is a namespace root ([`Root`]). Only this module's
 //! builders write one, and [`parse`] accepts only what a builder would write (canonical only):
 //! a non-canonical path is refused, never fixed. The runtime builds the same paths with
-//! `runtime-js/src/paths.ts`; both pass `core/schema/path-vectors.json`.
+//! `runtime-js/src/paths.ts`; both pass `core/schema/tests/path-vectors.json`.
 //!
 //! | Root | Path |
 //! |---|---|

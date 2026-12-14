@@ -1,5 +1,5 @@
 // The runtime's resource-path helpers (src/paths.ts) against the shared vectors Rust's builders pass
-// (core/schema/path-vectors.json, core/pidroid-core/tests/paths.rs; design B14). Rust is the boundary: a helper that
+// (core/schema/tests/path-vectors.json, core/pidroid-core/tests/paths.rs; design B14). Rust is the boundary: a helper that
 // disagrees gives a refused request, never a wider one.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ const out = path.join(dir, "paths.mjs");
 await bundleNode({ contents: 'export * from "./src/paths.ts";\n', out });
 const { fsPath, netPath, netOriginPath, mcpPath, modelPath, SURFACES_PATH } = await import(pathToFileURL(out).href);
 
-const vectors = JSON.parse(fs.readFileSync("../core/schema/path-vectors.json", "utf8"));
+const vectors = JSON.parse(fs.readFileSync("../core/schema/tests/path-vectors.json", "utf8"));
 
 const builders = {
   fs: input => fsPath(input),

@@ -8,7 +8,7 @@ Status: resolved (2026-11-24)
 
 **Main pattern.** After the boundary moved to "Rust only" (OD-13), several guarantees were still written as if Rust enforced them: exact-argument approvals, core-only install, pins, and conversation tags. Rust can't observe any of these. Each one either gets a Rust-side mechanism or moves to the "what is given up" list.
 
-**Verification done while resolving.** DC-2-7's "no source" point holds against the context the reviewers had. However, the published `@earendil-works/pi-codemode` 1.6.0 package *does* export `InlineCodemodeSandbox` from `/portable` ("no Node imports", runs "anywhere else with WebAssembly", and takes your own compiled QuickJS `wasm` module). Its README is now in `egm-review/context/pi-codemode-README.md`. The rest of DC-2-7 (cost, alternatives, separate fallback) still stands.
+**Verification done while resolving.** DC-2-7's "no source" point holds against the context the reviewers had. However, the published `@earendil-works/pi-codemode` 1.6.0 package *does* export `InlineCodemodeSandbox` from `/portable` ("no Node imports", runs "anywhere else with WebAssembly", and takes your own compiled QuickJS `wasm` module). Its README is now in `docs/egm-review/context/pi-codemode-README.md`. The rest of DC-2-7 (cost, alternatives, separate fallback) still stands.
 
 ---
 

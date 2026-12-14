@@ -1,6 +1,6 @@
 // Phase 6b Task 6 (design "The calendar extension: four read tools"; B25, B45, B47; P5, P29, P30): the `calendar`
 // built-in's four read tools over `pidroid:device`'s `calendar` wrapper. The fake host serves `device_read` from the
-// golden fixture (core/schema/device/calendar/fixtures/mapped.json); a pi-durable Harness on `MemoryStorage` with
+// golden fixture (core/schema/tests/device/calendar/fixtures/mapped.json); a pi-durable Harness on `MemoryStorage` with
 // pi-ai's faux provider runs real calls through the built-ins' hooks, installed in the order `boot` installs them
 // (harness-adapter.ts, as untrusted.test.mjs does): `approvals`, `fit-images`, `image-budget`, the tools, code mode,
 // `stamp` last.
@@ -57,7 +57,7 @@ const countFrames = output =>
 
 /** The golden fixture's Events and Calendars. */
 const mapped = JSON.parse(
-  fs.readFileSync(new URL("../../core/schema/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
+  fs.readFileSync(new URL("../../core/schema/tests/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
 );
 const EVENTS = Object.values(mapped).filter(v => v["@type"] === "Event");
 const CALENDARS = Object.values(mapped).filter(v => v["@type"] !== "Event");

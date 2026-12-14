@@ -18,7 +18,7 @@ import 'surfaces.dart';
 /// examples (upstream runs the same set against `basicCatalog`,
 /// a2ui_flutter-0.5.0 `test/catalog/basic/examples_test.dart`), the e2e scenarios
 /// (`test/e2e_scenarios_test.dart`; `expectOutbound` is Task 16's), and PiDroid's override
-/// fixtures (`core/schema/a2ui/fixtures`).
+/// fixtures (`core/schema/tests/a2ui/fixtures`).
 
 /// The first surface [messages] create.
 String surfaceOf(List<Map<String, Object?>> messages) =>
@@ -191,7 +191,7 @@ void main() {
 
   group('pidroid_overrides', () {
     final fixtures =
-        Directory('../core/schema/a2ui/fixtures')
+        Directory('../core/schema/tests/a2ui/fixtures')
             .listSync()
             .whereType<File>()
             .where((f) => f.path.endsWith('.json'))

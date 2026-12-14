@@ -2,7 +2,7 @@
 
 - **Target:** the design doc at commit `540cbad` (981 lines).
 - **Reviewer:** `egm-zoom-out` (persona `agents/zoom_out.md`, standard `zoom-out-standard`). **Status:** completed.
-- **Inputs:** the Stage 5 report (`zoom_out_report.md`), the owner decisions and `egm-review/context/*`.
+- **Inputs:** the Stage 5 report (`zoom_out_report.md`), the owner decisions and `docs/egm-review/context/*`.
 
 **Context sufficiency:** passes. **Blockers:** none.
 
