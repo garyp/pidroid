@@ -65,6 +65,9 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
       for (final s in p.smoke) [s.name, s.ok, s.detail],
     ],
     p.appliesWhenIdle,
+    [
+      for (final m in p.providers) [m.change, ...m.lines],
+    ],
     p.fromCommit,
   ]);
 
@@ -205,6 +208,30 @@ class _SourceCardState extends State<SourceCard> with CutInstall<SourceCard> {
               ),
             if (truncated > 0)
               Text('$truncated more lines not shown or cut short', style: body),
+            if (p.providers.isNotEmpty)
+              SelectionArea(
+                child: Column(
+                  key: const ValueKey('source-providers'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: 12),
+                    Text('Model providers', style: label),
+                    const SizedBox(height: 4),
+                    // Rust wrote the lines; names and hosts in them come from the edited
+                    // source, cleaned: plain text.
+                    for (final m in p.providers) ...[
+                      for (final (i, line) in m.lines.indexed)
+                        Text(
+                          line,
+                          style: i == 0
+                              ? body?.copyWith(fontWeight: FontWeight.w600)
+                              : body,
+                        ),
+                      const SizedBox(height: 6),
+                    ],
+                  ],
+                ),
+              ),
             const SizedBox(height: 12),
             SelectionArea(
               child: Column(

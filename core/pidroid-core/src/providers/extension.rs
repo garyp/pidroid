@@ -48,6 +48,38 @@ pub fn ext_providers(derived: &Derived, versions: &[ExtensionVersion]) -> Vec<Ex
     builtins.chain(installed).collect()
 }
 
+/// The refusal for `decls`, the providers version of extension `name` declares, when another
+/// extension (a built-in, or an installed one that is on or off) already declares one of the
+/// ids: `pidroid.providers.<id>: extension <other> already declares this provider`. Another
+/// version of `name` itself never clashes.
+pub fn provider_clash(
+    derived: &Derived,
+    versions: &[ExtensionVersion],
+    name: &str,
+    decls: &[ExtProviderDecl],
+) -> Result<(), String> {
+    let taken = ext_providers(derived, versions);
+    for d in decls {
+        if let Some(other) = taken.iter().find(|p| p.decl.id == d.id && p.ext != name) {
+            return Err(format!(
+                "pidroid.providers.{}: extension {} already declares this provider",
+                d.id, other.ext
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`provider_clash`] against the current build's built-ins and `store`'s versions.
+pub fn check_provider_clash(
+    store: &ExtensionStore,
+    name: &str,
+    decls: &[ExtProviderDecl],
+) -> Result<(), String> {
+    let versions = store.versions().map_err(|e| e.to_string())?;
+    provider_clash(&crate::jsbuild::derived::current(), &versions, name, decls)
+}
+
 /// [`ext_providers`] of the current build's built-ins and `store`'s versions. A store that
 /// cannot be read yields the built-ins' alone, so no installed provider is routed on a guess.
 pub fn current_ext_providers(store: &ExtensionStore) -> Vec<ExtProvider> {
@@ -103,6 +135,28 @@ mod tests {
             load_error: None,
             tests_stamp: None,
         }
+    }
+
+    #[test]
+    fn clash_names_the_other_owner() {
+        let mut derived = Derived::default();
+        derived
+            .providers
+            .insert("near".into(), vec![decl("ext-near")]);
+        let versions = [version("a", "1.0.0", false, "ext-a1")];
+        let again = |id: &str| [decl(id)];
+        // A built-in's id, an installed (even off) extension's id.
+        assert_eq!(
+            provider_clash(&derived, &versions, "b", &again("ext-near")).unwrap_err(),
+            "pidroid.providers.ext-near: extension near already declares this provider"
+        );
+        assert_eq!(
+            provider_clash(&derived, &versions, "b", &again("ext-a1")).unwrap_err(),
+            "pidroid.providers.ext-a1: extension a already declares this provider"
+        );
+        // Another version of the same extension, and a free id, are fine.
+        provider_clash(&derived, &versions, "a", &again("ext-a1")).unwrap();
+        provider_clash(&derived, &versions, "b", &again("ext-b")).unwrap();
     }
 
     #[test]

@@ -817,6 +817,10 @@ struct Settings {
     /// [`Agent::sync_providers`]), so the list read last is the one sent last. `true` while the
     /// runtime's list is out of date: its last `setProviders` failed.
     providers_stale: tokio::sync::Mutex<bool>,
+    /// Set when the active extension set changed where no runtime call could be awaited
+    /// ([`turn_off`]): the runtime's list is sent again before its next use, as after a failed
+    /// `setProviders`.
+    providers_dirty: std::sync::atomic::AtomicBool,
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
@@ -1709,6 +1713,7 @@ impl Agent {
             model_routes,
             customs: Arc::new(std::sync::RwLock::new(registry.customs)),
             providers_stale: tokio::sync::Mutex::new(false),
+            providers_dirty: std::sync::atomic::AtomicBool::new(false),
             data_dir,
             origin_rewrites: cfg.origin_rewrites,
             limits: cfg.limits,
@@ -2327,13 +2332,27 @@ impl Agent {
         self.send_providers(&mut stale).await
     }
 
+    /// [`Agent::apply_providers`] of the registry as it is now, after the set of active
+    /// extensions changed (turned on, off, or off by a failed load): the extensions' providers
+    /// are routed, bound and listed to the runtime as the active versions declare them. A
+    /// failure is logged: egress has the new state already or fails closed.
+    async fn reapply_providers(&self) {
+        let applied = match current_registry(&self.settings) {
+            Ok(reg) => self.apply_providers(&reg).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = applied {
+            log::error!(target: "pidroid::agent", "applying providers after an extension change: {e}");
+        }
+    }
+
     /// Sends the runtime its provider list again if the last `setProviders` failed (Task 8
     /// review: otherwise a key or provider saved meanwhile would stay unknown to the runtime
     /// until its next boot). Called before input is admitted and before a model is chosen; a
     /// failure is logged and tried again next time.
     async fn sync_providers(&self) -> Result<(), AgentError> {
         let mut stale = self.settings.providers_stale.lock().await;
-        if *stale {
+        if *stale || self.settings.providers_dirty.load(std::sync::atomic::Ordering::SeqCst) {
             self.send_providers(&mut stale).await?;
         }
         Ok(())
@@ -2341,6 +2360,10 @@ impl Agent {
 
     /// `setProviders` with the current registry's list; `stale` records whether it failed.
     async fn send_providers(&self, stale: &mut bool) -> Result<(), AgentError> {
+        // Cleared before the list is read: a change that lands meanwhile sets it again.
+        self.settings
+            .providers_dirty
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let list = current_registry(&self.settings)?.boot_providers();
         *stale = match self.call("setProviders", json!([list])).await {
             Ok(_) => false,
@@ -2595,6 +2618,7 @@ impl Agent {
     /// listed (plan 2d Task 7).
     pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let out = self.activate_now(name, version).await;
+        self.reapply_providers().await;
         self.skills_changed().await;
         out
     }
@@ -2612,6 +2636,16 @@ impl Agent {
             .into_iter()
             .find(|v| v.name == name && v.version == version)
             .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
+        // An id another extension (or a built-in) declares cannot be served twice.
+        if let Err(clash) = crate::providers::extension::check_provider_clash(
+            &self.settings.extensions,
+            &v.name,
+            &v.manifest.providers,
+        ) {
+            return Err(AgentError::Extension(ExtError::Invalid(format!(
+                "{name} {version}: {clash}"
+            ))));
+        }
         // Turned on again by the user: a version turned off earlier loads again.
         self.settings
             .turned_off
@@ -2661,6 +2695,7 @@ impl Agent {
     /// The `skills` built-in then pushes Settings' rows again, without the extension's skills.
     pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
         let out = self.deactivate_now(name).await;
+        self.reapply_providers().await;
         self.skills_changed().await;
         out
     }
@@ -3691,6 +3726,11 @@ impl crate::jsbuild::InstallHost for AgentHost {
         s.tests.set_bundle(code);
         crate::jsbuild::DerivedRegistry::global().set(derived.clone());
         install_build_skills(&s.data_dir, &derived, &key, s.skip_resources_sync).await;
+        // The new build's built-in providers: egress's routes and keys follow before the restart,
+        // whose boot lists them to the runtime.
+        if let Err(e) = agent_secrets(s).refresh() {
+            log::error!(target: "pidroid::agent", "reloading secrets for the new build: {e}");
+        }
         let generation = self.parts.read().await.generation;
         let restarted = restart(self.parts.clone(), self.settings.clone(), generation).await;
         // The built-ins' tool views came from the build: whoever reads them reads them again.
@@ -4998,6 +5038,13 @@ fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     if let Err(e) = settings.extensions.set_active(&v.name, None) {
         log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
     }
+    // Its providers' routes and keys go from egress now; the runtime is told before its next use.
+    if let Err(e) = agent_secrets(settings).refresh() {
+        log::error!(target: "pidroid::agent", "reloading secrets after turning off {}: {e}", v.name);
+    }
+    settings
+        .providers_dirty
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     record_failure(settings, v, reason);
 }
 

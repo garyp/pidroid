@@ -26,7 +26,7 @@ use crate::runtime::RuntimeError;
 use crate::skills::SkillKey;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiConversation, UiConversationMeta,
+    UiAudit, UiBudget, UiBugReportFile, UiCapabilityChange, UiProviderCard, UiConversation, UiConversationMeta,
     UiDiffLine, UiExportFile, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill,
     UiExtensionVersion, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMedia, UiModel,
     UiOpenLink, UiRendererMessage, UiSecret, UiSkill, UiSkillReview, UiSmokeStep, UiSourceFile,
@@ -1219,6 +1219,14 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
                 change: c.change.as_str().into(),
             })
             .collect(),
+        providers: card
+            .providers
+            .into_iter()
+            .map(|p| UiProviderCard {
+                change: p.change.as_str().into(),
+                lines: p.lines,
+            })
+            .collect(),
         files: card
             .files
             .into_iter()
@@ -1278,6 +1286,14 @@ fn source_view(c: &crate::jsbuild::SourceCard) -> UiSourceProposal {
             })
             .collect(),
         applies_when_idle: c.applies_when_idle,
+        providers: c
+            .providers
+            .iter()
+            .map(|p| UiProviderCard {
+                change: p.change.as_str().into(),
+                lines: p.lines.clone(),
+            })
+            .collect(),
         from_commit: c.from_commit.clone(),
     }
 }

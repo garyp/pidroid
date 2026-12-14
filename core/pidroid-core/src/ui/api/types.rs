@@ -449,6 +449,8 @@ pub struct UiSourceProposal {
     pub smoke: Vec<UiSmokeStep>,
     /// Always true: an installed change applies when the agent is idle.
     pub applies_when_idle: bool,
+    /// The built-in model providers the change adds, changes or drops.
+    pub providers: Vec<UiProviderCard>,
     /// The first 12 characters of the commit of the build this change is made on (the APK's).
     pub from_commit: String,
 }
@@ -541,6 +543,8 @@ pub struct UiExtensionProposal {
     pub digest12: String,
     /// Per tool: each capability declaration and how it changed from `previous`.
     pub capabilities: Vec<UiCapabilityChange>,
+    /// The model providers it declares (and those it drops), in id order.
+    pub providers: Vec<UiProviderCard>,
     /// The snapshot's files, in path order.
     pub files: Vec<UiExtensionFile>,
     /// A unified diff against `previous`'s files (or of the new files, whole), capped.
@@ -577,6 +581,17 @@ pub struct UiCapabilityChange {
     pub request: String,
     /// `added`, `removed` or `same`.
     pub change: String,
+}
+
+/// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
+/// them as untrusted plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiProviderCard {
+    /// `added`, `removed` or `same`.
+    pub change: String,
+    /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
+    /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
+    pub lines: Vec<String>,
 }
 
 /// One file of a proposed extension.

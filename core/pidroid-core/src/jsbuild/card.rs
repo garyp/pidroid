@@ -14,7 +14,10 @@ use pidroid_bundle::Tree;
 use super::candidate::{CandidateReport, SmokeStep};
 use super::overlay::hex_sha256;
 use super::proposal::StagedSource;
-use crate::ext::proposal::{clean, diff_detail, MAX_DESCRIPTION_CHARS};
+use super::derived::Derived;
+use crate::ext::proposal::{
+    clean, diff_detail, provider_entries, Change, ProviderCardEntry, MAX_DESCRIPTION_CHARS,
+};
 use std::collections::BTreeMap;
 
 /// Longest file path on the card, in characters.
@@ -107,8 +110,37 @@ pub struct SourceCard {
     pub smoke: Vec<SmokeStep>,
     /// Always true: an installed change applies once the agent is idle.
     pub applies_when_idle: bool,
+    /// The built-in model providers the change adds, changes or drops, in built-in then id order (the
+    /// install card's provider entries; a declaration the change leaves alone is not listed).
+    pub providers: Vec<ProviderCardEntry>,
     /// The base build's commit (the APK's), at most [`COMMIT_CHARS`] characters.
     pub from_commit: String,
+}
+
+/// What the running code calls itself in a provider entry's `Changed from …` line.
+const RUNNING_CODE: &str = "the code running now";
+
+/// The provider entries of the candidate's built-in declarations against the running build's.
+fn provider_changes(candidate: Option<&Derived>) -> Vec<ProviderCardEntry> {
+    let Some(new) = candidate else {
+        return Vec::new();
+    };
+    let old = super::derived::current();
+    let mut names: Vec<&String> = old.providers.keys().chain(new.providers.keys()).collect();
+    names.sort();
+    names.dedup();
+    let none = Vec::new();
+    names
+        .into_iter()
+        .flat_map(|n| {
+            provider_entries(
+                old.providers.get(n).unwrap_or(&none),
+                Some(RUNNING_CODE),
+                new.providers.get(n).unwrap_or(&none),
+            )
+        })
+        .filter(|e| e.change != Change::Same)
+        .collect()
 }
 
 pub(crate) fn cut_chars(s: &str, max: usize) -> String {
@@ -229,6 +261,7 @@ pub fn card(
             })
             .collect(),
         applies_when_idle: true,
+        providers: provider_changes(report.derived.as_ref()),
         from_commit: cut_chars(commit, COMMIT_CHARS),
     })
 }
@@ -343,6 +376,38 @@ mod tests {
         // Nor for another proposal's report.
         let other = staged(overlay(vec![edited(&b, "src/b.ts", "y\n")]), "d");
         assert!(card(&s, &b, &b, &passed(&other), "c").is_err());
+    }
+
+    #[test]
+    fn card_lists_a_new_builtin_provider() {
+        use crate::ext::{ExtOrigin, ExtProviderDecl};
+        let mut candidate = Derived::default();
+        assert!(provider_changes(Some(&candidate)).is_empty());
+        candidate.providers.insert(
+            "zz-card-test".into(),
+            vec![ExtProviderDecl {
+                id: "ext-zz-card-test".into(),
+                name: "Zed".into(),
+                key_hint: None,
+                key: None,
+                origins: vec![ExtOrigin {
+                    origin: "https://zed.example".into(),
+                    path_prefix: None,
+                    methods: None,
+                    local_network: false,
+                }],
+            }],
+        );
+        let got = provider_changes(Some(&candidate));
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].lines,
+            [
+                "Adds a model provider: Zed",
+                "It can reach without asking: zed.example."
+            ]
+        );
+        assert!(provider_changes(None).is_empty());
     }
 
     #[test]

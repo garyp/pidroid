@@ -18,7 +18,7 @@ const ORIGIN: &str = "https://ext.test";
 fn demo() -> pidroid_core::ext::Snapshot {
     let mut snap = inline(
         "demo",
-        "import { defineExtension } from \"@earendil-works/pi-durable\";\nexport default defineExtension({ name: \"demo\" });\n",
+        "import { defineExtension } from \"@earendil-works/pi-durable\";\nexport const E = defineExtension({ name: \"demo\", tools: [] });\n",
     );
     let pkg = json!({
         "name": "demo",
@@ -111,5 +111,177 @@ async fn uncounted_ext_key_not_applied() {
     assert!(agent
         .debug_egress_binding_names()
         .contains(&"provider-ext-keyed".to_string()));
+    agent.close().await.unwrap();
+}
+
+/// What the runtime was last told its providers are (`debugBootConfig`, which `setProviders`
+/// updates), as one JSON text.
+async fn runtime_providers(agent: &Agent) -> String {
+    let boot = agent
+        .debug_call("agent", "debugBootConfig", "[]")
+        .await
+        .unwrap();
+    let boot: serde_json::Value = serde_json::from_str(&boot).unwrap();
+    boot["providers"].as_str().unwrap().to_owned()
+}
+
+/// The origins of the extension providers' routes.
+fn ext_routes(agent: &Agent) -> Vec<String> {
+    agent
+        .debug_model_routes()
+        .into_iter()
+        .filter(|r| r.provider.starts_with("ext-"))
+        .map(|r| r.origin)
+        .collect()
+}
+
+async fn start_debug(dir: &std::path::Path, server: &ScriptedServer) -> Agent {
+    let mut cfg = config_without_default(dir, &server.origin());
+    cfg.debug_tools = true;
+    within("start", Agent::start(cfg)).await.unwrap()
+}
+
+fn egress_has_key(agent: &Agent) -> bool {
+    agent
+        .debug_egress_binding_names()
+        .contains(&"provider-ext-keyed".to_string())
+}
+
+/// Turning an extension off and on again re-applies its providers: routes, the broker's `model:`
+/// list, egress's key and the runtime's list all follow, with no restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn activate_applies_providers() {
+    let server = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[demo()]);
+    let agent = start_debug(dir.path(), &server).await;
+    agent
+        .secrets()
+        .set(binding("provider-ext-keyed", ORIGIN), TEST_KEY)
+        .unwrap();
+    assert!(egress_has_key(&agent));
+    assert!(runtime_providers(&agent).await.contains("ext-free"));
+
+    within("deactivate", agent.deactivate("demo"))
+        .await
+        .unwrap();
+    let seen = runtime_providers(&agent).await;
+    assert!(
+        !seen.contains("ext-free") && !seen.contains("ext-keyed"),
+        "{seen}"
+    );
+    assert!(ext_routes(&agent).is_empty());
+    assert!(!agent
+        .debug_model_providers()
+        .contains(&"ext-free".to_string()));
+    // The stored key stays, but egress no longer holds it.
+    assert!(!egress_has_key(&agent));
+
+    within("activate", agent.activate("demo", "1.0.0"))
+        .await
+        .unwrap();
+    let seen = runtime_providers(&agent).await;
+    assert!(seen.contains("ext-free"), "{seen}");
+    assert!(seen.contains("pidroid-secret:provider-ext-keyed"), "{seen}");
+    assert!(egress_has_key(&agent));
+    assert!(agent
+        .debug_model_providers()
+        .contains(&"ext-free".to_string()));
+    agent.close().await.unwrap();
+}
+
+/// An active extension replaced by a version that moves its key to another origin: egress no
+/// longer injects the old key, and the runtime's list has no placeholder for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn update_with_changed_key_origins_reapplies() {
+    let server = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[demo()]);
+    let agent = start_debug(dir.path(), &server).await;
+    agent
+        .secrets()
+        .set(binding("provider-ext-keyed", ORIGIN), TEST_KEY)
+        .unwrap();
+    assert!(egress_has_key(&agent));
+    // The runtime learns of a saved key with the next apply (here, turning demo on again).
+    within("activate", agent.activate("demo", "1.0.0"))
+        .await
+        .unwrap();
+    assert!(runtime_providers(&agent)
+        .await
+        .contains("pidroid-secret:provider-ext-keyed"));
+
+    let moved = "https://moved.test";
+    let mut snap = demo();
+    let mut pkg: serde_json::Value = serde_json::from_slice(&snap.files["package.json"]).unwrap();
+    pkg["version"] = "2.0.0".into();
+    pkg["pidroid"]["providers"]["ext-keyed"]["key"]["origins"] = json!([moved]);
+    pkg["pidroid"]["providers"]["ext-keyed"]["origins"] = json!([{"origin": moved}]);
+    snap.files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    let store = agent.extensions();
+    let id = store
+        .stage(&snap, "{}", &pidroid_core::ext::api_stamp())
+        .unwrap();
+    store.install(&id).unwrap();
+    within("activate", agent.activate("demo", "2.0.0"))
+        .await
+        .unwrap();
+
+    assert!(!egress_has_key(&agent), "the old key is still loaded");
+    let seen = runtime_providers(&agent).await;
+    assert!(seen.contains("ext-keyed"), "{seen}");
+    assert!(
+        !seen.contains("pidroid-secret:provider-ext-keyed"),
+        "{seen}"
+    );
+    let routed: Vec<_> = agent
+        .debug_model_routes()
+        .into_iter()
+        .filter(|r| r.provider == "ext-keyed")
+        .map(|r| r.origin)
+        .collect();
+    assert_eq!(
+        routed,
+        [moved],
+        "ext-keyed is routed to its new origin only"
+    );
+    agent.close().await.unwrap();
+}
+
+/// Turning on a version that declares a provider another extension already has is refused,
+/// naming the owner, and nothing about the other extension changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn activate_refuses_a_clashing_provider() {
+    let server = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let other = inline(
+        "other",
+        "import { defineExtension } from \"@earendil-works/pi-durable\";\nexport const E = defineExtension({ name: \"other\", tools: [] });\n",
+    );
+    install(dir.path(), &[demo(), other]);
+    // The store's own checks keep two extensions from declaring one id, so the clash is written
+    // into the row, as a restored archive or a changed build could leave it.
+    let mut pkg: serde_json::Value =
+        serde_json::from_slice(&inline("other", "").files["package.json"]).unwrap();
+    pkg["pidroid"]["providers"] =
+        json!({"ext-free": {"name": "Dup", "origins": [{"origin": ORIGIN}]}});
+    let db = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    db.execute(
+        "UPDATE extensions SET manifest_json = ?1, active = 0 WHERE name = 'other'",
+        [pkg.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let agent = start_debug(dir.path(), &server).await;
+    let err = within("activate", agent.activate("other", "1.0.0"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("pidroid.providers.ext-free: extension demo already declares this provider"),
+        "{err}"
+    );
+    assert!(runtime_providers(&agent).await.contains("ext-free"));
     agent.close().await.unwrap();
 }

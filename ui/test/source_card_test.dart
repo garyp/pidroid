@@ -83,6 +83,30 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Install'), findsOneWidget);
   });
 
+  testWidgets('source_card_draws_provider_lines', (tester) async {
+    await pumpCard(
+      tester,
+      sourceProposal(
+        providers: const [
+          UiProviderCard(
+            change: 'added',
+            lines: [
+              'Adds a model provider: Zed',
+              'It can reach without asking: zed.example.',
+            ],
+          ),
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(find.text('Model providers'), findsOneWidget);
+    expect(find.text('Adds a model provider: Zed'), findsOneWidget);
+    expect(
+      find.text('It can reach without asking: zed.example.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('install_sends_one_answer_on_double_tap', (tester) async {
     final gateway = FakeGateway()..hold = Completer<void>();
     await pumpCard(tester, sourceProposal(), gateway);

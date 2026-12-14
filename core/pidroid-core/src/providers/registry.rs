@@ -156,7 +156,7 @@ impl Registry {
 
     /// `read`, the stored secrets with their values, without the keys egress must not apply: an
     /// extension provider's key this registry does not count (its binding differs from the
-    /// declared one, or the provider is no longer declared). The secret stays stored, so the user
+    /// declared one, or the provider is no longer declared) or whose extension is off. The secret stays stored, so the user
     /// can still remove it; egress neither injects it nor treats the provider as keyed.
     pub fn live_bindings(
         &self,
@@ -169,7 +169,9 @@ impl Registry {
                     .strip_prefix(PROVIDER_SECRET_PREFIX)
                     .filter(|id| id.starts_with(EXT_ID_PREFIX))
                 {
-                    Some(id) => self.has_usable_credential(id),
+                    Some(id) => {
+                        self.ext(id).is_some_and(|e| e.enabled) && self.has_usable_credential(id)
+                    }
                     None => true,
                 }
             })
@@ -460,6 +462,21 @@ mod tests {
         // The row stays, with its key counted, so the key can be removed.
         assert!(reg.has_usable_credential("ext-a"));
         assert_eq!(reg.name("ext-a").as_deref(), Some("Example"));
+    }
+
+    #[test]
+    fn disabled_ext_key_not_loaded() {
+        let d = decl("ext-a", true, &[ORIGIN]);
+        let read = || vec![(d.binding().unwrap(), "test-key".to_owned())];
+        let names = |reg: &Registry| -> Vec<String> {
+            reg.live_bindings(read()).into_iter().map(|(b, _)| b.name).collect()
+        };
+        let on = Registry::new(vec![], vec![ext(d.clone(), true)], vec![stored(&d)]);
+        assert_eq!(names(&on), ["provider-ext-a"]);
+        // The key stays stored and counted (the row can remove it), but egress does not load it.
+        let off = Registry::new(vec![], vec![ext(d.clone(), false)], vec![stored(&d)]);
+        assert!(off.has_usable_credential("ext-a"));
+        assert!(names(&off).is_empty());
     }
 
     #[test]

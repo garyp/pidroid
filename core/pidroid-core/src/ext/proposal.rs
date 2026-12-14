@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::manifest::is_name;
+use super::providers::ExtProviderDecl;
 use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
@@ -87,6 +88,10 @@ pub struct ProposalCard {
     pub digest12: String,
     /// Per tool, in tool order: the new declarations (added or the same), then the removed ones.
     pub capabilities: Vec<CapabilityChange>,
+    /// The model providers the version declares, then those the active version declared and this
+    /// one drops, each in id order.
+    #[serde(default)]
+    pub providers: Vec<ProviderCardEntry>,
     /// Each file of the snapshot with its size, in path order.
     pub files: Vec<(String, u64)>,
     /// A unified diff against the active version's files (or of the new files, whole), at most
@@ -103,6 +108,26 @@ pub struct ProposalCard {
     /// Skills left out (a name clash inside the extension, no description), each
     /// `<path>: <why>`, cleaned.
     pub skill_notes: Vec<String>,
+}
+
+/// One model provider on an install card ([`provider_entries`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCardEntry {
+    pub id: String,
+    /// The display name, cleaned.
+    pub name: String,
+    /// The hosts the provider's key is sent to; empty for a provider without a key.
+    pub key_origins: Vec<String>,
+    /// What it can reach without asking: `host`, or `host (GET)` for a route limited to methods.
+    pub reach: Vec<String>,
+    /// `Added` for a new or changed declaration, `Same` for one the active version declares
+    /// identically, `Removed` for one the active version declared and this one drops.
+    pub change: Change,
+    /// The active version, when it declared this provider differently.
+    pub previous: Option<String>,
+    /// The card's text for the provider, one line each, cleaned: heading, `Changed from
+    /// <previous>`, the key line, the reach line.
+    pub lines: Vec<String>,
 }
 
 /// One skill on an install card.
@@ -171,6 +196,11 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .as_ref()
         .map(|v| v.manifest.capabilities.clone())
         .unwrap_or_default();
+    let old_providers = previous
+        .as_ref()
+        .map(|v| v.manifest.providers.clone())
+        .unwrap_or_default();
+    let previous_version = previous.as_ref().map(|v| v.version.clone());
     let skills = super::skills::extension_skills(snap, &m)?;
     let shown = diff_detail(&old_files, &snap.files);
     let (mut diff, diff_truncated) = (shown.text, shown.more);
@@ -206,6 +236,11 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .map(|d| clean(&d.chars().take(MAX_DESCRIPTION_CHARS).collect::<String>())),
         digest12: hex(&snap.digest())[..12].to_string(),
         capabilities: capability_changes(&old_caps, &m.capabilities),
+        providers: provider_entries(
+            &old_providers,
+            previous_version.as_deref(),
+            &m.providers,
+        ),
         files: snap
             .files
             .iter()
@@ -221,6 +256,89 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .map(|d| crate::skills::clean(d, crate::skills::MAX_DIAGNOSTIC_CHARS))
             .collect(),
     })
+}
+
+/// The host of `origin` (`https://api.example.com:8443` is `api.example.com:8443`), cleaned.
+fn host_of(origin: &str) -> String {
+    clean(origin.split_once("://").map_or(origin, |(_, h)| h))
+}
+
+/// The card entries of the providers `new` declares and `old` (the active version, `previous`)
+/// declared: `new`'s in id order, then the ones `new` drops. Each entry's text:
+///
+/// ```text
+/// Adds a model provider: <name>
+/// Changed from <previous>                                  (a declaration that differs)
+/// Your key for it is sent only to <hosts>.                 (not for a provider without a key)
+/// It can reach without asking: <hosts, `host (GET)` when limited to methods>.
+/// ```
+pub(crate) fn provider_entries(
+    old: &[ExtProviderDecl],
+    previous: Option<&str>,
+    new: &[ExtProviderDecl],
+) -> Vec<ProviderCardEntry> {
+    let mut decls: Vec<&ExtProviderDecl> = new.iter().collect();
+    decls.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut dropped: Vec<&ExtProviderDecl> = old
+        .iter()
+        .filter(|o| !new.iter().any(|n| n.id == o.id))
+        .collect();
+    dropped.sort_by(|a, b| a.id.cmp(&b.id));
+    let entry = |d: &ExtProviderDecl, change: Change, changed_from: Option<&str>| {
+        let name = clean(&d.name);
+        let key_origins: Vec<String> = d
+            .key
+            .iter()
+            .flat_map(|k| k.origins.iter().map(|o| host_of(o)))
+            .collect();
+        let reach: Vec<String> = d
+            .origins
+            .iter()
+            .map(|o| match &o.methods {
+                Some(m) => format!("{} ({})", host_of(&o.origin), m.join(", ")),
+                None => host_of(&o.origin),
+            })
+            .collect();
+        let mut lines = vec![match change {
+            Change::Added => format!("Adds a model provider: {name}"),
+            Change::Same => format!("Keeps a model provider: {name}"),
+            Change::Removed => format!("Removes a model provider: {name}"),
+        }];
+        if let Some(prev) = changed_from {
+            lines.push(format!("Changed from {}", clean(prev)));
+        }
+        if change != Change::Removed {
+            if !key_origins.is_empty() {
+                lines.push(format!(
+                    "Your key for it is sent only to {}.",
+                    key_origins.join(", ")
+                ));
+            }
+            lines.push(format!(
+                "It can reach without asking: {}.",
+                reach.join(", ")
+            ));
+        }
+        ProviderCardEntry {
+            id: clean(&d.id),
+            name,
+            key_origins,
+            reach,
+            change,
+            previous: changed_from.map(str::to_owned),
+            lines,
+        }
+    };
+    let mut out: Vec<ProviderCardEntry> = decls
+        .into_iter()
+        .map(|d| match old.iter().find(|o| o.id == d.id) {
+            None => entry(d, Change::Added, None),
+            Some(o) if o == d => entry(d, Change::Same, None),
+            Some(_) => entry(d, Change::Added, Some(previous.unwrap_or("the active version"))),
+        })
+        .collect();
+    out.extend(dropped.into_iter().map(|d| entry(d, Change::Removed, None)));
+    out
 }
 
 /// `s` with each card-unsafe character (controls, format, line and paragraph separators)
@@ -635,6 +753,7 @@ fn read(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Snapshot, Strin
     store
         .check_stage(&m.name, &m.version)
         .map_err(|e| e.to_string())?;
+    crate::providers::extension::check_provider_clash(store, &m.name, &m.providers)?;
     Ok(snap)
 }
 
@@ -664,6 +783,91 @@ mod tests {
         );
         assert_eq!(lines.len(), 1 + MAX_LISTED_FAILURES);
         assert_eq!(lines[1], "- case 0: e0");
+    }
+
+    fn decl(id: &str, name: &str, key_origin: Option<&str>, origins: &[(&str, Option<&[&str]>)]) -> ExtProviderDecl {
+        use crate::ext::{ExtKey, ExtOrigin};
+        ExtProviderDecl {
+            id: id.into(),
+            name: name.into(),
+            key_hint: None,
+            key: key_origin.map(|o| ExtKey {
+                origins: vec![o.into()],
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }),
+            origins: origins
+                .iter()
+                .map(|(o, m)| ExtOrigin {
+                    origin: (*o).into(),
+                    path_prefix: None,
+                    methods: m.map(|m| m.iter().map(|s| s.to_string()).collect()),
+                    local_network: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn card_lists_provider_lines() {
+        let tin = decl(
+            "ext-tinfoil",
+            "Tin\u{202E}foil",
+            Some("https://inference.tinfoil.sh"),
+            &[
+                ("https://inference.tinfoil.sh", None),
+                ("https://kdsintf.amd.com", Some(&["GET"][..])),
+                ("https://x.example:8443", Some(&["GET", "HEAD"][..])),
+            ],
+        );
+        let free = decl("ext-free", "Free", None, &[("https://free.example", None)]);
+        let got = provider_entries(&[], None, &[tin, free]);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].id, "ext-free");
+        assert_eq!(
+            got[0].lines,
+            [
+                "Adds a model provider: Free",
+                "It can reach without asking: free.example."
+            ]
+        );
+        assert_eq!(got[1].name, "Tin\u{FFFD}foil");
+        assert_eq!(got[1].key_origins, ["inference.tinfoil.sh"]);
+        assert_eq!(
+            got[1].reach,
+            [
+                "inference.tinfoil.sh",
+                "kdsintf.amd.com (GET)",
+                "x.example:8443 (GET, HEAD)"
+            ]
+        );
+        assert_eq!(
+            got[1].lines,
+            [
+                "Adds a model provider: Tin\u{FFFD}foil",
+                "Your key for it is sent only to inference.tinfoil.sh.",
+                "It can reach without asking: inference.tinfoil.sh, kdsintf.amd.com (GET), x.example:8443 (GET, HEAD)."
+            ]
+        );
+        assert!(got.iter().all(|e| e.change == Change::Added && e.previous.is_none()));
+    }
+
+    #[test]
+    fn card_marks_changed_provider() {
+        let old = decl("ext-a", "A", Some("https://a.example"), &[("https://a.example", None)]);
+        let moved = decl("ext-a", "A", Some("https://b.example"), &[("https://a.example", None), ("https://b.example", None)]);
+        let got = provider_entries(&[old.clone()], Some("1.0.0"), &[moved]);
+        assert_eq!(got[0].previous.as_deref(), Some("1.0.0"));
+        assert_eq!(got[0].lines[0], "Adds a model provider: A");
+        assert_eq!(got[0].lines[1], "Changed from 1.0.0");
+        assert_eq!(got[0].lines[2], "Your key for it is sent only to b.example.");
+        // Unchanged and dropped ones.
+        let gone = decl("ext-z", "Z", None, &[("https://z.example", None)]);
+        let got = provider_entries(&[old.clone(), gone], Some("1.0.0"), &[old]);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].change, got[0].previous.clone()), (Change::Same, None));
+        assert_eq!(got[1].change, Change::Removed);
+        assert_eq!(got[1].lines, ["Removes a model provider: Z"]);
     }
 
     #[test]
