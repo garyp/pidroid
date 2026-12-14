@@ -347,3 +347,23 @@ fn manifest_refuses_mcp_tool_names() {
     v["pidroid"]["capabilities"]["my_mcp__tool"] = greet;
     parse_manifest(&serde_json::to_vec(&v).unwrap()).unwrap();
 }
+
+#[test]
+fn manifest_reads_providers() {
+    let mut v = greeter_json();
+    assert!(parse_manifest(&serde_json::to_vec(&v).unwrap())
+        .unwrap()
+        .providers
+        .is_empty());
+    v["pidroid"]["providers"] = json!({"ext-demo": {
+        "name": "Demo",
+        "origins": [{ "origin": "https://api.demo.example" }]
+    }});
+    let m = parse_manifest(&serde_json::to_vec(&v).unwrap()).unwrap();
+    assert_eq!(m.providers.len(), 1);
+    assert_eq!(m.providers[0].id, "ext-demo");
+    // A bad declaration refuses the manifest, naming the field.
+    let e =
+        refused(|v| v["pidroid"]["providers"] = json!({"demo": {"name": "Demo", "origins": []}}));
+    assert!(e.starts_with("pidroid.providers.demo"), "{e}");
+}

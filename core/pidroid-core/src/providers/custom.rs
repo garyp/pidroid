@@ -217,7 +217,7 @@ pub fn normalize_base_url(raw: &str, local_network: bool) -> Result<String, Prov
 }
 
 /// A base path a route can match: no `//` and no encoded `.`, `/` or `\` (any case).
-fn base_path_ok(path: &str) -> bool {
+pub(crate) fn base_path_ok(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !path.contains("//") && !["%2e", "%2f", "%5c"].iter().any(|e| lower.contains(e))
 }

@@ -513,6 +513,7 @@ mod tests {
             builtin_dirs: names(&["device"]),
             other_extensions: BTreeMap::new(),
             tool_views: serde_json::json!({}),
+            providers: serde_json::json!({}),
             versions: names(&["@earendil-works/pi-durable@1.2.3"]),
         };
         crate::jsbuild::DerivedRegistry::global()
