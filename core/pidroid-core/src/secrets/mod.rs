@@ -591,11 +591,16 @@ fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), S
         if HeaderName::from_bytes(slot.header.as_bytes()).is_err() {
             return invalid(format!("header {:?} is not a header name", slot.header));
         }
-        if b.auths[..i]
-            .iter()
-            .any(|s| s.header.eq_ignore_ascii_case(&slot.header))
-        {
-            return invalid(format!("header {:?} is in two slots", slot.header));
+        // Two slots may share a header only when neither prefix starts the other, so a header value
+        // matches at most one slot (`Bearer ` beside `Basic `).
+        if b.auths[..i].iter().any(|s| {
+            s.header.eq_ignore_ascii_case(&slot.header)
+                && (s.prefix.starts_with(&slot.prefix) || slot.prefix.starts_with(&s.prefix))
+        }) {
+            return invalid(format!(
+                "header {:?} is in two slots with overlapping prefixes",
+                slot.header
+            ));
         }
         if slot.prefix.contains(PLACEHOLDER_MARKER) || HeaderValue::from_str(&slot.prefix).is_err()
         {

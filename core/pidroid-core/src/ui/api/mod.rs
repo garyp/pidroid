@@ -931,9 +931,9 @@ pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
 }
 
-/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com` and (for git) `https://github.com`. Write-only: the token is
-/// moved into `Zeroizing` as the call's first step and never returned or logged. `invalid`: empty, over 8 KiB or not
-/// visible ASCII.
+/// Seals `token` as the GitHub token (`github-token`), sent only to `https://api.github.com` and (for git)
+/// `https://github.com`. Write-only: the token is moved into `Zeroizing` as the call's first step and never returned or
+/// logged. `invalid`: empty, over 8 KiB or not visible ASCII.
 pub async fn set_github_token(token: String) -> Result<(), UiError> {
     run(|app| async move {
         let token = zeroize::Zeroizing::new(token);

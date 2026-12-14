@@ -1661,12 +1661,15 @@ impl App {
                         reg.name(id)
                             .unwrap_or_else(|| crate::mcp::config::shown(id).to_string())
                     }),
-                header: b
-                    .auths
-                    .iter()
-                    .map(|a| a.header.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                header: {
+                    let mut headers: Vec<&str> = Vec::new();
+                    for a in &b.auths {
+                        if !headers.iter().any(|h| h.eq_ignore_ascii_case(&a.header)) {
+                            headers.push(a.header.as_str());
+                        }
+                    }
+                    headers.join(", ")
+                },
                 name: b.name,
                 origin_paths: b
                     .origins
@@ -1710,9 +1713,9 @@ impl App {
         Ok(())
     }
 
-    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com` and `https://github.com` (git)
-    /// only ([`crate::secrets::github_binding`]). The `github` built-in sends the placeholder and egress swaps the token in;
-    /// JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
+    /// Seals `token` as the GitHub token: the secret `github-token`, bound to `https://api.github.com` and
+    /// `https://github.com` (git) only ([`crate::secrets::github_binding`]). The `github` built-in sends the
+    /// placeholder and egress swaps the token in; JS never holds it. Works whether or not the agent runs (a running one uses it from its next request). Refused (the
     /// text never holds the token) when it is empty, over 8 KiB or not visible ASCII.
     pub async fn set_github_token(&self, token: &str) -> Result<(), AppError> {
         crate::mcp::config::check_token(token)?;

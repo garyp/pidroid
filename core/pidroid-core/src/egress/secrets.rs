@@ -742,11 +742,11 @@ mod tests {
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));
     }
 
-    /// The GitHub token is bound to `https://api.github.com` and `https://github.com` only: its placeholder is substituted there,
-    /// and a request to any other origin (another host, another scheme, another port, a look-alike) is refused before a
-    /// byte is sent, with no value in the message.
+    /// The GitHub token is bound to `https://api.github.com` and `https://github.com` only: its placeholder is
+    /// substituted there, and a request to any other origin (another host, another scheme, another port, a look-alike)
+    /// is refused before a byte is sent, with no value in the message.
     #[test]
-    fn github_binding_is_bound_to_api_github_com_only() {
+    fn github_binding_is_bound_to_its_two_origins_only() {
         let b = vec![(crate::secrets::github_binding(), "test-key".to_string())];
         let header = [("authorization", "Bearer pidroid-secret:github-token")];
         let mut ok = req(
@@ -1110,6 +1110,8 @@ mod tests {
         ))
         .is_none());
     }
+
+    /// A store's worth of bindings holding just the GitHub token `token`.
     fn github_with(token: &str) -> Vec<(SecretBinding, String)> {
         vec![(crate::secrets::github_binding(), token.to_string())]
     }
