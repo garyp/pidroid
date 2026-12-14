@@ -3,7 +3,7 @@ id: pid-2jgo
 status: open
 deps: [pid-xefg]
 links: []
-created: 2026-12-14T03:15:50Z
+created: 2026-12-13T03:26:17Z
 type: feature
 priority: 2
 external-ref: gh-113

@@ -3,7 +3,7 @@ id: pid-juiv
 status: open
 deps: []
 links: []
-created: 2026-12-14T03:15:50Z
+created: 2026-12-08T17:21:31Z
 type: bug
 priority: 2
 tags: [runtime-js, security]

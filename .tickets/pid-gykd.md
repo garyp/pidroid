@@ -3,7 +3,7 @@ id: pid-gykd
 status: open
 deps: [pid-xefg]
 links: [pid-dk3l]
-created: 2026-12-14T03:15:50Z
+created: 2026-12-13T15:15:41Z
 type: feature
 priority: 1
 external-ref: gh-113

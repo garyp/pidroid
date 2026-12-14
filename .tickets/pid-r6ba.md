@@ -3,7 +3,7 @@ id: pid-r6ba
 status: open
 deps: []
 links: []
-created: 2026-12-14T03:15:50Z
+created: 2026-12-12T00:00:00Z
 type: chore
 priority: 2
 external-ref: gh-111
