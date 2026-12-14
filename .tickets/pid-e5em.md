@@ -1,0 +1,22 @@
+---
+id: pid-e5em
+status: open
+deps: []
+links: []
+created: 2026-12-14T03:15:50Z
+type: chore
+priority: 3
+external-ref: gh-113
+tags: [phase-7, core, ui]
+---
+# Phase 7 review minors: small robustness and copy fixes
+
+From the final review and its re-review:
+- M2: reconcile.rs evaluate_kept runs load_tree_verified (about 11 MB read and hashed, may take BASE_LOCK) on a Tokio worker; wrap it in spawn_blocking.
+- M6: restart_onto_active sets the global DerivedRegistry and installs skills before restart(); if restart and its revert both fail they describe the failed build.
+- M7: write_parked writes src-parked files without fsync before the rename while the notice record is fsynced.
+- M8: restoring a backup activates its generation without a card; record it in docs/release/known-limits.md.
+- Agent::install_env is pub; gate it to test-hooks.
+- After the self-heal retry, a failed second load can show a different message from the error it returns.
+- The failed-load screen's go-back copy says 'the button on this screen', which is wrong for in-app switch failures.
+

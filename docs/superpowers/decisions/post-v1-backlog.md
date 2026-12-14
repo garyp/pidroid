@@ -1,5 +1,8 @@
 # PiDroid v2: post-v1 backlog
 
+> Open work is tracked as tickets in `.tickets/` since 2026-12-13 (`scripts/tk`, conventions in CLAUDE.md); this
+> file keeps the background.
+
 Features and follow-ups the owner has asked to keep for after v1. Each needs its own design and an upstream check
 (latest docs and APIs) before building.
 

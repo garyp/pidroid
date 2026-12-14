@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# The project's ticket tracker: wedow/ticket (`tk`), pinned. Tickets are Markdown files in `.tickets/`
+# (conventions in CLAUDE.md, "Tickets"). Usage: scripts/tk <command> [args]; `scripts/tk help` lists commands.
+#
+# The pinned script is fetched once into ~/.cache (a cloud session starts with an empty cache) and checked
+# against the pinned commit. To upgrade: read upstream's CHANGELOG.md, then change VERSION and COMMIT together.
+set -euo pipefail
+VERSION=v0.3.2
+COMMIT=266b9d38d5090f1af4e5184afd21b183b3bbe878
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pidroid-ticket/$VERSION"
+
+if [ ! -x "$CACHE/ticket" ]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  git -c advice.detachedHead=false clone -q --depth 1 --branch "$VERSION" https://github.com/wedow/ticket "$tmp/src"
+  got="$(git -C "$tmp/src" rev-parse HEAD)"
+  if [ "$got" != "$COMMIT" ]; then
+    echo "FAIL: wedow/ticket $VERSION is $got, expected $COMMIT" >&2
+    exit 1
+  fi
+  mkdir -p "$CACHE/pidroid"
+  install -m 755 "$tmp/src/ticket" "$CACHE/ticket"
+fi
+
+export TICKETS_DIR="${TICKETS_DIR:-$ROOT/.tickets}"
+mkdir -p "$TICKETS_DIR"
+# tk takes the ID prefix from the working directory's name. Run it from a directory named `pidroid`, so every
+# ticket is `pid-xxxx` whatever the checkout or worktree is called (TICKETS_DIR is absolute, so nothing else
+# depends on the working directory).
+cd "$CACHE/pidroid"
+# Tickets carry no assignee (tk would default it to git's user.name); a later `-a` still wins.
+if [ "${1:-}" = create ]; then
+  shift
+  set -- create -a "" "$@"
+fi
+exec "$CACHE/ticket" "$@"

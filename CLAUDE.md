@@ -84,3 +84,36 @@
 
 - Add or change user-facing text, including error messages, whenever needed, without owner approval. Ask the owner
   only when there is a specific reason their input is needed (e.g. legal, brand or policy wording).
+
+## Tickets (owner, 2026-12-13)
+
+This project uses a CLI ticket system for task management: `scripts/tk` (wedow/ticket, pinned; it fetches itself
+into `~/.cache` on first use). Run `scripts/tk help` when you need it. Tickets are Markdown files in `.tickets/`,
+committed with the work they describe.
+
+- **Tickets hold all open work:** roadmap phases, plan tasks, follow-ups, deferred review findings, flaky tests and
+  owner actions. Specs, plans and decision docs keep the detail; a ticket names the file and section instead of
+  copying it. Work found and not done now gets a ticket before the session ends, not only a note in a ledger, a
+  scratch file or a chat message (`.superpowers/` is gitignored and deleted at phase end).
+- **At session start:** `scripts/tk ready` (open work with its dependencies done) and
+  `scripts/tk ls --status=in_progress`.
+- **Types:** `epic` is one roadmap phase, titled `Phase N: <name>` (the phases are in
+  `docs/superpowers/decisions/v2-list.md`); `feature` is a user-visible capability; `task` is engineering work,
+  including design and planning; `bug` is wrong behaviour; `chore` is tests, tooling, docs and cleanup.
+- **Phases:** each phase epic depends on the one before it (`scripts/tk dep`), so the order is the owner's. Phase
+  planning starts with one design ticket under the epic (`--parent`). When the plan is written, each plan task gets
+  a child ticket of the epic, with `dep`s in the plan's order. The SDD ledger stays the per-plan execution log. At
+  phase end, every deferred finding still open becomes a ticket: one per item, or one ticket listing small ones.
+- **Priority:** 0 blocks current work or a release; 1 this phase; 2 the default, soon; 3 later; 4 someday.
+- **Tags:** `phase-N` for work tied to a phase. Areas: `core`, `runtime-js`, `ui`, `android`, `a2ui`, `tests`,
+  `tooling`, `docs`, `security`, `ux`. `review` is a deferred review finding; `flaky` is a flaky test; `upstream`
+  waits on or reports to an upstream project. `owner` needs the owner's decision or action: don't close an `owner`
+  ticket without the owner's answer.
+- **Links:** `--external-ref gh-<n>` for a garyp/pidroid PR or issue. `scripts/tk link` connects related tickets,
+  e.g. follow-ups a design should consider.
+- **Writing a ticket:** the title says what to do; the description says why, where (file paths) and the source
+  (doc, review, commit); add `--acceptance` when "done" isn't obvious. Never put secrets or personal information in a
+  ticket. Tickets have no assignee (`scripts/tk` drops tk's default).
+- **Status:** `scripts/tk start <id>` when work begins. Close a ticket in the commit that finishes it, and put its id
+  in the commit message, e.g. `(pid-ab12)`. A ticket closed without the work done gets a note saying why first
+  (`scripts/tk add-note`).
