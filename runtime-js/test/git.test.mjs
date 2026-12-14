@@ -133,7 +133,7 @@ test("a_failed_clone_leaves_no_folder", async () => {
   const empty = fresh();
   fs.mkdirSync(empty);
   assert.ok((await run("clone", empty, { url: `${server.url}/missing.git` })).isError);
-  assert.equal(fs.existsSync(empty), false);
+  assert.deepEqual(fs.readdirSync(empty), []);
 });
 
 test("read_blob_is_text_or_base64", async () => {
@@ -229,6 +229,67 @@ test("push_with_pullRequest_opens_a_pull_request_to_the_default_branch", async (
     assert.ok(pr);
     assert.deepEqual(JSON.parse(pr.body), { title: "T", head: "pr", base: "main", body: "B" });
     assert.equal(pr.headers.authorization, "Bearer pidroid-secret:github-token");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("truthy_force_and_delete_values_are_gated_like_true", async () => {
+  const { declare } = m.declarationOf("git");
+  const u = "https://github.com/o/r.git";
+  for (const extra of [{ force: 1 }, { force: "yes" }, { delete: "true" }, { delete: 1 }]) {
+    const reqs = declare({ op: "push", dir: "repo", args: { url: u, ...extra } }, "/files", "c");
+    assert.ok(reqs.some(r => JSON.stringify(r).includes("force-push")), JSON.stringify(extra));
+    const dir = fresh();
+    await run("clone", dir, { url });
+    const r = await run("push", dir, { ref: "main", ...extra });
+    assert.ok(r.isError && r.text.includes("url"), JSON.stringify(extra));
+  }
+});
+
+test("clone_into_a_file_refuses_and_keeps_the_file", async () => {
+  const f = fresh();
+  fs.writeFileSync(f, "mine");
+  const r = await run("clone", f, { url });
+  assert.ok(r.isError && r.text.includes("not a folder"));
+  assert.equal(fs.readFileSync(f, "utf8"), "mine");
+});
+
+test("pull_request_problems_are_found_before_the_push", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "np", checkout: true });
+  fs.writeFileSync(path.join(dir, "np.txt"), "1");
+  await run("add", dir, { filepath: "np.txt" });
+  await run("commit", dir, { message: "np" });
+  const r = await run("push", dir, { ref: "np", url, pullRequest: { title: "T" } });
+  assert.ok(r.isError && r.text.includes("github.com"));
+  assert.equal((await server.refs("demo")).has("refs/heads/np"), false);
+});
+
+test("a_failing_pull_request_reports_the_push", async () => {
+  const dir = fresh();
+  await run("clone", dir, { url });
+  await run("branch", dir, { ref: "fp", checkout: true });
+  fs.writeFileSync(path.join(dir, "fp.txt"), "1");
+  await run("add", dir, { filepath: "fp.txt" });
+  await run("commit", dir, { message: "fp" });
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, init = {}) => {
+    const t = new URL(String(u));
+    if (t.origin === "https://github.com") {
+      const { authorization, ...headers } = init.headers;
+      return real(`${server.url}${t.pathname.replace("/o/demo.git", "/demo.git")}${t.search}`, { ...init, headers });
+    }
+    if (t.origin === "https://api.github.com") return new Response(JSON.stringify({ message: "nope" }), { status: 422 });
+    return real(u, init);
+  };
+  try {
+    // The head comes from remoteRef (a refs/heads/ name), not the local ref.
+    const r = await run("push", dir, { ref: "fp", remoteRef: "refs/heads/fp-remote", url: "https://github.com/o/demo.git", pullRequest: { title: "T" } });
+    assert.ok(r.isError);
+    assert.ok(r.text.includes("push succeeded") && r.text.includes("422"), r.text);
+    assert.ok((await server.refs("demo")).has("refs/heads/fp-remote"));
   } finally {
     globalThis.fetch = real;
   }

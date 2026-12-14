@@ -7,8 +7,9 @@
 // a push may do. Approvals govern the rest: a call declares `write` on the directory and the remote's origin, and a force
 // push declares one more request (`destructivePushRequest`) so it is asked about on its own.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { type Context } from "@earendil-works/chord/context";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
 import git from "isomorphic-git";
 import { declareCapabilities, fsRequest, netRequest, type Request } from "../../approvals.ts";
 import { netOriginPath } from "../../paths.ts";
@@ -69,7 +70,7 @@ declareCapabilities("git", (args, cwd) => {
   if (typeof a.url === "string") {
     try {
       requests.push({ verb: "read", path: netOriginPath(a.url) }, { verb: "call", path: netOriginPath(a.url) });
-      if (args.op === "push" && (a.force === true || a.delete === true)) requests.push(destructivePushRequest(a.url));
+      if (args.op === "push" && (a.force || a.delete)) requests.push(destructivePushRequest(a.url));
       const pr = pullRequestTarget(a.url);
       if (args.op === "push" && isObject(a.pullRequest) && pr !== undefined) {
         requests.push(netRequest("POST", `https://api.github.com/repos/${pr}/pulls`));
@@ -167,7 +168,7 @@ const tool = defineTool({
       if (!abs.ok) return failure(abs.error.message);
       const dir = abs.value;
       const options: Record<string, any> = { ...raw };
-      if (op === "push" && (options.force === true || options.delete === true) && typeof options.url !== "string") {
+      if (op === "push" && (options.force || options.delete) && typeof options.url !== "string") {
         return failure("A force push or a remote delete needs args.url, so the user is asked about it first.");
       }
       const pullRequest = options.pullRequest;
@@ -188,21 +189,49 @@ const tool = defineTool({
         options.singleBranch ??= true;
         options.depth ??= 1;
         const existing = await env.exists(dir, context);
-        if (existing.ok && existing.value) {
+        if (!existing.ok) return failure(existing.error.message);
+        if (existing.value) {
+          const info = await env.fileInfo(dir, context);
+          if (!info.ok) return failure(info.error.message);
+          if (info.value.kind !== "directory") return failure(`${dir} exists and is not a folder; clone into an empty or new folder.`);
           const entries = await env.listDir(dir, context);
-          if (entries.ok && entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
+          if (!entries.ok) return failure(entries.error.message);
+          if (entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
         }
         try {
           await git.clone({ ...base, ...options } as any);
         } catch (e) {
-          await env.remove(dir, { recursive: true, force: true }, BACKGROUND_CONTEXT).catch(() => {});
+          // Only what the clone made is removed: the folder if it was new, else the contents of the empty folder.
+          const cleaned = existing.value ? await emptyDir(env, dir, context) : await env.remove(dir, { recursive: true, force: true }, context);
+          if (!cleaned.ok) {
+            const why = e instanceof Error ? e.message : String(e);
+            throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
+          }
           throw e;
         }
         const out = render(null);
         return { output: [{ type: "text", text: out.text }] };
       }
+      // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
+      const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
       const result = await (git as any)[op]({ ...base, ...options });
-      const shown = op === "push" && pullRequest !== undefined ? { push: result, pullRequest: await openPullRequest(context, http, dir, fs, options, pullRequest as any) } : result;
+      let shown = result;
+      if (plan !== undefined) {
+        try {
+          const made = await createPullRequest(context, plan.target, {
+            title: (pullRequest as any).title.trim(),
+            head: plan.head,
+            base: plan.base,
+            ...((pullRequest as any).body === undefined ? {} : { body: (pullRequest as any).body }),
+          });
+          shown = { push: result, pullRequest: { url: String(made.html_url), base: plan.base, head: plan.head } };
+        } catch (e) {
+          if (signal.aborted) throw e;
+          const why = e instanceof Error ? e.message : String(e);
+          const out = render({ push: result });
+          return failure(`The push succeeded but the pull request was not opened: ${why}\nPush result: ${out.text}`);
+        }
+      }
       const out = render(shown);
       return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(shown) as any }) };
     } catch (e) {
@@ -212,21 +241,41 @@ const tool = defineTool({
   },
 });
 
-/** Opens a pull request for the branch just pushed, against the remote's default branch. */
-async function openPullRequest(
-  context: Context,
+/** Removes everything inside `dir`, keeping `dir`. */
+async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promise<Result<void, FileError>> {
+  const entries = await env.listDir(dir, context);
+  if (!entries.ok) return entries;
+  for (const e of entries.value) {
+    const gone = await env.remove(e.path, { recursive: true, force: true }, context);
+    if (!gone.ok) return gone;
+  }
+  return { ok: true, value: undefined } as Result<void, FileError>;
+}
+
+/** The short name of branch `ref` (`refs/heads/x` is `x`). */
+function branchName(ref: string): string {
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+}
+
+/**
+ * What a pull request for a push needs, found before the push: the repository, the branch the push puts on the remote
+ * (`remoteRef`, else `ref`, else the current branch) and the remote's default branch (its HEAD symref, `main` if it
+ * does not say).
+ */
+async function planPullRequest(
   http: ReturnType<typeof fetchHttp>,
   dir: string,
   fs: ReturnType<typeof envFs>,
   options: Record<string, any>,
-  pr: { title: string; body?: string },
-): Promise<{ url: string; base: string; head: string }> {
+): Promise<{ target: string; head: string; base: string }> {
+  if (options.delete) throw new Refused("A pull request cannot be opened for a delete.");
   const remote: string = options.remote ?? "origin";
   const url: string | undefined = options.url ?? (await git.getConfig({ fs, dir, path: `remote.${remote}.url` }));
   const target = url === undefined ? undefined : pullRequestTarget(url);
   if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
-  const head: string | undefined = options.ref ?? (await git.currentBranch({ fs, dir })) ?? undefined;
-  if (head === undefined) throw new Refused("There is no branch to open a pull request from.");
+  const named: string | undefined = options.remoteRef ?? options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;
+  if (named === undefined) throw new Refused("There is no branch to open a pull request from.");
+  const head = branchName(named);
   let base = "main";
   try {
     const info = await git.getRemoteInfo({ http, url });
@@ -235,8 +284,7 @@ async function openPullRequest(
   } catch {
     // The remote did not say; `main` is the usual default.
   }
-  const made = await createPullRequest(context, target, { title: pr.title.trim(), head, base, ...(pr.body === undefined ? {} : { body: pr.body }) });
-  return { url: String(made.html_url), base, head };
+  return { target, head, base };
 }
 
 export const Git = defineExtension({ name: "git", tools: [tool] });
