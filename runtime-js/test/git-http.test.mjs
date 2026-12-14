@@ -1,0 +1,91 @@
+// The isomorphic-git `http` adapter (`src/git-http.ts`) against a loopback `git http-backend` server.
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { bundleNode } from "../build-plugin.mjs";
+import { startGitServer } from "./fixtures/git-server.mjs";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "git-http-"));
+const bundled = path.join(tmp, "git-http.mjs");
+await bundleNode({
+  contents: [
+    'export { fetchHttp } from "./src/git-http.ts";',
+    'export { default as git } from "isomorphic-git";',
+  ].join("\n"),
+  out: bundled,
+});
+const m = await import(pathToFileURL(bundled).href);
+const server = await startGitServer({ repos: ["demo"] });
+after(async () => {
+  await server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("clone_commit_push_round_trip", async () => {
+  const dir = path.join(tmp, "clone");
+  const http = m.fetchHttp(new AbortController().signal);
+  const url = `${server.url}/demo.git`;
+  await m.git.clone({ fs, http, dir, url, ref: "main", singleBranch: true });
+  assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "# demo\n");
+  await m.git.branch({ fs, dir, ref: "feature", checkout: true });
+  fs.writeFileSync(path.join(dir, "a.txt"), "hello\n");
+  await m.git.add({ fs, dir, filepath: "a.txt" });
+  const oid = await m.git.commit({ fs, dir, message: "add a", author: { name: "T", email: "t@example.com" } });
+  await m.git.push({ fs, http, dir, url, ref: "feature" });
+  const refs = await server.refs("demo");
+  assert.equal(refs.get("refs/heads/feature"), oid);
+  for (const r of server.requests) assert.equal(r.headers.authorization, undefined);
+});
+
+test("github_origin_gets_the_placeholder_and_others_do_not", async () => {
+  const seen = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init.headers });
+    return new Response("ok", { status: 200, statusText: "OK", headers: { "X-Thing": "1" } });
+  };
+  try {
+    const http = m.fetchHttp(new AbortController().signal);
+    const res = await http.request({ url: "https://github.com/o/r.git/info/refs?service=git-upload-pack", method: "GET", headers: {} });
+    assert.equal(seen[0].headers.authorization, "Basic pidroid-secret:github-token");
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["x-thing"], "1");
+    const chunks = [];
+    for await (const c of res.body) chunks.push(c);
+    assert.equal(new TextDecoder().decode(chunks[0]), "ok");
+    await http.request({ url: "https://github.com.evil.test/x", method: "GET", headers: { Authorization: "Basic abc" } });
+    await http.request({ url: "https://api.github.com/x", method: "GET", headers: {} });
+    await http.request({ url: "http://github.com/x", method: "GET", headers: {} });
+    assert.equal(seen[1].headers.authorization, undefined);
+    assert.equal(seen[1].headers.Authorization, undefined);
+    assert.equal(seen[2].headers.authorization, undefined);
+    assert.equal(seen[3].headers.authorization, undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("request_body_is_collected_into_one_buffer", async () => {
+  const realFetch = globalThis.fetch;
+  let body;
+  globalThis.fetch = async (_url, init) => { body = init.body; return new Response("", { status: 200 }); };
+  try {
+    const http = m.fetchHttp(new AbortController().signal);
+    async function* parts() { yield new Uint8Array([1, 2]); yield new Uint8Array([3]); }
+    await http.request({ url: "http://x.test/", method: "POST", headers: {}, body: parts() });
+    assert.ok(body instanceof Uint8Array);
+    assert.deepEqual([...body], [1, 2, 3]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("aborted_signal_rejects", async () => {
+  const ac = new AbortController();
+  ac.abort();
+  const http = m.fetchHttp(ac.signal);
+  await assert.rejects(http.request({ url: `${server.url}/demo.git/info/refs?service=git-upload-pack`, method: "GET", headers: {} }));
+});
