@@ -1,4 +1,4 @@
-// The tickets commands and listings (`src/tickets/commands.ts`): messages, rows and text against the examples in
+// The tickets commands and listings (`src/builtins/tickets/lib/commands.ts`): messages, rows and text against the examples in
 // docs/superpowers/references/tk-v0.3.2.md §3 to §6, and the deliberate differences from tk.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -13,9 +13,9 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const out = path.join(tmp, "lib.mjs");
 await bundleNode({
   contents: [
-    'export * as cmd from "./src/tickets/commands.ts";',
-    'export * as fmt from "./src/tickets/format.ts";',
-    'export { TicketStore } from "./src/tickets/store.ts";',
+    'export * as cmd from "./src/builtins/tickets/lib/commands.ts";',
+    'export * as fmt from "./src/builtins/tickets/lib/format.ts";',
+    'export { TicketStore } from "./src/builtins/tickets/lib/store.ts";',
   ].join("\n"),
   out,
 });
@@ -425,20 +425,35 @@ test("set_fields_keeps_every_line_it_does_not_change", async () => {
 
 // Validation shared by create and setFields
 const BODY_FIELDS = ["description", "design", "acceptance"];
-const BAD_BODIES = ["ok\n## Steps\nmore", "ok\n---\nmore", "ok\r\n---\r\nmore", "## Top"];
+const BAD_BODIES = ["ok\n## Notes\nmore", "ok\n---\nmore", "ok\r\n---\r\nmore", "## Design", "x\n## Acceptance Criteria  "];
 
-test("create_refuses_body_lines_that_tk_reads_as_structure_and_writes_nothing", async () => {
+test("create_refuses_body_lines_that_are_section_headings_or_fences_and_writes_nothing", async () => {
   const { fsx, store } = await setup();
   for (const field of BODY_FIELDS) {
     for (const body of BAD_BODIES) {
-      await assert.rejects(cmd.create(store, { title: "x", [field]: body }), new RegExp(`${field} must not have.*### `), `${field} ${JSON.stringify(body)}`);
+      await assert.rejects(cmd.create(store, { title: "x", [field]: body }), new RegExp(`${field} must not have a line that is exactly`), `${field} ${JSON.stringify(body)}`);
     }
-    await cmd.create(store, { title: "x", [field]: "### Fine\nand ---- and #### too\n--- not alone: x ---" });
+    await cmd.create(store, { title: "x", [field]: "### Fine\nand ---- and #### too\n--- not alone: x ---\n## Notes of a kind" });
   }
   assert.equal(fsx.data.size, 3);
 });
 
-test("set_refuses_body_lines_that_tk_reads_as_structure_and_changes_nothing", async () => {
+test("level_2_headings_round_trip_through_create_set_and_show", async () => {
+  const { fsx, store } = await setup();
+  const id = await cmd.create(store, { title: "x", prefix: "dem", description: "intro\n\n## Steps\n\none", design: "d\n\n## Options\n\no", acceptance: "a\n## Done when\nb" });
+  let t = await store.get(id);
+  assert.equal(t.description, "intro\n\n## Steps\n\none");
+  assert.equal(t.design, "d\n\n## Options\n\no");
+  assert.equal(t.acceptance, "a\n## Done when\nb");
+  await cmd.setFields(store, id, { description: "new\n## Plan\nstep" });
+  t = await store.get(id);
+  assert.equal(t.description, "new\n## Plan\nstep");
+  assert.equal(t.design, "d\n\n## Options\n\no");
+  const shown = await cmd.show(store, id);
+  assert.ok(shown.text.includes("## Plan\nstep") && shown.text.includes("## Options") && shown.text.includes("## Done when"));
+});
+
+test("set_refuses_body_lines_that_are_section_headings_or_fences_and_changes_nothing", async () => {
   const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T", description: "D", design: "G", acceptance: "A" }]);
   const before = file(fsx, "dem-aaaa");
   for (const field of BODY_FIELDS) {
@@ -447,8 +462,22 @@ test("set_refuses_body_lines_that_tk_reads_as_structure_and_changes_nothing", as
     }
   }
   assert.equal(file(fsx, "dem-aaaa"), before);
-  await cmd.setFields(store, "aaaa", { description: "### Steps\ntext" });
+  await cmd.setFields(store, "aaaa", { description: "### Steps\ntext\n## Steps\nmore" });
   assert.match(file(fsx, "dem-aaaa"), /### Steps/);
+});
+
+test("single_line_fields_that_yaml_would_not_read_back_are_refused", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T" }]);
+  const before = file(fsx, "dem-aaaa");
+  for (const v of ["a: b", "a #b", "[x", "{x", "&a", "*a", "!a", "|", ">", "'q", '"q', "@a", "`a", "- a", "? a", " lead", "trail "]) {
+    await assert.rejects(cmd.create(store, { title: "x", type: v }), /would not read back unchanged/, v);
+    await assert.rejects(cmd.setFields(store, "aaaa", { assignee: v }), /would not read back unchanged/, v);
+    await assert.rejects(cmd.setFields(store, "aaaa", { externalRef: v }), /would not read back unchanged/, v);
+  }
+  await assert.rejects(cmd.setFields(store, "aaaa", { tags: "a,b: c" }), /tags .* would not read back/);
+  assert.equal(file(fsx, "dem-aaaa"), before);
+  await cmd.setFields(store, "aaaa", { assignee: "Ann B-1_x", externalRef: "gh#12", tags: "a,b" });
+  assert.match(file(fsx, "dem-aaaa"), /assignee: Ann B-1_x\nexternal-ref: gh#12\ntags: \[a, b\]/);
 });
 
 test("create_and_set_refuse_newlines_in_single_line_fields", async () => {

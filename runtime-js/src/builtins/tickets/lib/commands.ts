@@ -11,7 +11,7 @@ import {
 import { resolve, TicketError } from "./ids.ts";
 import { blockedText, closedText, cyclesText, listText, readyText, showRow, treeText } from "./render.ts";
 import type { TicketStore } from "./store.ts";
-import { blockText, checkPrefix, priorityText, single, tagsText } from "./validate.ts";
+import { blockText, checkPrefix, frontmatterText, priorityText, single, tagsText } from "./validate.ts";
 
 const PLAIN_ID = /^[A-Za-z0-9_-]+$/;
 const STATUSES = ["open", "in_progress", "closed"];
@@ -42,17 +42,18 @@ export type CreateOptions = {
 /** `create`: writes the ticket and returns its id. Every value is checked first (`validate.ts`); nothing is written on an error. */
 export async function create(store: TicketStore, o: CreateOptions = {}): Promise<string> {
   const text = (field: string, v: string | undefined): string | undefined => (v === undefined ? undefined : single(field, v));
+  const yamlText = (field: string, v: string | undefined): string | undefined => (v === undefined ? undefined : frontmatterText(field, v));
   const title = text("title", o.title);
-  const type = text("type", o.type);
-  const assignee = text("assignee", o.assignee);
-  const externalRef = text("externalRef", o.externalRef);
+  const type = yamlText("type", o.type);
+  const assignee = yamlText("assignee", o.assignee);
+  const externalRef = yamlText("externalRef", o.externalRef);
   const priority = o.priority === undefined ? undefined : priorityText(o.priority);
   if (o.tags !== undefined) tagsText(o.tags);
   const description = o.description === undefined ? undefined : blockText("description", o.description);
   const design = o.design === undefined ? undefined : blockText("design", o.design);
   const acceptance = o.acceptance === undefined ? undefined : blockText("acceptance", o.acceptance);
   const prefix = o.prefix === undefined ? undefined : checkPrefix(o.prefix);
-  const parent = o.parent ? (await store.get(single("parent", o.parent))).name : undefined;
+  const parent = o.parent ? (await store.get(frontmatterText("parent", o.parent))).name : undefined;
   let id = o.id;
   if (id === undefined) id = await store.newId(prefix);
   else if (!PLAIN_ID.test(id)) throw new TicketError(`Error: invalid ticket id '${id}': use letters, digits, '-' and '_'`);
@@ -168,7 +169,7 @@ export async function setFields(store: TicketStore, query: string, c: FieldChang
   const required = (field: string, v: string | number | undefined): string | undefined => {
     if (v === undefined) return undefined;
     if (String(v) === "") throw new TicketError(`Error: ${field} cannot be empty`);
-    return field === "priority" ? priorityText(v) : single(field, v);
+    return field === "priority" ? priorityText(v) : frontmatterText(field, String(v));
   };
   const title = c.title === undefined ? undefined : single("title", c.title || "Untitled");
   const type = required("type", c.type);
@@ -179,7 +180,7 @@ export async function setFields(store: TicketStore, query: string, c: FieldChang
     ["priority", priority],
     ["assignee", optional("assignee", c.assignee)],
     ["external-ref", optional("externalRef", c.externalRef)],
-    ["parent", c.parent ? (await store.get(single("parent", c.parent))).name! : c.parent === undefined ? undefined : null],
+    ["parent", c.parent ? (await store.get(frontmatterText("parent", c.parent))).name! : c.parent === undefined ? undefined : null],
     ["tags", c.tags === undefined ? undefined : c.tags === null || c.tags === "" || (Array.isArray(c.tags) && c.tags.length === 0) ? null : tagsText(c.tags)],
   ];
   if (title !== undefined) t = putTitle(t, title);
@@ -197,7 +198,7 @@ export async function setFields(store: TicketStore, query: string, c: FieldChang
 /** undefined stays, `null` and the empty string become null (remove), anything else is the value. */
 function optional(field: string, v: string | null | undefined): string | null | undefined {
   if (v === undefined) return undefined;
-  return v === null || v === "" ? null : single(field, v);
+  return v === null || v === "" ? null : frontmatterText(field, v);
 }
 
 /** Checked block text; `null` and the empty string become null (remove). */

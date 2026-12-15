@@ -1,4 +1,4 @@
-// The tickets library (`src/tickets/`): tk v0.3.2's file format, ids and partial-id resolution
+// The tickets library (`src/builtins/tickets/lib/`): tk v0.3.2's file format, ids and partial-id resolution
 // (docs/superpowers/references/tk-v0.3.2.md §1, §2, §5).
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -13,9 +13,9 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const out = path.join(tmp, "lib.mjs");
 await bundleNode({
   contents: [
-    'export * from "./src/tickets/format.ts";',
-    'export * from "./src/tickets/ids.ts";',
-    'export * from "./src/tickets/store.ts";',
+    'export * from "./src/builtins/tickets/lib/format.ts";',
+    'export * from "./src/builtins/tickets/lib/ids.ts";',
+    'export * from "./src/builtins/tickets/lib/store.ts";',
   ].join("\n"),
   out,
 });
@@ -119,12 +119,13 @@ test("set_field_leaves_body_lines_that_look_like_fields", () => {
 
 test("hand_written_tickets_never_throw_and_keep_their_lines", () => {
   // Extra keys, no `links:` line, CRLF, no trailing newline.
-  const text = "---\r\nid: a-1\r\nstatus: open\r\nowner: me: there\r\ndeps: [x-1, y-2]\r\n---\r\n# Hand made\r\n\r\nBody";
+  const text = "---\r\nid: a-1\r\nstatus: open\r\nowner: \"me: there\"\r\ndeps: [x-1, y-2]\r\n---\r\n# Hand made\r\n\r\nBody";
   const t = m.parseTicket(text);
   assert.equal(t.text(), text);
   assert.equal(t.id, "a-1");
   assert.equal(t.status, "open");
   assert.equal(t.field("owner"), "me: there");
+  assert.equal(t.field("priority"), undefined);
   assert.deepEqual(t.links, []);
   assert.deepEqual(t.deps, ["x-1", "y-2"]);
   assert.equal(t.title, "Hand made");
@@ -134,6 +135,31 @@ test("hand_written_tickets_never_throw_and_keep_their_lines", () => {
   const withLinks = m.setField(t, "links", "[b-2]");
   assert.equal(withLinks.text(), text.replace("---\r\nid", "---\r\nlinks: [b-2]\r\nid"));
   assert.ok(m.addNote(t, "n", NOW).text().startsWith(text + "\n## Notes\n"));
+});
+
+test("frontmatter_is_read_as_yaml_strings", () => {
+  const text = "---\nid: a-1\npriority: 2\ncreated: 2026-12-15T10:00:00Z\ndeps:\n  - x-1\n  - 'y-2'\ntags: [\"a b\", c]\nlinks: []\nassignee: \"Ann: B\"\n---\n# T\n";
+  const t = m.parseTicket(text, "a-1");
+  assert.equal(t.priority, "2");
+  assert.equal(t.created, "2026-12-15T10:00:00Z");
+  assert.deepEqual(t.deps, ["x-1", "y-2"]);
+  assert.deepEqual(t.tags, ["a b", "c"]);
+  assert.deepEqual(t.links, []);
+  assert.equal(t.assignee, "Ann: B");
+  assert.equal(t.text(), text);
+});
+
+test("malformed_frontmatter_throws_an_error_naming_the_file", () => {
+  const t = m.parseTicket("---\nid: a-1\nowner: me: there\n---\n# T\n", "a-1");
+  assert.throws(() => t.id, /a-1\.md: malformed frontmatter/);
+  assert.equal(t.title, "T");
+});
+
+test("level_2_headings_other_than_the_three_sections_stay_in_the_text", () => {
+  const t = m.parseTicket("---\nid: a-1\n---\n# T\n\nintro\n\n## Steps\n\none\n\n## Design\n\nd\n\n## More\n\nx\n\n## Acceptance Criteria\n\na\n");
+  assert.equal(t.description, "intro\n\n## Steps\n\none");
+  assert.equal(t.design, "d\n\n## More\n\nx");
+  assert.equal(t.acceptance, "a");
 });
 
 test("degenerate_text_never_throws", () => {

@@ -1,6 +1,6 @@
 // Changes to a ticket's frontmatter keys, title and sections that keep the layout `tk create` writes
 // (docs/superpowers/references/tk-v0.3.2.md §1). Every other line, `## Notes` included, is left as it is.
-import { type Ticket, chomp, setField } from "./format.ts";
+import { type Ticket, chomp, isSectionHeading, setField } from "./format.ts";
 
 // The order in which `tk create` writes the keys.
 const KEY_ORDER = ["id", "status", "deps", "links", "created", "type", "priority", "assignee", "external-ref", "parent", "tags"];
@@ -61,7 +61,7 @@ const blankLines = (n: number): string[] => Array.from({ length: n }, () => "");
 
 /**
  * Sets, or with `text` null removes, a block of the body: the description (`heading` null; the text between the title
- * and the first `## ` heading) or the section under `## <heading>`. `tk create` leaves one blank line after the heading
+ * and the first section heading) or the section under `## <heading>`. `tk create` leaves one blank line after the heading
  * and one after the text; blank lines the file already has there are kept.
  */
 export function putBlock(t: Ticket, heading: string | null, text: string | null): Ticket {
@@ -69,7 +69,7 @@ export function putBlock(t: Ticket, heading: string | null, text: string | null)
   const L = terminated ? t.lines.slice(0, -1) : [...t.lines];
   const first = t.bodyStart();
   const nextHeading = (from: number): number => {
-    const i = L.findIndex((l, j) => j >= from && l.startsWith("## "));
+    const i = L.findIndex((l, j) => j >= from && isSectionHeading(l));
     return i < 0 ? L.length : i;
   };
   const done = (lines: string[]): Ticket => t.withLines(terminated ? [...lines, ""] : lines);
@@ -86,7 +86,7 @@ export function putBlock(t: Ticket, heading: string | null, text: string | null)
 
   if (heading !== null && at < 0) {
     if (text === null) return t;
-    // A new section goes before the first other heading; Acceptance Criteria goes after Design.
+    // A new section goes before the first other section heading; Acceptance Criteria goes after Design.
     let pos = nextHeading(first);
     if (heading === "Acceptance Criteria") {
       const d = L.findIndex((l, i) => i >= first && chomp(l) === "## Design");

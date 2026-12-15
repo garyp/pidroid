@@ -28,7 +28,7 @@ let cmd, TicketStore;
 if (!skip) {
   const out = path.join(tmp, "lib.mjs");
   await bundleNode({
-    contents: 'export * as cmd from "./src/tickets/commands.ts";\nexport { TicketStore } from "./src/tickets/store.ts";',
+    contents: 'export * as cmd from "./src/builtins/tickets/lib/commands.ts";\nexport { TicketStore } from "./src/builtins/tickets/lib/store.ts";',
     out,
   });
   ({ cmd, TicketStore } = await import(pathToFileURL(out).href));

@@ -1,6 +1,6 @@
 // What the listings read out of a folder of tickets: a flat view of each ticket, the dependency graph, the dependency
 // tree and the cycle search (docs/superpowers/references/tk-v0.3.2.md §3, §4, §6).
-import { type Ticket, parseList } from "./format.ts";
+import type { Ticket } from "./format.ts";
 
 /** The part of a ticket the listings use. */
 export type View = {
@@ -21,30 +21,22 @@ export type View = {
   created: string;
 };
 
-/**
- * tk reads `id`, `status`, `deps`, `assignee`, `priority` and `tags` as the text between the first and second `: `
- * of the line (awk `FS=": "`), so a value holding `: ` is cut there.
- */
-function field2(t: Ticket, key: string): string {
-  return (t.field(key) ?? "").split(": ")[0]!;
-}
-
 /** The ticket as the listings see it; undefined for a file with no `id:` line. */
 export function viewOf(t: Ticket): View | undefined {
-  const id = field2(t, "id");
+  const id = t.field("id") ?? "";
   if (id === "") return undefined;
   return {
     id,
     name: t.name,
-    status: field2(t, "status"),
+    status: t.field("status") ?? "",
     title: t.title ?? "",
-    priority: field2(t, "priority") || "2",
+    priority: t.field("priority") || "2",
     type: t.type ?? "",
-    assignee: field2(t, "assignee"),
-    tags: parseList(field2(t, "tags")),
-    deps: parseList(field2(t, "deps")),
-    links: parseList(field2(t, "links")),
-    parent: field2(t, "parent"),
+    assignee: t.field("assignee") ?? "",
+    tags: t.tags,
+    deps: t.deps,
+    links: t.links,
+    parent: t.field("parent") ?? "",
     created: t.created ?? "",
   };
 }

@@ -222,7 +222,7 @@ test("write_refuses_a_priority_or_tags_of_the_wrong_type_before_writing", async 
     assert.ok((await write(dir, "set", { id: a, ...extra })).isError, JSON.stringify(extra));
   }
   assert.equal(fs.readdirSync(real("files/typed/.tickets")).length, 1);
-  const r = await write(dir, "create", { title: "Bad", description: "x\n## Steps" });
+  const r = await write(dir, "create", { title: "Bad", description: "x\n## Notes" });
   assert.ok(r.isError);
-  assert.match(r.text, /description must not have/);
+  assert.match(r.text, /description must not have a line that is exactly "## Notes"/);
 });

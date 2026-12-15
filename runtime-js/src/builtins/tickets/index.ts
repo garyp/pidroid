@@ -1,5 +1,5 @@
 // The `tickets` built-in: three tools over the tickets of a repository folder, `<dir>/.tickets/<id>.md`, the format
-// of wedow/ticket (https://github.com/wedow/ticket, `tk`). The library (`src/tickets/`) does the work over a small file
+// of wedow/ticket (https://github.com/wedow/ticket, `tk`). The library (`lib/`) does the work over a small file
 // interface; `envFiles` gives it that over the call's `ExecutionEnv`.
 //
 // A call declares `read` on `<dir>/.tickets` (`ticket_write` also `write`), with `dir` resolved the way the call
@@ -17,12 +17,12 @@ import { declareCapabilities, declareToolTraits, fsRequest } from "../../approva
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
 import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
 import { gitFolders } from "../git/index.ts";
-import * as cmd from "../../tickets/commands.ts";
-import { depTree, type Listing } from "../../tickets/commands.ts";
-import { TicketError, resolve } from "../../tickets/ids.ts";
-import { blockedText, closedText, listText, readyText } from "../../tickets/render.ts";
-import { TicketStore, type TicketFs } from "../../tickets/store.ts";
-import type { View } from "../../tickets/graph.ts";
+import * as cmd from "./lib/commands.ts";
+import { depTree, type Listing } from "./lib/commands.ts";
+import { TicketError, resolve } from "./lib/ids.ts";
+import { blockedText, closedText, listText, readyText } from "./lib/render.ts";
+import { TicketStore, type TicketFs } from "./lib/store.ts";
+import type { View } from "./lib/graph.ts";
 
 /** The ticket library's file interface over `env`; every call runs under `context`. */
 function envFiles(env: ExecutionEnv, context: Context): TicketFs {

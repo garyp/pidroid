@@ -1,14 +1,23 @@
 // The ticket file format of wedow/ticket `tk` v0.3.2 (docs/superpowers/references/tk-v0.3.2.md §1 and §5).
 //
-// A ticket is read as lines, not as YAML: frontmatter sits between the first two lines that are exactly `---`, each
-// key is `key: value`, and lists are `[a, b]`. The raw lines are kept, so a ticket serializes back byte for byte
-// (extra keys, CRLF and a missing final newline included) and a change touches only the lines it names.
+// The frontmatter sits between the first two lines that are exactly `---` and is YAML: the `yaml` package reads it
+// with the `failsafe` schema, so every scalar is its source text (`priority: 2` is "2", a date stays a string) and
+// lists are string arrays. Writing keeps tk's layout (key order, `[a, b]` lists, unquoted values) because tk reads
+// the file with awk, not a YAML parser. The raw lines are kept, so a ticket serializes back byte for byte (extra
+// keys, CRLF and a missing final newline included) and a change touches only the lines it names. The body is read as
+// lines: the title is the first `# ` line and the only section headings are `## Design`, `## Acceptance Criteria`
+// and `## Notes`.
+import { parseDocument } from "yaml";
+import { TicketError } from "./ids.ts";
+
+type Value = string | string[];
 
 /** One ticket file. Immutable: `setField` and `addNote` return a new ticket. */
 export class Ticket {
   /** The file's name without `.md` when the ticket was read from a folder, else undefined. */
   readonly name: string | undefined;
   readonly lines: readonly string[];
+  #data: Map<string, Value> | undefined;
 
   constructor(lines: readonly string[], name?: string) {
     this.lines = lines;
@@ -33,14 +42,48 @@ export class Ticket {
     return [start + 1, this.lines.length];
   }
 
-  /** The value of the first `key:` line in the frontmatter, without the `key: ` prefix; undefined when absent. */
-  field(key: string): string | undefined {
+  /**
+   * The frontmatter as YAML read into strings and string arrays; the first of a repeated key wins, as in tk. Throws a
+   * `TicketError` naming the file when the frontmatter is not valid YAML or is not a map.
+   */
+  data(): ReadonlyMap<string, Value> {
+    if (this.#data) return this.#data;
     const [s, e] = this.frontmatter();
-    for (let i = s; i >= 0 && i < e; i++) {
-      const v = fieldValue(this.lines[i]!, key);
-      if (v !== undefined) return v;
+    const out = new Map<string, Value>();
+    if (s >= 0 && e > s) {
+      const doc = parseDocument(this.lines.slice(s, e).map(chomp).join("\n"), {
+        schema: "failsafe",
+        uniqueKeys: false,
+        logLevel: "silent",
+      });
+      const where = this.name === undefined ? "ticket" : `${this.name}.md`;
+      if (doc.errors.length > 0) throw new TicketError(`Error: ${where}: malformed frontmatter: ${doc.errors[0]!.message}`);
+      let root: unknown;
+      try {
+        root = doc.toJS({ mapAsMap: true });
+      } catch (e) {
+        throw new TicketError(`Error: ${where}: malformed frontmatter: ${(e as Error).message}`);
+      }
+      if (root !== null && !(root instanceof Map)) throw new TicketError(`Error: ${where}: malformed frontmatter: not a map`);
+      for (const [k, v] of (root as Map<unknown, unknown> | null) ?? []) {
+        const key = String(k);
+        if (!out.has(key)) out.set(key, toValue(v));
+      }
     }
-    return undefined;
+    this.#data = out;
+    return out;
+  }
+
+  /** The value of `key` in the frontmatter as text (a list as `[a, b]`); undefined when absent. */
+  field(key: string): string | undefined {
+    const v = this.data().get(key);
+    return v === undefined ? undefined : Array.isArray(v) ? `[${v.join(", ")}]` : v;
+  }
+
+  /** The entries of a list key: a YAML list as it is, a plain text value split as tk's reader splits it. */
+  list(key: string): string[] {
+    const v = this.data().get(key);
+    return v === undefined ? [] : Array.isArray(v) ? v : parseList(v);
   }
 
   get id(): string | undefined { return this.field("id"); }
@@ -51,9 +94,9 @@ export class Ticket {
   get assignee(): string | undefined { return this.field("assignee"); }
   get externalRef(): string | undefined { return this.field("external-ref"); }
   get parent(): string | undefined { return this.field("parent"); }
-  get deps(): string[] { return parseList(this.field("deps")); }
-  get links(): string[] { return parseList(this.field("links")); }
-  get tags(): string[] { return parseList(this.field("tags")); }
+  get deps(): string[] { return this.list("deps"); }
+  get links(): string[] { return this.list("links"); }
+  get tags(): string[] { return this.list("tags"); }
 
   /** Index of the first line after the frontmatter. */
   bodyStart(): number {
@@ -72,20 +115,20 @@ export class Ticket {
     return -1;
   }
 
-  /** The text between the title and the first `## ` heading, trimmed of surrounding blank lines. */
+  /** The text between the title and the first section heading, trimmed of surrounding blank lines. */
   get description(): string {
     const t = this.titleIndex();
     const from = t < 0 ? this.bodyStart() : t + 1;
-    let to = this.lines.findIndex((l, i) => i >= from && l.startsWith("## "));
+    let to = this.lines.findIndex((l, i) => i >= from && isSectionHeading(l));
     if (to < 0) to = this.lines.length;
     return trimBlank(this.lines.slice(from, to));
   }
 
-  /** The text under the `## <heading>` line, up to the next `## ` heading, trimmed; undefined when absent. */
+  /** The text under the `## <heading>` line, up to the next section heading, trimmed; undefined when absent. */
   section(heading: string): string | undefined {
     const at = this.lines.findIndex((l, i) => i >= this.bodyStart() && chomp(l) === `## ${heading}`);
     if (at < 0) return undefined;
-    let to = this.lines.findIndex((l, i) => i > at && l.startsWith("## "));
+    let to = this.lines.findIndex((l, i) => i > at && isSectionHeading(l));
     if (to < 0) to = this.lines.length;
     return trimBlank(this.lines.slice(at + 1, to));
   }
@@ -95,7 +138,7 @@ export class Ticket {
   get notes(): string | undefined { return this.section("Notes"); }
 }
 
-/** Reads a ticket. Never throws: whatever is not understood stays in `lines` and the accessors return undefined. */
+/** Reads a ticket. Never throws: the lines are kept as they are; the frontmatter accessors throw when it is not YAML. */
 export function parseTicket(text: string, name?: string): Ticket {
   return new Ticket(text.split("\n"), name);
 }
@@ -183,13 +226,18 @@ export function chomp(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
-function fieldValue(line: string, key: string): string | undefined {
-  if (!line.startsWith(`${key}:`)) return undefined;
-  const rest = chomp(line).slice(key.length + 1);
-  return rest.startsWith(" ") ? rest.slice(1) : rest;
+/** The headings that start a section: tk writes `## Design` and `## Acceptance Criteria`, and `add-note` `## Notes`. */
+export function isSectionHeading(line: string): boolean {
+  const l = chomp(line).trimEnd();
+  return l === "## Design" || l === "## Acceptance Criteria" || l === "## Notes";
 }
 
-/** tk's reader: every `[`, `]` and space is dropped, then the text is split at `,`. */
+function toValue(v: unknown): Value {
+  if (Array.isArray(v)) return v.map(x => (typeof x === "string" ? x : ""));
+  return typeof v === "string" ? v : "";
+}
+
+/** tk's reader for a list written as text: every `[`, `]` and space is dropped, then the text is split at `,`. */
 export function parseList(v: string | undefined): string[] {
   if (v === undefined) return [];
   return v.replace(/[[\] ]/g, "").split(",").filter(s => s !== "");
