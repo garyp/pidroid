@@ -12,14 +12,12 @@ paths inside the installed package (`node_modules/<package>/...`) with line numb
 
 | Gate | Limit | Tinfoil (`@tinfoilsh/verifier` + `ehbp`) | NEAR AI (`@nearai/inference-sdk`) |
 |---|---|---|---|
-| S1 runs on QuickJS with at most the WebCrypto verify subset added; no WASM, no Node-only API | | **PASS with additions.** No WASM, no Node-only import or global. It needs more than the verify subset (see "Beyond the verify subset"): `exportKey("spki")`, HMAC `sign` and AES-GCM `encrypt`/`decrypt` with raw secret keys, `TextDecoder({fatal:true})`, and a way past ehbp's `Blob` branch. Read literally ("at most verify") this is a FAIL; the controller or owner should rule. | **NOT DECIDED, BLOCKED.** The TDX quote step fetches `certificates.trustedservices.intel.com`, which the proxy refuses (403). The GPU-evidence step, E2EE v4 request preparation and the response-signature check all ran. As shipped the package does not build for a Node-free host (it imports `ethers`, `ws`, `openai`, `@anthropic-ai/sdk`, all Node-only); three build aliases fix that. |
-| S2 verification time on desktop | ≤ 2 s (≈10 s phone) | **PASS.** `verifyV3` 182–227 ms with ring-backed natives; fetch 0.27–0.83 s; EHBP seal 89–93 ms; whole flow 0.56–1.08 s. | **Not measured end to end** (blocked). Indicative **FAIL** unless `dcap-qvl`'s crypto is replaced: it falls back to pure-JS `elliptic`, 218 ms per P-256 verify here, and a quote needs about 13. |
+| S1 runs on QuickJS with at most the WebCrypto verify subset added; no WASM, no Node-only API | | **PASS with additions.** No WASM, no Node-only import or global. It needs more than the verify subset (see "Beyond the verify subset"): `exportKey("spki")`, HMAC `sign` and AES-GCM `encrypt`/`decrypt` with raw secret keys, `TextDecoder({fatal:true})`, and a way past ehbp's `Blob` branch. Read literally ("at most verify") this is a FAIL; the controller or owner should rule. | **PASS with additions** (measured; the owner allowed `certificates.trustedservices.intel.com`). Both model reports verified end to end (TDX quote `UpToDate`, GPU evidence, signer key). Needs the same kinds of additions as Tinfoil, three build aliases (`ethers`, `openai`, `@anthropic-ai/sdk`), a fatal `TextDecoder`, `redirect:"error"`, `self` or a PRNG, `TransformStream`/`pipeThrough` for streaming replies (not exercised), and a synchronous ECDSA host function for `dcap-qvl` (S2). |
+| S2 verification time on desktop | ≤ 2 s (≈10 s phone) | **PASS.** `verifyV3` 182–227 ms with ring-backed natives; fetch 0.27–0.83 s; EHBP seal 89–93 ms; whole flow 0.56–1.08 s. | **FAIL as shipped, measured:** stock `@phala/dcap-qvl` verifies a quote in 14.4–15.2 s per report here (two reports 30.6 s), of which 7.7–7.8 s is 34 pure-JS `elliptic` P-256 verifies at about 226 ms each. **With one synchronous ring ECDSA host function redirected into `dcap-qvl` (a stand-in for Task 8's natives): 0.8–2.0 s of JS time per report** (wall 4.7–6.2 s per report including 10 fetches that my harness runs serially; zero `elliptic` calls). Borderline against 2 s, and only after the redirect. |
 | S3 added bundle (minified) | reported | 411,905 B (402 KiB), one file | 714,576 B (698 KiB) with three aliases; 1,203,115 B with two; 1,601,916 B as shipped |
 
-Blocked host: **`certificates.trustedservices.intel.com`** (fetched by `@phala/dcap-qvl` for the Intel SGX root CA
-CRL, `IntelSGXRootCA.der`). The proxy answered 403 ("this session's network settings don't allow this host"). I did
-not look for another route, and I did not test other hosts. The controller should ask the owner to allow it, or
-decide on the alternative under "NEAR: the blocked step".
+Hosts: the earlier block on `certificates.trustedservices.intel.com` is lifted (the owner allowed it); the
+NEAR numbers below are from live runs after that.
 
 ## How it was measured
 
@@ -181,6 +179,7 @@ The X25519 and MLKEM suites `ehbp` selects (`identity.js` L16) reach none of the
 |---|---|---|---|---|
 | `importKey` | ECDSA P-384 | **`jwk`** (`kty`,`crv`,`x`,`y`,`kid`,`x5c`,`ext`), `verify` | `jose` `jwtVerify` with a local JWK set, `index.js` L2397-2460 (NVIDIA JWKS: 136 EC P-384 keys, no `alg`) | observed |
 | `verify` | ECDSA, hash SHA-384 (ES384), raw signature | | `jose` | observed |
+| `digest` | SHA-384 (64 and 40 calls per report), SHA-256 (3) | | SDK `sha384`/`sha256`, `index.js` L722-729, event-log replay L1953, L2014 | observed |
 
 - `jose` accepts only a real `CryptoKey`: it tests `key[Symbol.toStringTag] === "CryptoKey"` or `instanceof
   CryptoKey`. The runtime has no `CryptoKey` global, so Task 8's key objects need the brand.
@@ -188,12 +187,12 @@ The X25519 and MLKEM suites `ehbp` selects (`identity.js` L16) reach none of the
   RSA only as the Tinfoil table above needs it.
 - E2EE v4 request preparation, the response signature check (`tweetnacl`, `ethers.sha256`) and the HPKE-free
   XChaCha20-Poly1305 envelope use noble and tweetnacl in JS: no `crypto.subtle`.
-- `@phala/dcap-qvl` 0.7.3 uses no `crypto.subtle`. In the runtime `node:crypto` shim has no `X509Certificate`, so
-  `dcap-qvl/src/crypto-compat.js` L7 sets `isBrowser` and verifies with `elliptic` plus `hash.js` (P-256 only).
+- `@phala/dcap-qvl` 0.7.3 uses no `crypto.subtle`; see "Why S2 failed". It needs a synchronous P-256/SHA-256 DER-signature verify (34 per quote) instead.
 
 ### Union Task 8 must implement (observed or static, Tinfoil plus NEAR)
 
-- `digest`: SHA-256 (have it), SHA-384, SHA-512 (the timestamp path).
+- `digest`: SHA-256 (have it), SHA-384 (NEAR event-log replay; observed), SHA-512 (the timestamp path).
+- A synchronous host function for ECDSA P-256/SHA-256 with DER signatures over a message (for `dcap-qvl`; not part of `crypto.subtle`).
 - `importKey` public: `spki` for ECDSA P-256 and P-384, Ed25519, RSA-PSS (SHA-384), RSASSA-PKCS1-v1_5 (SHA-256/384/512);
   `raw` for ECDSA P-256; `jwk` for ECDSA P-384 (and P-256).
 - `importKey` secret, `raw`: HMAC (SHA-256; any SHA-2 if general), AES-GCM 256.
@@ -225,58 +224,68 @@ Present and used: `FormData`, `structuredClone`, `AbortSignal.any` and `.timeout
 
 ## NEAR AI
 
-### What ran (live, keyless)
+### What ran (live, keyless; second round, after the owner allowed the Intel certificates host)
 
 1. `GET https://cloud-api.near.ai/v1/model/list` (catalog, no key): 63 models, 16 with `attestationSupported`.
 2. `AttestationClient.fetchModelAttestations({model: "z-ai/glm-5.3-flash", signingAlgo: "ed25519"})`:
    `GET /v1/attestation/report?model=...&provider=near&nonce=<hex>&include_tls_fingerprint=false&signing_algo=ed25519`
-   with `x-no-aliasing: true`. 200, 450,466 bytes, two reports (two replicas), 0.8–0.9 s.
+   with `x-no-aliasing: true`. 200, 450,466 bytes, two reports (two replicas), 0.75–0.92 s.
 3. `verifyModelAttestation({attestation, clientBinding, verifiers: {tdxQuote: createTdxQuoteVerifier({pccsUrl:
    "https://api.trustedservices.intel.com"}), gpuEvidence: createGpuEvidenceVerifier({nrasUrl:
-   "https://nras.attestation.nvidia.com/v3/attest/gpu"})}})`, for each report:
-   - GPU evidence: passed (NRAS POST 98 KB, JWKS GET 344 KB, ES384 JWT verified over `crypto.subtle`).
-   - TDX quote: Intel collateral fetched (PCK CRL, TCB info, QE identity), then **stopped**: the root CA CRL fetch
-     returned 403. The step is blocked, so the quote was not verified and no report counts as verified.
-4. Because no report verified, I used the unverified `signingPublicKey` of report 1 for `prepareE2eeV4Request`
-   **to time it only**, never to trust it: 723-byte encrypted body, headers `x-encryption-version: 4`,
-   `x-model-pub-key`, `x-client-pub-key`, `x-signing-algo: ed25519`. **122 ms.**
+   "https://nras.attestation.nvidia.com/v3/attest/gpu"})}})` for each report. **Both verified**: TDX quote
+   (`tcbStatus` `UpToDate`), GPU evidence (NRAS ES384 JWT over `crypto.subtle`), report data bound to the nonce and the
+   Ed25519 signing key `5a0210f2...caff`. **Pass both `tdxQuote` and `gpuEvidence`.** If only one is given the other
+   falls back to the SDK default, which is NEAR's proxy `cloud.near.ai` (refused here, 403, and not on the allowed
+   list): the first attempt of this round did exactly that.
+4. `prepareE2eeV4Request` with the now-verified key: 723-byte encrypted body, headers `x-encryption-version: 4`,
+   `x-model-pub-key`, `x-client-pub-key`, `x-signing-algo: ed25519`. **116–122 ms.**
 5. `verifyModelResponse` against a locally made Ed25519 signature (self-signed, so it exercises the code, not the
-   service): **157 ms** (`tweetnacl`). The real signature lookup (`fetchCompletionSignature`) needs a bearer key,
-   so the live signature path was not run.
+   service): **148–157 ms** (`tweetnacl`). `fetchCompletionSignature` needs a bearer key, so the live signature
+   lookup was not run.
 
-### NEAR: the blocked step
+### Why S2 failed, and the redirect that fixes it
 
-`@phala/dcap-qvl/src/collateral.js` L311-327 gets the SGX root CA CRL from the PCCS endpoint `/sgx/certification/v4/rootcacrl`
-only when the base URL is not Intel's PCS (`isPcs()`, L37). With Intel's URL it reads the CRL distribution point from
-the root certificate (`utils.extractCrlUrl`), which is `https://certificates.trustedservices.intel.com/IntelSGXRootCA.der`,
-and fetches it with the global `fetch` (L105, L325). The SDK's browser default points `pccsUrl` at NEAR's own proxy
-`https://cloud.near.ai/api/proxy/pccs` (`index.js` L1787), which, by this code, would serve the CRL from `/rootcacrl` and avoid
-the Intel certificates host; `cloud.near.ai` is not on the allowed list and I did not try it. Either way the owner
-must allow one more host. Intel's collateral is signed by Intel, so a proxy that serves it does not need trust.
+**`@phala/dcap-qvl` 0.7.3 never uses WebCrypto.** Its API is synchronous, `crypto.subtle` is async, and it has no
+`subtle` path at all. `src/crypto-compat.js` L7 sets `isBrowser = typeof window !== 'undefined' ||
+!crypto.X509Certificate`. The runtime's `node:crypto` shim (`runtime-js/src/node-shims/crypto.ts`) has no
+`X509Certificate`, so `isBrowser` is true and every ECDSA check goes through `createVerify(...).verify()`
+(L197-255), which hard-wires `elliptic` (`new EC('p256')`) and `hash.js`. The other branch needs Node's
+`X509Certificate`, `createVerify`, `createHash` and `createPublicKey` (`verify.js` L291, L306, L322, L716-722;
+`utils.js` L524, L614-615). Nothing in our stand-in or shim made it skip a WebCrypto path; there is none.
 
-When the host is allowed, re-run `scripts/near.mjs` as described in "How it was measured"; no code change is
-needed. It will then measure the actual TDX step (see S2 below).
+**Count per quote: 34 ECDSA P-256 verifies**, all SHA-256 with DER signatures of 70-72 bytes. By call chain (caller
+frames at the `elliptic` call): `verifyCertificatePath` under `verifyCertificateChain` 8 and under
+`validateCollateralCrls` 2; `verifyCrl` from `checkCertificateRevocation` under those paths 8 + 2, and from
+`validateCollateralCrls` 4; `verifyEcdsaSignature` (TCB info, QE identity, quote-level) 6; the quote and QE-report
+signatures in `verifyImpl` 2. Each verify uses `elliptic` (about 226 ms in QuickJS, 4 ms in V8) plus a `hash.js`
+digest (36 digests, 41–47 ms in total). The SDK verifies each returned
+report, so a model with two replicas costs 68. **Per response the SDK does not repeat any of this**: `verifyModelResponse`
+is one Ed25519 check (tweetnacl, no ECDSA, no `crypto.subtle`), and the quote is verified once before the request.
 
-### Wall time (partial)
+**Redirect that was measured (stand-in):** a copy of `dcap-qvl` aliased in by the build, with `crypto-compat.js`'s
+browser-branch `verify` changed to collect the `update()` bytes and call a synchronous host function
+`__ringVerify("ecdsa-p256-sha256-asn1", uncompressedPoint, derSignature, message)`, backed by `ring`
+`ECDSA_P256_SHA256_ASN1`, falling back to `elliptic` for anything else (none occurred). It is one choke point:
+`createVerify` in `crypto-compat.js`. All 34 verifies per quote took the ring path (68 across both reports), with zero
+`elliptic` calls, and both reports still verified. Because the call is synchronous, Task 8's async `crypto.subtle`
+cannot serve it directly; it needs either a synchronous native exposed to the extension (a small patch or alias of
+`crypto-compat.js`, as above) or a fuller `node:crypto` shim (`X509Certificate`, `createVerify`, `createHash`,
+`createPublicKey`) so `dcap-qvl` takes its non-browser branch.
 
-| Step | Time |
-|---|---|
-| `fetchModelAttestations` | 0.81–0.92 s (network, 450 KB) |
-| `verifyModelAttestation`, both reports in sequence | 4.4–6.7 s, almost all network (up to 6 fetches per report: JWKS 344 KB every time, NRAS POST, PCK CRL, TCB info, QE identity, root CRL); the JS compute before the blocked fetch is small |
-| `prepareE2eeV4Request` | 122 ms |
-| `verifyModelResponse` (Ed25519) | 157 ms |
+### Wall time (two live runs per configuration)
 
-**Pure-JS ECDSA, measured in isolation** (the TDX path's crypto, `elliptic` plus `hash.js`, 10 verifies of a 2 KB
-digest): P-256 **218 ms each** (Node V8: 4 ms), P-384 **585 ms each** (Node: 22 ms), SHA-256 of 5 KB with `hash.js`
-4.6 ms. Reading `dcap-qvl/src/verify.js` and `utils.js`, one quote needs about 13 P-256 verifies (three certificate
-chains of two or three signatures each, the TCB info, QE identity and PCK CRL signatures, the root CRL, the QE
-report and the quote signature): roughly **2.8 s of CPU per quote on this desktop**, and the SDK verifies every
-returned report (two here). That exceeds S2 before the network. This is an estimate from the code and these
-micro-measurements, not a measured total, because the step is blocked.
+Per report, in the harness (its `fetch` blocks while `curl` runs, so the fetch time below is in the wall time; the
+real runtime fetches concurrently).
 
-Options when the host question is settled (Task 11 or a ticket): override `crypto-compat.js` so `createVerify` and
-`X509Certificate` go through the Task 8 `crypto.subtle` (ring), which removes the JS ECDSA; or verify only the one
-report the extension will encrypt to instead of all replicas.
+| Configuration | Wall | Fetch sum (10 fetches) | JS time (wall - fetch) | `elliptic` |
+|---|---|---|---|---|
+| stock `dcap-qvl` | 14.4–15.2 s (two reports in one call: 30.6 s; 16.1 s and 14.4 s) | 4.7–5.4 s | about 9.7 s | 34 calls, 7.7–7.8 s |
+| ring redirect (stand-in) | 6.2 s (first), 4.7 s (second) | 4.2 s, 3.8 s | 2.0 s (first, includes module warm-up), 0.8 s | none |
+
+Other steps: `fetchModelAttestations` 0.75–0.92 s; `prepareE2eeV4Request` 116–122 ms; `verifyModelResponse` 148–157 ms.
+The pure-JS ECDSA micro-benchmark from the first round agrees: P-256 218–236 ms per verify (Node V8: 4 ms), P-384
+585–611 ms, `hash.js` SHA-256 of 5 KB 4.5 ms.
+
 
 ### Bundle size and `ethers`
 
@@ -320,14 +329,18 @@ Globals: see the table above, plus `process.versions?.node` and `typeof self` (L
 `AbortSignal.timeout/any`, `localStorage` (guarded, in `tuf-browser`), `process.binding("buffer")` in `safer-buffer`
 (guarded, never reached).
 
-### Hosts the NEAR extension would fetch
+### Hosts the NEAR extension fetches (observed, full list)
 
-From the runs: `cloud-api.near.ai` (`/v1/attestation/report`, and `/v1/chat/completions` and the signature lookup at use time),
-`nras.attestation.nvidia.com` (`/v3/attest/gpu`, `/.well-known/jwks.json`), `api.trustedservices.intel.com`
-(`/sgx/certification/v4/pckcrl`, `/tdx/certification/v4/tcb`, `/tdx/certification/v4/qe/identity`), and
-**`certificates.trustedservices.intel.com`** (root CA CRL; blocked in this session). Image-provenance helpers
-(not used) would add GitHub and Sigstore hosts. Each host the extension fetches during a generation must be a declared
-provider origin (spec "Constraints" 3). This also holds in the spec's "NEAR" text, which names only `cloud-api.near.ai`.
+| Host | Paths | When |
+|---|---|---|
+| `cloud-api.near.ai` | `/v1/attestation/report`; `/v1/chat/completions` and the signature lookup at use time (not run) | attestation, inference |
+| `nras.attestation.nvidia.com` | `/.well-known/jwks.json` (344 KB, fetched per report), `POST /v3/attest/gpu` (98 KB up, 17 KB down) | GPU evidence |
+| `api.trustedservices.intel.com` | `/sgx/certification/v4/pckcrl?ca=platform&encoding=der`, `/tdx/certification/v4/tcb?fmspc=...`, `/tdx/certification/v4/qe/identity?update=standard` | TDX quote collateral |
+| `certificates.trustedservices.intel.com` | `/IntelSGXRootCA.der` (294 bytes) | root CA CRL, from the root certificate's CRL distribution point |
+
+Not fetched when both verifiers are passed: `cloud.near.ai` (the SDK's default PCCS and NRAS proxy). Image-provenance
+helpers (not used) would add GitHub and Sigstore hosts. Each host fetched during a generation must be a declared
+provider origin (spec "Constraints" 3).
 
 ### Injected fetch
 
@@ -343,7 +356,7 @@ provider origin (spec "Constraints" 3). This also holds in the spec's "NEAR" tex
 
 - The spec's NEAR section names no origin beyond `cloud-api.near.ai` and leaves the rest to the spikes. The SDK's
   Node-style defaults need the three hosts above, and the TDX path needs the Intel certificates host (or NEAR's proxy).
-- Spec says `@phala/dcap-qvl` is "pure JS" as an advantage; here it is the S2 problem (55x slower than V8 on `elliptic`).
+- Spec says `@phala/dcap-qvl` is "pure JS" as an advantage; here it is the S2 problem. It uses no WebCrypto, and its pure-JS ECDSA is 55x slower than V8 (about 7.7 s per quote). It needs a synchronous native redirect (above).
 - The brief asked whether narrower entry points leave `ethers` out; there are none. `ethers` is removable only with a build alias, and
   so are `openai`, `@anthropic-ai/sdk` and `ws`.
 - SDK 0.4.0 is larger than the spec's "attestation, E2EE v4, signature" helpers: it also has OHTTP, `DirectInferenceClient`,
@@ -354,12 +367,12 @@ provider origin (spec "Constraints" 3). This also holds in the spec's "NEAR" tex
 
 ## What to do next
 
-1. **Owner:** allow `certificates.trustedservices.intel.com` (or approve the `cloud.near.ai` proxy for collateral).
-   Then run `near.mjs` again to turn NEAR S1/S2 into measured results. Without that the NEAR extension (Task 11)
-   stays blocked.
-2. **Task 8 scope:** implement the union above, not verify-only, and make the shims listed under "Other missing globals"
+1. **Task 8 scope:** implement the union above, not verify-only, and make the shims listed under "Other missing globals"
    (fatal `TextDecoder`, `Blob` or a `process.versions.node` decision, `redirect:"error"`, `TransformStream`/`pipeThrough`,
-   `self`/PRNG, the `CryptoKey` brand).
-3. **Task 10 (Tinfoil):** declared origin is `inference.tinfoil.sh` alone. Drop `tuf-repo-cdn.sigstore.dev` and
+   `self`/PRNG, the `CryptoKey` brand). Add the synchronous P-256/SHA-256 DER verify native for NEAR.
+2. **Task 10 (Tinfoil):** declared origin is `inference.tinfoil.sh` alone. Drop `tuf-repo-cdn.sigstore.dev` and
    `kdsintf.amd.com` from the install card and the spec.
-4. **Task 11 (NEAR):** needs the aliases (`ethers`, `openai`, `@anthropic-ai/sdk`) and a fix for pure-JS ECDSA (S2).
+3. **Task 11 (NEAR):** declare `cloud-api.near.ai`, `nras.attestation.nvidia.com`, `api.trustedservices.intel.com` and
+   `certificates.trustedservices.intel.com`. Pass both verifiers explicitly. It needs the aliases (`ethers`, `openai`,
+   `@anthropic-ai/sdk`) and the `dcap-qvl` redirect (an alias of a patched `crypto-compat.js`, or a fuller
+   `node:crypto` shim), or S2 fails. Verifying one replica's report instead of both halves the cost.
