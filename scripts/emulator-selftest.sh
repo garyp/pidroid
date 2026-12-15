@@ -274,7 +274,7 @@ if [ ! -x "$RC" ]; then
 fi
 
 if ! command -v flutter >/dev/null; then
-  echo "FAIL: flutter is not on PATH: run scripts/install-flutter.sh" >&2
+  echo "FAIL: flutter is not on PATH: run `mise install`, then this script through `mise exec --`" >&2
   exit 1
 fi
 # Two suites may run at once, each on its own emulator (e.g. `ui` and `all` at phase end). They

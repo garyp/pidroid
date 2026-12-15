@@ -1,0 +1,25 @@
+# Pinned development tools: `mise install`, then `mise run setup-flutter` (needs ANDROID_HOME).
+# Run commands through mise (`mise exec -- scripts/test.sh`) or with `mise activate` in your shell.
+# Rust itself comes from rust-toolchain.toml. mise.lock holds the download checksums.
+[settings]
+lockfile = true
+
+[tools]
+flutter = "3.50.1"
+"cargo:flutter_rust_bridge_codegen" = "2.13.0"
+# flutter_rust_bridge_codegen reads the crate through cargo-expand and would install the newest one, unpinned.
+"cargo:cargo-expand" = "1.0.127"
+"cargo:cargo-ndk" = "4.1.2"
+cargo-nextest = "0.9.152"
+cargo-deny = "0.22.3"
+
+[tasks.setup-flutter]
+description = "Point Flutter and ui/android/local.properties at ANDROID_HOME and the mise-installed SDK"
+run = '''
+set -euo pipefail
+: "${ANDROID_HOME:?set ANDROID_HOME (see ui/android/README.md)}"
+flutter config --no-analytics --android-sdk "$ANDROID_HOME" >/dev/null
+dart --disable-analytics >/dev/null 2>&1 || true
+flutter precache --android
+printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$(mise where flutter)" "$ANDROID_HOME" >ui/android/local.properties
+'''

@@ -65,14 +65,14 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 | Platform | `platforms;android-37.2` (compileSdk 37.2; targetSdk 37; minSdk 36 so it installs on run.cloud's Android 16 emulators) |
 | build-tools | 37.0.0 |
 | NDK | r30, `ndk;30.0.16248370` |
-| cargo-ndk | 4.1.2 |
-| cargo-nextest | 0.9.152 (`cargo install cargo-nextest --version 0.9.152 --locked`; `scripts/test.sh` runs the Rust tests with it) |
+| cargo-ndk | 4.1.2 (mise.toml) |
+| cargo-nextest | 0.9.152 (mise.toml; `scripts/test.sh` runs the Rust tests with it) |
 | Gradle | 9.9.2 (wrapper committed, distribution SHA-256 pinned) |
 | AGP | 9.5.2 |
 | Kotlin Gradle plugin | 2.4.21 (AGP 9 built-in Kotlin; pinned from the root `build.gradle.kts`) |
 | Node | the version `runtime-js` uses |
-| Flutter | 3.50.1 (Dart 3.14.0), installed by `scripts/install-flutter.sh` (SHA-256 checked) |
-| flutter_rust_bridge_codegen | 2.13.0 (`cargo install --locked`, by the same script; cargo-expand 1.0.127 with it) |
+| Flutter | 3.50.1 (Dart 3.14.0), installed by mise (mise.toml; the SHA-256 is in mise.lock) |
+| flutter_rust_bridge_codegen | 2.13.0 (mise.toml; cargo-expand 1.0.127 with it) |
 
 Install the SDK and NDK (the standard sequence for these versions):
 
@@ -86,10 +86,9 @@ yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
   "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
 rustup target add aarch64-linux-android x86_64-linux-android
-cargo install cargo-ndk --version 4.1.2 --locked
-cargo install cargo-nextest --version 0.9.152 --locked   # the Rust test runner (core/.config/nextest.toml)
-scripts/install-flutter.sh      # Flutter, frb codegen, ui/android/local.properties
-export FLUTTER_ROOT="$HOME/.cache/pidroid-flutter/3.50.1/flutter" PATH="$FLUTTER_ROOT/bin:$PATH"
+mise install                    # Flutter, frb codegen, cargo-expand, cargo-ndk, cargo-nextest, cargo-deny (mise.toml)
+mise run setup-flutter          # Flutter's Android SDK config and ui/android/local.properties
+# Run the tools through mise: `mise exec -- scripts/test.sh`, or `eval "$(mise activate bash)"` in your shell.
 ```
 
 ### The Anytype bridge client

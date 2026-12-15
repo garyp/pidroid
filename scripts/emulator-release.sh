@@ -306,7 +306,7 @@ FP_A="$(fingerprint rehearsal-a)"
 echo "key A certificate SHA-256: $FP_A" >&2
 
 # --- builds ---
-command -v flutter >/dev/null || fail "flutter is not on PATH: run scripts/install-flutter.sh"
+command -v flutter >/dev/null || fail "flutter is not on PATH: run `mise install`, then this script through `mise exec --`"
 : "${ANDROID_HOME:?set ANDROID_HOME}" "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 (cd "$ROOT/ui" && flutter pub get >&2)
 # The release build compiles GeneratedPluginRegistrant without the dev-only plugins (test.sh).
