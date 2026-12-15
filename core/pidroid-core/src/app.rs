@@ -408,7 +408,8 @@ pub enum UnavailableReason {
     /// Check 2: the provider is not usable (a built-in without a key; a custom provider whose
     /// key or models are missing).
     NoKey,
-    /// Check 1: the provider is no shipped built-in and no saved custom provider.
+    /// Check 1: the provider is no shipped built-in, no saved custom provider and no extension
+    /// provider whose extension is on.
     ProviderRemoved,
     /// Check 2: the provider's sign-in expired (its refresh was refused).
     SignInExpired,

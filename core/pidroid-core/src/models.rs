@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::broker::capability::card_unsafe;
+use crate::ext::providers::ext_id_shaped;
 use crate::policy::{PolicyError, PolicyStore};
 use crate::providers::builtin;
 use crate::providers::custom::{valid_name, CUSTOM_ID_PREFIX};
@@ -73,21 +74,24 @@ pub fn valid_model_id(id: &str) -> bool {
         && !id.contains("//")
 }
 
-/// The provider id rule (spec "Models, ids and choices"): a shipped built-in id, or `custom-`
-/// plus the name of a custom provider saved in `reg`. Anything else the runtime reports is
-/// dropped.
+/// The provider id rule (spec "Models, ids and choices"): a shipped built-in id, `custom-`
+/// plus the name of a custom provider saved in `reg`, or the id of an extension provider whose
+/// extension is on. Anything else the runtime reports is dropped.
 pub fn valid_provider_id(id: &str, reg: &Registry) -> bool {
-    builtin(id).is_some() || reg.custom(id).is_some()
+    builtin(id).is_some() || reg.custom(id).is_some() || reg.ext(id).is_some_and(|e| e.enabled)
 }
 
-/// Whether `id` has the shape of a provider id: a shipped built-in's, or `custom-` plus a name
-/// the custom name rule allows (whether that provider is saved is checked when it is used).
+/// Whether `id` has the shape of a provider id: a shipped built-in's, `custom-` plus a name the
+/// custom name rule allows, or an extension provider's (whether that provider exists is checked
+/// when it is used).
 fn provider_id_shaped(id: &str) -> bool {
-    builtin(id).is_some() || id.strip_prefix(CUSTOM_ID_PREFIX).is_some_and(valid_name)
+    builtin(id).is_some()
+        || id.strip_prefix(CUSTOM_ID_PREFIX).is_some_and(valid_name)
+        || ext_id_shaped(id)
 }
 
-/// Checks a provider, model and level the UI sent: `unknown provider <id>` for an id that is no
-/// built-in's and no custom provider's [shape](provider_id_shaped), `unknown model <id>` for an
+/// Checks a provider, model and level the UI sent: `unknown provider <id>` for an id that has no
+/// provider's [shape](provider_id_shaped), `unknown model <id>` for an
 /// id that is not [valid](valid_model_id), `unknown thinking level <level>` for a level outside
 /// [`THINKING_LEVELS`] (each cut to [`MAX_MODEL_ID`] characters, card-unsafe ones replaced).
 pub fn check_choice(provider: &str, model_id: &str, level: &str) -> Result<(), String> {

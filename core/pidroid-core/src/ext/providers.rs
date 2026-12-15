@@ -202,6 +202,11 @@ fn parse_one(id: &str, decl: &Value) -> Result<ExtProviderDecl, String> {
     })
 }
 
+/// Whether `id` has the shape of an extension provider's id ([`check_id`]'s rule).
+pub fn ext_id_shaped(id: &str) -> bool {
+    check_id("", id).is_ok()
+}
+
 /// `ext-` and 1-32 of `[a-z0-9-]`, neither a built-in's id nor a custom provider's.
 fn check_id(at: &str, id: &str) -> Result<(), String> {
     let Some(rest) = id.strip_prefix(EXT_ID_PREFIX) else {

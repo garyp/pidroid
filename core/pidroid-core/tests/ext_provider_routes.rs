@@ -338,3 +338,56 @@ async fn activate_refuses_a_clashing_provider() {
     assert!(runtime_providers(&agent).await.contains("ext-free"));
     agent.close().await.unwrap();
 }
+
+/// A keyed extension provider on a plain-http origin of the local network, keyed after the agent
+/// started: once the key is stored and applied, the agent's model list (Rust's usable filter)
+/// holds its model.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_keyed_ext_provider_lists_models_once_keyed() {
+    let server = ScriptedServer::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let lan = "http://llm.test";
+    let mut snap = inline(
+        "lan",
+        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"lan\", tools: [] }});\n", provider_source(&["ext-lan"])),
+    );
+    let pkg = json!({
+        "name": "lan",
+        "version": "1.0.0",
+        "pidroid": {
+            "extensions": ["./index.ts"],
+            "test": "./test.ts",
+            "providers": {
+                "ext-lan": {
+                    "name": "Lan",
+                    "key": {"origins": [lan], "header": "authorization", "prefix": "Bearer "},
+                    "origins": [{"origin": lan, "localNetwork": true}],
+                },
+            },
+        },
+    });
+    snap.files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    install(dir.path(), &[snap]);
+    let agent = start_debug(dir.path(), &server).await;
+    assert!(runtime_models(&agent)
+        .await
+        .contains(&"ext-lan/m1".to_string()));
+    let ids = |m: Vec<pidroid_core::models::ModelInfo>| {
+        m.into_iter()
+            .map(|m| format!("{}/{}", m.provider, m.id))
+            .collect::<Vec<_>>()
+    };
+    assert!(!ids(agent.models().await.unwrap()).contains(&"ext-lan/m1".to_string()));
+    agent
+        .secrets()
+        .set_on_local_network(binding("provider-ext-lan", lan), TEST_KEY)
+        .unwrap();
+    agent
+        .apply_providers(&agent.registry().unwrap())
+        .await
+        .unwrap();
+    let listed = ids(agent.models().await.unwrap());
+    assert!(listed.contains(&"ext-lan/m1".to_string()), "{listed:?}");
+    agent.close().await.unwrap();
+}
