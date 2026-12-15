@@ -16,3 +16,9 @@ In the Phase 7b phase-end run (2026-12-15) core/pidroid-core/tests/egress.rs abo
 
 Root cause found and fixed, or the test survives repeated runs under load (e.g. 20 full workspace passes)
 
+
+## Notes
+
+**2026-12-15T19:10:02Z**
+
+2026-12-15: abort_before_headers_cancels passed in every iteration of the pid-90ni stress runs (about 130 iterations with 48 busy-loop processes, --stress-count at -j96, alongside fetch_abort_cancels_card_unless_closing). Not reproduced; that test's own race (pid-90ni) is fixed, which may have been the cause of reruns passing only on retry.
