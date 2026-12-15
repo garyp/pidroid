@@ -1,0 +1,15 @@
+---
+id: pid-62to
+status: open
+deps: []
+links: []
+created: 2026-12-15T03:37:35Z
+type: task
+priority: 2
+parent: pid-0bg8
+tags: [ext-providers, security]
+---
+# NEAR AI built-in: code provenance check, review and follow-up PR
+
+NEAR AI was made a nice-to-have (owner, 2026-12-15) and moves to a follow-up PR from branch claude/near-ai-provider-1797305841 (commits c77d0a2, ad5250f), reverted from the extension-providers PR. Done: the built-in, E2EE v4, reply signatures, strict build redirects, TCB UpToDate only and a 1 h key lifetime (owner rulings). Missing (owner ruling, required): check the enclave's code provenance with the SDK's verifyComposeManagerDeploymentImageProvenance, pinning nearaidev/vllm-proxy-rs to nearai/inference-proxy and nearaidev/compose-manager to nearai/compose-manager (workflow .github/workflows/build.yml), declaring https://api.github.com and https://tuf-repo-cdn.sigstore.dev as keyless origins and routing the Sigstore TUF fetch through providerFetch with another patches entry. Blocked in the cloud session: api.github.com answers 403 'GitHub access to this repository is not enabled for this session' for the nearai repos, so fixtures can't be recorded there; the owner needs to allow access (or record fixtures elsewhere). Then a scoped re-review of the fix round, and the PR. Report: .superpowers/sdd/2026-12-14-pidroid-v2-extension-providers/task-11-report.md (local).
+
