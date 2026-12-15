@@ -345,3 +345,29 @@ test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
     console.error = real;
   }
 });
+
+test("keyless_extension_provider_resolves_its_auth", async () => {
+  const { set } = boot();
+  const id = "ext-free";
+  const model = {
+    id: "m1", name: "M1", api: "openai-completions", provider: id, baseUrl: "https://enclave.example",
+    reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 4096, maxTokens: 1024, headers: { "x-pidroid-provider": id },
+  };
+  const keyless = m.createProvider({
+    id,
+    name: "Free",
+    baseUrl: "https://enclave.example",
+    auth: { apiKey: { name: "Free", resolve: async () => ({ auth: { apiKey: "keyless", headers: { Authorization: null } } }) } },
+    models: [model],
+    api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
+  });
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), keyless }], {}, [id]);
+  set.apply([listed(id, "demo")]);
+  assert.deepEqual(modelIds(set), ["ext-free/m1"]);
+  // No key is stored, and the provider still resolves: the fixed non-secret key, no Authorization header, and the tag.
+  const resolved = await set.models.getAuth(set.models.getModel(id, "m1"));
+  assert.equal(resolved?.auth?.apiKey, "keyless");
+  assert.equal(resolved?.auth?.headers?.Authorization, null);
+  assert.equal(set.models.getModel(id, "m1").headers["x-pidroid-provider"], id);
+});

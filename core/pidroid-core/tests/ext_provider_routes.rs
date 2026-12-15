@@ -14,7 +14,9 @@ use test_support::ScriptedServer;
 const ORIGIN: &str = "https://ext.test";
 
 /// Source exporting one pi-ai `Provider` per id, built as an installed extension builds one: pi-ai's
-/// `createProvider` with `envApiKeyAuth` and the OpenAI chat-completions API, no models.
+/// `createProvider` with the OpenAI chat-completions API and one fixed model `m1`. `ext-free` is the keyless
+/// pattern (an api-key auth that resolves a fixed non-secret key without an `Authorization` header, and models that
+/// tag their requests as the provider); every other id asks for a stored key with `envApiKeyAuth`.
 fn provider_source(ids: &[&str]) -> String {
     let mut src = String::from(
         "import { envApiKeyAuth } from \"@earendil-works/pi-ai\";\n\
@@ -22,9 +24,22 @@ fn provider_source(ids: &[&str]) -> String {
          import { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n",
     );
     for (i, id) in ids.iter().enumerate() {
+        let (auth, headers) = if *id == "ext-free" {
+            (
+                "{ apiKey: { name: \"Free\", resolve: async () => ({ auth: { apiKey: \"keyless\", headers: { Authorization: null } } }) } }".to_string(),
+                format!(" headers: {{ \"x-pidroid-provider\": \"{id}\" }},"),
+            )
+        } else {
+            (
+                format!("{{ apiKey: envApiKeyAuth(\"{id}\", [\"UNUSED_KEY\"]) }}"),
+                String::new(),
+            )
+        };
         src.push_str(&format!(
-            "export const p{i} = createProvider({{ id: \"{id}\", name: \"{id}\", baseUrl: \"https://ext.test/v1\", \
-             auth: {{ apiKey: envApiKeyAuth(\"{id}\", [\"UNUSED_KEY\"]) }}, models: [], api: openAICompletionsApi() }});\n"
+            "export const p{i} = createProvider({{ id: \"{id}\", name: \"{id}\", baseUrl: \"https://ext.test/v1\", auth: {auth}, \
+             models: [{{ id: \"m1\", name: \"M1\", api: \"openai-completions\", provider: \"{id}\", baseUrl: \"https://ext.test/v1\", \
+             reasoning: false, input: [\"text\"], cost: {{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }}, \
+             contextWindow: 4096, maxTokens: 1024,{headers} }}], api: openAICompletionsApi() }});\n"
         ));
     }
     src
@@ -91,7 +106,7 @@ async fn ext_provider_routed_after_start() {
     let server = ScriptedServer::start(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[demo()]);
-    let agent = start(dir.path(), &server).await;
+    let agent = start_debug(dir.path(), &server).await;
     let routed: Vec<String> = agent
         .debug_model_routes()
         .into_iter()
@@ -101,6 +116,10 @@ async fn ext_provider_routed_after_start() {
     assert!(routed.contains(&"ext-keyed".to_string()), "{routed:?}");
     let listed = agent.debug_model_providers();
     assert!(listed.contains(&"ext-free".to_string()), "{listed:?}");
+    // The providers the extension built with `createProvider` are in the runtime's model list, keyless or not.
+    let models = runtime_models(&agent).await;
+    assert!(models.contains(&"ext-free/m1".to_string()), "{models:?}");
+    assert!(models.contains(&"ext-keyed/m1".to_string()), "{models:?}");
     agent.close().await.unwrap();
 }
 
@@ -142,16 +161,30 @@ async fn runtime_providers(agent: &Agent) -> String {
     boot["providers"].as_str().unwrap().to_owned()
 }
 
-/// The origins of the installed extensions' providers' routes (the built-in Tinfoil's are not these).
+/// The origins of the routes of the `demo` extension's providers.
 fn ext_routes(agent: &Agent) -> Vec<String> {
     agent
         .debug_model_routes()
         .into_iter()
-        .filter(|r| {
-            r.provider.starts_with("ext-")
-                && !["ext-tinfoil", "ext-near-ai"].contains(&r.provider.as_str())
-        })
+        .filter(|r| ["ext-free", "ext-keyed"].contains(&r.provider.as_str()))
         .map(|r| r.origin)
+        .collect()
+}
+
+/// The `provider/model` ids of the runtime's chat model list.
+async fn runtime_models(agent: &Agent) -> Vec<String> {
+    let list = agent.debug_call("agent", "models", "[]").await.unwrap();
+    let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            format!(
+                "{}/{}",
+                m["provider"].as_str().unwrap(),
+                m["id"].as_str().unwrap()
+            )
+        })
         .collect()
 }
 

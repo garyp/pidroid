@@ -6,9 +6,8 @@
 // Upstream: vitest needs Node, so this is a vitest-shaped subset (owner answer 2): `describe`, `it`/`test` with an
 // optional `timeoutMs` (default 5,000 ms, vitest 5.1.2's `testTimeout`), `beforeEach`, `afterEach`, `expect`, `vi.fn`,
 // and full names joined with " > " (vitest's `ancestorSeparator`). `{ describe, it, expect }` is also pi-durable's
-// `StorageConformanceRunner` (`dist/testing/runner.d.ts`). The pi-ai specs are the packages' own `./models` and
-// `./providers/faux` (pi-ai README "Faux Provider for Tests").
-import * as piAiModels from "@earendil-works/pi-ai/models";
+// `StorageConformanceRunner` (`dist/testing/runner.d.ts`). The pi-ai test spec is the package's own
+// `./providers/faux` (pi-ai README "Faux Provider for Tests"); `./models` is in the import map for every extension.
 import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
 import { bind as bindDevice, DeviceError } from "./pidroid/device.ts";
 import { bind as bindSurface } from "./pidroid/surface.ts";
@@ -73,7 +72,6 @@ export const vitest = Object.freeze({ describe, it, test: it, beforeEach, afterE
  */
 export const testModules: Record<string, object> = Object.freeze({
   vitest,
-  "@earendil-works/pi-ai/models": piAiModels,
   "@earendil-works/pi-ai/providers/faux": piAiFaux,
 });
 

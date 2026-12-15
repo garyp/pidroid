@@ -1,7 +1,7 @@
 //! An extension's tests (spec §7.8; plan 2b Task 5): its `pidroid.test` file runs in a fresh
 //! [`SandboxRuntime`] job with an empty host table and the built bundle loaded as `agent`, so
 //! the Pi Durable under test is the one extensions run on. The test imports `vitest` (the
-//! bundle's vitest-shaped runner), pi-ai's `models` and `providers/faux`, the 2a import map, and
+//! bundle's vitest-shaped runner), pi-ai's `providers/faux`, the 2a import map, and
 //! `pidroid:*` mocks shared with the extension's own code ([`ExtModules::sandbox`]).
 //!
 //! Upstream has no in-QuickJS runner; the reference suite tests the extension the way

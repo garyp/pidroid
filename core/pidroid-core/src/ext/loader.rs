@@ -501,10 +501,6 @@ mod tests {
                         ]),
                     ),
                     (
-                        "@earendil-works/pi-ai/models".to_owned(),
-                        names(&["getModel"]),
-                    ),
-                    (
                         "@earendil-works/pi-ai/providers/faux".to_owned(),
                         names(&["fauxProvider"]),
                     ),
@@ -726,11 +722,7 @@ mod tests {
             .resolve("test:greeter@1.0.0", "ext:greeter@1.0.0/index.ts")
             .is_err());
         assert!(m.resolve("test:other@1.0.0", "agent").is_err());
-        for spec in [
-            "vitest",
-            "@earendil-works/pi-ai/models",
-            "@earendil-works/pi-ai/providers/faux",
-        ] {
+        for spec in ["vitest", "@earendil-works/pi-ai/providers/faux"] {
             assert_eq!(m.resolve("ext:greeter@1.0.0/test.ts", spec).unwrap(), spec);
             assert_eq!(m.resolve(spec, "agent").unwrap(), "agent");
             assert!(m.resolve(spec, "./x").is_err());

@@ -280,16 +280,15 @@ test("test_modules", async () => {
   const { testModules } = await fresh();
   assert.deepEqual(Object.keys(testModules), [
     "vitest",
-    "@earendil-works/pi-ai/models",
     "@earendil-works/pi-ai/providers/faux",
   ]);
-  for (const spec of ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux"]) {
+  for (const spec of ["@earendil-works/pi-ai/providers/faux"]) {
     assert.deepEqual(Object.keys(testModules[spec]).sort(), Object.keys(await import(spec)).sort(), spec);
   }
   // The faux provider answers through a Models collection (pi-ai README "Faux Provider for Tests").
   const { fauxProvider, fauxAssistantMessage } = testModules["@earendil-works/pi-ai/providers/faux"];
   const faux = fauxProvider();
-  const models = testModules["@earendil-works/pi-ai/models"].createModels();
+  const models = (await import("@earendil-works/pi-ai/models")).createModels();
   models.setProvider(faux.provider);
   faux.setResponses([fauxAssistantMessage("hi")]);
   assert.equal(faux.getPendingResponseCount(), 1);
