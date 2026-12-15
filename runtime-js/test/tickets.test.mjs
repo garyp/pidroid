@@ -114,10 +114,12 @@ test("list_filters_json_and_limit", async () => {
   const a = await create(dir, "Task one");
   const b = await create(dir, "Bug one", { type: "bug", parent: a, tags: "x" });
   await create(dir, "Bug two", { type: "bug" });
-  const rows = JSON.parse((await list(dir, { json: true })).text);
+  const listed = JSON.parse((await list(dir, { json: true })).text);
+  assert.deepEqual(listed.skipped, []);
+  const rows = listed.tickets;
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.map(r => r.title), ["Task one", "Bug one", "Bug two"].sort((x, y) => rows.find(r => r.title === x).id < rows.find(r => r.title === y).id ? -1 : 1));
-  const bugs = JSON.parse((await list(dir, { json: true, type: "bug" })).text);
+  const bugs = JSON.parse((await list(dir, { json: true, type: "bug" })).text).tickets;
   assert.deepEqual(bugs.map(r => r.type), ["bug", "bug"]);
   assert.deepEqual((await list(dir, { parent: a, view: "ready" })).text, `${b.padEnd(8)} [P2][open] - Bug one\n`);
   assert.equal((await list(dir, { tag: "x" })).text, `${b.padEnd(8)} [open] - Bug one\n`);
@@ -255,6 +257,11 @@ test("list_skips_a_malformed_ticket_file_and_names_it", async () => {
   assert.ok(!r.isError, r.text);
   assert.ok(r.text.includes(id));
   assert.match(r.text, /Skipped \.tickets\/bad-0001\.md: malformed frontmatter: /);
+  const j = JSON.parse((await list(dir, { json: true })).text);
+  assert.deepEqual(j.tickets.map(t => t.id), [id]);
+  assert.equal(j.skipped.length, 1);
+  assert.equal(j.skipped[0].file, ".tickets/bad-0001.md");
+  assert.match(j.skipped[0].reason, /^malformed frontmatter: /);
   const shown = await show(dir, "bad-0001");
   assert.ok(shown.isError);
   assert.match(shown.text, /bad-0001\.md: malformed frontmatter/);

@@ -114,6 +114,11 @@ async function withStore(
   }
 }
 
+/** The JSON of `json: true`: the rows as `tickets`, and the files left out as `skipped`. */
+function jsonRows(rows: unknown[], skipped: Listing["skipped"]): string {
+  return JSON.stringify({ tickets: rows, skipped: skipped.map(s => ({ file: `.tickets/${s.name}.md`, reason: s.reason })) });
+}
+
 /** The listing, then a line for each ticket file it left out because its frontmatter is malformed. */
 function withSkipped(text: string, skipped: Listing["skipped"]): string {
   if (skipped.length === 0) return text;
@@ -131,7 +136,7 @@ const listTool = defineTool({
     "waiting on an unclosed dependency), `closed` (recently closed) or `cycles` (dependency cycles). A ticket file whose " +
     "frontmatter is not valid YAML is left out and named in a `Skipped` line. Filters: `status` " +
     "(list only), `tag`, `type`, `parent` (a ticket id), `assignee`; `limit` caps the rows. The result is tk's text rows " +
-    "(`<id> [status] - title`), or JSON rows with `json: true`. Read the repository's `.agents/skills/tickets/SKILL.md` " +
+    "(`<id> [status] - title`), or, with `json: true`, JSON `{\"tickets\": [rows], \"skipped\": [{\"file\", \"reason\"}]}`. Read the repository's `.agents/skills/tickets/SKILL.md` " +
     "first, if it has one, for its conventions.",
   parameters: obj({
     dir: str({ description: "The repository's folder (the one that holds `.tickets/`)." }),
@@ -142,7 +147,7 @@ const listTool = defineTool({
     parent: opt(str({ description: "Only children of this ticket (an id or a unique part of one)." })),
     assignee: opt(str({ description: "Only tickets assigned to this person." })),
     limit: opt(num({ description: "At most this many rows." })),
-    json: opt(unknown({ description: "true for JSON rows instead of text." })),
+    json: opt(unknown({ description: "true for JSON ({tickets, skipped}) instead of text." })),
   }),
   deferred: true,
   replay: "safe",
@@ -161,7 +166,7 @@ const listTool = defineTool({
         case "closed": found = await cmd.closed(store, { ...filters, ...(cap === undefined ? {} : { limit: cap }) }); break;
         default: {
           const cycles = await cmd.depCycles(store);
-          return withSkipped(input.json === true ? JSON.stringify(cycles.rows) : cycles.text, cycles.skipped);
+          return input.json === true ? jsonRows(cycles.rows, cycles.skipped) : withSkipped(cycles.text, cycles.skipped);
         }
       }
       let rows = found.rows as (View & { blockedBy?: string[] })[];
@@ -171,7 +176,7 @@ const listTool = defineTool({
         rows = rows.filter(r => r.parent === parent);
       }
       if (input.limit !== undefined && input.limit >= 0) rows = rows.slice(0, Math.floor(input.limit));
-      if (input.json === true) return withSkipped(JSON.stringify(rows), found.skipped);
+      if (input.json === true) return jsonRows(rows, found.skipped);
       switch (view) {
         case "ready": return withSkipped(readyText(rows), found.skipped);
         case "blocked": return withSkipped(blockedText(rows as (View & { blockedBy: string[] })[]), found.skipped);
