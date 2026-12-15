@@ -1,6 +1,6 @@
 ---
 id: pid-fp4p
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-15T07:40:54Z
@@ -18,3 +18,7 @@ tags: [tooling, tests, owner]
 **2026-12-15T14:10:51Z**
 
 A session-only Gradle init script (~/.gradle/init.d) redirecting Maven Central to Google's mirror, approved by the owner on 2026-12-15, let every Android step of test.sh pass.
+
+**2026-12-15T14:31:38Z**
+
+Nothing to do: the session-local mirror init script works, and how to use it is in docs/agent-memory/cloud-toolchain.md (owner, 2026-12-15: a memory, not a ticket).

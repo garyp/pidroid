@@ -5,7 +5,7 @@ here; see "Agent memory" there for how to keep this directory. This index is loa
 memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
-- [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK, nextest, deny may be missing; Gradle 429s
+- [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK, nextest, deny may be missing; Gradle 429s: mirror init script
 - [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running
 - [GitHub access](github-access.md): only `gh api` REST works; tag pushes are blocked
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
