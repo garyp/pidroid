@@ -734,9 +734,11 @@ pub struct UiBudget {
 pub struct UiModel {
     /// A usable provider's id.
     pub provider: String,
-    /// The provider's display name (trusted Rust text).
+    /// The provider's display name: Rust text for a built-in, the saved or extension-declared
+    /// name otherwise (see `provider_badge`).
     pub provider_name: String,
-    /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+    /// `Custom` for a custom provider, `Extension` for an extension's (Copy, Picker; Rust text),
+    /// else `None`.
     pub provider_badge: Option<String>,
     pub id: String,
     pub name: String,

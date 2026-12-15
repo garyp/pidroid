@@ -446,3 +446,38 @@ fn duplicate_provider_id_across_extensions_refused() {
         .stage(&with_provider("second", "1.0.0", "ext-q"), "{}", &stamp)
         .unwrap();
 }
+
+/// A provider never shares an origin with a saved MCP server: staging refuses it, and so does
+/// installing a version staged before the server was saved.
+#[test]
+fn provider_on_an_mcp_servers_origin_refused() {
+    use pidroid_core::mcp::{McpServer, McpStore};
+    let f = fixture();
+    let stamp = pidroid_core::ext::api_stamp();
+    let staged = f
+        .store
+        .stage(&with_provider("first", "1.0.0", "ext-p"), "{}", &stamp)
+        .unwrap();
+    let mut mcp = McpStore::open(&f.root.join("config")).unwrap();
+    mcp.save(
+        McpServer {
+            name: "docs".into(),
+            url: Some("https://p.example/mcp".into()),
+            description: String::new(),
+            on: true,
+            local_network: false,
+            read_only_auto: false,
+            pins: None,
+            auth: None,
+        },
+        None,
+    )
+    .unwrap();
+    let want = "pidroid.providers.ext-p: MCP server docs already uses this server; use it, or change the URL";
+    let err = f
+        .store
+        .stage(&with_provider("second", "1.0.0", "ext-q"), "{}", &stamp)
+        .unwrap_err();
+    assert_eq!(err.to_string(), want.replace("ext-p", "ext-q"));
+    assert_eq!(f.store.install(&staged).unwrap_err().to_string(), want);
+}

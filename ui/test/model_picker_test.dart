@@ -478,6 +478,32 @@ void main() {
     expect(inSheet(find.byType(ListView)), findsOneWidget);
   });
 
+  // An extension names its provider, so the header carries the `Extension` badge (Rust text,
+  // outside the frame): an extension that calls itself `OpenAI` does not pass for it.
+  testWidgets('extension_provider_header_carries_the_extension_badge', (
+    tester,
+  ) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        haikuModel,
+        model('ext-fake', 'OpenAI', 'm1', badge: 'Extension'),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    final badge = inSheet(find.text('Extension'));
+    expect(inSheet(find.text('OpenAI')), findsOneWidget);
+    expect(badge, findsOneWidget);
+    expect(framed(badge), isFalse);
+    // The built-in's header has no badge.
+    expect(inSheet(find.text('Anthropic')), findsOneWidget);
+  });
+
   testWidgets('search_matches_name_id_and_provider', (tester) async {
     final gateway = FakeGateway()
       ..modelsResult = [

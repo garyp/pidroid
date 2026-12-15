@@ -245,3 +245,41 @@ async fn remove_key_while_extension_off() {
     app.shutdown().await.unwrap();
     assert!(stored(dir.path()).is_empty());
 }
+
+/// With no agent running, an MCP save is still refused on an extension provider's origin: here
+/// Tinfoil's, from the embedded base.
+#[tokio::test]
+async fn mcp_save_refused_on_a_provider_origin_with_no_agent() {
+    use pidroid_core::mcp::McpError;
+    use pidroid_core::ui::api::types::UiMcpServerInput;
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    DerivedRegistry::global().set(Arc::new(Derived::default()));
+    let app = stopped(dir.path());
+    let input = |url: &str| UiMcpServerInput {
+        original_name: None,
+        name: "docs".into(),
+        url: url.into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        auth_kind: "none".into(),
+        auth_header: None,
+        client_id: None,
+        token: None,
+        clear_token: false,
+    };
+    match app
+        .save_mcp_server(input("https://inference.tinfoil.sh/mcp"))
+        .await
+    {
+        Err(AppError::Mcp(McpError::Invalid(m))) => {
+            assert!(m.ends_with("already uses this server; use it, or change the URL"), "{m}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    app.save_mcp_server(input("https://mcp.example.test/mcp"))
+        .await
+        .unwrap();
+    app.shutdown().await.unwrap();
+}

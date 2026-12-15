@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 
 use crate::agent::{Agent, AgentError};
 use crate::app::{App, AppError, AppStatus, McpKeys};
-use crate::egress::origin_of;
 use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
 use crate::providers::fetch::{fetch_models, FetchedModels};
@@ -310,14 +309,7 @@ impl App {
         key: Option<Zeroizing<String>>,
     ) -> Result<(CustomStore, Result<(), AppError>), AppError> {
         let mut store = CustomStore::open(&self.config_dir())?;
-        let mcp: Vec<(String, String)> = McpStore::open(&self.config_dir())?
-            .servers()
-            .iter()
-            .filter_map(|s| {
-                let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
-                Some((origin, format!("MCP server {}", s.name)))
-            })
-            .collect();
+        let mcp = McpStore::open(&self.config_dir())?.origins();
         let prepared = store.prepare(input, original.as_deref(), &mcp, &builtin_owners())?;
         let drops_key = prepared.drops_key;
         let saved = prepared.provider.clone();

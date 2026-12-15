@@ -2051,9 +2051,7 @@ impl App {
         let providers = crate::providers::custom::CustomStore::open(&self.config_dir())?;
         let taken = crate::providers::registry::Registry::new(
             providers.providers().to_vec(),
-            slot.as_ref()
-                .map(|a| crate::providers::extension::current_ext_providers(a.extensions()))
-                .unwrap_or_default(),
+            keys.ext_providers(),
             vec![],
         )
         .provider_origins();

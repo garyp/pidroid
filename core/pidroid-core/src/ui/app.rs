@@ -47,6 +47,20 @@ pub const MAX_ACTIVITY: usize = 1_000;
 const LOG: &str = "pidroid::ui";
 /// The picker's badge on a custom provider's models (Copy, Picker).
 const CUSTOM_BADGE: &str = "Custom";
+/// The picker's badge on an extension provider's models: its name comes from the extension, so
+/// the badge keeps it from passing for a built-in's.
+const EXTENSION_BADGE: &str = "Extension";
+
+/// The picker's badge for `provider`: `Custom`, `Extension`, or none for a built-in.
+fn provider_badge(reg: &crate::providers::registry::Registry, provider: &str) -> Option<String> {
+    if reg.custom(provider).is_some() {
+        Some(CUSTOM_BADGE.to_owned())
+    } else if reg.ext(provider).is_some() {
+        Some(EXTENSION_BADGE.to_owned())
+    } else {
+        None
+    }
+}
 
 impl App {
     /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], from the running build
@@ -439,7 +453,9 @@ impl App {
     /// The model picker's list: pi-ai's chat models of the usable providers only (built-ins in
     /// table order, then custom providers by name; each provider's in catalog order), checked,
     /// capped and cleaned in Rust ([`crate::models::parse_models`]), each with its provider's
-    /// name and badge (trusted Rust text). Needs the running agent.
+    /// name and badge. A custom or extension provider's name is the user's or the extension's
+    /// text, so each carries a badge (`Custom`, `Extension`); only a built-in's is unbadged.
+    /// Needs the running agent.
     pub async fn models(&self) -> Result<Vec<UiModel>, AppError> {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
@@ -450,7 +466,7 @@ impl App {
             .into_iter()
             .flat_map(|provider| {
                 let name = reg.name(&provider).unwrap_or_default();
-                let badge = reg.custom(&provider).map(|_| CUSTOM_BADGE.to_owned());
+                let badge = provider_badge(&reg, &provider);
                 models
                     .iter()
                     .filter(|m| m.provider == provider)
@@ -2261,6 +2277,43 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A custom provider and an extension provider are badged in the picker, whatever name the
+    /// extension gives; a built-in is not.
+    #[test]
+    fn picker_badges_custom_and_extension_providers() {
+        use crate::ext::{ExtOrigin, ExtProviderDecl};
+        use crate::providers::custom::CustomProvider;
+        use crate::providers::extension::ExtProvider;
+        let ext = ExtProvider {
+            decl: ExtProviderDecl {
+                id: "ext-fake".into(),
+                name: "OpenAI".into(),
+                key_hint: None,
+                key: None,
+                origins: vec![ExtOrigin {
+                    origin: "https://fake.example".into(),
+                    path_prefix: None,
+                    methods: None,
+                    local_network: false,
+                }],
+            },
+            ext: "fake".into(),
+            enabled: true,
+        };
+        let custom = CustomProvider {
+            name: "lan".into(),
+            base_url: "https://llm.example/v1".into(),
+            local_network: false,
+            key: false,
+            models: Vec::new(),
+        };
+        let reg = crate::providers::registry::Registry::new(vec![custom], vec![ext], Vec::new());
+        assert_eq!(reg.name("ext-fake").as_deref(), Some("OpenAI"));
+        assert_eq!(provider_badge(&reg, "ext-fake").as_deref(), Some("Extension"));
+        assert_eq!(provider_badge(&reg, "custom-lan").as_deref(), Some("Custom"));
+        assert_eq!(provider_badge(&reg, "openai"), None);
+    }
 
     /// The agent's push sender dropping (the agent stopped) clears the live state: no busy
     /// run, streamed text or slot stays on screen.

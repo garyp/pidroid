@@ -119,6 +119,11 @@ impl ExtensionStore {
         Ok(store)
     }
 
+    /// The user's configuration directory (`mcp.json`).
+    pub(crate) fn config_dir(&self) -> std::path::PathBuf {
+        self.dir.config_dir()
+    }
+
     /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed
     /// (nothing is removed, and the agent loads no extension from it) and for read-only queries
     /// while no agent runs (Settings reads the declared model providers this way).

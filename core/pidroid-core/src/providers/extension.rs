@@ -83,14 +83,37 @@ pub fn provider_clash(
     Ok(())
 }
 
-/// [`provider_clash`] against the current build's built-ins and `store`'s versions.
+/// The refusal for `decls` when one of their origins is a saved MCP server's (`mcp`: the
+/// `(origin, owner label)` of the servers): a model provider and an MCP server never share an
+/// origin.
+pub fn mcp_origin_clash(decls: &[ExtProviderDecl], mcp: &[(String, String)]) -> Result<(), String> {
+    for d in decls {
+        for o in &d.origins {
+            if let Some((_, owner)) = mcp.iter().find(|(m, _)| *m == o.origin) {
+                return Err(format!(
+                    "pidroid.providers.{}: {}",
+                    d.id,
+                    super::custom::taken_text(owner)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`provider_clash`] against the current build's built-ins and `store`'s versions, then
+/// [`mcp_origin_clash`] against the MCP servers saved in the data directory.
 pub fn check_provider_clash(
     store: &ExtensionStore,
     name: &str,
     decls: &[ExtProviderDecl],
 ) -> Result<(), String> {
     let versions = store.versions().map_err(|e| e.to_string())?;
-    provider_clash(&crate::jsbuild::derived::current(), &versions, name, decls)
+    provider_clash(&crate::jsbuild::derived::current(), &versions, name, decls)?;
+    let mcp = crate::mcp::McpStore::open(&store.config_dir())
+        .map_err(|e| e.to_string())?
+        .origins();
+    mcp_origin_clash(decls, &mcp)
 }
 
 /// [`ext_providers`] of the current build's built-ins and `store`'s versions. A store that
@@ -247,6 +270,16 @@ mod tests {
             ..Derived::default()
         };
         assert_eq!(builtin_providers(&declared).keys().collect::<Vec<_>>(), ["example"]);
+    }
+
+    #[test]
+    fn origin_shared_with_an_mcp_server_is_refused() {
+        let mcp = [("https://a.example".to_owned(), "MCP server docs".to_owned())];
+        assert_eq!(
+            mcp_origin_clash(&[decl("ext-a")], &mcp).unwrap_err(),
+            "pidroid.providers.ext-a: MCP server docs already uses this server; use it, or change the URL"
+        );
+        mcp_origin_clash(&[decl("ext-a")], &[]).unwrap();
     }
 
     #[test]

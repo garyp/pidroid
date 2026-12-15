@@ -290,7 +290,9 @@ impl Registry {
         })
     }
 
-    /// Provider `id`'s display name (trusted Rust text: the table's, or the name the user saved).
+    /// Provider `id`'s display name: the table's (Rust text), the name the user saved for a custom
+    /// provider, or the name an extension declares (the extension's text, not trusted: a picker
+    /// shows it with an `Extension` badge).
     pub fn name(&self, id: &str) -> Option<String> {
         match builtin(id) {
             Some(b) => Some(b.name.to_owned()),
