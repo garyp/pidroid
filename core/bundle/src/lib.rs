@@ -39,6 +39,12 @@ pub use derive::derive_static;
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TREE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Threads of a build: its Tokio runtime's workers, and Rolldown's rayon pool when the process sets
+/// `RAYON_NUM_THREADS` to this number. Every thread reserves stack and allocator address space, so a
+/// count that follows the core count can exceed the converter's `RLIMIT_AS` on a many-core host; a
+/// build of the base tree takes about a second on four.
+pub const BUILD_THREADS: usize = 4;
+
 /// The Rolldown version this crate builds with (`=1.5.0` in Cargo.toml).
 pub const ROLLDOWN_VERSION: &str = "1.5.0";
 

@@ -140,6 +140,7 @@ fn run(
     sink: &ErrorSink,
 ) -> Result<Generated, BuildError> {
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(crate::BUILD_THREADS)
         .enable_all()
         .build()
         .map_err(|e| BuildError::Other(format!("cannot start the build runtime: {e}")))?;

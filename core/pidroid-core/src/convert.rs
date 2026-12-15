@@ -259,6 +259,9 @@ impl Converter for ChildRunner {
         cmd.arg(op.name())
             .args(params.iter().map(i64::to_string))
             .env_clear()
+            // Rolldown's rayon pool otherwise has a thread per core, whose stacks and allocator
+            // arenas can exceed `RLIMIT_AS` on a many-core host.
+            .env("RAYON_NUM_THREADS", pidroid_bundle::BUILD_THREADS.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
