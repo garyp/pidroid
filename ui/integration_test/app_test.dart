@@ -2641,7 +2641,7 @@ describe("$name", () => {
       tester,
       inSheet(
         find.text(
-          "This conversation's model is no longer available; choose another",
+          "This conversation's provider was removed; choose another model",
         ),
       ),
       timeout: const Duration(seconds: 15),
