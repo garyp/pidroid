@@ -273,18 +273,22 @@ These are guidelines, revisable during implementation (OD-18).
 
 - **Engine (OD-20):** QuickJS-ng via `rquickjs`, behind the `AgentRuntime` trait. V8 is the fallback, built from source for Android in the project's own CI and consumed via `RUSTY_V8_ARCHIVE`.
 - **Web APIs** implemented in Rust:
-  - `fetch` and streams;
-  - `TextEncoder`/`TextDecoder`;
+  - `fetch` and streams (`ReadableStream`, `WritableStream`, `TransformStream`, `pipeTo`/`pipeThrough`), `Blob`;
+  - `TextEncoder`/`TextDecoder` (with `fatal`);
   - `URL`;
   - `AbortController`;
   - timers;
-  - `crypto.getRandomValues` / `randomUUID` / `subtle.digest`;
+  - `crypto.getRandomValues` / `randomUUID`, and a `crypto.subtle` subset over `ring`: `digest`, public-key `importKey`
+    and `verify` (ECDSA P-256/P-384, RSASSA-PKCS1-v1_5, RSA-PSS, Ed25519), HMAC and AES-GCM, `exportKey("spki")`. Key
+    bytes stay in Rust behind handles; private-key import and key generation are refused
+    ([extension providers design](2026-12-14-pidroid-v2-extension-providers-design.md), "WebCrypto subset and shim gaps");
   - `structuredClone`;
   - `queueMicrotask`.
 
   `llrt_modules` may supply some of these, but its own networking is excluded: `fetch` is always backed by the broker. PiDroid's own Rust shims are the fallback.
 - **No Node built-ins.** Pi packages are pre-bundled at build time, and Node imports are aliased to small shims there.
-- **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model` (a `pidroid:secrets` module, for extensions' own third-party credentials, comes when the first extension needs one). The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
+  The `node:crypto` shim includes a synchronous ECDSA P-256 `verify` over `ring`, for libraries with a synchronous API.
+- **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model` (whose `providerFetch(id)` tags an extension provider's requests; a `pidroid:secrets` module, for extensions' own third-party credentials, comes when the first extension needs one). The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
 - **On-device TypeScript.**
   - `oxc_transformer` strips types.
   - A Rust module loader resolves relative imports and an import map: `pidroid:*`, `@earendil-works/pi-durable`, `@a2ui/agent`, and vendored pure-ESM packages.
@@ -365,7 +369,7 @@ Since Phase 6a every side effect is a **request** `{verb, path, args}`, and ever
 | `/net/<scheme>[:<port>]/<reversed host>/<url path>`, method `GET` or `HEAD` | read | ask | the origin, `read /net/<scheme>[:<port>]/<reversed host>/` |
 | the same, any other method | call | ask | the origin, `call /net/<scheme>[:<port>]/<reversed host>/` |
 | `/mcp/<server>/<tool>` | call | ask. Per server, the user can opt in to "Allow read-only tools without asking": the tools the server annotates read-only (as Rust read them from its `tools/list` answer) then default to allow, pinned in Rust to a digest of the tools and instructions the server page showed. When they change, the pins drop, every tool asks again, and the Inbox says so (Phase 4). The card shows the call's arguments. | `call /mcp/<server>/<tool>` |
-| `/model/<provider>` | call | allow for each provider with a model route (every shipped built-in with a key, every saved custom provider; plan 2g); else deny | `call /model/<provider>` |
+| `/model/<provider>` | call | allow for each provider with a model route (every shipped built-in with a key, every saved custom provider, plan 2g; every provider an enabled extension declares, from its declared origins); else deny | `call /model/<provider>` |
 | `/ui/surfaces` | write | allow | `write /ui/surfaces` |
 | `/device/share` | call | ask, Once only | `call /device/share` |
 | `/device/notify` | call | allow, 20 an hour | `call /device/notify` |
@@ -451,6 +455,8 @@ All egress goes through Rust:
 
 A model request names its provider: by the key it carries, or, keyless, by a provider tag that Rust checks against the configured routes and strips. Several providers may share an origin; a provider's key goes only on its own route, and a request carries at most one provider's key. A provider and an MCP server never share an origin.
 
+**Extension providers.** An extension may declare model providers in its manifest (`pidroid.providers`, [§7.7](#77-extensions-and-skills)). Rust derives each one's routes from its declared origins and its key binding from its declared key origins, header and prefix, from the active version of an enabled extension only. A disabled extension's providers lose their routes and their keys are not loaded into egress; the stored key stays. An update that changes where a key may go makes the stored key stop counting until the user enters it again, so a key is never sent to an origin the user did not approve it for. Requests outside a provider's declared origins are refused, keyed or tagged. Since every provider request runs during generation, not in a tool call, every origin a provider's code fetches (attestation, key lookups) must be one of its declared origins.
+
 An MCP server's endpoint URL, configured in Settings, needs no `net` card while the server is on. Egress sends the endpoint only `initialize`, `ping`, `server/discover`, `tools/list` (whose answer Rust reads for the read-only marks), the notifications `notifications/initialized`, `notifications/cancelled` and `notifications/progress`, and responses; `GET` and `DELETE` only without a body. It checks each `tools/call` body as `call /mcp/<server>/<tool>` with its arguments, and refuses every other method (plan 2e).
 
 The body checks hold on the whole origin of every configured server, on or off, not only at its exact endpoint URL (routers commonly ignore a query or a trailing `/`), and for redirect hops:
@@ -517,7 +523,8 @@ Since Phase 6a its rows carry the path model: `CapabilityRequired` and `Capabili
   - **Spend shown, not enforced:** tokens and cost come from Durable's own usage records (`pi.usage`), shown in Settings as advisory.
   - **No queue and no per-provider usage parsing in v1.** pi-ai and the providers handle rate limits, and Durable retries failed attempts.
   - **Phase 3 adds** the one-at-a-time queue for on-device engines (foreground first, no preemption) and model routing ([§11](#11-phasing)).
-- **Cloud providers (plan 2g):** several, via pi-ai and the Rust egress layer, each credential injected through the generic binding ([§7.3](#73-security-boundary-and-capability-broker)). The built-ins come from a Rust table generated from pi-ai's catalog (plain-key providers on a supported API); custom OpenAI-compatible providers are added in Settings → Providers.
+- **Cloud providers (plan 2g):** several, via pi-ai and the Rust egress layer, each credential injected through the generic binding ([§7.3](#73-security-boundary-and-capability-broker)). The built-ins come from a Rust table generated from pi-ai's catalog (plain-key providers on a supported API); custom OpenAI-compatible providers are added in Settings → Providers. Extensions may declare providers of their own ([§7.7](#77-extensions-and-skills)); they appear in Settings → Providers with a "From extension" line.
+- **Model lists:** a provider with a dynamic list (pi-ai's `refreshModels`, e.g. through `createProvider`'s `fetchModels`) is refreshed with `Models.refresh` when it registers and whenever its key changes; pi-ai runs the network phase only once the provider has a key. A conversation whose model is not listed yet waits up to 5 s for that refresh.
 - **On-device (Phase 3; OD-11, OD-12):**
   - **Engines** implement `ModelEngine`, ported from the llama.cpp branch's `LocalLlmEngine` trait. One generative model is loaded at a time.
   - **Bake-off** (spike 3.1): LiteRT-LM (NPU/GPU; C API from Rust, falling back to the existing Kotlin host over JNI) against llama.cpp (CPU; ported from branch `claude/local-llm-llama-cpp-2f5ksi`, with grammars per model family as in Ensu).
@@ -580,9 +587,10 @@ Since Phase 6a its rows carry the path model: `CapabilityRequired` and `Capabili
 
   There is no wrapper SDK. An extension that avoids `pidroid:*` modules works in any Pi Durable host.
 - **Host access:**
-  - `pidroid:*` modules (per-extension instances; [§7.2](#72-agent-runtime-js-host)) cover device, surfaces, extension databases, model calls and HTML-to-text conversion (`pidroid:html`);
+  - `pidroid:*` modules (per-extension instances; [§7.2](#72-agent-runtime-js-host)) cover device, surfaces, extension databases, model calls, an extension provider's tagged fetch (`pidroid:model`) and HTML-to-text conversion (`pidroid:html`);
   - Durable's `ExecutionEnv` covers files;
   - global `fetch` covers the network. A request names its tool call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`), so the core asks on that call's card ([§7.3](#73-security-boundary-and-capability-broker) step 7); a request without it belongs to no call. There is no PiDroid-specific option for this.
+- **Model providers** ([extension providers design](2026-12-14-pidroid-v2-extension-providers-design.md)). An extension declares providers in `pidroid.providers`: an id (`ext-` plus 1–32 of `[a-z0-9-]`), a name, an optional key hint, an optional key (the origins it may be sent to, a header preset), and the origins the provider may reach (path prefix, methods, local network). Its entry modules export one pi-ai `Provider` per declared id, built with `createProvider` (importable by installed extensions, with `envApiKeyAuth` and the OpenAI and Anthropic stream implementations); an export that does not match the manifest fails the install. The install card shows each provider, where its key goes and what it can reach; approving it is the user's consent. Ids are unique across built-ins and installed extensions. The runtime registers a provider only while Rust lists it, wrapped so its id and its model lists stay its own. The extension only ever sees its key's placeholder. Built-in providers: **Tinfoil** (EHBP body encryption to an enclave key attested with `@tinfoilsh/verifier`, pinned to Tinfoil's published router build).
 - **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions).
   - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search` (installed while an MCP server is listed: on, and with its token stored if it needs one; plan 2e), compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
   - **v1 built-ins (PiDroid-written):**
