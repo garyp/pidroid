@@ -110,6 +110,8 @@ import { Git } from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
 import { Github } from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
+import { Tickets } from "./builtins/tickets/index.ts";
+import ticketsPkg from "./builtins/tickets/package.json";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
@@ -440,6 +442,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);
+  // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
+  installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
   installBuiltin(registry, "github", githubPkg, Github);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);

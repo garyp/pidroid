@@ -1,6 +1,6 @@
 ---
 id: pid-xwpd
-status: open
+status: closed
 deps: [pid-kg9q]
 links: []
 created: 2026-12-15T03:45:02Z
