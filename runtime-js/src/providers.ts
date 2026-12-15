@@ -181,6 +181,8 @@ export class ProviderSet {
   #listed = new Map<string, string>();
   /** The extension providers registered in `models`: id → the offered object and the wrapper registered for it. */
   #registered = new Map<string, { source: Provider; wrapper: Provider }>();
+  /** Extension provider id → its model refresh in flight (`Models.refresh`), and the controller that cancels it. */
+  #refreshing = new Map<string, { done: Promise<void>; controller: AbortController }>();
 
   constructor() {
     const placeholders = this.#placeholders;
@@ -275,12 +277,18 @@ export class ProviderSet {
       this.models.setProvider(customProvider(def));
       this.#customs.set(id, json);
     }
+    const before = new Map(this.#placeholders);
     this.#listed = listed;
-    this.#syncExtensions();
+    const registered = this.#syncExtensions();
     this.#placeholders.clear();
     this.#kinds.clear();
     for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
     for (const [id, kind] of kinds) this.#kinds.set(id, kind);
+    // A refresh reads the stored key, so it starts after the new keys are in: for each provider just registered, and
+    // each registered one whose key was set, replaced or removed. An unchanged `apply` starts none.
+    const refresh = new Set(registered);
+    for (const id of this.#registered.keys()) if (before.get(id) !== placeholders.get(id)) refresh.add(id);
+    this.#refreshModels(refresh);
   }
 
   /**
@@ -290,7 +298,7 @@ export class ProviderSet {
   offerExtension(ext: string, providers: Provider[]): void {
     // Keyed by the id each has now: a provider whose `id` later changes is still the one listed under this id.
     this.#offered.set(ext, new Map(providers.map(p => [p.id, p])));
-    this.#syncExtensions();
+    this.#refreshModels(this.#syncExtensions());
   }
 
   /** Drops everything extension `ext` offered, and deletes its registered providers. */
@@ -302,9 +310,9 @@ export class ProviderSet {
   /**
    * Makes the registered extension providers exactly those offered by an extension that Rust's list names: deletes
    * each registered one no longer wanted or replaced by another object, then registers (`Models.setProvider`) each
-   * wanted one not registered.
+   * wanted one not registered. Returns the ids it registered.
    */
-  #syncExtensions(): void {
+  #syncExtensions(): string[] {
     const wanted = new Map<string, Provider>();
     for (const [id, ext] of this.#listed) {
       const provider = this.#offered.get(ext)?.get(id);
@@ -317,12 +325,60 @@ export class ProviderSet {
       if (wanted.get(id) === registered.source) continue;
       this.models.deleteProvider(id);
       this.#registered.delete(id);
+      this.#refreshing.get(id)?.controller.abort();
+      this.#refreshing.delete(id);
     }
+    const added: string[] = [];
     for (const [id, provider] of wanted) {
       if (this.#registered.has(id)) continue;
       const wrapper = pinnedProvider(id, provider);
       this.models.setProvider(wrapper);
       this.#registered.set(id, { source: provider, wrapper });
+      added.push(id);
+    }
+    return added;
+  }
+
+  /**
+   * Starts `Models.refresh` for each extension provider in `ids` (pi-ai 1.8.0 README "Custom Providers": a dynamic
+   * provider's list is filled by `refresh`, which also runs a provider only once it is configured). It is not awaited;
+   * a failure is logged and the provider keeps the list it had. A refresh already running for a provider is
+   * superseded by pi-ai.
+   */
+  #refreshModels(ids: Iterable<string>): void {
+    for (const id of ids) {
+      const wrapper = this.#registered.get(id)?.wrapper;
+      if (wrapper?.refreshModels === undefined) continue;
+      const controller = new AbortController();
+      const done = this.models
+        .refresh({ providers: [id], signal: controller.signal })
+        .then(result => {
+          for (const [provider, error] of result.errors) console.error(`pidroid: refreshing the models of ${provider} failed: ${error.message}`);
+        })
+        .catch(error => console.error(`pidroid: refreshing the models of ${id} failed: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => {
+          if (this.#refreshing.get(id)?.controller === controller) this.#refreshing.delete(id);
+        });
+      this.#refreshing.get(id)?.controller.abort();
+      this.#refreshing.set(id, { done, controller });
+    }
+  }
+
+  /**
+   * Resolves when the model refresh of provider `id` that is running now has finished, or after `timeoutMs`, whichever
+   * is first; at once when none is running. It never rejects: callers check the model list afterwards.
+   */
+  async refreshSettled(id: string, timeoutMs: number): Promise<void> {
+    const running = this.#refreshing.get(id);
+    if (running === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await Promise.race([running.done, timeout]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

@@ -514,6 +514,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // The stored default, when pi-ai lists its model. Without one (none stored, or one Rust or pi-ai refuses), no
     // conversation is created, by boot or by `createConversation` without a choice; nothing is guessed (spec C5).
     const stored = cfg.default ?? undefined;
+    if (stored !== undefined && models.getModel(stored.provider, stored.modelId) === undefined) {
+      await set.refreshSettled(stored.provider, MODEL_WAIT_MS);
+    }
     const defaultAvailable = stored !== undefined && models.getModel(stored.provider, stored.modelId) !== undefined;
     agentOptions = {
       ...(defaultAvailable ? resolveChoice(models, stored) : {}),
@@ -611,7 +614,7 @@ async function conversationFor(id?: string): Promise<Conversation> {
  */
 export async function createConversation(agent?: AgentChoice | null): Promise<string> {
   const { harness } = booted();
-  const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...available(agent) };
+  const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...(await available(agent)) };
   if (options?.model === undefined) throw new Error("ModelUnavailable: ");
   const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: options }, BACKGROUND_CONTEXT);
   return String(c.id);
@@ -627,10 +630,17 @@ export function models(): ModelInfo[] {
   return chatModels(bootedModels());
 }
 
+/**
+ * How long a model pi-ai does not list yet waits for its provider's model refresh (an extension provider's list is
+ * fetched after boot and after a key change) before the model counts as unavailable.
+ */
+const MODEL_WAIT_MS = 5_000;
+
 /** `resolveChoice(choice)`, but a model pi-ai does not list is `ModelUnavailable: <id>` (a stored choice, not a pick). */
-function available(choice: AgentChoice): ReturnType<typeof resolveChoice> {
+async function available(choice: AgentChoice): Promise<ReturnType<typeof resolveChoice>> {
   if (typeof choice?.modelId === "string" && !bootedModels().getModel(String(choice.provider), choice.modelId)) {
-    throw new Error(`ModelUnavailable: ${choice.modelId}`);
+    await providerSet?.refreshSettled(String(choice.provider), MODEL_WAIT_MS);
+    if (!bootedModels().getModel(String(choice.provider), choice.modelId)) throw new Error(`ModelUnavailable: ${choice.modelId}`);
   }
   return resolveChoice(bootedModels(), choice);
 }
@@ -644,7 +654,10 @@ async function checkModel(conversation: Conversation): Promise<void> {
   const { harness } = booted();
   const state = await harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
   const ref = state?.model;
-  if (ref && !bootModels?.getModel(ref.provider, ref.modelId)) throw new Error(`ModelUnavailable: ${ref.modelId}`);
+  if (ref && !bootModels?.getModel(ref.provider, ref.modelId)) {
+    await providerSet?.refreshSettled(ref.provider, MODEL_WAIT_MS);
+    if (!bootModels?.getModel(ref.provider, ref.modelId)) throw new Error(`ModelUnavailable: ${ref.modelId}`);
+  }
 }
 
 /**

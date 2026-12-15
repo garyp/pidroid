@@ -193,3 +193,136 @@ test("models_of_another_provider_are_dropped", () => {
   set.offerExtension("demo", [mixed]);
   assert.deepEqual(modelIds(set), []);
 });
+
+/** A dynamic provider `id` whose `fetchModels` answers `fetched` (a function of the call count, may reject). */
+function dynamic(id, fetched) {
+  const calls = { n: 0 };
+  const model = (provider, mid) => ({
+    id: mid,
+    name: mid,
+    api: "openai-completions",
+    provider,
+    baseUrl: "https://enclave.example",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 4096,
+    maxTokens: 1024,
+  });
+  const p = m.createProvider({
+    id,
+    name: id,
+    baseUrl: "https://enclave.example",
+    auth: { apiKey: m.envApiKeyAuth(id, ["UNUSED_KEY"]) },
+    models: [],
+    fetchModels: async ({ signal }) => {
+      calls.n++;
+      return fetched(calls.n, signal).then(ids => ids.map(([provider, mid]) => model(provider, mid)));
+    },
+    api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
+  });
+  return { p, calls };
+}
+
+/** `set` with `models.refresh` counting its calls. */
+function countRefreshes(set) {
+  const real = set.models.refresh.bind(set.models);
+  const seen = [];
+  set.models.refresh = options => {
+    seen.push(options.providers);
+    return real(options);
+  };
+  return seen;
+}
+
+const KEY = id => `pidroid-secret:provider-${id}`;
+
+test("registering_an_extension_provider_refreshes_it_once", async () => {
+  const { set } = boot();
+  const { p, calls } = dynamic("ext-dyn", async () => [["ext-dyn", "a"], ["ext-dyn", "b"], ["ext-other", "stray"]]);
+  const refreshes = countRefreshes(set);
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  assert.deepEqual(refreshes, [], "nothing offered yet");
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  assert.deepEqual(refreshes, [["ext-dyn"]]);
+  await set.refreshSettled("ext-dyn", 5000);
+  assert.equal(calls.n, 1);
+  // The wrapper passes the refresh through and still cuts the list to the provider's own models.
+  assert.deepEqual(modelIds(set), ["ext-dyn/a", "ext-dyn/b"]);
+
+  // An unchanged apply refreshes nothing; a changed key does (a new key makes a keyless provider fetchable).
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  assert.equal(refreshes.length, 1);
+  set.apply([listed("ext-dyn", "demo")]);
+  assert.equal(refreshes.length, 2);
+  set.apply([listed("ext-dyn", "demo")]);
+  assert.equal(refreshes.length, 2);
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  assert.equal(refreshes.length, 3);
+  await set.refreshSettled("ext-dyn", 5000);
+  assert.equal(calls.n, 2, "the keyless refresh made no request");
+
+  // Dropping the provider from Rust's list cancels nothing that matters and starts nothing.
+  set.apply([]);
+  assert.equal(refreshes.length, 3);
+  assert.deepEqual(modelIds(set), []);
+});
+
+test("a_provider_without_refresh_is_not_refreshed", () => {
+  const { set } = boot();
+  const refreshes = countRefreshes(set);
+  set.apply([listed("ext-a", "demo", { placeholder: KEY("ext-a") })]);
+  m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
+  assert.deepEqual(refreshes, []);
+});
+
+test("refresh_settled_waits_for_the_list_within_a_bound", async () => {
+  const { set } = boot();
+  let release;
+  const gate = new Promise(resolve => (release = resolve));
+  const { p } = dynamic("ext-dyn", async () => {
+    await gate;
+    return [["ext-dyn", "late"]];
+  });
+  set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+  m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+  // The boot race: the model is not listed yet.
+  assert.equal(set.models.getModel("ext-dyn", "late"), undefined);
+  const started = Date.now();
+  await set.refreshSettled("ext-dyn", 50);
+  assert.ok(Date.now() - started < 1000, "bounded");
+  assert.equal(set.models.getModel("ext-dyn", "late"), undefined, "still refreshing");
+  const waiting = set.refreshSettled("ext-dyn", 5000);
+  release();
+  await waiting;
+  assert.equal(set.models.getModel("ext-dyn", "late")?.id, "late");
+  // Nothing in flight, or no such provider: returns at once.
+  await set.refreshSettled("ext-dyn", 5000);
+  await set.refreshSettled("ext-none", 5000);
+});
+
+test("a_failed_refresh_is_logged_and_keeps_the_list", async () => {
+  const { set } = boot();
+  const { p } = dynamic("ext-dyn", async n => {
+    if (n > 1) throw new Error("network down");
+    return [["ext-dyn", "a"]];
+  });
+  const logged = [];
+  const real = console.error;
+  console.error = (...a) => logged.push(a.join(" "));
+  try {
+    set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+    m.installExtension("demo", "1.0.0", [{ default: extension("demo"), p }], {}, ["ext-dyn"]);
+    await set.refreshSettled("ext-dyn", 5000);
+    assert.deepEqual(logged, []);
+    // A removed then re-added key refreshes, and that one fails.
+    set.apply([listed("ext-dyn", "demo")]);
+    set.apply([listed("ext-dyn", "demo", { placeholder: KEY("ext-dyn") })]);
+    await set.refreshSettled("ext-dyn", 5000);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /ext-dyn.*network down/);
+    assert.deepEqual(modelIds(set), ["ext-dyn/a"]);
+  } finally {
+    console.error = real;
+  }
+});

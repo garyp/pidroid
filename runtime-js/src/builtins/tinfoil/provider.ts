@@ -23,19 +23,46 @@ export const TINFOIL_ORIGIN = "https://inference.tinfoil.sh";
 /** One chat model of `/v1/models`: id, display name, context window (tokens), image input, and USD per million tokens. */
 type TinfoilModel = { id: string; name: string; contextWindow: number; image: boolean; input: number; output: number; cacheRead?: number };
 
+/** Tinfoil's public model list: keyless metadata, not prompt data, so it is not sent through the enclave. */
+const MODELS_PATH = "/v1/models";
+/** The longest id or name kept (model names are untrusted text), and the most models kept from one list. */
+const MAX_TEXT = 100;
+const MAX_MODELS = 200;
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
+const isPrice = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && v.length <= MAX_TEXT;
+
 /**
- * The chat models Tinfoil's keyless `GET /v1/models` listed (each one `type: "chat"` with tool calling). PiDroid does
- * not refresh a provider's model list, so a model Tinfoil adds later appears with the next version of this extension.
+ * The chat models of a `/v1/models` body (`{ data: [...] }`): the entries with `type: "chat"`, an id, a name and a
+ * context window. Any other entry, or one of the wrong shape, is dropped; a prices field that is missing or not a
+ * number reads as zero. Throws when the body is not a list at all, so a refresh that got an error page fails and the
+ * previous list stays.
  */
-const MODELS: readonly TinfoilModel[] = [
-  { id: "deepseek-v4-1-flash", name: "DeepSeek V4.1 Flash", contextWindow: 1048576, image: true, input: 0.6, output: 1.45, cacheRead: 0.01 },
-  { id: "glm-5-3", name: "GLM-5.3", contextWindow: 1048576, image: false, input: 1.8, output: 5.75, cacheRead: 0.45 },
-  { id: "inkling-2-small", name: "Inkling 2 Small", contextWindow: 524288, image: true, input: 0.3, output: 1, cacheRead: 0.03 },
-  { id: "kimi-k3-1-pro", name: "Kimi K3.1 Pro", contextWindow: 1048576, image: true, input: 4, output: 20, cacheRead: 0.4 },
-  { id: "llama3-3-70b", name: "Llama 3.3 70B", contextWindow: 131072, image: false, input: 1.75, output: 2.75 },
-  { id: "gemma4-31b", name: "Gemma 4 31B", contextWindow: 262144, image: true, input: 0.4, output: 1 },
-  { id: "gpt-oss-120b", name: "GPT-OSS 120B", contextWindow: 131072, image: false, input: 0.15, output: 0.6 },
-];
+export function parseModels(body: unknown): TinfoilModel[] {
+  const data = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) throw new Error("Tinfoil model list: no `data` array");
+  const seen = new Set<string>();
+  const out: TinfoilModel[] = [];
+  for (const entry of data) {
+    if (out.length >= MAX_MODELS) break;
+    if (entry === null || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    if (e.type !== "chat" || !isText(e.id) || !isText(e.name) || !isCount(e.context_window) || seen.has(e.id)) continue;
+    const pricing = (e.pricing ?? {}) as Record<string, unknown>;
+    seen.add(e.id);
+    out.push({
+      id: e.id,
+      name: e.name,
+      contextWindow: e.context_window,
+      image: e.multimodal === true,
+      input: isPrice(pricing.inputTokenPricePer1M) ? pricing.inputTokenPricePer1M : 0,
+      output: isPrice(pricing.outputTokenPricePer1M) ? pricing.outputTokenPricePer1M : 0,
+      ...(isPrice(pricing.cachedInputTokenPricePer1M) ? { cacheRead: pricing.cachedInputTokenPricePer1M } : {}),
+    });
+  }
+  return out;
+}
 
 /** The output cap of a request: models differ and the router takes no cap from `/v1/models`, so this one is for all. */
 const MAX_TOKENS = 16384;
@@ -95,14 +122,26 @@ function through(streams: ProviderStreams, fetchImpl: typeof fetch): ProviderStr
  */
 export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider: Provider; enclave: Enclave } {
   const origin = env.origin ?? TINFOIL_ORIGIN;
-  const enclave = createEnclave(origin, env.fetch ?? providerFetch(TINFOIL_ID), { ...env, origin });
-  const provider = createProvider({
+  const plainFetch = env.fetch ?? providerFetch(TINFOIL_ID);
+  const enclave = createEnclave(origin, plainFetch, { ...env, origin });
+  // The list is public and keyless: a tagged plain GET, never the enclave fetch (which refuses bodyless requests) and
+  // never a key. `refreshModelsAuth: "configured"` runs the refresh once the provider has a key (it needs none), so
+  // the list appears with the key, as every provider's models do; pi-ai keeps the previous list when a refresh throws.
+  const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<Model<"openai-completions">[]> => {
+    const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
+    if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);
+    return parseModels(await response.json()).map(m => modelOf(origin, m));
+  };
+  const created = createProvider({
     id: TINFOIL_ID,
     name: "Tinfoil",
     baseUrl: `${origin}/v1`,
     auth: { apiKey: envApiKeyAuth("Tinfoil", ["TINFOIL_API_KEY"]) },
-    models: MODELS.map(m => modelOf(origin, m)),
+    models: [],
+    fetchModels,
     api: through(openAICompletionsApi(), enclave.fetch),
   });
+  // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
+  const provider: Provider = { ...created, refreshModelsAuth: "configured" };
   return { provider, enclave };
 }

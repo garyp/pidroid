@@ -20,6 +20,7 @@ import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const FIXTURES = "test/fixtures/tinfoil";
 const document = fs.readFileSync(path.join(FIXTURES, "attestation.json"));
+const recordedModels = JSON.parse(fs.readFileSync(path.join(FIXTURES, "models.json"), "utf8"));
 const meta = JSON.parse(fs.readFileSync(path.join(FIXTURES, "meta.json"), "utf8"));
 const enc = new TextEncoder();
 
@@ -60,6 +61,10 @@ async function enclave() {
     opened: [],
     /** How the enclave answers a sealed chat: normally, `plain200`, `plain502` or `tamper`. */
     mode: "normal",
+    /** Each `GET /v1/models` the mock answered (kept apart from `seen`: it is not an enclave request). */
+    lists: [],
+    /** What `/v1/models` answers: the recorded list, or `{ status, body }` to answer otherwise. */
+    modelsReply: { status: 200, body: recordedModels },
   };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -67,6 +72,12 @@ async function enclave() {
     const body = Buffer.concat(chunks);
     const url = new URL(req.url, "http://x");
     const record = { method: req.method, path: url.pathname, headers: req.headers, body, plain: false };
+    if (url.pathname === "/v1/models") {
+      state.lists.push(record);
+      const { status, body: reply } = state.modelsReply;
+      res.writeHead(status, { "content-type": "application/json" }).end(typeof reply === "string" ? reply : JSON.stringify(reply));
+      return;
+    }
     state.seen.push(record);
     if (url.pathname === "/.well-known/tinfoil-attestation") {
       res.writeHead(200, { "content-type": "application/json" }).end(state.doc);
@@ -150,8 +161,10 @@ function modelsWith(provider, key = "test-key") {
   return models;
 }
 
-const ask = (models, text = "What is the capital of France? (plaintext marker)") =>
-  models.complete(models.getModel("ext-tinfoil", "llama3-3-70b"), { messages: [{ role: "user", content: text, timestamp: 1 }] });
+const ask = async (models, text = "What is the capital of France? (plaintext marker)") => {
+  if (!models.getModel("ext-tinfoil", "llama3-3-70b")) await models.refresh({ providers: ["ext-tinfoil"] });
+  return models.complete(models.getModel("ext-tinfoil", "llama3-3-70b"), { messages: [{ role: "user", content: text, timestamp: 1 }] });
+};
 
 const textOf = message => message.content.filter(c => c.type === "text").map(c => c.text).join("");
 
@@ -290,6 +303,7 @@ test("requests_carry_tag_or_placeholder", async () => {
     m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
     const placeholder = "pidroid-secret:provider-ext-tinfoil";
     set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder }]);
+    await set.refreshSettled("ext-tinfoil", 5000);
     const reply = await ask(set.models);
     assert.equal(reply.stopReason, "stop", reply.errorMessage);
 
@@ -344,7 +358,9 @@ test("builtin_exports_its_declared_provider", () => {
   m.bindProviders(set);
   m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil });
   set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
-  assert.deepEqual(set.models.getModels().map(x => x.provider), Array(7).fill("ext-tinfoil"));
+  // Registered, with no list until a refresh fetches it (and none runs without a key).
+  assert.equal(set.models.getProvider("ext-tinfoil")?.id, "ext-tinfoil");
+  assert.deepEqual(set.models.getModels("ext-tinfoil"), []);
 });
 
 test("plaintext_success_fails", async () => {
@@ -420,6 +436,150 @@ test("failed_attestation_is_not_refetched_for_a_while", async () => {
       assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: /);
     }
     assert.equal(mock.attestations().length, 1);
+  } finally {
+    mock.close();
+  }
+});
+
+/** The ids the provider lists after a refresh. */
+const idsOf = models => models.getModels("ext-tinfoil").map(x => x.id);
+
+test("models_come_from_refresh", async () => {
+  const mock = await enclave();
+  try {
+    const models = modelsWith(tinfoilFor(mock).provider);
+    assert.deepEqual(idsOf(models), [], "no list before the first refresh");
+    const result = await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.equal(result.errors.size, 0);
+    assert.deepEqual(idsOf(models), ["deepseek-v4-1-flash", "glm-5-3", "inkling-2-small", "kimi-k3-1-pro", "llama3-3-70b", "gemma4-31b", "gpt-oss-120b"]);
+    const kimi = models.getModel("ext-tinfoil", "kimi-k3-1-pro");
+    assert.deepEqual(
+      { name: kimi.name, api: kimi.api, baseUrl: kimi.baseUrl, reasoning: kimi.reasoning, input: kimi.input, contextWindow: kimi.contextWindow, cost: kimi.cost },
+      { name: "Kimi K3.1 Pro", api: "openai-completions", baseUrl: `${mock.origin}/v1`, reasoning: false, input: ["text", "image"], contextWindow: 1048576, cost: { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 0 } },
+    );
+    const llama = models.getModel("ext-tinfoil", "llama3-3-70b");
+    assert.deepEqual([llama.input, llama.cost.cacheRead], [["text"], 0]);
+    // A model Tinfoil adds shows up on the next refresh, and one it drops goes.
+    mock.modelsReply = { status: 200, body: { data: [{ ...recordedModels.data[0], id: "brand-new", name: "Brand New" }] } };
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.deepEqual(idsOf(models), ["brand-new"]);
+  } finally {
+    mock.close();
+  }
+});
+
+test("refresh_failure_keeps_previous_list", async () => {
+  const mock = await enclave();
+  try {
+    const models = modelsWith(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    const before = idsOf(models);
+    assert.equal(before.length, 7);
+    for (const reply of [{ status: 503, body: "down" }, { status: 200, body: "<html>not json</html>" }, { status: 200, body: { error: "no data" } }]) {
+      mock.modelsReply = reply;
+      const result = await models.refresh({ providers: ["ext-tinfoil"] });
+      assert.equal(result.errors.size, 1, JSON.stringify(reply));
+      assert.deepEqual(idsOf(models), before);
+    }
+    mock.close();
+    const unreachable = await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.equal(unreachable.errors.size, 1);
+    assert.deepEqual(idsOf(models), before);
+  } finally {
+    mock.close();
+  }
+});
+
+test("models_request_is_tagged_and_keyless", async () => {
+  const mock = await enclave();
+  try {
+    const registry = m.createRegistry();
+    registry.install(m.Stamp);
+    m.bindRegistry(registry, m.Stamp);
+    const set = new m.ProviderSet();
+    m.bindProviders(set);
+    const built = tinfoilFor(mock);
+    const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
+    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
+    set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder: "pidroid-secret:provider-ext-tinfoil" }]);
+    await set.refreshSettled("ext-tinfoil", 5000);
+    assert.equal(mock.lists.length, 1);
+    const [list] = mock.lists;
+    assert.equal(list.method, "GET");
+    assert.equal(list.headers["x-pidroid-provider"], "ext-tinfoil");
+    assert.equal(list.headers.authorization, undefined);
+    assert.equal(list.headers["x-api-key"], undefined);
+    assert.equal(list.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()], undefined, "not sealed");
+    assert.equal(list.body.length, 0);
+    // The list is public metadata: no attestation was needed for it.
+    assert.equal(mock.attestations().length, 0);
+    assert.equal(set.models.getModels("ext-tinfoil").length, 7);
+  } finally {
+    mock.close();
+  }
+});
+
+test("models_refresh_waits_for_a_key", async () => {
+  const mock = await enclave();
+  try {
+    const models = m.createModels({
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => { throw new Error("read-only"); }, delete: async () => { throw new Error("read-only"); } },
+      authContext: { env: async () => undefined, fileExists: async () => false },
+    });
+    models.setProvider(tinfoilFor(mock).provider);
+    await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.equal(mock.lists.length, 0, "no key, no request");
+    assert.deepEqual(idsOf(models), []);
+  } finally {
+    mock.close();
+  }
+});
+
+test("the_list_is_never_sent_through_the_enclave", async () => {
+  const mock = await enclave();
+  try {
+    const { enclave: client } = tinfoilFor(mock);
+    await assert.rejects(client.fetch(`${mock.origin}/v1/models`, {}), /Tinfoil enclave verification failed: refusing/);
+    assert.equal(mock.lists.length, 0);
+  } finally {
+    mock.close();
+  }
+});
+
+test("malformed_entries_dropped", async () => {
+  const mock = await enclave();
+  try {
+    const good = recordedModels.data[4];
+    const long = "x".repeat(101);
+    mock.modelsReply = {
+      status: 200,
+      body: {
+        data: [
+          good,
+          null,
+          "llama",
+          42,
+          { ...good, id: "wrong-type", type: "embedding" },
+          { ...good, id: undefined },
+          { ...good, id: "" },
+          { ...good, id: "no-name", name: undefined },
+          { ...good, id: "long-name", name: long },
+          { ...good, id: long },
+          { ...good, id: "no-window", context_window: undefined },
+          { ...good, id: "zero-window", context_window: 0 },
+          { ...good, id: "string-window", context_window: "131072" },
+          { ...good, name: "again" },
+          { ...good, id: "odd-prices", pricing: { inputTokenPricePer1M: "free", outputTokenPricePer1M: -1, cachedInputTokenPricePer1M: null }, multimodal: "yes" },
+        ],
+      },
+    };
+    const models = modelsWith(tinfoilFor(mock).provider);
+    const result = await models.refresh({ providers: ["ext-tinfoil"] });
+    assert.equal(result.errors.size, 0);
+    assert.deepEqual(idsOf(models), [good.id, "odd-prices"]);
+    const odd = models.getModel("ext-tinfoil", "odd-prices");
+    assert.deepEqual([odd.cost, odd.input], [{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ["text"]]);
+    assert.equal(models.getModel("ext-tinfoil", good.id).name, good.name);
   } finally {
     mock.close();
   }
