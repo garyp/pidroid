@@ -364,32 +364,52 @@ mod tests {
     /// A child forked by another thread (the converter's `pre_exec` spawn) shares every open
     /// file description until its exec, `LOCK`'s too: closing ours then leaves the flock held
     /// by the child for that window. A reopen in it still succeeds once the child execs.
+    ///
+    /// Two pipes order the steps: the child reports from `pre_exec` that it has forked, then
+    /// blocks until the parent lets it go on to exec.
     #[cfg(unix)]
     #[test]
     fn reopen_while_a_forked_child_holds_the_lock_fd() {
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::mem::ManuallyDrop;
+        use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("data");
         let first = DataDir::open(root.clone()).unwrap();
-        let spawner = std::thread::spawn(|| {
+        let (mut forked_rx, forked_tx) = std::io::pipe().unwrap();
+        let (go_rx, mut go_tx) = std::io::pipe().unwrap();
+        let (forked_fd, go_fd) = (forked_tx.as_raw_fd(), go_rx.as_raw_fd());
+        let spawner = std::thread::spawn(move || {
             let mut cmd = Command::new("true");
-            // SAFETY: nanosleep only (async-signal-safe), no allocation: a slow fork-to-exec.
+            // SAFETY: one write(2) and one read(2) on pipe fds the fork inherited, with no
+            // allocation: async-signal-safe. `ManuallyDrop` leaves the fds open.
             unsafe {
-                cmd.pre_exec(|| {
-                    std::thread::sleep(Duration::from_millis(300));
+                cmd.pre_exec(move || {
+                    ManuallyDrop::new(File::from_raw_fd(forked_fd)).write_all(&[1])?;
+                    ManuallyDrop::new(File::from_raw_fd(go_fd)).read_exact(&mut [0])?;
                     Ok(())
                 });
             }
-            cmd.status().unwrap()
+            let status = cmd.status().unwrap();
+            drop((forked_tx, go_rx));
+            status
         });
-        // The child has forked (holding a copy of `first`'s LOCK fd) and not yet exec'd.
-        std::thread::sleep(Duration::from_millis(100));
+        // The child has forked, holds a copy of `first`'s LOCK fd and waits before its exec.
+        forked_rx.read_exact(&mut [0]).unwrap();
         drop(first);
-        let again = DataDir::open(root.clone());
-        assert!(again.is_ok(), "{again:?}");
+        assert!(
+            matches!(DataDir::open(root.clone()), Err(DataDirError::Locked)),
+            "the forked child holds the lock"
+        );
+        go_tx.write_all(&[1]).unwrap();
+        // The child has exec'd and exited, so its copy of the fd is closed.
         assert!(spawner.join().unwrap().success());
+        let again = DataDir::open(root);
+        assert!(again.is_ok(), "{again:?}");
     }
 
     #[test]
