@@ -1963,10 +1963,12 @@ class UiModel {
   /// A usable provider's id.
   final String provider;
 
-  /// The provider's display name (trusted Rust text).
+  /// The provider's display name: Rust text for a built-in, the saved or extension-declared
+  /// name otherwise (see `provider_badge`).
   final String providerName;
 
-  /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+  /// `Custom` for a custom provider, `Extension` for an extension's (Copy, Picker; Rust text),
+  /// else `None`.
   final String? providerBadge;
   final String id;
   final String name;
