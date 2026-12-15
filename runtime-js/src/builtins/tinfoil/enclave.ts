@@ -15,8 +15,9 @@
 // - A passed verification is kept for the runtime's life, until one of those two events. A failed one is not kept: the
 //   next request tries again.
 //
-// Every request this client makes itself (the attestation fetch) goes through the tagged fetch it is given
-// (`pidroid:model`'s `providerFetch`), and so does each sealed request, so egress attributes all of them to the provider.
+// Every request this client makes itself (the attestation fetch) goes through the fetch it is given (provider.ts
+// `tinfoilFetch`: tagged with the provider's id, and carrying its key's placeholder while a key is stored), and so does
+// each sealed request, so egress attributes all of them to the provider.
 import type { Identity, Transport } from "ehbp";
 
 /** What a passed verification established that the client uses and reports. */

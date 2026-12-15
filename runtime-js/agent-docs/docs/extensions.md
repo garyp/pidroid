@@ -116,7 +116,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
-| `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so its keyless requests (attestation, key fetches) reach the provider's declared origins |
+| `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
@@ -215,7 +215,7 @@ import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { providerFetch } from "pidroid:model";
+import { providerFetch, providerKey } from "pidroid:model";
 
 export const Acme = defineExtension({ name: "acme-models", tools: [] });
 
@@ -230,7 +230,10 @@ export const acme = {
     models: [],
     api: openAICompletionsApi(),
     fetchModels: async ({ signal }) => {
-      const response = await plain("https://api.acme.example/v1/models", { signal });
+      // With the key stored, a request to the key's origin carries its placeholder, as egress requires.
+      const key = providerKey("ext-acme");
+      const headers = key === undefined ? {} : { authorization: `Bearer ${key}` };
+      const response = await plain("https://api.acme.example/v1/models", { headers, signal });
       if (!response.ok) throw new Error(`Acme model list: HTTP ${response.status}`);
       const body = (await response.json()) as { data: { id: string }[] };
       return body.data.map((m): Model<"openai-completions"> => ({
@@ -295,7 +298,7 @@ pi-ai sends a model's `headers` on every request of that model. (`providerFetch(
 - Every provider the manifest declares must be exported from an entry file, once, and no other provider may be exported: the install is refused otherwise. PiDroid collects every exported `Provider` of the entry, including the default export.
 - PiDroid registers a provider only while it is listed for the extension (enabled); until then its models do not appear.
 - Keys are only placeholders in the extension's code. `envApiKeyAuth` resolves a placeholder only once the user has stored a key (until then the provider has no auth and its requests fail with `No API key`). PiDroid swaps the placeholder for the real key on the way out, and only toward the `key.origins`. The extension never sees the key and cannot read another provider's.
-- `providerFetch(id)` from `pidroid:model` is a `fetch` that tags each request as your declared provider `id` (it throws unless the id starts with `ext-`). Use it for requests that carry no key, such as an attestation or a public model list: egress confines a tagged request to the provider's declared `origins` and sends a key only where `key.origins` allows. PiDroid does not tag the global `fetch`; a provider opts in by using this one. To send a stream's requests through your own fetch, pass it as `options.fetch` to the API's `stream` and `streamSimple`.
+- `providerFetch(id)` from `pidroid:model` is a `fetch` that tags each request as your declared provider `id` (it throws unless the id starts with `ext-`). Use it for the requests pi-ai does not make, such as an attestation or a public model list: egress confines a tagged request to the provider's declared `origins` and sends a key only where `key.origins` allows. Once the user stores the key, egress refuses a request that names the provider by its tag alone on an origin in `key.origins` (so nothing else can talk to that origin as your provider without its key): there, put `providerKey(id)` in the key's header as the example does. `providerKey(id)` is the placeholder `pidroid-secret:provider-<id>` while the key is stored and your extension declares `id`, else `undefined`; egress swaps in the real key. On a declared origin outside `key.origins` the tag alone is enough. PiDroid does not tag the global `fetch`; a provider opts in by using this one. To send a stream's requests through your own fetch, pass it as `options.fetch` to the API's `stream` and `streamSimple`.
 - A provider with a fixed model list puts the models in `models`. For a list the service publishes, set `fetchModels`: PiDroid fetches the list when the provider registers and again whenever the stored key changes, and pi-ai runs it only once the provider's auth resolves, so a keyed provider's list is fetched once a key is stored. `refreshModelsAuth: "configured"` (set on the returned provider as above) fetches it without passing the credential, for a list that is public; the default, `"credential"`, passes the credential and needs one. If a refresh throws, pi-ai keeps the previous list.
 
 ## Writing an Extension

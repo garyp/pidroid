@@ -28,10 +28,11 @@ export function createHash(algorithm: "sha256"): { update(data: string | Uint8Ar
 
 // ---- ECDSA P-256 verify (synchronous) ----
 //
-// `@phala/dcap-qvl` (NEAR AI's quote verifier) checks about 34 ECDSA P-256 / SHA-256 signatures per quote through
-// `createVerify`, `createPublicKey` and `crypto.verify`, all synchronous, so `crypto.subtle` cannot serve it. These run
-// over `ring` in Rust (`p256PointFromSpki`, `p256VerifyDer` in core/runtime/src/shims/webcrypto.rs). Signatures are DER
-// (Node's default `dsaEncoding`); any other algorithm, curve or key type throws, as the rest of this shim does.
+// TEE quote verifiers such as `@phala/dcap-qvl` (Intel TDX/SGX quotes) check about 34 ECDSA P-256 / SHA-256
+// signatures per quote through `createVerify`, `createPublicKey` and `crypto.verify`, all synchronous, so
+// `crypto.subtle` cannot serve them. These run over `ring` in Rust (`p256PointFromSpki`, `p256VerifyDer` in
+// core/runtime/src/shims/webcrypto.rs). Signatures are DER (Node's default `dsaEncoding`); any other algorithm, curve or
+// key type throws, as the rest of this shim does.
 
 type Native = {
   p256PointFromSpki(der: Uint8Array): Uint8Array;

@@ -105,7 +105,7 @@ function mockDeviceOp(
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch. A device op settles as `DEVICE_MOCK_RESULTS` says
+ * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
 export function pidroidMock(module: "surface" | "device" | "html" | "model", ext: string): object {
@@ -135,7 +135,7 @@ export function pidroidMock(module: "surface" | "device" | "html" | "model", ext
     case "model":
       {
         const real = bindModel(ext);
-        mock = { ext, providerFetch: vi.fn((...a: unknown[]) => real.providerFetch(...(a as [string]))) };
+        mock = { ext, providerFetch: vi.fn((...a: unknown[]) => real.providerFetch(...(a as [string]))), providerKey: vi.fn(() => undefined) };
       }
       break;
     default:

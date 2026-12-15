@@ -58,7 +58,8 @@
     ],
     "model": [
       "ext",
-      "providerFetch"
+      "providerFetch",
+      "providerKey"
     ]
   },
   "publicBuiltins": [

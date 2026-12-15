@@ -35,6 +35,8 @@ await bundleNode({
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
+    'export { setKeyLookup } from "./src/pidroid/model.ts";\n' +
+    'export { tinfoilFetch } from "./src/builtins/tinfoil/provider.ts";\n' +
     'export { createRegistry } from "@earendil-works/pi-durable";\n' +
     'export { createModels } from "@earendil-works/pi-ai/models";\n',
   out,
@@ -298,6 +300,7 @@ test("requests_carry_tag_or_placeholder", async () => {
     m.bindRegistry(registry, m.Stamp);
     const set = new m.ProviderSet();
     m.bindProviders(set);
+    m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
     m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
@@ -307,10 +310,11 @@ test("requests_carry_tag_or_placeholder", async () => {
     const reply = await ask(set.models);
     assert.equal(reply.stopReason, "stop", reply.errorMessage);
 
-    // Every request carries the provider tag; the keyed one also carries the placeholder; the keyless one no key.
+    // Every request carries the provider tag and, with the key stored, its placeholder: egress refuses a tag alone on
+    // the key's origin.
     assert.equal(mock.seen.length, 2);
     for (const r of mock.seen) assert.equal(r.headers["x-pidroid-provider"], "ext-tinfoil", r.path);
-    assert.equal(mock.attestations()[0].headers.authorization, undefined);
+    assert.equal(mock.attestations()[0].headers.authorization, `Bearer ${placeholder}`);
     assert.equal(mock.chats()[0].headers.authorization, `Bearer ${placeholder}`);
   } finally {
     mock.close();
@@ -490,7 +494,7 @@ test("refresh_failure_keeps_previous_list", async () => {
   }
 });
 
-test("models_request_is_tagged_and_keyless", async () => {
+test("models_request_is_tagged_and_carries_the_placeholder", async () => {
   const mock = await enclave();
   try {
     const registry = m.createRegistry();
@@ -498,6 +502,7 @@ test("models_request_is_tagged_and_keyless", async () => {
     m.bindRegistry(registry, m.Stamp);
     const set = new m.ProviderSet();
     m.bindProviders(set);
+    m.setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
     const built = tinfoilFor(mock);
     const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
     m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
@@ -507,7 +512,7 @@ test("models_request_is_tagged_and_keyless", async () => {
     const [list] = mock.lists;
     assert.equal(list.method, "GET");
     assert.equal(list.headers["x-pidroid-provider"], "ext-tinfoil");
-    assert.equal(list.headers.authorization, undefined);
+    assert.equal(list.headers.authorization, "Bearer pidroid-secret:provider-ext-tinfoil");
     assert.equal(list.headers["x-api-key"], undefined);
     assert.equal(list.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()], undefined, "not sealed");
     assert.equal(list.body.length, 0);
@@ -517,6 +522,22 @@ test("models_request_is_tagged_and_keyless", async () => {
   } finally {
     mock.close();
   }
+});
+
+test("tinfoil_fetch_adds_the_placeholder_only_while_a_key_is_stored", async () => {
+  const sent = [];
+  const record = async (input, init) => {
+    sent.push(new Headers(init?.headers));
+    return new Response("");
+  };
+  let key;
+  const f = m.tinfoilFetch(record, () => key);
+  await f("https://inference.tinfoil.sh/v1/models", { headers: { accept: "application/json" } });
+  key = "pidroid-secret:provider-ext-tinfoil";
+  await f("https://inference.tinfoil.sh/v1/models", { headers: { accept: "application/json" } });
+  await f("https://inference.tinfoil.sh/v1/chat/completions", { headers: { authorization: "Bearer other" } });
+  assert.deepEqual(sent.map(h => h.get("authorization")), [null, `Bearer ${key}`, "Bearer other"]);
+  assert.equal(sent[1].get("accept"), "application/json");
 });
 
 test("models_refresh_waits_for_a_key", async () => {

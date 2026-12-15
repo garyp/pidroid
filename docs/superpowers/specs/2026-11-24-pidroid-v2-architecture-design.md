@@ -288,7 +288,7 @@ These are guidelines, revisable during implementation (OD-18).
   `llrt_modules` may supply some of these, but its own networking is excluded: `fetch` is always backed by the broker. PiDroid's own Rust shims are the fallback.
 - **No Node built-ins.** Pi packages are pre-bundled at build time, and Node imports are aliased to small shims there.
   The `node:crypto` shim includes a synchronous ECDSA P-256 `verify` over `ring`, for libraries with a synchronous API.
-- **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model` (whose `providerFetch(id)` tags an extension provider's requests; a `pidroid:secrets` module, for extensions' own third-party credentials, comes when the first extension needs one). The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
+- **`pidroid:*` host modules** expose capabilities to JS: `pidroid:device`, `pidroid:surface`, `pidroid:db`, `pidroid:model` (whose `providerFetch(id)` tags an extension provider's requests and `providerKey(id)` gives its key placeholder while the key is stored; a `pidroid:secrets` module, for extensions' own third-party credentials, comes when the first extension needs one). The module loader gives each extension its **own instance**, tagged with the extension's name ([§7.7](#77-extensions-and-skills)).
 - **On-device TypeScript.**
   - `oxc_transformer` strips types.
   - A Rust module loader resolves relative imports and an import map: `pidroid:*`, `@earendil-works/pi-durable`, `@a2ui/agent`, and vendored pure-ESM packages.

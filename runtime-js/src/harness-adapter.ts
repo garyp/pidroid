@@ -121,6 +121,7 @@ import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
 import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindProviders, bindRegistry, isInstalledExtension } from "./extensions.ts";
+import { setKeyLookup } from "./pidroid/model.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
@@ -402,6 +403,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   set.apply(cfg.providers);
   // Before any extension installs: the `Provider`s the built-ins and installed extensions export are offered to it.
   bindProviders(set);
+  setKeyLookup((ext, id) => set.extensionPlaceholder(ext, id));
   const models = set.models;
   debugToolsOn = cfg.debugTools === true;
   failSetProviders = false;

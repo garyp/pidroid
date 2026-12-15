@@ -11,7 +11,7 @@ import type { AssistantMessageEventStream, Model, ProviderStreams } from "@earen
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { providerFetch } from "pidroid:model";
+import { providerFetch, providerKey } from "pidroid:model";
 import { FAILURE_PREFIX, createEnclave } from "./enclave.ts";
 import type { Enclave, EnclaveEnv } from "./enclave.ts";
 
@@ -117,16 +117,34 @@ function through(streams: ProviderStreams, fetchImpl: typeof fetch): ProviderStr
 }
 
 /**
+ * `fetch` tagged with Tinfoil's id that, while Tinfoil's key is stored, also puts the key's placeholder in a request's
+ * `authorization` header when it has none. Egress refuses a request that names a keyed provider by its tag alone on an
+ * origin its key goes to, and Tinfoil's one origin is its key's; the chat requests already carry the key, so this
+ * covers the attestation fetch and the model list. With no key stored the requests go out keyless.
+ */
+export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), key: () => string | undefined = () => providerKey(TINFOIL_ID)): typeof fetch {
+  return (input, init) => {
+    const placeholder = key();
+    if (placeholder === undefined) return tagged(input, init);
+    // The headers of a `Request` input are the base; `init.headers` replaces them, as `fetch` does.
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    if (!headers.has("authorization")) headers.set("authorization", `Bearer ${placeholder}`);
+    return tagged(input, { ...init, headers });
+  };
+}
+
+/**
  * The Tinfoil provider and its enclave client. `env` replaces parts of the client's surroundings: tests point `origin`
  * at a loopback enclave and fix the clock, the challenge and the verifier.
  */
 export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider: Provider; enclave: Enclave } {
   const origin = env.origin ?? TINFOIL_ORIGIN;
-  const plainFetch = env.fetch ?? providerFetch(TINFOIL_ID);
+  const plainFetch = env.fetch ?? tinfoilFetch();
   const enclave = createEnclave(origin, plainFetch, { ...env, origin });
-  // The list is public and keyless: a tagged plain GET, never the enclave fetch (which refuses bodyless requests) and
-  // never a key. `refreshModelsAuth: "configured"` runs the refresh once the provider has a key (it needs none), so
-  // the list appears with the key, as every provider's models do; pi-ai keeps the previous list when a refresh throws.
+  // The list is public: a plain GET, never the enclave fetch (which refuses bodyless requests). Tinfoil needs no key for
+  // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
+  // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's
+  // models do; pi-ai keeps the previous list when a refresh throws.
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<Model<"openai-completions">[]> => {
     const response = await plainFetch(`${origin}${MODELS_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`Tinfoil model list: HTTP ${response.status}`);

@@ -1614,3 +1614,58 @@ async fn keyless_after_update_ignores_stale_key() {
     assert_eq!(passed(&v), 200);
     assert_eq!(authorizations(&server), [None]);
 }
+
+/// With its key saved, a keyed extension provider's requests to its key origin carry the key
+/// placeholder (a tag alone is refused there, as for every keyed provider), while a tagged
+/// keyless request to a declared origin the key never goes to passes without a key.
+#[tokio::test]
+async fn keyed_ext_provider_tag_alone_only_off_key_origins() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(3))]).await;
+    let mut decl = ext_decl("ext-a", true);
+    decl.origins.push(ExtOrigin {
+        origin: OUTSIDE_ORIGIN.into(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    });
+    let binding = decl.binding().unwrap();
+    let reg = ext_registry(&[decl], std::slice::from_ref(&binding));
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(binding, KEY.into())]),
+        rewrites: vec![
+            (EXT_ORIGIN.into(), server.origin()),
+            (OUTSIDE_ORIGIN.into(), server.origin()),
+        ],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    let m = refused(
+        &f.fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), json!([tag("ext-a")]))
+            .await,
+        "CapabilityDenied",
+    );
+    assert!(
+        m.contains("provider ext-a is named without its saved key"),
+        "{m}"
+    );
+    let keyed = json!([
+        tag("ext-a"),
+        ["authorization", "Bearer pidroid-secret:provider-ext-a"]
+    ]);
+    let v = f.fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), keyed).await;
+    assert_eq!(passed(&v), 200);
+    let v = f
+        .fetch(
+            "GET",
+            &format!("{OUTSIDE_ORIGIN}/v1/x"),
+            json!([tag("ext-a")]),
+        )
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(
+        authorizations(&server),
+        [Some(format!("Bearer {KEY}")), None]
+    );
+}

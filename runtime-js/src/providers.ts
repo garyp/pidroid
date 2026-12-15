@@ -402,6 +402,11 @@ export class ProviderSet {
   placeholder(id: string): string | undefined {
     return this.#placeholders.get(id);
   }
+
+  /** Extension provider `id`'s placeholder while its key is stored, for extension `ext` only when `ext` declares `id`. */
+  extensionPlaceholder(ext: string, id: string): string | undefined {
+    return this.#listed.get(id) === ext ? this.#placeholders.get(id) : undefined;
+  }
 }
 
 /** A conversation's provider, model and thinking level (pi-durable `AgentState.model` and `thinkingLevel`). */

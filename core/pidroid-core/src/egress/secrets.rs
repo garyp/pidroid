@@ -298,8 +298,8 @@ pub(super) struct Claim {
     pub key: Option<String>,
     /// The provider the request's tag names ([`PreparedRequest::provider_tag`]).
     pub tag: Option<String>,
-    /// The tag names a provider with a binding (a saved key or sign-in) and the hop carries no
-    /// key: a tag-only claim to a bound provider, which the origin rule refuses on that
+    /// The tag names a provider with a binding (a saved key or sign-in) for the hop's origin and
+    /// the hop carries no key: a tag-only claim to a bound provider, which the origin rule refuses on that
     /// provider's route (Phase 4 Task 9, preflight F3(c)).
     pub tag_only_bound: bool,
     /// The hop carries provider `P`'s key ([`Claim::key`]) and also a credential that is not
@@ -376,7 +376,7 @@ pub(super) fn stray_credential(
 /// - a tag that is not the key's provider (`provider <T> does not match the key of <K>`).
 ///
 /// A tag with no key that names a provider with a binding in `bindings` (a saved key or
-/// sign-in) is marked [`Claim::tag_only_bound`], and a hop with provider `P`'s key that also
+/// sign-in) for this origin is marked [`Claim::tag_only_bound`], and a hop with provider `P`'s key that also
 /// carries another credential gets [`Claim::stray_credential`]; the origin rule refuses both on
 /// that provider's route (Phase 4 Task 9, preflight F3(c) and its fix round 1).
 ///
@@ -442,11 +442,14 @@ pub(super) fn hop_claim(
             )))
         }
     }
+    // Only on an origin the named provider's key may go to: elsewhere no request could carry
+    // the key, so a keyless one (an extension provider's model list on another origin) is allowed.
     let tag_only_bound = key.is_none()
-        && req
-            .provider_tag
-            .as_deref()
-            .is_some_and(|t| bindings.iter().any(|(b, _)| b.provider() == Some(t)));
+        && req.provider_tag.as_deref().is_some_and(|t| {
+            bindings
+                .iter()
+                .any(|(b, _)| b.provider() == Some(t) && b.origins.contains(&origin))
+        });
     let stray_credential = key.and_then(|p| stray_credential(req, bindings, p));
     let claim = Claim {
         key: key.map(str::to_owned),
@@ -966,6 +969,11 @@ mod tests {
         let p_fresh = ("authorization", "Bearer pidroid-secret:provider-p");
         let mut r = req(url, &[p_fresh, ("x-pidroid-provider", "p")], None);
         assert!(!hop_claim(&mut r, &b).unwrap().tag_only_bound);
+        // On an origin the provider's key may not go to, no request could carry the key: the tag
+        // alone names it there (an extension provider's keyless second origin).
+        let mut r = req("https://cdn.test/models", &[("x-pidroid-provider", "p")], None);
+        let c = hop_claim(&mut r, &b).unwrap();
+        assert_eq!((c.tag.as_deref(), c.tag_only_bound), (Some("p"), false));
         // A provider with no binding: the tag alone names it.
         let mut r = req(
             url,

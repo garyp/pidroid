@@ -1,7 +1,8 @@
 # PiDroid v2: model providers from extensions (design)
 
 - **Date:** 2026-12-14. Status: approved by the owner, 2026-12-14 (with bundling `@nearai/inference-sdk` in the NEAR
-  extension). Plan: `docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md`.
+  extension). Plan: `docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers.md`. The NEAR AI built-in
+  moved to a follow-up PR (owner, 2026-12-15; ticket pid-62to): the first PR ships the generic support and Tinfoil.
 - **Owner decisions in the brainstorm (2026-12-14):** approach 3 below (manifest declares, JS implements); the first
   users are **Tinfoil** and **NEAR AI** TEE models; enclave verification runs **in the extension** (JS), not in Rust;
   the Tinfoil extension may bundle Tinfoil's `ehbp` package.
@@ -211,6 +212,11 @@ export default defineExtension({ name: "tinfoil", /* tools, hooks … */ });
   `x-pidroid-provider: <id>`. PiDroid exports a helper from a host module, `providerFetch(id)` in `pidroid:model`,
   that returns a `fetch` adding the tag. Egress strips the tag as it does today. An untagged keyless request to a
   declared origin is a plain `net:` hop and fails outside a tool call. The extension's tests catch that.
+  While the key is stored, egress refuses a request that names the provider by its tag alone on a key origin (the
+  rule every keyed provider has: nothing reaches a keyed provider's endpoint as that provider without its key), so a
+  request the provider makes there itself (a model list, an attestation) also carries the placeholder, which
+  `providerKey(id)` in `pidroid:model` returns while the key is stored. On a declared origin outside `key.origins` the
+  tag alone is enough.
 - **Models** come from the Provider (`getModels`, `refreshModels`) and are untrusted text in the picker, drawn inside
   `AgentContentFrame`, as all model names are.
 - **Code-mode and `pidroid:model`** see extension providers like any other (`builtins/codemode/index.ts` already lists
