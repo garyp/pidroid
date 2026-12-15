@@ -33,7 +33,9 @@ test("bundle is self-contained and Node-free", () => {
   const inputs = inOutputs();
   assert.ok(!inputs.some(p => /^node:|^(fs|path|os|crypto|child_process|http|https|net|stream|url|util|zlib|buffer|events)$/.test(p)), "no Node built-ins reached as inputs");
   for (const { name, src } of outputs()) {
-    assert.ok(!/\brequire\(/.test(src), name);
+    // Comments (JSDoc usage examples in dependencies) are not calls.
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    assert.ok(!/\brequire\(/.test(code), name);
     // No DOM in QuickJS: web_core's Lit renderers (its `basicCatalog`) must stay out of the bundle (a2ui/compile.ts).
     assert.ok(!/extends HTMLElement/.test(src), `no Lit element classes in ${name}`);
   }

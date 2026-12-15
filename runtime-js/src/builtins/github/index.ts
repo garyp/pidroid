@@ -3,10 +3,10 @@
 // Data API: a blob per file, a tree on the base commit's tree, a commit whose parent is the base commit, a branch, and the
 // pull request. No git runs on the phone.
 //
-// The token is the user's fine-grained GitHub token, sealed by Rust and bound to `https://api.github.com` only (Settings →
-// Secrets, `secrets/presets.rs` `github_binding`). This code only ever holds egress's placeholder: every request carries
-// `authorization: Bearer pidroid-secret:github-token`, and Rust's egress swaps in the token on the wire, for that origin and
-// no other. Each request is a plain `fetch` that names the tool call (`signal: context.abortSignal`), so the normal `net`
+// The token is the user's fine-grained GitHub token, sealed by Rust and bound to `https://api.github.com` and
+// `https://github.com` (git) only (Settings → Secrets, `secrets/presets.rs` `github_binding`). This code only ever holds
+// egress's placeholder: every request carries `authorization: Bearer pidroid-secret:github-token`, and Rust's egress swaps
+// in the token on the wire, for those origins and no other. Each request is a plain `fetch` that names the tool call (`signal: context.abortSignal`), so the normal `net`
 // grants and cards apply: nothing here asks for access in any special way.
 //
 // Rust's `js_overlay_export` (core/pidroid-core/src/jsbuild/export_overlay.rs) supplies the generation. Only a running
@@ -37,8 +37,8 @@ type SmokeStep = { name: string; passed: boolean; detail?: string };
 type Exported = { generation: number; baseCommit: string; buildCommit: string; files: ExportedFile[]; smoke: SmokeStep[] };
 
 const NO_TOKEN =
-  "PiDroid has no GitHub token to use. Add one in Settings → Secrets: a fine-grained token for garyp/pidroid with Contents " +
-  "and Pull requests, read and write. Then try again.";
+  "PiDroid has no GitHub token to use. Add one in Settings → Secrets: a fine-grained token with Contents and Pull " +
+  "requests, read and write, on the repository. Then try again.";
 
 /** A refusal or failure the agent reads (and can pass to the user). */
 class Refused extends Error {}
@@ -119,7 +119,7 @@ function answered(method: string, path: string, res: { status: number; json: any
   const said = typeof res.json?.message === "string" ? `: ${cut(res.json.message, MAX_ERROR_CHARS)}` : "";
   const hint =
     res.status === 401 || res.status === 403
-      ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on garyp/pidroid."
+      ? " Check the GitHub token in Settings → Secrets: it needs Contents and Pull requests, read and write, on the repository."
       : "";
   return new Refused(`GitHub answered ${res.status} to ${method} ${path.split("?")[0]}${said}.${hint}`);
 }
@@ -129,6 +129,15 @@ async function ok(context: Context, method: "GET" | "POST", path: string, body?:
   const res = await api(context, method, path, body);
   if (res.status >= 200 && res.status < 300) return res.json;
   throw answered(method, path, res);
+}
+
+/** Opens a pull request on `repo` (`owner/name`) as the user's token; returns GitHub's pull request object. */
+export function createPullRequest(
+  context: Context,
+  repo: string,
+  fields: { title: string; head: string; base: string; body?: string },
+): Promise<any> {
+  return ok(context, "POST", `/repos/${repo}/pulls`, fields);
 }
 
 /** Why `commit` cannot be the parent of a pull request, or `undefined`. */
@@ -216,7 +225,7 @@ const openTool = defineTool({
       await ok(context, "POST", `/repos/${REPO}/git/refs`, { ref: `refs/heads/${branch}`, sha: commit.sha });
       let pr: any;
       try {
-        pr = await ok(context, "POST", `/repos/${REPO}/pulls`, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
+        pr = await createPullRequest(context, REPO, { title, head: branch, base: "main", body: bodyOf(args.body, e) });
       } catch (err) {
         if (context.abortSignal?.aborted) throw err;
         // The branch exists now: say so, or neither the user nor the agent can clean it up, and a retry makes another.

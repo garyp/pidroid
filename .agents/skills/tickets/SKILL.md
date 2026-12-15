@@ -90,3 +90,15 @@ resolves.
 - `scripts/tk start <id>` when work begins.
 - Close a ticket in the commit that finishes it, and put its id in the commit message, e.g. `(pid-ab12)`.
 - A ticket closed without the work done gets a note saying why first (`scripts/tk add-note`).
+
+## Without `scripts/tk`
+
+The PiDroid app has no `scripts/tk`. Until it has tickets tools, work on the tickets as files:
+
+- Clone the repository with the `git` tool into a folder of the file system, e.g.
+  `{op:"clone", dir:"/files/repos/pidroid", args:{url:"https://github.com/garyp/pidroid"}}`.
+- Edit `.tickets/*.md` by hand, following this skill's format: the id is `<prefix>-` and 4 random characters from
+  `[0-9a-z]`, and `created` is UTC, `YYYY-MM-DDTHH:MM:SSZ`. Check that a new id is not already a file in `.tickets/`.
+- To list the ready tickets, run a code mode script that reads each file's frontmatter: a ticket is ready when its
+  `status` is `open` or `in_progress` and every id in `deps` belongs to a closed ticket.
+- Then `branch`, `add`, `commit` and `push` the branch with `args.pullRequest: {title, body?}` to open a pull request.

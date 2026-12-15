@@ -565,7 +565,7 @@
   // ---- crypto ----
 
   const integerArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
-  const digests = new Set(["SHA-256", "SHA-384", "SHA-512"]);
+  const digests = new Set(["SHA-1", "SHA-256", "SHA-384", "SHA-512"]);
   const crypto = {
     getRandomValues(array) {
       if (!integerArrays.some((T) => array instanceof T)) {
@@ -821,6 +821,24 @@
     get locked() {
       return this.#locked;
     }
+    /** Copies this stream into `writable` in the background and returns `readable`. */
+    pipeThrough({ writable, readable }) {
+      const reader = this.getReader();
+      const writer = writable.getWriter();
+      (async () => {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return await writer.close();
+            await writer.write(value);
+          }
+        } catch (e) {
+          await writer.abort(e).catch(() => {});
+          reader.cancel(e).catch(() => {});
+        }
+      })();
+      return readable;
+    }
     cancel(reason) {
       if (this.#locked) return Promise.reject(new TypeError("ReadableStream is locked"));
       return this[kCancel](reason);
@@ -940,6 +958,217 @@
     }
   }
   define("ReadableStreamDefaultReader", ReadableStreamDefaultReader);
+
+  // ---- WritableStream, TransformStream (minimal: one writer, sequential writes, no backpressure) ----
+
+  class WritableStreamDefaultWriter {
+    #stream;
+    constructor(stream) {
+      this.#stream = stream;
+    }
+    get ready() {
+      return Promise.resolve();
+    }
+    get closed() {
+      return this.#stream[kClosedPromise];
+    }
+    get desiredSize() {
+      return 1;
+    }
+    write(chunk) {
+      return this.#stream[kWrite](chunk);
+    }
+    close() {
+      return this.#stream[kCloseSink]();
+    }
+    abort(reason) {
+      return this.#stream[kAbortSink](reason);
+    }
+    releaseLock() {
+      this.#stream[kLock]();
+      this.#stream[kLock] = () => {};
+    }
+  }
+  const kWrite = Symbol("write");
+  const kCloseSink = Symbol("closeSink");
+  const kAbortSink = Symbol("abortSink");
+  const kClosedPromise = Symbol("closedPromise");
+  class WritableStream {
+    #sink;
+    #tail;
+    #state = "writable"; // "closing" | "closed" | "errored"
+    #error;
+    #locked = false;
+    #closed;
+    constructor(sink = {}) {
+      this.#sink = sink ?? {};
+      const closed = deferred();
+      this[kClosedPromise] = closed.promise;
+      this.#tail = Promise.resolve().then(() => this.#sink.start?.({ error: (e) => this.#fail(e) }));
+      this.#tail.catch((e) => this.#fail(e));
+      this.#closed = closed;
+    }
+    #fail(e) {
+      if (this.#state === "errored" || this.#state === "closed") return;
+      this.#state = "errored";
+      this.#error = e;
+      this.#closed.reject(e);
+    }
+    #enqueue(step) {
+      const run = this.#tail.then(step);
+      this.#tail = run.catch(() => {});
+      return run;
+    }
+    [kWrite](chunk) {
+      if (this.#state === "errored") return Promise.reject(this.#error);
+      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed"));
+      return this.#enqueue(() => this.#sink.write?.(chunk)).catch((e) => {
+        this.#fail(e);
+        throw e;
+      });
+    }
+    [kCloseSink]() {
+      if (this.#state === "errored") return Promise.reject(this.#error);
+      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed"));
+      this.#state = "closing";
+      return this.#enqueue(() => this.#sink.close?.()).then(
+        () => {
+          this.#state = "closed";
+          this.#closed.resolve();
+        },
+        (e) => {
+          this.#state = "writable";
+          this.#fail(e);
+          throw e;
+        },
+      );
+    }
+    [kAbortSink](reason) {
+      if (this.#state === "closed" || this.#state === "errored") return Promise.resolve();
+      this.#fail(reason);
+      return this.#enqueue(() => this.#sink.abort?.(reason));
+    }
+    get locked() {
+      return this.#locked;
+    }
+    getWriter() {
+      if (this.#locked) throw new TypeError("WritableStream is locked");
+      this.#locked = true;
+      this[kLock] = () => {
+        this.#locked = false;
+      };
+      return new WritableStreamDefaultWriter(this);
+    }
+    abort(reason) {
+      if (this.#locked) return Promise.reject(new TypeError("WritableStream is locked"));
+      return this[kAbortSink](reason);
+    }
+    close() {
+      if (this.#locked) return Promise.reject(new TypeError("WritableStream is locked"));
+      return this[kCloseSink]();
+    }
+    get [Symbol.toStringTag]() {
+      return "WritableStream";
+    }
+  }
+  define("WritableStream", WritableStream);
+  define("WritableStreamDefaultWriter", WritableStreamDefaultWriter);
+
+  class TransformStream {
+    #readable;
+    #writable;
+    constructor(transformer = {}) {
+      transformer = transformer ?? {};
+      let out;
+      this.#readable = new ReadableStream({
+        start(c) {
+          out = c;
+        },
+        cancel: (reason) => {
+          transformer.cancel?.(reason);
+        },
+      });
+      this.#writable = new WritableStream({
+        start: () => transformer.start?.(out),
+        write: async (chunk) => {
+          try {
+            await transformer.transform?.(chunk, out);
+          } catch (e) {
+            out.error(e);
+            throw e;
+          }
+        },
+        close: async () => {
+          try {
+            await transformer.flush?.(out);
+            out.close();
+          } catch (e) {
+            out.error(e);
+            throw e;
+          }
+        },
+        abort: async (e) => {
+          out.error(e);
+          await transformer.abort?.(e);
+        },
+      });
+    }
+    get readable() {
+      return this.#readable;
+    }
+    get writable() {
+      return this.#writable;
+    }
+    get [Symbol.toStringTag]() {
+      return "TransformStream";
+    }
+  }
+  define("TransformStream", TransformStream);
+
+  // ---- CompressionStream, DecompressionStream (deflate, deflate-raw, gzip; the codec runs in Rust) ----
+
+  const codecFormats = new Set(["deflate", "deflate-raw", "gzip"]);
+  const codecStream = (name, compress) => {
+    const cls = class extends TransformStream {
+      constructor(format) {
+        format = String(format);
+        if (!codecFormats.has(format)) throw new TypeError(`${name}: unsupported format "${format}"`);
+        // The native codec exists only between the first chunk (or the end) and the end, an
+        // error, an abort or a cancel of the readable side.
+        let id = null;
+        const native = () => (id ??= N.zNew(format, compress));
+        const release = () => {
+          if (id !== null) N.zFree(id);
+          id = null;
+        };
+        super({
+          transform(chunk, out) {
+            const bytes = toBytes(chunk, `${name} chunk`);
+            if (bytes.length === 0) return;
+            try {
+              const piece = N.zFeed(native(), bytes);
+              if (piece.length > 0) out.enqueue(piece);
+            } catch (e) {
+              id = null;
+              throw e;
+            }
+          },
+          flush(out) {
+            const done = native();
+            id = null;
+            const piece = N.zEnd(done);
+            if (piece.length > 0) out.enqueue(piece);
+          },
+          abort: release,
+          cancel: release,
+        });
+      }
+    };
+    Object.defineProperty(cls, "name", { value: name });
+    return cls;
+  };
+  define("CompressionStream", codecStream("CompressionStream", true));
+  define("DecompressionStream", codecStream("DecompressionStream", false));
 
   // ---- Headers ----
 

@@ -687,10 +687,14 @@ async fn tool_search_waits_for_a_server_that_came_back() {
     let first = offered(&model, 0);
     assert!(!first.iter().any(|t| t.starts_with("mcp__")), "{first:?}");
     let results = tool_results(&app).await;
-    assert!(
-        results[0].starts_with("Loaded 4 tools"),
-        "the search saw the reconnected server's tools: {results:?}"
-    );
+    // The query "docs" also matches built-in deferred tools whose descriptions mention docs, so
+    // the check is that every tool of the reconnected server was loaded.
+    for tool in ["note", "big", "garbage", "echo"] {
+        assert!(
+            results[0].contains(&format!("- mcp__docs__{tool}:")),
+            "the search saw the reconnected server's tools: {results:?}"
+        );
+    }
     let second = offered(&model, 1);
     assert!(
         second.contains(&"mcp__docs__echo".to_string()),

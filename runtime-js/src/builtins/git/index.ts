@@ -1,0 +1,337 @@
+// The `git` built-in: one tool that runs isomorphic-git (https://isomorphic-git.org/docs/en/alphabetic) on a directory
+// of the conversation's file system. `fs.ts` gives isomorphic-git its `fs` over the call's `ExecutionEnv`, `http.ts` its
+// `http` over the global `fetch` (so the normal `net` grants and cards apply, and the GitHub token is only ever the
+// placeholder egress swaps).
+//
+// The tool is generic: it works on any directory, and the remote's own rules (branch protection, permissions) decide what
+// a push may do. Approvals govern the rest: a call declares `read` and `write` on the directory and the page requests it
+// makes to the remote (the ref advertisement and the upload-pack or receive-pack service), so a grant for fetching from a
+// repository does not cover pushing to it. A force push declares one more request (`destructivePushRequest`) so it is
+// asked about on its own.
+import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { type Context } from "@earendil-works/chord/context";
+import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-durable/env";
+import git from "isomorphic-git";
+import { declareCapabilities, declareToolTraits, fsRequest, netRequest, type Request } from "../../approvals.ts";
+import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
+import { createPullRequest } from "../github/index.ts";
+import { envFs } from "./fs.ts";
+import { fetchHttp } from "./http.ts";
+
+/** Exports of isomorphic-git that are not commands: walker constructors, the error classes and the module default. */
+const NOT_COMMANDS = new Set(["STAGE", "TREE", "WORKDIR", "Errors", "default"]);
+/** Whether `op` names a command: a function exported by isomorphic-git's default export. */
+function isCommand(op: unknown): op is string {
+  return typeof op === "string" && !NOT_COMMANDS.has(op) && Object.hasOwn(git, op) && typeof (git as any)[op] === "function";
+}
+/** The identity options each commit-making command takes: `author` and `committer`, or `tagger`. */
+const IDENTITY: Record<string, readonly string[]> = {
+  commit: ["author", "committer"],
+  merge: ["author", "committer"],
+  pull: ["author", "committer"],
+  addNote: ["author", "committer"],
+  cherryPick: ["committer"],
+  removeNote: ["committer"],
+  annotatedTag: ["tagger"],
+};
+/** Arguments the tool supplies itself; a caller may not. */
+const RESERVED = ["fs", "http", "dir", "gitdir", "onAuth"];
+const AGENT = { name: "PiDroid agent", email: "agent@pidroid.invalid" };
+/** The most result text returned. */
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const GITHUB_REMOTE = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
+
+class Refused extends Error {}
+
+function failure(text: string) {
+  return { output: [{ type: "text" as const, text }], isError: true };
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * The request a force push or a remote branch delete declares besides its ordinary ones: `call` on the remote's address
+ * with `/force-push` added. Nothing is ever requested there; the request exists so the gate asks about the call itself. A grant that
+ * covers the whole origin (or the repository's path as a prefix) also covers this path, so only a grant narrower than
+ * that, or a fresh card, stops it. The ordinary push requests sit beside it (`/git-receive-pack`), not under it.
+ */
+function destructivePushRequest(url: string): Request {
+  return netRequest("POST", `${url.replace(/\/+$/, "")}/force-push`);
+}
+
+/** The commands that fetch from a remote (in the sense of git's upload-pack service). */
+const FETCH_OPS = new Set(["clone", "fetch", "pull", "getRemoteInfo", "getRemoteInfo2", "listServerRefs"]);
+
+/**
+ * The page requests a command makes to the remote at `url`: the ref advertisement (`GET <url>/info/refs`) and the
+ * service it then calls (`POST <url>/git-upload-pack` to fetch, `POST <url>/git-receive-pack` to push). None for a
+ * command that does not reach the remote.
+ */
+function remoteRequests(op: unknown, url: string): Request[] {
+  const base = url.replace(/\/+$/, "");
+  if (op === "push") {
+    return [netRequest("GET", `${base}/info/refs?service=git-receive-pack`), netRequest("POST", `${base}/git-receive-pack`)];
+  }
+  if (typeof op === "string" && FETCH_OPS.has(op)) {
+    return [netRequest("GET", `${base}/info/refs?service=git-upload-pack`), netRequest("POST", `${base}/git-upload-pack`)];
+  }
+  return [];
+}
+
+declareToolTraits("git", { untrustedContent: true });
+
+declareCapabilities("git", (args, cwd) => {
+  if (typeof args.dir !== "string") return [];
+  const dir = resolveToolPath(args.dir, cwd);
+  const requests: Request[] = [...fsRequest("read", dir), ...fsRequest("write", dir)];
+  const a = isObject(args.args) ? args.args : {};
+  // The remote is known up front only when the call names it; a remote read from the repository's config is reached
+  // by a request that the net gate asks about as it is made.
+  if (typeof a.url === "string") {
+    try {
+      requests.push(...remoteRequests(args.op, a.url));
+      if (args.op === "push" && (a.force || a.delete)) requests.push(destructivePushRequest(a.url));
+      const pr = pullRequestTarget(a.url);
+      if (args.op === "push" && isObject(a.pullRequest) && pr !== undefined) {
+        requests.push(netRequest("POST", `https://api.github.com/repos/${pr}/pulls`));
+      }
+    } catch {
+      // A URL Rust would refuse is refused again when the call fetches it.
+    }
+  }
+  return requests;
+});
+
+/** `owner/name` when `url` is a github.com repository address. */
+function pullRequestTarget(url: string): string | undefined {
+  const m = GITHUB_REMOTE.exec(url);
+  return m === null ? undefined : `${m[1]}/${m[2]}`;
+}
+
+/** `bytes` as `{ text }` when it is valid UTF-8, else `{ base64 }`. */
+function bytesJson(bytes: Uint8Array): { text: string } | { base64: string } {
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+  } catch {
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { base64: btoa(binary) };
+  }
+}
+
+/** `value` with every `Uint8Array` made JSON-safe. */
+function jsonSafe(value: unknown): unknown {
+  if (value instanceof Uint8Array) return bytesJson(value);
+  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, jsonSafe(v)]));
+  return value === undefined ? null : value;
+}
+
+/** The text of `value` as JSON, cut with a note past `MAX_OUTPUT_BYTES`. */
+function render(value: unknown): { text: string; truncated: boolean } {
+  const text = JSON.stringify(jsonSafe(value)) ?? "null";
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= MAX_OUTPUT_BYTES) return { text, truncated: false };
+  const head = new TextDecoder().decode(bytes.subarray(0, MAX_OUTPUT_BYTES)).replace(/�$/, "");
+  return { text: `${head}\n[truncated: the result is ${bytes.length} bytes; only the first ${MAX_OUTPUT_BYTES} are shown]`, truncated: true };
+}
+
+/** A progress callback that reports to the tool call's details, at most about every 200 ms. */
+function progressTo(report: (value: { phase: string; loaded: number; total?: number }) => Promise<void>) {
+  let last = 0;
+  return (e: { phase: string; loaded: number; total?: number }) => {
+    const now = Date.now();
+    if (now - last < 200) return;
+    last = now;
+    report({ phase: e.phase, loaded: e.loaded, ...(e.total === undefined ? {} : { total: e.total }) }).catch(() => {});
+  };
+}
+
+const tool = defineTool({
+  name: "git",
+  description:
+    "Run a git operation with isomorphic-git (https://isomorphic-git.org/docs/en/alphabetic) on the repository in `dir`, a " +
+    "folder of the file system (relative paths are from the working directory). `op` is the name of any isomorphic-git " +
+    "command, for example clone, fetch, pull, merge, cherryPick, commit, add, remove, status, statusMatrix, branch, checkout, " +
+    "push, log, listBranches, resolveRef, readBlob, init, tag. `args` are that command's options as JSON, for example " +
+    "{url, ref} for clone or {message} for commit; options that are functions (`walk`, `filter`, callbacks) cannot be " +
+    "passed. `fs`, `http`, `dir`, `gitdir` and `onAuth` are supplied by the tool and refused if given. The result is the " +
+    "command's return value as JSON (file contents as {text} or {base64}), cut at 256 KiB. `clone` needs `url`, " +
+    "refuses a folder that already has files, and defaults to one branch and depth 1. Commits are by " +
+    "\"PiDroid agent\" unless `args.author` is given. Credentials: a github.com remote is signed in with the user's " +
+    "GitHub token (Settings → Secrets); other hosts get none. Pass `args.url` to commands that reach a remote so the " +
+    "user is asked about that host up front. `push` may be forced with `args.force: true` or may delete a remote branch " +
+    "with `args.delete: true`; both need `url` and are asked about on their own, and the remote's branch protection " +
+    "still applies. `push` with `args.pullRequest: {title, body?}` also opens a pull request from the pushed branch to " +
+    "the repository's default branch (github.com remotes only). To rebase: `fetch`, then `cherryPick` each local commit " +
+    "onto the fetched base (oldest first, with the base checked out on a new branch), then move the branch there.",
+  parameters: obj({
+    op: str({ description: "An isomorphic-git command, such as clone, commit or push." }),
+    dir: str({ description: "The repository's folder." }),
+    args: opt(unknown({ description: "The operation's options, an object." })),
+  }),
+  deferred: true,
+  replay: "unsafe",
+  execute: async (input, api, context: Context) => {
+    const op = input.op;
+    if (!isCommand(op)) return failure(`${JSON.stringify(op)} is not an isomorphic-git command. Use a function from https://isomorphic-git.org/docs/en/alphabetic.`);
+    const raw: unknown = input.args ?? {};
+    if (!isObject(raw)) return failure("args must be an object.");
+    for (const key of RESERVED) {
+      if (Object.hasOwn(raw, key)) return failure(`args.${key} is supplied by the tool and cannot be given.`);
+    }
+    const env = api.env;
+    if (env === undefined) return failure("No execution environment is configured.");
+    const signal = context.abortSignal ?? new AbortController().signal;
+    let pushesToGitHub = false;
+    try {
+      // The same folder the approval declaration names.
+      const abs = await env.absolutePath(normalizeToolPath(input.dir), context);
+      if (!abs.ok) return failure(abs.error.message);
+      const dir = abs.value;
+      const options: Record<string, any> = { ...raw };
+      if (op === "push" && (options.force || options.delete) && typeof options.url !== "string") {
+        return failure("A force push or a remote delete needs args.url, so the user is asked about it first.");
+      }
+      const pullRequest = options.pullRequest;
+      delete options.pullRequest;
+      if (pullRequest !== undefined && op !== "push") return failure("pullRequest applies to push only.");
+      if (pullRequest !== undefined && (!isObject(pullRequest) || typeof pullRequest.title !== "string" || pullRequest.title.trim() === "")) {
+        return failure("pullRequest needs a title: {title, body?}.");
+      }
+      const fs = envFs(env, context);
+      const http = fetchHttp(signal);
+      const report = progressTo(v => api.details(v, context));
+      const base = { fs, http, dir, cache: {}, onProgress: report };
+      const identity = IDENTITY[op] ?? [];
+      const author = options.author ?? AGENT;
+      for (const key of identity) options[key] ??= key === "committer" || key === "author" ? author : AGENT;
+      if (op === "clone") {
+        if (typeof options.url !== "string") return failure("clone needs args.url.");
+        options.singleBranch ??= true;
+        options.depth ??= 1;
+        const existing = await env.exists(dir, context);
+        if (!existing.ok) return failure(existing.error.message);
+        if (existing.value) {
+          const info = await env.fileInfo(dir, context);
+          if (!info.ok) return failure(info.error.message);
+          if (info.value.kind !== "directory") return failure(`${dir} exists and is not a folder; clone into an empty or new folder.`);
+          const entries = await env.listDir(dir, context);
+          if (!entries.ok) return failure(entries.error.message);
+          if (entries.value.length > 0) return failure(`${dir} already has files; clone into an empty or new folder.`);
+        }
+        try {
+          await git.clone({ ...base, ...options } as any);
+        } catch (e) {
+          // Only what the clone made is removed: the folder if it was new, else the contents of the empty folder.
+          const cleaned = existing.value ? await emptyDir(env, dir, context) : await env.remove(dir, { recursive: true, force: true }, context);
+          if (!cleaned.ok) {
+            const why = e instanceof Error ? e.message : String(e);
+            throw new Refused(`${why} The partial clone in ${dir} could not be removed: ${cleaned.error.message}`);
+          }
+          throw e;
+        }
+        const out = render(null);
+        return { output: [{ type: "text", text: out.text }] };
+      }
+      // Everything a pull request needs is checked before the push, so a refusal leaves the remote untouched.
+      const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
+      if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
+      const result = await (git as any)[op]({ ...base, ...options });
+      let shown = result;
+      if (plan !== undefined) {
+        try {
+          const made = await createPullRequest(context, plan.target, {
+            title: (pullRequest as any).title.trim(),
+            head: plan.head,
+            base: plan.base,
+            ...((pullRequest as any).body === undefined ? {} : { body: (pullRequest as any).body }),
+          });
+          shown = { push: result, pullRequest: { url: String(made.html_url), base: plan.base, head: plan.head } };
+        } catch (e) {
+          if (signal.aborted) throw e;
+          const why = e instanceof Error ? e.message : String(e);
+          const out = render({ push: result });
+          return failure(`The push succeeded but the pull request was not opened: ${why}\nPush result: ${out.text}`);
+        }
+      }
+      const out = render(shown);
+      return { output: [{ type: "text", text: out.text }], ...(out.truncated ? {} : { details: jsonSafe(shown) as any }) };
+    } catch (e) {
+      if (signal.aborted) throw e;
+      const why = e instanceof Error ? e.message : String(e);
+      return failure(pushesToGitHub && /HTTP Error: (401|403)\b/.test(why) ? `${why} ${NEEDS_TOKEN}` : why);
+    }
+  },
+});
+
+/** What a refused push to github.com needs. */
+const NEEDS_TOKEN =
+  "GitHub refused the push. Save a GitHub token with Contents read and write access to this repository in Settings → Secrets " +
+  "(save it again if it was saved in an earlier version of PiDroid), then try again.";
+
+/** The address `options` pushes to or fetches from: `options.url`, else the configured remote's. */
+async function remoteUrl(fs: ReturnType<typeof envFs>, dir: string, options: Record<string, any>): Promise<string | undefined> {
+  if (typeof options.url === "string") return options.url;
+  const remote: string = options.remote ?? "origin";
+  return (await git.getConfig({ fs, dir, path: `remote.${remote}.url` })) ?? undefined;
+}
+
+/** Whether `url` is on github.com. */
+function isGitHub(url: string | undefined): boolean {
+  try {
+    return url !== undefined && new URL(url).origin === "https://github.com";
+  } catch {
+    return false;
+  }
+}
+
+/** Removes everything inside `dir`, keeping `dir`. */
+async function emptyDir(env: ExecutionEnv, dir: string, context: Context): Promise<Result<void, FileError>> {
+  const entries = await env.listDir(dir, context);
+  if (!entries.ok) return entries;
+  for (const e of entries.value) {
+    const gone = await env.remove(e.path, { recursive: true, force: true }, context);
+    if (!gone.ok) return gone;
+  }
+  return { ok: true, value: undefined } as Result<void, FileError>;
+}
+
+/** The short name of branch `ref` (`refs/heads/x` is `x`). */
+function branchName(ref: string): string {
+  return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+}
+
+/**
+ * What a pull request for a push needs, found before the push: the repository, the branch the push puts on the remote
+ * (`remoteRef`, else `ref`, else the current branch) and the remote's default branch (its HEAD symref, `main` if it
+ * does not say).
+ */
+async function planPullRequest(
+  http: ReturnType<typeof fetchHttp>,
+  dir: string,
+  fs: ReturnType<typeof envFs>,
+  options: Record<string, any>,
+): Promise<{ target: string; head: string; base: string }> {
+  if (options.delete) throw new Refused("A pull request cannot be opened for a delete.");
+  const url = await remoteUrl(fs, dir, options);
+  const target = url === undefined ? undefined : pullRequestTarget(url);
+  if (url === undefined || target === undefined) throw new Refused("A pull request can only be opened for a github.com remote (https://github.com/<owner>/<repo>).");
+  const named: string | undefined = options.remoteRef ?? options.ref ?? (await git.currentBranch({ fs, dir, fullname: false })) ?? undefined;
+  if (named === undefined) throw new Refused("There is no branch to open a pull request from.");
+  const head = branchName(named);
+  let base = "main";
+  try {
+    const info = await git.getRemoteInfo({ http, url });
+    const symref = info.HEAD;
+    if (typeof symref === "string" && symref.startsWith("refs/heads/")) base = symref.slice("refs/heads/".length);
+  } catch {
+    // The remote did not say; `main` is the usual default.
+  }
+  return { target, head, base };
+}
+
+export const Git = defineExtension({ name: "git", tools: [tool] });

@@ -1,7 +1,7 @@
 ---
 name: Cloud session disk space
 description: The debug build fills the disk; what to delete and how to resume test.sh when it does
-last-checked: 2026-12-14
+last-checked: 2026-12-15
 ---
 
 - `core/target/debug` grows to about 22 GB, and the session's disk allowance is tight. Build with
@@ -12,3 +12,9 @@ last-checked: 2026-12-14
   free space, then resume with `scripts/test.sh --from <section>` (sections are listed by `--help`). After deleting
   `core/target/debug`, start `--from` a section before the one that failed, not `cleanup`: its `cargo nextest list`
   rebuilds every deleted test binary.
+- Rerun a single test with test.sh's own settings (`CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`, and the same
+  `--workspace --features pidroid-core/test-hooks`, filtered with `-E 'test(<name>)'`). Different settings or a
+  per-package `-p` build start a second full build beside the first and fill the disk.
+- `CARGO_PROFILE_DEV_STRIP=symbols` cuts the test-hooks build to about 13 GB.
+- The UI and Android sections (`--from ui`) don't use `core/target/debug`: delete it first and run them with a lower
+  `PIDROID_MIN_FREE_GB` (12 was enough, 2026-12-15).

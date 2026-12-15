@@ -65,7 +65,8 @@ need_toolchain() {
 min_free_gb="${PIDROID_MIN_FREE_GB:-25}"
 if [ "$min_free_gb" != 0 ]; then
   mkdir -p "$ROOT/core/target"
-  built_gb="$(du -sk "$ROOT/core/target/debug" 2>/dev/null | awk '{ print int($1 / 1048576) }')"
+  # No core/target/debug yet (a clean checkout, or one just freed) counts as nothing built.
+  built_gb="$( (du -sk "$ROOT/core/target/debug" 2>/dev/null || true) | awk '{ print int($1 / 1048576) }')"
   free_gb="$(df -Pk "$ROOT/core/target" | awk 'NR == 2 { print int($4 / 1048576) }')"
   if [ "$((free_gb + ${built_gb:-0}))" -lt "$min_free_gb" ]; then
     echo "FAIL: ${free_gb} GB free plus ${built_gb:-0} GB already built in core/target/debug is below the ${min_free_gb} GB a run needs: free disk space (docs/agent-memory/cloud-disk.md) or set PIDROID_MIN_FREE_GB" >&2

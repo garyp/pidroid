@@ -23,6 +23,7 @@ html2text = { workspace = true }
 oxc = { workspace = true }
 oxc_codegen = { workspace = true }
 image = { workspace = true }
+rayon = { workspace = true }
 pidroid-convert-wire = { path = "../convert-wire" }
 # Rolldown, here and nowhere else: the `build` feature is on for this crate only,
 # so a build of pidroid-core alone, which links pidroid-bundle without it, holds none. See bundle.rs.
