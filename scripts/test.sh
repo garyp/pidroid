@@ -19,7 +19,7 @@ usage: scripts/test.sh [--from SECTION] [--skip-flutter] [--skip-android]
   --skip-flutter   do not run the ui and android sections (also PIDROID_SKIP_FLUTTER=1)
   --skip-android   do not run the android section (also PIDROID_SKIP_ANDROID=1)
 Without a skip flag, a missing Flutter or Android toolchain fails the run.
-PIDROID_MIN_FREE_GB (default 25) is the free space the build directory's disk needs; 0 skips the check.
+PIDROID_MIN_FREE_GB (default 25) is the disk space a run needs, counting what core/target/debug already holds; 0 skips the check.
 EOF
 }
 FROM="${PIDROID_TEST_FROM:-}"
@@ -61,12 +61,14 @@ need_toolchain() {
 }
 
 # core/target/debug reaches about 22 GB; a run that starts without that much room fills the disk part-way.
+# PIDROID_MIN_FREE_GB is the room a run needs beyond what core/target/debug already holds.
 min_free_gb="${PIDROID_MIN_FREE_GB:-25}"
 if [ "$min_free_gb" != 0 ]; then
   mkdir -p "$ROOT/core/target"
+  built_gb="$(du -sk "$ROOT/core/target/debug" 2>/dev/null | awk '{ print int($1 / 1048576) }')"
   free_gb="$(df -Pk "$ROOT/core/target" | awk 'NR == 2 { print int($4 / 1048576) }')"
-  if [ "$free_gb" -lt "$min_free_gb" ]; then
-    echo "FAIL: ${free_gb} GB free beside core/target, below the ${min_free_gb} GB a run needs: delete core/target/debug (docs/agent-memory/cloud-disk.md) or set PIDROID_MIN_FREE_GB" >&2
+  if [ "$((free_gb + ${built_gb:-0}))" -lt "$min_free_gb" ]; then
+    echo "FAIL: ${free_gb} GB free plus ${built_gb:-0} GB already built in core/target/debug is below the ${min_free_gb} GB a run needs: free disk space (docs/agent-memory/cloud-disk.md) or set PIDROID_MIN_FREE_GB" >&2
     exit 1
   fi
 fi
@@ -144,8 +146,9 @@ audit_unreachable() {
 
 if section deny; then
   # core/deny.toml: advisories (yanked crates fail), bans and sources; licenses are not checked.
-  # The fetch is a separate step so that "no network" is told apart from a finding.
-  if cargo deny fetch db; then
+  # The fetch is a separate step so that "no network" is told apart from a finding. `cargo fetch` brings in the crates of
+  # every target (Android, Windows), which the offline check reads and a host build does not download.
+  if cargo deny fetch db && cargo fetch --locked; then
     cargo deny --offline check advisories bans sources
   else
     audit_unreachable "cargo deny"
