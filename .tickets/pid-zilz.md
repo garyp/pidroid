@@ -1,6 +1,6 @@
 ---
 id: pid-zilz
-status: open
+status: in_progress
 deps: [pid-ckq6]
 links: []
 created: 2026-12-15T01:14:48Z

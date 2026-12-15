@@ -1,6 +1,6 @@
 ---
 id: pid-0mux
-status: in_progress
+status: closed
 deps: [pid-j3pg, pid-ckq6]
 links: []
 created: 2026-12-14T21:31:00Z
