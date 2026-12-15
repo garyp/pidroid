@@ -3147,9 +3147,10 @@ void journeys() {
     // The git built-in is deferred: the search finds and loads it like a server's tools.
     before = await callTool(tester, 'tool_search', {'query': 'isomorphic-git'});
     await answerWithoutCard(tester, before, '- git:');
-    // So is the tickets built-in.
+    // So is the tickets built-in. The mock's echo turns `_` into a space and keeps 600
+    // characters, so the check reads a phrase in every ticket tool's description.
     before = await callTool(tester, 'tool_search', {'query': 'wedow ticket'});
-    await answerWithoutCard(tester, before, '- ticket_list:');
+    await answerWithoutCard(tester, before, 'the wedow/ticket format');
     before = await callTool(tester, 'mcp__mocktest__echo', {
       'text': 'J32-ECHO',
     });
