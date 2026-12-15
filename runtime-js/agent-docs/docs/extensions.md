@@ -111,6 +111,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
+| `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so its keyless requests (attestation, key fetches) reach the provider's declared origins |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
