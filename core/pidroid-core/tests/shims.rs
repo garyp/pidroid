@@ -1,6 +1,7 @@
 //! Web API globals installed by `install_shims` before any module loads.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -1693,4 +1694,93 @@ async fn fetch_redirect_error_needs_a_location_header() {
     .await;
     assert_eq!(v, 302);
     assert_eq!(*opened.lock().unwrap(), 1);
+}
+
+/// NEAR AI's quote and GPU evidence verify on the device runtime: a recorded report (from cloud-api.near.ai, with the
+/// recorded Intel and NVIDIA answers, `runtime-js/test/fixtures/near-ai/`) goes through the built-in's gateway client,
+/// the SDK and the patched `@phala/dcap-qvl` bundled as the agent is, with the clock and nonce of the recording. Its 34
+/// ECDSA checks reach the real `ring` natives through the `node:crypto` shim. The time is printed (`--nocapture`).
+#[tokio::test]
+async fn near_ai_report_verifies_in_quickjs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/test/fixtures/near-ai");
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("fixture");
+    let meta: Value = serde_json::from_str(&read("meta.json")).unwrap();
+    let source = format!(
+        r#"
+        import {{ createGateway }} from "./src/builtins/near-ai/gateway.ts";
+        import {{ verifyWithBoth }} from "./src/builtins/near-ai/gateway.ts";
+        const REPORT = {report};
+        const COLLATERAL = JSON.parse({collateral});
+        const META = {meta};
+        const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const served = new Map(COLLATERAL.map((c) => [c.method + " " + c.url, c]));
+        const log = [];
+        globalThis.fetch = async (input, init) => {{
+          const url = typeof input === "string" ? input : input.url;
+          const method = (init?.method ?? input.method ?? "GET").toUpperCase();
+          const tag = new Headers(init?.headers ?? input.headers).get("x-pidroid-provider");
+          log.push({{ method, url, tag }});
+          if (url.startsWith("https://cloud-api.near.ai/v1/attestation/report")) {{
+            return new Response(REPORT, {{ status: 200, headers: {{ "content-type": "application/json" }} }});
+          }}
+          const hit = served.get(method + " " + url);
+          if (!hit) return new Response("no recording", {{ status: 599 }});
+          return new Response(bytes(hit.body), {{ status: hit.status, headers: hit.headers }});
+        }};
+        export async function f() {{
+          const realNow = Date.now.bind(Date);
+          const RealDate = Date;
+          const frozen = new RealDate(META.verifyAt).getTime();
+          let ecdsa = 0;
+          const natives = globalThis.__native;
+          const original = natives.p256VerifyDer;
+          natives.p256VerifyDer = (...a) => {{ ecdsa++; return original(...a); }};
+          const nonce = Uint8Array.from(META.nonce.match(/../g), (h) => parseInt(h, 16));
+          const realRandom = crypto.getRandomValues.bind(crypto);
+          let armed = true;
+          crypto.getRandomValues = (a) => {{ if (armed && a.length === 32) {{ armed = false; a.set(nonce); return a; }} return realRandom(a); }};
+          const gateway = createGateway("https://cloud-api.near.ai", globalThis.fetch, {{
+            now: () => new RealDate(frozen),
+            verifyReport: async (sdk, report, binding) => {{
+              globalThis.Date = class extends RealDate {{
+                constructor(...a) {{ if (a.length === 0) super(frozen); else super(...a); }}
+                static now() {{ return frozen; }}
+              }};
+              try {{ return await verifyWithBoth(sdk, report, binding); }} finally {{ globalThis.Date = RealDate; }}
+            }},
+          }});
+          const t0 = realNow();
+          const v = await gateway.verified(META.model);
+          const ms = realNow() - t0;
+          return {{ key: v.key, tcb: v.tcbStatus, ms, ecdsa, untagged: log.filter((r) => r.tag !== "ext-near-ai" && !r.url.includes("attestation/report")).length, hosts: [...new Set(log.map((r) => new URL(r.url).host))].sort() }};
+        }}"#,
+        report = serde_json::to_string(&read("report.json")).unwrap(),
+        collateral = serde_json::to_string(&read("collateral.json")).unwrap(),
+        meta = meta,
+    );
+    let Some(bundle) = pidroid_core::jsbuild::test_support::bundle_module(&source) else {
+        return;
+    };
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module("near", bundle).await.unwrap();
+    let out = tokio::time::timeout(Duration::from_secs(120), rt.call("near", "f", "[]".into()))
+        .await
+        .expect("the verification did not finish within 120 s")
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    eprintln!("NEAR AI report verification in QuickJS: {v}");
+    assert_eq!(v["key"], meta["signingPublicKey"], "{v}");
+    assert_eq!(v["tcb"], "UpToDate", "{v}");
+    assert_eq!(v["ecdsa"], 34, "{v}");
+    assert_eq!(v["untagged"], 0, "every collateral request carries the provider tag: {v}");
+    assert_eq!(
+        v["hosts"],
+        json!([
+            "api.trustedservices.intel.com",
+            "certificates.trustedservices.intel.com",
+            "cloud-api.near.ai",
+            "nras.attestation.nvidia.com"
+        ]),
+        "{v}"
+    );
 }

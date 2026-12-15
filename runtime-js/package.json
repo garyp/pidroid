@@ -21,6 +21,7 @@
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-mcp": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
+    "@nearai/inference-sdk": "0.4.0",
     "@noble/hashes": "2.4.0",
     "@tinfoilsh/verifier": "2.1.0",
     "buffer": "6.0.3",

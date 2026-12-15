@@ -16,10 +16,11 @@ use rolldown_common::{ModuleType, ResolvedExternal};
 use rolldown_fs::FileSystem;
 use rolldown_plugin::{
     HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
-    HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
+    HookResolveIdReturn, HookTransformArgs, HookTransformOutput, HookTransformReturn, HookUsage,
+    Plugin, PluginContext, SharedLoadPluginContext, SharedTransformPluginContext,
 };
 
-use crate::config::BuildConfig;
+use crate::config::{BuildConfig, Format};
 use crate::treefs::{rel, show, TreeFs, ROOT};
 use crate::BuildError;
 
@@ -189,6 +190,84 @@ impl Plugin for NodeShims {
             .shims
             .get(args.specifier)
             .map(|p| HookResolveIdOutput::from_id(format!("{ROOT}/{p}"))))
+    }
+}
+
+/// `build-config.json`'s `aliases`: an import a package makes resolves to a file of the tree instead, so a
+/// dependency's heavy or Node-only imports can be left out (or served by a smaller stand-in) for one package only.
+/// The importer's tree path must start with the alias's `importer`, and the specifier must be the one written in the
+/// source.
+#[derive(Debug)]
+pub struct Aliases {
+    pub config: Arc<BuildConfig>,
+}
+
+impl Plugin for Aliases {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("aliases")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId
+    }
+
+    async fn resolve_id(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        let Some(importer) = args.importer.and_then(rel) else {
+            return Ok(None);
+        };
+        Ok(self
+            .config
+            .aliases
+            .iter()
+            .find(|a| a.specifier == args.specifier && importer.starts_with(a.importer.as_str()))
+            .map(|a| HookResolveIdOutput::from_id(format!("{ROOT}/{}", a.to))))
+    }
+}
+
+/// `build-config.json`'s `patches`: a module's free references to a global (`fetch`) are another module's export, so a
+/// dependency that calls the global directly can be given a particular implementation without touching the global
+/// itself. The module gets an import (or, for CommonJS, a `require`) of that name ahead of its own code.
+#[derive(Debug)]
+pub struct Patches {
+    pub config: Arc<BuildConfig>,
+}
+
+impl Plugin for Patches {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("patches")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::Transform
+    }
+
+    async fn transform(
+        &self,
+        _ctx: SharedTransformPluginContext,
+        args: &HookTransformArgs<'_>,
+    ) -> HookTransformReturn {
+        let Some(file) = rel(args.id) else {
+            return Ok(None);
+        };
+        let mut head = String::new();
+        for patch in self.config.patches.iter().filter(|p| p.file == file) {
+            let from = format!("{ROOT}/{}", patch.from);
+            match patch.format {
+                Format::Esm => head.push_str(&format!("import {{ {} }} from {from:?};\n", patch.name)),
+                Format::Cjs => head.push_str(&format!("const {{ {} }} = require({from:?});\n", patch.name)),
+            }
+        }
+        if head.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(HookTransformOutput {
+            code: Some(format!("{head}{}", args.code)),
+            ..Default::default()
+        }))
     }
 }
 

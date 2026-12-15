@@ -240,4 +240,76 @@ fn browser_builds_use_the_packages_browser_files() {
     // Not listed: the package resolves as usual.
     let out = build_agent(&fixture(&files, json!({}))).expect("builds");
     assert!(all_output(&out).contains("node build"));
+
+fn alias_applies_only_to_its_importer() {
+    let files = [
+        (
+            "src/entry.ts",
+            "export { a } from \"./a.ts\";\nexport { b } from \"./b.ts\";\n",
+        ),
+        // Both import `heavy`; only the file under the alias's importer path gets the stand-in.
+        (
+            "src/a.ts",
+            "import { heavy } from \"heavy\";\nexport const a = heavy;\n",
+        ),
+        (
+            "node_modules/pkg/index.js",
+            "import { heavy } from \"heavy\";\nexport const b = heavy;\n",
+        ),
+        ("src/b.ts", "export { b } from \"../node_modules/pkg/index.js\";\n"),
+        (
+            "node_modules/heavy/index.js",
+            "export const heavy = \"the real heavy\";\n",
+        ),
+        ("node_modules/heavy/package.json", "{\"name\":\"heavy\",\"main\":\"index.js\"}"),
+        ("src/stub.ts", "export const heavy = \"the stand-in\";\n"),
+    ];
+    let tree = fixture(
+        &files,
+        json!({ "aliases": [{ "importer": "node_modules/pkg/", "specifier": "heavy", "to": "src/stub.ts" }] }),
+    );
+    let out = all_output(&build_agent(&tree).expect("builds"));
+    assert!(out.contains("the stand-in"), "{out}");
+    assert!(out.contains("the real heavy"), "{out}");
+
+    // A relative specifier is matched as written, and a config entry missing a field is refused.
+    let bad = fixture(&files, json!({ "aliases": [{ "importer": "node_modules/pkg/" }] }));
+    let e = err_text(build_agent(&bad).expect_err("must fail"));
+    assert!(e.contains("`specifier`"), "{e}");
+}
+
+#[test]
+fn patch_gives_a_module_its_own_global() {
+    let tree = fixture(
+        &[
+            (
+                "src/entry.ts",
+                "export { fromEsm } from \"./esm.js\";\nexport { fromCjs } from \"./cjs.cjs\";\nexport const plain = typeof fetch;\n",
+            ),
+            ("src/esm.js", "export const fromEsm = () => fetch(\"x\");\n"),
+            (
+                "src/cjs.cjs",
+                "exports.fromCjs = function () { return fetch(\"y\"); };\n",
+            ),
+            (
+                "src/my-fetch.ts",
+                "export const fetch = (url: string) => `patched ${url}`;\n",
+            ),
+        ],
+        json!({ "patches": [
+            { "file": "src/esm.js", "name": "fetch", "from": "src/my-fetch.ts", "format": "esm" },
+            { "file": "src/cjs.cjs", "name": "fetch", "from": "src/my-fetch.ts", "format": "cjs" },
+        ] }),
+    );
+    let out = all_output(&build_agent(&tree).expect("builds"));
+    assert!(out.contains("patched ${"), "the stand-in is bundled: {out}");
+    // The entry's own `fetch` stays the global one.
+    assert!(out.contains("typeof fetch"), "{out}");
+
+    let bad = fixture(
+        &[("src/entry.ts", "export const x = 1;\n")],
+        json!({ "patches": [{ "file": "a", "name": "fetch", "from": "b", "format": "amd" }] }),
+    );
+    let e = err_text(build_agent(&bad).expect_err("must fail"));
+    assert!(e.contains("esm"), "{e}");
 }

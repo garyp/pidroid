@@ -125,6 +125,31 @@ async fn tinfoil_key_can_be_set_before_a_boot() {
     assert!(stored(dir.path()).is_empty());
 }
 
+/// NEAR AI is known before a boot the same way. Its key goes to the gateway's origin alone; the keyless origins the
+/// verification reaches (NVIDIA, Intel) are routes, not key destinations.
+#[tokio::test]
+async fn near_ai_key_can_be_set_before_a_boot() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    DerivedRegistry::global().set(Arc::new(Derived::default()));
+    let app = stopped(dir.path());
+    within("key", app.set_provider_key("ext-near-ai", TEST_KEY))
+        .await
+        .unwrap();
+    app.shutdown().await.unwrap();
+    let bindings = stored(dir.path());
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].name, "provider-ext-near-ai");
+    assert_eq!(bindings[0].origins, ["https://cloud-api.near.ai"]);
+    assert_eq!(bindings[0].auths[0].header, "authorization");
+    assert_eq!(bindings[0].auths[0].prefix, "Bearer ");
+
+    let app = stopped(dir.path());
+    app.remove_provider_credential("ext-near-ai").await.unwrap();
+    app.shutdown().await.unwrap();
+    assert!(stored(dir.path()).is_empty());
+}
+
 #[tokio::test]
 async fn set_key_refused_for_unknown_ext_id() {
     let _serial = SERIAL.lock().await;

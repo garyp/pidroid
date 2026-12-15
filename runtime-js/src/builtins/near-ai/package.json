@@ -1,0 +1,44 @@
+{
+  "name": "near-ai",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "providers": {
+      "ext-near-ai": {
+        "name": "NEAR AI",
+        "keyHint": "Create a key at cloud.near.ai",
+        "key": {
+          "origins": [
+            "https://cloud-api.near.ai"
+          ],
+          "header": "authorization",
+          "prefix": "Bearer "
+        },
+        "origins": [
+          {
+            "origin": "https://cloud-api.near.ai"
+          },
+          {
+            "origin": "https://nras.attestation.nvidia.com",
+            "methods": [
+              "GET",
+              "POST"
+            ]
+          },
+          {
+            "origin": "https://api.trustedservices.intel.com",
+            "methods": [
+              "GET"
+            ]
+          },
+          {
+            "origin": "https://certificates.trustedservices.intel.com",
+            "methods": [
+              "GET"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

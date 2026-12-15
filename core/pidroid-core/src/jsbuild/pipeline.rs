@@ -878,6 +878,24 @@ mod tests {
         // the embedded base, are the ones this build derives.
         assert_eq!(first.derived.builtins["tinfoil"], ["tinfoil_status"]);
         assert_eq!(first.derived.providers["tinfoil"][0].id, "ext-tinfoil");
+        assert_eq!(first.derived.builtins["near-ai"], ["near_status"]);
+        let near = &first.derived.providers["near-ai"][0];
+        assert_eq!((near.id.as_str(), near.name.as_str()), ("ext-near-ai", "NEAR AI"));
+        assert_eq!(near.key.as_ref().unwrap().origins, ["https://cloud-api.near.ai"]);
+        let origins: Vec<(&str, Option<Vec<&str>>)> = near
+            .origins
+            .iter()
+            .map(|o| (o.origin.as_str(), o.methods.as_ref().map(|m| m.iter().map(String::as_str).collect())))
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                ("https://cloud-api.near.ai", None),
+                ("https://nras.attestation.nvidia.com", Some(vec!["GET", "POST"])),
+                ("https://api.trustedservices.intel.com", Some(vec!["GET"])),
+                ("https://certificates.trustedservices.intel.com", Some(vec!["GET"])),
+            ]
+        );
         assert_eq!(
             &first.derived.providers,
             crate::providers::extension::embedded_builtin_providers()

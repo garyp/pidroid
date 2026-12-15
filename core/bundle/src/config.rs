@@ -16,6 +16,10 @@ pub struct BuildConfig {
     pub shims: BTreeMap<String, String>,
     /// Files whose exports are injected for free references (`Buffer`).
     pub inject: Vec<String>,
+    /// Imports that resolve elsewhere when a given package (or file) makes them.
+    pub aliases: Vec<Alias>,
+    /// Modules whose free references to a global resolve to another module's export.
+    pub patches: Vec<Patch>,
     /// `pidroid:<name>` modules and the export names of each, in order.
     pub pidroid_modules: Vec<(String, Vec<String>)>,
     /// Built-ins checked as an installed extension would be built.
@@ -33,6 +37,33 @@ pub struct BuildConfig {
     /// The `browser` builds of the packages `browserBuilds` names: a module's tree path, or a package's
     /// name as a bare import, to the tree path of the file the package's browser build uses in its place.
     pub browser_builds: BTreeMap<String, String>,
+}
+
+/// One import redirected for the files under a path: `specifier`, written exactly so in a module whose tree path
+/// starts with `importer`, resolves to the tree file `to`. Nothing else is redirected, so a package other code also
+/// imports keeps its real code there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    pub importer: String,
+    pub specifier: String,
+    pub to: String,
+}
+
+/// The module format of a patched file, which decides how it imports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Esm,
+    Cjs,
+}
+
+/// In the tree file `file`, free references to the global `name` are the export `name` of the tree file `from`
+/// (the module gets a binding of that name before its own code).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Patch {
+    pub file: String,
+    pub name: String,
+    pub from: String,
+    pub format: Format,
 }
 
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, BuildError> {
@@ -96,6 +127,63 @@ fn bad(msg: String) -> BuildError {
     BuildError::Other(format!("{CONFIG_PATH}: {msg}"))
 }
 
+/// The entries of the optional array `key`, each an object whose `fields` are strings.
+fn records<const N: usize>(v: &Value, key: &str, fields: [&str; N]) -> Result<Vec<[String; N]>, BuildError> {
+    let Some(list) = v.get(key) else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or_else(|| bad(format!("`{key}` must be an array")))?;
+    list.iter()
+        .map(|entry| {
+            let mut out: [String; N] = std::array::from_fn(|_| String::new());
+            for (slot, field) in out.iter_mut().zip(fields) {
+                *slot = entry
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad(format!("every `{key}` entry needs a string `{field}`")))?
+                    .to_string();
+            }
+            Ok(out)
+        })
+        .collect()
+}
+
+fn aliases(v: &Value) -> Result<Vec<Alias>, BuildError> {
+    Ok(records(v, "aliases", ["importer", "specifier", "to"])?
+        .into_iter()
+        .map(|[importer, specifier, to]| Alias {
+            importer,
+            specifier,
+            to,
+        })
+        .collect())
+}
+
+fn patches(v: &Value) -> Result<Vec<Patch>, BuildError> {
+    records(v, "patches", ["file", "name", "from", "format"])?
+        .into_iter()
+        .map(|[file, name, from, format]| {
+            let format = match format.as_str() {
+                "esm" => Format::Esm,
+                "cjs" => Format::Cjs,
+                other => {
+                    return Err(bad(format!(
+                        "patches: `format` must be \"esm\" or \"cjs\", not {other:?}"
+                    )))
+                }
+            };
+            Ok(Patch {
+                file,
+                name,
+                from,
+                format,
+            })
+        })
+        .collect()
+}
+
 impl BuildConfig {
     pub fn from_tree(tree: &Tree) -> Result<BuildConfig, BuildError> {
         let bytes = tree
@@ -146,6 +234,8 @@ impl BuildConfig {
         Ok(BuildConfig {
             shims,
             inject: strings(&v, "inject")?,
+            aliases: aliases(&v)?,
+            patches: patches(&v)?,
             pidroid_modules,
             public_builtins: strings(&v, "publicBuiltins")?,
             virtual_specs: strings(&v, "virtualSpecs")?,

@@ -1,0 +1,7 @@
+{
+ "model": "Qwen/Qwen3.6-35B-A3B-FP8",
+ "nonce": "20be899d424a4208be7bb730d892b4cb0a4b48b5bd1e4f391d81fba528895074",
+ "verifyAt": "2026-12-15T03:07:41.131Z",
+ "signingPublicKey": "89fb781a9530473a6d3bddd6bb0a0536c8d155058798edae88b19153bd8f4350",
+ "recordedFrom": "https://cloud-api.near.ai, https://nras.attestation.nvidia.com, https://api.trustedservices.intel.com, https://certificates.trustedservices.intel.com"
+}

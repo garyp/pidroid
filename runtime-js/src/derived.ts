@@ -28,6 +28,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Git } from "./builtins/git/index.ts";
 import { Github } from "./builtins/github/index.ts";
 import { McpHttp } from "./builtins/mcp-http/index.ts";
+import { NearAi } from "./builtins/near-ai/index.ts";
 import { PromptTemplates } from "./builtins/prompt-templates/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Skills } from "./builtins/skills/index.ts";
@@ -54,6 +55,7 @@ export const BUILTINS: Record<string, unknown> = {
   git: Git,
   github: Github,
   "mcp-http": McpHttp,
+  "near-ai": NearAi,
   "prompt-templates": PromptTemplates,
   "request-grant": RequestGrant,
   skills: Skills,

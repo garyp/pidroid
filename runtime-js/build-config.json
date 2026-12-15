@@ -28,6 +28,52 @@
   "inject": [
     "src/node-shims/buffer-inject.ts"
   ],
+  "aliases": [
+    {
+      "importer": "node_modules/@nearai/inference-sdk/",
+      "specifier": "ethers",
+      "to": "src/builtins/near-ai/stubs/ethers.ts"
+    },
+    {
+      "importer": "node_modules/@nearai/inference-sdk/",
+      "specifier": "openai",
+      "to": "src/builtins/near-ai/stubs/empty.ts"
+    },
+    {
+      "importer": "node_modules/@nearai/inference-sdk/",
+      "specifier": "@anthropic-ai/sdk",
+      "to": "src/builtins/near-ai/stubs/empty.ts"
+    },
+    {
+      "importer": "node_modules/@phala/dcap-qvl/src/index.js",
+      "specifier": "./crypto-compat",
+      "to": "src/builtins/near-ai/patched/dcap-crypto-compat.cjs"
+    },
+    {
+      "importer": "node_modules/@phala/dcap-qvl/src/utils.js",
+      "specifier": "./crypto-compat",
+      "to": "src/builtins/near-ai/patched/dcap-crypto-compat.cjs"
+    },
+    {
+      "importer": "node_modules/@phala/dcap-qvl/src/verify.js",
+      "specifier": "./crypto-compat",
+      "to": "src/builtins/near-ai/patched/dcap-crypto-compat.cjs"
+    }
+  ],
+  "patches": [
+    {
+      "file": "node_modules/@nearai/inference-sdk/dist/index.js",
+      "name": "fetch",
+      "from": "src/builtins/near-ai/fetch.ts",
+      "format": "esm"
+    },
+    {
+      "file": "node_modules/@phala/dcap-qvl/src/collateral.js",
+      "name": "fetch",
+      "from": "src/builtins/near-ai/fetch.ts",
+      "format": "cjs"
+    }
+  ],
   "otherExtensions": {
     "fit-images": [],
     "image-budget": [],
