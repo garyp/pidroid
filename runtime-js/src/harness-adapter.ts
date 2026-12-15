@@ -114,6 +114,8 @@ import { Tickets } from "./builtins/tickets/index.ts";
 import ticketsPkg from "./builtins/tickets/package.json";
 import * as tinfoilNs from "./builtins/tinfoil/index.ts";
 import tinfoilPkg from "./builtins/tinfoil/package.json";
+import { WorkingFolder } from "./builtins/working-folder/index.ts";
+import workingFolderPkg from "./builtins/working-folder/package.json";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
@@ -450,6 +452,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "git", gitPkg, Git);
   // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
   installBuiltin(registry, "tickets", ticketsPkg, Tickets);
+  // The conversation's folder, when it is not `/workspace`.
+  installBuiltin(registry, "working-folder", workingFolderPkg, WorkingFolder);
   // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
   installBuiltin(registry, "github", githubPkg, Github);
   // The Tinfoil model provider and `tinfoil_status`: the namespace is how the `Provider` it exports reaches `ProviderSet`.
@@ -612,14 +616,34 @@ async function conversationFor(id?: string): Promise<Conversation> {
  * A new ownerless conversation, listed by `conversationCreated`; its id. Its agent is the boot options with the provider,
  * model and level of `agent` (Rust passes the user's pick or its stored default on each call: owner answer A1), clamped
  * as `checkAgent` does; without `agent`, the boot default. A model pi-ai does not list for that provider, or no model at
- * all: `ModelUnavailable: <id>` (the user picks another; nothing falls back silently).
+ * all: `ModelUnavailable: <id>` (the user picks another; nothing falls back silently). `folder`, when given, is its
+ * `cwd` (Rust checked its form and mount; [checkFolder] checks it is a folder).
  */
-export async function createConversation(agent?: AgentChoice | null): Promise<string> {
+export async function createConversation(agent?: AgentChoice | null, folder?: string | null): Promise<string> {
   const { harness } = booted();
   const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...(await available(agent)) };
   if (options?.model === undefined) throw new Error("ModelUnavailable: ");
-  const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: options }, BACKGROUND_CONTEXT);
+  if (folder != null) await checkFolder(folder);
+  const agentChange = folder == null ? options : { ...options, cwd: folder };
+  const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: agentChange }, BACKGROUND_CONTEXT);
   return String(c.id);
+}
+
+/** Throws `invalid: <folder> is not a folder` unless `folder` is an existing directory of the VFS. */
+async function checkFolder(folder: string): Promise<void> {
+  const info = await new VfsExecutionEnv(DEFAULT_CWD).fileInfo(String(folder), BACKGROUND_CONTEXT);
+  if (!info.ok || info.value.kind !== "directory") throw new Error(`invalid: ${folder} is not a folder`);
+}
+
+/**
+ * Sets listed conversation `id`'s folder (its agent `cwd`, Pi Durable's `configure`): tools and sections use it from
+ * the conversation's next request. Rust checked the path's form and mount. Not a folder: `invalid: …`; unknown
+ * conversation: `NotFound: …`.
+ */
+export async function setConversationFolder(id: string, folder: string): Promise<void> {
+  const conversation = await conversationFor(id);
+  await checkFolder(folder);
+  await conversation.configure({ cwd: String(folder) }, BACKGROUND_CONTEXT);
 }
 
 function bootedModels(): ReturnType<typeof createModels> {

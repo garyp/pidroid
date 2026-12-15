@@ -1,6 +1,6 @@
 // The `tickets` built-in: `ticket_list`, `ticket_show` and `ticket_write` over a VFS folder (the fake host serves a
-// temp directory), their declared capabilities, and the prompt section that appears once the `git` tool has worked on a
-// folder with `.tickets/`.
+// temp directory), their declared capabilities, and the prompt section that appears when the conversation's folder has
+// `.tickets/`.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -17,7 +17,6 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 await bundleNode({
   contents: [
     'export { Tickets } from "./src/builtins/tickets/index.ts";',
-    'export { Git } from "./src/builtins/git/index.ts";',
     'export { describeDerived } from "./src/derived.ts";',
     'export { declarationOf } from "./src/approvals.ts";',
     'export { VfsExecutionEnv } from "./src/vfs-env.ts";',
@@ -27,7 +26,6 @@ await bundleNode({
 });
 const m = await import(pathToFileURL(path.join(tmp, "tickets.mjs")).href);
 const tools = Object.fromEntries(m.Tickets.tools.map(t => [t.name, t]));
-const git = m.Git.tools.find(t => t.name === "git");
 
 const root = path.join(tmp, "vfs");
 fs.mkdirSync(path.join(root, "files"), { recursive: true });
@@ -185,34 +183,24 @@ test("capabilities_name_the_tickets_folder_the_way_the_call_resolves_it", () => 
   assert.deepEqual(reqs("ticket_list", { dir: 5 }), []);
 });
 
-test("the_prompt_section_shows_after_git_works_on_a_folder_with_tickets", async () => {
+test("the_prompt_section_shows_for_a_conversation_whose_folder_has_tickets", async () => {
   const section = m.Tickets.sections.find(s => s.key === "tickets");
   assert.ok(section);
-  const render = () => section.render({}, m.BACKGROUND_CONTEXT);
-  assert.equal(await render(), undefined);
-  // A folder with tickets that git has not touched does not show it.
-  await create("/files/untouched", "t");
-  assert.equal(await render(), undefined);
-  // A folder git worked on without tickets does not either.
-  assert.equal((await gitOp("init", "/files/plain")).isError, false);
-  assert.equal(await render(), undefined);
-  // A failed git call records nothing.
-  fs.mkdirSync(real("/files/failed/.tickets"), { recursive: true });
-  assert.equal((await gitOp("log", "/files/failed")).isError, true);
-  assert.equal(await render(), undefined);
-  // A successful one on a folder with .tickets/ does.
+  const render = cwd => section.render({ env: cwd === undefined ? undefined : new m.VfsExecutionEnv(cwd) }, m.BACKGROUND_CONTEXT);
   fs.mkdirSync(real("/files/tracked/.tickets"), { recursive: true });
-  assert.equal((await gitOp("init", "/files/tracked")).isError, false);
-  const text = await render();
-  assert.equal(typeof text, "string");
-  assert.equal(text.includes("\n"), false);
-  for (const name of ["ticket_list", "ticket_show", "ticket_write", ".agents/skills/tickets/SKILL.md"]) assert.ok(text.includes(name), name);
+  fs.mkdirSync(real("/files/plain"), { recursive: true });
+  const text = await render("/files/tracked");
+  assert.equal(
+    text,
+    "A repository you are working on keeps tickets in .tickets/: use ticket_list, ticket_show and ticket_write, and read its .agents/skills/tickets/SKILL.md first if it has one.",
+  );
+  // Another conversation's folder, without .tickets/, a missing folder, and no environment: no line.
+  assert.equal(await render("/files/plain"), undefined);
+  assert.equal(await render("/files/missing"), undefined);
+  assert.equal(await render(undefined), undefined);
+  // The folder itself being .tickets/ is not a repository with tickets.
+  assert.equal(await render("/files/tracked/.tickets"), undefined);
 });
-
-async function gitOp(op, dir) {
-  const res = await git.execute({ op, dir, args: op === "init" ? { defaultBranch: "main" } : {} }, { env, details: async () => {} }, m.BACKGROUND_CONTEXT);
-  return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
-}
 
 test("write_refuses_a_priority_or_tags_of_the_wrong_type_before_writing", async () => {
   const dir = "/files/typed";

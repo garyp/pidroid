@@ -1,6 +1,6 @@
 ---
 id: pid-rlr3
-status: open
+status: in_progress
 deps: [pid-c59s]
 links: [pid-vys6, pid-8msw, pid-xnk7]
 created: 2026-12-15T04:33:23Z
