@@ -34,7 +34,9 @@ pub mod wire {
 const RELEASE: &str = include_str!("../../../schema/device-sources.json");
 /// The test source's declarations (P32): compiled only with test hooks.
 #[cfg(feature = "test-hooks")]
-const TEST: Option<&str> = Some(include_str!("../../../schema/tests/device-sources.test.json"));
+const TEST: Option<&str> = Some(include_str!(
+    "../../../schema/tests/device-sources.test.json"
+));
 #[cfg(not(feature = "test-hooks"))]
 const TEST: Option<&str> = None;
 
@@ -474,7 +476,7 @@ pub fn validate_args<'s>(src: &'s Source, args: &Value) -> Result<(&'s str, &'s 
     for (key, kind) in &op.args {
         match obj.get(key) {
             None if kind.required() => {
-                return Err(ArgError::new(key, "required", format!("{key} is required")))
+                return Err(ArgError::new(key, "required", format!("{key} is required")));
             }
             None => {}
             Some(v) => kind
