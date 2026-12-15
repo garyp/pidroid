@@ -711,6 +711,55 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         )?,
     )?;
 
+    // The synchronous pair behind `node:crypto`'s ECDSA P-256 `verify`: no key table, the caller
+    // holds the public point.
+    n.set(
+        "p256PointFromSpki",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, der: TypedArray<'js, u8>| -> rquickjs::Result<TypedArray<'js, u8>> {
+                let der = bytes_arg(&ctx, &der)?;
+                let point = js(
+                    &ctx,
+                    parse_spki(&der).and_then(|k| match k {
+                        Key::Ec {
+                            curve: Curve::P256,
+                            point,
+                        } => Ok(point),
+                        _ => Err(data_err("expected an ECDSA P-256 public key")),
+                    }),
+                )?;
+                TypedArray::new_copy(ctx, point)
+            },
+        )?,
+    )?;
+    n.set(
+        "p256VerifyDer",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             point: TypedArray<'js, u8>,
+             data: TypedArray<'js, u8>,
+             sig: TypedArray<'js, u8>|
+             -> rquickjs::Result<bool> {
+                let point = bytes_arg(&ctx, &point)?;
+                let data = bytes_arg(&ctx, &data)?;
+                let sig = bytes_arg(&ctx, &sig)?;
+                js(
+                    &ctx,
+                    ec_point(Curve::P256, &point).map(|_| {
+                        signature::UnparsedPublicKey::new(
+                            &signature::ECDSA_P256_SHA256_ASN1,
+                            &point,
+                        )
+                        .verify(&data, &sig)
+                        .is_ok()
+                    }),
+                )
+            },
+        )?,
+    )?;
+
     let k = keys;
     n.set(
         "cryptoFree",

@@ -200,16 +200,6 @@ async fn text_encoding_round_trips() {
 }
 
 #[tokio::test]
-async fn text_decoder_refuses_fatal_mode() {
-    let v = run(
-        r#"try { new TextDecoder("utf-8", { fatal: true }); return "no-throw" }
-                   catch (e) { return e.name }"#,
-    )
-    .await;
-    assert_eq!(v, json!("NotSupportedError"));
-}
-
-#[tokio::test]
 async fn base64_round_trips() {
     let v =
         run(r#"return { rt: atob(btoa("hi")), enc: btoa("hi"), bin: btoa("\xff\x00") };"#).await;
@@ -952,14 +942,623 @@ async fn for_await_break_cancels_the_source_unless_prevent_cancel() {
     assert_eq!(v, 1);
 }
 
-/// `redirect: "manual"` is kept on a `Request` (and its copy); other modes but `follow` throw.
+/// `redirect` is kept on a `Request` (and its copy); a mode the Fetch standard does not have throws.
 #[tokio::test]
-async fn request_redirect_manual() {
+async fn request_redirect_modes() {
     let v = run(r#"const u = "https://example.com/a";
                    const r = new Request(u, { redirect: "manual" });
                    let error = null;
-                   try { new Request(u, { redirect: "error" }); } catch (e) { error = e.name; }
-                   return [r.redirect, new Request(r).redirect, new Request(u).redirect, error];"#)
+                   try { new Request(u, { redirect: "bogus" }); } catch (e) { error = e.name; }
+                   return [r.redirect, new Request(r).redirect, new Request(u).redirect,
+                           new Request(u, { redirect: "error" }).redirect, error];"#)
     .await;
-    assert_eq!(v, json!(["manual", "manual", "follow", "TypeError"]));
+    assert_eq!(
+        v,
+        json!(["manual", "manual", "follow", "error", "TypeError"])
+    );
+}
+
+// ---- globals the extension libraries need ----
+
+#[tokio::test]
+async fn self_is_the_global_object() {
+    let v = run(r#"return [self === globalThis, typeof self.fetch];"#).await;
+    assert_eq!(v, json!([true, "function"]));
+}
+
+#[tokio::test]
+async fn text_decoder_fatal_throws_type_error_on_invalid_utf8() {
+    let v = run(r#"const bad = [
+                     [0xff], [0x61, 0x80], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf0, 0x9f], [0xf4, 0x90, 0x80, 0x80],
+                   ];
+                   const fatal = new TextDecoder("utf-8", { fatal: true });
+                   const names = bad.map((b) => { try { fatal.decode(new Uint8Array(b)); return "no error"; } catch (e) { return e.name; } });
+                   const lenient = new TextDecoder().decode(new Uint8Array([0x61, 0xff]));
+                   // Valid text, a stream split mid-character, and a decoder still usable after an error.
+                   const ok = fatal.decode(new Uint8Array([0xc3, 0xa9, 0xf0, 0x9f, 0x99, 0x82]));
+                   const a = fatal.decode(new Uint8Array([0xf0, 0x9f]), { stream: true });
+                   const b = fatal.decode(new Uint8Array([0x99, 0x82]), { stream: true });
+                   let tail;
+                   try { fatal.decode(new Uint8Array([0xf0, 0x9f]), { stream: true }); fatal.decode(); tail = "no error"; }
+                   catch (e) { tail = e.name; }
+                   const after = fatal.decode(new Uint8Array([0x62]));
+                   return { names, lenient, ok, a, b, tail, after, flag: fatal.fatal, plain: new TextDecoder().fatal,
+                            sub: (() => { try { fatal.decode(new Uint8Array([0xff]).subarray(0, 1)); } catch (e) { return e instanceof TypeError; } })() };"#)
+    .await;
+    assert_eq!(v["names"], json!(vec!["TypeError"; 6]), "{v}");
+    assert_eq!(v["lenient"], "a\u{fffd}");
+    assert_eq!(v["ok"], "é🙂");
+    assert_eq!((v["a"].clone(), v["b"].clone()), (json!(""), json!("🙂")));
+    assert_eq!(v["tail"], "TypeError");
+    assert_eq!(v["after"], "b");
+    assert_eq!(
+        (v["flag"].clone(), v["plain"].clone()),
+        (json!(true), json!(false))
+    );
+    assert_eq!(v["sub"], true);
+}
+
+#[tokio::test]
+async fn text_decoder_ignore_bom() {
+    let v = run(r#"const bytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x61]);
+                   const keep = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
+                   return [new TextDecoder().decode(bytes), keep.decode(bytes) === "\ufeffa", keep.ignoreBOM];"#)
+    .await;
+    assert_eq!(v, json!(["a", true, true]));
+}
+
+// ---- Blob ----
+
+#[tokio::test]
+async fn blob_constructor_and_readers() {
+    let v = run(r#"const inner = new Blob(["xy"], { type: "text/x" });
+                   const b = new Blob(["h\u00e9", new Uint8Array([0x21, 0x22]), new Uint8Array([1, 2, 3, 4]).subarray(1, 3),
+                                       new Uint8Array([0x7a]).buffer, inner, 5], { type: "Text/Plain" });
+                   const bytes = [...await b.bytes()];
+                   const buf = await b.arrayBuffer();
+                   const chunks = [];
+                   for await (const c of b.stream()) chunks.push([...c]);
+                   const sl = b.slice(1, -2, "A/B");
+                   const empty = new Blob();
+                   let bad = [];
+                   for (const f of [() => new Blob("abc"), () => new Blob(5), () => new Blob(null)]) {
+                     try { f(); bad.push("no error"); } catch (e) { bad.push(e.name); }
+                   }
+                   return { size: b.size, type: b.type, bytes, buf: buf instanceof ArrayBuffer && buf.byteLength,
+                            text: await inner.text(), chunks: chunks.length, joined: chunks.flat(),
+                            slice: [sl.size, sl.type, [...await sl.bytes()]],
+                            slice2: [(await b.slice(-3).text()), b.slice(100).size, b.slice(3, 1).size],
+                            emptyOk: [empty.size, empty.type, await empty.text(), (await empty.stream().getReader().read()).done],
+                            badType: new Blob([], { type: "t\u00e9" }).type, bad,
+                            tag: Object.prototype.toString.call(b), isBlob: b instanceof Blob };"#)
+    .await;
+    // "hé" is 3 bytes: 68 c3 a9; then 21 22; 02 03; 7a; "xy"; "5".
+    let want: Vec<u8> = vec![0x68, 0xc3, 0xa9, 0x21, 0x22, 2, 3, 0x7a, 0x78, 0x79, 0x35];
+    assert_eq!(v["bytes"], json!(want), "{v}");
+    assert_eq!(v["size"], 11);
+    assert_eq!(v["type"], "text/plain");
+    assert_eq!(v["buf"], 11);
+    assert_eq!(v["text"], "xy");
+    assert_eq!(v["chunks"], 1);
+    assert_eq!(v["joined"], json!(want));
+    assert_eq!(v["slice"], json!([8, "a/b", &want[1..9]]));
+    assert_eq!(v["slice2"], json!(["xy5", 0, 0]));
+    assert_eq!(v["emptyOk"], json!([0, "", "", true]));
+    assert_eq!(v["badType"], "");
+    assert_eq!(v["bad"], json!(["TypeError", "TypeError", "TypeError"]));
+    assert_eq!(v["tag"], "[object Blob]");
+    assert_eq!(v["isBlob"], true);
+}
+
+#[tokio::test]
+async fn blob_is_a_request_and_response_body() {
+    let v = run(r#"const blob = new Blob(["hello ", "blob"], { type: "application/x-test" });
+                   const req = new Request("https://example.com/", { method: "POST", body: blob });
+                   const res = new Response(blob);
+                   const own = new Response(blob, { headers: { "content-type": "text/own" } });
+                   const plain = new Response(new Blob(["x"]));
+                   const back = await new Response("zz", { headers: { "content-type": "a/b" } }).blob();
+                   return { reqType: req.headers.get("content-type"), reqText: await req.text(),
+                            resType: res.headers.get("content-type"), resText: await res.text(),
+                            own: own.headers.get("content-type"), plain: plain.headers.get("content-type"),
+                            back: [back.type, back.size] };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"reqType": "application/x-test", "reqText": "hello blob",
+               "resType": "application/x-test", "resText": "hello blob",
+               "own": "text/own", "plain": null, "back": ["a/b", 2]})
+    );
+}
+
+/// A host whose `fetch_open` records the request (and body) and answers `status`; its body is `chunks`.
+fn answering_fetch(
+    status: u16,
+    chunks: Vec<Vec<u8>>,
+) -> (
+    RuntimeHandle,
+    std::sync::Arc<std::sync::Mutex<Vec<(Value, Vec<Vec<u8>>)>>>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let aborted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let next = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+    let o = opened.clone();
+    let open: HostFn = std::sync::Arc::new(move |m: Message| {
+        o.lock()
+            .unwrap()
+            .push((serde_json::from_str(&m.json).unwrap(), m.bufs.clone()));
+        let reply = json!({"id": 7, "status": status, "statusText": "", "url": "http://a.test/",
+                           "headers": [["location", "http://a.test/next"]]});
+        async move { Ok(Message::json(reply.to_string())) }.boxed()
+    });
+    let read: HostFn = std::sync::Arc::new(move |_m: Message| {
+        let mut n = next.lock().unwrap();
+        let reply = match chunks.get(*n) {
+            Some(c) => {
+                *n += 1;
+                Message {
+                    json: json!({"done": false, "chunk": {"$buf": 0}}).to_string(),
+                    bufs: vec![c.clone()],
+                }
+            }
+            None => Message::json(json!({"done": true}).to_string()),
+        };
+        async move { Ok(reply) }.boxed()
+    });
+    let a = aborted.clone();
+    let abort: HostFn = std::sync::Arc::new(move |m: Message| {
+        a.lock()
+            .unwrap()
+            .push(serde_json::from_str(&m.json).unwrap());
+        async move { Ok(Message::json("{}")) }.boxed()
+    });
+    let host = HashMap::from([
+        ("fetch_open".to_string(), open),
+        ("fetch_read".to_string(), read),
+        ("fetch_abort".to_string(), abort),
+    ]);
+    (
+        RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap(),
+        opened,
+        aborted,
+    )
+}
+
+#[tokio::test]
+async fn fetch_sends_a_blob_body() {
+    let (rt, opened, _) = answering_fetch(200, vec![b"ok".to_vec()]);
+    let v = run_in(
+        &rt,
+        r#"const r = await fetch("http://a.test/", { method: "POST", body: new Blob(["ab", "cd"], { type: "text/q" }) });
+           return [await r.text(), r.status];"#,
+    )
+    .await;
+    assert_eq!(v, json!(["ok", 200]));
+    let opened = opened.lock().unwrap();
+    assert_eq!(opened[0].1, vec![b"abcd".to_vec()]);
+    assert!(
+        opened[0].0["headers"].to_string().contains("text/q"),
+        "{:?}",
+        opened[0].0
+    );
+}
+
+#[tokio::test]
+async fn fetch_redirect_error_rejects_on_a_3xx() {
+    let (rt, opened, aborted) = answering_fetch(302, vec![]);
+    let v = run_in(
+        &rt,
+        r#"let name = "resolved", message = "";
+           try { await fetch("http://a.test/", { redirect: "error" }); } catch (e) { name = e.name; message = e.message; }
+           const manual = await fetch("http://a.test/", { redirect: "manual" });
+           const follow = await fetch("http://a.test/");
+           return { name, message, manual: manual.status, follow: follow.status };"#,
+    )
+    .await;
+    assert_eq!(v["name"], "TypeError", "{v}");
+    assert!(v["message"].as_str().unwrap().contains("302"), "{v}");
+    assert_eq!(v["manual"], 302);
+    // Rust follows redirects itself for the default mode, so the shim's answer is whatever Rust returned.
+    assert_eq!(v["follow"], 302);
+    let opened = opened.lock().unwrap();
+    assert_eq!(opened[0].0["redirect"], "manual");
+    assert_eq!(opened[1].0["redirect"], "manual");
+    assert!(opened[2].0.get("redirect").is_none());
+    // The refused answer's connection is released.
+    assert_eq!(aborted.lock().unwrap()[0], json!({"id": 7}));
+}
+
+#[tokio::test]
+async fn fetch_redirect_error_passes_other_answers() {
+    let (rt, opened, _) = answering_fetch(200, vec![b"fine".to_vec()]);
+    let v = run_in(
+        &rt,
+        r#"const r = await fetch(new Request("http://a.test/", { redirect: "error" }));
+           return [r.status, await r.text()];"#,
+    )
+    .await;
+    assert_eq!(v, json!([200, "fine"]));
+    assert_eq!(opened.lock().unwrap()[0].0["redirect"], "manual");
+}
+
+// ---- streams ----
+
+/// A readable of `chunks` that counts its pulls.
+const SOURCE: &str = r#"const mkSource = (chunks, log = {}) => {
+      let i = 0;
+      log.pulls = 0;
+      return new ReadableStream({
+        pull(c) { log.pulls++; if (i < chunks.length) c.enqueue(chunks[i++]); else c.close(); },
+        cancel(r) { log.cancelled = r ?? true; },
+      }, { highWaterMark: 0 });
+    };
+    const collect = async (rs) => { const out = []; for await (const c of rs) out.push(c); return out; };"#;
+
+#[tokio::test]
+async fn pipe_through_transform_with_flush() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const seen = [];
+           const t = new TransformStream({{
+             transform(chunk, c) {{ seen.push(chunk); c.enqueue(chunk.toUpperCase()); c.enqueue(chunk + "!"); }},
+             flush(c) {{ c.enqueue("END"); }},
+           }});
+           const out = await collect(mkSource(["a", "b", "c"]).pipeThrough(t));
+           return {{ out, seen }};"#
+    ))
+    .await;
+    assert_eq!(
+        v,
+        json!({"out": ["A", "a!", "B", "b!", "C", "c!", "END"], "seen": ["a", "b", "c"]})
+    );
+}
+
+#[tokio::test]
+async fn identity_transform_and_async_transform_keep_order() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const id = await collect(mkSource([1, 2, 3]).pipeThrough(new TransformStream()));
+           const slowFirst = new TransformStream({{
+             async transform(chunk, c) {{ await new Promise((r) => setTimeout(r, chunk === 1 ? 30 : 1)); c.enqueue(chunk * 10); }},
+           }});
+           const ordered = await collect(mkSource([1, 2, 3, 4]).pipeThrough(slowFirst));
+           const empty = await collect(mkSource([]).pipeThrough(new TransformStream({{ flush(c) {{ c.enqueue("only"); }} }})));
+           return {{ id, ordered, empty }};"#
+    ))
+    .await;
+    assert_eq!(
+        v,
+        json!({"id": [1, 2, 3], "ordered": [10, 20, 30, 40], "empty": ["only"]})
+    );
+}
+
+#[tokio::test]
+async fn transform_error_errors_the_readable_and_cancels_the_source() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const log = {{}};
+           const boom = new Error("boom");
+           const t = new TransformStream({{ transform(chunk, c) {{ if (chunk === 2) throw boom; c.enqueue(chunk); }} }});
+           const r = mkSource([1, 2, 3, 4], log).pipeThrough(t).getReader();
+           const first = await r.read();
+           let err;
+           try {{ await r.read(); }} catch (e) {{ err = e; }}
+           await new Promise((res) => setTimeout(res, 10));
+           let closed;
+           try {{ await r.closed; }} catch (e) {{ closed = e; }}
+           return {{ first, same: err === boom, closedSame: closed === boom, cancelled: log.cancelled !== undefined,
+                    pulls: log.pulls }};"#
+    ))
+    .await;
+    assert_eq!(v["first"], json!({"value": 1, "done": false}));
+    assert_eq!(v["same"], true, "{v}");
+    assert_eq!(v["closedSame"], true, "{v}");
+    assert_eq!(v["cancelled"], true, "{v}");
+    assert!(v["pulls"].as_u64().unwrap() <= 4, "{v}");
+}
+
+#[tokio::test]
+async fn flush_error_errors_the_readable() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const boom = new Error("flush");
+           const t = new TransformStream({{ flush() {{ throw boom; }} }});
+           const out = [];
+           let err;
+           try {{ for await (const c of mkSource([1, 2]).pipeThrough(t)) out.push(c); }} catch (e) {{ err = e; }}
+           return {{ out, same: err === boom }};"#
+    ))
+    .await;
+    assert_eq!(v, json!({"out": [1, 2], "same": true}));
+}
+
+#[tokio::test]
+async fn source_error_reaches_the_reader_through_the_transform() {
+    let v = run(r#"const boom = new Error("src");
+                   let n = 0;
+                   const src = new ReadableStream({ pull(c) { if (n++ < 2) c.enqueue(n); else c.error(boom); } }, { highWaterMark: 0 });
+                   const out = [];
+                   let err;
+                   try { for await (const c of src.pipeThrough(new TransformStream())) out.push(c); } catch (e) { err = e; }
+                   return { out, same: err === boom };"#)
+    .await;
+    assert_eq!(v, json!({"out": [1, 2], "same": true}));
+}
+
+#[tokio::test]
+async fn transform_applies_backpressure_to_the_source() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const log = {{}};
+           const out = mkSource(Array.from({{ length: 100 }}, (_, i) => i), log).pipeThrough(new TransformStream());
+           await new Promise((r) => setTimeout(r, 30));
+           const idle = log.pulls; // nobody reads: the pipe fills its queues and stops
+           const r = out.getReader();
+           for (let i = 0; i < 10; i++) await r.read();
+           await new Promise((r) => setTimeout(r, 30));
+           return {{ idle, afterTen: log.pulls }};"#
+    ))
+    .await;
+    let idle = v["idle"].as_u64().unwrap();
+    let after = v["afterTen"].as_u64().unwrap();
+    assert!(idle <= 4, "a pipe of unread chunks must stall: {v}");
+    assert!((10..=16).contains(&after), "{v}");
+}
+
+#[tokio::test]
+async fn reader_cancel_cancels_the_source_through_the_transform() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const log = {{}};
+           const r = mkSource([1, 2, 3, 4, 5, 6], log).pipeThrough(new TransformStream()).getReader();
+           await r.read();
+           await r.cancel("stop");
+           await new Promise((res) => setTimeout(res, 20));
+           return log.cancelled;"#
+    ))
+    .await;
+    assert_eq!(v, "stop");
+}
+
+#[tokio::test]
+async fn writable_stream_writes_in_order_and_closes() {
+    let v = run(r#"const log = [];
+                   const ws = new WritableStream({
+                     start() { log.push("start"); },
+                     async write(chunk) { await new Promise((r) => setTimeout(r, chunk === "a" ? 20 : 1)); log.push("w" + chunk); },
+                     close() { log.push("close"); },
+                   });
+                   const w = ws.getWriter();
+                   const ds = [w.desiredSize];
+                   const p = [w.write("a"), w.write("b"), w.write("c")];
+                   ds.push(w.desiredSize);
+                   await w.ready;
+                   await Promise.all(p);
+                   await w.close();
+                   await w.closed;
+                   let afterClose;
+                   try { await w.write("d"); } catch (e) { afterClose = e.name; }
+                   let second;
+                   try { ws.getWriter(); } catch (e) { second = e.name; }
+                   w.releaseLock();
+                   return { log, ds, afterClose, second, locked: ws.locked };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"log": ["start", "wa", "wb", "wc", "close"], "ds": [1, -2], "afterClose": "TypeError",
+               "second": "TypeError", "locked": false})
+    );
+}
+
+#[tokio::test]
+async fn writable_sink_error_errors_the_stream() {
+    let v = run(r#"const boom = new Error("sink");
+                   const ws = new WritableStream({ write(chunk) { if (chunk === 2) throw boom; } });
+                   const w = ws.getWriter();
+                   await w.write(1);
+                   let e2, e3, closed, ready;
+                   try { await w.write(2); } catch (e) { e2 = e; }
+                   try { await w.write(3); } catch (e) { e3 = e; }
+                   try { await w.closed; } catch (e) { closed = e; }
+                   try { await w.ready; } catch (e) { ready = e; }
+                   return [e2 === boom, e3 === boom, closed === boom, ready === boom];"#)
+    .await;
+    assert_eq!(v, json!([true, true, true, true]));
+}
+
+#[tokio::test]
+async fn pipe_to_a_writable_and_abort_signals() {
+    let v = run(&format!(
+        r#"{SOURCE}
+           const got = [];
+           let closed = false;
+           await mkSource([1, 2, 3]).pipeTo(new WritableStream({{ write(c) {{ got.push(c); }}, close() {{ closed = true; }} }}));
+           // A failing sink cancels the source.
+           const log = {{}};
+           const boom = new Error("w");
+           let err;
+           try {{ await mkSource([1, 2, 3], log).pipeTo(new WritableStream({{ write() {{ throw boom; }} }})); }} catch (e) {{ err = e; }}
+           // A failing source aborts the sink.
+           let aborted;
+           const bad = new ReadableStream({{ pull(c) {{ c.error(boom); }} }});
+           let err2;
+           try {{ await bad.pipeTo(new WritableStream({{ abort(r) {{ aborted = r; }} }})); }} catch (e) {{ err2 = e; }}
+           // preventClose leaves the sink open.
+           let closed2 = false;
+           const ws = new WritableStream({{ close() {{ closed2 = true; }} }});
+           await mkSource([1]).pipeTo(ws, {{ preventClose: true }});
+           const reusable = !ws.locked;
+           const locked = mkSource([1]);
+           locked.getReader();
+           let lockedErr;
+           try {{ await locked.pipeTo(new WritableStream()); }} catch (e) {{ lockedErr = e.name; }}
+           return {{ got, closed, sinkErr: err === boom, cancelled: log.cancelled !== undefined, srcErr: err2 === boom,
+                    aborted: aborted === boom, closed2, reusable, lockedErr }};"#
+    ))
+    .await;
+    assert_eq!(
+        v,
+        json!({"got": [1, 2, 3], "closed": true, "sinkErr": true, "cancelled": true, "srcErr": true,
+               "aborted": true, "closed2": false, "reusable": true, "lockedErr": "TypeError"})
+    );
+}
+
+#[tokio::test]
+async fn pipe_to_honours_an_abort_signal() {
+    let v = run(r#"const ac = new AbortController();
+                   let cancelled;
+                   const src = new ReadableStream({ pull(c) { c.enqueue(1); }, cancel(r) { cancelled = r; } }, { highWaterMark: 0 });
+                   const ws = new WritableStream({ async write() { await new Promise((r) => setTimeout(r, 5)); } });
+                   const p = src.pipeTo(ws, { signal: ac.signal });
+                   await new Promise((r) => setTimeout(r, 20));
+                   ac.abort("why");
+                   let err;
+                   try { await p; } catch (e) { err = e; }
+                   let pre;
+                   try { await new ReadableStream().pipeTo(new WritableStream(), { signal: AbortSignal.abort("early") }); } catch (e) { pre = e; }
+                   return { err, cancelled, pre };"#)
+    .await;
+    assert_eq!(v, json!({"err": "why", "cancelled": "why", "pre": "early"}));
+}
+
+#[tokio::test]
+async fn pipe_through_a_fetch_body() {
+    let (rt, _, _) = answering_fetch(
+        200,
+        vec![
+            b"he".to_vec(),
+            b"llo ".to_vec(),
+            "w\u{f6}rld".as_bytes().to_vec(),
+        ],
+    );
+    let v = run_in(
+        &rt,
+        r#"const r = await fetch("http://a.test/");
+           const upper = new TransformStream({
+             transform(chunk, c) { c.enqueue(new TextDecoder().decode(chunk).toUpperCase()); },
+             flush(c) { c.enqueue("."); },
+           });
+           const out = [];
+           for await (const s of r.body.pipeThrough(upper)) out.push(s);
+           return out.join("");"#,
+    )
+    .await;
+    assert_eq!(v, "HELLO WÖRLD.");
+}
+
+#[tokio::test]
+async fn transform_and_pipe_misuse_throws_type_errors() {
+    let v = run(r#"const names = [];
+                   const t = (f) => { try { f(); names.push("no error"); } catch (e) { names.push(e.name); } };
+                   t(() => new ReadableStream().pipeThrough({}));
+                   t(() => new TransformStream({ readableType: "bytes" }));
+                   t(() => new WritableStream({}, { highWaterMark: -1 }));
+                   const rs = new ReadableStream();
+                   rs.getReader();
+                   t(() => rs.pipeThrough(new TransformStream()));
+                   const ts = new TransformStream();
+                   ts.writable.getWriter();
+                   t(() => new ReadableStream().pipeThrough(ts));
+                   return [names, ts.readable instanceof ReadableStream, ts.writable instanceof WritableStream];"#)
+    .await;
+    assert_eq!(
+        v,
+        json!([
+            [
+                "TypeError",
+                "RangeError",
+                "RangeError",
+                "TypeError",
+                "TypeError"
+            ],
+            true,
+            true
+        ])
+    );
+}
+
+// ---- the synchronous ECDSA P-256 natives behind node:crypto verify ----
+
+/// The same vectors as runtime-js/test/node-crypto-verify.test.mjs: a key's SPKI, a message, a DER signature valid
+/// and with one bit flipped, and a P-384 SPKI.
+const P256_VECTOR: &str = r#"const hex = (s) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
+    const spki = hex("3059301306072a8648ce3d020106082a8648ce3d0301070342000406f4f243b89dffa479c1b7d8be61458185e9f45a9bfd2e6a7c80519c49758fb75bd0e5316fcc4d506581d1d9c35e0808a0066569730e3648fe39a6158e6b9711");
+    const msg = hex("706964726f696420656364736120766563746f72");
+    const sig = hex("304502210090587e9184c68d122828757a4985555c89047edcff960b4c7d33844f79a1f39b0220672613f2247aaa1cb1cd34b169bfebf90e7f0549b531fecd47d765020ca6f369");
+    const bad = hex("304502210090587e9184c68d122828757a4985555c89047edcff960b4c7d33844f79a1f39b0220672613f2247aaa1cb1cd34b169bfebf90e7f0549b531fecd47d765020ca7f369");
+    const p384 = hex("3076301006072a8648ce3d020106052b81040022036200042423cac682b811c754a992fec8484ef1626c99fc8395a207e3eb8ee2eca47be61a2d1da6561a9ddae52d8f53488a1c9bd3cf0bcfce3a3e1477165f24103cbc2cc8252acaf1ebcf85e57573889a03572da713ad720655adbbc56ce5e3aff224aa");
+    const N = globalThis.__native;
+    const thrown = (f) => { try { f(); return "no error"; } catch (e) { return String(e.message); } };"#;
+
+#[tokio::test]
+async fn p256_verify_der_accepts_valid_and_refuses_tampered() {
+    let v = run(&format!(
+        r#"{P256_VECTOR}
+           const point = N.p256PointFromSpki(spki);
+           // The JWK form's point is 04 || x || y of the same key.
+           const jwkPoint = Uint8Array.from(atob("BvTyQ7id/6R5wbfYvmFFgYXp9Fqb/S5qfIBRnEl1j7c=").split("").concat(
+             atob("W9DlMW/MTVBlgdHZw14ICKAGZWlzDjZI/jmmFY5rlxE=").split("")).map((c) => c.charCodeAt(0)));
+           const jwkFull = new Uint8Array(65); jwkFull[0] = 4; jwkFull.set(jwkPoint, 1);
+           return {{
+             len: point.length, first: point[0], jwkSame: point.every((b, i) => b === jwkFull[i]),
+             valid: N.p256VerifyDer(point, msg, sig),
+             viaJwk: N.p256VerifyDer(jwkFull, msg, sig),
+             tamperedSig: N.p256VerifyDer(point, msg, bad),
+             tamperedMsg: N.p256VerifyDer(point, hex("00"), sig),
+             empty: [N.p256VerifyDer(point, msg, new Uint8Array(0)), N.p256VerifyDer(point, new Uint8Array(0), sig),
+                     N.p256VerifyDer(point, msg, sig.subarray(0, 30)), N.p256VerifyDer(point, msg, new Uint8Array(500).fill(0xff))],
+           }};"#
+    ))
+    .await;
+    assert_eq!(v["len"], 65);
+    assert_eq!(v["first"], 4);
+    assert_eq!(v["jwkSame"], true, "{v}");
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["viaJwk"], true);
+    assert_eq!(v["tamperedSig"], false);
+    assert_eq!(v["tamperedMsg"], false);
+    assert_eq!(v["empty"], json!([false, false, false, false]));
+}
+
+#[tokio::test]
+async fn p256_natives_refuse_malformed_input_without_panicking() {
+    let v = run(&format!(
+        r#"{P256_VECTOR}
+           const point = N.p256PointFromSpki(spki);
+           const junk = [new Uint8Array(0), new Uint8Array([0x30]), new Uint8Array([0x30, 0x84, 0xff, 0xff, 0xff, 0xff]),
+                         spki.subarray(0, 40), new Uint8Array(200).fill(0x30)];
+           const spkiErrors = junk.map((d) => thrown(() => N.p256PointFromSpki(d)));
+           const badPoints = [new Uint8Array(0), point.subarray(0, 64), new Uint8Array(65), new Uint8Array(65).fill(4)]
+             .map((p) => thrown(() => N.p256VerifyDer(p, msg, sig)));
+           // Off the curve: ring refuses it at verify time, which is false.
+           const offCurve = new Uint8Array(65).fill(1); offCurve[0] = 4;
+           return {{ spkiErrors, badPoints, p384: thrown(() => N.p256PointFromSpki(p384)),
+                    offCurve: N.p256VerifyDer(offCurve, msg, sig), args: thrown(() => N.p256VerifyDer("x", msg, sig)) }};"#
+    ))
+    .await;
+    for e in v["spkiErrors"].as_array().unwrap() {
+        assert!(e.as_str().unwrap().starts_with("DataError"), "{v}");
+    }
+    assert_eq!(
+        v["badPoints"][0]
+            .as_str()
+            .map(|s| s.starts_with("DataError")),
+        Some(true),
+        "{v}"
+    );
+    assert_eq!(
+        v["badPoints"][1]
+            .as_str()
+            .map(|s| s.starts_with("DataError")),
+        Some(true),
+        "{v}"
+    );
+    // A 65-byte point that is not a curve point is `false`, not an exception.
+    assert_eq!(v["offCurve"], false, "{v}");
+    assert!(v["p384"].as_str().unwrap().contains("P-256"), "{v}");
+    assert!(
+        v["args"].as_str().unwrap().len() > 0 && v["args"] != "no error",
+        "{v}"
+    );
 }

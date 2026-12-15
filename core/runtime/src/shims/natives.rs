@@ -322,7 +322,8 @@ fn install_utf8<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
             move |ctx: Ctx<'js>,
                   id: u64,
                   input: TypedArray<'js, u8>,
-                  stream: bool|
+                  stream: bool,
+                  fatal: bool|
                   -> rquickjs::Result<String> {
                 let mut d = d.lock().unwrap();
                 let pending = d
@@ -334,7 +335,10 @@ fn install_utf8<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
                     .ok_or_else(|| Exception::throw_type(&ctx, "detached buffer"))?;
                 let mut bytes = std::mem::take(pending);
                 bytes.extend_from_slice(input);
-                let (text, rest) = utf8_decode(&bytes, stream);
+                // A fatal decoder that meets invalid input drops what it held, so it starts clean.
+                let (text, rest) = utf8_decode(&bytes, stream, fatal).ok_or_else(|| {
+                    Exception::throw_type(&ctx, "The encoded data was not valid UTF-8")
+                })?;
                 *pending = rest;
                 Ok(text)
             },
@@ -351,29 +355,32 @@ fn install_utf8<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
 }
 
 /// Decodes `bytes` as UTF-8, replacing invalid sequences with U+FFFD. With `stream`, an
-/// incomplete sequence at the end is returned as carry-over instead of being replaced.
-fn utf8_decode(bytes: &[u8], stream: bool) -> (String, Vec<u8>) {
+/// incomplete sequence at the end is returned as carry-over instead of being replaced. With
+/// `fatal`, invalid input gives `None` instead of a replacement.
+fn utf8_decode(bytes: &[u8], stream: bool, fatal: bool) -> Option<(String, Vec<u8>)> {
     let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
         match std::str::from_utf8(rest) {
             Ok(s) => {
                 out.push_str(s);
-                return (out, Vec::new());
+                return Some((out, Vec::new()));
             }
             Err(e) => {
                 let (valid, after) = rest.split_at(e.valid_up_to());
                 // SAFETY: `from_utf8` validated this prefix.
                 out.push_str(unsafe { std::str::from_utf8_unchecked(valid) });
                 match e.error_len() {
+                    Some(_) if fatal => return None,
                     Some(len) => {
                         out.push(char::REPLACEMENT_CHARACTER);
                         rest = &after[len..];
                     }
-                    None if stream => return (out, after.to_vec()),
+                    None if stream => return Some((out, after.to_vec())),
+                    None if fatal => return None,
                     None => {
                         out.push(char::REPLACEMENT_CHARACTER);
-                        return (out, Vec::new());
+                        return Some((out, Vec::new()));
                     }
                 }
             }
@@ -535,21 +542,34 @@ mod tests {
 
     #[test]
     fn utf8_stream_carries_incomplete_tail() {
+        let d = |b: &[u8], stream| utf8_decode(b, stream, false);
         assert_eq!(
-            utf8_decode(&[b'a', 0xF0, 0x9F], true),
-            ("a".into(), vec![0xF0, 0x9F])
+            d(&[b'a', 0xF0, 0x9F], true),
+            Some(("a".into(), vec![0xF0, 0x9F]))
         );
         assert_eq!(
-            utf8_decode(&[0xF0, 0x9F, 0x99, 0x82], true),
-            ("🙂".into(), vec![])
+            d(&[0xF0, 0x9F, 0x99, 0x82], true),
+            Some(("🙂".into(), vec![]))
         );
+        assert_eq!(d(&[0xF0, 0x9F], false), Some(("\u{FFFD}".into(), vec![])));
         assert_eq!(
-            utf8_decode(&[0xF0, 0x9F], false),
-            ("\u{FFFD}".into(), vec![])
+            d(&[b'a', 0xFF, b'b'], true),
+            Some(("a\u{FFFD}b".into(), vec![]))
         );
+    }
+
+    #[test]
+    fn utf8_fatal_refuses_invalid_input() {
+        let d = |b: &[u8], stream| utf8_decode(b, stream, true);
+        assert_eq!(d(&[b'a', 0xFF, b'b'], false), None);
+        assert_eq!(d(&[b'a', 0xFF, b'b'], true), None);
+        // An incomplete tail is invalid at the end of input and carried over mid-stream.
+        assert_eq!(d(&[0xF0, 0x9F], false), None);
         assert_eq!(
-            utf8_decode(&[b'a', 0xFF, b'b'], true),
-            ("a\u{FFFD}b".into(), vec![])
+            d(&[0xF0, 0x9F], true),
+            Some((String::new(), vec![0xF0, 0x9F]))
         );
+        assert_eq!(d(&[0xC0, 0x80], false), None);
+        assert_eq!(d("é🙂".as_bytes(), false), Some(("é🙂".into(), vec![])));
     }
 }
