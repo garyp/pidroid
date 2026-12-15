@@ -1,6 +1,6 @@
 ---
 id: pid-yi5t
-status: open
+status: in_progress
 deps: [pid-2nfc, pid-0mux, pid-zilz]
 links: []
 created: 2026-12-14T21:31:00Z
