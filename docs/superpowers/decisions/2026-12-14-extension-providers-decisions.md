@@ -60,8 +60,18 @@ on a desktop.
 
 **Tinfoil's privacy rules.** Every chat body is sealed to the key from a verified attestation, pinned to
 `tinfoilsh/confidential-model-router`; anything else (a GET, an empty body, another path) is refused before it leaves.
-A failed verification is cached for 15 s; a verified session lasts until its freshness ends, at most 24 h, or until the
-enclave rejects the key. Unverified error bodies from Tinfoil are labelled as such.
+A failed first verification is cached for 15 s; after that, `tinfoil`'s client keeps a verification until its
+freshness ends or the enclave rejects the key. Unverified error bodies from Tinfoil are labelled as such.
+
+**Upstream's enclave client, not our own (owner, 2026-12-15).** Question: keep the hand-written enclave client (about
+300 lines over `@tinfoilsh/verifier` and `ehbp`) or use `tinfoil`'s `EnclaveHTTPClient`? Ruling: use upstream's, to
+keep less security-sensitive code of our own. Its Node build imports `ws` and `node:https`, so the bundler gained
+`browserBuilds`: a listed package resolves through its `browser` file map and its `"."` export's `browser` condition.
+The client has no public clock, nonce or verifier option, so the tests wrap `Verifier.create` in the test bundle to
+fix the recorded time and nonce and to swap the mock enclave's key in.
+
+**Tinfoil's output cap (owner, 2026-12-15).** `maxTokens` is each model's context window, not a fixed 16384: pi-ai
+clamps every request to the room left in the context.
 
 **Installed extensions and pi-ai.** Installed extensions can import a curated set of pi-ai (`createProvider`,
 `envApiKeyAuth`, the OpenAI and Anthropic stream implementations). PiDroid's own `Models` and credential store are

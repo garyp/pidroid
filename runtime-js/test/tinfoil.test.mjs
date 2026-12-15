@@ -1,10 +1,12 @@
 // The Tinfoil built-in against a recorded attestation document and a loopback mock enclave. The document is a real one
-// from Tinfoil's keyless attestation endpoint (test/fixtures/tinfoil/): the real verifier appraises it, as of the
-// recorded time (`verifyAt`: the document's collateral expires, so the tests fix the clock, and the nonce it was
-// fetched with, rather than read them). The mock enclave serves it and holds an HPKE key of its own, because the real
-// enclave's private key is not available: the tests swap that key into the verifier's result, so everything else about
-// the verification (the AMD chain, the Sigstore provenance, the pin, the measurement) is the real one. Keys are
-// `test-key`: nothing here reaches the network.
+// from Tinfoil's keyless attestation endpoint (test/fixtures/tinfoil/): `tinfoil`'s client appraises it with the real
+// verifier, as of the recorded time (`verifyAt`: the document's collateral expires) and for the nonce it was fetched
+// with. The mock enclave serves it and holds an HPKE key of its own, because the real enclave's private key is not
+// available: the tests wrap `Verifier.create` (one class in the bundle, so the client's verifier is the wrapped one)
+// to fix the time and the nonce and to swap the mock's key into the verifier's result, so everything else about the
+// verification (the AMD chain, the Sigstore provenance, the pin, the measurement) is the real one. The client sends to
+// `https://127.0.0.1:<port>`; the tests' fetch carries that to the mock over plain HTTP. Keys are `test-key`: nothing
+// here reaches the network.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -30,7 +32,8 @@ const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-"))
 await bundleNode({
   contents:
     'export { createTinfoil, tinfoil, Tinfoil } from "./src/builtins/tinfoil/index.ts";\n' +
-    'export { verifyAttestation } from "./src/builtins/tinfoil/enclave.ts";\n' +
+    'export { TRUST } from "./src/builtins/tinfoil/enclave.ts";\n' +
+    'export { Verifier, KEY_X25519_HPKE_V1_FORMAT, CRYPTO_MATERIAL_ID_HPKE, CRYPTO_MATERIAL_ID_HPKE_PQ } from "@tinfoilsh/verifier";\n' +
     'export { ProviderSet } from "./src/providers.ts";\n' +
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
@@ -42,6 +45,66 @@ await bundleNode({
   out,
 });
 const m = await import(pathToFileURL(out).href);
+
+/** The HPKE key (hex) the verifier's result names in place of the real enclave's: the current mock's. */
+let seamKey;
+
+// The client sends to `https://127.0.0.1:<port>`; the mocks listen on plain HTTP there.
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const request = input instanceof Request ? input : undefined;
+  const url = String(request?.url ?? input);
+  if (!url.startsWith("https://127.0.0.1:")) return realFetch(input, init);
+  const body = request !== undefined && request.body !== null ? await request.arrayBuffer() : undefined;
+  return realFetch(url.replace("https:", "http:"), { method: request?.method, headers: request?.headers, body, ...init });
+};
+
+/**
+ * `facts` with the mock's X25519 key as the only HPKE key, and a freshness deadline as far from now as the real one
+ * is from the recorded time (the client checks freshness against the real clock).
+ */
+async function seamFacts(facts) {
+  const key = await seamKey();
+  const material = facts.cryptoMaterial
+    .filter(i => i.id !== m.CRYPTO_MATERIAL_ID_HPKE_PQ)
+    .map(i => (i.id === m.CRYPTO_MATERIAL_ID_HPKE ? { ...i, format: m.KEY_X25519_HPKE_V1_FORMAT, data: key } : i));
+  const window = facts.freshnessExpiresAt.getTime() - Date.parse(meta.verifyAt);
+  return Object.create(Object.getPrototypeOf(facts), {
+    ...Object.getOwnPropertyDescriptors(facts),
+    cryptoMaterial: { value: Object.freeze(material), enumerable: true },
+    freshnessExpiresAt: { value: new Date(Date.now() + window), enumerable: true },
+  });
+}
+
+/** `report` with {@link seamFacts}; copies keep them. */
+function seamReport(report, facts) {
+  return {
+    steps: report.steps,
+    verifiedFacts: facts,
+    metadata: report.metadata,
+    failedStep: () => report.failedStep(),
+    clone: () => seamReport(report.clone(), facts),
+    withHost: host => seamReport(report.withHost(host), facts),
+    toJSON: () => report.toJSON(),
+  };
+}
+
+const realCreate = m.Verifier.create.bind(m.Verifier);
+m.Verifier.create = async (...args) => {
+  const verifier = await realCreate(...args);
+  return new Proxy(verifier, {
+    get(target, name) {
+      if (name === "verifyV3At") {
+        return async (doc, _nonce, pin) => {
+          const report = await target.verifyV3At(doc, hexToBytes(meta.nonce), pin, new Date(meta.verifyAt));
+          return seamReport(report, await seamFacts(report.verifiedFacts));
+        };
+      }
+      const value = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+};
 
 const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 
@@ -133,21 +196,18 @@ async function enclave() {
     res.writeHead(200, { "content-type": "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  state.origin = `http://127.0.0.1:${server.address().port}`;
+  state.origin = `https://127.0.0.1:${server.address().port}`;
+  state.http = `http://127.0.0.1:${server.address().port}`;
   state.close = () => server.close();
   state.attestations = () => state.seen.filter(r => r.path === "/.well-known/tinfoil-attestation");
   state.chats = () => state.seen.filter(r => r.path === "/v1/chat/completions");
   return state;
 }
 
-/** The provider against `mock`: the fixture's clock and challenge, the real verifier, the mock's key swapped in. */
+/** The provider against `mock`, as the runtime builds it (tagged, with the key's placeholder), the mock's key attested. */
 function tinfoilFor(mock) {
-  return m.createTinfoil({
-    origin: mock.origin,
-    now: () => new Date(meta.verifyAt),
-    nonce: async () => hexToBytes(meta.nonce),
-    verify: async (doc, nonce, at) => ({ ...(await m.verifyAttestation(doc, nonce, at)), key: await mock.identity.getPublicKeyHex() }),
-  });
+  seamKey = () => mock.identity.getPublicKeyHex();
+  return m.createTinfoil({ origin: mock.origin });
 }
 
 /** A model registry holding `provider`, with `key` stored as its credential. */
@@ -373,7 +433,7 @@ test("plaintext_success_fails", async () => {
     mock.mode = "plain200";
     const reply = await ask(modelsWith(tinfoilFor(mock).provider));
     assert.equal(reply.stopReason, "error");
-    assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: the response did not authenticate/);
+    assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: sealed exchange answered without the ehbp-response-nonce header/i);
   } finally {
     mock.close();
   }
@@ -404,17 +464,12 @@ test("plaintext_error_body_is_labelled", async () => {
   }
 });
 
-test("verify_attestation_returns_the_pq_key", async () => {
-  const got = await m.verifyAttestation(new Uint8Array(document), hexToBytes(meta.nonce), new Date(meta.verifyAt));
-  assert.equal(got.key.length, 2432);
-  assert.equal(got.key.startsWith("eb76cd8cc38e6567"), true);
-  assert.equal(got.repo, "tinfoilsh/confidential-model-router");
-  assert.equal(got.release, meta.release);
-});
-
-test("wrong_repo_pin_is_refused", async () => {
+test("trust_pins_the_model_router", async () => {
+  assert.deepEqual(m.TRUST, { kind: "eitherPin", repo: "tinfoilsh/confidential-model-router", project: "tinfoilsh/confidential-model-router" });
+  // The pin decides: the same document under another one does not verify.
+  const verifier = await m.Verifier.create();
   const pin = { repo: "someone/else", project: "someone/else" };
-  await assert.rejects(m.verifyAttestation(new Uint8Array(document), hexToBytes(meta.nonce), new Date(meta.verifyAt), pin), /Tinfoil enclave verification failed: /);
+  await assert.rejects(verifier.verifyV3At(new Uint8Array(document), hexToBytes(meta.nonce), pin, new Date(meta.verifyAt)));
 });
 
 test("empty_body_is_refused", async () => {
@@ -439,7 +494,8 @@ test("failed_attestation_is_not_refetched_for_a_while", async () => {
       const reply = await ask(models);
       assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: /);
     }
-    assert.equal(mock.attestations().length, 1);
+    // One failed creation: the client's first verification and the one retry it makes.
+    assert.equal(mock.attestations().length, 2);
   } finally {
     mock.close();
   }

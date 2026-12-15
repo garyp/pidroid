@@ -64,9 +64,6 @@ export function parseModels(body: unknown): TinfoilModel[] {
   return out;
 }
 
-/** The output cap of a request: models differ and the router takes no cap from `/v1/models`, so this one is for all. */
-const MAX_TOKENS = 16384;
-
 /**
  * `m` as a pi-ai model. `reasoning` is false: Tinfoil's models take their thinking switches as `chat_template_kwargs`,
  * which pi-ai's OpenAI-completions API does not send, so no thinking level is offered.
@@ -82,7 +79,9 @@ function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
     input: m.image ? ["text", "image"] : ["text"],
     cost: { input: m.input, output: m.output, cacheRead: m.cacheRead ?? 0, cacheWrite: 0 },
     contextWindow: m.contextWindow,
-    maxTokens: Math.min(MAX_TOKENS, m.contextWindow),
+    // `/v1/models` names no output limit: the context window is the ceiling, and pi-ai caps each request at the room
+    // the conversation leaves in it (`clampMaxTokensToContext`).
+    maxTokens: m.contextWindow,
   };
 }
 
@@ -133,14 +132,11 @@ export function tinfoilFetch(tagged: typeof fetch = providerFetch(TINFOIL_ID), k
   };
 }
 
-/**
- * The Tinfoil provider and its enclave client. `env` replaces parts of the client's surroundings: tests point `origin`
- * at a loopback enclave and fix the clock, the challenge and the verifier.
- */
+/** The Tinfoil provider and its enclave client. Tests point `env` at a loopback enclave. */
 export function createTinfoilProvider(env: Partial<EnclaveEnv> = {}): { provider: Provider; enclave: Enclave } {
   const origin = env.origin ?? TINFOIL_ORIGIN;
   const plainFetch = env.fetch ?? tinfoilFetch();
-  const enclave = createEnclave(origin, plainFetch, { ...env, origin });
+  const enclave = createEnclave(origin, plainFetch);
   // The list is public: a plain GET, never the enclave fetch (which refuses bodyless requests). Tinfoil needs no key for
   // it, but egress needs the key's placeholder on it once a key is stored (`tinfoilFetch`). `refreshModelsAuth:
   // "configured"` runs the refresh once the provider has a key, so the list appears with the key, as every provider's

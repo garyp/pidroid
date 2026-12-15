@@ -19084,28 +19084,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 %%PIDROID-TEXT%% 350
-MIT License
-
-Copyright (c) Matteo Collina and Undici contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-%%PIDROID-TEXT%% 351
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE
@@ -19145,7 +19123,7 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
-%%PIDROID-TEXT%% 352
+%%PIDROID-TEXT%% 351
 Licensed under the Apache License, Version 2.0
 <LICENSE-APACHE or
 http://www.apache.org/licenses/LICENSE-2.0> or the MIT
@@ -19153,7 +19131,7 @@ license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
 at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
-%%PIDROID-TEXT%% 353
+%%PIDROID-TEXT%% 352
 Copyright (c) 2019-2025 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
@@ -19179,7 +19157,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 354
+%%PIDROID-TEXT%% 353
 // Copyright 2015-2016 Brian Smith.
 //
 // Permission to use, copy, modify, and/or distribute this software for any
@@ -19193,7 +19171,7 @@ DEALINGS IN THE SOFTWARE.
 // WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 // ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-%%PIDROID-TEXT%% 355
+%%PIDROID-TEXT%% 354
 Copyright Mozilla Foundation
 
 Licensed under the Apache License (Version 2.0), or the MIT license,
@@ -19236,7 +19214,7 @@ Except as otherwise noted (below and/or in individual files), Rust is
 licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
-%%PIDROID-TEXT%% 356
+%%PIDROID-TEXT%% 355
 Copyright Mozilla Foundation
 
 Permission is hereby granted, free of charge, to any
@@ -19262,7 +19240,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 357
+%%PIDROID-TEXT%% 356
 Copyright Mozilla Foundation
 
 Licensed under the Apache License (Version 2.0), or the MIT license,
@@ -19283,7 +19261,7 @@ limitations under the Licenses.
 
 Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
-%%PIDROID-TEXT%% 358
+%%PIDROID-TEXT%% 357
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 
@@ -19310,7 +19288,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 359
+%%PIDROID-TEXT%% 358
 Copyright (c) 2017 Jim McGrath
 
 Permission is hereby granted, free of charge, to any
@@ -19336,7 +19314,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 360
+%%PIDROID-TEXT%% 359
 Mozilla Public License Version 2.0
 ==================================
 
@@ -19710,7 +19688,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
-%%PIDROID-TEXT%% 361
+%%PIDROID-TEXT%% 360
 The MIT License (MIT)
 Copyright (c) 2017-2018 Sergio Benitez
 
@@ -19730,7 +19708,7 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 362
+%%PIDROID-TEXT%% 361
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -19932,7 +19910,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-%%PIDROID-TEXT%% 363
+%%PIDROID-TEXT%% 362
 Copyright (c) 2018-2019 Sean McArthur
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -19952,7 +19930,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-%%PIDROID-TEXT%% 364
+%%PIDROID-TEXT%% 363
 The MIT License (MIT)
 
 Copyright (c) 2024 Mattias Buelens
@@ -19975,7 +19953,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-%%PIDROID-TEXT%% 365
+%%PIDROID-TEXT%% 364
 # Community Data License Agreement - Permissive - Version 2.0
 
 This is the Community Data License Agreement - Permissive, Version
@@ -20037,7 +20015,7 @@ agreement.
 5.4. "Results" means any outcome obtained by computational analysis
 of Data, including for example machine learning models and models'
 insights.
-%%PIDROID-TEXT%% 366
+%%PIDROID-TEXT%% 365
 The MIT License (MIT)
 
 Copyright (c) HeroicKatora 2020
@@ -20059,7 +20037,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-%%PIDROID-TEXT%% 367
+%%PIDROID-TEXT%% 366
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
 "Software"), to deal in the Software without restriction, including
@@ -20078,7 +20056,7 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 368
+%%PIDROID-TEXT%% 367
 Copyright (c) 2026 RustCrypto Developers
 Copyright (c) 2018-2025 `group` crate developers
 
@@ -20105,7 +20083,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 369
+%%PIDROID-TEXT%% 368
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
 Copyright (c) 2013 Arnout Kazemier and contributors
 Copyright (c) 2016 Luigi Pinca and contributors
@@ -20126,7 +20104,7 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 370
+%%PIDROID-TEXT%% 369
 Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2019-2021 DebugSteven. All rights reserved.
 
@@ -20156,7 +20134,7 @@ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
 LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-%%PIDROID-TEXT%% 371
+%%PIDROID-TEXT%% 370
 Copyright Eemeli Aro <eemeli@gmail.com>
 
 Permission to use, copy, modify, and/or distribute this software for any purpose
@@ -20170,7 +20148,7 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
-%%PIDROID-TEXT%% 372
+%%PIDROID-TEXT%% 371
                               Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
@@ -20372,7 +20350,7 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-%%PIDROID-TEXT%% 373
+%%PIDROID-TEXT%% 372
 The MIT License (MIT)
 Copyright (c) 2017 Sergio Benitez
 
@@ -20392,7 +20370,7 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 374
+%%PIDROID-TEXT%% 373
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
@@ -20594,7 +20572,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-%%PIDROID-TEXT%% 375
+%%PIDROID-TEXT%% 374
 Copyright 2019 The Fuchsia Authors.
 
 Redistribution and use in source and binary forms, with or without
@@ -20619,7 +20597,7 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-%%PIDROID-TEXT%% 376
+%%PIDROID-TEXT%% 375
 Copyright 2023 The Fuchsia Authors
 
 Permission is hereby granted, free of charge, to any
@@ -20645,7 +20623,7 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-%%PIDROID-TEXT%% 377
+%%PIDROID-TEXT%% 376
 The MIT License (MIT)
 
 Copyright (c) 2014 Mathijs van de Nes
@@ -20667,7 +20645,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-%%PIDROID-TEXT%% 378
+%%PIDROID-TEXT%% 377
 (C) 2024 Trifecta Tech Foundation 
 
 This software is provided 'as-is', without any express or implied
@@ -20687,7 +20665,7 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
-%%PIDROID-TEXT%% 379
+%%PIDROID-TEXT%% 378
 MIT License
 
 Copyright (c) 2025 Colin McDonnell
@@ -20709,7 +20687,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-%%PIDROID-TEXT%% 380
+%%PIDROID-TEXT%% 379
 MIT License
 
 Copyright (c) zune-image developers
@@ -20731,7 +20709,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-%%PIDROID-TEXT%% 381
+%%PIDROID-TEXT%% 380
 zlib License
 
 (C) zune-image developers
@@ -20815,6 +20793,7 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% @tinfoilsh/verifier 2.1.0 (npm, Apache-2.0)	24
 %%PIDROID-PACKAGE%% @types/node 26.6.11 (npm, MIT)	25
 %%PIDROID-PACKAGE%% @types/retry 0.12.0 (npm, MIT)	26
+%%PIDROID-PACKAGE%% @types/ws 8.18.2 (npm, MIT)	25
 %%PIDROID-PACKAGE%% addr2line 0.27.1 (crate, Apache-2.0 OR MIT)	27,28
 %%PIDROID-PACKAGE%% adler2 2.0.1 (crate, 0BSD OR MIT OR Apache-2.0)	29,30,31
 %%PIDROID-PACKAGE%% aead 0.6.1 (crate, MIT OR Apache-2.0)	32,33
@@ -21339,6 +21318,7 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% threadpool 1.8.1 (crate, MIT/Apache-2.0)	27,68
 %%PIDROID-PACKAGE%% time 0.3.55 (crate, MIT OR Apache-2.0)	140,334
 %%PIDROID-PACKAGE%% time-core 0.1.9 (crate, MIT OR Apache-2.0)	140,334
+%%PIDROID-PACKAGE%% tinfoil 2.1.0 (npm, Apache-2.0)	24
 %%PIDROID-PACKAGE%% tinystr 0.8.5 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% tokio 1.54.1 (crate, MIT)	335
 %%PIDROID-PACKAGE%% tokio-macros 2.7.2 (crate, MIT)	336
@@ -21370,51 +21350,50 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% typespace 0.1.4 (crate, Apache-2.0)	5
 %%PIDROID-PACKAGE%% typify 0.10.1 (crate, Apache-2.0)	5
 %%PIDROID-PACKAGE%% typify-impl 0.10.1 (crate, Apache-2.0)	5
-%%PIDROID-PACKAGE%% undici-types 8.9.0 (npm, MIT)	350
 %%PIDROID-PACKAGE%% unic-langid 0.9.6 (crate, MIT OR Apache-2.0)	27,31
 %%PIDROID-PACKAGE%% unic-langid-impl 0.9.6 (crate, MIT OR Apache-2.0)	27,31
 %%PIDROID-PACKAGE%% unicase 2.10.0 (crate, MIT OR Apache-2.0)	27,181
 %%PIDROID-PACKAGE%% unicode-general-category 1.1.0 (crate, Apache-2.0)	81
-%%PIDROID-PACKAGE%% unicode-id-start 1.5.0 (crate, (MIT OR Apache-2.0) AND Unicode-3.0)	43,31,351
-%%PIDROID-PACKAGE%% unicode-ident 1.0.27 (crate, (MIT OR Apache-2.0) AND Unicode-3.0)	43,31,351
-%%PIDROID-PACKAGE%% unicode-segmentation 1.13.3 (crate, MIT OR Apache-2.0)	352,27,162
-%%PIDROID-PACKAGE%% unicode-width 0.2.3 (crate, MIT OR Apache-2.0)	352,27,162
-%%PIDROID-PACKAGE%% unicode-xid 0.2.6 (crate, MIT OR Apache-2.0)	352,27,162
-%%PIDROID-PACKAGE%% universal-hash 0.6.1 (crate, MIT OR Apache-2.0)	32,353
-%%PIDROID-PACKAGE%% untrusted 0.9.0 (crate, ISC)	354
+%%PIDROID-PACKAGE%% unicode-id-start 1.5.0 (crate, (MIT OR Apache-2.0) AND Unicode-3.0)	43,31,350
+%%PIDROID-PACKAGE%% unicode-ident 1.0.27 (crate, (MIT OR Apache-2.0) AND Unicode-3.0)	43,31,350
+%%PIDROID-PACKAGE%% unicode-segmentation 1.13.3 (crate, MIT OR Apache-2.0)	351,27,162
+%%PIDROID-PACKAGE%% unicode-width 0.2.3 (crate, MIT OR Apache-2.0)	351,27,162
+%%PIDROID-PACKAGE%% unicode-xid 0.2.6 (crate, MIT OR Apache-2.0)	351,27,162
+%%PIDROID-PACKAGE%% universal-hash 0.6.1 (crate, MIT OR Apache-2.0)	32,352
+%%PIDROID-PACKAGE%% untrusted 0.9.0 (crate, ISC)	353
 %%PIDROID-PACKAGE%% url 2.5.9 (crate, MIT OR Apache-2.0)	27,187
-%%PIDROID-PACKAGE%% utf8_iter 1.1.0 (crate, Apache-2.0 OR MIT)	355,16,356
-%%PIDROID-PACKAGE%% utf_types 1.0.0 (crate, Apache-2.0 OR MIT)	357,16,356
-%%PIDROID-PACKAGE%% uuid 1.29.3 (crate, Apache-2.0 OR MIT)	27,358
+%%PIDROID-PACKAGE%% utf8_iter 1.1.0 (crate, Apache-2.0 OR MIT)	354,16,355
+%%PIDROID-PACKAGE%% utf_types 1.0.0 (crate, Apache-2.0 OR MIT)	356,16,355
+%%PIDROID-PACKAGE%% uuid 1.29.3 (crate, Apache-2.0 OR MIT)	27,357
 %%PIDROID-PACKAGE%% uuid-simd 0.8.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% value-trait 0.12.3 (crate, Apache-2.0/MIT)	16,165
-%%PIDROID-PACKAGE%% vcpkg 0.2.15 (crate, MIT/Apache-2.0)	27,359
-%%PIDROID-PACKAGE%% version-ranges 0.1.3 (crate, MPL-2.0)	360
-%%PIDROID-PACKAGE%% version_check 0.9.5 (crate, MIT/Apache-2.0)	27,361
-%%PIDROID-PACKAGE%% vfs 0.13.0 (crate, Apache-2.0)	362
+%%PIDROID-PACKAGE%% vcpkg 0.2.15 (crate, MIT/Apache-2.0)	27,358
+%%PIDROID-PACKAGE%% version-ranges 0.1.3 (crate, MPL-2.0)	359
+%%PIDROID-PACKAGE%% version_check 0.9.5 (crate, MIT/Apache-2.0)	27,360
+%%PIDROID-PACKAGE%% vfs 0.13.0 (crate, Apache-2.0)	361
 %%PIDROID-PACKAGE%% vsimd 0.8.0 (crate, MIT)	11
 %%PIDROID-PACKAGE%% wait-timeout 0.2.1 (crate, MIT/Apache-2.0)	27,58
 %%PIDROID-PACKAGE%% walkdir 2.5.1 (crate, Unlicense/MIT)	39,40,41
-%%PIDROID-PACKAGE%% want 0.3.2 (crate, MIT)	363
-%%PIDROID-PACKAGE%% web-streams-polyfill 3.3.3 (npm, MIT)	364
+%%PIDROID-PACKAGE%% want 0.3.2 (crate, MIT)	362
+%%PIDROID-PACKAGE%% web-streams-polyfill 3.3.3 (npm, MIT)	363
 %%PIDROID-PACKAGE%% web_atoms 0.3.0 (crate, MIT OR Apache-2.0)	27,174
-%%PIDROID-PACKAGE%% webpki-roots 1.0.12 (crate, CDLA-Permissive-2.0)	365
-%%PIDROID-PACKAGE%% weezl 0.1.12 (crate, MIT OR Apache-2.0)	27,366
+%%PIDROID-PACKAGE%% webpki-roots 1.0.12 (crate, CDLA-Permissive-2.0)	364
+%%PIDROID-PACKAGE%% weezl 0.1.12 (crate, MIT OR Apache-2.0)	27,365
 %%PIDROID-PACKAGE%% which 2.0.2 (npm, ISC)	200
-%%PIDROID-PACKAGE%% winnow 1.0.5 (crate, MIT)	367
-%%PIDROID-PACKAGE%% wnaf 0.14.1 (crate, Apache-2.0 OR MIT)	32,368
+%%PIDROID-PACKAGE%% winnow 1.0.5 (crate, MIT)	366
+%%PIDROID-PACKAGE%% wnaf 0.14.1 (crate, Apache-2.0 OR MIT)	32,367
 %%PIDROID-PACKAGE%% wrappy 1.0.2 (npm, ISC)	200
 %%PIDROID-PACKAGE%% writeable 0.6.4 (crate, Unicode-3.0)	186
-%%PIDROID-PACKAGE%% ws 8.23.0 (npm, MIT)	369
+%%PIDROID-PACKAGE%% ws 8.23.2 (npm, MIT)	368
 %%PIDROID-PACKAGE%% x-wing 0.1.1 (crate, Apache-2.0 OR MIT)	32,225
-%%PIDROID-PACKAGE%% x25519-dalek 3.0.0 (crate, BSD-3-Clause)	370
+%%PIDROID-PACKAGE%% x25519-dalek 3.0.0 (crate, BSD-3-Clause)	369
 %%PIDROID-PACKAGE%% xattr 1.7.0 (crate, MIT OR Apache-2.0)	27,331
 %%PIDROID-PACKAGE%% xxhash-rust 0.8.21 (crate, BSL-1.0)	295
-%%PIDROID-PACKAGE%% yaml 2.9.1 (npm, ISC)	371
-%%PIDROID-PACKAGE%% yansi 1.0.1 (crate, MIT OR Apache-2.0)	372,373
+%%PIDROID-PACKAGE%% yaml 2.9.1 (npm, ISC)	370
+%%PIDROID-PACKAGE%% yansi 1.0.1 (crate, MIT OR Apache-2.0)	371,372
 %%PIDROID-PACKAGE%% yoke 0.8.4 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% yoke-derive 0.8.4 (crate, Unicode-3.0)	186
-%%PIDROID-PACKAGE%% zerocopy 0.8.65 (crate, BSD-2-Clause OR Apache-2.0 OR MIT)	374,375,376
+%%PIDROID-PACKAGE%% zerocopy 0.8.65 (crate, BSD-2-Clause OR Apache-2.0 OR MIT)	373,374,375
 %%PIDROID-PACKAGE%% zerofrom 0.1.8 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% zerofrom-derive 0.1.8 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% zeroize 1.9.2 (crate, Apache-2.0 OR MIT)	16,207
@@ -21422,10 +21401,10 @@ freely, subject to the following restrictions:
 %%PIDROID-PACKAGE%% zerotrie 0.2.5 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% zerovec 0.11.9 (crate, Unicode-3.0)	186
 %%PIDROID-PACKAGE%% zerovec-derive 0.11.7 (crate, Unicode-3.0)	186
-%%PIDROID-PACKAGE%% zip 9.9.0 (crate, MIT)	377
-%%PIDROID-PACKAGE%% zlib-rs 0.6.9 (crate, Zlib)	378
+%%PIDROID-PACKAGE%% zip 9.9.0 (crate, MIT)	376
+%%PIDROID-PACKAGE%% zlib-rs 0.6.9 (crate, Zlib)	377
 %%PIDROID-PACKAGE%% zmij 1.0.23 (crate, MIT)	31
 %%PIDROID-PACKAGE%% zmij_ecma 1.0.23 (crate, MIT)	31
-%%PIDROID-PACKAGE%% zod 3.25.76 (npm, MIT)	379
-%%PIDROID-PACKAGE%% zune-core 0.5.3 (crate, MIT OR Apache-2.0 OR Zlib)	42,380,381
-%%PIDROID-PACKAGE%% zune-jpeg 0.5.15 (crate, MIT OR Apache-2.0 OR Zlib)	42,380,381
+%%PIDROID-PACKAGE%% zod 3.25.76 (npm, MIT)	378
+%%PIDROID-PACKAGE%% zune-core 0.5.3 (crate, MIT OR Apache-2.0 OR Zlib)	42,379,380
+%%PIDROID-PACKAGE%% zune-jpeg 0.5.15 (crate, MIT OR Apache-2.0 OR Zlib)	42,379,380

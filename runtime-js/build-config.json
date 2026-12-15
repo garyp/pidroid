@@ -96,5 +96,8 @@
   "noSideEffects": [
     "pi-codemode/dist/runtime/(vm|prelude-source).js"
   ],
+  "browserBuilds": [
+    "tinfoil"
+  ],
   "preludeMarker": "(function (bridge,"
 }

@@ -262,14 +262,20 @@ one-shot `verify("sha256", data, key, signature)` for ECDSA P-256 with DER signa
 
 ### The Tinfoil extension
 
-- OpenAI chat completions to Tinfoil's inference origin, with request and response bodies encrypted by `ehbp` to the
-  enclave's attested HPKE key.
-- Before the first request of a run, and again when the attested key changes, it verifies the enclave with
-  `@tinfoilsh/verifier` (hardware report plus the Sigstore code measurement). A failed check fails the request with a
+- OpenAI chat completions to Tinfoil's inference origin, through `tinfoil`'s `EnclaveHTTPClient` (EHBP transport):
+  request and response bodies are sealed to the enclave's attested HPKE key. Upstream owns the verification, the
+  sealing, re-verification and replay; the built-in adds only what PiDroid needs (its fetch for every request, the
+  refusal of bodyless requests, PiDroid's error wording, the status tool). The bundle uses the package's browser build
+  (build-config.json `browserBuilds`), which holds no Node TLS or WebSocket code.
+- Before the first request of a run, and again when the verification expires or the enclave rejects the key, the
+  client verifies the enclave with `@tinfoilsh/verifier` (hardware report plus the Sigstore code measurement). A failed check fails the request with a
   provider error naming the reason ("Tinfoil enclave verification failed: …"). It never falls back to unencrypted.
-- The verification result (enclave measurement, release, time) is cached for the runtime's life and is shown in
+- The verification result (enclave measurement, release, time) is kept while it is fresh and is shown in
   `details` of a `tinfoil_status` tool, so the user can ask "is this verified?". There's no trusted badge.
-- Bundles `tinfoil`'s verifier and `ehbp` (owner approval 2026-12-14) at pinned versions.
+- Bundles `tinfoil`, its verifier and `ehbp` (owner approval 2026-12-14; `tinfoil` itself 2026-12-15) at pinned
+  versions.
+- A model's `maxTokens` is its context window: `/v1/models` names no output limit, and pi-ai caps each request at the
+  room the conversation leaves.
 - Its only origin is `inference.tinfoil.sh`: the attestation document carries the AMD and Sigstore collateral inline, so
   the verifier fetches nothing else (spike results, "Tinfoil").
 
