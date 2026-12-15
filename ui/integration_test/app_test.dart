@@ -1304,7 +1304,8 @@ Future<void> openProvider(
 }
 
 /// In Settings → Extensions: turns extension [name] off (`Turn off`) or on again at its
-/// installed version (`Use this version`), and waits for its subtitle to say which.
+/// installed version (`Use this version`), waits for its subtitle to say which, and goes back
+/// to Settings.
 Future<void> setExtensionOnOff(
   WidgetTester tester,
   String name, {
@@ -1337,6 +1338,7 @@ Future<void> setExtensionOnOff(
     ),
     timeout: const Duration(seconds: 10),
   );
+  await settledBack(tester); // Settings: the Extensions page has no drawer
 }
 
 /// In Settings → Providers: opens the row [name] ([extension]: an extension's provider), **Remove key**, the dialog's
