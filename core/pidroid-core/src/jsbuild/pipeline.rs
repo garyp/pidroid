@@ -873,6 +873,15 @@ mod tests {
             "{:?}",
             first.derived.builtins["a2ui"]
         );
+        // A built-in that declares a provider is listed under the name `installBuiltin` is given (the extension's
+        // own name is checked against it in JS), and the declarations the app reads before its first boot, from
+        // the embedded base, are the ones this build derives.
+        assert_eq!(first.derived.builtins["tinfoil"], ["tinfoil_status"]);
+        assert_eq!(first.derived.providers["tinfoil"][0].id, "ext-tinfoil");
+        assert_eq!(
+            &first.derived.providers,
+            crate::providers::extension::embedded_builtin_providers()
+        );
         assert!(first.derived.api_stamp.contains(" map:"));
         assert!(first
             .derived

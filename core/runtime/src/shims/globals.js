@@ -8,6 +8,9 @@
   const define = (name, value) =>
     Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
 
+  // As in workers and browsers, `self` is the global object.
+  define("self", G);
+
   // ---- helpers ----
 
   /** A Uint8Array view of a BufferSource. */
@@ -371,9 +374,7 @@
     constructor(label = "utf-8", options = {}) {
       label = String(label).trim().toLowerCase();
       if (!utf8Labels.has(label)) throw new RangeError(`TextDecoder: unsupported encoding "${label}"`);
-      // Fatal mode is not implemented: refuse it rather than silently decode to U+FFFD.
-      if (options?.fatal) throw new DOMException("TextDecoder: fatal mode is not supported", "NotSupportedError");
-      this.#fatal = false;
+      this.#fatal = !!options?.fatal;
       this.#ignoreBOM = !!options?.ignoreBOM;
       this.#id = N.utf8DecoderNew();
       decoders.register(this, this.#id);
@@ -384,7 +385,7 @@
     decode(input, options) {
       const stream = !!options?.stream;
       const bytes = input === undefined ? new Uint8Array(0) : toBytes(input, "TextDecoder.decode input");
-      let s = N.utf8Decode(this.#id, bytes, stream);
+      let s = N.utf8Decode(this.#id, bytes, stream, this.#fatal);
       if (!this.#started && s.length > 0) {
         this.#started = true;
         if (!this.#ignoreBOM && s.charCodeAt(0) === 0xfeff) s = s.slice(1);
@@ -566,6 +567,8 @@
 
   const integerArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
   const digests = new Set(["SHA-1", "SHA-256", "SHA-384", "SHA-512"]);
+  // The hashes HMAC and ECDSA keys take: SHA-1 is a digest only.
+  const keyHashes = new Set(["SHA-256", "SHA-384", "SHA-512"]);
   const crypto = {
     getRandomValues(array) {
       if (!integerArrays.some((T) => array instanceof T)) {
@@ -590,9 +593,279 @@
         if (!digests.has(name)) throw new DOMException(`Unsupported digest algorithm: ${name}`, "NotSupportedError");
         return N.sha(name, toBytes(data, "digest data")).buffer;
       },
+      importKey: (format, keyData, algorithm, extractable, keyUsages) =>
+        subtleImportKey(format, keyData, algorithm, extractable, keyUsages),
+      exportKey: (format, key) => subtleExportKey(format, key),
+      verify: (algorithm, key, signature, data) => subtleVerify(algorithm, key, signature, data),
+      sign: (algorithm, key, data) => subtleSign(algorithm, key, data),
+      encrypt: (algorithm, key, data) => subtleAes(true, algorithm, key, data),
+      decrypt: (algorithm, key, data) => subtleAes(false, algorithm, key, data),
+      generateKey: () => unsupportedOperation("generateKey"),
+      deriveKey: () => unsupportedOperation("deriveKey"),
+      deriveBits: () => unsupportedOperation("deriveBits"),
+      wrapKey: () => unsupportedOperation("wrapKey"),
+      unwrapKey: () => unsupportedOperation("unwrapKey"),
     },
   };
   define("crypto", crypto);
+
+  // ---- crypto.subtle: a subset over ring (shims/webcrypto.rs) ----
+  //
+  // Public keys (ECDSA P-256/P-384, RSASSA-PKCS1-v1_5, RSA-PSS, Ed25519) verify; HMAC and AES-GCM
+  // keys sign, verify, encrypt and decrypt. Key bytes live in Rust behind a numeric handle that
+  // only `keyRecords` (below, unreachable from user code) maps to a CryptoKey.
+
+  const subtleNames = new Map(
+    ["ECDSA", "RSASSA-PKCS1-v1_5", "RSA-PSS", "Ed25519", "HMAC", "AES-GCM"].map((n) => [n.toUpperCase(), n]),
+  );
+  const subtleErrors = new Set(["NotSupportedError", "DataError", "InvalidAccessError", "OperationError"]);
+  const subtleUsages = new Set(["encrypt", "decrypt", "sign", "verify", "deriveKey", "deriveBits", "wrapKey", "unwrapKey"]);
+  const notSupported = (message) => new DOMException(message, "NotSupportedError");
+  const dataError = (message) => new DOMException(message, "DataError");
+  const accessError = (message) => new DOMException(message, "InvalidAccessError");
+  const unsupportedOperation = async (method) => {
+    throw notSupported(`crypto.subtle.${method} is not supported`);
+  };
+
+  /** Calls a native; its `<DOMException name>: <text>` errors become DOMExceptions. */
+  const cryptoNative = (name, ...args) => {
+    try {
+      return N[name](...args);
+    } catch (e) {
+      const m = /^(\w+): ([\s\S]*)$/.exec(String(e?.message));
+      if (m !== null && subtleErrors.has(m[1])) throw new DOMException(m[2], m[1]);
+      throw e;
+    }
+  };
+
+  const algorithmName = (algorithm) => {
+    const given = typeof algorithm === "string" ? algorithm : algorithm?.name;
+    if (typeof given !== "string") throw new TypeError("algorithm must be a string or an object with a name");
+    const name = subtleNames.get(given.toUpperCase());
+    if (name === undefined) throw notSupported(`Unrecognized algorithm name: ${given}`);
+    return name;
+  };
+  const hashName = (hash) => {
+    const given = typeof hash === "string" ? hash : hash?.name;
+    if (typeof given !== "string") throw new TypeError("hash must be a string or an object with a name");
+    const name = given.toUpperCase();
+    if (!keyHashes.has(name)) throw notSupported(`Unsupported hash algorithm: ${given}`);
+    return name;
+  };
+  const digestBytes = { "SHA-256": 32, "SHA-384": 48, "SHA-512": 64 };
+
+  const keyRecords = new WeakMap();
+  const mint = Symbol("CryptoKey");
+  const keyRecord = (key) => {
+    const record = keyRecords.get(key);
+    if (record === undefined) throw new TypeError("Illegal invocation");
+    return record;
+  };
+  const released = typeof FinalizationRegistry === "function" ? new FinalizationRegistry((h) => N.cryptoFree(h)) : null;
+
+  class CryptoKey {
+    constructor(token, record) {
+      if (token !== mint) throw new TypeError("Illegal constructor");
+      keyRecords.set(this, record);
+      released?.register(this, record.handle);
+    }
+    get type() {
+      return keyRecord(this).type;
+    }
+    get extractable() {
+      return keyRecord(this).extractable;
+    }
+    get algorithm() {
+      return keyRecord(this).algorithm;
+    }
+    get usages() {
+      return keyRecord(this).usages.slice();
+    }
+  }
+  Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: "CryptoKey", configurable: true });
+  define("CryptoKey", CryptoKey);
+
+  const mintKey = (type, extractable, algorithm, usages, handle, hash) =>
+    new CryptoKey(mint, { type, extractable, algorithm: Object.freeze(algorithm), usages: Object.freeze([...usages]), handle, hash });
+
+  const usageList = (keyUsages, allowed) => {
+    if (keyUsages === undefined || keyUsages === null || typeof keyUsages[Symbol.iterator] !== "function") {
+      throw new TypeError("keyUsages must be a sequence of strings");
+    }
+    const usages = [];
+    for (const u of keyUsages) {
+      if (!subtleUsages.has(u)) throw new TypeError(`Invalid key usage: ${u}`);
+      if (!allowed.includes(u)) {
+        if (u === "wrapKey" || u === "unwrapKey" || u === "deriveKey" || u === "deriveBits") {
+          throw notSupported(`Key usage ${u} is not supported`);
+        }
+        throw new DOMException(`Key usage ${u} is not valid for this algorithm`, "SyntaxError");
+      }
+      if (!usages.includes(u)) usages.push(u);
+    }
+    return usages;
+  };
+
+  const ecCurve = (algorithm) => {
+    const curve = algorithm.namedCurve;
+    if (typeof curve !== "string") throw new TypeError("namedCurve is required");
+    if (curve !== "P-256" && curve !== "P-384") throw notSupported(`Unsupported curve: ${curve}`);
+    return curve;
+  };
+
+  const b64urlBytes = (value, what) => {
+    if (typeof value !== "string" || !/^[A-Za-z0-9_-]*$/.test(value)) throw dataError(`JWK ${what} is not base64url`);
+    const std = value.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(std + "=".repeat((4 - (std.length % 4)) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  };
+
+  /** The uncompressed point of an EC public JWK. */
+  const jwkPoint = (jwk, curve, extractable, usages) => {
+    if (jwk === null || typeof jwk !== "object") throw new TypeError("JWK must be an object");
+    if (jwk.d !== undefined) throw notSupported("Private key import is not supported");
+    if (jwk.kty !== "EC") throw dataError("JWK kty must be EC");
+    if (jwk.crv !== curve) throw dataError("JWK crv does not match namedCurve");
+    if (jwk.alg !== undefined && jwk.alg !== (curve === "P-256" ? "ES256" : "ES384")) throw dataError("JWK alg does not match the curve");
+    if (jwk.use !== undefined && jwk.use !== "sig") throw dataError("JWK use must be sig");
+    if (jwk.key_ops !== undefined && (!Array.isArray(jwk.key_ops) || usages.some((u) => !jwk.key_ops.includes(u)))) {
+      throw dataError("JWK key_ops does not allow the requested usages");
+    }
+    if (jwk.ext === false && extractable) throw dataError("JWK ext is false but the key is requested extractable");
+    const x = b64urlBytes(jwk.x, "x");
+    const y = b64urlBytes(jwk.y, "y");
+    const size = curve === "P-256" ? 32 : 48;
+    if (x.length !== size || y.length !== size) throw dataError("JWK x and y have the wrong length");
+    const point = new Uint8Array(1 + 2 * size);
+    point[0] = 4;
+    point.set(x, 1);
+    point.set(y, 1 + size);
+    return point;
+  };
+
+  async function subtleImportKey(format, keyData, algorithm, extractable, keyUsages) {
+    const name = algorithmName(algorithm);
+    extractable = Boolean(extractable);
+    if (format === "pkcs8" || (format === "jwk" && keyData?.d !== undefined)) throw notSupported("Private key import is not supported");
+    if (format !== "spki" && format !== "raw" && format !== "jwk") throw new TypeError(`Invalid key format: ${format}`);
+    const bytes = () => toBytes(keyData, "keyData");
+    // Frees the handle of an import whose parsed key does not fit the request.
+    const fits = (info, ok, what) => {
+      if (!ok) {
+        N.cryptoFree(info.handle);
+        throw dataError(what);
+      }
+      return info;
+    };
+    switch (name) {
+      case "ECDSA": {
+        const curve = ecCurve(algorithm);
+        const usages = usageList(keyUsages, ["verify"]);
+        let info;
+        if (format === "spki") {
+          info = cryptoNative("cryptoImportSpki", bytes(), name, "", usages);
+          fits(info, info.kind === "EC" && info.curve === curve, "The key is not an EC key on the requested curve");
+        } else if (format === "raw") {
+          info = cryptoNative("cryptoImportPoint", curve, bytes(), name, usages);
+        } else {
+          info = cryptoNative("cryptoImportPoint", curve, jwkPoint(keyData, curve, extractable, usages), name, usages);
+        }
+        return mintKey("public", extractable, { name, namedCurve: curve }, usages, info.handle);
+      }
+      case "RSASSA-PKCS1-v1_5":
+      case "RSA-PSS": {
+        const hash = hashName(algorithm.hash);
+        const usages = usageList(keyUsages, ["verify"]);
+        if (format !== "spki") throw notSupported(`${name} keys import only as spki`);
+        const info = cryptoNative("cryptoImportSpki", bytes(), name, hash, usages);
+        fits(info, info.kind === "RSA", "The key is not an RSA key");
+        const rsa = { name, modulusLength: info.bits, publicExponent: info.exponent, hash: { name: hash } };
+        return mintKey("public", extractable, rsa, usages, info.handle, hash);
+      }
+      case "Ed25519": {
+        const usages = usageList(keyUsages, ["verify"]);
+        if (format === "jwk") throw notSupported("Ed25519 keys import only as spki or raw");
+        const info = format === "spki" ? cryptoNative("cryptoImportSpki", bytes(), name, "", usages) : cryptoNative("cryptoImportEd25519", bytes(), usages);
+        fits(info, info.kind === "Ed25519", "The key is not an Ed25519 key");
+        return mintKey("public", extractable, { name }, usages, info.handle);
+      }
+      case "HMAC": {
+        const hash = hashName(algorithm.hash);
+        const usages = usageList(keyUsages, ["sign", "verify"]);
+        if (format !== "raw") throw notSupported("HMAC keys import only as raw");
+        if (usages.length === 0) throw new DOMException("keyUsages must not be empty", "SyntaxError");
+        const raw = bytes();
+        if (raw.length === 0) throw dataError("An HMAC key must not be empty");
+        // WebCrypto also takes a length within 7 bits below the data's; this subset takes only the exact length.
+        if (algorithm.length !== undefined && algorithm.length !== raw.length * 8) throw dataError("HMAC length does not match the key data");
+        const handle = cryptoNative("cryptoImportSecret", raw, name, hash, usages);
+        return mintKey("secret", extractable, { name, hash: { name: hash }, length: raw.length * 8 }, usages, handle, hash);
+      }
+      case "AES-GCM": {
+        const usages = usageList(keyUsages, ["encrypt", "decrypt"]);
+        if (format !== "raw") throw notSupported("AES-GCM keys import only as raw");
+        if (usages.length === 0) throw new DOMException("keyUsages must not be empty", "SyntaxError");
+        const raw = bytes();
+        if (raw.length === 24) throw notSupported("192-bit AES keys are not supported");
+        if (raw.length !== 16 && raw.length !== 32) throw dataError("An AES-GCM key is 128 or 256 bits");
+        const handle = cryptoNative("cryptoImportSecret", raw, name, "", usages);
+        return mintKey("secret", extractable, { name, length: raw.length * 8 }, usages, handle);
+      }
+    }
+  }
+
+  async function subtleExportKey(format, key) {
+    if (format !== "spki" && format !== "raw" && format !== "jwk" && format !== "pkcs8") throw new TypeError(`Invalid key format: ${format}`);
+    const record = keyRecord(key);
+    if (format !== "spki" || record.type !== "public") throw notSupported(`Exporting ${record.type} keys as ${format} is not supported`);
+    if (!record.extractable) throw accessError("The key is not extractable");
+    return cryptoNative("cryptoExportSpki", record.handle).buffer;
+  }
+
+  /** The record of `key` after the checks every operation shares. */
+  const usableKey = (name, key, usage) => {
+    if (!(key instanceof CryptoKey)) throw new TypeError("key must be a CryptoKey");
+    const record = keyRecord(key);
+    if (record.algorithm.name !== name) throw accessError(`The key is a ${record.algorithm.name} key, not ${name}`);
+    if (!record.usages.includes(usage)) throw accessError(`The key does not allow ${usage}`);
+    return record;
+  };
+
+  async function subtleVerify(algorithm, key, signature, data) {
+    const name = algorithmName(algorithm);
+    if (name === "AES-GCM") throw notSupported("AES-GCM does not verify");
+    const record = usableKey(name, key, "verify");
+    const sig = toBytes(signature, "signature");
+    const bytes = toBytes(data, "data");
+    let hash = record.hash ?? "";
+    let salt = -1;
+    if (name === "ECDSA") {
+      hash = hashName(algorithm.hash);
+    } else if (name === "RSA-PSS") {
+      salt = algorithm.saltLength;
+      if (typeof salt !== "number") throw new TypeError("saltLength is required");
+      if (salt !== digestBytes[hash]) throw notSupported(`RSA-PSS salt length must be ${digestBytes[hash]} for ${hash}`);
+    }
+    return cryptoNative("cryptoVerify", record.handle, name, hash, salt, sig, bytes);
+  }
+
+  async function subtleSign(algorithm, key, data) {
+    const name = algorithmName(algorithm);
+    if (name !== "HMAC") throw notSupported(`${name} cannot sign: only HMAC is supported`);
+    const record = usableKey(name, key, "sign");
+    return cryptoNative("cryptoHmacSign", record.handle, record.hash, toBytes(data, "data")).buffer;
+  }
+
+  async function subtleAes(encrypt, algorithm, key, data) {
+    const name = algorithmName(algorithm);
+    if (name !== "AES-GCM") throw notSupported(`${name} cannot ${encrypt ? "encrypt" : "decrypt"}: only AES-GCM is supported`);
+    const record = usableKey(name, key, encrypt ? "encrypt" : "decrypt");
+    const iv = toBytes(algorithm.iv, "iv");
+    if (iv.length !== 12) throw notSupported("AES-GCM takes a 12-byte iv");
+    if (algorithm.tagLength !== undefined && algorithm.tagLength !== 128) throw notSupported("AES-GCM takes a 128-bit tag");
+    const aad = algorithm.additionalData === undefined ? new Uint8Array(0) : toBytes(algorithm.additionalData, "additionalData");
+    return cryptoNative("cryptoAesGcm", record.handle, encrypt, iv, aad, toBytes(data, "data")).buffer;
+  }
 
   // ---- structuredClone (an in-realm deep copy; `seen` keeps cycles and shared references) ----
 
@@ -926,6 +1199,21 @@
     [Symbol.asyncIterator](options) {
       return this.values(options);
     }
+    pipeTo(destination, options) {
+      if (!(destination instanceof WritableStream)) return Promise.reject(new TypeError("pipeTo: destination is not a WritableStream"));
+      if (this.#locked) return Promise.reject(new TypeError("ReadableStream is locked"));
+      if (destination.locked) return Promise.reject(new TypeError("WritableStream is locked"));
+      return pipe(this, destination, options);
+    }
+    pipeThrough(transform, options) {
+      if (!(transform?.readable instanceof ReadableStream) || !(transform?.writable instanceof WritableStream)) {
+        throw new TypeError("pipeThrough: the argument needs a readable and a writable");
+      }
+      if (this.#locked) throw new TypeError("ReadableStream is locked");
+      if (transform.writable.locked) throw new TypeError("WritableStream is locked");
+      pipe(this, transform.writable, options).catch(() => {});
+      return transform.readable;
+    }
     get [Symbol.toStringTag]() {
       return "ReadableStream";
     }
@@ -959,159 +1247,363 @@
   }
   define("ReadableStreamDefaultReader", ReadableStreamDefaultReader);
 
-  // ---- WritableStream, TransformStream (minimal: one writer, sequential writes, no backpressure) ----
+  // ---- WritableStream, TransformStream, pipeTo, pipeThrough ----
+  // Default strategies only: a chunk counts as one, whatever its `size`.
 
-  class WritableStreamDefaultWriter {
-    #stream;
-    constructor(stream) {
-      this.#stream = stream;
-    }
-    get ready() {
-      return Promise.resolve();
-    }
-    get closed() {
-      return this.#stream[kClosedPromise];
-    }
-    get desiredSize() {
-      return 1;
-    }
-    write(chunk) {
-      return this.#stream[kWrite](chunk);
-    }
-    close() {
-      return this.#stream[kCloseSink]();
-    }
-    abort(reason) {
-      return this.#stream[kAbortSink](reason);
-    }
-    releaseLock() {
-      this.#stream[kLock]();
-      this.#stream[kLock] = () => {};
-    }
-  }
-  const kWrite = Symbol("write");
-  const kCloseSink = Symbol("closeSink");
-  const kAbortSink = Symbol("abortSink");
-  const kClosedPromise = Symbol("closedPromise");
+  const noop = () => {};
+  const kErrorWritable = Symbol("errorWritable");
+  const kLockWriter = Symbol("lockWriter");
+  const kUnlockWriter = Symbol("unlockWriter");
+  const kWriterState = Symbol("writerState");
+  const kWriteChunk = Symbol("write");
+  const kCloseWrite = Symbol("close");
+  const kAbortWrite = Symbol("abort");
+
   class WritableStream {
-    #sink;
-    #tail;
     #state = "writable"; // "closing" | "closed" | "errored"
-    #error;
+    #storedError;
+    #sink;
+    #hwm;
+    #controller;
+    #queue = []; // writes accepted and not yet handed to the sink
+    #inflight = false; // the sink is running a write or the close
+    #inflightDone = Promise.resolve(); // settles when the running sink call does
+    #started = false;
+    #closeD = null; // settles close()
+    #closedD = deferred(); // the writer's `closed`
+    #readyD; // the writer's `ready`; pending while there is backpressure
+    #backpressure = false;
     #locked = false;
-    #closed;
-    constructor(sink = {}) {
-      this.#sink = sink ?? {};
-      const closed = deferred();
-      this[kClosedPromise] = closed.promise;
-      this.#tail = Promise.resolve().then(() => this.#sink.start?.({ error: (e) => this.#fail(e) }));
-      this.#tail.catch((e) => this.#fail(e));
-      this.#closed = closed;
-    }
-    #fail(e) {
-      if (this.#state === "errored" || this.#state === "closed") return;
-      this.#state = "errored";
-      this.#error = e;
-      this.#closed.reject(e);
-    }
-    #enqueue(step) {
-      const run = this.#tail.then(step);
-      this.#tail = run.catch(() => {});
-      return run;
-    }
-    [kWrite](chunk) {
-      if (this.#state === "errored") return Promise.reject(this.#error);
-      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed"));
-      return this.#enqueue(() => this.#sink.write?.(chunk)).catch((e) => {
-        this.#fail(e);
-        throw e;
-      });
-    }
-    [kCloseSink]() {
-      if (this.#state === "errored") return Promise.reject(this.#error);
-      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed"));
-      this.#state = "closing";
-      return this.#enqueue(() => this.#sink.close?.()).then(
+    constructor(sink = {}, strategy = {}) {
+      sink = sink ?? {};
+      const hwm = strategy?.highWaterMark ?? 1;
+      if (!(hwm >= 0)) throw new RangeError("WritableStream: invalid highWaterMark");
+      this.#sink = sink;
+      this.#hwm = hwm;
+      this.#readyD = deferred();
+      this.#readyD.resolve();
+      this.#controller = { error: (e) => this.#errorIfWritable(e) };
+      const started = typeof sink.start === "function" ? sink.start.call(sink, this.#controller) : undefined;
+      Promise.resolve(started).then(
         () => {
-          this.#state = "closed";
-          this.#closed.resolve();
+          this.#started = true;
+          this.#pump();
         },
-        (e) => {
-          this.#state = "writable";
-          this.#fail(e);
-          throw e;
-        },
+        (e) => this.#errorStream(e),
       );
     }
-    [kAbortSink](reason) {
-      if (this.#state === "closed" || this.#state === "errored") return Promise.resolve();
-      this.#fail(reason);
-      return this.#enqueue(() => this.#sink.abort?.(reason));
+    #desiredSize() {
+      if (this.#state === "errored") return null;
+      if (this.#state === "closed") return 0;
+      return this.#hwm - this.#queue.length - (this.#inflight ? 1 : 0);
+    }
+    #updateBackpressure() {
+      const bp = this.#state === "writable" && this.#desiredSize() <= 0;
+      if (bp === this.#backpressure) return;
+      this.#backpressure = bp;
+      if (bp) this.#readyD = deferred();
+      else this.#readyD.resolve();
+    }
+    #errorIfWritable(e) {
+      if (this.#state === "writable" || this.#state === "closing") this.#errorStream(e);
+    }
+    #errorStream(e) {
+      if (this.#state === "errored" || this.#state === "closed") return;
+      this.#state = "errored";
+      this.#storedError = e;
+      for (const item of this.#queue.splice(0)) item.d.reject(e);
+      this.#closeD?.reject(e);
+      this.#closedD.reject(e);
+      // A writer waiting on `ready` holds the pending promise: settle that one.
+      if (!this.#backpressure) this.#readyD = deferred();
+      this.#backpressure = false;
+      this.#readyD.reject(e);
+    }
+    #pump() {
+      if (!this.#started || this.#inflight || this.#state === "errored" || this.#state === "closed") return;
+      const sink = this.#sink;
+      if (this.#queue.length > 0) {
+        const item = this.#queue.shift();
+        this.#inflight = true;
+        this.#updateBackpressure();
+        let p;
+        try {
+          p = Promise.resolve(typeof sink.write === "function" ? sink.write.call(sink, item.chunk, this.#controller) : undefined);
+        } catch (e) {
+          p = Promise.reject(e);
+        }
+        this.#inflightDone = p.then(noop, noop);
+        p.then(
+          () => {
+            this.#inflight = false;
+            item.d.resolve();
+            this.#updateBackpressure();
+            this.#pump();
+          },
+          (e) => {
+            this.#inflight = false;
+            item.d.reject(e);
+            this.#errorStream(e);
+          },
+        );
+      } else if (this.#state === "closing") {
+        this.#inflight = true;
+        let p;
+        try {
+          p = Promise.resolve(typeof sink.close === "function" ? sink.close.call(sink) : undefined);
+        } catch (e) {
+          p = Promise.reject(e);
+        }
+        p.then(
+          () => {
+            this.#inflight = false;
+            this.#state = "closed";
+            this.#closedD.resolve();
+            this.#closeD.resolve();
+          },
+          (e) => {
+            this.#inflight = false;
+            this.#errorStream(e);
+          },
+        );
+      }
+    }
+    [kErrorWritable](e) {
+      this.#errorIfWritable(e);
+    }
+    [kWriterState]() {
+      return { closed: this.#closedD.promise, ready: this.#readyD.promise, desiredSize: this.#desiredSize() };
+    }
+    [kLockWriter]() {
+      if (this.#locked) throw new TypeError("WritableStream is locked");
+      this.#locked = true;
+    }
+    [kUnlockWriter]() {
+      this.#locked = false;
+    }
+    [kWriteChunk](chunk) {
+      if (this.#state === "errored") return Promise.reject(this.#storedError);
+      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed or closing"));
+      const d = deferred();
+      this.#queue.push({ chunk, d });
+      this.#updateBackpressure();
+      this.#pump();
+      return d.promise;
     }
     get locked() {
       return this.#locked;
     }
-    getWriter() {
-      if (this.#locked) throw new TypeError("WritableStream is locked");
-      this.#locked = true;
-      this[kLock] = () => {
-        this.#locked = false;
-      };
-      return new WritableStreamDefaultWriter(this);
+    close() {
+      if (this.#locked) return Promise.reject(new TypeError("WritableStream is locked"));
+      return this[kCloseWrite]();
+    }
+    [kCloseWrite]() {
+      if (this.#state === "errored") return Promise.reject(this.#storedError);
+      if (this.#state !== "writable") return Promise.reject(new TypeError("WritableStream is closed or closing"));
+      this.#state = "closing";
+      this.#closeD = deferred();
+      this.#updateBackpressure();
+      this.#pump();
+      return this.#closeD.promise;
     }
     abort(reason) {
       if (this.#locked) return Promise.reject(new TypeError("WritableStream is locked"));
-      return this[kAbortSink](reason);
+      return this[kAbortWrite](reason);
     }
-    close() {
-      if (this.#locked) return Promise.reject(new TypeError("WritableStream is locked"));
-      return this[kCloseSink]();
+    [kAbortWrite](reason) {
+      if (this.#state === "closed" || this.#state === "errored") return Promise.resolve();
+      this.#errorStream(reason);
+      const sink = this.#sink;
+      // A write already in the sink finishes before the sink hears of the abort.
+      return this.#inflightDone.then(() => (typeof sink.abort === "function" ? sink.abort.call(sink, reason) : undefined)).then(() => undefined);
+    }
+    getWriter() {
+      return new WritableStreamDefaultWriter(this);
     }
     get [Symbol.toStringTag]() {
       return "WritableStream";
     }
   }
   define("WritableStream", WritableStream);
+
+  class WritableStreamDefaultWriter {
+    #stream;
+    constructor(stream) {
+      if (!(stream instanceof WritableStream)) throw new TypeError("WritableStreamDefaultWriter: not a WritableStream");
+      stream[kLockWriter]();
+      this.#stream = stream;
+    }
+    #live() {
+      if (this.#stream === null) throw new TypeError("Writer was released");
+      return this.#stream;
+    }
+    get closed() {
+      return this.#stream === null ? Promise.reject(new TypeError("Writer was released")) : this.#stream[kWriterState]().closed;
+    }
+    get ready() {
+      return this.#stream === null ? Promise.reject(new TypeError("Writer was released")) : this.#stream[kWriterState]().ready;
+    }
+    get desiredSize() {
+      return this.#live()[kWriterState]().desiredSize;
+    }
+    write(chunk) {
+      return this.#stream === null ? Promise.reject(new TypeError("Writer was released")) : this.#stream[kWriteChunk](chunk);
+    }
+    close() {
+      return this.#stream === null ? Promise.reject(new TypeError("Writer was released")) : this.#stream[kCloseWrite]();
+    }
+    abort(reason) {
+      return this.#stream === null ? Promise.reject(new TypeError("Writer was released")) : this.#stream[kAbortWrite](reason);
+    }
+    releaseLock() {
+      if (this.#stream === null) return;
+      this.#stream[kUnlockWriter]();
+      this.#stream = null;
+    }
+  }
   define("WritableStreamDefaultWriter", WritableStreamDefaultWriter);
 
+  // A TransformStream is a WritableStream feeding a ReadableStream. The writable side's sink waits while the readable
+  // side has no demand (`backpressure`), so a slow reader slows the writer, and a transform error errors both sides.
   class TransformStream {
     #readable;
     #writable;
-    constructor(transformer = {}) {
+    constructor(transformer = {}, writableStrategy = {}, readableStrategy = {}) {
       transformer = transformer ?? {};
-      let out;
-      this.#readable = new ReadableStream({
-        start(c) {
-          out = c;
+      if (transformer.readableType !== undefined || transformer.writableType !== undefined) {
+        throw new RangeError("TransformStream: readableType and writableType are not supported");
+      }
+      let rc; // the readable side's controller
+      let backpressure = true;
+      let bpD = deferred();
+      let readableError; // set once the readable side is errored
+      let readableErrored = false;
+      let dead = false; // the writable side can take no more chunks
+      let deadReason;
+      let writable;
+      const setBackpressure = (v) => {
+        bpD.resolve();
+        backpressure = v;
+        bpD = deferred();
+      };
+      const errorReadable = (e) => {
+        if (!readableErrored) {
+          readableErrored = true;
+          readableError = e;
+        }
+        rc.error(e);
+      };
+      const errorWritable = (e) => {
+        if (!dead) {
+          dead = true;
+          deadReason = e;
+        }
+        writable[kErrorWritable](e);
+        if (backpressure) setBackpressure(false);
+      };
+      const tc = {
+        get desiredSize() {
+          return rc.desiredSize;
         },
-        cancel: (reason) => {
-          transformer.cancel?.(reason);
-        },
-      });
-      this.#writable = new WritableStream({
-        start: () => transformer.start?.(out),
-        write: async (chunk) => {
+        enqueue(chunk) {
           try {
-            await transformer.transform?.(chunk, out);
+            rc.enqueue(chunk);
           } catch (e) {
-            out.error(e);
-            throw e;
+            errorWritable(e);
+            throw readableErrored ? readableError : e;
           }
+          if (rc.desiredSize <= 0 && !backpressure) setBackpressure(true);
         },
-        close: async () => {
+        error(e) {
+          errorReadable(e);
+          errorWritable(e);
+        },
+        terminate() {
           try {
-            await transformer.flush?.(out);
-            out.close();
-          } catch (e) {
-            out.error(e);
-            throw e;
+            rc.close();
+          } catch {
+            // Already closed or cancelled.
           }
+          errorWritable(new TypeError("TransformStream terminated"));
         },
-        abort: async (e) => {
-          out.error(e);
-          await transformer.abort?.(e);
+      };
+      // The transformer's `cancel` runs once, on a cancel of the readable side or an abort of the
+      // writable side (the Streams spec's transformer cancel algorithm).
+      let cancelled = false;
+      const cancelTransformer = (reason) => {
+        if (cancelled || typeof transformer.cancel !== "function") return undefined;
+        cancelled = true;
+        return transformer.cancel.call(transformer, reason);
+      };
+      const gate = deferred();
+      this.#readable = new ReadableStream(
+        {
+          start(c) {
+            rc = c;
+            return gate.promise;
+          },
+          pull() {
+            setBackpressure(false);
+            return bpD.promise;
+          },
+          cancel(reason) {
+            errorWritable(reason);
+            return cancelTransformer(reason);
+          },
         },
-      });
+        { highWaterMark: readableStrategy?.highWaterMark ?? 0 },
+      );
+      this.#writable = writable = new WritableStream(
+        {
+          start() {
+            return gate.promise;
+          },
+          async write(chunk) {
+            if (backpressure) {
+              await bpD.promise;
+              if (dead) throw deadReason;
+            }
+            let p;
+            try {
+              p =
+                typeof transformer.transform === "function"
+                  ? Promise.resolve(transformer.transform.call(transformer, chunk, tc))
+                  : (tc.enqueue(chunk), Promise.resolve());
+            } catch (e) {
+              p = Promise.reject(e);
+            }
+            return p.catch((e) => {
+              errorReadable(e);
+              throw e;
+            });
+          },
+          async close() {
+            try {
+              if (typeof transformer.flush === "function") await transformer.flush.call(transformer, tc);
+            } catch (e) {
+              errorReadable(e);
+              throw e;
+            }
+            if (readableErrored) throw readableError;
+            try {
+              rc.close();
+            } catch {
+              // The reader cancelled: nothing left to close.
+            }
+          },
+          abort(reason) {
+            errorReadable(reason);
+            dead = true;
+            deadReason = reason;
+            return cancelTransformer(reason);
+          },
+        },
+        { highWaterMark: writableStrategy?.highWaterMark ?? 1 },
+      );
+      Promise.resolve(typeof transformer.start === "function" ? transformer.start.call(transformer, tc) : undefined).then(
+        gate.resolve,
+        gate.reject,
+      );
     }
     get readable() {
       return this.#readable;
@@ -1125,6 +1617,79 @@
   }
   define("TransformStream", TransformStream);
 
+  /**
+   * Copies `source`'s chunks into `dest`, one write at a time in order, waiting on `dest`'s backpressure before each
+   * read. The streams' errors, closes and `signal` carry across as `ReadableStream.prototype.pipeTo` documents.
+   */
+  const pipe = async (source, dest, options) => {
+    const preventClose = !!options?.preventClose;
+    const preventAbort = !!options?.preventAbort;
+    const preventCancel = !!options?.preventCancel;
+    const signal = options?.signal;
+    const reader = source.getReader();
+    const writer = dest.getWriter();
+    let aborted = false;
+    let destError; // `{ e }` once the destination errors
+    let lastWrite = Promise.resolve();
+    // A destination that errors while the loop waits on the source stops the read by cancelling the source.
+    writer.closed.catch((e) => {
+      destError = { e };
+      if (!preventCancel) reader.cancel(e).catch(() => {});
+    });
+    const onAbort = () => {
+      aborted = true;
+      const reason = signal.reason;
+      if (!preventAbort) writer.abort(reason).catch(() => {});
+      if (!preventCancel) reader.cancel(reason).catch(() => {});
+    };
+    // Waits on the destination or the source also end when the signal aborts.
+    let wake;
+    const abortedP = new Promise((resolve) => (wake = resolve));
+    const raceAbort = (p) => Promise.race([p, abortedP]);
+    const onSignal = () => {
+      onAbort();
+      wake();
+    };
+    signal?.addEventListener("abort", onSignal);
+    try {
+      if (signal?.aborted) {
+        onAbort();
+        throw signal.reason;
+      }
+      for (;;) {
+        try {
+          await raceAbort(writer.ready);
+        } catch (e) {
+          if (aborted) throw signal.reason;
+          if (!preventCancel) await reader.cancel(e).catch(() => {});
+          throw e;
+        }
+        if (aborted) throw signal.reason;
+        let step;
+        try {
+          step = await raceAbort(reader.read());
+        } catch (e) {
+          if (aborted) throw signal.reason;
+          if (destError !== undefined) throw destError.e;
+          if (!preventAbort) await writer.abort(e).catch(() => {});
+          throw e;
+        }
+        if (aborted) throw signal.reason;
+        if (destError !== undefined) throw destError.e;
+        if (step === undefined) throw signal.reason;
+        if (step.done) break;
+        lastWrite = writer.write(step.value);
+        lastWrite.catch(() => {});
+      }
+      await raceAbort(lastWrite);
+      if (aborted) throw signal.reason;
+      if (!preventClose) await writer.close();
+    } finally {
+      signal?.removeEventListener("abort", onSignal);
+      writer.releaseLock();
+      reader.releaseLock();
+    }
+  };
   // ---- CompressionStream, DecompressionStream (deflate, deflate-raw, gzip; the codec runs in Rust) ----
 
   const codecFormats = new Set(["deflate", "deflate-raw", "gzip"]);
@@ -1265,7 +1830,85 @@
   }
   define("FormData", FormData);
 
-  // ---- Request, Response (bodies are bytes or a ReadableStream; no Blob/FormData) ----
+  // ---- Blob (in-memory; no File) ----
+
+  const blobBytes = new WeakMap();
+  class Blob {
+    #type = "";
+    constructor(parts = [], options = {}) {
+      if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
+        throw new TypeError("Blob: the first argument must be an iterable of parts");
+      }
+      if (options !== null && options !== undefined && typeof options !== "object" && typeof options !== "function") {
+        throw new TypeError("Blob: options must be an object");
+      }
+      const chunks = [];
+      let n = 0;
+      for (const part of parts) {
+        let bytes;
+        if (part instanceof Blob) bytes = blobBytes.get(part);
+        else if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) bytes = toBytes(part);
+        else bytes = N.utf8Encode(wellFormed(String(part)));
+        chunks.push(bytes);
+        n += bytes.length;
+      }
+      const all = new Uint8Array(n);
+      let off = 0;
+      for (const c of chunks) {
+        all.set(c, off);
+        off += c.length;
+      }
+      blobBytes.set(this, all);
+      this.#type = normalizeBlobType(options?.type);
+    }
+    get size() {
+      return blobBytes.get(this).length;
+    }
+    get type() {
+      return this.#type;
+    }
+    slice(start, end, contentType) {
+      const bytes = blobBytes.get(this);
+      const clamp = (v, dflt) => {
+        if (v === undefined) return dflt;
+        v = Math.trunc(Number(v)) || 0;
+        return v < 0 ? Math.max(bytes.length + v, 0) : Math.min(v, bytes.length);
+      };
+      const from = clamp(start, 0);
+      const to = Math.max(clamp(end, bytes.length), from);
+      return new Blob([bytes.subarray(from, to)], { type: contentType === undefined ? "" : String(contentType) });
+    }
+    async arrayBuffer() {
+      return blobBytes.get(this).slice().buffer;
+    }
+    async bytes() {
+      return blobBytes.get(this).slice();
+    }
+    async text() {
+      return new TextDecoder().decode(blobBytes.get(this));
+    }
+    stream() {
+      const bytes = blobBytes.get(this);
+      return new ReadableStream({
+        start(c) {
+          if (bytes.length > 0) c.enqueue(bytes.slice());
+          c.close();
+        },
+      });
+    }
+    get [Symbol.toStringTag]() {
+      return "Blob";
+    }
+  }
+  /** A Blob's type: lowercased, or empty when it has a character outside printable ASCII. */
+  const normalizeBlobType = (t) => {
+    if (t === undefined) return "";
+    t = String(t);
+    return /^[\x20-\x7e]*$/.test(t) ? t.toLowerCase() : "";
+  };
+  define("Blob", Blob);
+
+  // ---- Request, Response (bodies are bytes, a Blob or a ReadableStream; no FormData) ----
 
   const kSetBody = Symbol("setBody");
   const kConsume = Symbol("consume");
@@ -1278,8 +1921,9 @@
       return { src: new TextEncoder().encode(body.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
     }
     if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: toBytes(body).slice(), type: null };
+    if (body instanceof Blob) return { src: blobBytes.get(body).slice(), type: body.type || null };
     if (body instanceof ReadableStream) return { src: body, type: null };
-    throw new TypeError("Unsupported body type (Blob and FormData are not available)");
+    throw new TypeError("Unsupported body type (FormData is not available)");
   };
   const readAll = async (stream) => {
     const reader = stream.getReader();
@@ -1351,6 +1995,10 @@
     async bytes() {
       return this[kConsume]();
     }
+    async blob() {
+      const bytes = await this[kConsume]();
+      return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
+    }
     async text() {
       return new TextDecoder().decode(await this[kConsume]());
     }
@@ -1394,8 +2042,9 @@
       if (init.headers !== undefined) this.#headers = new Headers(init.headers);
       if ("signal" in init) this[kSignal] = init.signal ?? null;
       if (init.redirect !== undefined) {
-        // "manual" as Node's fetch: the 3xx itself, with its (absolute) Location; Rust follows nothing.
-        if (init.redirect !== "follow" && init.redirect !== "manual") {
+        // "manual" as Node's fetch: the 3xx itself, with its (absolute) Location; Rust follows nothing. "error" asks
+        // Rust for the same and then rejects `fetch` when the answer is a redirect.
+        if (init.redirect !== "follow" && init.redirect !== "manual" && init.redirect !== "error") {
           throw new TypeError(`Request: redirect mode "${init.redirect}" is not supported`);
         }
         this.#redirect = init.redirect;
@@ -1549,6 +2198,8 @@
     return calls.size === 1 ? [...calls][0] : undefined;
   };
 
+  const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+
   async function fetch(input, init) {
     const req = new Request(input, init);
     const signal = req[kSignal];
@@ -1587,12 +2238,20 @@
         body: body === null ? null : { $buf: 0 },
         requestId,
         ...(call === undefined ? {} : { call }),
-        ...(req.redirect === "manual" ? { redirect: "manual" } : {}),
+        ...(req.redirect === "follow" ? {} : { redirect: "manual" }),
       }, body === null ? [] : [body]).then(
         ([r]) => {
           id = r.id;
           if (state === "done") {
             fetchAbort(id);
+            return;
+          }
+          if (req.redirect === "error" && redirectStatuses.has(r.status) && r.headers.some(([n]) => n.toLowerCase() === "location")) {
+            // The answer is a redirect and the caller asked for none: release the connection and fail.
+            state = "done";
+            signal?.removeEventListener("abort", onAbort);
+            fetchAbort(id);
+            reject(new TypeError(`fetch failed: unexpected redirect (${r.status}) with redirect: "error"`));
             return;
           }
           state = "open";

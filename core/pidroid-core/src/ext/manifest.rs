@@ -9,9 +9,12 @@
 //!   "extensions": ["./index.ts"],
 //!   "test": "./test.ts",
 //!   "capabilities": { "<tool>": [ <request template>, … ] },
-//!   "toolViews": { "<tool>": { "displayName": …, "icon": …, "summary": … } }
+//!   "toolViews": { "<tool>": { "displayName": …, "icon": …, "summary": … } },
+//!   "providers": { "ext-<id>": { "name": …, "key": …, "origins": […] } }
 //! }
 //! ```
+//!
+//! `providers` is [`super::providers`]'s.
 //!
 //! A request template ([`Template`]) is `{verb, path | file | url, method?, args?}` (Phase 6
 //! design "Extension manifests"): a canonical path, or `file` (a VFS path) or `url` (an
@@ -24,6 +27,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use super::providers::{parse_providers, ExtProviderDecl};
 use super::snapshot::{check_path, snapshot_key};
 use crate::broker::path::{Root, Verb};
 use crate::broker::request::Request;
@@ -46,6 +50,9 @@ pub struct Manifest {
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
     pub tool_views: Value,
+    /// `pidroid.providers` (empty when absent): the model providers the extension declares,
+    /// checked by [`parse_providers`], in the order the object iterates (by id).
+    pub providers: Vec<ExtProviderDecl>,
     /// `pi.skills` as written (plan 2d Task 7), `Some` when `pi` lists any resource
     /// (`extensions`, `skills`, `prompts` or `themes`: upstream pi-coding-agent 1.8.0
     /// `hasManifestResourceFields`, `dist/core/package-manager.js` L490–492), so the package's
@@ -55,7 +62,13 @@ pub struct Manifest {
 }
 
 /// The keys `pidroid` may have.
-const PIDROID_KEYS: [&str; 4] = ["extensions", "test", "capabilities", "toolViews"];
+const PIDROID_KEYS: [&str; 5] = [
+    "extensions",
+    "test",
+    "capabilities",
+    "toolViews",
+    "providers",
+];
 
 /// Parses and checks `package.json`. The error starts with the field it is about
 /// (`version: …`, `pidroid.capabilities.fetch[0].mount: …`).
@@ -122,6 +135,10 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         None => Value::Object(Map::new()),
         Some(v) => tool_views(v)?,
     };
+    let providers = match pidroid.get("providers") {
+        None => Vec::new(),
+        Some(v) => parse_providers(v)?,
+    };
     Ok(Manifest {
         name: name.to_owned(),
         version: version.to_owned(),
@@ -130,6 +147,7 @@ pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, S
         test: test.to_owned(),
         capabilities,
         tool_views,
+        providers,
         pi_skills,
     })
 }

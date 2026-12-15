@@ -4,6 +4,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api/types.dart';
@@ -19,7 +20,11 @@ String modelsText(int n) => n == 1 ? '1 model' : '$n models';
 /// `<n> models · <status>`, `1 model` for one). Every text is Rust's: names from the table or as the user saved
 /// them, statuses as `UiProvider.statusText` words them (Dart never words a status). A built-in
 /// row opens its [BuiltinProviderPage], a custom row its [CustomProviderPage], and **Add custom
-/// provider** an empty [CustomProviderPage]; the list reloads when the page closes.
+/// provider** an empty [CustomProviderPage]; the list reloads when the page closes. A provider an
+/// extension declares has its own section, `From extensions` (shown while there is one): the
+/// name and `From extension <ext>` come from the extension, so each is drawn in an
+/// [AgentContentFrame]; the subtitle `<n> models · <status>` is Rust's. It opens the same page as
+/// a built-in.
 class ProvidersPage extends StatefulWidget {
   const ProvidersPage({super.key, required this.gateway, required this.host});
 
@@ -99,6 +104,31 @@ class _ProvidersPageState extends State<ProvidersPage> {
                 CustomProviderPage(gateway: widget.gateway, provider: p),
               ),
             ),
+          if (rows.any((p) => p.kind == 'extension')) ...[
+            const _SectionHeader('From extensions'),
+            for (final p in rows.where((p) => p.kind == 'extension'))
+              ListTile(
+                key: ValueKey(p.id),
+                title: AgentContentFrame(capped: false, child: Text(p.name)),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AgentContentFrame(
+                      capped: false,
+                      child: Text('From extension ${p.extensionName}'),
+                    ),
+                    Text('${modelsText(p.modelCount)} · ${p.statusText}'),
+                  ],
+                ),
+                onTap: () => _open(
+                  BuiltinProviderPage(
+                    gateway: widget.gateway,
+                    host: widget.host,
+                    provider: p,
+                  ),
+                ),
+              ),
+          ],
           Padding(
             padding: const EdgeInsets.all(16),
             child: Align(
@@ -130,6 +160,11 @@ class _ProvidersPageState extends State<ProvidersPage> {
 /// money. When a key or a sign-in is saved while no provider had a credential (the first
 /// credential), its snackbar carries that line too. Then the line
 /// `<n> models in PiDroid's built-in list`. After each action the page reads its row again.
+///
+/// An extension's provider (`kind` `extension`) shows the same page. Its name, the line
+/// `From extension <ext>` and its key hint come from the extension and sit in
+/// [AgentContentFrame]s. It has only the API key method (none for a provider that takes no
+/// key), and the models line reads `<n> models from the extension`.
 class BuiltinProviderPage extends StatefulWidget {
   const BuiltinProviderPage({
     super.key,
@@ -267,12 +302,17 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
   Future<void> _remove() async {
     if (_busy) return;
     final name = _p.name;
+    // An extension's name is its own text: the dialog's wording does not use it.
+    final fromExtension = _p.kind == 'extension';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         content: Text(
-          'Remove the $name key? Conversations that use $name will ask you '
-          'to choose another model.',
+          fromExtension
+              ? "Remove this provider's key? Conversations that use it will "
+                    'ask you to choose another model.'
+              : 'Remove the $name key? Conversations that use $name will ask '
+                    'you to choose another model.',
         ),
         actions: [
           TextButton(
@@ -506,6 +546,10 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
             ),
             onSubmitted: (_) => _save(),
           ),
+          if (_p.kind == 'extension' && _p.keyHint != null) ...[
+            const SizedBox(height: 8),
+            AgentContentFrame(capped: false, child: Text('Key: ${_p.keyHint}')),
+          ],
           if (_budgetLine case final line?) ...[
             const SizedBox(height: 8),
             Text(line, style: Theme.of(context).textTheme.bodySmall),
@@ -533,8 +577,9 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
 
   @override
   Widget build(BuildContext context) {
+    final fromExtension = _p.kind == 'extension';
     return SectionScaffold(
-      title: _p.name,
+      title: fromExtension ? 'Provider' : _p.name,
       actions: [
         Center(
           child: Padding(
@@ -546,7 +591,29 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 16),
         children: [
-          const _SectionHeader('Sign in'),
+          if (fromExtension)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: AgentContentFrame(
+                capped: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _p.name,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    Text('From extension ${_p.extensionName}'),
+                  ],
+                ),
+              ),
+            ),
+          if (_p.methods.isEmpty && fromExtension)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
+              child: Text('This provider takes no key.'),
+            ),
+          if (_p.methods.isNotEmpty) const _SectionHeader('Sign in'),
           for (final m in _p.methods) ...[
             if (m.kind == UiAuthKind.apiKey) ...[
               ListTile(title: Text(m.label)),
@@ -563,7 +630,9 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
-              "${modelsText(_p.modelCount)} in PiDroid's built-in list",
+              fromExtension
+                  ? '${modelsText(_p.modelCount)} from the extension'
+                  : "${modelsText(_p.modelCount)} in PiDroid's built-in list",
             ),
           ),
         ],

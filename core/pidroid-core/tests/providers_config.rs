@@ -153,7 +153,11 @@ fn registry_of(dir: &Path) -> Registry {
     let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
     let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir), policy);
     let customs = CustomStore::open(&dd.config_dir()).unwrap();
-    Registry::new(customs.providers().to_vec(), secrets.list().unwrap())
+    Registry::new(
+        customs.providers().to_vec(),
+        Vec::new(),
+        secrets.list().unwrap(),
+    )
 }
 
 fn mcp_input(name: &str, url: &str) -> UiMcpServerInput {
@@ -1109,7 +1113,8 @@ async fn statuses() {
             (UiProviderStatus::NoKey, "No key", false)
         );
     }
-    // Built-ins in table order, then custom providers by name.
+    // Built-ins in table order, then custom providers by name, then the built-in extensions'
+    // providers.
     let ids: Vec<String> = app
         .providers()
         .await
@@ -1118,7 +1123,16 @@ async fn statuses() {
         .map(|p| p.id)
         .collect();
     let mut want: Vec<String> = common::builtin_rows().into_iter().map(|r| r.id).collect();
-    want.extend(["custom-a", "custom-b", "custom-c", "custom-d"].map(String::from));
+    want.extend(
+        [
+            "custom-a",
+            "custom-b",
+            "custom-c",
+            "custom-d",
+            "ext-tinfoil",
+        ]
+        .map(String::from),
+    );
     assert_eq!(ids, want);
     app.shutdown().await.unwrap();
 }
@@ -1215,7 +1229,7 @@ fn registry_with(binding: SecretBinding, credential: Credential) -> Registry {
     let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
     let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy);
     secrets.put_credential(binding, credential).unwrap();
-    Registry::new(Vec::new(), secrets.list().unwrap())
+    Registry::new(Vec::new(), Vec::new(), secrets.list().unwrap())
 }
 
 fn chatgpt_tokens(refresh: &str) -> Credential {

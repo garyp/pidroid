@@ -1,5 +1,5 @@
 //! What the Rust side needs from the tree without bundling ([`derive_static`]): the built-ins' directories and
-//! tool views, the extensions that are not directories, and the stamped packages' versions. It only reads JSON from
+//! tool views and providers, the extensions that are not directories, and the stamped packages' versions. It only reads JSON from
 //! the tree, so it needs no Rolldown and runs in pidroid-core on the phone (the tree's `package.json` files are
 //! part of every build's inputs).
 
@@ -10,7 +10,7 @@ use crate::{BuildError, StaticDerived, Tree};
 const BUILTINS_ROOT: &str = "src/builtins";
 const CONFIG_PATH: &str = "build-config.json";
 
-/// What the Rust side needs from the tree without bundling: each built-in's name, version and tool views,
+/// What the Rust side needs from the tree without bundling: each built-in's name, version, tool views and providers,
 /// the other extensions the runtime installs (`build-config.json` `otherExtensions`), and the stamped
 /// packages' versions. Each built-in's directory name equals its `package.json` `name`, and it
 /// has a `version`, or this fails naming the directory. (The extension's own name, and the views' components
@@ -65,6 +65,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         .collect();
     let mut errors = Vec::new();
     let mut views = serde_json::Map::new();
+    let mut providers = serde_json::Map::new();
     for dir in &dirs {
         let pkg: Option<serde_json::Value> =
             match tree.files.get(&format!("{prefix}{dir}/package.json")) {
@@ -102,6 +103,12 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         ) {
             views.insert(format!("{name}@{version}"), v.clone());
         }
+        if let (Some(name), Some(v)) = (
+            name,
+            pkg.as_ref().and_then(|p| p.pointer("/pidroid/providers")),
+        ) {
+            providers.insert(format!("{name}@{version}"), v.clone());
+        }
     }
     if !errors.is_empty() {
         return Err(BuildError::Other(format!(
@@ -127,6 +134,7 @@ pub fn derive_static(tree: &Tree) -> Result<StaticDerived, BuildError> {
         builtin_dirs: dirs.iter().map(|d| d.to_string()).collect(),
         other_extensions,
         tool_views: serde_json::Value::Object(views),
+        providers: serde_json::Value::Object(providers),
         versions,
     })
 }

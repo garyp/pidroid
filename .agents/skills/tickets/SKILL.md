@@ -37,6 +37,9 @@ resolves.
 
 ## What goes in a ticket
 
+- **Search first:** before creating a ticket, search for one already filed (`scripts/tk query`, or `git grep -i
+  '<words>' origin/main -- .tickets/` after a `git fetch` for tickets another branch filed), above all for a bug or a
+  failing test. Reuse it, with a note, rather than filing a duplicate (owner, 2026-12-15).
 - **All open work:** roadmap phases, plan tasks, follow-ups, deferred review findings, flaky tests and owner actions.
   Work found and not done now gets a ticket before the session ends, not only a note in a ledger, a scratch file or
   a chat message (`.superpowers/` is gitignored and deleted at phase end).

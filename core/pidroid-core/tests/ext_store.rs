@@ -402,3 +402,82 @@ fn bad_rows_fail_closed() {
     }
     assert_eq!(f.store.versions().unwrap(), vec![good]);
 }
+
+/// The greeter fixture as extension `name` declaring provider `id` (its origin `https://p.example`).
+fn with_provider(name: &str, version: &str, id: &str) -> Snapshot {
+    let mut s = snapshot(name, version);
+    let mut pkg: Value = serde_json::from_slice(&s.files["package.json"]).unwrap();
+    pkg["pidroid"]["providers"] = serde_json::json!({
+        id: {"name": "P", "origins": [{"origin": "https://p.example"}]}
+    });
+    s.files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    s
+}
+
+/// Two installed extensions never declare the same provider id: the second's proposal is
+/// refused naming the first, whether the first is on or off; another version of the first is not
+/// a clash.
+#[test]
+fn duplicate_provider_id_across_extensions_refused() {
+    let f = fixture();
+    let stamp = pidroid_core::ext::api_stamp();
+    let id = f
+        .store
+        .stage(&with_provider("first", "1.0.0", "ext-p"), "{}", &stamp)
+        .unwrap();
+    f.store.install(&id).unwrap();
+    for _ in 0..2 {
+        let err = f
+            .store
+            .stage(&with_provider("second", "1.0.0", "ext-p"), "{}", &stamp)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "pidroid.providers.ext-p: extension first already declares this provider"
+        );
+        // Now on.
+        f.store.set_active("first", Some("1.0.0")).unwrap();
+    }
+    f.store
+        .stage(&with_provider("first", "2.0.0", "ext-p"), "{}", &stamp)
+        .unwrap();
+    f.store
+        .stage(&with_provider("second", "1.0.0", "ext-q"), "{}", &stamp)
+        .unwrap();
+}
+
+/// A provider never shares an origin with a saved MCP server: staging refuses it, and so does
+/// installing a version staged before the server was saved.
+#[test]
+fn provider_on_an_mcp_servers_origin_refused() {
+    use pidroid_core::mcp::{McpServer, McpStore};
+    let f = fixture();
+    let stamp = pidroid_core::ext::api_stamp();
+    let staged = f
+        .store
+        .stage(&with_provider("first", "1.0.0", "ext-p"), "{}", &stamp)
+        .unwrap();
+    let mut mcp = McpStore::open(&f.root.join("config")).unwrap();
+    mcp.save(
+        McpServer {
+            name: "docs".into(),
+            url: Some("https://p.example/mcp".into()),
+            description: String::new(),
+            on: true,
+            local_network: false,
+            read_only_auto: false,
+            pins: None,
+            auth: None,
+        },
+        None,
+    )
+    .unwrap();
+    let want = "pidroid.providers.ext-p: MCP server docs already uses this server; use it, or change the URL";
+    let err = f
+        .store
+        .stage(&with_provider("second", "1.0.0", "ext-q"), "{}", &stamp)
+        .unwrap_err();
+    assert_eq!(err.to_string(), want.replace("ext-p", "ext-q"));
+    assert_eq!(f.store.install(&staged).unwrap_err().to_string(), want);
+}

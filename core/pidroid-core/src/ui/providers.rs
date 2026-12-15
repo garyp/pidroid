@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::{Agent, AgentError};
 use crate::app::{App, AppError, AppStatus, McpKeys};
-use crate::egress::origin_of;
+use crate::ext::providers::EXT_ID_PREFIX;
 use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
 use crate::providers::fetch::{fetch_models, FetchedModels};
@@ -125,6 +125,17 @@ impl App {
                 let customs = CustomStore::open(&self.config_dir())?;
                 let (binding, local) = match builtin(provider).and_then(builtin_binding) {
                     Some(b) => (b, false),
+                    None if provider.starts_with(EXT_ID_PREFIX) => {
+                        // The declaration of an extension provider decides where its key goes;
+                        // an id the registry does not know has no place for one.
+                        let reg = self.registry(&customs, &keys)?;
+                        let e = reg.ext(provider).ok_or_else(|| no_provider(provider))?;
+                        let binding = e.decl.binding().ok_or_else(|| {
+                            AppError::Invalid("This provider takes no key".into())
+                        })?;
+                        let local = e.decl.key_origins_local();
+                        (binding, local)
+                    }
                     None => {
                         let c = customs
                             .providers()
@@ -156,12 +167,18 @@ impl App {
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         let customs = CustomStore::open(&self.config_dir())?;
-        let known =
-            builtin(provider).is_some() || customs.providers().iter().any(|c| c.id() == provider);
+        // An extension provider's key can be removed while its extension is off, and after the
+        // extension is gone, as long as the key is stored.
+        let secret = secret_name(provider);
+        let known = builtin(provider).is_some()
+            || customs.providers().iter().any(|c| c.id() == provider)
+            || self.registry(&customs, &keys)?.ext(provider).is_some()
+            || (provider.starts_with(EXT_ID_PREFIX)
+                && keys.list()?.iter().any(|(b, _)| b.name == secret));
         if !known {
             return Err(no_provider(provider));
         }
-        let removed = keys.remove_token(&secret_name(provider));
+        let removed = keys.remove_token(&secret);
         self.apply(slot.as_ref(), &customs, &keys).await?;
         removed
     }
@@ -288,14 +305,7 @@ impl App {
         key: Option<Zeroizing<String>>,
     ) -> Result<(CustomStore, Result<(), AppError>), AppError> {
         let mut store = CustomStore::open(&self.config_dir())?;
-        let mcp: Vec<(String, String)> = McpStore::open(&self.config_dir())?
-            .servers()
-            .iter()
-            .filter_map(|s| {
-                let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
-                Some((origin, format!("MCP server {}", s.name)))
-            })
-            .collect();
+        let mcp = McpStore::open(&self.config_dir())?.origins();
         let prepared = store.prepare(input, original.as_deref(), &mcp, &builtin_owners())?;
         let drops_key = prepared.drops_key;
         let saved = prepared.provider.clone();
@@ -340,9 +350,14 @@ impl App {
         removed
     }
 
-    /// The registry of `store` and the credentials in `keys`.
+    /// The registry of `store`, the extension providers `keys` reads and the credentials in
+    /// `keys`.
     fn registry(&self, store: &CustomStore, keys: &McpKeys<'_>) -> Result<Registry, AppError> {
-        Ok(Registry::new(store.providers().to_vec(), keys.list()?))
+        Ok(Registry::new(
+            store.providers().to_vec(),
+            keys.ext_providers(),
+            keys.list()?,
+        ))
     }
 
     /// Applies `store`'s providers and the keys stored now to a running `agent` (C4); nothing
@@ -406,6 +421,7 @@ fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider
                 base_url: None,
                 local_network: None,
                 models: None,
+                extension_name: None,
                 kind: kind.into(),
                 name,
                 id,
@@ -449,7 +465,33 @@ fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider
             u32::try_from(c.models.len()).unwrap_or(u32::MAX),
         )
     });
-    builtins.chain(customs).collect()
+    let exts = reg.exts.iter().map(|e| {
+        let d = &e.decl;
+        // The key goes to its own origins; a provider without a key shows where it connects.
+        let hosts: Vec<String> = match &d.key {
+            Some(k) => k.origins.iter().map(|o| origin_host(o)).collect(),
+            None => d.origins.iter().map(|o| origin_host(&o.origin)).collect(),
+        };
+        let mut r = row(
+            d.id.clone(),
+            d.name.clone(),
+            "extension",
+            "",
+            d.key.is_some(),
+            counts.get(&d.id).copied().unwrap_or(0),
+        );
+        // Only an API key: no sign-in, and nothing to enter for a provider without a key.
+        r.methods = if d.key.is_some() {
+            vec![api_key()]
+        } else {
+            Vec::new()
+        };
+        r.origin_host = hosts.join(", ");
+        r.key_hint = d.key_hint.clone();
+        r.extension_name = Some(e.ext.clone());
+        r
+    });
+    builtins.chain(customs).chain(exts).collect()
 }
 
 /// The host of `origin`, with its port when that is not the scheme's default.
@@ -464,4 +506,99 @@ fn origin_host(origin: &str) -> String {
             })
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext::{ExtKey, ExtOrigin, ExtProviderDecl};
+    use crate::providers::extension::ExtProvider;
+    use crate::ui::api::types::UiProviderStatus;
+
+    fn decl(id: &str, keyed: bool) -> ExtProviderDecl {
+        ExtProviderDecl {
+            id: id.into(),
+            name: "Example".into(),
+            key_hint: Some("example.test/keys".into()),
+            key: keyed.then(|| ExtKey {
+                origins: vec!["https://key.example.test".into()],
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }),
+            origins: vec![
+                ExtOrigin {
+                    origin: "https://key.example.test".into(),
+                    path_prefix: None,
+                    methods: None,
+                    local_network: false,
+                },
+                ExtOrigin {
+                    origin: "https://api.example.test:8443".into(),
+                    path_prefix: None,
+                    methods: None,
+                    local_network: false,
+                },
+            ],
+        }
+    }
+
+    fn registry(decl: &ExtProviderDecl, enabled: bool) -> Registry {
+        Registry::new(
+            Vec::new(),
+            vec![ExtProvider {
+                decl: decl.clone(),
+                ext: "example-ext".into(),
+                enabled,
+            }],
+            Vec::new(),
+        )
+    }
+
+    fn row_of(reg: &Registry, counts: &HashMap<String, u32>, id: &str) -> UiProvider {
+        ui_providers(reg, counts)
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("no row {id}"))
+    }
+
+    #[test]
+    fn rows_include_extension_providers() {
+        let d = decl("ext-a", true);
+        let counts = HashMap::from([("ext-a".to_owned(), 3)]);
+        let row = row_of(&registry(&d, true), &counts, "ext-a");
+        assert_eq!(row.kind, "extension");
+        assert_eq!(row.name, "Example");
+        assert_eq!(row.extension_name.as_deref(), Some("example-ext"));
+        assert_eq!(row.status_text, "Key needed");
+        assert_eq!(row.key_hint.as_deref(), Some("example.test/keys"));
+        assert_eq!(row.origin_host, "key.example.test");
+        assert!(row.takes_key && !row.has_key);
+        assert_eq!(row.model_count, 3);
+        assert_eq!(row.methods.len(), 1);
+        assert!(row.base_url.is_none() && row.models.is_none());
+
+        // Off: its own status text, and the model count is the running agent's (none here).
+        let off = row_of(&registry(&d, false), &HashMap::new(), "ext-a");
+        assert_eq!(off.status_text, "Extension off");
+        assert_eq!(off.status, UiProviderStatus::ExtensionOff);
+        assert_eq!(off.model_count, 0);
+
+        // No key: nothing to enter, and the row names where it connects.
+        let open = row_of(
+            &registry(&decl("ext-b", false), true),
+            &HashMap::new(),
+            "ext-b",
+        );
+        assert_eq!(open.status_text, "No key needed");
+        assert!(!open.takes_key && open.methods.is_empty());
+        assert_eq!(open.origin_host, "key.example.test, api.example.test:8443");
+
+        // Built-ins keep their kind and have no extension.
+        let rows = ui_providers(&registry(&d, true), &HashMap::new());
+        assert!(rows
+            .iter()
+            .filter(|p| p.kind == "builtin")
+            .all(|p| p.extension_name.is_none()));
+        assert_eq!(rows.last().map(|p| p.id.as_str()), Some("ext-a"));
+    }
 }

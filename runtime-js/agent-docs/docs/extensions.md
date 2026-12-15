@@ -33,6 +33,7 @@ See [Examples Reference](#examples-reference) for working implementations.
 - [Extension Locations](#extension-locations)
 - [Available Imports](#available-imports)
   - [Tool parameter schemas](#tool-parameter-schemas)
+- [Declaring a model provider](#declaring-a-model-provider)
 - [Writing an Extension](#writing-an-extension)
 - [Events](#events)
 - [ExtensionContext](#extensioncontext)
@@ -105,12 +106,17 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@earendil-works/pi-durable` | `defineExtension`, `defineTool`, `section`, `hook`, `defineDoc`, `defineSignal`, `defineTask`, and the task tokens `ToolTask`, `GenerationTask` |
 | `@earendil-works/pi-durable/tools` | The upstream `read`, `write` and `edit` tools (and their factories) |
 | `@earendil-works/pi-schema` | JSON Schema builders for tool parameters (`obj`, `str`, `num`, `bool`, `arr`, `opt`, `oneOf`, ...) |
-| `@earendil-works/pi-ai` | Type-only: `import type { Model } from "@earendil-works/pi-ai"`. It is erased when the extension is compiled and there is no runtime import; use the models through `api.models` |
+| `@earendil-works/pi-ai` | The part of pi-ai's root a model provider needs: `envApiKeyAuth`, `createAssistantMessageEventStream`, `AssistantMessageEventStream`, `EventStream`, `lazyApi`, `lazyStream`, `ModelsError`, `calculateCost`, `clampThinkingLevel`, `getSupportedThinkingLevels`, `hasApi`, `modelsAreEqual`, `contentText`, `getSystemMessageText`, `parseStreamingJson`, `parseJsonWithRepair`, `repairJson`, `uuidv7`. Pi-ai's stores, `createModels` and faux provider are not in it, and types are erased as usual. Tools and hooks reach the models through `api.models`; this import is for [declaring a model provider](#declaring-a-model-provider) |
+| `@earendil-works/pi-ai/models` | pi-ai's own exports: `createProvider`, which builds the `Provider` a model-provider extension exports, `createModels` (tests build a `Models` with it) and the rest |
+| `@earendil-works/pi-ai/api/openai-completions.lazy` | `openAICompletionsApi()`: the stream implementation of OpenAI-compatible chat completions, for `createProvider`'s `api` |
+| `@earendil-works/pi-ai/api/openai-responses.lazy` | `openAIResponsesApi()`: the OpenAI Responses stream implementation |
+| `@earendil-works/pi-ai/api/anthropic-messages.lazy` | `anthropicMessagesApi()`: the Anthropic Messages stream implementation |
 | `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification; open a link in another app; read the calendars the user picks (`calendar`) |
 | `pidroid:html` | Convert an HTML page to plain text |
+| `pidroid:model` | `providerFetch(id)`: a `fetch` that tags each request as your declared model provider `id`, so the requests pi-ai does not make (attestation, model lists) reach the provider's declared origins; `providerKey(id)`: that provider's key placeholder while its key is stored |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
@@ -168,6 +174,132 @@ const parameters = obj({
   tags: opt(arr(str())),
 });
 ```
+
+## Declaring a model provider
+
+An extension can add a model provider: a service the user picks models from, beside the built-in ones. It declares the provider in `package.json` under `pidroid.providers`, keyed by the provider's id, and exports a pi-ai `Provider` with that id from its entry file.
+
+```json
+{
+  "name": "acme-models",
+  "version": "1.0.0",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "providers": {
+      "ext-acme": {
+        "name": "Acme",
+        "keyHint": "Create a key at acme.example/keys",
+        "key": { "origins": ["https://api.acme.example"], "header": "authorization", "prefix": "Bearer " },
+        "origins": [
+          { "origin": "https://api.acme.example" },
+          { "origin": "https://keys.acme.example", "methods": ["GET"] }
+        ]
+      }
+    }
+  }
+}
+```
+
+- The id starts with `ext-` and then has 1 to 32 characters of `a-z`, `0-9` and `-`. It is the provider's pi-ai id. An id that a built-in, a custom provider or another enabled extension declares is refused.
+- `name` (1 to 40 characters) is what the user sees; `keyHint` (at most 120) tells them where to get a key.
+- `origins` lists every origin the provider may reach, written canonically (`https://host[:port]`, lower case, no path, no trailing slash). Each entry may add `pathPrefix` (starts and ends with `/`), `methods` (upper-case HTTP methods) and `localNetwork: true`, which a plain `http` origin needs. Requests to any other origin are refused.
+- `key` is optional: leave it out for a provider that takes no key. Otherwise `origins` are the origins (each one also in the provider's `origins`) that may receive the key, and `header` and `prefix` are one of `authorization` with `Bearer `, `x-api-key` with an empty prefix, or `x-goog-api-key` with an empty prefix.
+
+Any other field is refused, naming it.
+
+The entry file exports the provider, built with pi-ai's `createProvider` (the pi-ai README's "Custom Providers" section is the reference):
+
+```typescript
+import { defineExtension } from "@earendil-works/pi-durable";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { createProvider } from "@earendil-works/pi-ai/models";
+import type { Model } from "@earendil-works/pi-ai/models";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { providerFetch, providerKey } from "pidroid:model";
+
+export const Acme = defineExtension({ name: "acme-models", tools: [] });
+
+const plain = providerFetch("ext-acme");
+
+export const acme = {
+  ...createProvider({
+    id: "ext-acme",
+    name: "Acme",
+    baseUrl: "https://api.acme.example/v1",
+    auth: { apiKey: envApiKeyAuth("Acme", ["ACME_API_KEY"]) },
+    models: [],
+    api: openAICompletionsApi(),
+    fetchModels: async ({ signal }) => {
+      // With the key stored, a request to the key's origin carries its placeholder, as egress requires.
+      const key = providerKey("ext-acme");
+      const headers = key === undefined ? {} : { authorization: `Bearer ${key}` };
+      const response = await plain("https://api.acme.example/v1/models", { headers, signal });
+      if (!response.ok) throw new Error(`Acme model list: HTTP ${response.status}`);
+      const body = (await response.json()) as { data: { id: string }[] };
+      return body.data.map((m): Model<"openai-completions"> => ({
+        id: m.id,
+        name: m.id,
+        api: "openai-completions",
+        provider: "ext-acme",
+        baseUrl: "https://api.acme.example/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+      }));
+    },
+  }),
+  // `createProvider` takes no `refreshModelsAuth`: set it on the provider it returns.
+  refreshModelsAuth: "configured",
+};
+```
+
+A provider that takes no key (no `key` in the manifest) cannot use `envApiKeyAuth`, which resolves nothing until the user stores a key, and pi-ai's OpenAI-compatible API refuses a request without an API key or an `Authorization` header. Resolve a fixed non-secret key and drop the header, and tag every model as your provider so egress attributes its requests to it:
+
+```typescript
+const id = "ext-free";
+
+export const free = {
+  ...createProvider({
+    id,
+    name: "Free",
+    baseUrl: "https://free.example/v1",
+    auth: {
+      apiKey: {
+        name: "Free",
+        resolve: async () => ({ auth: { apiKey: "keyless", headers: { Authorization: null } } }),
+      },
+    },
+    models: [
+      {
+        id: "small",
+        name: "Small",
+        api: "openai-completions",
+        provider: id,
+        baseUrl: "https://free.example/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 32768,
+        maxTokens: 4096,
+        headers: { "x-pidroid-provider": id },
+      },
+    ],
+    api: openAICompletionsApi(),
+  }),
+  // The provider is usable without a key, so its list (if it has `fetchModels`) is fetched without waiting for one.
+  refreshModelsAuth: "configured",
+};
+```
+
+pi-ai sends a model's `headers` on every request of that model. (`providerFetch(id)` passed as `options.fetch` to the API's `stream` and `streamSimple` tags requests too.)
+
+- Every provider the manifest declares must be exported from an entry file, once, and no other provider may be exported: the install is refused otherwise. PiDroid collects every exported `Provider` of the entry, including the default export.
+- PiDroid registers a provider only while it is listed for the extension (enabled); until then its models do not appear.
+- Keys are only placeholders in the extension's code. `envApiKeyAuth` resolves a placeholder only once the user has stored a key (until then the provider has no auth and its requests fail with `No API key`). PiDroid swaps the placeholder for the real key on the way out, and only toward the `key.origins`. The extension never sees the key and cannot read another provider's.
+- `providerFetch(id)` from `pidroid:model` is a `fetch` that tags each request as your declared provider `id` (it throws unless the id starts with `ext-`). Use it for the requests pi-ai does not make, such as an attestation or a public model list: egress confines a tagged request to the provider's declared `origins` and sends a key only where `key.origins` allows. Once the user stores the key, egress refuses a request that names the provider by its tag alone on an origin in `key.origins` (so nothing else can talk to that origin as your provider without its key): there, put `providerKey(id)` in the key's header as the example does. `providerKey(id)` is the placeholder `pidroid-secret:provider-<id>` while the key is stored and your extension declares `id`, else `undefined`; egress swaps in the real key. On a declared origin outside `key.origins` the tag alone is enough. PiDroid does not tag the global `fetch`; a provider opts in by using this one. To send a stream's requests through your own fetch, pass it as `options.fetch` to the API's `stream` and `streamSimple`.
+- A provider with a fixed model list puts the models in `models`. For a list the service publishes, set `fetchModels`: PiDroid fetches the list when the provider registers and again whenever the stored key changes, and pi-ai runs it only once the provider's auth resolves, so a keyed provider's list is fetched once a key is stored. `refreshModelsAuth: "configured"` (set on the returned provider as above) fetches it without passing the credential, for a list that is public; the default, `"credential"`, passes the credential and needs one. If a refresh throws, pi-ai keeps the previous list.
 
 ## Writing an Extension
 
@@ -478,7 +610,6 @@ What a test can import:
 | Package | Exports |
 |---|---|
 | `vitest` | `describe(name, fn)`, `it(name, fn, timeoutMs?)`, `test` (the same as `it`), `beforeEach(fn)`, `afterEach(fn)`, `expect`, `vi` (`vi.fn(impl?)`, with `.mock.calls`, `mockImplementation`, `mockResolvedValue`, `mockRejectedValue`, `mockReset`) |
-| `@earendil-works/pi-ai/models` | pi-ai's own exports: `createModels` and the rest |
 | `@earendil-works/pi-ai/providers/faux` | pi-ai's faux provider: `fauxProvider`, `fauxAssistantMessage`, `fauxText`, `fauxToolCall`, ... (pi-ai README, "Faux Provider for Tests") |
 | The [Available Imports](#available-imports) | As for the extension; `pidroid:*` are mocks (below) |
 | The extension's own files | Relative imports, sharing one instance with the test |

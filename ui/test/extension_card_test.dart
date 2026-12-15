@@ -159,6 +159,42 @@ void main() {
     );
   });
 
+  testWidgets('card_draws_provider_section', (tester) async {
+    await pumpCard(
+      tester,
+      updateProposal(
+        providers: const [
+          UiProviderCard(
+            change: 'added',
+            lines: [
+              'Adds a model provider: Tinfoil',
+              'Changed from 1.0.0',
+              'Your key for it is sent only to inference.tinfoil.sh.',
+              'It can reach without asking: inference.tinfoil.sh, '
+                  'kdsintf.amd.com (GET).',
+            ],
+          ),
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(inCard(find.text('Model providers')), findsOneWidget);
+    for (final line in [
+      'Adds a model provider: Tinfoil',
+      'Changed from 1.0.0',
+      'Your key for it is sent only to inference.tinfoil.sh.',
+      'It can reach without asking: inference.tinfoil.sh, '
+          'kdsintf.amd.com (GET).',
+    ]) {
+      expect(inCard(find.text(line)), findsOneWidget);
+    }
+  });
+
+  testWidgets('no_providers_no_section', (tester) async {
+    await pumpCard(tester, updateProposal(), FakeGateway());
+    expect(inCard(find.text('Model providers')), findsNothing);
+  });
+
   testWidgets('install_title', (tester) async {
     final p = updateProposal();
     await pumpCard(
@@ -170,6 +206,7 @@ void main() {
         description: null,
         digest12: p.digest12,
         capabilities: const [],
+        providers: const [],
         files: p.files,
         diff: p.diff,
         diffTruncated: 0,

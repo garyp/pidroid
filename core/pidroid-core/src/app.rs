@@ -408,7 +408,8 @@ pub enum UnavailableReason {
     /// Check 2: the provider is not usable (a built-in without a key; a custom provider whose
     /// key or models are missing).
     NoKey,
-    /// Check 1: the provider is no shipped built-in and no saved custom provider.
+    /// Check 1: the provider is no shipped built-in, no saved custom provider and no extension
+    /// provider whose extension is on.
     ProviderRemoved,
     /// Check 2: the provider's sign-in expired (its refresh was refused).
     SignInExpired,
@@ -2049,9 +2050,12 @@ impl App {
         };
         // An MCP server shares no origin with a model provider.
         let providers = crate::providers::custom::CustomStore::open(&self.config_dir())?;
-        let taken =
-            crate::providers::registry::Registry::new(providers.providers().to_vec(), vec![])
-                .provider_origins();
+        let taken = crate::providers::registry::Registry::new(
+            providers.providers().to_vec(),
+            keys.ext_providers(),
+            vec![],
+        )
+        .provider_origins();
         let prepared = store.prepare(server, original_name.as_deref(), &taken)?;
         let effect = prepared.effect;
         let saved = prepared.server.clone();
@@ -2602,6 +2606,7 @@ pub(crate) enum McpKeys<'a> {
         secrets: SecretStore,
         grants: GrantAdmin,
         policy: Arc<PolicyStore>,
+        dir: Arc<DataDir>,
     },
 }
 
@@ -2619,7 +2624,22 @@ impl<'a> McpKeys<'a> {
             secrets,
             grants,
             policy,
+            dir,
         })
+    }
+
+    /// The model providers extensions declare ([`current_ext_providers`]): the running agent's
+    /// extension store, or, with no agent, the data directory's own, read without the sweep a
+    /// boot makes.
+    pub(crate) fn ext_providers(&self) -> Vec<crate::providers::extension::ExtProvider> {
+        match self {
+            Self::Agent(a) => crate::providers::extension::current_ext_providers(a.extensions()),
+            Self::Offline { dir, policy, .. } => {
+                crate::providers::extension::current_ext_providers(
+                    &crate::ext::ExtensionStore::unswept(dir.clone(), policy.clone()),
+                )
+            }
+        }
     }
 
     /// The policy store of the agent in the slot, or the data directory's own while none runs

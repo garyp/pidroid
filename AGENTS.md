@@ -91,6 +91,7 @@
 ## Git (owner, 2026-12-14)
 
 - To bring a PR branch up to date with main, rebase it onto main; don't merge main into it.
+- Open a PR when its work is ready for review, not as a draft while it is in progress (owner, 2026-12-14).
 
 ## Models and environment (owner, recorded 2026-12-14)
 
@@ -126,6 +127,9 @@
   `scripts/tk ls --status=in_progress`.
 - Use the `tickets` skill (`.agents/skills/tickets/SKILL.md`) for the CLI and the conventions before you create,
   change or close tickets.
+- Search the existing tickets before creating one, especially for a bug or a failing test: reuse (and add a note to)
+  the ticket already filed rather than filing a duplicate. Search main's tickets too (`git fetch` first), since another
+  branch may have filed it (owner, 2026-12-15).
 
 ## Epics (owner, 2026-12-14)
 

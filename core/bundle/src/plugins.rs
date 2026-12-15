@@ -247,6 +247,44 @@ impl Plugin for UnusedPrelude {
     }
 }
 
+/// `browserBuilds`: an import of a listed package, or a relative import of one of its files, resolves to the file
+/// the package's browser build uses in its place ([`BuildConfig::browser_builds`]). It is for packages whose Node
+/// build imports Node-only modules the runtime does not have.
+#[derive(Debug)]
+pub struct BrowserBuilds {
+    pub config: Arc<BuildConfig>,
+}
+
+impl Plugin for BrowserBuilds {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("browser-builds")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId
+    }
+
+    async fn resolve_id(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        let map = &self.config.browser_builds;
+        if map.is_empty() {
+            return Ok(None);
+        }
+        let to = if args.specifier.starts_with('.') {
+            let Some(importer) = args.importer.and_then(rel) else {
+                return Ok(None);
+            };
+            join_relative(importer, args.specifier).and_then(|t| map.get(&t))
+        } else {
+            map.get(args.specifier)
+        };
+        Ok(to.map(|to| HookResolveIdOutput::from_id(format!("{ROOT}/{to}"))))
+    }
+}
+
 /// `checkPublicImports`: the module graph of a public built-in may import only the import map (`allowed`) and
 /// files under its own directory; anything else is recorded in `bad` (and left external so the build goes on to
 /// list every one).

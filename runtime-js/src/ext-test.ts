@@ -6,13 +6,13 @@
 // Upstream: vitest needs Node, so this is a vitest-shaped subset (owner answer 2): `describe`, `it`/`test` with an
 // optional `timeoutMs` (default 5,000 ms, vitest 5.1.2's `testTimeout`), `beforeEach`, `afterEach`, `expect`, `vi.fn`,
 // and full names joined with " > " (vitest's `ancestorSeparator`). `{ describe, it, expect }` is also pi-durable's
-// `StorageConformanceRunner` (`dist/testing/runner.d.ts`). The pi-ai specs are the packages' own `./models` and
-// `./providers/faux` (pi-ai README "Faux Provider for Tests").
-import * as piAiModels from "@earendil-works/pi-ai/models";
+// `StorageConformanceRunner` (`dist/testing/runner.d.ts`). The pi-ai test spec is the package's own
+// `./providers/faux` (pi-ai README "Faux Provider for Tests"); `./models` is in the import map for every extension.
 import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
 import { bind as bindDevice, DeviceError } from "./pidroid/device.ts";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
+import { bind as bindModel } from "./pidroid/model.ts";
 import { expect, vi } from "./expect.ts";
 
 /** A case's timeout when `it` is given none (vitest's `testTimeout`). */
@@ -72,7 +72,6 @@ export const vitest = Object.freeze({ describe, it, test: it, beforeEach, afterE
  */
 export const testModules: Record<string, object> = Object.freeze({
   vitest,
-  "@earendil-works/pi-ai/models": piAiModels,
   "@earendil-works/pi-ai/providers/faux": piAiFaux,
 });
 
@@ -106,10 +105,10 @@ function mockDeviceOp(
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html). A device op settles as `DEVICE_MOCK_RESULTS` says
+ * `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html); `pidroid:model`'s `providerFetch` is a spy over the real tagging fetch and its `providerKey` returns `undefined` (no key stored). A device op settles as `DEVICE_MOCK_RESULTS` says
  * and keeps its real `request`, `schema`, `toolSchema` and `listPointer`; a source of several ops (`calendar`) is an object of them.
  */
-export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
+export function pidroidMock(module: "surface" | "device" | "html" | "model", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -132,6 +131,12 @@ export function pidroidMock(module: "surface" | "device" | "html", ext: string):
       break;
     case "html":
       mock = mockAll(bindHtml(ext), ext, () => ({ text: "", cut: false }));
+      break;
+    case "model":
+      {
+        const real = bindModel(ext);
+        mock = { ext, providerFetch: vi.fn((...a: unknown[]) => real.providerFetch(...(a as [string]))), providerKey: vi.fn(() => undefined) };
+      }
       break;
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);

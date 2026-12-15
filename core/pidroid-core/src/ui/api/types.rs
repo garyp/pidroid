@@ -449,6 +449,8 @@ pub struct UiSourceProposal {
     pub smoke: Vec<UiSmokeStep>,
     /// Always true: an installed change applies when the agent is idle.
     pub applies_when_idle: bool,
+    /// The built-in model providers the change adds, changes or drops.
+    pub providers: Vec<UiProviderCard>,
     /// The first 12 characters of the commit of the build this change is made on (the APK's).
     pub from_commit: String,
 }
@@ -541,6 +543,8 @@ pub struct UiExtensionProposal {
     pub digest12: String,
     /// Per tool: each capability declaration and how it changed from `previous`.
     pub capabilities: Vec<UiCapabilityChange>,
+    /// The model providers it declares (and those it drops), in id order.
+    pub providers: Vec<UiProviderCard>,
     /// The snapshot's files, in path order.
     pub files: Vec<UiExtensionFile>,
     /// A unified diff against `previous`'s files (or of the new files, whole), capped.
@@ -577,6 +581,17 @@ pub struct UiCapabilityChange {
     pub request: String,
     /// `added`, `removed` or `same`.
     pub change: String,
+}
+
+/// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
+/// them as untrusted plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiProviderCard {
+    /// `added`, `removed` or `same`.
+    pub change: String,
+    /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
+    /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
+    pub lines: Vec<String>,
 }
 
 /// One file of a proposed extension.
@@ -719,9 +734,11 @@ pub struct UiBudget {
 pub struct UiModel {
     /// A usable provider's id.
     pub provider: String,
-    /// The provider's display name (trusted Rust text).
+    /// The provider's display name: Rust text for a built-in, the saved or extension-declared
+    /// name otherwise (see `provider_badge`).
     pub provider_name: String,
-    /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+    /// `Custom` for a custom provider, `Extension` for an extension's (Copy, Picker; Rust text),
+    /// else `None`.
     pub provider_badge: Option<String>,
     pub id: String,
     pub name: String,
@@ -758,6 +775,8 @@ pub enum UiProviderStatus {
     NoModels,
     SignedIn,
     Expired,
+    /// The extension that declares the provider is off: its row stays so the key can be removed.
+    ExtensionOff,
 }
 
 impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
@@ -771,6 +790,7 @@ impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
             S::NoModels => Self::NoModels,
             S::SignedIn => Self::SignedIn,
             S::Expired => Self::Expired,
+            S::ExtensionOff => Self::ExtensionOff,
         }
     }
 }
@@ -798,7 +818,7 @@ pub struct UiProvider {
     /// The pi-ai id (`custom-<name>` for a custom provider).
     pub id: String,
     pub name: String,
-    /// `"builtin"` or `"custom"`.
+    /// `"builtin"`, `"custom"` or `"extension"`.
     pub kind: String,
     pub status: UiProviderStatus,
     /// The status as Settings shows it (Copy, "Provider statuses").
@@ -808,7 +828,8 @@ pub struct UiProvider {
     pub active_method: Option<String>,
     /// Who signed in (a later phase); `None` in 2g.
     pub account_label: Option<String>,
-    /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
+    /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
+    /// extension provider's declared hint).
     pub key_hint: Option<String>,
     /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
     /// <name> API key.` Built-ins only.
@@ -819,13 +840,18 @@ pub struct UiProvider {
     pub has_key: bool,
     /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
     pub takes_key: bool,
-    /// A custom provider's model count; a built-in's is its models in the running agent's list
-    /// (0 while stopped).
+    /// A custom provider's model count; a built-in's or an extension provider's is its models in
+    /// the running agent's list (0 while stopped).
     pub model_count: u32,
     /// Custom providers only.
     pub base_url: Option<String>,
     pub local_network: Option<bool>,
     pub models: Option<Vec<UiCustomModel>>,
+    /// The extension that declares the provider (`kind` `"extension"` only: a built-in
+    /// extension's or an installed one's name). With [`UiProvider::name`] and
+    /// [`UiProvider::key_hint`] it is the extension's text, Rust-checked but untrusted:
+    /// show it in an agent frame.
+    pub extension_name: Option<String>,
 }
 
 /// A custom provider's model (`providers.json`).

@@ -17,7 +17,8 @@ use rolldown_resolver::Resolver;
 
 use crate::config::BuildConfig;
 use crate::plugins::{
-    join_relative, ErrorSink, NodeShims, PidroidModules, PublicImports, UnusedPrelude,
+    join_relative, BrowserBuilds, ErrorSink, NodeShims, PidroidModules, PublicImports,
+    UnusedPrelude,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
 use crate::{BuildError, BuildOutput, ChunkReport, Tree};
@@ -327,6 +328,9 @@ fn node_bundle(
         roots: vec![BUILTINS_ROOT.to_string()],
         errors: sink.clone(),
     }));
+    plugins.push(BrowserBuilds::new_shared(BrowserBuilds {
+        config: config.clone(),
+    }));
     let opts = BundlerOptions {
         input: Some(vec![InputItem {
             name: Some("out".into()),
@@ -417,6 +421,9 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
             config: config.clone(),
             roots: vec![BUILTINS_ROOT.to_string()],
             errors: sink.clone(),
+        }),
+        BrowserBuilds::new_shared(BrowserBuilds {
+            config: config.clone(),
         }),
         NodeShims::new_shared(NodeShims {
             config: config.clone(),
@@ -563,6 +570,9 @@ pub fn build_agent_module(
             config: config.clone(),
             roots: vec![BUILTINS_ROOT.to_string()],
             errors: sink.clone(),
+        }),
+        BrowserBuilds::new_shared(BrowserBuilds {
+            config: config.clone(),
         }),
         NodeShims::new_shared(NodeShims {
             config: config.clone(),

@@ -16,7 +16,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["engine"]
 # QuickJS, the shims, and the runtimes that run them (`QuickJsFactory`, `QuickJsSandbox`).
-engine = ["dep:rquickjs", "dep:sha2", "dep:sha1", "dep:flate2", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc"]
+engine = ["dep:rquickjs", "dep:sha2", "dep:sha1", "dep:flate2", "dep:url", "dep:form_urlencoded", "dep:getrandom", "dep:libc", "dep:ring"]
 # Debug and test builds only: the probes pidroid-core's test hooks load and the source-serving
 # `AgentChunks`. They are the engine's to run, so it turns the engine on.
 test-hooks = ["engine"]
@@ -51,6 +51,8 @@ rustix = { workspace = true }
 sha2 = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
+# `crypto.subtle` (shims/webcrypto.rs).
+ring = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 form_urlencoded = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }

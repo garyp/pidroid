@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::ext::ExtProviderDecl;
 use crate::ui::api::types::UiToolView;
 
 /// The refusal for an edit that changes an A2UI catalog: the app draws those components, so only a new APK can.
@@ -88,6 +89,9 @@ pub struct Derived {
     pub api_stamp: String,
     /// `{"<ext>@<ver>": {"<tool>": view}}`, each view checked.
     pub tool_views: Value,
+    /// Each built-in's `pidroid.providers`, by built-in name, checked as an installed extension's are.
+    /// A built-in that declares none has no entry.
+    pub providers: BTreeMap<String, Vec<ExtProviderDecl>>,
     pub skills: Vec<SkillFiles>,
 }
 
@@ -301,6 +305,18 @@ impl Derived {
             }
         }
 
+        // The providers: each built-in's declarations, checked as an installed extension's are.
+        let Value::Object(by_ext) = &stat.providers else {
+            return Err(invalid("the built-in providers are not an object".into()));
+        };
+        let mut providers = BTreeMap::new();
+        for (key, decls) in by_ext {
+            let decls = crate::ext::parse_providers(decls)
+                .map_err(|e| invalid(format!("built-in {key}: {e}")))?;
+            let name = key.rsplit_once('@').map_or(key.as_str(), |(n, _)| n);
+            providers.insert(name.to_owned(), decls);
+        }
+
         // The skills.
         if js.skills.len() > MAX_SKILLS {
             return Err(invalid(format!(
@@ -357,6 +373,7 @@ impl Derived {
             import_map,
             api_stamp,
             tool_views: stat.tool_views,
+            providers,
             skills: js.skills,
         })
     }
@@ -452,6 +469,7 @@ pub(crate) mod fixtures {
             tool_views: serde_json::json!({
                 "alpha@1.0.0": { "look": { "displayName": "Look", "icon": "search", "summary": "{args.q}" } }
             }),
+            providers: serde_json::json!({}),
             versions: vec!["@x/y@1.2.3".into()],
         }
     }
@@ -568,6 +586,38 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("components"));
+    }
+
+    #[test]
+    fn builtin_providers_derived() {
+        assert!(Derived::compute(js(), stat()).unwrap().providers.is_empty());
+        let mut s = stat();
+        s.providers = json!({
+            "alpha@1.0.0": { "ext-alpha": {
+                "name": "Alpha",
+                "key": { "origins": ["https://api.alpha.example"], "header": "x-api-key", "prefix": "" },
+                "origins": [{ "origin": "https://api.alpha.example" }]
+            } }
+        });
+        let d = Derived::compute(js(), s).unwrap();
+        assert_eq!(d.providers.keys().collect::<Vec<_>>(), ["alpha"]);
+        let p = &d.providers["alpha"];
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].id, "ext-alpha");
+        assert_eq!(p[0].routes()[0].origin, "https://api.alpha.example");
+    }
+
+    #[test]
+    fn builtin_provider_error_names_builtin() {
+        let mut s = stat();
+        s.providers = json!({
+            "alpha@1.0.0": { "tinfoil": { "name": "Alpha", "origins": [{ "origin": "https://a.example" }] } }
+        });
+        let e = Derived::compute(js(), s).unwrap_err().to_string();
+        assert!(
+            e.contains("built-in alpha@1.0.0") && e.contains("pidroid.providers.tinfoil"),
+            "{e}"
+        );
     }
 
     #[test]

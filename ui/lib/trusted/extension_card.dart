@@ -116,6 +116,9 @@ class _ExtensionCardState extends State<ExtensionCard>
       for (final c in p.capabilities) [c.tool, c.request, c.change],
     ],
     [
+      for (final m in p.providers) [m.change, ...m.lines],
+    ],
+    [
       for (final f in p.files) [f.path, f.bytes.toString()],
     ],
     p.diff,
@@ -223,6 +226,29 @@ class _ExtensionCardState extends State<ExtensionCard>
                       '${_marker(c.change)} ${c.tool}: ${c.request}',
                       style: body,
                     ),
+                  if (p.providers.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text('Model providers', style: label),
+                    const SizedBox(height: 4),
+                    // Rust wrote the lines; the names and hosts in them are the extension's,
+                    // cleaned: plain text in the card's body style.
+                    Column(
+                      key: const ValueKey('extension-providers'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final m in p.providers) ...[
+                          for (final (i, line) in m.lines.indexed)
+                            Text(
+                              line,
+                              style: i == 0
+                                  ? body?.copyWith(fontWeight: FontWeight.w600)
+                                  : body,
+                            ),
+                          const SizedBox(height: 6),
+                        ],
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Text('Files: ${p.files.length}', style: body),
                   const SizedBox(height: 12),

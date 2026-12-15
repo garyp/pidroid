@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/custom_provider_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
@@ -37,6 +38,7 @@ UiProvider _withStatus(UiProvider p, UiProviderStatus status, String text) =>
       baseUrl: p.baseUrl,
       localNetwork: p.localNetwork,
       models: p.models,
+      extensionName: p.extensionName,
     );
 
 Future<void> _openAlpha(
@@ -57,6 +59,72 @@ Future<void> _openAlpha(
 }
 
 void main() {
+  testWidgets('extension_remove_dialog_does_not_use_its_name', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider(
+          'ext-x',
+          'Evil Name',
+          'extension',
+          extension: 'example-ext',
+          hasKey: true,
+        ),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
+    await tester.tap(find.text('Evil Name'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove key'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('Evil Name'),
+      ),
+      findsNothing,
+    );
+    expect(find.textContaining("Remove this provider's key?"), findsOneWidget);
+  });
+
+  testWidgets('extension_rows_name_the_extension', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider('prov-a', 'Alpha AI', 'builtin'),
+        fakeProvider(
+          'ext-x',
+          'Example',
+          'extension',
+          extension: 'example-ext',
+          keyHint: 'example.test/keys',
+          modelCount: 2,
+        ),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
+    expect(find.text('From extensions'), findsOneWidget);
+    expect(find.text('From extension example-ext'), findsOneWidget);
+    expect(find.text('2 models · Key needed'), findsOneWidget);
+    // The extension's text is drawn inside the agent frame.
+    for (final text in ['Example', 'From extension example-ext']) {
+      expect(
+        find.ancestor(
+          of: find.text(text),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsOneWidget,
+      );
+    }
+    // The row opens a page that saves and removes the key.
+    await tester.tap(find.text('Example'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BuiltinProviderPage), findsOneWidget);
+    expect(find.text('Key: example.test/keys'), findsOneWidget);
+    expect(find.text('2 models from the extension'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'test-key');
+    await tester.tap(find.text('Save key'));
+    await tester.pumpAndSettle();
+    expect(gateway.providerRows.last.hasKey, isTrue);
+  });
+
   testWidgets('lists_builtins_then_customs', (tester) async {
     final gateway = FakeGateway()
       ..providerRows = [

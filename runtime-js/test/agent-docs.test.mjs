@@ -43,6 +43,26 @@ test("extensions_doc_matches_the_loader", () => {
   assert.ok(!/provisional/i.test(doc));
 });
 
+// The "Declaring a model provider" section names exactly the manifest fields Rust's parser accepts, and the example
+// manifest it shows is made of them.
+test("extensions_doc_declares_model_providers", () => {
+  const rust = fs.readFileSync("../core/pidroid-core/src/ext/providers.rs", "utf8");
+  const allowed = [...rust.matchAll(/&\[("[A-Za-z]+"(?:,\s*"[A-Za-z]+")*)\]/g)].map(x => x[1].match(/[A-Za-z]+/g));
+  const top = allowed.find(f => f.includes("keyHint"));
+  const origin = allowed.find(f => f.includes("pathPrefix"));
+  assert.ok(top && origin, "the parser's field lists");
+  const text = section("Declaring a model provider");
+  for (const field of [...top, ...origin]) assert.ok(text.includes(`\`${field}`) || text.includes(`"${field}"`), field);
+  const json = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(text)[1]);
+  const [decl] = Object.values(json.pidroid.providers);
+  for (const k of Object.keys(decl)) assert.ok(top.includes(k), k);
+  for (const o of decl.origins) for (const k of Object.keys(o)) assert.ok(origin.includes(k), k);
+  assert.ok(Object.keys(json.pidroid.providers)[0].startsWith("ext-"));
+  for (const spec of ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/api/openai-completions.lazy", "pidroid:model"]) {
+    assert.ok(text.includes(spec), spec);
+  }
+});
+
 // Plan 2c Task 10: the codemode page describes PiDroid's codemode, not upstream's pi process. It keeps upstream's
 // Models section (Task 5m: `models: true`) and says what PiDroid changes: the card, the limits, UTC.
 test("codemode_doc_matches_pidroid", () => {

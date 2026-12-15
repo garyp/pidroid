@@ -8,7 +8,7 @@ import '../../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `is_terminal`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -1010,6 +1010,9 @@ class UiExtensionProposal {
   /// Per tool: each capability declaration and how it changed from `previous`.
   final List<UiCapabilityChange> capabilities;
 
+  /// The model providers it declares (and those it drops), in id order.
+  final List<UiProviderCard> providers;
+
   /// The snapshot's files, in path order.
   final List<UiExtensionFile> files;
 
@@ -1038,6 +1041,7 @@ class UiExtensionProposal {
     this.description,
     required this.digest12,
     required this.capabilities,
+    required this.providers,
     required this.files,
     required this.diff,
     required this.diffTruncated,
@@ -1055,6 +1059,7 @@ class UiExtensionProposal {
       description.hashCode ^
       digest12.hashCode ^
       capabilities.hashCode ^
+      providers.hashCode ^
       files.hashCode ^
       diff.hashCode ^
       diffTruncated.hashCode ^
@@ -1074,6 +1079,7 @@ class UiExtensionProposal {
           description == other.description &&
           digest12 == other.digest12 &&
           capabilities == other.capabilities &&
+          providers == other.providers &&
           files == other.files &&
           diff == other.diff &&
           diffTruncated == other.diffTruncated &&
@@ -1957,10 +1963,12 @@ class UiModel {
   /// A usable provider's id.
   final String provider;
 
-  /// The provider's display name (trusted Rust text).
+  /// The provider's display name: Rust text for a built-in, the saved or extension-declared
+  /// name otherwise (see `provider_badge`).
   final String providerName;
 
-  /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+  /// `Custom` for a custom provider, `Extension` for an extension's (Copy, Picker; Rust text),
+  /// else `None`.
   final String? providerBadge;
   final String id;
   final String name;
@@ -2238,7 +2246,7 @@ class UiProvider {
   final String id;
   final String name;
 
-  /// `"builtin"` or `"custom"`.
+  /// `"builtin"`, `"custom"` or `"extension"`.
   final String kind;
   final UiProviderStatus status;
 
@@ -2252,7 +2260,8 @@ class UiProvider {
   /// Who signed in (a later phase); `None` in 2g.
   final String? accountLabel;
 
-  /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
+  /// Where to get a key (built-ins with one, `scripts/builtin-overrides.json`, C23; an
+  /// extension provider's declared hint).
   final String? keyHint;
 
   /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
@@ -2268,14 +2277,20 @@ class UiProvider {
   /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
   final bool takesKey;
 
-  /// A custom provider's model count; a built-in's is its models in the running agent's list
-  /// (0 while stopped).
+  /// A custom provider's model count; a built-in's or an extension provider's is its models in
+  /// the running agent's list (0 while stopped).
   final int modelCount;
 
   /// Custom providers only.
   final String? baseUrl;
   final bool? localNetwork;
   final List<UiCustomModel>? models;
+
+  /// The extension that declares the provider (`kind` `"extension"` only: a built-in
+  /// extension's or an installed one's name). With [`UiProvider::name`] and
+  /// [`UiProvider::key_hint`] it is the extension's text, Rust-checked but untrusted:
+  /// show it in an agent frame.
+  final String? extensionName;
 
   const UiProvider({
     required this.id,
@@ -2295,6 +2310,7 @@ class UiProvider {
     this.baseUrl,
     this.localNetwork,
     this.models,
+    this.extensionName,
   });
 
   @override
@@ -2315,7 +2331,8 @@ class UiProvider {
       modelCount.hashCode ^
       baseUrl.hashCode ^
       localNetwork.hashCode ^
-      models.hashCode;
+      models.hashCode ^
+      extensionName.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2338,7 +2355,32 @@ class UiProvider {
           modelCount == other.modelCount &&
           baseUrl == other.baseUrl &&
           localNetwork == other.localNetwork &&
-          models == other.models;
+          models == other.models &&
+          extensionName == other.extensionName;
+}
+
+/// One model provider on an install card: Rust wrote every line (names and hosts cleaned); show
+/// them as untrusted plain text.
+class UiProviderCard {
+  /// `added`, `removed` or `same`.
+  final String change;
+
+  /// The card's text for it, one line each: the heading (`Adds a model provider: <name>`), then
+  /// `Changed from <previous>` for a changed declaration, the key line and the reach line.
+  final List<String> lines;
+
+  const UiProviderCard({required this.change, required this.lines});
+
+  @override
+  int get hashCode => change.hashCode ^ lines.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiProviderCard &&
+          runtimeType == other.runtimeType &&
+          change == other.change &&
+          lines == other.lines;
 }
 
 /// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
@@ -2351,6 +2393,9 @@ enum UiProviderStatus {
   noModels,
   signedIn,
   expired,
+
+  /// The extension that declares the provider is off: its row stays so the key can be removed.
+  extensionOff,
 }
 
 /// What an "Allow" on an approval card covers.
@@ -2965,6 +3010,9 @@ class UiSourceProposal {
   /// Always true: an installed change applies when the agent is idle.
   final bool appliesWhenIdle;
 
+  /// The built-in model providers the change adds, changes or drops.
+  final List<UiProviderCard> providers;
+
   /// The first 12 characters of the commit of the build this change is made on (the APK's).
   final String fromCommit;
 
@@ -2977,6 +3025,7 @@ class UiSourceProposal {
     required this.buildOk,
     required this.smoke,
     required this.appliesWhenIdle,
+    required this.providers,
     required this.fromCommit,
   });
 
@@ -2990,6 +3039,7 @@ class UiSourceProposal {
       buildOk.hashCode ^
       smoke.hashCode ^
       appliesWhenIdle.hashCode ^
+      providers.hashCode ^
       fromCommit.hashCode;
 
   @override
@@ -3005,6 +3055,7 @@ class UiSourceProposal {
           buildOk == other.buildOk &&
           smoke == other.smoke &&
           appliesWhenIdle == other.appliesWhenIdle &&
+          providers == other.providers &&
           fromCommit == other.fromCommit;
 }
 

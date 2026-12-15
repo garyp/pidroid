@@ -384,6 +384,18 @@ impl McpStore {
         self.servers.clone()
     }
 
+    /// The `(origin, "MCP server <name>")` of every server with a URL, as the model providers'
+    /// saves compare them.
+    pub fn origins(&self) -> Vec<(String, String)> {
+        self.servers
+            .iter()
+            .filter_map(|s| {
+                let origin = origin_of(&Url::parse(s.url.as_deref()?).ok()?)?;
+                Some((origin, format!("MCP server {}", s.name)))
+            })
+            .collect()
+    }
+
     /// Server `name`, if configured.
     pub fn get(&self, name: &str) -> Option<&McpServer> {
         self.servers.iter().find(|s| s.name == name)

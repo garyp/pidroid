@@ -308,6 +308,7 @@ UiExtensionProposal updateProposal({
   int diffTruncated = 0,
   List<UiExtensionSkill> skills = const [],
   List<String> skillNotes = const [],
+  List<UiProviderCard> providers = const [],
 }) => UiExtensionProposal(
   id: 'prop_1',
   name: 'greeter',
@@ -332,6 +333,7 @@ UiExtensionProposal updateProposal({
       change: 'removed',
     ),
   ],
+  providers: providers,
   files: const [
     UiExtensionFile(path: 'index.ts', bytes: 420),
     UiExtensionFile(path: 'package.json', bytes: 380),
@@ -394,6 +396,7 @@ UiSourceProposal sourceProposal({
   int truncated = 0,
   List<UiSourceFile>? files,
   List<UiSmokeStep>? smoke,
+  List<UiProviderCard> providers = const [],
 }) => UiSourceProposal(
   id: id,
   description: description,
@@ -435,5 +438,6 @@ UiSourceProposal sourceProposal({
         UiSmokeStep(name: 'tools', ok: true, detail: ''),
       ],
   appliesWhenIdle: true,
+  providers: providers,
   fromCommit: 'fedcba987654',
 );

@@ -199,3 +199,45 @@ fn public_builtin_importing_outside_the_map_fails() {
     );
     build_agent(&tree).expect("an installed extension's imports are allowed");
 }
+
+#[test]
+fn browser_builds_use_the_packages_browser_files() {
+    let pkg = r#"{
+        "name": "dual",
+        "type": "module",
+        "browser": { "./dist/index.js": "./dist/index.browser.js", "./dist/net.js": "./dist/net.browser.js" },
+        "exports": { ".": { "browser": "./dist/index.browser.js", "import": "./dist/index.js" } }
+    }"#;
+    let files = [
+        ("src/entry.ts", "export { kind } from \"dual\";\n"),
+        ("node_modules/dual/package.json", pkg),
+        (
+            "node_modules/dual/dist/index.js",
+            "export { net as kind } from \"./net.js\";\n",
+        ),
+        (
+            "node_modules/dual/dist/index.browser.js",
+            "export { net as kind } from \"./net.js\";\n",
+        ),
+        (
+            "node_modules/dual/dist/net.js",
+            "export const net = \"node build\";\n",
+        ),
+        (
+            "node_modules/dual/dist/net.browser.js",
+            "export const net = \"browser build\";\n",
+        ),
+    ];
+    // Listed: the bare import takes the browser entry, and a relative import a file the browser map replaces.
+    let out = build_agent(&fixture(&files, json!({ "browserBuilds": ["dual"] }))).expect("builds");
+    let text = all_output(&out);
+    assert!(text.contains("browser build"), "{text}");
+    assert!(!text.contains("node build"), "{text}");
+    assert!(out
+        .inputs
+        .iter()
+        .any(|p| p == "node_modules/dual/dist/index.browser.js"));
+    // Not listed: the package resolves as usual.
+    let out = build_agent(&fixture(&files, json!({}))).expect("builds");
+    assert!(all_output(&out).contains("node build"));
+}

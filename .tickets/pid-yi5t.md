@@ -1,7 +1,7 @@
 ---
 id: pid-yi5t
-status: open
-deps: [pid-2nfc, pid-0mux]
+status: closed
+deps: [pid-2nfc, pid-0mux, pid-zilz]
 links: []
 created: 2026-12-14T21:31:00Z
 type: feature

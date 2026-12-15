@@ -39,6 +39,7 @@ pub fn base_config() -> Value {
         "banned": [],
         "required": [],
         "noSideEffects": [],
+        "browserBuilds": [],
         "preludeMarker": "(function (bridge,"
     })
 }

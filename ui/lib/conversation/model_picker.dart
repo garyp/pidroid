@@ -88,7 +88,7 @@ class ChatStatsLine extends StatelessWidget {
   }
 }
 
-/// A small outlined label of trusted Rust text: a provider's name or its `Custom` badge.
+/// A small outlined label of Rust text: a provider's name or its `Custom` or `Extension` badge.
 class _Badge extends StatelessWidget {
   const _Badge(this.text);
 
@@ -340,7 +340,7 @@ typedef _Entry = ({UiModel model, bool header});
 
 /// The sheet (spec 2g, Settings and picker): title `Choose model`, a search field, the models
 /// grouped by provider in [Gateway.models] order, each group under its provider's name and
-/// `Custom` badge (Rust text), each row a [RadioListTile] (Flutter 3.50.1
+/// `Custom` or `Extension` badge (Rust text), each row a [RadioListTile] (Flutter 3.50.1
 /// `widgets/radio_group.dart`, `material/radio_list_tile.dart`) with the model's name and
 /// context window in an [AgentContentFrame]; then `Thinking` with a [ChoiceChip] per level of
 /// the selected model (`material/choice_chip.dart`).

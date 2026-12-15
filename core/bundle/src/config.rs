@@ -30,6 +30,9 @@ pub struct BuildConfig {
     pub no_side_effects: Vec<Regex>,
     /// Text that must be in no output.
     pub prelude_marker: String,
+    /// The `browser` builds of the packages `browserBuilds` names: a module's tree path, or a package's
+    /// name as a bare import, to the tree path of the file the package's browser build uses in its place.
+    pub browser_builds: BTreeMap<String, String>,
 }
 
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, BuildError> {
@@ -43,6 +46,50 @@ fn strings(v: &Value, key: &str) -> Result<Vec<String>, BuildError> {
                 .ok_or_else(|| bad(format!("`{key}` must be an array of strings")))
         })
         .collect()
+}
+
+/// Reads each package's `package.json` (top-level `node_modules` only): its `browser` file map, whose keys and
+/// values are paths relative to the package, and the `browser` condition of its `"."` export for the bare import.
+/// A package that is not in the tree is skipped: an on-device tree holds only the packages the agent uses.
+fn browser_builds(
+    tree: &Tree,
+    packages: &[String],
+) -> Result<BTreeMap<String, String>, BuildError> {
+    let mut out = BTreeMap::new();
+    for name in packages {
+        let dir = format!("node_modules/{name}");
+        let Some(bytes) = tree.files.get(&format!("{dir}/package.json")) else {
+            continue;
+        };
+        let pkg: Value = serde_json::from_slice(bytes)
+            .map_err(|e| bad(format!("browserBuilds: {dir}/package.json: {e}")))?;
+        let path = |p: &str| -> Result<String, BuildError> {
+            let p = p.strip_prefix("./").unwrap_or(p);
+            if p.is_empty() || p.split('/').any(|s| s == ".." || s.is_empty()) {
+                return Err(bad(format!("browserBuilds: {dir}: bad path {p:?}")));
+            }
+            Ok(format!("{dir}/{p}"))
+        };
+        let Some(map) = pkg.get("browser").and_then(Value::as_object) else {
+            return Err(bad(format!(
+                "browserBuilds: {dir}/package.json has no `browser` file map"
+            )));
+        };
+        for (from, to) in map {
+            let to = to
+                .as_str()
+                .ok_or_else(|| bad(format!("browserBuilds: {dir}: {from} must map to a path")))?;
+            out.insert(path(from)?, path(to)?);
+        }
+        let entry = pkg
+            .pointer("/exports/./browser")
+            .or_else(|| pkg.pointer("/exports/browser"))
+            .and_then(Value::as_str);
+        if let Some(entry) = entry {
+            out.insert(name.clone(), path(entry)?);
+        }
+    }
+    Ok(out)
 }
 
 fn bad(msg: String) -> BuildError {
@@ -110,6 +157,7 @@ impl BuildConfig {
                 .and_then(Value::as_str)
                 .ok_or_else(|| bad("`preludeMarker` must be a string".into()))?
                 .to_string(),
+            browser_builds: browser_builds(tree, &strings(&v, "browserBuilds")?)?,
         })
     }
 

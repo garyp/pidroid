@@ -7,12 +7,13 @@
 //! those (wrapping `queueMicrotask` so a throwing callback is reported instead of failing the
 //! job) and fills in the rest.
 //!
-//! `fetch` (with `Headers`, `Request`, `Response` and a minimal `ReadableStream`) runs over the
+//! `fetch` (with `Headers`, `Request`, `Response`, `Blob` and a small `ReadableStream`, `WritableStream` and `TransformStream`) runs over the
 //! `fetch_open` / `fetch_read` / `fetch_abort` host functions of `pidroid_core::egress::Egress`,
 //! which `globals.js` captures from `globalThis.__host` (installed before the shims). Without
 //! them `fetch` rejects with a `TypeError`. All egress policy lives in Rust.
 
 mod natives;
+mod webcrypto;
 
 use std::sync::Arc;
 

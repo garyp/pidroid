@@ -3671,6 +3671,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiProviderCard> dco_decode_list_ui_provider_card(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_provider_card).toList();
+  }
+
+  @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_secret).toList();
@@ -4183,8 +4189,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return UiExtensionProposal(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -4193,12 +4199,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       description: dco_decode_opt_String(arr[4]),
       digest12: dco_decode_String(arr[5]),
       capabilities: dco_decode_list_ui_capability_change(arr[6]),
-      files: dco_decode_list_ui_extension_file(arr[7]),
-      diff: dco_decode_String(arr[8]),
-      diffTruncated: dco_decode_i_64(arr[9]),
-      tests: dco_decode_String(arr[10]),
-      skills: dco_decode_list_ui_extension_skill(arr[11]),
-      skillNotes: dco_decode_list_String(arr[12]),
+      providers: dco_decode_list_ui_provider_card(arr[7]),
+      files: dco_decode_list_ui_extension_file(arr[8]),
+      diff: dco_decode_String(arr[9]),
+      diffTruncated: dco_decode_i_64(arr[10]),
+      tests: dco_decode_String(arr[11]),
+      skills: dco_decode_list_ui_extension_skill(arr[12]),
+      skillNotes: dco_decode_list_String(arr[13]),
     );
   }
 
@@ -4583,8 +4590,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiProvider dco_decode_ui_provider(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return UiProvider(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -4603,6 +4610,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       baseUrl: dco_decode_opt_String(arr[14]),
       localNetwork: dco_decode_opt_box_autoadd_bool(arr[15]),
       models: dco_decode_opt_list_ui_custom_model(arr[16]),
+      extensionName: dco_decode_opt_String(arr[17]),
+    );
+  }
+
+  @protected
+  UiProviderCard dco_decode_ui_provider_card(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return UiProviderCard(
+      change: dco_decode_String(arr[0]),
+      lines: dco_decode_list_String(arr[1]),
     );
   }
 
@@ -4821,8 +4841,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSourceProposal dco_decode_ui_source_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return UiSourceProposal(
       id: dco_decode_String(arr[0]),
       description: dco_decode_String(arr[1]),
@@ -4832,7 +4852,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       buildOk: dco_decode_bool(arr[5]),
       smoke: dco_decode_list_ui_smoke_step(arr[6]),
       appliesWhenIdle: dco_decode_bool(arr[7]),
-      fromCommit: dco_decode_String(arr[8]),
+      providers: dco_decode_list_ui_provider_card(arr[8]),
+      fromCommit: dco_decode_String(arr[9]),
     );
   }
 
@@ -5572,6 +5593,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiProviderCard> sse_decode_list_ui_provider_card(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiProviderCard>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_provider_card(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -6277,6 +6312,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_description = sse_decode_opt_String(deserializer);
     var var_digest12 = sse_decode_String(deserializer);
     var var_capabilities = sse_decode_list_ui_capability_change(deserializer);
+    var var_providers = sse_decode_list_ui_provider_card(deserializer);
     var var_files = sse_decode_list_ui_extension_file(deserializer);
     var var_diff = sse_decode_String(deserializer);
     var var_diffTruncated = sse_decode_i_64(deserializer);
@@ -6291,6 +6327,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       description: var_description,
       digest12: var_digest12,
       capabilities: var_capabilities,
+      providers: var_providers,
       files: var_files,
       diff: var_diff,
       diffTruncated: var_diffTruncated,
@@ -6762,6 +6799,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_baseUrl = sse_decode_opt_String(deserializer);
     var var_localNetwork = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_models = sse_decode_opt_list_ui_custom_model(deserializer);
+    var var_extensionName = sse_decode_opt_String(deserializer);
     return UiProvider(
       id: var_id,
       name: var_name,
@@ -6780,7 +6818,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       baseUrl: var_baseUrl,
       localNetwork: var_localNetwork,
       models: var_models,
+      extensionName: var_extensionName,
     );
+  }
+
+  @protected
+  UiProviderCard sse_decode_ui_provider_card(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_change = sse_decode_String(deserializer);
+    var var_lines = sse_decode_list_String(deserializer);
+    return UiProviderCard(change: var_change, lines: var_lines);
   }
 
   @protected
@@ -7029,6 +7076,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_buildOk = sse_decode_bool(deserializer);
     var var_smoke = sse_decode_list_ui_smoke_step(deserializer);
     var var_appliesWhenIdle = sse_decode_bool(deserializer);
+    var var_providers = sse_decode_list_ui_provider_card(deserializer);
     var var_fromCommit = sse_decode_String(deserializer);
     return UiSourceProposal(
       id: var_id,
@@ -7039,6 +7087,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       buildOk: var_buildOk,
       smoke: var_smoke,
       appliesWhenIdle: var_appliesWhenIdle,
+      providers: var_providers,
       fromCommit: var_fromCommit,
     );
   }
@@ -7875,6 +7924,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_ui_provider_card(
+    List<UiProviderCard> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_provider_card(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_ui_secret(
     List<UiSecret> self,
     SseSerializer serializer,
@@ -8446,6 +8507,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.description, serializer);
     sse_encode_String(self.digest12, serializer);
     sse_encode_list_ui_capability_change(self.capabilities, serializer);
+    sse_encode_list_ui_provider_card(self.providers, serializer);
     sse_encode_list_ui_extension_file(self.files, serializer);
     sse_encode_String(self.diff, serializer);
     sse_encode_i_64(self.diffTruncated, serializer);
@@ -8774,6 +8836,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.baseUrl, serializer);
     sse_encode_opt_box_autoadd_bool(self.localNetwork, serializer);
     sse_encode_opt_list_ui_custom_model(self.models, serializer);
+    sse_encode_opt_String(self.extensionName, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_provider_card(
+    UiProviderCard self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.change, serializer);
+    sse_encode_list_String(self.lines, serializer);
   }
 
   @protected
@@ -8962,6 +9035,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.buildOk, serializer);
     sse_encode_list_ui_smoke_step(self.smoke, serializer);
     sse_encode_bool(self.appliesWhenIdle, serializer);
+    sse_encode_list_ui_provider_card(self.providers, serializer);
     sse_encode_String(self.fromCommit, serializer);
   }
 

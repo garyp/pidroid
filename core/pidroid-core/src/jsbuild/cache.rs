@@ -33,8 +33,8 @@ use super::derived::Derived;
 use super::source::JsDirError;
 
 /// The layout version of the cache directory. Bump it when the layout changes; `open` then refuses
-/// the older cache. 2: an entry holds `derived.json`.
-pub const CACHE_VERSION: u32 = 2;
+/// the older cache. 2: an entry holds `derived.json`. 3: its `providers`.
+pub const CACHE_VERSION: u32 = 3;
 
 const VERSION_FILE: &str = "version";
 const INDEX_FILE: &str = "index.json";

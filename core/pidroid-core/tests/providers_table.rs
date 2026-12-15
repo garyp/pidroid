@@ -406,7 +406,7 @@ fn row_origins_union() {
 
 #[test]
 fn provider_origins_one_per_row() {
-    let owners = Registry::new(Vec::new(), Vec::new()).provider_origins();
+    let owners = Registry::new(Vec::new(), Vec::new(), Vec::new()).provider_origins();
     let mut want: Vec<(String, String)> = Vec::new();
     for b in BUILTINS {
         for o in row_origins(b) {

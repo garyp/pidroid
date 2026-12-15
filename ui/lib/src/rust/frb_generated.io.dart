@@ -230,6 +230,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiProvider> dco_decode_list_ui_provider(dynamic raw);
 
   @protected
+  List<UiProviderCard> dco_decode_list_ui_provider_card(dynamic raw);
+
+  @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
 
   @protected
@@ -456,6 +459,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProvider dco_decode_ui_provider(dynamic raw);
+
+  @protected
+  UiProviderCard dco_decode_ui_provider_card(dynamic raw);
 
   @protected
   UiProviderStatus dco_decode_ui_provider_status(dynamic raw);
@@ -792,6 +798,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiProvider> sse_decode_list_ui_provider(SseDeserializer deserializer);
 
   @protected
+  List<UiProviderCard> sse_decode_list_ui_provider_card(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer);
 
   @protected
@@ -1050,6 +1061,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiProvider sse_decode_ui_provider(SseDeserializer deserializer);
+
+  @protected
+  UiProviderCard sse_decode_ui_provider_card(SseDeserializer deserializer);
 
   @protected
   UiProviderStatus sse_decode_ui_provider_status(SseDeserializer deserializer);
@@ -1456,6 +1470,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_provider_card(
+    List<UiProviderCard> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_secret(List<UiSecret> self, SseSerializer serializer);
 
   @protected
@@ -1790,6 +1810,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_provider(UiProvider self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_provider_card(
+    UiProviderCard self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_provider_status(

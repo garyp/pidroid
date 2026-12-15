@@ -271,6 +271,8 @@ pub struct StaticDerived {
     pub other_extensions: BTreeMap<String, Vec<String>>,
     /// `{ "<name>@<version>": { "<tool>": view } }` from each built-in's `pidroid.toolViews`.
     pub tool_views: serde_json::Value,
+    /// `{ "<name>@<version>": <pidroid.providers> }` from each built-in that declares any.
+    pub providers: serde_json::Value,
     /// `<package>@<version>` of the packages whose versions stamp the API (`stampedPackages`).
     pub versions: Vec<String>,
 }

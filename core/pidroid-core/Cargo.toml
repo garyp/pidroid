@@ -169,6 +169,10 @@ name = "egress"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "ext_provider_routes"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "egress_routes"
 required-features = ["test-hooks"]
 
@@ -503,6 +507,10 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "providers_config"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_ext"
 required-features = ["test-hooks"]
 
 [[test]]

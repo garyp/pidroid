@@ -62,6 +62,11 @@ test("device_module_exports_calendar", async () => {
   useHost({});
 });
 
+test("model_module_exports_provider_fetch_and_key", async () => {
+  const { PIDROID_MODULES } = await import("../build-plugin.mjs");
+  assert.deepEqual(PIDROID_MODULES.model, ["ext", "providerFetch", "providerKey"]);
+});
+
 test("device_mock_keeps_real_builders", async () => {
   installFakeHost();
   const { pidroidMock, DeviceError } = await bundleAndImport(

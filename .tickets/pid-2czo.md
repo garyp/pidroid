@@ -1,6 +1,6 @@
 ---
 id: pid-2czo
-status: open
+status: closed
 deps: [pid-up9z]
 links: []
 created: 2026-12-14T21:31:00Z

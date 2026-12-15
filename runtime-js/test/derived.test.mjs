@@ -43,17 +43,29 @@ test("describe_derived_import_map_matches_node_exports", async () => {
   const config = JSON.parse(fs.readFileSync("build-config.json", "utf8"));
   // Each virtual spec's names are the names Node finds in the same package (the bundle's namespaces are those modules).
   assert.deepEqual(Object.keys(importMap.virtual).sort(), [...config.virtualSpecs].sort());
-  for (const spec of config.virtualSpecs) assert.deepEqual(importMap.virtual[spec], await nodeNames(spec), spec);
+  const ROOT = "@earendil-works/pi-ai";
+  for (const spec of config.virtualSpecs.filter(s => s !== ROOT)) assert.deepEqual(importMap.virtual[spec], await nodeNames(spec), spec);
+  // pi-ai's root is a curated view: names Node finds in the root, minus the host's (stores, session cleanup, faux, telemetry).
+  const root = importMap.virtual[ROOT];
+  const full = await nodeNames(ROOT);
+  for (const n of ["envApiKeyAuth", "createAssistantMessageEventStream", "AssistantMessageEventStream", "lazyApi", "lazyStream", "ModelsError", "calculateCost"]) {
+    assert.ok(root.includes(n), n);
+  }
+  for (const n of ["cleanupSessionResources", "registerSessionResourceCleanup", "createModels", "InMemoryCredentialStore", "InMemoryModelsStore", "defaultProviderAuthContext", "fauxProvider", "AI_TELEMETRY_SCHEMA"]) {
+    assert.ok(!root.includes(n), n);
+  }
+  for (const n of root) assert.ok(full.includes(n), n);
   // The specs only an extension's tests import: vitest's names, and pi-ai's test helpers.
-  assert.deepEqual(Object.keys(importMap.test).sort(), ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux", "vitest"]);
+  assert.deepEqual(Object.keys(importMap.test).sort(), ["@earendil-works/pi-ai/providers/faux", "vitest"]);
   assert.deepEqual(importMap.test.vitest, Object.keys(m.testModules.vitest).sort());
-  for (const spec of ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux"]) {
+  for (const spec of ["@earendil-works/pi-ai/providers/faux"]) {
     assert.deepEqual(importMap.test[spec], await nodeNames(spec), spec);
   }
   assert.deepEqual(importMap.pidroid, {
     surface: ["ext", "update", "apply"],
     device: ["ext", "share", "notify", "open", "calendar"],
     html: ["ext", "toText"],
+    model: ["ext", "providerFetch", "providerKey"],
   });
   // The bundle's `virtualModules` serves exactly these specs.
   assert.deepEqual(Object.keys(m.virtualModules).sort(), Object.keys(importMap.virtual).sort());

@@ -119,8 +119,14 @@ impl ExtensionStore {
         Ok(store)
     }
 
-    /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed:
-    /// nothing is removed, and the agent loads no extension from it.
+    /// The user's configuration directory (`mcp.json`).
+    pub(crate) fn config_dir(&self) -> std::path::PathBuf {
+        self.dir.config_dir()
+    }
+
+    /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed
+    /// (nothing is removed, and the agent loads no extension from it) and for read-only queries
+    /// while no agent runs (Settings reads the declared model providers this way).
     pub fn unswept(dir: Arc<DataDir>, policy: Arc<PolicyStore>) -> Self {
         Self {
             dir,
@@ -219,6 +225,8 @@ impl ExtensionStore {
             .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
         let _w = self.lock();
         self.check_stage(&m.name, &m.version)?;
+        crate::providers::extension::check_provider_clash(self, &m.name, &m.providers)
+            .map_err(ExtError::Invalid)?;
         let old: Option<String> = self.policy.with_tx(|tx| {
             Ok(tx
                 .query_row(
@@ -348,6 +356,9 @@ impl ExtensionStore {
                 "version {version} of {name} is already installed"
             )));
         }
+        // Another extension may have been installed with the same provider since this one was staged.
+        crate::providers::extension::check_provider_clash(self, &m.name, &m.providers)
+            .map_err(ExtError::Invalid)?;
         let dest = self.installed_dir(&name, &version);
         let parent = dest.parent().expect("an installed dir has a parent");
         if !parent.exists() {

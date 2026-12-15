@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
+import { bind as bindModel } from "./pidroid/model.ts";
 import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
 import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
 import type { AgentToRendererMessage } from "@a2ui/agent";
@@ -89,7 +90,7 @@ export { runSmoke, runBuiltinTool } from "./smoke.ts";
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs).
  */
-export function pidroidBind(module: "surface" | "device" | "html", ext: string): object {
+export function pidroidBind(module: "surface" | "device" | "html" | "model", ext: string): object {
   switch (module) {
     case "surface":
       return bindSurface(ext);
@@ -97,6 +98,8 @@ export function pidroidBind(module: "surface" | "device" | "html", ext: string):
       return bindDevice(ext);
     case "html":
       return bindHtml(ext);
+    case "model":
+      return bindModel(ext);
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);
   }

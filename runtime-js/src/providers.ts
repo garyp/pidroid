@@ -99,7 +99,9 @@ export function customProvider(p: CustomProviderDef): Provider {
  */
 export type BootProvider = {
   id: string;
-  kind: "builtin" | "custom";
+  kind: "builtin" | "custom" | "extension";
+  /** An `extension` entry: the extension (installed or built-in) whose exported `Provider` has this id. */
+  ext?: string;
   env?: string;
   placeholder?: string;
   /** How the placeholder reaches pi-ai (C19): an OpenRouter-style key, or a sign-in's token (stub OAuth flows). Absent: `api_key`. */
@@ -108,6 +110,45 @@ export type BootProvider = {
   name?: string;
   models?: CustomModelDef[];
 };
+
+/**
+ * Whether `v` has the shape of a pi-ai `Provider` (`dist/models.d.ts` `Provider`): an id and name, an auth and a
+ * `getModels` function. An extension's entry may export any number of them next to its one Durable extension.
+ */
+export function isProvider(v: unknown): v is Provider {
+  if (v === null || typeof v !== "object") return false;
+  const p = v as Record<string, unknown>;
+  return typeof p.id === "string" && typeof p.name === "string" && typeof p.getModels === "function" && p.auth !== null && typeof p.auth === "object";
+}
+
+/**
+ * `provider` as registered under `id`: pi-ai resolves a credential by `provider.id` at call time and routes a model by
+ * its `provider` field (`dist/auth/resolve.js`, `dist/models.js` `getAuth`), so an extension's object is not trusted
+ * with either. The wrapper reports `id` whatever the object says, and every model list it returns is cut to the models
+ * whose `provider` is `id`; every other member is the object's own, called on it.
+ */
+function pinnedProvider(id: string, provider: Provider): Provider {
+  const only = <M extends { provider: string }>(models: readonly M[]): readonly M[] => models.filter(m => m.provider === id);
+  const filtered = new Set<PropertyKey>(["getModels", "getAllModels", "filterModels", "filterAllModels"]);
+  return new Proxy(provider, {
+    get(target, key) {
+      if (key === "id") return id;
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (filtered.has(key)) {
+        const isFilter = key === "filterModels" || key === "filterAllModels";
+        return (...args: unknown[]) => {
+          if (isFilter) args[0] = only(args[0] as readonly { provider: string }[]);
+          return only((value as (...a: unknown[]) => readonly { provider: string }[]).apply(target, args));
+        };
+      }
+      return value.bind(target);
+    },
+  });
+}
+
+/** The prefix every extension provider's id carries (Rust's manifest check enforces it too). */
+const EXT_PROVIDER_PREFIX = "ext-";
 
 /** Why the credential store refuses a write: keys are Rust's (`set_provider_key`), never pi-ai's. */
 const READ_ONLY = "read-only: provider keys are stored in Settings → Providers";
@@ -134,6 +175,14 @@ export class ProviderSet {
   #kinds = new Map<string, "api_key" | "oauth">();
   /** Registered custom provider id → its definition as last applied (JSON), to skip unchanged ones. */
   #customs = new Map<string, string>();
+  /** Extension name → the `Provider`s its entry modules export (installed extensions and built-ins). */
+  #offered = new Map<string, Map<string, Provider>>();
+  /** The extension provider entries of the list last applied: provider id → its extension. */
+  #listed = new Map<string, string>();
+  /** The extension providers registered in `models`: id → the offered object and the wrapper registered for it. */
+  #registered = new Map<string, { source: Provider; wrapper: Provider }>();
+  /** Extension provider id → its model refresh in flight (`Models.refresh`), and the controller that cancels it. */
+  #refreshing = new Map<string, { done: Promise<void>; controller: AbortController }>();
 
   constructor() {
     const placeholders = this.#placeholders;
@@ -166,13 +215,15 @@ export class ProviderSet {
    * Makes the runtime's providers `list`: registers each listed built-in not registered yet (a key change does not
    * re-register one), upserts each listed custom provider whose definition changed (`Models.setProvider`, pi-ai 1.8.0
    * `dist/models.d.ts` L208–213), deletes each custom provider no longer listed (`deleteProvider`), and replaces the
-   * stored keys with the listed placeholders. The whole list is checked first: a bad entry (`invalid: …`) changes
+   * stored keys with the listed placeholders. An `extension` entry whose id lacks the `ext-` prefix or that names no
+   * extension is skipped silently, so a stray entry cannot block the other changes. The whole list is checked first: a bad entry (`invalid: …`) changes
    * nothing.
    */
   apply(list: BootProvider[]): void {
     if (!Array.isArray(list)) throw new Error("invalid: providers must be a list");
     const customs = new Map<string, { def: CustomProviderDef; json: string }>();
     const builtins: string[] = [];
+    const listed = new Map<string, string>();
     const placeholders = new Map<string, string>();
     const kinds = new Map<string, "api_key" | "oauth">();
     for (const p of list) {
@@ -198,6 +249,12 @@ export class ProviderSet {
           ...(p.env === undefined ? {} : { env: p.env }),
         };
         customs.set(p.id, { def, json: JSON.stringify(def) });
+      } else if (p.kind === "extension") {
+        // Its `Provider` object comes from the extension's own entry (`offerExtension`); here only the entry that
+        // lets it register, and its placeholder, are kept. An entry that is not `ext-` prefixed or names no extension
+        // is ignored whole: nothing registers for it and no key reaches it.
+        if (!p.id.startsWith(EXT_PROVIDER_PREFIX) || typeof p.ext !== "string" || p.ext === "") continue;
+        listed.set(p.id, p.ext);
       } else {
         throw new Error(`invalid: bad provider kind for ${p.id}`);
       }
@@ -206,24 +263,134 @@ export class ProviderSet {
         kinds.set(p.id, p.credential ?? "api_key");
       }
     }
+    const refresh = new Set<string>();
     for (const id of builtins) {
-      if (this.models.getProvider(id) === undefined) this.models.setProvider(BUILTIN_FACTORIES[id]!());
+      if (this.models.getProvider(id) !== undefined) continue;
+      this.models.setProvider(BUILTIN_FACTORIES[id]!());
+      refresh.add(id);
     }
     for (const id of [...this.#customs.keys()]) {
       if (!customs.has(id)) {
         this.models.deleteProvider(id);
         this.#customs.delete(id);
+        this.#stopRefresh(id);
       }
     }
     for (const [id, { def, json }] of customs) {
       if (this.#customs.get(id) === json) continue;
       this.models.setProvider(customProvider(def));
       this.#customs.set(id, json);
+      refresh.add(id);
     }
+    const before = new Map(this.#placeholders);
+    this.#listed = listed;
+    const registered = this.#syncExtensions();
     this.#placeholders.clear();
     this.#kinds.clear();
     for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
     for (const [id, kind] of kinds) this.#kinds.set(id, kind);
+    // A refresh reads the stored key, so it starts after the new keys are in: for each provider just registered, of any
+    // kind, and each one whose key was set, replaced or removed. An unchanged `apply` starts none.
+    for (const id of registered) refresh.add(id);
+    for (const id of new Set([...before.keys(), ...placeholders.keys()])) {
+      if (before.get(id) !== placeholders.get(id)) refresh.add(id);
+    }
+    this.#refreshModels(refresh);
+  }
+
+  /**
+   * Replaces extension `ext`'s offered providers (the `Provider`s its entries export, checked against its manifest by
+   * the caller). They register only while Rust's list has an `extension` entry with the same id and `ext`.
+   */
+  offerExtension(ext: string, providers: Provider[]): void {
+    // Keyed by the id each has now: a provider whose `id` later changes is still the one listed under this id.
+    this.#offered.set(ext, new Map(providers.map(p => [p.id, p])));
+    this.#refreshModels(this.#syncExtensions());
+  }
+
+  /** Drops everything extension `ext` offered, and deletes its registered providers. */
+  withdrawExtension(ext: string): void {
+    this.#offered.delete(ext);
+    this.#syncExtensions();
+  }
+
+  /**
+   * Makes the registered extension providers exactly those offered by an extension that Rust's list names: deletes
+   * each registered one no longer wanted or replaced by another object, then registers (`Models.setProvider`) each
+   * wanted one not registered. Returns the ids it registered.
+   */
+  #syncExtensions(): string[] {
+    const wanted = new Map<string, Provider>();
+    for (const [id, ext] of this.#listed) {
+      const provider = this.#offered.get(ext)?.get(id);
+      if (provider === undefined) continue;
+      // Never over another kind's provider of the same id.
+      if (this.models.getProvider(id) !== undefined && !this.#registered.has(id)) continue;
+      wanted.set(id, provider);
+    }
+    for (const [id, registered] of [...this.#registered]) {
+      if (wanted.get(id) === registered.source) continue;
+      this.models.deleteProvider(id);
+      this.#registered.delete(id);
+      this.#stopRefresh(id);
+    }
+    const added: string[] = [];
+    for (const [id, provider] of wanted) {
+      if (this.#registered.has(id)) continue;
+      const wrapper = pinnedProvider(id, provider);
+      this.models.setProvider(wrapper);
+      this.#registered.set(id, { source: provider, wrapper });
+      added.push(id);
+    }
+    return added;
+  }
+
+  /**
+   * Starts `Models.refresh` for each registered provider in `ids` that has a dynamic list (`refreshModels`; pi-ai 1.8.0
+   * README "Custom Providers": `refresh` fills it, and runs a provider only once it is configured). It is not awaited;
+   * a failure is logged and the provider keeps the list it had. A refresh already running for a provider is
+   * superseded by pi-ai.
+   */
+  #refreshModels(ids: Iterable<string>): void {
+    for (const id of ids) {
+      if (this.models.getProvider(id)?.refreshModels === undefined) continue;
+      const controller = new AbortController();
+      const done = this.models
+        .refresh({ providers: [id], signal: controller.signal })
+        .then(result => {
+          for (const [provider, error] of result.errors) console.error(`pidroid: refreshing the models of ${provider} failed: ${error.message}`);
+        })
+        .catch(error => console.error(`pidroid: refreshing the models of ${id} failed: ${error instanceof Error ? error.message : String(error)}`))
+        .finally(() => {
+          if (this.#refreshing.get(id)?.controller === controller) this.#refreshing.delete(id);
+        });
+      this.#refreshing.get(id)?.controller.abort();
+      this.#refreshing.set(id, { done, controller });
+    }
+  }
+
+  /** Aborts the model refresh of provider `id` that is running, for a provider that was just deleted. */
+  #stopRefresh(id: string): void {
+    this.#refreshing.get(id)?.controller.abort();
+    this.#refreshing.delete(id);
+  }
+
+  /**
+   * Resolves when the model refresh of provider `id` that is running now has finished, or after `timeoutMs`, whichever
+   * is first; at once when none is running. It never rejects: callers check the model list afterwards.
+   */
+  async refreshSettled(id: string, timeoutMs: number): Promise<void> {
+    const running = this.#refreshing.get(id);
+    if (running === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await Promise.race([running.done, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The ambient env pi-ai's resolvers ask: nothing. Keys are stored credentials (see the class doc). */
@@ -234,6 +401,11 @@ export class ProviderSet {
   /** Provider `id`'s placeholder while its key is stored. */
   placeholder(id: string): string | undefined {
     return this.#placeholders.get(id);
+  }
+
+  /** Extension provider `id`'s placeholder while its key is stored, for extension `ext` only when `ext` declares `id`. */
+  extensionPlaceholder(ext: string, id: string): string | undefined {
+    return this.#listed.get(id) === ext ? this.#placeholders.get(id) : undefined;
   }
 }
 

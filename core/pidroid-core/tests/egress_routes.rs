@@ -15,10 +15,14 @@ use pidroid_core::broker::Request;
 use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, SystemClock};
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::ext::{ExtKey, ExtOrigin, ExtProviderDecl};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::{AuditKind, PolicyStore, RecordingSink};
+use pidroid_core::providers::extension::ExtProvider;
+use pidroid_core::providers::registry::Registry;
 use pidroid_core::providers::{builtin, builtin_binding, builtin_route, secret_name};
 use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
+use pidroid_core::secrets::{CredentialKind, CredentialState};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1403,4 +1407,265 @@ async fn shared_builtin_origin_keys_apart() {
     );
     assert!(m.contains("carries the keys of two providers"), "{m}");
     assert!(server.requests().is_empty());
+}
+
+/// An extension provider `id` with a key (`Bearer`) for `ORIGIN_EXT`, reaching only it.
+fn ext_decl(id: &str, keyed: bool) -> ExtProviderDecl {
+    ExtProviderDecl {
+        id: id.into(),
+        name: "Example".into(),
+        key_hint: None,
+        key: keyed.then(|| ExtKey {
+            origins: vec![EXT_ORIGIN.into()],
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }),
+        origins: vec![ExtOrigin {
+            origin: EXT_ORIGIN.into(),
+            path_prefix: None,
+            methods: None,
+            local_network: false,
+        }],
+    }
+}
+
+const EXT_ORIGIN: &str = "https://ext.test";
+const OUTSIDE_ORIGIN: &str = "https://outside.test";
+
+/// The registry of the extension providers `decls`, each enabled, with `stored` keys.
+fn ext_registry(decls: &[ExtProviderDecl], stored: &[SecretBinding]) -> Registry {
+    Registry::new(
+        Vec::new(),
+        decls
+            .iter()
+            .map(|d| ExtProvider {
+                decl: d.clone(),
+                ext: "example".into(),
+                enabled: true,
+            })
+            .collect(),
+        stored
+            .iter()
+            .map(|b| {
+                (
+                    b.clone(),
+                    CredentialState {
+                        kind: CredentialKind::ApiKey,
+                        expired: false,
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+/// A hop to an origin outside an extension provider's declared origins is refused whether it
+/// carries the provider's key or only its tag, whatever `net:` allows; the routes are the
+/// registry's own.
+#[tokio::test]
+async fn ext_provider_hop_outside_routes_refused() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(2))]).await;
+    let keyed = ext_decl("ext-keyed", true);
+    let keyless = ext_decl("ext-keyless", false);
+    let binding = keyed.binding().unwrap();
+    let reg = ext_registry(&[keyed, keyless], std::slice::from_ref(&binding));
+    assert!(reg.has_usable_credential("ext-keyed"));
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: vec![(binding, KEY.into())],
+        rewrites: vec![
+            (EXT_ORIGIN.into(), server.origin()),
+            (OUTSIDE_ORIGIN.into(), server.origin()),
+        ],
+        routes: reg.routes(),
+        net: vec![OUTSIDE_ORIGIN.into()],
+        ..Setup::default()
+    })
+    .await;
+    // The keyed hop to an undeclared origin: the placeholder goes nowhere there.
+    let m = refused(
+        &f.fetch(
+            "POST",
+            &format!("{OUTSIDE_ORIGIN}/v1/x"),
+            placeholder("ext-keyed"),
+        )
+        .await,
+        "PlaceholderMisuse",
+    );
+    assert!(m.contains("pidroid-secret:provider-ext-keyed"), "{m}");
+    // The tagged keyless hop to an undeclared origin: the provider has no route for it.
+    let m = refused(
+        &f.fetch(
+            "GET",
+            &format!("{OUTSIDE_ORIGIN}/v1/x"),
+            json!([tag("ext-keyless")]),
+        )
+        .await,
+        "CapabilityDenied",
+    );
+    assert!(m.contains("provider ext-keyless has no route"), "{m}");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn tagged_keyless_hop_to_declared_origin_metered() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let keyless = ext_decl("ext-keyless", false);
+    let reg = ext_registry(&[keyless], &[]);
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch(
+            "GET",
+            &format!("{EXT_ORIGIN}/v1/x"),
+            json!([tag("ext-keyless")]),
+        )
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(f.requests(), 1);
+    assert!(f.broker.pending().unwrap().is_empty(), "no card is filed");
+    assert_eq!(authorizations(&server), [None]);
+}
+
+/// Two extension providers on one origin each keep their own key and route.
+#[tokio::test]
+async fn shared_origin_between_providers_allowed() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(2))]).await;
+    let (a, b) = (ext_decl("ext-a", true), ext_decl("ext-b", true));
+    let (ba, bb) = (a.binding().unwrap(), b.binding().unwrap());
+    let reg = ext_registry(&[a, b], &[ba.clone(), bb.clone()]);
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: vec![(ba, KEY.into()), (bb, KEY.into())],
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    for id in ["ext-a", "ext-b"] {
+        let v = f
+            .fetch("POST", &format!("{EXT_ORIGIN}/v1/x"), placeholder(id))
+            .await;
+        assert_eq!(passed(&v), 200, "{id}");
+    }
+    assert_eq!(server.requests().len(), 2);
+}
+
+/// The stored secrets `read` as egress applies them for `reg`.
+fn live(reg: &Registry, read: &[(SecretBinding, String)]) -> Vec<(SecretBinding, String)> {
+    reg.live_bindings(read.to_vec())
+}
+
+/// An update that moves the key's origins leaves the old key stored but not applied: the
+/// placeholder on a hop to the old key origin gets nothing injected and is refused.
+#[tokio::test]
+async fn rebound_ext_key_not_injected() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let old = ext_decl("ext-a", true);
+    let mut new = old.clone();
+    new.origins.push(ExtOrigin {
+        origin: OUTSIDE_ORIGIN.into(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    });
+    new.key.as_mut().unwrap().origins = vec![OUTSIDE_ORIGIN.into()];
+    let stored = old.binding().unwrap();
+    let reg = ext_registry(&[new], std::slice::from_ref(&stored));
+    assert!(!reg.has_usable_credential("ext-a"));
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(stored, KEY.into())]),
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    refused(
+        &f.fetch("POST", &format!("{EXT_ORIGIN}/v1/x"), placeholder("ext-a"))
+            .await,
+        "PlaceholderMisuse",
+    );
+    assert!(server.requests().is_empty());
+}
+
+/// An update that drops the key leaves a stale one stored: tagged keyless hops still pass.
+#[tokio::test]
+async fn keyless_after_update_ignores_stale_key() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(1))]).await;
+    let stored = ext_decl("ext-a", true).binding().unwrap();
+    let reg = ext_registry(&[ext_decl("ext-a", false)], &[]);
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(stored, KEY.into())]),
+        rewrites: vec![(EXT_ORIGIN.into(), server.origin())],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), json!([tag("ext-a")]))
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(authorizations(&server), [None]);
+}
+
+/// With its key saved, a keyed extension provider's requests to its key origin carry the key
+/// placeholder (a tag alone is refused there, as for every keyed provider), while a tagged
+/// keyless request to a declared origin the key never goes to passes without a key.
+#[tokio::test]
+async fn keyed_ext_provider_tag_alone_only_off_key_origins() {
+    let server = ScriptedServer::start(vec![("/v1/x", ok(3))]).await;
+    let mut decl = ext_decl("ext-a", true);
+    decl.origins.push(ExtOrigin {
+        origin: OUTSIDE_ORIGIN.into(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    });
+    let binding = decl.binding().unwrap();
+    let reg = ext_registry(&[decl], std::slice::from_ref(&binding));
+    let f = fixture(Setup {
+        providers: reg.routed(),
+        bindings: live(&reg, &[(binding, KEY.into())]),
+        rewrites: vec![
+            (EXT_ORIGIN.into(), server.origin()),
+            (OUTSIDE_ORIGIN.into(), server.origin()),
+        ],
+        routes: reg.routes(),
+        ..Setup::default()
+    })
+    .await;
+    let m = refused(
+        &f.fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), json!([tag("ext-a")]))
+            .await,
+        "CapabilityDenied",
+    );
+    assert!(
+        m.contains("provider ext-a is named without its saved key"),
+        "{m}"
+    );
+    let keyed = json!([
+        tag("ext-a"),
+        ["authorization", "Bearer pidroid-secret:provider-ext-a"]
+    ]);
+    let v = f.fetch("GET", &format!("{EXT_ORIGIN}/v1/x"), keyed).await;
+    assert_eq!(passed(&v), 200);
+    let v = f
+        .fetch(
+            "GET",
+            &format!("{OUTSIDE_ORIGIN}/v1/x"),
+            json!([tag("ext-a")]),
+        )
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(
+        authorizations(&server),
+        [Some(format!("Bearer {KEY}")), None]
+    );
 }

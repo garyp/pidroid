@@ -31,6 +31,7 @@
 13 web_fetch_html
 6 codemode_card_in_chat
 16 extension_fetch_card
+40 ext_provider_lifecycle
 7 surface_updates_in_place
 5 model_picker_reaches_model
 6 settings_default_model

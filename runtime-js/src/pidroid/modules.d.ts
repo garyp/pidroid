@@ -11,6 +11,12 @@ declare module "pidroid:html" {
   export const ext: Html["ext"];
   export const toText: Html["toText"];
 }
+declare module "pidroid:model" {
+  type Model = ReturnType<typeof import("./model.ts").bind>;
+  export const ext: Model["ext"];
+  export const providerFetch: Model["providerFetch"];
+  export const providerKey: Model["providerKey"];
+}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];

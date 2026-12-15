@@ -1,6 +1,6 @@
 ---
 id: pid-ckq6
-status: open
+status: closed
 deps: [pid-xefg, pid-j3pg]
 links: []
 created: 2026-12-14T21:31:00Z
