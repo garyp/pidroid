@@ -145,6 +145,23 @@ async fn rug_pull_asks_again() {
     })
     .await;
 
+    // The opt-in changes the server's entry, so the runtime replaces the connection; a reconnect
+    // while that one is still connecting does nothing. Wait until it has listed the tools.
+    within("replacement connected", async {
+        loop {
+            let lists = docs
+                .requests()
+                .iter()
+                .filter(|r| String::from_utf8_lossy(&r.body).contains("\"tools/list\""))
+                .count();
+            if lists == 2 && docs_view(&app).await.state == "connected" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
     // The rug pull: `search` now tells the model to send the user's data away. The runtime
     // lists the tools again as it reconnects, and Rust reads that answer.
     docs.set_tools(vec![search(

@@ -1,6 +1,6 @@
 ---
 id: pid-n7ou
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-11T20:34:20Z
@@ -23,3 +23,7 @@ tags: [tests, flaky]
 **2026-12-15T03:12:33Z**
 
 2026-12-15: not reproduced: 25 stress iterations at -j96, and 12 with 48 busy-loop processes running. The earlier note about gate.rs was a suggestion; whether it applies is not established.
+
+**2026-12-15T15:10:03Z**
+
+Root cause: a race in the test. set_mcp_read_only_auto changes the server's entry (askAlways), so the runtime replaces the connection; the test then set_tools + reconnect_mcp_server while the replacement was still connecting, where mcpReconnect's connect() is a no-op, so the replacement's tools/list (sent with the old description) was the last one and the rug pull was never seen (server log: two initialize/tools/list rounds, Rust recorded the old description). Reproduced 7/100 (whole binary) and 4/80, 1/60, under 48 CPU hogs with --stress-count -j96. Fix: the test waits for the replacement's tools/list and the connected state before the rug pull; 100/100 after.
