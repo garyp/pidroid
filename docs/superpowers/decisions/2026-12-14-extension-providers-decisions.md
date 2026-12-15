@@ -73,4 +73,4 @@ property. Accepted.
 
 ## Deferred
 
-Deferred review findings and follow-ups are tickets tagged `ext-providers`; see `scripts/tk ls --tags=ext-providers`.
+Deferred review findings and follow-ups are tickets tagged `ext-providers`; see `scripts/tk ls -T ext-providers`.
