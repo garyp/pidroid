@@ -2646,7 +2646,7 @@ describe("$name", () => {
       ),
       timeout: const Duration(seconds: 15),
     );
-    await closeSheet(tester);
+    await cancelRequiredPicker(tester);
 
     // On again: the same conversation answers with no pick.
     await setExtensionOnOff(tester, name, on: true);
