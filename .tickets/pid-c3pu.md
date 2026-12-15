@@ -5,14 +5,18 @@ deps: []
 links: []
 created: 2026-12-15T15:08:04Z
 type: chore
-priority: 1
+priority: 3
 tags: [runtime-js, security, upstream, tooling]
 ---
-# Clear the zod advisory that fails npm-audit (GHSA-mrhx-c7xc-m3w5)
+# Drop the zod advisory ignore once a2ui moves to zod 4
 
-npm audit --omit=dev in runtime-js reports a high advisory for zod <4.6.6 (GHSA-mrhx-c7xc-m3w5: memory exhaustion validating oversized constrained collections). runtime-js has zod 3.25.76 through @a2ui/web_core 0.17.0 (and zod-to-json-schema) and @earendil-works/pi-ai 1.8.0 (@anthropic-ai/sdk 0.129.0), the same as main, so scripts/test.sh's npm-audit section fails on main too. Seen 2026-12-15 while adding tinfoil to runtime-js (PR #116), which does not change zod. Check whether the upstreams have releases on zod 4.6.6+, or whether a fixed 3.x exists or an override is safe.
+`scripts/test.sh` (npm-audit section) ignores GHSA-mrhx-c7xc-m3w5: zod 3.x, which `@a2ui/web_core` and `@a2ui/agent`
+pin (`^3.25.76` up to web_core 0.18.0 and agent 0.4.0). The fix exists only in zod 4.6.6, in zod 4 core; zod has no
+fixed 3.x and its `zod/v3` code is unchanged.
 
-## Acceptance Criteria
+Reviewed 2026-12-15: unreachable in PiDroid. The advisory needs an upper size limit (`max`, `length`, `size`) on an
+array, map or set; a2ui's schemas set none (only `ComponentsListSchema` `.min(1)`), and runtime-js imports no zod
+itself. An override to zod 4 is not safe: web_core uses the zod 3 API from the `zod` root, along with
+`zod-to-json-schema`.
 
-npm audit --omit=dev --audit-level=high in runtime-js reports nothing, without an unsafe override.
-
+At each a2ui upgrade, check its zod dependency and grep its schemas for upper size limits on collections.

@@ -1,6 +1,6 @@
 ---
 name: Adding an npm dependency to runtime-js
-description: Regenerate the third-party notices; how to run gen-notices without the Anytype client
+description: Regenerate the third-party notices; gen-notices without the Anytype client; test.sh keeps the npm audit ignore list
 last-checked: 2026-12-15
 ---
 
@@ -12,3 +12,6 @@ last-checked: 2026-12-15
   packages change. Nothing from Anytype is committed.
 - Also run `npm run build` in `runtime-js` before the Rust tests: `core/pidroid-core/build.rs` embeds `dist/base`, and
   `providers::extension` reads the built-in providers from it.
+- A bare `npm audit --omit=dev` lists advisories that `scripts/test.sh` already ignores: its npm-audit section keeps
+  the ignore list (`NPM_AUDIT_IGNORE`, each entry with its reason and ticket). Read that list before reporting an
+  audit finding as new.

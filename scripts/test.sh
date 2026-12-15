@@ -163,7 +163,7 @@ if section npm-audit; then
   npm_audit_json="$(mktemp)"
   (cd "$ROOT/runtime-js" && npm audit --omit=dev --audit-level=high --json >"$npm_audit_json" 2>/dev/null) || true
   NPM_AUDIT_IGNORE='{
-  "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in 4.6.6) comes in through @a2ui/web_core 0.17.0 and @a2ui/agent 0.3.0, both latest, which pin zod ^3 (@a2ui/agent through @a2ui/web_core); no fix exists. It exhausts memory on oversized constrained collections, bounded by the JS heap limits of the isolated child (Rust is the boundary). Review at the end of Phase 7 (triaged 2026-12-07; rechecked 2026-12-10: still no fixed path)."
+  "GHSA-mrhx-c7xc-m3w5": "zod 3.x (fixed only in zod 4.6.6, whose fix is in zod 4 core; its zod/v3 code is unchanged) comes in through @a2ui/web_core and @a2ui/agent, which pin zod ^3 up to their latest releases (web_core 0.18.0, agent 0.4.0). Unreachable here: it needs an upper size limit (max, length, size) on an array, map or set, and a2ui sets none (only ComponentsListSchema .min(1)); runtime-js imports no zod itself. Even so it would be bounded by the JS heap limits of the isolated child (Rust is the boundary). Recheck at each a2ui upgrade, and drop this entry once a2ui is on zod >= 4.6.6 (ticket pid-c3pu; triaged 2026-12-07, reviewed 2026-12-15)."
 }' node - "$npm_audit_json" <<'JS'
 const fs = require("fs");
 const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8") || "{}");
