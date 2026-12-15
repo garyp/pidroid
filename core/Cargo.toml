@@ -13,6 +13,8 @@ rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits", "bac
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=1.0.12"
+# The runtime's WebCrypto subset (runtime/src/shims/webcrypto.rs); already in the tree through rustls.
+ring = "=0.17.14"
 tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 async-trait = "=0.1.92"
 libc = "=0.2.191"

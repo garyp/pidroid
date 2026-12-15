@@ -50,6 +50,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     install_utf8(ctx, &n)?;
     install_timers(ctx, &n)?;
     install_url(ctx, &n)?;
+    super::webcrypto::install(ctx, &n)?;
     #[cfg(feature = "test-hooks")]
     ctx.globals().set(
         "__test_cpu_ms",
@@ -61,7 +62,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
 }
 
 /// A copy of the bytes of `arr`.
-fn bytes_arg(ctx: &Ctx<'_>, arr: &TypedArray<'_, u8>) -> rquickjs::Result<Vec<u8>> {
+pub(super) fn bytes_arg(ctx: &Ctx<'_>, arr: &TypedArray<'_, u8>) -> rquickjs::Result<Vec<u8>> {
     // SAFETY: the slice is copied before any JS runs again.
     unsafe { arr.as_bytes() }
         .map(<[u8]>::to_vec)

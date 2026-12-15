@@ -13,6 +13,7 @@
 //! them `fetch` rejects with a `TypeError`. All egress policy lives in Rust.
 
 mod natives;
+mod webcrypto;
 
 use std::sync::Arc;
 
