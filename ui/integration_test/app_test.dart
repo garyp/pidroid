@@ -1279,9 +1279,13 @@ Future<void> setSwitch(WidgetTester tester, String title, bool on) async {
   );
 }
 
-/// In Settings → Providers: opens the row named [name] (built-in or custom) and waits for its
-/// page.
-Future<void> openProvider(WidgetTester tester, String name) async {
+/// In Settings → Providers: opens the row named [name] and waits for its page. An extension's
+/// provider ([extension]) has the title `Provider`, with its name in the page's body.
+Future<void> openProvider(
+  WidgetTester tester,
+  String name, {
+  bool extension = false,
+}) async {
   final providers = find.byType(ProvidersPage);
   final row = find.descendant(
     of: providers,
@@ -1291,7 +1295,12 @@ Future<void> openProvider(WidgetTester tester, String name) async {
   await snackbarGone(tester);
   await scrollTo(tester, row, providers);
   await tap(tester, row);
-  await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
+  await waitFor(
+    tester,
+    appBarTitle(extension ? 'Provider' : name),
+    timeout: const Duration(seconds: 5),
+  );
+  if (extension) await waitFor(tester, anyText(name));
 }
 
 /// In Settings → Extensions: turns extension [name] off (`Turn off`) or on again at its
@@ -1330,10 +1339,14 @@ Future<void> setExtensionOnOff(
   );
 }
 
-/// In Settings → Providers: opens the built-in row [name], **Remove key**, the dialog's
+/// In Settings → Providers: opens the row [name] ([extension]: an extension's provider), **Remove key**, the dialog's
 /// **Remove**, waits for `Key removed.`; back to Providers.
-Future<void> removeBuiltinKey(WidgetTester tester, String name) async {
-  await openProvider(tester, name);
+Future<void> removeBuiltinKey(
+  WidgetTester tester,
+  String name, {
+  bool extension = false,
+}) async {
+  await openProvider(tester, name, extension: extension);
   await tap(tester, find.widgetWithText(OutlinedButton, 'Remove key'));
   await tap(tester, find.widgetWithText(FilledButton, 'Remove'));
   await waitFor(tester, find.text('Key removed.'));
@@ -2583,7 +2596,7 @@ describe("$name", () => {
       find.descendant(of: row, matching: anyText('From extension $name')),
       timeout: const Duration(seconds: 10),
     );
-    await openProvider(tester, providerName);
+    await openProvider(tester, providerName, extension: true);
     final field = find.widgetWithText(TextField, 'API key');
     await waitFor(tester, field, timeout: const Duration(seconds: 5));
     setText(tester, field, 'test-key');
@@ -2644,7 +2657,7 @@ describe("$name", () => {
 
     // Leave no key on the row for the journeys that list every model.
     await openSettings(tester, 'Providers');
-    await removeBuiltinKey(tester, providerName);
+    await removeBuiltinKey(tester, providerName, extension: true);
   });
 
   pidroidTest('extension_fetch_card', (tester) async {
