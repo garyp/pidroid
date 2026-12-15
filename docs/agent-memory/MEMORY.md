@@ -7,7 +7,7 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Cloud session disk space](cloud-disk.md): what to delete when the disk fills, and resuming test.sh with --from
 - [Cloud session toolchain gaps](cloud-toolchain.md): Android SDK, nextest, deny may be missing; Gradle 429s: mirror init script
 - [run.cloud emulator cleanup](runcloud-emulators.md): confirm no emulator is left running
-- [GitHub access](github-access.md): only `gh api` REST works; tag pushes are blocked
+- [GitHub access](github-access.md): only `gh api` REST works; tag pushes and branch deletes are blocked
 - [Timing tests and load](test-timing.md): warm lazy globals before a clock; wait for events with gate.rs, not sleeps; nextest CPU budgets
 - [Feature-gated tests](feature-gated-tests.md): default runs skip them; grep when changing shared types
 - [Bundle-leak check false positives](bundle-leak-check.md): look at the matched bytes before assuming a leak
