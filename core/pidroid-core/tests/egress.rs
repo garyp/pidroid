@@ -1803,8 +1803,9 @@ async fn manual_redirect_placeholder_location_refused() {
     assert_refused(&v, "PlaceholderMisuse");
 }
 
-/// Only `follow` and `manual`: the shim throws for any other mode before sending, and Rust
-/// refuses one sent raw.
+/// The shim throws for a mode other than `follow`, `manual` and `error` before sending; Rust
+/// takes only `follow` and `manual` and refuses any other mode sent raw (the shim serves `error`
+/// over `manual`).
 #[tokio::test]
 async fn bad_redirect_mode_refused() {
     let server = ScriptedServer::start(vec![ok_route("/a")]).await;
@@ -1813,7 +1814,7 @@ async fn bad_redirect_mode_refused() {
         host(&[&o], vec![], vec![]),
         &o,
         r#"let shim = null;
-           try { await fetch(origin + "/a", { redirect: "error" }); } catch (e) { shim = e.name; }
+           try { await fetch(origin + "/a", { redirect: "bogus" }); } catch (e) { shim = e.name; }
            let raw = null;
            const arg = { method: "GET", url: origin + "/a", headers: [], body: null, redirect: "error" };
            try { await __host.fetch_open(JSON.stringify(arg), []); } catch (e) { raw = String(e.message); }
