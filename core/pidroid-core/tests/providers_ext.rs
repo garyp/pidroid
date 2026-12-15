@@ -98,6 +98,33 @@ async fn set_key_for_extension_provider() {
     assert!(stored(dir.path()).is_empty());
 }
 
+/// A built-in's provider is known before any boot: the derived facts are not set yet, and the
+/// declaration comes from the embedded base. The key goes to Tinfoil's origin and no other.
+#[tokio::test]
+async fn tinfoil_key_can_be_set_before_a_boot() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    DerivedRegistry::global().set(Arc::new(Derived::default()));
+    let app = stopped(dir.path());
+    within("key", app.set_provider_key("ext-tinfoil", TEST_KEY))
+        .await
+        .unwrap();
+    app.shutdown().await.unwrap();
+    let bindings = stored(dir.path());
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].name, "provider-ext-tinfoil");
+    assert_eq!(bindings[0].origins, ["https://inference.tinfoil.sh"]);
+    assert_eq!(bindings[0].auths.len(), 1);
+    assert_eq!(bindings[0].auths[0].header, "authorization");
+    assert_eq!(bindings[0].auths[0].prefix, "Bearer ");
+
+    // The key can be removed again, still before a boot.
+    let app = stopped(dir.path());
+    app.remove_provider_credential("ext-tinfoil").await.unwrap();
+    app.shutdown().await.unwrap();
+    assert!(stored(dir.path()).is_empty());
+}
+
 #[tokio::test]
 async fn set_key_refused_for_unknown_ext_id() {
     let _serial = SERIAL.lock().await;

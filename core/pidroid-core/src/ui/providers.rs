@@ -527,6 +527,7 @@ mod tests {
     use super::*;
     use crate::ext::{ExtKey, ExtOrigin, ExtProviderDecl};
     use crate::providers::extension::ExtProvider;
+    use crate::ui::api::types::UiProviderStatus;
 
     fn decl(id: &str, keyed: bool) -> ExtProviderDecl {
         ExtProviderDecl {
@@ -593,6 +594,7 @@ mod tests {
         // Off: its own status text, and the model count is the running agent's (none here).
         let off = row_of(&registry(&d, false), &HashMap::new(), "ext-a");
         assert_eq!(off.status_text, "Extension off");
+        assert_eq!(off.status, UiProviderStatus::ExtensionOff);
         assert_eq!(off.model_count, 0);
 
         // No key: nothing to enter, and the row names where it connects.

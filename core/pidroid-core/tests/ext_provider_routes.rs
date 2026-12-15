@@ -13,12 +13,25 @@ use test_support::ScriptedServer;
 
 const ORIGIN: &str = "https://ext.test";
 
+/// Source exporting one pi-ai `Provider`-shaped object per id (an installed extension cannot import
+/// pi-ai's `createProvider`): an id, a name, an auth and no models.
+fn provider_source(ids: &[&str]) -> String {
+    ids.iter()
+        .enumerate()
+        .map(|(i, id)| {
+            format!(
+                "export const p{i} = {{ id: \"{id}\", name: \"{id}\", auth: {{}}, getModels: () => [], getAllModels: () => [] }};\n"
+            )
+        })
+        .collect()
+}
+
 /// Extension `demo` declaring the keyless provider `ext-free` and the keyed `ext-keyed` (key to
 /// `ORIGIN` only).
 fn demo() -> pidroid_core::ext::Snapshot {
     let mut snap = inline(
         "demo",
-        "import { defineExtension } from \"@earendil-works/pi-durable\";\nexport const E = defineExtension({ name: \"demo\", tools: [] });\n",
+        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"demo\", tools: [] }});\n", provider_source(&["ext-free", "ext-keyed"])),
     );
     let pkg = json!({
         "name": "demo",
@@ -125,12 +138,12 @@ async fn runtime_providers(agent: &Agent) -> String {
     boot["providers"].as_str().unwrap().to_owned()
 }
 
-/// The origins of the extension providers' routes.
+/// The origins of the installed extensions' providers' routes (the built-in Tinfoil's are not these).
 fn ext_routes(agent: &Agent) -> Vec<String> {
     agent
         .debug_model_routes()
         .into_iter()
-        .filter(|r| r.provider.starts_with("ext-"))
+        .filter(|r| r.provider.starts_with("ext-") && r.provider != "ext-tinfoil")
         .map(|r| r.origin)
         .collect()
 }
@@ -257,7 +270,7 @@ async fn activate_refuses_a_clashing_provider() {
     let dir = tempfile::tempdir().unwrap();
     let other = inline(
         "other",
-        "import { defineExtension } from \"@earendil-works/pi-durable\";\nexport const E = defineExtension({ name: \"other\", tools: [] });\n",
+        &format!("import {{ defineExtension }} from \"@earendil-works/pi-durable\";\n{}export const E = defineExtension({{ name: \"other\", tools: [] }});\n", provider_source(&["ext-free"])),
     );
     install(dir.path(), &[demo(), other]);
     // The store's own checks keep two extensions from declaring one id, so the clash is written

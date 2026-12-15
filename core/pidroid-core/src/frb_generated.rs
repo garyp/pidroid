@@ -5450,6 +5450,7 @@ impl SseDecode for crate::ui::api::types::UiProviderStatus {
             4 => crate::ui::api::types::UiProviderStatus::NoModels,
             5 => crate::ui::api::types::UiProviderStatus::SignedIn,
             6 => crate::ui::api::types::UiProviderStatus::Expired,
+            7 => crate::ui::api::types::UiProviderStatus::ExtensionOff,
             _ => unreachable!("Invalid variant for UiProviderStatus: {}", inner),
         };
     }
@@ -7343,6 +7344,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiProviderStatus {
             Self::NoModels => 4.into_dart(),
             Self::SignedIn => 5.into_dart(),
             Self::Expired => 6.into_dart(),
+            Self::ExtensionOff => 7.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -9320,6 +9322,7 @@ impl SseEncode for crate::ui::api::types::UiProviderStatus {
                 crate::ui::api::types::UiProviderStatus::NoModels => 4,
                 crate::ui::api::types::UiProviderStatus::SignedIn => 5,
                 crate::ui::api::types::UiProviderStatus::Expired => 6,
+                crate::ui::api::types::UiProviderStatus::ExtensionOff => 7,
                 _ => {
                     unimplemented!("");
                 }

@@ -2391,6 +2391,9 @@ enum UiProviderStatus {
   noModels,
   signedIn,
   expired,
+
+  /// The extension that declares the provider is off: its row stays so the key can be removed.
+  extensionOff,
 }
 
 /// What an "Allow" on an approval card covers.

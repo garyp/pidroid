@@ -773,6 +773,8 @@ pub enum UiProviderStatus {
     NoModels,
     SignedIn,
     Expired,
+    /// The extension that declares the provider is off: its row stays so the key can be removed.
+    ExtensionOff,
 }
 
 impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
@@ -786,8 +788,7 @@ impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
             S::NoModels => Self::NoModels,
             S::SignedIn => Self::SignedIn,
             S::Expired => Self::Expired,
-            // Settings has no status of its own for it.
-            S::ExtensionOff => Self::NoKey,
+            S::ExtensionOff => Self::ExtensionOff,
         }
     }
 }
