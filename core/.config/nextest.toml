@@ -17,8 +17,6 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 #    the agent staying responsive, a converter, a query, an in-process call) take every CPU slot, so
 #    nothing runs beside them.
 # (A count of ticks within a window, as in app::tick_reapplies_while_active, is a wall-clock assert.)
-# (egress::fetch_abort_cancels_card_unless_closing waits 10 s for a cancel that takes 0.3 s alone,
-# but the egress binary's tests run about 30 times slower under full-suite load: it takes every CPU.)
 # To add a test with a wall-clock assert (`elapsed()`, `Instant`, a `< Duration` check, or a helper
 # that has one): add `test(=test_name)` to its binary's entry in the first filter; if its bound is
 # about 1.5 s or less, add `(binary(=name) & test(=test_name))` to the second. A test that waits for
@@ -63,7 +61,6 @@ filter = '''
       | test(=one_run_at_a_time)))
   | (binary(=attachments) & test(=hostile_images_bounded))
   | (binary(=app) & test(=tick_reapplies_while_active))
-  | (binary(=egress) & test(=fetch_abort_cancels_card_unless_closing))
   | (binary(=adversarial_spend) & (test(=async_runaway_ui_answers_while_start_stalls)
       | test(=async_runaway_ui_answers_while_a_turn_waits)))
 '''

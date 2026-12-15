@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    gate, grant, granted_broker, key_header, keyed_row, net, origin_specs, spec, test_config,
+    gate, gate::eventually, grant, granted_broker, key_header, keyed_row, net, origin_specs, spec,
+    test_config,
 };
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::Mode;
@@ -2234,12 +2235,13 @@ async fn fetch_abort_cancels_card_unless_closing() {
         let k = live_call(&broker, "t1");
         broker.set_closing(closing);
         let mut host = host_broker(broker.clone(), vec![], rewrites);
-        // `card_filed()` resolves once the hop's card is pending.
+        // `card_filed()` resolves once the hop's card is pending and its host call waits on it: an
+        // abort before that finds no waiter, and `wait_ended()` would pass at once.
         let b = broker.clone();
         let filed: HostFn = pidroid_core::runtime::json_host_fn(move |_| {
             let b = b.clone();
             async move {
-                while b.pending().unwrap().is_empty() {
+                while b.pending().unwrap().is_empty() || b.waiting_tasks().is_empty() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 Ok("null".to_string())
@@ -2270,19 +2272,14 @@ async fn fetch_abort_cancels_card_unless_closing() {
         let v = run(host, "http://a.test", &src).await;
         assert_eq!(v, json!("AbortError"), "closing {closing}");
         // The shim rejects at once; Rust ends the wait, then cancels the card (or keeps it).
-        let card = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if broker.waiting_tasks().is_empty() {
-                    let pending = broker.pending().unwrap();
-                    if closing || pending.is_empty() {
-                        return pending;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let card = eventually("the card's cancel", || async {
+            if !broker.waiting_tasks().is_empty() {
+                return None;
             }
+            let pending = broker.pending().unwrap();
+            (closing || pending.is_empty()).then_some(pending)
         })
-        .await
-        .unwrap_or_else(|_| panic!("closing {closing}: the card was not cancelled"));
+        .await;
         if closing {
             // Nothing cancels it later either.
             tokio::time::sleep(Duration::from_millis(200)).await;
