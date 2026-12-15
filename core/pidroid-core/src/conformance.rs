@@ -42,6 +42,10 @@ const SUITE_TIMEOUT: Duration = Duration::from_secs(600);
 /// The module name the bundle is loaded under.
 const MODULE: &str = "conformance";
 
+/// The CPU slice of a runtime that loads the conformance bundle. Evaluating the bundle takes
+/// about as much CPU as the default 2 s slice allows, and a loaded host stretches it past that.
+pub const CONFORMANCE_CPU_SLICE: Duration = Duration::from_secs(20);
+
 /// Loads `source` (the conformance bundle) into `agent`'s runtime and runs Durable's
 /// `ExecutionEnv` suite (watches on) against the agent's VFS. Returns the suite's result:
 /// `{generated, passed, expectedFailures, skipped, failed: [{name, error}]}`.
@@ -148,7 +152,11 @@ pub async fn run_storage_conformance(dir: &Path, source: String) -> Result<Value
         Arc::new(DataDir::open(dir.to_path_buf()).map_err(|e| format!("{}: {e}", dir.display()))?);
     let audit = PolicyStore::in_data_dir(data_dir.clone()).map_err(|e| e.to_string())?;
     let host = Arc::new(SqliteHost::in_data_dir(data_dir, audit)).host_fns();
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).map_err(|e| e.to_string())?;
+    let limits = RuntimeLimits {
+        cpu_slice: CONFORMANCE_CPU_SLICE,
+        ..RuntimeLimits::default()
+    };
+    let rt = RuntimeHandle::spawn(limits, host).map_err(|e| e.to_string())?;
     let out = async {
         rt.load_module(MODULE, source)
             .await

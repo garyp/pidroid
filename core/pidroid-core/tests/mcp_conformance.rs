@@ -53,6 +53,7 @@ async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
     let mut cfg = test_config(dir.path(), NO_SERVER);
     // The probe below is the only client: the `mcp-http` built-in's connection would add requests.
     cfg.debug_mcp_off = true;
+    cfg.limits.cpu_slice = pidroid_core::conformance::CONFORMANCE_CPU_SLICE;
     cfg.origin_rewrites
         .push(("https://mcp.test".into(), origin.to_string()));
     let agent = Agent::start(cfg).await.unwrap();

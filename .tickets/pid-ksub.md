@@ -1,6 +1,6 @@
 ---
 id: pid-ksub
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-15T00:29:08Z
@@ -18,3 +18,7 @@ In one full scripts/test.sh workspace pass (24 cores, 2400 tests, 1421 s) env_co
 **2026-12-15T02:39:41Z**
 
 2026-12-15: not reproduced by 12 stress iterations of the env_conformance binary at -j96 (all passed, 153 s). The failure was in the full 2400-test workspace pass, where tests that take about 1 s alone took 20 to 25 s. RuntimeRestarted is what a call gets when another call in flight hit a limit and restarted the runtime (agent.rs with_runtime), so the first error is hidden. Next: rerun the full pass with the first limit error logged.
+
+**2026-12-15T03:47:09Z**
+
+2026-12-15: root cause found in the full pass after narrowing the timing group: 'loading the conformance bundle: runtime CPU budget exceeded' (storage_conformance, env_conformance). The conformance bundle's evaluation takes about as much CPU as the default 2 s untrusted slice, so a loaded host pushes it over; the runtime restarts and calls in flight get RuntimeRestarted. Fix: CONFORMANCE_CPU_SLICE (20 s) for runtimes that load the bundle (conformance.rs, env/mcp/codemode conformance tests).
