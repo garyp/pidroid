@@ -35,6 +35,7 @@
 import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
@@ -109,6 +110,8 @@ import { Git } from "./builtins/git/index.ts";
 import gitPkg from "./builtins/git/package.json";
 import { Github } from "./builtins/github/index.ts";
 import githubPkg from "./builtins/github/package.json";
+import { Tickets } from "./builtins/tickets/index.ts";
+import ticketsPkg from "./builtins/tickets/package.json";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import sourceEditPkg from "./builtins/source-edit/package.json";
 import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
@@ -439,11 +442,16 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "source-edit", sourceEditPkg, SourceEdit);
   // `git`: isomorphic-git on a folder of the file system.
   installBuiltin(registry, "git", gitPkg, Git);
+  // `ticket_list`, `ticket_show` and `ticket_write`: the tickets of a repository folder, in the wedow/ticket format.
+  installBuiltin(registry, "tickets", ticketsPkg, Tickets);
   // `open_pull_request`: the active generation as a pull request, through the sealed GitHub token.
   installBuiltin(registry, "github", githubPkg, Github);
   // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
-  // each server's extension and `tool-search` are installed while the runtime runs (`startMcp`).
+  // each server's extension is installed while the runtime runs (`startMcp`).
   installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
+  // Deferred tools cost no context until `tool_search` loads them: it is there whenever a built-in is deferred, whether
+  // or not an MCP server is listed (Durable's `tool-search`, `dist/tool-search/tool-search.js`).
+  if (registry.snapshot().tools().some(({ tool }) => tool.deferred === true)) registry.install(createToolSearchExtension());
   if (cfg.debugTools === true) registry.install(DebugTools);
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).

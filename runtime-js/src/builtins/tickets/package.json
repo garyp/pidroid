@@ -1,0 +1,24 @@
+{
+  "name": "tickets",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "ticket_list": {
+        "displayName": "Tickets",
+        "icon": "tool",
+        "summary": "{args.dir}"
+      },
+      "ticket_show": {
+        "displayName": "Ticket",
+        "icon": "tool",
+        "summary": "{args.dir}"
+      },
+      "ticket_write": {
+        "displayName": "Update tickets",
+        "icon": "tool",
+        "summary": "{args.action} {args.dir}"
+      }
+    }
+  }
+}

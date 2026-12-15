@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, tool_results, within};
+use common::git_server::GitServer;
+use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::time::Instant;
 
 use pidroid_core::agent::{Agent, SubmitOutcome};
@@ -19,65 +19,6 @@ use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const REMOTE: &str = "http://git.test";
-
-/// The Node fixture server, killed when dropped.
-struct GitServer {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    url: String,
-}
-
-impl GitServer {
-    fn start() -> GitServer {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/git_server.mjs");
-        let mut child = Command::new("node")
-            .arg(script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("node starts the git fixture server");
-        let stdin = child.stdin.take().unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        let read = stdout.read_line(&mut line).unwrap();
-        assert!(
-            read > 0,
-            "the git fixture server exited before it printed its URL (see its stderr above)"
-        );
-        let url = serde_json::from_str::<Value>(&line).unwrap()["url"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        GitServer {
-            child,
-            stdin,
-            stdout,
-            url,
-        }
-    }
-
-    /// The `authorization` header of every request the server has received so far, in order (`None` when absent).
-    fn authorizations(&mut self) -> Vec<Option<String>> {
-        writeln!(self.stdin, "requests").unwrap();
-        self.stdin.flush().unwrap();
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        serde_json::from_str::<Vec<Value>>(&line)
-            .expect("the fixture answers `requests` with a JSON line")
-            .iter()
-            .map(|h| h["authorization"].as_str().map(String::from))
-            .collect()
-    }
-}
-
-impl Drop for GitServer {
-    fn drop(&mut self) {
-        // The fixture removes its repositories when it exits; killing it leaves a temp folder at worst.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 /// Runs one model call as a turn of its own and returns the tool's result text.
 async fn step(agent: &Agent, n: usize) -> String {
@@ -245,5 +186,36 @@ async fn git_to_github_com_signs_in_with_the_saved_token_and_reads_without_one()
     for a in &after[signed.len()..] {
         assert_eq!(a, &None, "no token saved, so no authorization is sent");
     }
+    within("close", agent.close()).await.unwrap();
+}
+
+/// With no MCP server configured, `tool_search` is still among the tools (the built-in `git` is deferred), and a
+/// search for `isomorphic-git` loads `git`.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_search_loads_git_with_no_mcp_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            script(&tool_call_sse(
+                "tool_search",
+                &json!({"query": "isomorphic-git"}),
+            )),
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(dir.path(), &model.origin())),
+    )
+    .await
+    .unwrap();
+    let extensions = within("extensions", agent.debug_extensions())
+        .await
+        .unwrap();
+    assert!(extensions.contains_key("tool-search"), "{extensions:?}");
+    let found = step(&agent, 0).await;
+    assert!(found.contains("- git:"), "{found}");
     within("close", agent.close()).await.unwrap();
 }

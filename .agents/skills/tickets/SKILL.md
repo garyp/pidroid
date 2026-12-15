@@ -93,12 +93,14 @@ resolves.
 
 ## Without `scripts/tk`
 
-The PiDroid app has no `scripts/tk`. Until it has tickets tools, work on the tickets as files:
+The PiDroid app has no `scripts/tk`; it has the tools `ticket_list`, `ticket_show` and `ticket_write`, which read and
+write `.tickets/` in a folder of the file system (same format, ids and rules as above):
 
-- Clone the repository with the `git` tool into a folder of the file system, e.g.
+- Clone the repository with the `git` tool into a folder, e.g.
   `{op:"clone", dir:"/files/repos/pidroid", args:{url:"https://github.com/garyp/pidroid"}}`.
-- Edit `.tickets/*.md` by hand, following this skill's format: the id is `<prefix>-` and 4 random characters from
-  `[0-9a-z]`, and `created` is UTC, `YYYY-MM-DDTHH:MM:SSZ`. Check that a new id is not already a file in `.tickets/`.
-- To list the ready tickets, run a code mode script that reads each file's frontmatter: a ticket is ready when its
-  `status` is `open` or `in_progress` and every id in `deps` belongs to a closed ticket.
+- `ticket_list {dir, view:"ready"}` lists what to work on (`blocked`, `closed` and `cycles` are the other views);
+  `ticket_show {dir, id}` shows a ticket (`tree:"deps"` for its dependency tree).
+- `ticket_write {dir, action, ...}` does what `scripts/tk` does: `create` (returns the id), `start`, `close`,
+  `reopen`, `status`, `note`, `dep`, `undep`, `link`, `unlink`, and `set` for the fields `tk` has no command for.
 - Then `branch`, `add`, `commit` and `push` the branch with `args.pullRequest: {title, body?}` to open a pull request.
+  The tools only write files; closing a ticket in the commit that finishes it is up to you.

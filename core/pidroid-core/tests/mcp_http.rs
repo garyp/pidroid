@@ -865,10 +865,11 @@ async fn config_change_reinstalls_tools() {
         .unwrap();
     let installed = extensions().await;
     assert!(!installed.contains_key("mcp__docs"), "{installed:?}");
-    assert!(!installed.contains_key("tool-search"), "{installed:?}");
+    // `tool_search` stays: the built-in `git` is deferred.
+    assert!(installed.contains_key("tool-search"), "{installed:?}");
     assert_eq!(submit(&app, "two").await, SubmitOutcome::Answered);
     assert_eq!(servers_section(&model, 1), None);
-    assert!(!offered(&model, 1).contains(&"tool_search".to_string()));
+    assert!(offered(&model, 1).contains(&"tool_search".to_string()));
 
     add_docs(&app, |_| {}).await;
     assert_eq!(extensions().await["mcp__docs"].len(), 4);

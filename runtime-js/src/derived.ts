@@ -33,6 +33,7 @@ import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Skills } from "./builtins/skills/index.ts";
 import { SourceEdit } from "./builtins/source-edit/index.ts";
 import { Stamp } from "./builtins/stamp/index.ts";
+import { Tickets } from "./builtins/tickets/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 
@@ -57,6 +58,7 @@ export const BUILTINS: Record<string, unknown> = {
   skills: Skills,
   "source-edit": SourceEdit,
   stamp: Stamp,
+  tickets: Tickets,
   "user-instructions": UserInstructions,
   "web-fetch": WebFetch,
 };
