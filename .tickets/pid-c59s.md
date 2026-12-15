@@ -1,7 +1,7 @@
 ---
 id: pid-c59s
-status: open
-deps: []
+status: in_progress
+deps: [pid-ba05]
 links: []
 created: 2026-12-14T12:32:25Z
 type: epic
