@@ -1971,6 +1971,9 @@ class UiModel {
   /// The levels the model takes, in pi-ai's order (`off` … `max`).
   final List<String> thinkingLevels;
 
+  /// Whether the model takes images (images sent to any other model reach it as a note).
+  final bool images;
+
   const UiModel({
     required this.provider,
     required this.providerName,
@@ -1979,6 +1982,7 @@ class UiModel {
     required this.name,
     required this.contextWindow,
     required this.thinkingLevels,
+    required this.images,
   });
 
   @override
@@ -1989,7 +1993,8 @@ class UiModel {
       id.hashCode ^
       name.hashCode ^
       contextWindow.hashCode ^
-      thinkingLevels.hashCode;
+      thinkingLevels.hashCode ^
+      images.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2002,7 +2007,8 @@ class UiModel {
           id == other.id &&
           name == other.name &&
           contextWindow == other.contextWindow &&
-          thinkingLevels == other.thinkingLevels;
+          thinkingLevels == other.thinkingLevels &&
+          images == other.images;
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.

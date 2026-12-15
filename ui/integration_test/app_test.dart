@@ -3021,8 +3021,14 @@ void journeys() {
       'name': 'plan.txt',
       'text': 'Plant tomatoes in May.\n',
     });
+    // On an A model that takes images: pi-ai sends any other model a note in the image's place.
+    final vision = (await aModels(count: 1)).where((m) => m.images).firstOrNull;
+    if (vision == null) throw StateError('no model of row A takes images');
     await startApp(tester);
     await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, vision, vision.thinkingLevels.first);
+    await closeSheet(tester);
     final composer = composerOf(tester);
     Future<void> pick(String menu, String commands, int count) async {
       await tap(tester, find.byTooltip('Attach'));
@@ -3067,16 +3073,29 @@ void journeys() {
     );
     final before = _answers().length;
     await send(tester, 'pidroid-attach-echo');
-    final answer = await waitAnswer(
-      tester,
-      before,
-      'Images: 1',
-      timeout: const Duration(seconds: 90),
-    );
+    // The user entry holds the submission's notes, e.g. why an image was left out.
+    String sent() => [
+      for (final i in _conv?.items ?? const <UiItem>[])
+        if (i.kind == UiItemKind.user) i.text,
+    ].join(' | ');
+    final String answer;
+    try {
+      answer = await waitAnswer(
+        tester,
+        before,
+        'Images: 1',
+        timeout: const Duration(seconds: 90),
+      );
+    } on TimeoutException catch (e) {
+      throw TimeoutException(
+        '${e.message}; the user entry: ${sent()}',
+        e.duration,
+      );
+    }
     _log('INFO attachments_pick_and_send: $answer');
     if (RegExp('image/jpeg').allMatches(answer).length != 1 ||
         !answer.contains('plan.txt')) {
-      throw StateError('the model got: $answer');
+      throw StateError('the model got: $answer; the user entry: ${sent()}');
     }
     if (composer.attachments.value.isNotEmpty) {
       throw StateError('chips left after Send');

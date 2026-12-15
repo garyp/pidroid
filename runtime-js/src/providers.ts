@@ -239,8 +239,18 @@ export class ProviderSet {
 
 /** A conversation's provider, model and thinking level (pi-durable `AgentState.model` and `thinkingLevel`). */
 export type AgentChoice = { provider: string; modelId: string; thinkingLevel: string };
-/** A chat model as the picker lists it (pi-ai `Model`), with its provider and levels (`getSupportedThinkingLevels`). */
-export type ModelInfo = { provider: string; id: string; name: string; contextWindow: number; thinkingLevels: string[] };
+/**
+ * A chat model as the picker lists it (pi-ai `Model`), with its provider, levels (`getSupportedThinkingLevels`) and
+ * whether it takes images (`input` holds `"image"`; pi-ai replaces the images sent to any other model with a note).
+ */
+export type ModelInfo = {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow: number;
+  thinkingLevels: string[];
+  images: boolean;
+};
 
 /**
  * pi-ai's chat models of every registered provider, in registration order (`Models.getModels()` with no provider: pi-ai
@@ -261,6 +271,7 @@ export function chatModels(models: Models): ModelInfo[] {
       name: m.name,
       contextWindow: m.contextWindow,
       thinkingLevels: getSupportedThinkingLevels(m),
+      images: m.input.includes("image"),
     }));
 }
 

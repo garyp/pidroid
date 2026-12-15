@@ -4489,8 +4489,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiModel dco_decode_ui_model(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiModel(
       provider: dco_decode_String(arr[0]),
       providerName: dco_decode_String(arr[1]),
@@ -4499,6 +4499,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       name: dco_decode_String(arr[4]),
       contextWindow: dco_decode_i_64(arr[5]),
       thinkingLevels: dco_decode_list_String(arr[6]),
+      images: dco_decode_bool(arr[7]),
     );
   }
 
@@ -6647,6 +6648,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_contextWindow = sse_decode_i_64(deserializer);
     var var_thinkingLevels = sse_decode_list_String(deserializer);
+    var var_images = sse_decode_bool(deserializer);
     return UiModel(
       provider: var_provider,
       providerName: var_providerName,
@@ -6655,6 +6657,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       name: var_name,
       contextWindow: var_contextWindow,
       thinkingLevels: var_thinkingLevels,
+      images: var_images,
     );
   }
 
@@ -8688,6 +8691,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_i_64(self.contextWindow, serializer);
     sse_encode_list_String(self.thinkingLevels, serializer);
+    sse_encode_bool(self.images, serializer);
   }
 
   @protected

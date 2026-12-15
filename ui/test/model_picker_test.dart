@@ -60,6 +60,7 @@ UiModel model(
   name: name ?? id,
   contextWindow: contextWindow,
   thinkingLevels: const ['off', 'high'],
+  images: true,
 );
 
 /// No default stored (`defaultAgent`'s empty answer).
