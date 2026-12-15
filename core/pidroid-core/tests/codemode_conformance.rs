@@ -31,9 +31,9 @@ async fn codemode_remote_conformance() {
         panic!("{BUNDLE}: {e}. Run `npm run build:conformance` in runtime-js first")
     });
     let dir = tempfile::tempdir().unwrap();
-    let agent = Agent::start(test_config(dir.path(), NO_SERVER))
-        .await
-        .unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.limits.cpu_slice = pidroid_core::conformance::CONFORMANCE_CPU_SLICE;
+    let agent = Agent::start(cfg).await.unwrap();
     agent
         .debug_load_module("conformance", &source)
         .await

@@ -29,6 +29,7 @@ async fn agent_polling(polling: bool) -> (tempfile::TempDir, Agent) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = test_config(dir.path(), NO_SERVER);
     cfg.debug_watch_polling = polling;
+    cfg.limits.cpu_slice = pidroid_core::conformance::CONFORMANCE_CPU_SLICE;
     let agent = Agent::start(cfg).await.unwrap();
     (dir, agent)
 }
