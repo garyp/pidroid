@@ -274,7 +274,10 @@ async fn mcp_save_refused_on_a_provider_origin_with_no_agent() {
         .await
     {
         Err(AppError::Mcp(McpError::Invalid(m))) => {
-            assert!(m.ends_with("already uses this server; use it, or change the URL"), "{m}");
+            assert!(
+                m.ends_with("already uses this server; use it, or change the URL"),
+                "{m}"
+            );
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
