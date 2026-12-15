@@ -146,11 +146,25 @@ class FakeGateway implements Gateway {
   /// The pick the last [newConversation] passed (null: the stored default).
   UiAgentChoice? lastNewConversationAgent;
 
+  /// The folder the last [newConversation] passed (null: `/workspace`).
+  String? lastNewConversationFolder;
+
   @override
-  Future<String> newConversation({UiAgentChoice? agent}) {
+  Future<String> newConversation({UiAgentChoice? agent, String? folder}) {
     lastNewConversationAgent = agent;
+    lastNewConversationFolder = folder;
     return _call('newConversation', nextConversationId);
   }
+
+  @override
+  Future<void> setConversationFolder(String id, String folder) =>
+      _call('setConversationFolder($id, $folder)', null);
+
+  List<String> nextFolderChoices = ['/workspace'];
+
+  @override
+  Future<List<String>> folderChoices() =>
+      _call('folderChoices', List.of(nextFolderChoices));
 
   @override
   Future<void> openConversation(String id) =>

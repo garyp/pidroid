@@ -28,6 +28,7 @@ String formatTokens(int n) {
 
 /// One line: the provider's name as a badge (Rust text, outside the frame), then
 /// `<model name> · thinking <level> · <used> / <window>` (`–` for a count not known),
+/// after `<folder> · ` (the last segment) when the conversation's folder is not `/workspace`,
 /// ellipsized; tapping it opens [showModelPicker]. With no [agent] (none reported yet), a
 /// `Choose model` chip opens the picker instead, so a model can always be picked.
 ///
@@ -57,8 +58,9 @@ class ChatStatsLine extends StatelessWidget {
       );
     }
     String count(int? n) => n == null ? '–' : formatTokens(n);
+    final folder = a.folder == null ? '' : '${a.folder!.split('/').last} · ';
     final text =
-        '${a.modelName} · thinking ${a.thinkingLevel} · '
+        '$folder${a.modelName} · thinking ${a.thinkingLevel} · '
         '${count(a.contextTokens?.toInt())} / ${count(a.contextWindow?.toInt())}';
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -144,6 +146,11 @@ class _AgentLine extends StatelessWidget {
 /// level, which Rust clamps to the model's (preflight Q13); a level with the selected model.
 /// With no current level, a model pick only selects, and the level pick sends both. A refusal
 /// shows its [UiError.message] in the sheet.
+///
+/// Above the models, a **Folder** row shows the conversation's folder (`/workspace` when
+/// [current] has none) and changes it ([Gateway.setConversationFolder]) through
+/// [_FolderDialog]. A new conversation starts in `/workspace`; the user picks its folder here
+/// before the first send.
 Future<void> showModelPicker(
   BuildContext context,
   Gateway gateway,
@@ -164,8 +171,14 @@ Future<void> showModelPicker(
       modelId: key.id,
       thinkingLevel: level,
     ),
+    folder: current?.folder ?? defaultFolder,
+    setFolder: (folder) =>
+        gateway.setConversationFolder(conversationId, folder),
   ),
 );
+
+/// The folder a conversation runs in when none is chosen.
+const defaultFolder = '/workspace';
 
 /// Settings' picker for the default new conversations start from (owner answer A1): as
 /// [showModelPicker], each pick sent with [Gateway.setDefaultAgent]. With no default stored
@@ -365,8 +378,11 @@ class _ModelSheet extends StatefulWidget {
     this.level,
     this.message,
     this.offerDefault = _OfferDefault.never,
+    this.folder,
+    this.setFolder,
   }) : assert((apply == null) != (onContinue == null)),
-       assert((message == null) == (onContinue == null));
+       assert((message == null) == (onContinue == null)),
+       assert((folder == null) == (setFolder == null));
 
   final Gateway gateway;
 
@@ -390,6 +406,12 @@ class _ModelSheet extends StatefulWidget {
 
   final _OfferDefault offerDefault;
 
+  /// The conversation's folder; with [setFolder], the sheet shows the Folder row.
+  final String? folder;
+
+  /// Sets the conversation's folder; throws [UiError] when Rust refuses it.
+  final Future<void> Function(String folder)? setFolder;
+
   @override
   State<_ModelSheet> createState() => _ModelSheetState();
 }
@@ -405,6 +427,7 @@ class _ModelSheetState extends State<_ModelSheet> {
     _ => null,
   };
   late String? _level = widget.level;
+  late String? _folder = widget.folder;
 
   /// A pick (or Continue) is being applied.
   bool _busy = false;
@@ -488,6 +511,19 @@ class _ModelSheetState extends State<_ModelSheet> {
         });
       }
     }
+  }
+
+  Future<void> _pickFolder() async {
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (_) => _FolderDialog(
+        gateway: widget.gateway,
+        host: widget.host,
+        current: _folder!,
+        apply: widget.setFolder!,
+      ),
+    );
+    if (picked != null && mounted) setState(() => _folder = picked);
   }
 
   void _pickModel(ModelKey key) {
@@ -711,6 +747,15 @@ class _ModelSheetState extends State<_ModelSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text('Choose model', style: theme.textTheme.titleLarge),
+          if (_folder case final folder?)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.folder_outlined),
+              title: const Text('Folder'),
+              subtitle: _AgentLine(folder),
+              enabled: !_busy,
+              onTap: _pickFolder,
+            ),
           if (widget.message case final message?)
             Padding(
               padding: const EdgeInsets.only(top: 8),
@@ -790,6 +835,149 @@ class _ModelSheetState extends State<_ModelSheet> {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// The folder picker: [current] checked among `/workspace` and the clones under
+/// `/files/repos` ([Gateway.folderChoices]) and the `/shared` trees ([Host.folders]), then
+/// `Other folder…`, a path typed under `/workspace`, `/files` or a `/shared` tree. A pick is
+/// applied at once ([apply]); the dialog closes with the folder, or stays open with Rust's
+/// message when it is refused.
+class _FolderDialog extends StatefulWidget {
+  const _FolderDialog({
+    required this.gateway,
+    required this.host,
+    required this.current,
+    required this.apply,
+  });
+
+  final Gateway gateway;
+  final Host host;
+  final String current;
+  final Future<void> Function(String folder) apply;
+
+  @override
+  State<_FolderDialog> createState() => _FolderDialogState();
+}
+
+class _FolderDialogState extends State<_FolderDialog> {
+  List<String>? _choices;
+  String? _error;
+  bool _busy = false;
+
+  /// `Other folder…` was tapped: the path field shows.
+  bool _typing = false;
+  final _typed = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _typed.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final own = await widget.gateway.folderChoices();
+      final shared = await widget.host.folders();
+      if (mounted) {
+        setState(
+          () => _choices = [...own, for (final name in shared) '/shared/$name'],
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = e is UiError ? e.message : '$e');
+    }
+  }
+
+  Future<void> _use(String folder) async {
+    if (folder == widget.current) {
+      Navigator.pop<String>(context);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.apply(folder);
+      if (mounted) Navigator.pop<String>(context, folder);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e is UiError ? e.message : '$e';
+          _busy = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final choices = _choices;
+    return AlertDialog(
+      title: const Text('Folder'),
+      contentPadding: const EdgeInsets.fromLTRB(0, 16, 0, 0),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            if (choices == null && _error == null)
+              const Center(child: CircularProgressIndicator()),
+            for (final f in choices ?? const <String>[])
+              ListTile(
+                enabled: !_busy,
+                title: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: f == widget.current ? const Icon(Icons.check) : null,
+                onTap: () => _use(f),
+              ),
+            if (choices != null)
+              ListTile(
+                enabled: !_busy,
+                title: const Text('Other folder…'),
+                onTap: () => setState(() => _typing = true),
+              ),
+            if (_typing)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: TextField(
+                  controller: _typed,
+                  autofocus: true,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(hintText: '/files/…'),
+                  onSubmitted: (v) => _use(v.trim()),
+                ),
+              ),
+            if (_error case final e?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                child: Text(
+                  e,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop<String>(context),
+          child: const Text('Cancel'),
+        ),
+        if (_typing)
+          FilledButton(
+            onPressed: _busy ? null : () => _use(_typed.text.trim()),
+            child: const Text('Use folder'),
+          ),
+      ],
     );
   }
 }
