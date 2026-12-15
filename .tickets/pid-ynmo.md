@@ -1,7 +1,7 @@
 ---
 id: pid-ynmo
 status: open
-deps: [pid-yi5t]
+deps: [pid-yi5t, pid-zilz]
 links: []
 created: 2026-12-14T21:31:00Z
 type: feature
