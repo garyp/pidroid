@@ -381,7 +381,8 @@ mod tests {
     #[test]
     fn card_lists_a_new_builtin_provider() {
         use crate::ext::{ExtOrigin, ExtProviderDecl};
-        let mut candidate = Derived::default();
+        // The running build's facts, which hold its built-ins' providers in a test-hooks build.
+        let mut candidate = (*crate::jsbuild::derived::current()).clone();
         assert!(provider_changes(Some(&candidate)).is_empty());
         candidate.providers.insert(
             "zz-card-test".into(),
