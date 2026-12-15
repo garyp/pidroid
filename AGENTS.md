@@ -127,6 +127,9 @@
   `scripts/tk ls --status=in_progress`.
 - Use the `tickets` skill (`.agents/skills/tickets/SKILL.md`) for the CLI and the conventions before you create,
   change or close tickets.
+- Search the existing tickets before creating one, especially for a bug or a failing test: reuse (and add a note to)
+  the ticket already filed rather than filing a duplicate. Search main's tickets too (`git fetch` first), since another
+  branch may have filed it (owner, 2026-12-15).
 
 ## Epics (owner, 2026-12-14)
 
