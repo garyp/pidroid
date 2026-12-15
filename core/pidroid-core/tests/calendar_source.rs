@@ -28,7 +28,7 @@ use test_support::ScriptedServer;
 /// 2026-11-27 12:00 UTC.
 const NOON: u64 = 1_795_780_800_000;
 const SOURCE: &str = "/device/calendar";
-const MAPPED: &str = include_str!("../../schema/device/calendar/fixtures/mapped.json");
+const MAPPED: &str = include_str!("../../schema/tests/device/calendar/fixtures/mapped.json");
 
 /// A JMAP `Calendar` as Kotlin maps it: `myRights` from an owner's access level.
 fn calendar(id: &str, name: &str, account: &str, visible: bool) -> Value {

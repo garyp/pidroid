@@ -14,7 +14,7 @@ use pidroid_core::device::result::{self, check_reply, strip_excluded, DeviceErro
 use serde_json::{json, Value};
 
 const RELEASE: &str = include_str!("../../schema/device-sources.json");
-const TEST: &str = include_str!("../../schema/device-sources.test.json");
+const TEST: &str = include_str!("../../schema/tests/device-sources.test.json");
 const TEST_ITEMS: &str = "/device/test-items";
 
 fn json_of(text: &str) -> Value {

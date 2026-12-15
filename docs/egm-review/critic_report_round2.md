@@ -1,7 +1,7 @@
 # Stage 7: Critic Review — Round 2
 
 - **Target:** the rewritten `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (commit `8578e16`).
-- **GoldfishContext:** `egm-review/context/*` plus the owner-decision record.
+- **GoldfishContext:** `docs/egm-review/context/*` plus the owner-decision record.
 
 | Reviewer | Status | Blocker | Major | Nit |
 |---|---|---|---|---|

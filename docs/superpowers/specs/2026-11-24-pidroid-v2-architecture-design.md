@@ -8,7 +8,7 @@
 
 ## 1. Problem statement
 
-The current PiDroid has two structural problems ([code survey](../../../egm-review/context/pidroid-code-survey.md)).
+The current PiDroid has two structural problems ([code survey](../../egm-review/context/pidroid-code-survey.md)).
 
 1. **Its UI mirrors Pi Coding Agent's terminal UI.** That means:
    - a monospace, dark-only transcript;
@@ -31,8 +31,8 @@ The current PiDroid has two structural problems ([code survey](../../../egm-revi
 
 Two upstream developments should make these workarounds unnecessary, subject to spike 0.1:
 
-- **[Pi Durable](https://github.com/earendil-works/pi)** (`@earendil-works/pi-durable` 1.6.0; [README copy](../../../egm-review/context/pi-durable-README.md)) is an embeddable agent harness. It commits every step to pluggable storage before showing it, and resumes after a crash.
-- **[A2UI](https://github.com/a2ui-project/a2ui)** is a protocol for agents to describe UI as declarative data. The protocol reached 1.0 on 2026-11-11; its packages are still 0.x. Its A2UI Express format is a compact authoring syntax aimed at small models ([spec copy](../../../egm-review/context/a2ui-express-spec.md)).
+- **[Pi Durable](https://github.com/earendil-works/pi)** (`@earendil-works/pi-durable` 1.6.0; [README copy](../../egm-review/context/pi-durable-README.md)) is an embeddable agent harness. It commits every step to pluggable storage before showing it, and resumes after a crash.
+- **[A2UI](https://github.com/a2ui-project/a2ui)** is a protocol for agents to describe UI as declarative data. The protocol reached 1.0 on 2026-11-11; its packages are still 0.x. Its A2UI Express format is a compact authoring syntax aimed at small models ([spec copy](../../egm-review/context/a2ui-express-spec.md)).
 
 ## 2. Intent
 
@@ -48,7 +48,7 @@ Low-level work (new native capability; Rust, Kotlin or Dart changes) is ordinary
 
 ### Pi Durable and pi-ai
 
-See the [README copy](../../../egm-review/context/pi-durable-README.md).
+See the [README copy](../../egm-review/context/pi-durable-README.md).
 
 | Term | Meaning |
 |---|---|
@@ -64,7 +64,7 @@ See the [README copy](../../../egm-review/context/pi-durable-README.md).
 | Registry / extension | `defineExtension({tools, sections, hooks, wraps, tasks})` installs into a registry that can change at runtime. Conversations store extension names only. |
 | Deferred tool / `tool_search` | Tools hidden from the model until it searches for them. |
 | Compaction | Summarizing older entries. Configurable per model via `compaction.modelOverrides`. |
-| Codemode | The `pi-codemode` package. The model writes JS that calls `await tools.x()` inside a QuickJS sandbox, with a virtual clock, seeded randomness and journaled tool results, so a script replays without redoing finished calls ([README copy](../../../egm-review/context/pi-codemode-README.md)). |
+| Codemode | The `pi-codemode` package. The model writes JS that calls `await tools.x()` inside a QuickJS sandbox, with a virtual clock, seeded randomness and journaled tool results, so a script replays without redoing finished calls ([README copy](../../egm-review/context/pi-codemode-README.md)). |
 | pi-ai | Pi's multi-provider model library. It builds provider requests and parses responses. Pi Durable reaches models through it. |
 
 ### A2UI
@@ -144,15 +144,15 @@ These are guidelines, revisable during implementation (OD-18).
 | Fact | Consequence |
 |---|---|
 | Pi Durable is "Experimental. The API changes without notice between releases." | Pin exact versions and keep the app's own Durable calls in one `harness-adapter` module. Run Durable's conformance suites on upgrade. Vendor the package if an upgrade breaks conformance. Extensions use Durable directly (OD-21) and are re-tested when the bundled Durable version changes ([§7.7](#77-extensions-and-skills)). |
-| Pi Durable has portable SQLite/JSONL storage cores that need only an async `SqliteDatabase` facade (`exec/run/get/all/transaction/close`). It ships `registerStorageConformance` and `registerEnvConformance` suites. Node imports appear only in its `*/node` subpaths ([harness survey](../../../egm-review/context/research-agent-harnesses.md)). | Storage is Rust SQLite behind the facade, locked down ([§7.4](#74-storage-and-data)). Running without Node is unverified; spike 0.1 checks it. |
+| Pi Durable has portable SQLite/JSONL storage cores that need only an async `SqliteDatabase` facade (`exec/run/get/all/transaction/close`). It ships `registerStorageConformance` and `registerEnvConformance` suites. Node imports appear only in its `*/node` subpaths ([harness survey](../../egm-review/context/research-agent-harnesses.md)). | Storage is Rust SQLite behind the facade, locked down ([§7.4](#74-storage-and-data)). Running without Node is unverified; spike 0.1 checks it. |
 | Durable tools touch files and processes only through a host-supplied `ExecutionEnv`. Its `read` tool sends PNG, JPEG, GIF and WebP files of up to 2000×2000 px and 4.5 MB of base64 as-is, and refuses anything larger, when no image processor is configured. | Rust owns the filesystem. No image processor is needed in v1. |
-| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../../egm-review/context/pi-codemode-README.md)). | Upstream also offers `RemoteCodemodeSandbox`, which keeps the session-side journal while the script VM runs elsewhere. PiDroid uses it: plan 2c runs the upstream prelude on a native QuickJS VM in its own process (A′, [§7.8](#78-code-execution)). |
-| The Rust `v8` crate publishes no Android prebuilds. Six releases from v130 to v152.2.0 were checked, and Android is not in its CI. Third-party V8 builds can't be linked with its bindings ([V8 research](../../../egm-review/context/research-v8-on-android.md)). | V8 is only possible via our own CI source build. Start with QuickJS (OD-20). |
-| A2UI: protocol 1.0, packages 0.x. `a2ui_flutter` 0.6.0 supports 1.0, and together with `a2ui_core` 0.10.0 replaces `genui`. `@a2ui/agent` 0.3.0 (with `@a2ui/web_core` 0.17.0) compiles Express to wire JSON, streaming ([UI-protocol survey](../../../egm-review/context/research-agent-ui-protocols.md)). | Use `a2ui_core` + `a2ui_flutter`. The agent SDK runs in the runtime. Pin exact versions. |
-| The A2UI project's eval (`core_v1_0`, gemini-3.8-flash, 54 samples) shows Express with 67% fewer UI output tokens, 23% fewer total output tokens including thinking, and the same first-try pass rate. There is no data for Gemma-class on-device models ([inference formats](../../../egm-review/context/a2ui-inference-formats.mdx)). | Express is the SDK default for cloud models. Spike 3.3 measures it on device. |
+| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../egm-review/context/pi-codemode-README.md)). | Upstream also offers `RemoteCodemodeSandbox`, which keeps the session-side journal while the script VM runs elsewhere. PiDroid uses it: plan 2c runs the upstream prelude on a native QuickJS VM in its own process (A′, [§7.8](#78-code-execution)). |
+| The Rust `v8` crate publishes no Android prebuilds. Six releases from v130 to v152.2.0 were checked, and Android is not in its CI. Third-party V8 builds can't be linked with its bindings ([V8 research](../../egm-review/context/research-v8-on-android.md)). | V8 is only possible via our own CI source build. Start with QuickJS (OD-20). |
+| A2UI: protocol 1.0, packages 0.x. `a2ui_flutter` 0.6.0 supports 1.0, and together with `a2ui_core` 0.10.0 replaces `genui`. `@a2ui/agent` 0.3.0 (with `@a2ui/web_core` 0.17.0) compiles Express to wire JSON, streaming ([UI-protocol survey](../../egm-review/context/research-agent-ui-protocols.md)). | Use `a2ui_core` + `a2ui_flutter`. The agent SDK runs in the runtime. Pin exact versions. |
+| The A2UI project's eval (`core_v1_0`, gemini-3.8-flash, 54 samples) shows Express with 67% fewer UI output tokens, 23% fewer total output tokens including thinking, and the same first-try pass rate. There is no data for Gemma-class on-device models ([inference formats](../../egm-review/context/a2ui-inference-formats.mdx)). | Express is the SDK default for cloud models. Spike 3.3 measures it on device. |
 | AICore / Gemini Nano refuses inference unless the app is the top foreground app, including from a foreground service ([ML Kit GenAI](https://developers.google.com/ml-kit/genai)). | Not usable for background agent work. Out of scope. |
-| LiteRT-LM runs on the Tensor G5 NPU of a Pixel 10 Pro (verified on branch `claude/gemma4-npu-runtime-bundle-pmgxoq`). Artifacts with stripped templates return tool calls as plain text and ignore thinking control ([branch survey](../../../egm-review/context/pidroid-branch-survey.md)). | One on-device candidate. Tool-call reliability is tested in spike 3.1. |
-| llama.cpp through the `llama-cpp-2` crate: PiDroid's branch passed its emulator suite with grammar-constrained decoding off, because a grammar rejection aborted the process. Ente's Ensu ships llama.cpp on Android CPU with hand-written GBNF grammars per model family. Neither has measured tool-call accuracy ([Ensu research](../../../egm-review/context/research-llamacpp-rationale-and-ensu.md)). | The other on-device candidate (OD-12). |
+| LiteRT-LM runs on the Tensor G5 NPU of a Pixel 10 Pro (verified on branch `claude/gemma4-npu-runtime-bundle-pmgxoq`). Artifacts with stripped templates return tool calls as plain text and ignore thinking control ([branch survey](../../egm-review/context/pidroid-branch-survey.md)). | One on-device candidate. Tool-call reliability is tested in spike 3.1. |
+| llama.cpp through the `llama-cpp-2` crate: PiDroid's branch passed its emulator suite with grammar-constrained decoding off, because a grammar rejection aborted the process. Ente's Ensu ships llama.cpp on Android CPU with hand-written GBNF grammars per model family. Neither has measured tool-call accuracy ([Ensu research](../../egm-review/context/research-llamacpp-rationale-and-ensu.md)). | The other on-device candidate (OD-12). |
 | The Android 17 memory limiter pushes an app over its limit to zRAM and can kill it. The limit can't be queried, and it is unknown whether it counts per app or per process ([Android 17 behavior changes](https://developer.android.com/about/versions/17/behavior-changes-all)). | Measured in spike 3.2 before on-device models ship. |
 | `dataSync` foreground services have a daily time limit since Android 15. Exact alarms may start a foreground service from the background; WorkManager jobs may not ([foreground service changes](https://developer.android.com/develop/background-work/services/fgs/changes)). | Use a `specialUse` service, and exact alarms for wakes ([§7.1](#71-process-and-lifecycle)). |
 | Third-party apps can't create AVF virtual machines. Android forbids executing files the app itself wrote. | No Linux sandbox. Isolation is in-process or via `isolatedProcess` services, and all native code ships in the APK. |
@@ -546,7 +546,7 @@ Since Phase 6a its rows carry the path model: `CapabilityRequired` and `Capabili
   - **Inbox:** approvals, agent questions, finished background work, failures and budget alerts. Notifications deep-link here.
   - **Conversations:** a searchable list; each conversation shows its turns (likely a chat transcript) with surfaces inline and tool activity collapsible.
 - **Conversation rendering is native Flutter code, not A2UI.** Once the agent runtime is up, the Rust core streams Durable's conversation observations (`watch()`, and `entries()` for older history) through the UI gateway. Conversations are shown after the runtime starts; only Home renders before it. The view renders user and assistant messages as Markdown, streams text as it arrives, shows tool calls as rows, and approvals as the trusted card. A2UI content inside a turn is rendered by `a2ui_flutter`.
-- **Everything in a conversation renders from the transcript, live and after reload, through the same code path** (OD-31). This follows pi-coding-agent's own pattern ([tool-rendering research](../../../egm-review/context/research-tool-rendering-history.md)):
+- **Everything in a conversation renders from the transcript, live and after reload, through the same code path** (OD-31). This follows pi-coding-agent's own pattern ([tool-rendering research](../../egm-review/context/research-tool-rendering-history.md)):
   - **Per tool call, the transcript stores only data:** the arguments, the model-facing `output`, and Pi Durable's UI-only **`details`** channel (JSON, persisted, never sent to the model). No rendered UI is stored per call. `details` is capped in size by Rust, and live updates to it are throttled before reaching the UI.
   - **Version stamp:** the extension loader wraps each extension's tools so their `details` carry `{ext, ver}` (extension name and version). Rendering is not a security boundary, so a stamp written in the runtime is good enough.
   - **Tool views.** An extension may declare, per tool name, a **tool view**: an A2UI component tree bound to paths in `details` and `args`, plus display hints (display name, icon from a fixed set, a one-line summary pattern). Views live in `package.json` under `pidroid.toolViews` and are stored once per extension version, validated against the catalog at install time. A built-in may declare views for tools it does not own (e.g. upstream read/write/edit, codemode); a view declared by the tool's own extension wins.
@@ -574,7 +574,7 @@ Since Phase 6a its rows carry the path model: `CapabilityRequired` and `Capabili
 - **Extensions are standard Pi Durable extensions (OD-21).** An extension is a directory with a standard **`package.json`** (OD-23):
   - required: `name`, `version`, and a **`"pidroid"` key** with `extensions` (entry paths of Pi Durable extensions), declared capabilities (with concrete parameters where known), `toolViews`, and `test` (the test entry);
   - optional and ignored by the loader: `description`, `type`, `exports`, `dependencies`.
-  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. PiDroid reads only `pi.skills` (an extension's skills, plan 2d) and, when importing a Pi package file, `pi.skills` and `pi.prompts` (plan 2f) ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
+  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. PiDroid reads only `pi.skills` (an extension's skills, plan 2d) and, when importing a Pi package file, `pi.skills` and `pi.prompts` (plan 2f) ([catalog](../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
 
   The code is multi-file TypeScript (ES modules) that calls `defineExtension` from `@earendil-works/pi-durable`. It may import `pidroid:*` host modules, `@a2ui/agent`, vendored packages and its own files.
 
@@ -674,7 +674,7 @@ Changes outside extensions (Rust, Kotlin, Dart catalog components, the agent run
 
 ## 8. Alternatives considered
 
-The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-review/context/research-agent-harnesses.md), [UI protocols](../../../egm-review/context/research-agent-ui-protocols.md)).
+The harness and UI rows draw on dedicated surveys ([harnesses](../../egm-review/context/research-agent-harnesses.md), [UI protocols](../../egm-review/context/research-agent-ui-protocols.md)).
 
 ### Rebuild vs evolve the current app (OD-1)
 
@@ -1141,7 +1141,7 @@ Port these as code, moved into the new architecture rather than wired back throu
 
 ## Appendix B: pi-coding-agent features and built-in extensions
 
-Summary of the [full comparison](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md) of pi-coding-agent 1.6.0 against pi-durable 1.6.0. pi-durable is a library: it has no slash commands, resource discovery, settings files, auth store or UI.
+Summary of the [full comparison](../../egm-review/context/research-pi-coding-agent-feature-catalog.md) of pi-coding-agent 1.6.0 against pi-durable 1.6.0. pi-durable is a library: it has no slash commands, resource discovery, settings files, auth store or UI.
 
 | pi-coding-agent feature | In pi-durable | Plan |
 |---|---|---|
@@ -1170,9 +1170,9 @@ Summary of the [full comparison](../../../egm-review/context/research-pi-coding-
 
 ## Appendix C: Sources
 
-- **Pi Durable:** [README copy](../../../egm-review/context/pi-durable-README.md); upstream [earendil-works/pi](https://github.com/earendil-works/pi).
-- **pi-codemode:** [README copy](../../../egm-review/context/pi-codemode-README.md).
-- **A2UI:** [Express spec copy](../../../egm-review/context/a2ui-express-spec.md) and [inference formats copy](../../../egm-review/context/a2ui-inference-formats.mdx); upstream [a2ui-project/a2ui](https://github.com/a2ui-project/a2ui).
-- **Current PiDroid:** [code survey](../../../egm-review/context/pidroid-code-survey.md), [branch survey](../../../egm-review/context/pidroid-branch-survey.md).
-- **Research reports:** [agent harnesses](../../../egm-review/context/research-agent-harnesses.md), [agent-UI protocols](../../../egm-review/context/research-agent-ui-protocols.md), [V8 on Android and Jetpack JavaScriptEngine](../../../egm-review/context/research-v8-on-android.md), [llama.cpp rationale and Ente Ensu](../../../egm-review/context/research-llamacpp-rationale-and-ensu.md), [pi-coding-agent feature catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md).
+- **Pi Durable:** [README copy](../../egm-review/context/pi-durable-README.md); upstream [earendil-works/pi](https://github.com/earendil-works/pi).
+- **pi-codemode:** [README copy](../../egm-review/context/pi-codemode-README.md).
+- **A2UI:** [Express spec copy](../../egm-review/context/a2ui-express-spec.md) and [inference formats copy](../../egm-review/context/a2ui-inference-formats.mdx); upstream [a2ui-project/a2ui](https://github.com/a2ui-project/a2ui).
+- **Current PiDroid:** [code survey](../../egm-review/context/pidroid-code-survey.md), [branch survey](../../egm-review/context/pidroid-branch-survey.md).
+- **Research reports:** [agent harnesses](../../egm-review/context/research-agent-harnesses.md), [agent-UI protocols](../../egm-review/context/research-agent-ui-protocols.md), [V8 on Android and Jetpack JavaScriptEngine](../../egm-review/context/research-v8-on-android.md), [llama.cpp rationale and Ente Ensu](../../egm-review/context/research-llamacpp-rationale-and-ensu.md), [pi-coding-agent feature catalog](../../egm-review/context/research-pi-coding-agent-feature-catalog.md).
 - **Android documentation:** [ML Kit GenAI](https://developers.google.com/ml-kit/genai), [Android 17 behavior changes](https://developer.android.com/about/versions/17/behavior-changes-all), [foreground service changes](https://developer.android.com/develop/background-work/services/fgs/changes).

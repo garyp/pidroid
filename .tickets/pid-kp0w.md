@@ -1,6 +1,6 @@
 ---
 id: pid-kp0w
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-12T00:00:00Z

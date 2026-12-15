@@ -165,9 +165,9 @@ function durableValidator(schema) {
   return compile(schema, { formats, unresolvedRefs: "reject" });
 }
 
-/** The golden calendar fixture (core/schema/device/calendar/fixtures/mapped.json): named Events and Calendars. */
+/** The golden calendar fixture (core/schema/tests/device/calendar/fixtures/mapped.json): named Events and Calendars. */
 const mapped = JSON.parse(
-  fs.readFileSync(new URL("../../core/schema/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
+  fs.readFileSync(new URL("../../core/schema/tests/device/calendar/fixtures/mapped.json", import.meta.url), "utf8"),
 );
 
 test("toolSchema accepts value and error", () => {

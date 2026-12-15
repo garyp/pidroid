@@ -1,7 +1,7 @@
 // Resource paths in the runtime (Phase 6 design "Paths", B14): the helpers that mirror Rust's builders
 // (`core/pidroid-core/src/broker/path.rs`), so declarations can name a request's path before any host call. Rust is
 // the only boundary and refuses any path its builder would not write; both sides pass the shared vectors
-// (`core/schema/path-vectors.json`, `test/paths.test.mjs`). Each helper throws on input Rust would refuse.
+// (`core/schema/tests/path-vectors.json`, `test/paths.test.mjs`). Each helper throws on input Rust would refuse.
 
 /** The VFS mounts; an `fs` path lies in one of them. */
 const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared", "/resources"];
