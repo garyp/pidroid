@@ -567,6 +567,8 @@
 
   const integerArrays = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
   const digests = new Set(["SHA-1", "SHA-256", "SHA-384", "SHA-512"]);
+  // The hashes HMAC and ECDSA keys take: SHA-1 is a digest only.
+  const keyHashes = new Set(["SHA-256", "SHA-384", "SHA-512"]);
   const crypto = {
     getRandomValues(array) {
       if (!integerArrays.some((T) => array instanceof T)) {
@@ -647,7 +649,7 @@
     const given = typeof hash === "string" ? hash : hash?.name;
     if (typeof given !== "string") throw new TypeError("hash must be a string or an object with a name");
     const name = given.toUpperCase();
-    if (!digests.has(name)) throw notSupported(`Unsupported hash algorithm: ${given}`);
+    if (!keyHashes.has(name)) throw notSupported(`Unsupported hash algorithm: ${given}`);
     return name;
   };
   const digestBytes = { "SHA-256": 32, "SHA-384": 48, "SHA-512": 64 };

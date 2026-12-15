@@ -40,15 +40,15 @@ async fn run(body: &str) -> Value {
 }
 
 #[tokio::test]
-async fn digest_sha384_and_sha512() {
+async fn digest_sha384_sha512_and_sha1() {
     let v = run(r#"const e = new TextEncoder().encode("abc");
                    return [hex(await crypto.subtle.digest("SHA-384", e)).slice(0, 16),
                            hex(await crypto.subtle.digest("SHA-512", e)).slice(0, 16),
-                           await err(crypto.subtle.digest("SHA-1", e))];"#)
+                           hex(await crypto.subtle.digest("SHA-1", e)).slice(0, 16)];"#)
     .await;
     assert_eq!(
         v,
-        json!(["cb00753f45a35e8b", "ddaf35a193617aba", "NotSupportedError"])
+        json!(["cb00753f45a35e8b", "ddaf35a193617aba", "a9993e364706816a"])
     );
 }
 
