@@ -1,0 +1,337 @@
+// The Tinfoil built-in against a recorded attestation document and a loopback mock enclave. The document is a real one
+// from Tinfoil's keyless attestation endpoint (test/fixtures/tinfoil/): the real verifier appraises it, as of the
+// recorded time (`verifyAt`: the document's collateral expires, so the tests fix the clock, and the nonce it was
+// fetched with, rather than read them). The mock enclave serves it and holds an HPKE key of its own, because the real
+// enclave's private key is not available: the tests swap that key into the verifier's result, so everything else about
+// the verification (the AMD chain, the Sigstore provenance, the pin, the measurement) is the real one. Keys are
+// `test-key`: nothing here reaches the network.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { CipherSuite, KDF_HKDF_SHA256, AEAD_AES_256_GCM } from "hpke";
+import { KEM_DHKEM_X25519_HKDF_SHA256 } from "@panva/hpke-noble";
+import { EXPORT_LABEL, EXPORT_LENGTH, HPKE_REQUEST_INFO, Identity, PROTOCOL, bytesToHex, deriveResponseKeys, encryptChunk, hexToBytes } from "ehbp";
+import { bundleNode } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
+
+const FIXTURES = "test/fixtures/tinfoil";
+const document = fs.readFileSync(path.join(FIXTURES, "attestation.json"));
+const meta = JSON.parse(fs.readFileSync(path.join(FIXTURES, "meta.json"), "utf8"));
+const enc = new TextEncoder();
+
+installFakeHost();
+useHost({});
+const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-tinfoil-")), "out.mjs");
+await bundleNode({
+  contents:
+    'export { createTinfoil, tinfoil, Tinfoil } from "./src/builtins/tinfoil/index.ts";\n' +
+    'export { verifyAttestation } from "./src/builtins/tinfoil/enclave.ts";\n' +
+    'export { ProviderSet } from "./src/providers.ts";\n' +
+    'export { installBuiltin } from "./src/builtins/install.ts";\n' +
+    'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
+    'export { bindProviders, bindRegistry } from "./src/extensions.ts";\n' +
+    'export { createRegistry } from "@earendil-works/pi-durable";\n' +
+    'export { createModels } from "@earendil-works/pi-ai/models";\n',
+  out,
+});
+const m = await import(pathToFileURL(out).href);
+
+const suite = new CipherSuite(KEM_DHKEM_X25519_HKDF_SHA256, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+
+/** An SSE answer to a chat request, one event per frame. */
+const sse = text => [
+  { choices: [{ index: 0, delta: { role: "assistant", content: text.slice(0, 3) }, finish_reason: null }] },
+  { choices: [{ index: 0, delta: { content: text.slice(3) }, finish_reason: null }] },
+  { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } },
+].map(o => `data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "llama3-3-70b", ...o })}\n\n`).concat(["data: [DONE]\n\n"]);
+
+/** A loopback enclave: serves the recorded attestation, and opens and answers sealed chat requests. */
+async function enclave() {
+  const state = {
+    identity: await Identity.generate(),
+    doc: document,
+    /** Every request: method, path, headers, and for a chat request what the body was. */
+    seen: [],
+    /** The plaintext of each sealed chat request the enclave opened. */
+    opened: [],
+  };
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
+    const url = new URL(req.url, "http://x");
+    const record = { method: req.method, path: url.pathname, headers: req.headers, body, plain: false };
+    state.seen.push(record);
+    if (url.pathname === "/.well-known/tinfoil-attestation") {
+      res.writeHead(200, { "content-type": "application/json" }).end(state.doc);
+      return;
+    }
+    const encapsulated = req.headers[PROTOCOL.ENCAPSULATED_KEY_HEADER.toLowerCase()];
+    if (url.pathname !== "/v1/chat/completions" || encapsulated === undefined) {
+      record.plain = true;
+      res.writeHead(400).end("not sealed");
+      return;
+    }
+    let plaintext;
+    let context;
+    try {
+      const requestEnc = hexToBytes(encapsulated);
+      context = await suite.SetupRecipient(state.identity.getPrivateKey(), requestEnc, { info: enc.encode(HPKE_REQUEST_INFO) });
+      const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+      const parts = [];
+      for (let at = 0, seq = 0; at < body.length; seq++) {
+        const len = view.getUint32(at);
+        parts.push(await context.Open(body.subarray(at + 4, at + 4 + len)));
+        at += 4 + len;
+      }
+      plaintext = Buffer.concat(parts).toString("utf8");
+      record.requestEnc = requestEnc;
+    } catch {
+      // Sealed to a key this enclave does not hold.
+      res.writeHead(422, { "content-type": "application/problem+json" }).end(JSON.stringify({ type: PROTOCOL.KEY_CONFIG_PROBLEM_TYPE, title: "key configuration mismatch" }));
+      return;
+    }
+    state.opened.push(plaintext);
+    const nonce = crypto.getRandomValues(new Uint8Array(32));
+    const keys = await deriveResponseKeys(await context.Export(enc.encode(EXPORT_LABEL), EXPORT_LENGTH), record.requestEnc, nonce);
+    const frames = [];
+    for (const [seq, event] of sse("Hello from the enclave").entries()) {
+      const sealed = await encryptChunk(keys, seq, enc.encode(event));
+      const framed = new Uint8Array(4 + sealed.length);
+      new DataView(framed.buffer).setUint32(0, sealed.length);
+      framed.set(sealed, 4);
+      frames.push(framed);
+    }
+    res.writeHead(200, { "content-type": "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  state.origin = `http://127.0.0.1:${server.address().port}`;
+  state.close = () => server.close();
+  state.attestations = () => state.seen.filter(r => r.path === "/.well-known/tinfoil-attestation");
+  state.chats = () => state.seen.filter(r => r.path === "/v1/chat/completions");
+  return state;
+}
+
+/** The provider against `mock`: the fixture's clock and challenge, the real verifier, the mock's key swapped in. */
+function tinfoilFor(mock) {
+  return m.createTinfoil({
+    origin: mock.origin,
+    now: () => new Date(meta.verifyAt),
+    nonce: async () => hexToBytes(meta.nonce),
+    verify: async (doc, nonce, at) => ({ ...(await m.verifyAttestation(doc, nonce, at)), key: await mock.identity.getPublicKeyHex() }),
+  });
+}
+
+/** A model registry holding `provider`, with `key` stored as its credential. */
+function modelsWith(provider, key = "test-key") {
+  const credentials = {
+    read: async () => ({ type: "api_key", key }),
+    list: async () => [{ providerId: "ext-tinfoil", type: "api_key" }],
+    modify: async () => { throw new Error("read-only"); },
+    delete: async () => { throw new Error("read-only"); },
+  };
+  const models = m.createModels({ credentials, authContext: { env: async () => undefined, fileExists: async () => false } });
+  models.setProvider(provider);
+  return models;
+}
+
+const ask = (models, text = "What is the capital of France? (plaintext marker)") =>
+  models.complete(models.getModel("ext-tinfoil", "llama3-3-70b"), { messages: [{ role: "user", content: text, timestamp: 1 }] });
+
+const textOf = message => message.content.filter(c => c.type === "text").map(c => c.text).join("");
+
+test("verifies_then_encrypts", async () => {
+  const mock = await enclave();
+  try {
+    const { provider } = tinfoilFor(mock);
+    const models = modelsWith(provider);
+    const reply = await ask(models, "What is the capital of France? (plaintext marker)");
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.equal(textOf(reply), "Hello from the enclave");
+    // The enclave was attested before the chat, with the fixture's challenge.
+    assert.equal(mock.attestations().length, 1);
+    assert.equal(mock.seen[0].path, "/.well-known/tinfoil-attestation");
+    // The body on the wire was sealed: the enclave opened it, and the prompt was not in the clear.
+    assert.equal(mock.chats().length, 1);
+    const chat = mock.chats()[0];
+    assert.equal(chat.plain, false);
+    assert.equal(chat.body.includes("plaintext marker"), false);
+    assert.equal(chat.body.includes("capital of France"), false);
+    assert.match(mock.opened[0], /plaintext marker/);
+    assert.equal(JSON.parse(mock.opened[0]).model, "llama3-3-70b");
+    // The key reached the enclave as the header (egress's job on a real host swaps the placeholder).
+    assert.equal(chat.headers.authorization, "Bearer test-key");
+    // A second request does not verify again.
+    await ask(models);
+    assert.equal(mock.attestations().length, 1);
+    assert.equal(mock.chats().length, 2);
+  } finally {
+    mock.close();
+  }
+});
+
+test("tampered_attestation_refuses", async () => {
+  const mock = await enclave();
+  try {
+    // One byte of the hardware report's measurement flipped: the report no longer matches its signature.
+    const doc = JSON.parse(document.toString("utf8"));
+    const report = Buffer.from(doc.cpu_evidence.report_base64, "base64");
+    report[0x90] ^= 0x01;
+    doc.cpu_evidence.report_base64 = report.toString("base64");
+    mock.doc = Buffer.from(JSON.stringify(doc));
+    const { provider } = tinfoilFor(mock);
+    const reply = await ask(modelsWith(provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /Tinfoil enclave verification failed: quote: .*signature/);
+    // Nothing but the attestation fetch left the process: no chat request, sealed or not.
+    assert.equal(mock.chats().length, 0);
+    assert.equal(mock.seen.every(r => r.path === "/.well-known/tinfoil-attestation"), true);
+  } finally {
+    mock.close();
+  }
+});
+
+test("key_change_reverifies", async () => {
+  const mock = await enclave();
+  try {
+    const { provider } = tinfoilFor(mock);
+    const models = modelsWith(provider);
+    assert.equal(textOf(await ask(models)), "Hello from the enclave");
+    assert.equal(mock.attestations().length, 1);
+    // The enclave rotates its key: the sealed request is refused with a key-configuration problem, the client attests
+    // again, finds the new key and sends the same body once more, sealed to it.
+    mock.identity = await Identity.generate();
+    const reply = await ask(models, "second (plaintext marker)");
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.equal(textOf(reply), "Hello from the enclave");
+    assert.equal(mock.attestations().length, 2);
+    assert.equal(mock.chats().length, 3);
+    assert.equal(mock.chats()[1].body.length > 0, true);
+    assert.equal(mock.seen.some(r => r.plain), false);
+    assert.match(mock.opened.at(-1), /second \(plaintext marker\)/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("key_change_with_failed_reverification_refuses", async () => {
+  const mock = await enclave();
+  try {
+    const { provider } = tinfoilFor(mock);
+    const models = modelsWith(provider);
+    await ask(models);
+    // The key rotates and the new attestation does not verify: the request fails and nothing is sent unsealed.
+    mock.identity = await Identity.generate();
+    mock.doc = Buffer.from("{}");
+    const reply = await ask(models);
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /Tinfoil enclave verification failed: /);
+    assert.equal(mock.seen.some(r => r.plain), false);
+  } finally {
+    mock.close();
+  }
+});
+
+test("status_tool_reports", async () => {
+  const mock = await enclave();
+  try {
+    const good = tinfoilFor(mock);
+    const tool = good.extension.tools.find(t => t.name === "tinfoil_status");
+    const result = await tool.execute({}, {}, {});
+    assert.equal(result.details.verified, true);
+    assert.deepEqual(Object.keys(result.details).sort(), ["checkedAt", "measurement", "release", "verified"]);
+    assert.equal(result.details.release, meta.release);
+    assert.equal(result.details.checkedAt, meta.verifyAt);
+    assert.match(result.details.measurement, /^sev-snp:[0-9a-f]{96}$/);
+    assert.match(result.output[0].text, /verified: release v0\.0\.187/);
+
+    // The same document with its challenge changed does not verify: the status says why.
+    const doc = JSON.parse(document.toString("utf8"));
+    doc.challenge.nonce = "00".repeat(32);
+    mock.doc = Buffer.from(JSON.stringify(doc));
+    const bad = tinfoilFor(mock);
+    const failed = await bad.extension.tools.find(t => t.name === "tinfoil_status").execute({}, {}, {});
+    assert.equal(failed.details.verified, false);
+    assert.deepEqual(Object.keys(failed.details).sort(), ["reason", "verified"]);
+    assert.equal(typeof failed.details.reason, "string");
+    assert.equal(failed.details.reason.length > 0, true);
+    assert.equal(failed.isError, true);
+  } finally {
+    mock.close();
+  }
+});
+
+test("requests_carry_tag_or_placeholder", async () => {
+  const mock = await enclave();
+  try {
+    // Through the runtime's own pieces: the built-in installed as the harness installs it, Rust's list naming it.
+    const registry = m.createRegistry();
+    registry.install(m.Stamp);
+    m.bindRegistry(registry, m.Stamp);
+    const set = new m.ProviderSet();
+    m.bindProviders(set);
+    const built = tinfoilFor(mock);
+    const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
+    m.installBuiltin(registry, "tinfoil", pkg, built.extension, { tinfoil: built.provider });
+    const placeholder = "pidroid-secret:provider-ext-tinfoil";
+    set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil", placeholder }]);
+    const reply = await ask(set.models);
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+
+    // Every request carries the provider tag; the keyed one also carries the placeholder; the keyless one no key.
+    assert.equal(mock.seen.length, 2);
+    for (const r of mock.seen) assert.equal(r.headers["x-pidroid-provider"], "ext-tinfoil", r.path);
+    assert.equal(mock.attestations()[0].headers.authorization, undefined);
+    assert.equal(mock.chats()[0].headers.authorization, `Bearer ${placeholder}`);
+  } finally {
+    mock.close();
+  }
+});
+
+test("only_sealed_requests_to_the_origin", async () => {
+  const mock = await enclave();
+  try {
+    const { enclave: client } = tinfoilFor(mock);
+    const refusals = [
+      [`${mock.origin}/v1/models`, {}],
+      [`${mock.origin}/v1/chat/completions`, { method: "GET" }],
+      ["https://elsewhere.example/v1/chat/completions", { method: "POST", body: "{}" }],
+    ];
+    for (const [url, init] of refusals) {
+      await assert.rejects(client.fetch(url, init), /Tinfoil enclave verification failed: refusing/);
+    }
+    assert.equal(mock.seen.length, 0);
+  } finally {
+    mock.close();
+  }
+});
+
+test("builtin_exports_its_declared_provider", () => {
+  // The harness installs the built-in with its module namespace (`import * as`): the `Provider` it exports is exactly
+  // the id `package.json` declares, and the extension carries the name Rust derives from the directory.
+  const pkg = JSON.parse(fs.readFileSync("src/builtins/tinfoil/package.json", "utf8"));
+  assert.deepEqual(Object.keys(pkg.pidroid.providers), ["ext-tinfoil"]);
+  assert.equal(pkg.name, "tinfoil");
+  assert.equal(m.tinfoil.id, "ext-tinfoil");
+  assert.equal(m.Tinfoil.name, pkg.name);
+  const adapter = fs.readFileSync("src/harness-adapter.ts", "utf8");
+  assert.match(adapter, /installBuiltin\(registry, "tinfoil", tinfoilPkg, tinfoilNs\.Tinfoil, tinfoilNs\)/);
+  // Every built-in that declares providers is installed with its namespace under the directory's name.
+  for (const dir of fs.readdirSync("src/builtins")) {
+    const file = path.join("src/builtins", dir, "package.json");
+    if (!fs.existsSync(file) || JSON.parse(fs.readFileSync(file, "utf8")).pidroid?.providers === undefined) continue;
+    assert.match(adapter, new RegExp(`installBuiltin\\(registry, "${dir}", \\w+, [\\w.]+, \\w+\\)`), dir);
+  }
+  const set = new m.ProviderSet();
+  const registry = m.createRegistry();
+  registry.install(m.Stamp);
+  m.bindRegistry(registry, m.Stamp);
+  m.bindProviders(set);
+  m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil });
+  set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
+  assert.deepEqual(set.models.getModels().map(x => x.provider), Array(7).fill("ext-tinfoil"));
+});

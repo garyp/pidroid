@@ -1,0 +1,25 @@
+{
+  "name": "tinfoil",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "providers": {
+      "ext-tinfoil": {
+        "name": "Tinfoil",
+        "keyHint": "Create a key at tinfoil.sh",
+        "key": {
+          "origins": [
+            "https://inference.tinfoil.sh"
+          ],
+          "header": "authorization",
+          "prefix": "Bearer "
+        },
+        "origins": [
+          {
+            "origin": "https://inference.tinfoil.sh"
+          }
+        ]
+      }
+    }
+  }
+}

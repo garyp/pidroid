@@ -1,0 +1,6 @@
+{
+  "source": "GET https://inference.tinfoil.sh/.well-known/tinfoil-attestation?nonce=<nonce>, keyless",
+  "verifyAt": "2026-12-15T02:11:52.937Z",
+  "nonce": "c11aedcdaa089a3d2c4cc99be688976126f231be7ff927bd662d58d8b2cc13e2",
+  "release": "v0.0.187"
+}
