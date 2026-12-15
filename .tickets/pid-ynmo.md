@@ -1,6 +1,6 @@
 ---
 id: pid-ynmo
-status: open
+status: in_progress
 deps: [pid-yi5t, pid-zilz]
 links: []
 created: 2026-12-14T21:31:00Z

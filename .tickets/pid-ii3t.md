@@ -1,7 +1,7 @@
 ---
 id: pid-ii3t
 status: open
-deps: [pid-ynmo]
+deps: [pid-ynmo, pid-ssgd]
 links: []
 created: 2026-12-14T21:31:00Z
 type: chore

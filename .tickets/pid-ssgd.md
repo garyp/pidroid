@@ -5,7 +5,7 @@ deps: []
 links: []
 created: 2026-12-15T02:44:04Z
 type: task
-priority: 2
+priority: 1
 parent: pid-0bg8
 tags: [ext-providers, runtime-js, review]
 ---
