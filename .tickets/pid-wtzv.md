@@ -1,6 +1,6 @@
 ---
 id: pid-wtzv
-status: open
+status: closed
 deps: [pid-xgy3]
 links: []
 created: 2026-12-15T03:45:02Z
