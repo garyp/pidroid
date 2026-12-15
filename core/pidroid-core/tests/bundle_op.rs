@@ -41,7 +41,7 @@ fn tiny_tree(entry: &str) -> Tree {
         "shims": {}, "inject": [],
         "pidroidModules": {"surface": ["ext"], "device": ["ext"], "html": ["ext"]},
         "publicBuiltins": [], "virtualSpecs": [], "stampedPackages": [],
-        "banned": [], "required": [], "noSideEffects": [], "preludeMarker": "(function (bridge,"
+        "banned": [], "required": [], "noSideEffects": [], "browserBuilds": [], "preludeMarker": "(function (bridge,"
     });
     let mut tree = Tree::default();
     tree.files.insert(
