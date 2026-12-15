@@ -11,7 +11,12 @@ Decided by the agent between phases (`AGENTS.md` "Autonomy between phases"); for
 | Parity where tk's own output is unspecified (awk hash order in `link`, `show`'s Blocking and Children; shell glob order) | Byte order of ids. | Deterministic, and the same as tk's for lowercase ids in practice. |
 | `dep cycle` | Report real cycles only. | tk v0.3.2 can print false cycles (stale DFS state, reference §4). |
 | Titles containing `\|` in `ready`/`blocked` | Kept whole. | tk truncates them by accident (it joins rows with `\|`). |
-| Cycles on `dep`/`link` | Refused, naming the cycle. | The spec asks for it; tk has no check. |
+| Cycles on `dep` | Refused, naming the cycle; a self-dependency too. `link` is never refused. | The spec asks for it; tk has no check. Links are symmetric "related" links, not dependency edges. |
+| Membership in `deps`/`links` | Exact id match. | tk greps substrings, so ids of different lengths can match by accident. |
+| A partial id with `*`, `?` or `[` | Matched literally. | tk passes it to `find -name` as a glob; ids never contain those characters. |
+| `link` on a ticket with no `links:` line | Adds the line. | tk silently links nothing there. |
+| `dep tree`'s root id | Resolved like every other command (exact match first). | tk uses a plain substring match there only, so an exact id that is part of another is ambiguous. |
+| Where the library lives | `runtime-js/src/tickets/`; the built-in `src/builtins/tickets/` holds only the tools. | Every `src/builtins` folder must be a registered built-in, and the library is useful alone. |
 | Id collisions | Retry with a new random id. | tk overwrites the existing file (1 in 36^4). |
 | Id prefix in a clone whose folder isn't named like the repo | The prefix all existing tickets share; else tk's rule on the folder name; `create` takes `prefix`. | A clone at `/files/repos/x` must still make `pid-…` ids for PiDroid. |
 | Field changes (title, type, priority, tags, parent, description, design, acceptance) | `ticket_write` `set`, writing tk's layout. | tk has no command; `edit` opens an editor. |
