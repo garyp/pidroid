@@ -1,6 +1,6 @@
 ---
 id: pid-ujws
-status: open
+status: closed
 deps: []
 links: []
 created: 2026-12-15T00:29:08Z
@@ -16,3 +16,9 @@ core/pidroid-core/tests/bundle_op.rs:95 'a tiny tree builds under the tight cap'
 
 The test passes on a host with 24+ cores.
 
+
+## Notes
+
+**2026-12-15T02:34:31Z**
+
+Cause confirmed: Rolldown's tokio runtime and rayon pool had a thread per core; their stacks and allocator arenas exceeded the 512 MiB RLIMIT_AS on a 24-core host. The build now uses 4 threads (pidroid_bundle::BUILD_THREADS; RAYON_NUM_THREADS for the child). Android's converter service does not set RAYON_NUM_THREADS.
