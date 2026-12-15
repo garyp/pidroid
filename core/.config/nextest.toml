@@ -28,7 +28,7 @@ timing = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = '''
-  binary(=codemode) | binary(=codemode_process) | binary(=sandbox) | binary(=runtime_basic)
+  binary(=codemode) | binary(=codemode_process) | binary(=sandbox)
   | binary(=html_text) | binary(=images) | binary(=adversarial_sql) | binary(=ext_tests)
   | binary(=web_fetch) | binary(=attachments) | binary(=ext_loader)
 '''
@@ -40,7 +40,6 @@ filter = '''
       | test(=agent_stays_responsive_while_script_spins)))
   | (binary(=codemode_process) & (test(=stop_kills_child_mid_native_call) | test(=native_loops_end_at_compute_limit)))
   | (binary(=sandbox) & test(=agent_stays_responsive_while_sandbox_spins))
-  | (binary(=runtime_basic) & test(=concurrent_calls))
   | (binary(=html_text) & (test(=short_deadline_times_out) | test(=big_page_converts_and_output_is_capped)))
   | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
   | (binary(=adversarial_sql) & test(=runaway_query_interrupted))

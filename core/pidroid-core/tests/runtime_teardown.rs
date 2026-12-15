@@ -10,6 +10,8 @@
 
 mod common;
 
+use common::gate::eventually;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -36,22 +38,40 @@ fn limits(heap_bytes: usize) -> RuntimeLimits {
     }
 }
 
-/// Counts drops of the host futures it is moved into.
-struct DropCount(Arc<AtomicUsize>);
+/// What `hang` counts: its calls and the drops of their futures.
+#[derive(Default)]
+struct Hangs {
+    started: AtomicUsize,
+    dropped: AtomicUsize,
+}
 
-impl Drop for DropCount {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+impl Hangs {
+    /// Waits until JS has made `n` calls to `hang` in all.
+    async fn started(&self, n: usize) {
+        eventually("the host calls to start", || async {
+            (self.started.load(Ordering::SeqCst) >= n).then_some(())
+        })
+        .await;
     }
 }
 
-/// Host functions: `hang` never settles (it counts its futures' drops in the returned counter),
-/// `sleep` settles after 10 ms.
-fn host() -> (HashMap<String, HostFn>, Arc<AtomicUsize>) {
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let d = dropped.clone();
+/// Counts the drop of the host future it is moved into.
+struct DropCount(Arc<Hangs>);
+
+impl Drop for DropCount {
+    fn drop(&mut self) {
+        self.0.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Host functions: `hang` never settles (it counts its calls and its futures' drops in the
+/// returned [`Hangs`]), `sleep` settles after 10 ms.
+fn host() -> (HashMap<String, HostFn>, Arc<Hangs>) {
+    let hangs = Arc::new(Hangs::default());
+    let h = hangs.clone();
     let hang: HostFn = json_host_fn(move |_s: String| {
-        let guard = DropCount(d.clone());
+        h.started.fetch_add(1, Ordering::SeqCst);
+        let guard = DropCount(h.clone());
         async move {
             let _guard = guard;
             futures::future::pending::<Result<String, String>>().await
@@ -67,15 +87,15 @@ fn host() -> (HashMap<String, HostFn>, Arc<AtomicUsize>) {
     });
     (
         HashMap::from([("hang".to_string(), hang), ("sleep".to_string(), sleep)]),
-        dropped,
+        hangs,
     )
 }
 
-fn spawn(thread: &str, heap_bytes: usize) -> (RuntimeHandle, Arc<AtomicUsize>) {
-    let (host, dropped) = host();
+fn spawn(thread: &str, heap_bytes: usize) -> (RuntimeHandle, Arc<Hangs>) {
+    let (host, hangs) = host();
     let rt =
         RuntimeHandle::spawn_named(thread, limits(heap_bytes), host, Arc::new(NoModules)).unwrap();
-    (rt, dropped)
+    (rt, hangs)
 }
 
 /// Whether a thread of this process is named `name` (Linux names are at most 15 bytes).
@@ -126,13 +146,13 @@ const DONE: &str = r#"{"ok":"done","n":[1,2,3]}"#;
 #[tokio::test]
 async fn unsettled_host_call_then_drop() {
     let thread = "td-unsettled-dr";
-    let (rt, dropped) = spawn(thread, 64 * MIB);
+    let (rt, hangs) = spawn(thread, 64 * MIB);
     rt.load_module("m", UNSETTLED.into()).await.unwrap();
     let out = within(rt.call("m", "start", "[]".into())).await.unwrap();
     // A call parked on an unsettled host promise while the actor stops.
     let rt2 = rt.clone();
     let parked = tokio::spawn(async move { rt2.call("m", "wait", "[]".into()).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    hangs.started(3).await;
     assert!(thread_alive(thread), "the actor thread is found by name");
     drop(rt);
     // The parked call holds the last handle; aborting it drops that handle.
@@ -144,7 +164,7 @@ async fn unsettled_host_call_then_drop() {
         "the returned result is intact after teardown"
     );
     assert_eq!(
-        dropped.load(Ordering::SeqCst),
+        hangs.dropped.load(Ordering::SeqCst),
         3,
         "every unsettled host future was dropped"
     );
@@ -154,12 +174,12 @@ async fn unsettled_host_call_then_drop() {
 /// (a) A host call still unsettled at `shutdown`, then a new runtime (recycling).
 #[tokio::test]
 async fn unsettled_host_call_then_recycle() {
-    let (rt, dropped) = spawn("td-unsettled-rc", 64 * MIB);
+    let (rt, hangs) = spawn("td-unsettled-rc", 64 * MIB);
     rt.load_module("m", UNSETTLED.into()).await.unwrap();
     let out = within(rt.call("m", "start", "[]".into())).await.unwrap();
     let rt2 = rt.clone();
     let parked = tokio::spawn(async move { rt2.call("m", "wait", "[]".into()).await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    hangs.started(3).await;
     // Joins the actor thread, so `JS_FreeRuntime` has run once this returns.
     within(rt.shutdown()).await;
     assert_eq!(
@@ -170,7 +190,7 @@ async fn unsettled_host_call_then_recycle() {
         out.json, DONE,
         "the returned result is intact after teardown"
     );
-    assert_eq!(dropped.load(Ordering::SeqCst), 3);
+    assert_eq!(hangs.dropped.load(Ordering::SeqCst), 3);
     fresh_runtime_works("td-unsettled-r2").await;
 }
 
@@ -225,7 +245,7 @@ async fn oom_in_job(rt: &RuntimeHandle, caught: bool) -> pidroid_core::runtime::
 #[tokio::test]
 async fn oom_in_job_then_drop() {
     for (caught, thread) in [(false, "td-oom-drop"), (true, "td-oomc-drop")] {
-        let (rt, dropped) = spawn(thread, 32 * MIB);
+        let (rt, hangs) = spawn(thread, 32 * MIB);
         let out = oom_in_job(&rt, caught).await;
         assert!(thread_alive(thread), "the actor thread is found by name");
         drop(rt);
@@ -234,7 +254,7 @@ async fn oom_in_job_then_drop() {
             out.json, DONE,
             "the returned result is intact after teardown"
         );
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(hangs.dropped.load(Ordering::SeqCst), 1);
     }
     fresh_runtime_works("td-oom-drop2").await;
 }
@@ -243,14 +263,14 @@ async fn oom_in_job_then_drop() {
 #[tokio::test]
 async fn oom_in_job_then_recycle() {
     for caught in [false, true] {
-        let (rt, dropped) = spawn("td-oom-recycle", 32 * MIB);
+        let (rt, hangs) = spawn("td-oom-recycle", 32 * MIB);
         let out = oom_in_job(&rt, caught).await;
         within(rt.shutdown()).await;
         assert_eq!(
             out.json, DONE,
             "the returned result is intact after teardown"
         );
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(hangs.dropped.load(Ordering::SeqCst), 1);
         fresh_runtime_works("td-oom-recycl2").await;
     }
 }

@@ -12,3 +12,9 @@ tags: [tests, flaky]
 
 Failed once and passed on retry in the Phase 7 phase-end run (run 6). Not investigated.
 
+
+## Notes
+
+**2026-12-15T03:01:23Z**
+
+2026-12-15: tests that sleep and then expect an event can wait for it instead: core/pidroid-core/tests/common/gate.rs has Gate (a host function that parks JS until released and says when JS has reached it) and eventually (retry a probe until it reports). See runtime_limits.rs and runtime_basic.rs. Consider before adding the test to the timing group.

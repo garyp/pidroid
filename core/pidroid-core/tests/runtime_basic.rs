@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::gate::{eventually, Gate};
 use futures::FutureExt;
 use pidroid_core::boundary::Bufs;
 use pidroid_core::runtime::{
@@ -10,6 +11,8 @@ use pidroid_core::runtime::{
     RuntimeHandle, RuntimeLimits, MAX_CALL_BUFS, MAX_CALL_BYTES,
 };
 use serde_json::json;
+
+mod common;
 
 fn host(fns: Vec<(&str, HostFn)>) -> HashMap<String, HostFn> {
     fns.into_iter().map(|(n, f)| (n.to_string(), f)).collect()
@@ -48,11 +51,12 @@ async fn host_fn_roundtrip() {
 
 #[tokio::test]
 async fn concurrent_calls() {
-    let sleep: HostFn = json_host_fn(|s: String| async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        Ok(s)
-    });
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("sleep", sleep)])).unwrap();
+    let gate = Gate::closed();
+    let rt = RuntimeHandle::spawn(
+        RuntimeLimits::default(),
+        host(vec![("sleep", gate.host_fn())]),
+    )
+    .unwrap();
     rt.load_module(
         "m",
         r#"export async function slow(){ await __host.sleep("null"); return "slow" }
@@ -61,28 +65,20 @@ async fn concurrent_calls() {
     )
     .await
     .unwrap();
-    let start = Instant::now();
-    let slow = async {
-        let r = rt.call("m", "slow", "[]".into()).await.unwrap();
-        (r, start.elapsed())
-    };
+    let slow = async { rt.call("m", "slow", "[]".into()).await.unwrap() };
+    // `fast` runs and finishes while `slow` is parked in its host call; only then is `slow` let go.
     let fast = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.entered().await;
         let r = rt.call("m", "fast", "[]".into()).await.unwrap();
-        (r, start.elapsed())
+        gate.release();
+        r
     };
-    let ((slow_r, slow_t), (fast_r, fast_t)) = tokio::join!(slow, fast);
+    let (slow_r, fast_r) =
+        tokio::time::timeout(Duration::from_secs(60), async { tokio::join!(slow, fast) })
+            .await
+            .expect("a call waited for the one parked in its host function");
     assert_eq!(slow_r.json, r#""slow""#);
     assert_eq!(fast_r.json, r#""fast""#);
-    assert!(
-        fast_t < slow_t,
-        "fast {fast_t:?} should finish before slow {slow_t:?}"
-    );
-    assert!(
-        fast_t < Duration::from_millis(400),
-        "fast call was blocked: {fast_t:?}"
-    );
-    assert!(slow_t >= Duration::from_millis(500));
 }
 
 #[tokio::test]
@@ -119,11 +115,10 @@ async fn timers_progress_between_calls() {
     .await
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        rt.call("m", "check", "[]".into()).await.unwrap().json,
-        "true"
-    );
+    eventually("the timer's callback", || async {
+        (rt.call("m", "check", "[]".into()).await.unwrap().json == "true").then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -196,11 +191,10 @@ async fn host_futures_progress_between_calls() {
     .await
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        rt.call("m", "check", "[]".into()).await.unwrap().json,
-        "true"
-    );
+    eventually("the host future's continuation", || async {
+        (rt.call("m", "check", "[]".into()).await.unwrap().json == "true").then_some(())
+    })
+    .await;
 }
 
 // ---- byte buffers (R5, ruling O5) ----
