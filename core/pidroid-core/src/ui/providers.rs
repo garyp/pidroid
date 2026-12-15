@@ -132,10 +132,7 @@ impl App {
                         let reg = self.registry(&customs, &keys)?;
                         let e = reg.ext(provider).ok_or_else(|| no_provider(provider))?;
                         let binding = e.decl.binding().ok_or_else(|| {
-                            AppError::Invalid(format!(
-                                "{} takes no key",
-                                crate::mcp::config::shown(&e.decl.name)
-                            ))
+                            AppError::Invalid("This provider takes no key".into())
                         })?;
                         let local = e.decl.key_origins_local();
                         (binding, local)

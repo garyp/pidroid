@@ -302,12 +302,17 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
   Future<void> _remove() async {
     if (_busy) return;
     final name = _p.name;
+    // An extension's name is its own text: the dialog's wording does not use it.
+    final fromExtension = _p.kind == 'extension';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         content: Text(
-          'Remove the $name key? Conversations that use $name will ask you '
-          'to choose another model.',
+          fromExtension
+              ? "Remove this provider's key? Conversations that use it will "
+                    'ask you to choose another model.'
+              : 'Remove the $name key? Conversations that use $name will ask '
+                    'you to choose another model.',
         ),
         actions: [
           TextButton(

@@ -59,6 +59,33 @@ Future<void> _openAlpha(
 }
 
 void main() {
+  testWidgets('extension_remove_dialog_does_not_use_its_name', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider(
+          'ext-x',
+          'Evil Name',
+          'extension',
+          extension: 'example-ext',
+          hasKey: true,
+        ),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway, host: FakeHost()));
+    await tester.tap(find.text('Evil Name'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove key'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('Evil Name'),
+      ),
+      findsNothing,
+    );
+    expect(find.textContaining("Remove this provider's key?"), findsOneWidget);
+  });
+
   testWidgets('extension_rows_name_the_extension', (tester) async {
     final gateway = FakeGateway()
       ..providerRows = [

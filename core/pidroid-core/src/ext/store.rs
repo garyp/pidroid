@@ -119,8 +119,9 @@ impl ExtensionStore {
         Ok(store)
     }
 
-    /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed:
-    /// nothing is removed, and the agent loads no extension from it.
+    /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed
+    /// (nothing is removed, and the agent loads no extension from it) and for read-only queries
+    /// while no agent runs (Settings reads the declared model providers this way).
     pub fn unswept(dir: Arc<DataDir>, policy: Arc<PolicyStore>) -> Self {
         Self {
             dir,
