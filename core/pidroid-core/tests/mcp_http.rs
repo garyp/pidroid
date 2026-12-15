@@ -643,7 +643,14 @@ async fn unreachable_server_does_not_block_conversation() {
     let back = in_state(&app, "down", "connected").await;
     assert_eq!(back.error, None);
     assert_eq!(back.tools.len(), 4, "{back:?}");
-    // Connecting dismisses the notice.
+    // Connecting dismisses the notice, after the server shows as connected: wait for the Inbox
+    // to drop it before reading the stored notices.
+    within(
+        "the Inbox drops the notice",
+        rx.wait_for(|i| !i.notices.iter().any(|n| n.kind == "McpUnreachable")),
+    )
+    .await
+    .unwrap();
     let open = app
         .with_agent(async |a| a.notices().unwrap())
         .await
@@ -652,12 +659,6 @@ async fn unreachable_server_does_not_block_conversation() {
         .filter(|n| n.kind == NoticeKind::McpUnreachable)
         .count();
     assert_eq!(open, 0);
-    within(
-        "the Inbox drops the notice",
-        rx.wait_for(|i| !i.notices.iter().any(|n| n.kind == "McpUnreachable")),
-    )
-    .await
-    .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
