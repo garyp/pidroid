@@ -469,11 +469,14 @@ async fn decompression_stream_refuses_a_bomb() {
 
 #[tokio::test]
 async fn compression_stream_slots_are_capped_and_freed() {
+    // A pending read lifts the readable side's backpressure, so the write reaches the codec.
     let v = run(r#"const open = async (fmt = "deflate") => {
                        const cs = new CompressionStream(fmt);
+                       const r = cs.readable.getReader();
+                       r.read().catch(() => {});
                        const w = cs.writable.getWriter();
                        await w.write(new Uint8Array([1, 2, 3]));
-                       return { cs, w };
+                       return { cs, r, w };
                    };
                    const err = async (f) => { try { await f(); return "ok"; } catch (e) { return e.name; } };
                    const held = [];
@@ -488,7 +491,7 @@ async fn compression_stream_slots_are_capped_and_freed() {
                    const afterClose = await err(() => open().then((h) => held.push(h)));
                    // Cancelling the readable side frees a slot.
                    const b = held.pop();
-                   await b.cs.readable.cancel("done");
+                   await b.r.cancel("done");
                    const afterCancel = await err(() => open().then((h) => held.push(h)));
                    // Aborting the writable side frees a slot.
                    const c = held.pop();
