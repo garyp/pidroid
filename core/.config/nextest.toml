@@ -59,6 +59,8 @@ filter = '''
   | (binary(=html_text) & (test(=short_deadline_times_out) | test(=big_page_converts_and_output_is_capped)))
   | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
   | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
+  | (binary(=ext_tests) & (test(=hanging_tests_fail_within_the_cap) | test(=slow_transpile_is_converter_failed)
+      | test(=one_run_at_a_time)))
   | (binary(=attachments) & test(=hostile_images_bounded))
   | (binary(=app) & test(=tick_reapplies_while_active))
   | (binary(=egress) & test(=fetch_abort_cancels_card_unless_closing))
