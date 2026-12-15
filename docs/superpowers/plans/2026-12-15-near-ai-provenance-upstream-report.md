@@ -1,7 +1,7 @@
 # Draft upstream report: NEAR AI SDK provenance checks reject the live deployment
 
 For the owner to file at https://github.com/nearai/inference-sdk/issues (this session can't post there). Context:
-ticket `pid-62to`; the NEAR AI built-in is parked on branch `claude/sweet-allen-ueaeao` until this is resolved.
+ticket `pid-62to`; the NEAR AI built-in is parked on branch `claude/near-ai-provider-parked` until this is resolved.
 
 ---
 
