@@ -48,3 +48,8 @@ export function cyclesText(cycles: readonly Cycle[], idx: ReadonlyMap<string, Vi
 export function showRow(id: string, v: Pick<View, "status" | "title"> | undefined): string {
   return `- ${id} [${v?.status ?? ""}] ${v?.title ?? ""}`;
 }
+
+/** One line per skipped file, as the listings append them. */
+export function skippedLines(skipped: readonly { name: string; reason: string }[]): string[] {
+  return skipped.map(s => `Skipped .tickets/${s.name}.md: ${s.reason}`);
+}

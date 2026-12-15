@@ -89,23 +89,15 @@ export function checkPrefix(v: unknown): string {
   return v;
 }
 
-// The headings the library and tk's `add-note` treat as section boundaries, and the line that toggles tk's frontmatter.
-const RESERVED = /^(## Design|## Acceptance Criteria|## Notes|---)[ \t]*$/;
-
 /**
- * Text for the description, design or acceptance block. A line that is exactly `## Design`, `## Acceptance Criteria` or
- * `## Notes` would start a section, and a line `---` would read as a frontmatter fence, so those are refused; any other
- * heading, `## Steps` included, is body text.
+ * Markdown text for a ticket body (`set`'s `body`, and `create`'s description, design and acceptance). tk reads the
+ * file with awk and takes any line that is exactly `---` for a frontmatter fence, so such a line is refused. Every
+ * other line, headings included, is body text.
  */
 export function blockText(field: string, v: unknown): string {
   if (typeof v !== "string") throw new TicketError(`Error: ${field} must be text`);
-  for (const line of v.split("\n")) {
-    const l = line.endsWith("\r") ? line.slice(0, -1) : line;
-    const m = RESERVED.exec(l);
-    if (m) {
-      const what = m[1] === "---" ? 'a line "---" toggles the ticket\'s frontmatter' : `the heading "${m[1]}" starts a ticket section`;
-      throw new TicketError(`Error: ${field} must not have a line that is exactly "${m[1]}": ${what}`);
-    }
+  if (v.split("\n").some(line => line.replace(/[ \t]*\r?$/, "") === "---")) {
+    throw new TicketError(`Error: ${field} must not have a line that is exactly "---": it would read as a frontmatter fence`);
   }
   return v;
 }

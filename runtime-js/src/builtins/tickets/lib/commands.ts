@@ -3,14 +3,14 @@
 // `TicketError` whose message is the error text. A listing returns its rows as plain objects and `text`, the exact
 // text tk writes to stdout. The commands tk has no equivalent for (`setFields`) are marked as such.
 import { addNote as appendNote, newTicket, parseTicket, setField } from "./format.ts";
-import { putBlock, putField, putTitle, removeField } from "./edit.ts";
+import { putBody, putField, putTitle, removeField } from "./edit.ts";
 import {
   awkCompare, blockingOf, byBytes, childrenOf, depPath, depTree as buildTree, findCycles, indexViews, isActive,
   type Cycle, type TreeRow, type View, unclosedDeps, viewOf,
 } from "./graph.ts";
 import { resolve, TicketError } from "./ids.ts";
 import { blockedText, closedText, cyclesText, listText, readyText, showRow, treeText } from "./render.ts";
-import type { TicketStore } from "./store.ts";
+import { malformation, type Skipped, type TicketStore } from "./store.ts";
 import { blockText, checkPrefix, frontmatterText, priorityText, single, tagsText } from "./validate.ts";
 
 const PLAIN_ID = /^[A-Za-z0-9_-]+$/;
@@ -146,8 +146,9 @@ export async function addNote(store: TicketStore, query: string, text: string, n
 
 /**
  * The fields of a ticket that tk has no command for. A field left out is not touched. `null` or an empty string
- * removes an optional field (`tags`, `parent`, `assignee`, `externalRef`, `description`, `design`, `acceptance`);
- * `title`, `type` and `priority` always have a value, so they only take text.
+ * removes an optional field (`tags`, `parent`, `assignee`, `externalRef`); `title`, `type` and `priority` always have a
+ * value, so they only take text. `body` is the Markdown after the title line; it replaces everything there, notes
+ * included, and may be empty.
  */
 export type FieldChanges = {
   title?: string;
@@ -158,12 +159,10 @@ export type FieldChanges = {
   parent?: string | null;
   assignee?: string | null;
   externalRef?: string | null;
-  description?: string | null;
-  design?: string | null;
-  acceptance?: string | null;
+  body?: string;
 };
 
-/** Changes the fields in tk's `create` layout and returns `Updated <id>`. The notes and any other content stay. */
+/** Changes the fields and returns `Updated <id>`. Everything the changes do not name stays as it is. */
 export async function setFields(store: TicketStore, query: string, c: FieldChanges): Promise<string> {
   let t = await store.get(query);
   const required = (field: string, v: string | number | undefined): string | undefined => {
@@ -188,9 +187,7 @@ export async function setFields(store: TicketStore, query: string, c: FieldChang
     if (v === undefined) continue;
     t = v === null ? removeField(t, key) : putField(t, key, key === "tags" ? `[${v}]` : v);
   }
-  if (c.description !== undefined) t = putBlock(t, null, block("description", c.description));
-  if (c.design !== undefined) t = putBlock(t, "Design", block("design", c.design));
-  if (c.acceptance !== undefined) t = putBlock(t, "Acceptance Criteria", block("acceptance", c.acceptance));
+  if (c.body !== undefined) t = putBody(t, blockText("body", c.body));
   await store.save(t);
   return `Updated ${t.name}`;
 }
@@ -201,9 +198,6 @@ function optional(field: string, v: string | null | undefined): string | null | 
   return v === null || v === "" ? null : frontmatterText(field, v);
 }
 
-/** Checked block text; `null` and the empty string become null (remove). */
-const block = (field: string, v: string | null): string | null => (v === null || v === "" ? null : blockText(field, v));
-
 export type Filters = { status?: string; assignee?: string; tag?: string };
 
 function matches(v: View, f: Filters): boolean {
@@ -212,38 +206,40 @@ function matches(v: View, f: Filters): boolean {
     && (!f.tag || v.tags.includes(f.tag));
 }
 
-async function views(store: TicketStore): Promise<View[]> {
-  return (await store.all()).map(viewOf).filter((v): v is View => v !== undefined);
+/** The views of the readable tickets, the same tickets by id, and the files left out. */
+async function scanViews(store: TicketStore): Promise<{ all: View[]; idx: Map<string, View>; skipped: Skipped[] }> {
+  const { tickets, skipped } = await store.scan();
+  return { all: tickets.map(viewOf).filter((v): v is View => v !== undefined), idx: indexViews(tickets), skipped };
 }
 
-export type Listing<R = View> = { rows: R[]; text: string };
+/** `text` is what tk prints; `skipped` are the ticket files the rows leave out because their frontmatter is malformed. */
+export type Listing<R = View> = { rows: R[]; text: string; skipped: Skipped[] };
 
 /** `ls`: every ticket, in byte order of id. */
 export async function list(store: TicketStore, f: Filters = {}): Promise<Listing> {
-  const rows = (await views(store)).filter(v => matches(v, f));
-  return { rows, text: listText(rows) };
+  const { all, skipped } = await scanViews(store);
+  const rows = all.filter(v => matches(v, f));
+  return { rows, text: listText(rows), skipped };
 }
 
 const byPriority = (a: View, b: View): number => awkCompare(a.priority, b.priority) || awkCompare(a.id, b.id);
 
 /** `ready`: open or in-progress tickets whose deps are all closed, by priority and then id. */
 export async function ready(store: TicketStore, f: Omit<Filters, "status"> = {}): Promise<Listing> {
-  const all = await views(store);
-  const idx = indexViews(await store.all());
+  const { all, idx, skipped } = await scanViews(store);
   const rows = all.filter(v => isActive(v.status) && matches(v, f) && unclosedDeps(v, idx).length === 0).sort(byPriority);
-  return { rows, text: readyText(rows) };
+  return { rows, text: readyText(rows), skipped };
 }
 
 /** `blocked`: open or in-progress tickets with a dep that is not closed; `blockedBy` lists those deps. */
 export async function blocked(store: TicketStore, f: Omit<Filters, "status"> = {}): Promise<Listing<View & { blockedBy: string[] }>> {
-  const all = await views(store);
-  const idx = indexViews(await store.all());
+  const { all, idx, skipped } = await scanViews(store);
   const rows = all
     .filter(v => isActive(v.status) && matches(v, f))
     .map(v => ({ ...v, blockedBy: unclosedDeps(v, idx) }))
     .filter(v => v.blockedBy.length > 0)
     .sort(byPriority);
-  return { rows, text: blockedText(rows) };
+  return { rows, text: blockedText(rows), skipped };
 }
 
 // tk looks only at this many of the most recently changed files.
@@ -257,13 +253,17 @@ export async function closed(store: TicketStore, o: Omit<Filters, "status"> & { 
   const timed = await Promise.all((await store.names()).map(async name => ({ name, at: (await store.fs.mtime(store.path(name))) ?? 0 })));
   timed.sort((a, b) => b.at - a.at || byBytes(a.name, b.name));
   const rows: View[] = [];
+  const skipped: Skipped[] = [];
   for (const { name } of timed.slice(0, CLOSED_WINDOW)) {
     const text = await store.fs.read(store.path(name));
-    const v = text === undefined ? undefined : viewOf(parseTicket(text, name));
+    const t = text === undefined ? undefined : parseTicket(text, name);
+    const reason = t && malformation(t);
+    if (reason !== undefined) skipped.push({ name, reason });
+    const v = t && reason === undefined ? viewOf(t) : undefined;
     if (v && (v.status === "closed" || v.status === "done") && matches(v, o)) rows.push(v);
   }
   const limited = rows.slice(0, o.limit ?? 20);
-  return { rows: limited, text: closedText(limited) };
+  return { rows: limited, text: closedText(limited), skipped };
 }
 
 export type Shown = {
@@ -317,15 +317,18 @@ export async function show(store: TicketStore, query: string): Promise<Shown> {
 
 /** `dep tree [--full] <id>`: the tree of deps below a ticket (§4). */
 export async function depTree(store: TicketStore, query: string, o: { full?: boolean } = {}): Promise<Listing<TreeRow>> {
-  const idx = indexViews(await store.all());
+  const { idx, skipped } = await scanViews(store);
+  // A ticket file that was left out is named by its file, not reported as not found.
+  const bad = skipped.find(s => s.name === resolve([...idx.keys(), ...skipped.map(x => x.name)], query));
+  if (bad) throw new TicketError(`Error: ${bad.name}.md: ${bad.reason}`);
   const root = resolve([...idx.keys()], query);
   const rows = buildTree(idx, root, o.full === true);
-  return { rows, text: treeText(rows) };
+  return { rows, text: treeText(rows), skipped };
 }
 
 /** `dep cycle`: the dependency cycles among tickets that are not closed. */
 export async function depCycles(store: TicketStore): Promise<Listing<Cycle>> {
-  const idx = indexViews(await store.all());
+  const { idx, skipped } = await scanViews(store);
   const rows = findCycles(idx);
-  return { rows, text: cyclesText(rows, idx) };
+  return { rows, text: cyclesText(rows, idx), skipped };
 }

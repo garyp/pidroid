@@ -20,7 +20,7 @@ import { gitFolders } from "../git/index.ts";
 import * as cmd from "./lib/commands.ts";
 import { depTree, type Listing } from "./lib/commands.ts";
 import { TicketError, resolve } from "./lib/ids.ts";
-import { blockedText, closedText, listText, readyText } from "./lib/render.ts";
+import { blockedText, closedText, listText, readyText, skippedLines } from "./lib/render.ts";
 import { TicketStore, type TicketFs } from "./lib/store.ts";
 import type { View } from "./lib/graph.ts";
 
@@ -114,6 +114,12 @@ async function withStore(
   }
 }
 
+/** The listing, then a line for each ticket file it left out because its frontmatter is malformed. */
+function withSkipped(text: string, skipped: Listing["skipped"]): string {
+  if (skipped.length === 0) return text;
+  return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${skippedLines(skipped).join("\n")}\n`;
+}
+
 const LIST_VIEWS = ["list", "ready", "blocked", "closed", "cycles"];
 
 const listTool = defineTool({
@@ -122,7 +128,8 @@ const listTool = defineTool({
     "List the tickets of a repository that keeps them in `.tickets/` (the wedow/ticket format, `tk`: one markdown file per " +
     "ticket in `<dir>/.tickets/`). `dir` is the repository's folder. `view`: `list` (default, every ticket), `ready` " +
     "(open or in-progress tickets whose dependencies are all closed, by priority: what to work on next), `blocked` (tickets " +
-    "waiting on an unclosed dependency), `closed` (recently closed) or `cycles` (dependency cycles). Filters: `status` " +
+    "waiting on an unclosed dependency), `closed` (recently closed) or `cycles` (dependency cycles). A ticket file whose " +
+    "frontmatter is not valid YAML is left out and named in a `Skipped` line. Filters: `status` " +
     "(list only), `tag`, `type`, `parent` (a ticket id), `assignee`; `limit` caps the rows. The result is tk's text rows " +
     "(`<id> [status] - title`), or JSON rows with `json: true`. Read the repository's `.agents/skills/tickets/SKILL.md` " +
     "first, if it has one, for its conventions.",
@@ -154,7 +161,7 @@ const listTool = defineTool({
         case "closed": found = await cmd.closed(store, { ...filters, ...(cap === undefined ? {} : { limit: cap }) }); break;
         default: {
           const cycles = await cmd.depCycles(store);
-          return input.json === true ? JSON.stringify(cycles.rows) : cycles.text;
+          return withSkipped(input.json === true ? JSON.stringify(cycles.rows) : cycles.text, cycles.skipped);
         }
       }
       let rows = found.rows as (View & { blockedBy?: string[] })[];
@@ -164,12 +171,12 @@ const listTool = defineTool({
         rows = rows.filter(r => r.parent === parent);
       }
       if (input.limit !== undefined && input.limit >= 0) rows = rows.slice(0, Math.floor(input.limit));
-      if (input.json === true) return JSON.stringify(rows);
+      if (input.json === true) return withSkipped(JSON.stringify(rows), found.skipped);
       switch (view) {
-        case "ready": return readyText(rows);
-        case "blocked": return blockedText(rows as (View & { blockedBy: string[] })[]);
-        case "closed": return closedText(rows);
-        default: return listText(rows);
+        case "ready": return withSkipped(readyText(rows), found.skipped);
+        case "blocked": return withSkipped(blockedText(rows as (View & { blockedBy: string[] })[]), found.skipped);
+        case "closed": return withSkipped(closedText(rows), found.skipped);
+        default: return withSkipped(listText(rows), found.skipped);
       }
     }),
 });
@@ -192,7 +199,8 @@ const showTool = defineTool({
     withStore(input, api.env, context, {}, async store => {
       if (input.tree === undefined) return (await cmd.show(store, input.id)).text;
       if (input.tree !== "deps" && input.tree !== "full") throw new TicketError('Error: tree must be "deps" or "full"');
-      return (await depTree(store, input.id, { full: input.tree === "full" })).text;
+      const tree = await depTree(store, input.id, { full: input.tree === "full" });
+      return withSkipped(tree.text, tree.skipped);
     }),
 });
 
@@ -206,8 +214,9 @@ const writeTool = defineTool({
     "`acceptance`, `type`, `priority` 0-4 where 0 is highest, `tags`, `parent`, `assignee`, `externalRef`, `prefix`; " +
     "makes `.tickets/` if missing; returns the new id); `start`, `close`, `reopen` (need `id`); `status` (`id` and " +
     "`status`: open, in_progress or closed); `set` (`id` and the fields to change: title, type, priority, tags, parent, " +
-    "assignee, externalRef, description, design, acceptance; null or \"\" removes an optional field); `note` (`id` and " +
-    "`text`, appended with a timestamp); `dep` and `undep` (`id` depends on `target`; a dependency cycle is refused); " +
+    "assignee, externalRef, body; null or \"\" removes an optional field; `body` is the Markdown under the title line and " +
+    "replaces all of it, notes included, so read the ticket with ticket_show first, edit its Markdown and write it " +
+    "back); `note` (`id` and `text`, appended with a timestamp); `dep` and `undep` (`id` depends on `target`; a dependency cycle is refused); " +
     "`link` (`ids`, at least two tickets, linked to each other) and `unlink` (`id` and `target`). `id` and `target` are " +
     "ids or unique parts of ids. Returns tk's message.",
   parameters: obj({
@@ -219,9 +228,14 @@ const writeTool = defineTool({
     status: opt(str({ description: "open, in_progress or closed, for action status." })),
     text: opt(str({ description: "The note's text." })),
     title: opt(str({ description: "The title." })),
-    description: opt(nullable(str(), { description: "The text under the title." })),
-    design: opt(nullable(str(), { description: "The Design section." })),
-    acceptance: opt(nullable(str(), { description: "The Acceptance Criteria section." })),
+    description: opt(str({ description: "create: the text under the title." })),
+    design: opt(str({ description: "create: the text of a Design section." })),
+    acceptance: opt(str({ description: "create: the text of an Acceptance Criteria section." })),
+    body: opt(str({
+      description:
+        "set: the whole Markdown after the title line (headings, notes and all); it replaces everything there. " +
+        "Get the current text from ticket_show, change it and send it all. A line that is exactly --- is refused.",
+    })),
     type: opt(str({ description: "task (default), bug, feature, epic or chore." })),
     priority: opt(unknown({ description: "0 to 4, 0 highest (default 2)." })),
     tags: opt(unknown({ description: "A list of tags, or comma-separated text; null clears (set)." })),
@@ -262,6 +276,8 @@ const writeTool = defineTool({
         design: input.design,
         acceptance: input.acceptance,
       };
+      const { description: _d, design: _g, acceptance: _a, ...rest } = fields;
+      const changes = { ...rest, body: input.body };
       switch (input.action) {
         case "create": {
           const defined = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== null));
@@ -271,7 +287,12 @@ const writeTool = defineTool({
         case "close": return cmd.setStatus(store, id(), "closed");
         case "reopen": return cmd.setStatus(store, id(), "open");
         case "status": return cmd.setStatus(store, id(), need(input.status, "status"));
-        case "set": return cmd.setFields(store, id(), Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)));
+        case "set": {
+          if (fields.description !== undefined || fields.design !== undefined || fields.acceptance !== undefined) {
+            throw new TicketError("Error: set takes the whole Markdown under the title as body, not description, design or acceptance");
+          }
+          return cmd.setFields(store, id(), Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined)));
+        }
         case "note": return cmd.addNote(store, id(), need(input.text, "text"));
         case "dep": return cmd.dep(store, id(), need(input.target, "target"));
         case "undep": return cmd.undep(store, id(), need(input.target, "target"));

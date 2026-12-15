@@ -222,7 +222,40 @@ test("write_refuses_a_priority_or_tags_of_the_wrong_type_before_writing", async 
     assert.ok((await write(dir, "set", { id: a, ...extra })).isError, JSON.stringify(extra));
   }
   assert.equal(fs.readdirSync(real("files/typed/.tickets")).length, 1);
-  const r = await write(dir, "create", { title: "Bad", description: "x\n## Notes" });
+  const r = await write(dir, "create", { title: "Bad", description: "x\n---" });
   assert.ok(r.isError);
-  assert.match(r.text, /description must not have a line that is exactly "## Notes"/);
+  assert.match(r.text, /description must not have a line that is exactly "---"/);
+});
+
+test("write_set_body_replaces_everything_under_the_title", async () => {
+  const dir = "/files/body";
+  const id = await create(dir, "Body test", { description: "old" });
+  assert.ok(!(await write(dir, "note", { id, text: "a note" })).isError);
+  const body = "New text\n\n## Design\n\nd\n\n## Notes\n\nmine";
+  assert.ok(!(await write(dir, "set", { id, body })).isError);
+  const text = fs.readFileSync(real(`files/body/.tickets/${id}.md`), "utf8");
+  assert.ok(text.endsWith(`# Body test\n\n${body}\n\n`), text);
+  assert.ok(!text.includes("a note"));
+  const before = text;
+  const bad = await write(dir, "set", { id, body: "x\n---\ny" });
+  assert.ok(bad.isError);
+  assert.match(bad.text, /body must not have a line that is exactly "---"/);
+  assert.equal(fs.readFileSync(real(`files/body/.tickets/${id}.md`), "utf8"), before);
+  const old = await write(dir, "set", { id, description: "x" });
+  assert.ok(old.isError);
+  assert.ok(!(await write(dir, "set", { id, body: "" })).isError);
+  assert.ok(fs.readFileSync(real(`files/body/.tickets/${id}.md`), "utf8").endsWith("# Body test\n\n"));
+});
+
+test("list_skips_a_malformed_ticket_file_and_names_it", async () => {
+  const dir = "/files/malformed";
+  const id = await create(dir, "Fine");
+  fs.writeFileSync(real("files/malformed/.tickets/bad-0001.md"), "---\nid: bad-0001\nowner: me: there\n---\n# Broken\n");
+  const r = await list(dir);
+  assert.ok(!r.isError, r.text);
+  assert.ok(r.text.includes(id));
+  assert.match(r.text, /Skipped \.tickets\/bad-0001\.md: malformed frontmatter: /);
+  const shown = await show(dir, "bad-0001");
+  assert.ok(shown.isError);
+  assert.match(shown.text, /bad-0001\.md: malformed frontmatter/);
 });

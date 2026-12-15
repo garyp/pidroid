@@ -14,6 +14,20 @@ export type TicketFs = {
   mkdir(dir: string): Promise<void>;
 };
 
+/** A ticket file that listings leave out. `reason` is `malformed frontmatter: <why>`. */
+export type Skipped = { name: string; reason: string };
+
+/** Why the ticket's frontmatter cannot be read, or undefined when it can. */
+export function malformation(t: Ticket): string | undefined {
+  try {
+    t.data();
+    return undefined;
+  } catch (e) {
+    if (!(e instanceof Error)) throw e;
+    return e.message.split("\n")[0]!.replace(/^Error: \S+\.md: /, "");
+  }
+}
+
 const PLAIN_NAME = /^[A-Za-z0-9_-]+$/;
 
 /** The tickets of a repo folder `dir`, stored as `<dir>/.tickets/<id>.md`. */
@@ -38,14 +52,24 @@ export class TicketStore {
     return files.filter(f => f.endsWith(".md")).map(f => f.slice(0, -3)).sort(byBytes);
   }
 
-  /** Every ticket, in byte order of id. */
-  async all(): Promise<Ticket[]> {
-    const out: Ticket[] = [];
+  /** Every ticket whose frontmatter is valid YAML, in byte order of id, and the files left out with the reason. */
+  async scan(): Promise<{ tickets: Ticket[]; skipped: Skipped[] }> {
+    const tickets: Ticket[] = [];
+    const skipped: Skipped[] = [];
     for (const name of await this.names()) {
       const text = await this.fs.read(this.path(name));
-      if (text !== undefined) out.push(parseTicket(text, name));
+      if (text === undefined) continue;
+      const t = parseTicket(text, name);
+      const reason = malformation(t);
+      if (reason === undefined) tickets.push(t);
+      else skipped.push({ name, reason });
     }
-    return out;
+    return { tickets, skipped };
+  }
+
+  /** Every ticket with valid frontmatter, in byte order of id. */
+  async all(): Promise<Ticket[]> {
+    return (await this.scan()).tickets;
   }
 
   /** The ticket `query` names exactly or by a unique substring; throws tk's errors otherwise. */
@@ -53,7 +77,9 @@ export class TicketStore {
     const name = resolve(await this.names(), query);
     const text = await this.fs.read(this.path(name));
     if (text === undefined) throw new Error(`Error: ticket '${name}' not found`);
-    return parseTicket(text, name);
+    const t = parseTicket(text, name);
+    t.data(); // throws the error naming the file when its frontmatter is malformed
+    return t;
   }
 
   /** Writes the ticket to `<name or id>.md`, creating the folder. */

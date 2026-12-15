@@ -5,8 +5,7 @@
 // lists are string arrays. Writing keeps tk's layout (key order, `[a, b]` lists, unquoted values) because tk reads
 // the file with awk, not a YAML parser. The raw lines are kept, so a ticket serializes back byte for byte (extra
 // keys, CRLF and a missing final newline included) and a change touches only the lines it names. The body is read as
-// lines: the title is the first `# ` line and the only section headings are `## Design`, `## Acceptance Criteria`
-// and `## Notes`.
+// lines: the title is the first `# ` line and everything after it is Markdown with no structure of its own.
 import { parseDocument } from "yaml";
 import { TicketError } from "./ids.ts";
 
@@ -115,27 +114,11 @@ export class Ticket {
     return -1;
   }
 
-  /** The text between the title and the first section heading, trimmed of surrounding blank lines. */
-  get description(): string {
+  /** The Markdown after the title line, without the blank lines around it; empty when there is none. */
+  get body(): string {
     const t = this.titleIndex();
-    const from = t < 0 ? this.bodyStart() : t + 1;
-    let to = this.lines.findIndex((l, i) => i >= from && isSectionHeading(l));
-    if (to < 0) to = this.lines.length;
-    return trimBlank(this.lines.slice(from, to));
+    return trimBlank(this.lines.slice(t < 0 ? this.bodyStart() : t + 1));
   }
-
-  /** The text under the `## <heading>` line, up to the next section heading, trimmed; undefined when absent. */
-  section(heading: string): string | undefined {
-    const at = this.lines.findIndex((l, i) => i >= this.bodyStart() && chomp(l) === `## ${heading}`);
-    if (at < 0) return undefined;
-    let to = this.lines.findIndex((l, i) => i > at && isSectionHeading(l));
-    if (to < 0) to = this.lines.length;
-    return trimBlank(this.lines.slice(at + 1, to));
-  }
-
-  get design(): string | undefined { return this.section("Design"); }
-  get acceptance(): string | undefined { return this.section("Acceptance Criteria"); }
-  get notes(): string | undefined { return this.section("Notes"); }
 }
 
 /** Reads a ticket. Never throws: the lines are kept as they are; the frontmatter accessors throw when it is not YAML. */
@@ -224,12 +207,6 @@ export function isFence(line: string): boolean {
 
 export function chomp(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
-}
-
-/** The headings that start a section: tk writes `## Design` and `## Acceptance Criteria`, and `add-note` `## Notes`. */
-export function isSectionHeading(line: string): boolean {
-  const l = chomp(line).trimEnd();
-  return l === "## Design" || l === "## Acceptance Criteria" || l === "## Notes";
 }
 
 function toValue(v: unknown): Value {

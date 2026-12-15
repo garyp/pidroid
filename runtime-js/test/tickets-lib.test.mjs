@@ -55,9 +55,8 @@ test("accessors_read_a_real_ticket", () => {
   assert.deepEqual(t.tags, ["phase-7b", "design"]);
   assert.equal(t.assignee, undefined);
   assert.equal(t.title, "Phase 7b design and plan");
-  assert.match(t.description, /^Design written/);
-  assert.match(t.notes, /^\*\*2026-12-15T03:38:06Z\*\*\n\nDone in PR/);
-  assert.equal(t.design, undefined);
+  assert.match(t.body, /^Design written/);
+  assert.match(t.body, /\n## Notes\n\n\*\*2026-12-15T03:38:06Z\*\*\n\nDone in PR/);
 });
 
 test("external_ref_is_read", () => {
@@ -129,7 +128,7 @@ test("hand_written_tickets_never_throw_and_keep_their_lines", () => {
   assert.deepEqual(t.links, []);
   assert.deepEqual(t.deps, ["x-1", "y-2"]);
   assert.equal(t.title, "Hand made");
-  assert.equal(t.description, "Body");
+  assert.equal(t.body, "Body");
   const closed = m.setField(t, "status", "closed");
   assert.equal(closed.text(), text.replace("status: open", "status: closed"));
   const withLinks = m.setField(t, "links", "[b-2]");
@@ -155,18 +154,17 @@ test("malformed_frontmatter_throws_an_error_naming_the_file", () => {
   assert.equal(t.title, "T");
 });
 
-test("level_2_headings_other_than_the_three_sections_stay_in_the_text", () => {
-  const t = m.parseTicket("---\nid: a-1\n---\n# T\n\nintro\n\n## Steps\n\none\n\n## Design\n\nd\n\n## More\n\nx\n\n## Acceptance Criteria\n\na\n");
-  assert.equal(t.description, "intro\n\n## Steps\n\none");
-  assert.equal(t.design, "d\n\n## More\n\nx");
-  assert.equal(t.acceptance, "a");
+test("the_body_is_everything_after_the_title_line", () => {
+  const t = m.parseTicket("---\nid: a-1\n---\n# T\n\nintro\n\n## Steps\n\none\n\n## Design\n\nd\n\n## Notes\n\nn\n");
+  assert.equal(t.body, "intro\n\n## Steps\n\none\n\n## Design\n\nd\n\n## Notes\n\nn");
+  assert.equal(m.parseTicket("---\nid: a-1\n---\n# T\n\n").body, "");
 });
 
 test("degenerate_text_never_throws", () => {
   for (const text of ["", "\n", "no frontmatter", "---", "---\nid: a", "# only a title\n", "---\n---\n"]) {
     const t = m.parseTicket(text);
     assert.equal(t.text(), text);
-    void [t.id, t.status, t.deps, t.links, t.tags, t.title, t.description, t.design, t.notes];
+    void [t.id, t.status, t.deps, t.links, t.tags, t.title, t.body];
     m.setField(t, "status", "closed");
     m.addNote(t, "n", NOW);
   }
