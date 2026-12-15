@@ -159,18 +159,25 @@ export function createNearAiProvider(env: Partial<GatewayEnv> = {}): { provider:
   // refuses anything but encrypted chat requests) and never a key. `refreshModelsAuth: "configured"` runs the refresh
   // once the provider has a key (it needs none), so the list appears with the key, as every provider's models do;
   // pi-ai keeps the previous list when a refresh throws.
+  const probed = new Map<string, boolean>();
   const fetchModels = async ({ signal }: { signal: AbortSignal }): Promise<Model<"openai-completions">[]> => {
     const response = await plainFetch(`${origin}${CATALOG_PATH}`, { method: "GET", headers: { accept: "application/json" }, signal });
     if (!response.ok) throw new Error(`NEAR AI model list: HTTP ${response.status}`);
     const candidates = parseCatalog(await response.json());
+    // A model's probe result is kept for the runtime's life: only ids not seen before are probed.
     const keyed = await Promise.all(
       candidates.map(async m => {
+        const known = probed.get(m.id);
+        if (known !== undefined) return known ? m : undefined;
         try {
           const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
           const url = `${origin}/v1/attestation/report?model=${encodeURIComponent(m.id)}&provider=near&nonce=${nonce}&include_tls_fingerprint=false&signing_algo=ed25519`;
           const report = await plainFetch(url, { method: "GET", headers: { accept: "application/json", "x-no-aliasing": "true" }, signal });
-          return report.ok && carriesModelKey(await report.json()) ? m : undefined;
+          const keyedModel = report.ok && carriesModelKey(await report.json());
+          probed.set(m.id, keyedModel);
+          return keyedModel ? m : undefined;
         } catch {
+          // A failed probe is not remembered: the next refresh asks again.
           return undefined;
         }
       }),

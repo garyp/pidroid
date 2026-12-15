@@ -17,8 +17,8 @@ use rolldown_resolver::Resolver;
 
 use crate::config::BuildConfig;
 use crate::plugins::{
-    join_relative, Aliases, BrowserBuilds, ErrorSink, NodeShims, Patches, PidroidModules,
-    PublicImports, UnusedPrelude,
+    join_relative, unused_redirects, Aliases, BrowserBuilds, ErrorSink, NodeShims, Patches,
+    PidroidModules, PublicImports, UnusedPrelude, UsedSet,
 };
 use crate::treefs::{rel, show, TreeFs, ROOT};
 use crate::{BuildError, BuildOutput, ChunkReport, Tree};
@@ -416,6 +416,8 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
         ),
         ..Default::default()
     };
+    let alias_used = UsedSet::default();
+    let patch_used = UsedSet::default();
     let plugins = vec![
         PidroidModules::new_shared(PidroidModules {
             config: config.clone(),
@@ -427,9 +429,11 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
         }),
         Aliases::new_shared(Aliases {
             config: config.clone(),
+            used: alias_used.clone(),
         }),
         Patches::new_shared(Patches {
             config: config.clone(),
+            used: patch_used.clone(),
         }),
         NodeShims::new_shared(NodeShims {
             config: config.clone(),
@@ -441,6 +445,7 @@ pub fn build_agent(tree: &Tree) -> Result<BuildOutput, BuildError> {
     ];
     let generated = run(&fs, opts, plugins, &sink)?;
     reject_unresolved(&generated.warnings)?;
+    unused_redirects(&config, &alias_used, &patch_used)?;
     let chunks: Vec<&OutputChunk> = generated.chunks.iter().map(|c| &**c).collect();
     crate::checks::check_agent(&config, &chunks, true)?;
 
@@ -571,6 +576,8 @@ pub fn build_agent_module(
         }),
         ..Default::default()
     };
+    let alias_used = UsedSet::default();
+    let patch_used = UsedSet::default();
     let plugins = vec![
         PidroidModules::new_shared(PidroidModules {
             config: config.clone(),
@@ -582,9 +589,11 @@ pub fn build_agent_module(
         }),
         Aliases::new_shared(Aliases {
             config: config.clone(),
+            used: alias_used.clone(),
         }),
         Patches::new_shared(Patches {
             config: config.clone(),
+            used: patch_used.clone(),
         }),
         NodeShims::new_shared(NodeShims {
             config: config.clone(),

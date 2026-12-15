@@ -303,6 +303,12 @@ fn patch_gives_a_module_its_own_global() {
     );
     let out = all_output(&build_agent(&tree).expect("builds"));
     assert!(out.contains("patched ${"), "the stand-in is bundled: {out}");
+    // The ESM module's call is the stand-in's (renamed) binding. The CommonJS module's `fetch` is bound from the
+    // stand-in's exports just above the function that calls it, so the call inside it is the stand-in too.
+    assert!(out.contains("fetch$1(\"x\")"), "{out}");
+    let bound = out.find("const { fetch } = (init_my_fetch(), __requireESM(my_fetch_exports));");
+    let call = out.find("return fetch(\"y\")");
+    assert!(matches!((bound, call), (Some(b), Some(c)) if b < c), "{out}");
     // The entry's own `fetch` stays the global one.
     assert!(out.contains("typeof fetch"), "{out}");
 
@@ -312,4 +318,61 @@ fn patch_gives_a_module_its_own_global() {
     );
     let e = err_text(build_agent(&bad).expect_err("must fail"));
     assert!(e.contains("esm"), "{e}");
+}
+
+const ALIAS_FILES: [(&str, &str); 4] = [
+    ("src/entry.ts", "export { a } from \"../node_modules/pkg-evil/index.js\";\n"),
+    ("node_modules/pkg-evil/index.js", "import { heavy } from \"heavy\";\nexport const a = heavy;\n"),
+    ("node_modules/heavy/index.js", "export const heavy = \"the real heavy\";\n"),
+    ("src/stub.ts", "export const heavy = \"the stand-in\";\n"),
+];
+
+#[test]
+fn alias_importer_names_a_directory_or_a_file_not_a_prefix() {
+    // `node_modules/pkg` must not reach into `node_modules/pkg-evil/`; the entry then also matched nothing.
+    let tree = fixture(
+        &ALIAS_FILES,
+        json!({ "aliases": [{ "importer": "node_modules/pkg", "specifier": "heavy", "to": "src/stub.ts" }] }),
+    );
+    let e = err_text(build_agent(&tree).expect_err("the alias matched nothing"));
+    assert!(e.contains("matched nothing") && e.contains("heavy"), "{e}");
+
+    // The directory form applies, the file form applies to exactly that file.
+    for importer in ["node_modules/pkg-evil/", "node_modules/pkg-evil/index.js"] {
+        let tree = fixture(
+            &ALIAS_FILES,
+            json!({ "aliases": [{ "importer": importer, "specifier": "heavy", "to": "src/stub.ts" }] }),
+        );
+        let out = all_output(&build_agent(&tree).expect("builds"));
+        assert!(out.contains("the stand-in") && !out.contains("the real heavy"), "{importer}: {out}");
+    }
+}
+
+#[test]
+fn unused_alias_and_patch_entries_fail_the_full_build() {
+    let tree = fixture(
+        &[("src/entry.ts", "export const x = 1;\n"), ("src/stub.ts", "export const fetch = 1;\n")],
+        json!({ "aliases": [{ "importer": "node_modules/gone/", "specifier": "x", "to": "src/stub.ts" }] }),
+    );
+    let e = err_text(build_agent(&tree).expect_err("unused alias"));
+    assert!(e.contains("matched nothing") && e.contains("node_modules/gone/"), "{e}");
+
+    let tree = fixture(
+        &[("src/entry.ts", "export const x = 1;\n"), ("src/stub.ts", "export const fetch = 1;\n")],
+        json!({ "patches": [{ "file": "node_modules/gone/index.js", "name": "fetch", "from": "src/stub.ts", "format": "esm" }] }),
+    );
+    let e = err_text(build_agent(&tree).expect_err("unused patch"));
+    assert!(e.contains("matched nothing") && e.contains("node_modules/gone/index.js"), "{e}");
+}
+
+#[test]
+fn patch_name_must_be_an_identifier() {
+    for name in ["fetch(); evil", "a-b", "", "1x"] {
+        let tree = fixture(
+            &[("src/entry.ts", "export const x = 1;\n")],
+            json!({ "patches": [{ "file": "a.js", "name": name, "from": "b.ts", "format": "esm" }] }),
+        );
+        let e = err_text(build_agent(&tree).expect_err("must fail"));
+        assert!(e.contains("identifier"), "{name:?}: {e}");
+    }
 }

@@ -15,12 +15,15 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import nacl from "tweetnacl";
 import ed2curve from "ed2curve";
-import { xchacha20poly1305 } from "../node_modules/@nearai/inference-sdk/node_modules/@noble/ciphers/esm/chacha.js";
 import { bundleNode } from "../build-plugin.mjs";
 import { installFakeHost, useHost } from "./fake-host.mjs";
+
+// The SDK's own copy of @noble/ciphers (its version is the one the gateway's frames are built with).
+const { xchacha20poly1305 } = createRequire(path.resolve("node_modules/@nearai/inference-sdk/package.json"))("@noble/ciphers/chacha.js");
 
 const FIXTURES = "test/fixtures/near-ai";
 const read = name => fs.readFileSync(path.join(FIXTURES, name), "utf8");
@@ -156,12 +159,20 @@ async function gateway() {
     opened: [],
     /** The model ids a report is served for with a key (all others get a 503). */
     keyed: new Set([meta.model]),
-    /** `normal`, `no_end`, `plaintext_field`, `bad_signature`, `no_signature`. */
+    /**
+     * `normal`, `no_end`, `no_done`, `plaintext_field`, `tamper_event`, `bad_signature`, `other_signer`, `no_signature`,
+     * `split` (the reply arrives in 7-byte pieces).
+     */
     mode: "normal",
     /** The report body served for a model. */
     reportFor: () => reportText,
     signatures: new Map(),
+    /** How many chat requests are answered with 409 before one is served. */
+    conflicts: 0,
+    /** How many signature lookups were made. */
+    signatureLookups: 0,
   };
+  const otherSigning = nacl.sign.keyPair();
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -176,6 +187,7 @@ async function gateway() {
       return res.writeHead(200, { "content-type": "application/json" }).end(state.reportFor(model));
     }
     if (url.pathname.startsWith("/v1/signature/")) {
+      state.signatureLookups++;
       const id = decodeURIComponent(url.pathname.slice("/v1/signature/".length));
       const sig = state.signatures.get(id);
       if (state.mode === "no_signature" || sig === undefined) return json(404, { error: { message: "not found" } });
@@ -184,6 +196,10 @@ async function gateway() {
     if (url.pathname !== "/v1/chat/completions" || req.headers["x-encryption-version"] !== "4") {
       state.seen.at(-1).plain = true;
       return json(400, { error: { message: "not encrypted" } });
+    }
+    if (state.conflicts > 0) {
+      state.conflicts--;
+      return json(409, { error: { message: "model key changed" } });
     }
     // Open the request: X25519 against the model key, HKDF, XChaCha20-Poly1305 with the v4 request AAD.
     const outer = JSON.parse(body.toString("utf8"));
@@ -223,7 +239,11 @@ async function gateway() {
       const records = chunkObjects.map((o, seq) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: outer.model, encrypted_event: seal(JSON.stringify(o), 2, seq, false) })}\n\n`);
       if (state.mode === "plaintext_field") records[1] = `data: ${JSON.stringify({ id, choices: [{ delta: { content: "injected in the clear" } }], encrypted_event: seal(JSON.stringify(chunkObjects[1]), 2, 1, false) })}\n\n`;
       if (state.mode !== "no_end") records.push(`data: ${JSON.stringify({ encrypted_end: seal(JSON.stringify({ chunk_count: chunkObjects.length }), 3, chunkObjects.length, true) })}\n\n`);
-      records.push("data: [DONE]\n\n");
+      if (state.mode === "tamper_event") {
+        const at = records[1].indexOf("encrypted_event") + 60;
+        records[1] = records[1].slice(0, at) + (records[1][at] === "0" ? "1" : "0") + records[1].slice(at + 1);
+      }
+      if (state.mode !== "no_done") records.push("data: [DONE]\n\n");
       wireBody = Buffer.from(records.join(""));
       contentType = "text/event-stream";
     } else {
@@ -234,8 +254,18 @@ async function gateway() {
     // The signature over the exact bytes: `<model>:<sha256 of the request>:<sha256 of the reply>`.
     const text = `${outer.model}:${sha256hex(body)}:${sha256hex(wireBody)}`;
     const signedText = state.mode === "bad_signature" ? `${outer.model}:${sha256hex(body)}:${sha256hex("something else")}` : text;
-    state.signatures.set(id, { text: signedText, signature: hex(nacl.sign.detached(Buffer.from(signedText), signing.secretKey)), signing_address: state.key, signing_algo: "ed25519", signature_kind: "provider_tee" });
-    res.writeHead(200, { "content-type": contentType }).end(wireBody);
+    const signer = state.mode === "other_signer" ? otherSigning : signing;
+    state.signatures.set(id, { text: signedText, signature: hex(nacl.sign.detached(Buffer.from(signedText), signer.secretKey)), signing_address: hex(signer.publicKey), signing_algo: "ed25519", signature_kind: "provider_tee" });
+    res.writeHead(200, { "content-type": contentType });
+    if (state.mode === "split") {
+      for (let at = 0; at < wireBody.length; at += 7) {
+        res.write(wireBody.subarray(at, at + 7));
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      res.end();
+    } else {
+      res.end(wireBody);
+    }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   state.origin = `http://127.0.0.1:${server.address().port}`;
@@ -385,6 +415,115 @@ test("missing_signature_fails_generation", async () => {
     const reply = await ask(modelsWith(nearFor(mock).provider));
     assert.equal(reply.stopReason, "error");
     assert.match(reply.errorMessage, /^NEAR AI reply could not be verified: /);
+  } finally {
+    mock.close();
+  }
+});
+
+test("reply_split_across_chunks_round_trips", async () => {
+  const mock = await gateway();
+  try {
+    mock.mode = "split";
+    const reply = await ask(modelsWith(nearFor(mock).provider));
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.equal(textOf(reply), "Hello from the model");
+    assert.equal(mock.signatureLookups, 1);
+  } finally {
+    mock.close();
+  }
+});
+
+test("stream_ending_before_done_fails", async () => {
+  // The SDK refuses a stream that ends without its terminator; the wrapper never turns that into a completed reply.
+  const mock = await gateway();
+  try {
+    mock.mode = "no_done";
+    const reply = await ask(modelsWith(nearFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^NEAR AI reply could not be verified: /);
+  } finally {
+    mock.close();
+  }
+});
+
+test("flipped_byte_in_encrypted_event_fails", async () => {
+  const mock = await gateway();
+  try {
+    mock.mode = "tamper_event";
+    const reply = await ask(modelsWith(nearFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^NEAR AI reply could not be verified: /);
+    assert.equal(textOf(reply).includes("from the model"), false);
+  } finally {
+    mock.close();
+  }
+});
+
+test("valid_signature_from_another_key_fails", async () => {
+  const mock = await gateway();
+  try {
+    mock.mode = "other_signer";
+    const reply = await ask(modelsWith(nearFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^NEAR AI reply could not be verified: /);
+  } finally {
+    mock.close();
+  }
+});
+
+test("conflict_drops_the_key_and_the_retry_verifies_again", async () => {
+  const mock = await gateway();
+  try {
+    const built = nearFor(mock);
+    const models = modelsWith(built.provider);
+    mock.conflicts = 1;
+    const first = await ask(models);
+    assert.equal(first.stopReason, "error");
+    assert.equal(mock.verifications().length, 1);
+    const second = await ask(models);
+    assert.equal(second.stopReason, "stop", second.errorMessage);
+    assert.equal(mock.verifications().length, 2, "the 409 dropped the key, so the retry verified the model again");
+  } finally {
+    mock.close();
+  }
+});
+
+test("tcb_status_other_than_up_to_date_fails_verification", async () => {
+  const mock = await gateway();
+  try {
+    const built = nearFor(mock, {
+      verifyReport: async (sdk, report, binding) => {
+        const result = await frozen(meta.verifyAt, () => m.verifyWithBoth(sdk, report, binding));
+        return { ...result, tcbStatus: "SWHardeningNeeded", signingPublicKey: mock.key };
+      },
+    });
+    const reply = await ask(modelsWith(built.provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^NEAR AI model verification failed: .*SWHardeningNeeded/);
+    assert.equal(mock.chats().length, 0);
+
+    // The SDK is asked to accept only UpToDate.
+    let policy;
+    await m.verifyWithBoth({ verifyModelAttestation: async p => { policy = p.policy; return {}; }, createTdxQuoteVerifier: () => ({}), createGpuEvidenceVerifier: () => ({}) }, {}, {});
+    assert.deepEqual(policy.acceptedTcbStatuses, ["UpToDate"]);
+  } finally {
+    mock.close();
+  }
+});
+
+test("verified_key_expires_after_an_hour", async () => {
+  const mock = await gateway();
+  try {
+    let at = new Date(meta.verifyAt).getTime();
+    const built = nearFor(mock, { now: () => new Date(at) });
+    const models = modelsWith(built.provider);
+    assert.equal((await ask(models)).stopReason, "stop");
+    at += 59 * 60 * 1000;
+    assert.equal((await ask(models)).stopReason, "stop");
+    assert.equal(mock.verifications().length, 1, "still trusted within the hour");
+    at += 2 * 60 * 1000;
+    assert.equal((await ask(models)).stopReason, "stop");
+    assert.equal(mock.verifications().length, 2, "verified again after the hour");
   } finally {
     mock.close();
   }

@@ -200,6 +200,21 @@ impl Plugin for NodeShims {
 #[derive(Debug)]
 pub struct Aliases {
     pub config: Arc<BuildConfig>,
+    /// Indexes into `config.aliases` of the entries that redirected an import.
+    pub used: UsedSet,
+}
+
+/// Indexes of the config entries a build used.
+pub type UsedSet = Arc<Mutex<BTreeSet<usize>>>;
+
+/// Whether a module at tree path `path` is one an alias's `importer` names: a directory (ending in `/`) holds it, or
+/// the importer is the module's own path. `pkg` therefore never matches `pkg-evil/x.js`.
+pub fn importer_matches(importer: &str, path: &str) -> bool {
+    if importer.ends_with('/') {
+        path.starts_with(importer)
+    } else {
+        path == importer
+    }
 }
 
 impl Plugin for Aliases {
@@ -219,12 +234,16 @@ impl Plugin for Aliases {
         let Some(importer) = args.importer.and_then(rel) else {
             return Ok(None);
         };
-        Ok(self
+        let found = self
             .config
             .aliases
             .iter()
-            .find(|a| a.specifier == args.specifier && importer.starts_with(a.importer.as_str()))
-            .map(|a| HookResolveIdOutput::from_id(format!("{ROOT}/{}", a.to))))
+            .enumerate()
+            .find(|(_, a)| a.specifier == args.specifier && importer_matches(&a.importer, importer));
+        Ok(found.map(|(i, a)| {
+            self.used.lock().unwrap().insert(i);
+            HookResolveIdOutput::from_id(format!("{ROOT}/{}", a.to))
+        }))
     }
 }
 
@@ -234,6 +253,8 @@ impl Plugin for Aliases {
 #[derive(Debug)]
 pub struct Patches {
     pub config: Arc<BuildConfig>,
+    /// Indexes into `config.patches` of the entries applied to a module.
+    pub used: UsedSet,
 }
 
 impl Plugin for Patches {
@@ -254,7 +275,8 @@ impl Plugin for Patches {
             return Ok(None);
         };
         let mut head = String::new();
-        for patch in self.config.patches.iter().filter(|p| p.file == file) {
+        for (i, patch) in self.config.patches.iter().enumerate().filter(|(_, p)| p.file == file) {
+            self.used.lock().unwrap().insert(i);
             let from = format!("{ROOT}/{}", patch.from);
             match patch.format {
                 Format::Esm => head.push_str(&format!("import {{ {} }} from {from:?};\n", patch.name)),
@@ -423,4 +445,29 @@ impl Plugin for PublicImports {
             .push(format!("{name}/{from} imports {}", args.specifier));
         external(args.specifier)
     }
+}
+
+/// The `aliases` and `patches` entries a full build never used: each names a file or import that no longer exists
+/// (a dependency moved), and a redirect that silently stops applying could ship the real, unwanted code.
+pub fn unused_redirects(
+    config: &BuildConfig,
+    aliases: &Mutex<BTreeSet<usize>>,
+    patches: &Mutex<BTreeSet<usize>>,
+) -> Result<(), BuildError> {
+    let aliases = aliases.lock().unwrap();
+    let patches = patches.lock().unwrap();
+    let mut unused = Vec::new();
+    for a in config.aliases.iter().enumerate().filter(|(i, _)| !aliases.contains(i)).map(|(_, a)| a) {
+        unused.push(format!("alias of {:?} in {}", a.specifier, a.importer));
+    }
+    for p in config.patches.iter().enumerate().filter(|(i, _)| !patches.contains(i)).map(|(_, p)| p) {
+        unused.push(format!("patch of `{}` in {}", p.name, p.file));
+    }
+    if unused.is_empty() {
+        return Ok(());
+    }
+    Err(BuildError::Other(format!(
+        "build-config.json entries that matched nothing in the build: {}",
+        unused.join("; ")
+    )))
 }

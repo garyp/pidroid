@@ -70,6 +70,8 @@ export type VerifiedModel = {
   key: string;
   /** Intel's TCB status of the model's platform. */
   tcbStatus: string;
+  /** Intel security advisories that apply to the platform at that TCB status. */
+  advisoryIds: string[];
   /** The deployment's image measurements, when the report carries them. */
   osImageHash?: string;
   composeHash?: string;
@@ -119,12 +121,18 @@ function reasonOf(sdk: typeof Sdk, e: unknown): string {
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+/** The only Intel TCB status a model's platform may report; any other status fails verification. */
+const ACCEPTED_TCB_STATUS = "UpToDate";
+
+/** How long a verified model key is trusted before the model is verified again (the SDK's own default lifetime). */
+export const KEY_TTL_MS = 60 * 60 * 1000;
+
 /** The default report check: both verifiers named, so the SDK never falls back to NEAR's proxy. */
 export async function verifyWithBoth(sdk: typeof Sdk, report: Sdk.ModelAttestation, binding: Sdk.ModelClientBinding) {
   return sdk.verifyModelAttestation({
     attestation: report,
     clientBinding: binding,
-    policy: { gpuEvidence: "required" },
+    policy: { gpuEvidence: "required", acceptedTcbStatuses: [ACCEPTED_TCB_STATUS] },
     verifiers: {
       tdxQuote: sdk.createTdxQuoteVerifier({ pccsUrl: INTEL_PCCS_URL }),
       gpuEvidence: sdk.createGpuEvidenceVerifier({ nrasUrl: NVIDIA_NRAS_URL, jwksUrl: NVIDIA_JWKS_URL }),
@@ -158,7 +166,10 @@ export class Gateway {
   /** The verified deployment of `model`, verifying first when it has not been (or the last attempt failed long enough ago). */
   async verified(model: string): Promise<VerifiedModel> {
     const kept = this.#verified.get(model);
-    if (kept !== undefined) return kept;
+    if (kept !== undefined) {
+      if (this.#env.now().getTime() - Date.parse(kept.checkedAt) < KEY_TTL_MS) return kept;
+      this.#verified.delete(model);
+    }
     const failed = this.#failures.get(model);
     if (failed !== undefined) {
       if (this.#env.now().getTime() < failed.until) throw failed.error;
@@ -193,11 +204,15 @@ export class Gateway {
           if (result.signer.signingAlgo !== "ed25519" || result.signingPublicKey === undefined) {
             throw new ModelVerificationError("the verified attestation carries no Ed25519 model key");
           }
+          if (result.tcbStatus !== ACCEPTED_TCB_STATUS) {
+            throw new ModelVerificationError(`the platform's Intel TCB status is ${result.tcbStatus}, not ${ACCEPTED_TCB_STATUS}`);
+          }
           const checked = this.#env.now();
           const verified: VerifiedModel = {
             model,
             key: result.signingPublicKey,
             tcbStatus: result.tcbStatus,
+            advisoryIds: [...result.advisoryIds],
             ...(result.deployment.runtimeMeasurements.osImageHash === undefined ? {} : { osImageHash: result.deployment.runtimeMeasurements.osImageHash }),
             ...(result.deployment.runtimeMeasurements.composeHash === undefined ? {} : { composeHash: result.deployment.runtimeMeasurements.composeHash }),
             checkedAt: checked.toISOString(),

@@ -4,13 +4,22 @@
 //! (`test-hooks`). `pidroid-runtime`'s `tests/compile.rs` holds a small copy of the same memo, since
 //! that crate cannot depend on this one.
 //!
-//! The tests skip with a message when the tree cannot be read (no `node_modules`), unless
+//! The tests skip with a message when the tree cannot be read (no `node_modules`); a build error fails them. Unless
 //! `PIDROID_REQUIRE_REAL_TREE=1` (scripts/test.sh), when they panic instead.
 
 use std::path::Path;
 use std::sync::OnceLock;
 
 use pidroid_bundle::{build_agent, build_agent_module, BuildOutput, Tree};
+
+/// The reason a build is skipped: there is no tree to build. Any other build error fails the test.
+const NO_TREE: &str = "runtime-js/node_modules is absent (run `npm ci` there)";
+
+/// Skips on [`NO_TREE`] and panics on any other error, so a build that breaks is not mistaken for a missing tree.
+fn skip_or_fail(reason: &str) {
+    assert!(reason == NO_TREE, "the build failed: {reason}");
+    skip(reason);
+}
 
 /// `PIDROID_REQUIRE_REAL_TREE=1` makes a skip a failure.
 fn skip(reason: &str) {
@@ -29,7 +38,7 @@ pub fn base_build() -> Option<&'static BuildOutput> {
         std::thread::spawn(|| {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
             if !root.join("node_modules").is_dir() {
-                return Err("runtime-js/node_modules is absent (run `npm ci` there)".to_string());
+                return Err(NO_TREE.to_string());
             }
             let tree = Tree::from_dir(&root, None).map_err(|e| e.to_string())?;
             build_agent(&tree).map_err(|e| e.to_string())
@@ -40,7 +49,7 @@ pub fn base_build() -> Option<&'static BuildOutput> {
     match built {
         Ok(out) => Some(out),
         Err(e) => {
-            skip(e);
+            skip_or_fail(e);
             None
         }
     }
@@ -54,7 +63,7 @@ pub fn bundle_module(source: &str) -> Option<String> {
     let built = std::thread::spawn(move || {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
         if !root.join("node_modules").is_dir() {
-            return Err("runtime-js/node_modules is absent (run `npm ci` there)".to_string());
+            return Err(NO_TREE.to_string());
         }
         let mut tree = Tree::from_dir(&root, None).map_err(|e| e.to_string())?;
         tree.files
@@ -68,7 +77,7 @@ pub fn bundle_module(source: &str) -> Option<String> {
     match built {
         Ok(js) => Some(js),
         Err(e) => {
-            skip(&e);
+            skip_or_fail(&e);
             None
         }
     }

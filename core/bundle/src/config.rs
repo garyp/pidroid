@@ -165,6 +165,16 @@ fn patches(v: &Value) -> Result<Vec<Patch>, BuildError> {
     records(v, "patches", ["file", "name", "from", "format"])?
         .into_iter()
         .map(|[file, name, from, format]| {
+            let mut chars = name.chars();
+            let identifier = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+            if !identifier {
+                return Err(bad(format!(
+                    "patches: `name` must be a JavaScript identifier, not {name:?}"
+                )));
+            }
             let format = match format.as_str() {
                 "esm" => Format::Esm,
                 "cjs" => Format::Cjs,

@@ -315,7 +315,21 @@ owner's yes (a lesser-known package, `CLAUDE.md`).
   which the extension does not call), `openai` and `@anthropic-ai/sdk`.
 - **Quote verification speed:** a patched copy of `dcap-qvl`'s `crypto-compat.js`, aliased in by the build, sends its 34
   P-256 checks per quote to the `node:crypto` `verify` above (spike: 0.8–2.0 s of JS per report on a desktop). The
-  result is cached per model key for the runtime's life, so a report is verified once, not per request.
+  result is cached per model key (see the key lifetime below), so a report is verified once, not per request.
+- **TCB policy (owner, 2026-12-15).** Only `UpToDate` is accepted (`acceptedTcbStatuses: ["UpToDate"]`). Any other Intel
+  TCB status fails verification with `NEAR AI model verification failed: ...` naming the status. `near_status` shows the
+  status and the advisory ids.
+- **Key lifetime (owner, 2026-12-15).** A model's verified key is trusted for 1 hour (the SDK's default), then the model
+  is verified again before its next request. A 409 from the gateway drops the key at once.
+- **Code provenance (owner, 2026-12-15): required.** The deployment verifier is the SDK's
+  `verifyComposeManagerDeploymentImageProvenance`, pinning NEAR's published images
+  (`nearaidev/vllm-proxy-rs` built by `nearai/inference-proxy`, the manager image `nearaidev/compose-manager` built by
+  `nearai/compose-manager`, both `.github/workflows/build.yml`; SDK verification guide, "Model images deployed by Compose
+  Manager"). It needs `api.github.com` (keyless GET) and the Sigstore TUF host the SDK's trust-root fetch uses
+  (`tuf-repo-cdn.sigstore.dev`) as origins; results are cached by image digest, because unauthenticated GitHub allows 60
+  requests an hour per IP. A failed or unavailable check fails verification; it is never skipped. `near_status` reports
+  the verified images and repositories. Until this is built, `near_status` says the enclave code is not checked against a
+  published build.
 
 ### Built-in providers
 
