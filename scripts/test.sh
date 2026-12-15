@@ -4,9 +4,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Test builds without debug info or incremental caches: with them, core/target/debug grew past
 # 30 GB (one ~270 MB binary per test target and feature set, plus stale copies) and filled the
-# disk; without them core/target/debug still reaches about 22 GB (measured 2026-12-13): keep that much free.
+# disk. Stripping symbols as well keeps it near 13 GB; unstripped it reaches about 22 GB.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-symbols}"
 
 # Sections, in run order. Each sets its own working directory and needs only files that the sections before it
 # leave on disk, so a run can start at any of them.

@@ -15,6 +15,7 @@ last-checked: 2026-12-15
 - Rerun a single test with test.sh's own settings (`CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0`, and the same
   `--workspace --features pidroid-core/test-hooks`, filtered with `-E 'test(<name>)'`). Different settings or a
   per-package `-p` build start a second full build beside the first and fill the disk.
-- `CARGO_PROFILE_DEV_STRIP=symbols` cuts the test-hooks build to about 13 GB.
+- `CARGO_PROFILE_DEV_STRIP=symbols` cuts the test-hooks build to about 13 GB; `scripts/test.sh` sets it by default.
+  Unstripped, the build reached 21 GB and filled a disk with 21 GB free (2026-12-15).
 - The UI and Android sections (`--from ui`) don't use `core/target/debug`: delete it first and run them with a lower
   `PIDROID_MIN_FREE_GB` (12 was enough, 2026-12-15).
