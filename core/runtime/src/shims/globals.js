@@ -1248,6 +1248,7 @@
   // ---- WritableStream, TransformStream, pipeTo, pipeThrough ----
   // Default strategies only: a chunk counts as one, whatever its `size`.
 
+  const noop = () => {};
   const kErrorWritable = Symbol("errorWritable");
   const kLockWriter = Symbol("lockWriter");
   const kUnlockWriter = Symbol("unlockWriter");
@@ -1264,6 +1265,7 @@
     #controller;
     #queue = []; // writes accepted and not yet handed to the sink
     #inflight = false; // the sink is running a write or the close
+    #inflightDone = Promise.resolve(); // settles when the running sink call does
     #started = false;
     #closeD = null; // settles close()
     #closedD = deferred(); // the writer's `closed`
@@ -1328,6 +1330,7 @@
         } catch (e) {
           p = Promise.reject(e);
         }
+        this.#inflightDone = p.then(noop, noop);
         p.then(
           () => {
             this.#inflight = false;
@@ -1409,11 +1412,8 @@
       if (this.#state === "closed" || this.#state === "errored") return Promise.resolve();
       this.#errorStream(reason);
       const sink = this.#sink;
-      try {
-        return Promise.resolve(typeof sink.abort === "function" ? sink.abort.call(sink, reason) : undefined).then(() => undefined);
-      } catch (e) {
-        return Promise.reject(e);
-      }
+      // A write already in the sink finishes before the sink hears of the abort.
+      return this.#inflightDone.then(() => (typeof sink.abort === "function" ? sink.abort.call(sink, reason) : undefined)).then(() => undefined);
     }
     getWriter() {
       return new WritableStreamDefaultWriter(this);
@@ -1624,7 +1624,6 @@
     const preventAbort = !!options?.preventAbort;
     const preventCancel = !!options?.preventCancel;
     const signal = options?.signal;
-    signal?.throwIfAborted();
     const reader = source.getReader();
     const writer = dest.getWriter();
     let aborted = false;
@@ -1641,19 +1640,32 @@
       if (!preventAbort) writer.abort(reason).catch(() => {});
       if (!preventCancel) reader.cancel(reason).catch(() => {});
     };
-    signal?.addEventListener("abort", onAbort);
+    // Waits on the destination or the source also end when the signal aborts.
+    let wake;
+    const abortedP = new Promise((resolve) => (wake = resolve));
+    const raceAbort = (p) => Promise.race([p, abortedP]);
+    const onSignal = () => {
+      onAbort();
+      wake();
+    };
+    signal?.addEventListener("abort", onSignal);
     try {
+      if (signal?.aborted) {
+        onAbort();
+        throw signal.reason;
+      }
       for (;;) {
         try {
-          await writer.ready;
+          await raceAbort(writer.ready);
         } catch (e) {
+          if (aborted) throw signal.reason;
           if (!preventCancel) await reader.cancel(e).catch(() => {});
           throw e;
         }
         if (aborted) throw signal.reason;
         let step;
         try {
-          step = await reader.read();
+          step = await raceAbort(reader.read());
         } catch (e) {
           if (aborted) throw signal.reason;
           if (destError !== undefined) throw destError.e;
@@ -1662,14 +1674,16 @@
         }
         if (aborted) throw signal.reason;
         if (destError !== undefined) throw destError.e;
+        if (step === undefined) throw signal.reason;
         if (step.done) break;
         lastWrite = writer.write(step.value);
         lastWrite.catch(() => {});
       }
-      await lastWrite;
+      await raceAbort(lastWrite);
+      if (aborted) throw signal.reason;
       if (!preventClose) await writer.close();
     } finally {
-      signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onSignal);
       writer.releaseLock();
       reader.releaseLock();
     }
@@ -2230,7 +2244,7 @@
             fetchAbort(id);
             return;
           }
-          if (req.redirect === "error" && redirectStatuses.has(r.status)) {
+          if (req.redirect === "error" && redirectStatuses.has(r.status) && r.headers.some(([n]) => n.toLowerCase() === "location")) {
             // The answer is a redirect and the caller asked for none: release the connection and fail.
             state = "done";
             signal?.removeEventListener("abort", onAbort);

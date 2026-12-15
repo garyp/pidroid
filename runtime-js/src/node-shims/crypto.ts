@@ -134,14 +134,17 @@ export function createPublicKey(input: unknown): KeyObject {
       if (o.type !== undefined && o.type !== "spki") throw new Error(`node:crypto createPublicKey(type ${o.type}) unavailable in PiDroid`);
     }
   }
+  if (key instanceof KeyObject) return key;
   if (format === "jwk" || (format === undefined && typeof key === "object" && key !== null && !ArrayBuffer.isView(key) && !(key instanceof ArrayBuffer))) {
     if (typeof key !== "object" || key === null) throw new TypeError("node:crypto createPublicKey: a JWK must be an object");
     return new KeyObject(pointFromJwk(key as JsonWebKey));
   }
   if (typeof key === "string" || ArrayBuffer.isView(key) || key instanceof ArrayBuffer) {
     const bytes = bytesOf(key as BinaryLike, "key");
-    const asText = typeof key === "string" ? key : new TextDecoder().decode(bytes.subarray(0, 11));
-    const isPem = asText.trimStart().startsWith("-----BEGIN");
+    // PEM text may follow ASCII whitespace; DER starts with 0x30.
+    let start = 0;
+    while (start < bytes.length && (bytes[start] === 0x20 || (bytes[start] >= 0x09 && bytes[start] <= 0x0d))) start++;
+    const isPem = new TextDecoder().decode(bytes.subarray(start, start + 10)) === "-----BEGIN";
     if (format === "der" || (format === undefined && !isPem && typeof key !== "string")) return new KeyObject(pointFromSpki(bytes));
     if (format !== undefined && format !== "pem") throw new Error(`node:crypto createPublicKey(format ${format}) unavailable in PiDroid`);
     return new KeyObject(pointFromSpki(pemToSpki(typeof key === "string" ? key : new TextDecoder().decode(bytes))));
@@ -159,7 +162,10 @@ function verifyKeyPoint(key: unknown): Uint8Array {
     }
     if (o.padding !== undefined || o.saltLength !== undefined) throw new Error("node:crypto verify(RSA options) unavailable in PiDroid");
     if (o._isCustomKey && typeof o._pem === "string") return points.get(createPublicKey(o._pem))!;
-    if (o.key !== undefined) return points.get(createPublicKey(o.key))!;
+    if (o.key !== undefined) {
+      const { dsaEncoding: _d, padding: _p, saltLength: _s, ...rest } = o;
+      return points.get(createPublicKey(rest))!;
+    }
   }
   return points.get(createPublicKey(key))!;
 }

@@ -1562,3 +1562,132 @@ async fn p256_natives_refuse_malformed_input_without_panicking() {
         "{v}"
     );
 }
+
+/// The `node:crypto` shim as the device runs it: bundled with the agent's Node shims and loaded into QuickJS, where
+/// `verify` reaches the real `ring` natives. Vectors are those of `P256_VECTOR`.
+#[tokio::test]
+async fn bundled_node_crypto_verifies_in_quickjs() {
+    let source = r#"
+        import { verify, createVerify, createPublicKey } from "node:crypto";
+        const hex = (s) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
+        const pem = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBvTyQ7id/6R5wbfYvmFFgYXp9Fqb\n/S5qfIBRnEl1j7db0OUxb8xNUGWB0dnDXggIoAZlaXMONkj+OaYVjmuXEQ==\n-----END PUBLIC KEY-----\n";
+        const msg = hex("706964726f696420656364736120766563746f72");
+        const sig = hex("304502210090587e9184c68d122828757a4985555c89047edcff960b4c7d33844f79a1f39b0220672613f2247aaa1cb1cd34b169bfebf90e7f0549b531fecd47d765020ca6f369");
+        const bad = hex("304502210090587e9184c68d122828757a4985555c89047edcff960b4c7d33844f79a1f39b0220672613f2247aaa1cb1cd34b169bfebf90e7f0549b531fecd47d765020ca7f369");
+        const custom = { _isCustomKey: true, _pem: pem };
+        export async function f() {
+          return {
+            pem: [verify("sha256", msg, pem, sig), verify("sha256", msg, pem, bad)],
+            custom: [verify("sha256", msg, custom, sig), verify("sha256", msg, custom, bad)],
+            createVerify: [createVerify("SHA256").update(msg).verify(createPublicKey(pem), sig),
+                           createVerify("SHA256").update(msg).verify(createPublicKey(pem), bad)],
+            leadingSpace: verify("sha256", msg, new TextEncoder().encode("\n  " + pem), sig),
+            other: (() => { try { verify("sha1", msg, pem, sig); return "no error"; } catch (e) { return e.message; } })(),
+          };
+        }"#;
+    let Some(bundle) = pidroid_core::jsbuild::test_support::bundle_module(source) else {
+        return;
+    };
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module("t", bundle).await.unwrap();
+    let out = tokio::time::timeout(Duration::from_secs(30), rt.call("t", "f", "[]".into()))
+        .await
+        .expect("call did not finish within 30 s")
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v["pem"], json!([true, false]), "{v}");
+    assert_eq!(v["custom"], json!([true, false]), "{v}");
+    assert_eq!(v["createVerify"], json!([true, false]), "{v}");
+    assert_eq!(v["leadingSpace"], true, "{v}");
+    assert!(
+        v["other"]
+            .as_str()
+            .unwrap()
+            .contains("unavailable in PiDroid"),
+        "{v}"
+    );
+}
+
+// ---- pipe abort, writable abort, redirect without Location ----
+
+#[tokio::test]
+async fn pipe_to_with_a_pre_aborted_signal_aborts_and_cancels() {
+    let v = run(r#"let cancelled, aborted;
+                   const src = new ReadableStream({ pull(c) { c.enqueue(1); }, cancel(r) { cancelled = r; } });
+                   const ws = new WritableStream({ abort(r) { aborted = r; } });
+                   let err;
+                   try { await src.pipeTo(ws, { signal: AbortSignal.abort("early") }); } catch (e) { err = e; }
+                   // With both prevent flags set, nothing is aborted or cancelled, and the locks are released.
+                   let c2, a2;
+                   const src2 = new ReadableStream({ cancel(r) { c2 = r; } });
+                   const ws2 = new WritableStream({ abort(r) { a2 = r; } });
+                   let err2;
+                   try { await src2.pipeTo(ws2, { signal: AbortSignal.abort("e2"), preventAbort: true, preventCancel: true }); } catch (e) { err2 = e; }
+                   return { err, cancelled, aborted, err2, c2, a2, unlocked: !src2.locked && !ws2.locked };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"err": "early", "cancelled": "early", "aborted": "early", "err2": "e2", "unlocked": true})
+    );
+}
+
+#[tokio::test]
+async fn pipe_to_abort_wakes_a_pipe_with_prevent_flags() {
+    let v = run(r#"const ac = new AbortController();
+                   // The source never produces: the pipe waits in read().
+                   const src = new ReadableStream({ pull() { return new Promise(() => {}); } });
+                   const p1 = src.pipeTo(new WritableStream(), { signal: ac.signal, preventAbort: true, preventCancel: true });
+                   // The sink never finishes a write: the pipe waits on writer.ready.
+                   const src2 = new ReadableStream({ pull(c) { c.enqueue(1); } }, { highWaterMark: 0 });
+                   const ac2 = new AbortController();
+                   const p2 = src2.pipeTo(new WritableStream({ write() { return new Promise(() => {}); } }), { signal: ac2.signal, preventAbort: true, preventCancel: true });
+                   await new Promise((r) => setTimeout(r, 20));
+                   ac.abort("a1"); ac2.abort("a2");
+                   const settle = (p) => Promise.race([p.then(() => "resolved", (e) => e), new Promise((r) => setTimeout(() => r("hung"), 500))]);
+                   return [await settle(p1), await settle(p2)];"#)
+    .await;
+    assert_eq!(v, json!(["a1", "a2"]));
+}
+
+#[tokio::test]
+async fn writable_abort_waits_for_the_write_in_flight() {
+    let v = run(r#"const log = [];
+                   const ws = new WritableStream({
+                     async write() { log.push("write start"); await new Promise((r) => setTimeout(r, 30)); log.push("write end"); },
+                     abort() { log.push("abort"); },
+                   });
+                   const w = ws.getWriter();
+                   w.write("a").catch(() => {});
+                   await new Promise((r) => setTimeout(r, 5));
+                   await w.abort("x");
+                   return log;"#)
+    .await;
+    assert_eq!(v, json!(["write start", "write end", "abort"]));
+}
+
+#[tokio::test]
+async fn fetch_redirect_error_needs_a_location_header() {
+    // A 302 without Location is an answer, not a redirect.
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
+    let o = opened.clone();
+    let open: HostFn = std::sync::Arc::new(move |_m: Message| {
+        *o.lock().unwrap() += 1;
+        let reply = json!({"id": 3, "status": 302, "statusText": "", "url": "http://a.test/", "headers": []});
+        async move { Ok(Message::json(reply.to_string())) }.boxed()
+    });
+    let read: HostFn = std::sync::Arc::new(|_m: Message| {
+        async move { Ok(Message::json(json!({"done": true}).to_string())) }.boxed()
+    });
+    let host = HashMap::from([
+        ("fetch_open".to_string(), open),
+        ("fetch_read".to_string(), read),
+    ]);
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    let v = run_in(
+        &rt,
+        r#"const r = await fetch("http://a.test/", { redirect: "error" }); return r.status;"#,
+    )
+    .await;
+    assert_eq!(v, 302);
+    assert_eq!(*opened.lock().unwrap(), 1);
+}

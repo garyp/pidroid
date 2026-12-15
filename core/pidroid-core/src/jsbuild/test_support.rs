@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use pidroid_bundle::{build_agent, BuildOutput, Tree};
+use pidroid_bundle::{build_agent, build_agent_module, BuildOutput, Tree};
 
 /// `PIDROID_REQUIRE_REAL_TREE=1` makes a skip a failure.
 fn skip(reason: &str) {
@@ -41,6 +41,32 @@ pub fn base_build() -> Option<&'static BuildOutput> {
         Ok(out) => Some(out),
         Err(e) => {
             skip(e);
+            None
+        }
+    }
+}
+
+/// One module built from `source` (TypeScript at the root of `runtime-js`, so `"./src/x.ts"` in it is `src/x.ts`) as
+/// the agent is built: Node shims, `pidroid:*` modules, one file. `None` after a skip message. Runs on a plain
+/// thread, like [`base_build`].
+pub fn bundle_module(source: &str) -> Option<String> {
+    let source = source.to_string();
+    let built = std::thread::spawn(move || {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js");
+        if !root.join("node_modules").is_dir() {
+            return Err("runtime-js/node_modules is absent (run `npm ci` there)".to_string());
+        }
+        let mut tree = Tree::from_dir(&root, None).map_err(|e| e.to_string())?;
+        tree.files.insert("probe-entry.ts".into(), source.into_bytes());
+        let js = build_agent_module(&tree, "probe-entry.ts", false, true).map_err(|e| e.to_string())?;
+        String::from_utf8(js).map_err(|e| e.to_string())
+    })
+    .join()
+    .unwrap_or_else(|_| Err("the build panicked".into()));
+    match built {
+        Ok(js) => Some(js),
+        Err(e) => {
+            skip(&e);
             None
         }
     }
