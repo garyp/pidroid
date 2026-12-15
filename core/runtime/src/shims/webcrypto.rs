@@ -25,7 +25,6 @@ const RSA_MAX_BITS: usize = 8192;
 const OID_EC_PUBLIC_KEY: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07];
 const OID_P384: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x22];
-const OID_P521: &[u8] = &[0x2B, 0x81, 0x04, 0x00, 0x23];
 const OID_RSA_ENCRYPTION: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
 const OID_ED25519: &[u8] = &[0x2B, 0x65, 0x70];
 
@@ -80,10 +79,51 @@ enum Key {
     Secret(Vec<u8>),
 }
 
+/// What a key was imported for. The operations check it, so a key serves only the algorithm, hash
+/// and usages it was created with, whatever a caller of the natives asks for.
+struct Bind {
+    algorithm: String,
+    /// The hash an HMAC or RSA key is bound to; empty for the others.
+    hash: String,
+    usages: Vec<String>,
+}
+
+struct Entry {
+    key: Key,
+    bind: Bind,
+}
+
+impl Entry {
+    /// The key if it is bound to `algorithm` and allows `usage`.
+    fn check(&self, algorithm: &str, usage: &str) -> R<&Key> {
+        if self.bind.algorithm != algorithm || !self.bind.usages.iter().any(|u| u == usage) {
+            return Err(err(
+                "InvalidAccessError",
+                format!("the key does not allow {usage} with {algorithm}"),
+            ));
+        }
+        Ok(&self.key)
+    }
+
+    fn check_hash(&self, hash: &str) -> R<()> {
+        if self.bind.hash == hash {
+            Ok(())
+        } else {
+            Err(err(
+                "InvalidAccessError",
+                "the key is bound to another hash",
+            ))
+        }
+    }
+}
+
+/// Handles are random 53-bit numbers (exact in a JS number), so one key's handle cannot be
+/// guessed from another's.
+const HANDLE_MASK: u64 = (1 << 53) - 1;
+
 #[derive(Default)]
 struct Store {
-    next: u32,
-    keys: HashMap<u32, Arc<Key>>,
+    keys: HashMap<u64, Arc<Entry>>,
 }
 
 type Keys = Arc<Mutex<Store>>;
@@ -110,19 +150,35 @@ fn js<T>(ctx: &Ctx<'_>, r: R<T>) -> rquickjs::Result<T> {
     r.map_err(|e| Exception::throw_message(ctx, &format!("{}: {}", e.name, e.message)))
 }
 
-fn insert(keys: &Keys, key: Key) -> u32 {
+fn insert(keys: &Keys, key: Key, bind: Bind) -> R<f64> {
     let mut s = keys.lock().unwrap();
-    s.next += 1;
-    let id = s.next;
-    s.keys.insert(id, Arc::new(key));
-    id
+    for _ in 0..8 {
+        let mut b = [0u8; 8];
+        getrandom::fill(&mut b)
+            .map_err(|e| err("OperationError", format!("no randomness: {e}")))?;
+        let id = u64::from_le_bytes(b) & HANDLE_MASK;
+        if id != 0 && !s.keys.contains_key(&id) {
+            s.keys.insert(id, Arc::new(Entry { key, bind }));
+            return Ok(id as f64);
+        }
+    }
+    Err(err("OperationError", "could not allocate a key handle"))
 }
 
-fn lookup(keys: &Keys, handle: u32) -> R<Arc<Key>> {
+/// The table index of a handle a native was given (a JS number).
+fn handle_id(handle: f64) -> u64 {
+    if handle.is_finite() && handle >= 1.0 && handle <= HANDLE_MASK as f64 {
+        handle as u64
+    } else {
+        0
+    }
+}
+
+fn lookup(keys: &Keys, handle: f64) -> R<Arc<Entry>> {
     keys.lock()
         .unwrap()
         .keys
-        .get(&handle)
+        .get(&handle_id(handle))
         .cloned()
         .ok_or_else(|| err("InvalidAccessError", "the key was released"))
 }
@@ -137,12 +193,16 @@ fn read_tlv(buf: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         (first as usize, 2)
     } else {
         let n = (first & 0x7F) as usize;
-        if n == 0 || n > 3 {
+        if n == 0 || n > 3 || *buf.get(2)? == 0 {
             return None;
         }
         let mut len = 0usize;
         for i in 0..n {
             len = (len << 8) | *buf.get(2 + i)? as usize;
+        }
+        // DER uses the short form for every length below 0x80.
+        if len < 0x80 {
+            return None;
         }
         (len, 2 + n)
     };
@@ -239,7 +299,7 @@ fn parse_spki(der: &[u8]) -> R<Key> {
             let curve = match curve_oid {
                 OID_P256 => Curve::P256,
                 OID_P384 => Curve::P384,
-                OID_P521 => return Err(err("NotSupportedError", "P-521 is not supported")),
+                // P-521 and any other curve: not the curve the caller asked for, which is P-256 or P-384.
                 _ => return Err(data_err("unsupported elliptic curve")),
             };
             ec_point(curve, key)
@@ -434,9 +494,8 @@ fn aes_gcm(key: &Key, encrypt: bool, iv: &[u8], aad: &[u8], data: &[u8]) -> R<Ve
 
 // ---- installation ----
 
-fn key_info<'js>(ctx: &Ctx<'js>, handle: u32, key: &Key) -> rquickjs::Result<Object<'js>> {
+fn key_info<'js>(ctx: &Ctx<'js>, key: &Key) -> rquickjs::Result<Object<'js>> {
     let o = Object::new(ctx.clone())?;
-    o.set("handle", handle)?;
     match key {
         Key::Ec { curve, .. } => {
             o.set("kind", "EC")?;
@@ -456,11 +515,16 @@ fn key_info<'js>(ctx: &Ctx<'js>, handle: u32, key: &Key) -> rquickjs::Result<Obj
     Ok(o)
 }
 
-fn imported<'js>(ctx: &Ctx<'js>, keys: &Keys, key: R<Key>) -> rquickjs::Result<Object<'js>> {
+fn imported<'js>(
+    ctx: &Ctx<'js>,
+    keys: &Keys,
+    key: R<Key>,
+    bind: Bind,
+) -> rquickjs::Result<Object<'js>> {
     let key = js(ctx, key)?;
     // `key_info` reads the key before the table takes it.
-    let info = key_info(ctx, 0, &key)?;
-    info.set("handle", insert(keys, key))?;
+    let info = key_info(ctx, &key)?;
+    info.set("handle", js(ctx, insert(keys, key, bind))?)?;
     Ok(info)
 }
 
@@ -472,9 +536,18 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         "cryptoImportSpki",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, der: TypedArray<'js, u8>| {
+            move |ctx: Ctx<'js>,
+                  der: TypedArray<'js, u8>,
+                  algorithm: String,
+                  hash: String,
+                  usages: Vec<String>| {
                 let der = bytes_arg(&ctx, &der)?;
-                imported(&ctx, &k, parse_spki(&der))
+                let bind = Bind {
+                    algorithm,
+                    hash,
+                    usages,
+                };
+                imported(&ctx, &k, parse_spki(&der), bind)
             },
         )?,
     )?;
@@ -484,12 +557,21 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         "cryptoImportPoint",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, curve: String, point: TypedArray<'js, u8>| {
+            move |ctx: Ctx<'js>,
+                  curve: String,
+                  point: TypedArray<'js, u8>,
+                  algorithm: String,
+                  usages: Vec<String>| {
                 let point = bytes_arg(&ctx, &point)?;
+                let bind = Bind {
+                    algorithm,
+                    hash: String::new(),
+                    usages,
+                };
                 let key = Curve::parse(&curve)
                     .ok_or_else(|| err("NotSupportedError", format!("unsupported curve {curve}")))
                     .and_then(|c| ec_point(c, &point));
-                imported(&ctx, &k, key)
+                imported(&ctx, &k, key, bind)
             },
         )?,
     )?;
@@ -499,9 +581,14 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         "cryptoImportEd25519",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, raw: TypedArray<'js, u8>| {
+            move |ctx: Ctx<'js>, raw: TypedArray<'js, u8>, usages: Vec<String>| {
                 let raw = bytes_arg(&ctx, &raw)?;
-                imported(&ctx, &k, ed25519(&raw))
+                let bind = Bind {
+                    algorithm: "Ed25519".into(),
+                    hash: String::new(),
+                    usages,
+                };
+                imported(&ctx, &k, ed25519(&raw), bind)
             },
         )?,
     )?;
@@ -511,9 +598,18 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         "cryptoImportSecret",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, raw: TypedArray<'js, u8>| {
+            move |ctx: Ctx<'js>,
+                  raw: TypedArray<'js, u8>,
+                  algorithm: String,
+                  hash: String,
+                  usages: Vec<String>| {
                 let raw = bytes_arg(&ctx, &raw)?;
-                Ok::<u32, rquickjs::Error>(insert(&k, Key::Secret(raw)))
+                let bind = Bind {
+                    algorithm,
+                    hash,
+                    usages,
+                };
+                js(&ctx, insert(&k, Key::Secret(raw), bind))
             },
         )?,
     )?;
@@ -523,8 +619,8 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         "cryptoExportSpki",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, handle: u32| -> rquickjs::Result<TypedArray<'js, u8>> {
-                let der = js(&ctx, lookup(&k, handle).and_then(|key| encode_spki(&key)))?;
+            move |ctx: Ctx<'js>, handle: f64| -> rquickjs::Result<TypedArray<'js, u8>> {
+                let der = js(&ctx, lookup(&k, handle).and_then(|e| encode_spki(&e.key)))?;
                 TypedArray::new_copy(ctx, der)
             },
         )?,
@@ -536,7 +632,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>,
-                  handle: u32,
+                  handle: f64,
                   scheme: String,
                   hash: String,
                   salt: f64,
@@ -548,8 +644,13 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
                 let salt = if salt.is_finite() { salt as i64 } else { -1 };
                 js(
                     &ctx,
-                    lookup(&k, handle)
-                        .and_then(|key| verify(&key, &scheme, &hash, salt, &sig, &data)),
+                    lookup(&k, handle).and_then(|e| {
+                        let key = e.check(&scheme, "verify")?;
+                        if matches!(scheme.as_str(), "HMAC" | "RSASSA-PKCS1-v1_5" | "RSA-PSS") {
+                            e.check_hash(&hash)?;
+                        }
+                        verify(key, &scheme, &hash, salt, &sig, &data)
+                    }),
                 )
             },
         )?,
@@ -561,15 +662,16 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>,
-                  handle: u32,
+                  handle: f64,
                   hash: String,
                   data: TypedArray<'js, u8>|
                   -> rquickjs::Result<TypedArray<'js, u8>> {
                 let data = bytes_arg(&ctx, &data)?;
                 let tag = js(
                     &ctx,
-                    lookup(&k, handle).and_then(|key| match &*key {
+                    lookup(&k, handle).and_then(|e| match e.check("HMAC", "sign")? {
                         Key::Secret(secret) => {
+                            e.check_hash(&hash)?;
                             let key = hmac::Key::new(hmac_alg(&hash)?, secret);
                             Ok(hmac::sign(&key, &data).as_ref().to_vec())
                         }
@@ -587,7 +689,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>,
-                  handle: u32,
+                  handle: f64,
                   encrypt: bool,
                   iv: TypedArray<'js, u8>,
                   aad: TypedArray<'js, u8>,
@@ -598,7 +700,11 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
                 let data = bytes_arg(&ctx, &data)?;
                 let out = js(
                     &ctx,
-                    lookup(&k, handle).and_then(|key| aes_gcm(&key, encrypt, &iv, &aad, &data)),
+                    lookup(&k, handle).and_then(|e| {
+                        let key =
+                            e.check("AES-GCM", if encrypt { "encrypt" } else { "decrypt" })?;
+                        aes_gcm(key, encrypt, &iv, &aad, &data)
+                    }),
                 )?;
                 TypedArray::new_copy(ctx, out)
             },
@@ -608,8 +714,8 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<
     let k = keys;
     n.set(
         "cryptoFree",
-        Function::new(ctx.clone(), move |handle: u32| {
-            k.lock().unwrap().keys.remove(&handle);
+        Function::new(ctx.clone(), move |handle: f64| {
+            k.lock().unwrap().keys.remove(&handle_id(handle));
         })?,
     )?;
     Ok(())

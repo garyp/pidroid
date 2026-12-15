@@ -723,6 +723,7 @@
     if (jwk.d !== undefined) throw notSupported("Private key import is not supported");
     if (jwk.kty !== "EC") throw dataError("JWK kty must be EC");
     if (jwk.crv !== curve) throw dataError("JWK crv does not match namedCurve");
+    if (jwk.alg !== undefined && jwk.alg !== (curve === "P-256" ? "ES256" : "ES384")) throw dataError("JWK alg does not match the curve");
     if (jwk.use !== undefined && jwk.use !== "sig") throw dataError("JWK use must be sig");
     if (jwk.key_ops !== undefined && (!Array.isArray(jwk.key_ops) || usages.some((u) => !jwk.key_ops.includes(u)))) {
       throw dataError("JWK key_ops does not allow the requested usages");
@@ -759,12 +760,12 @@
         const usages = usageList(keyUsages, ["verify"]);
         let info;
         if (format === "spki") {
-          info = cryptoNative("cryptoImportSpki", bytes());
+          info = cryptoNative("cryptoImportSpki", bytes(), name, "", usages);
           fits(info, info.kind === "EC" && info.curve === curve, "The key is not an EC key on the requested curve");
         } else if (format === "raw") {
-          info = cryptoNative("cryptoImportPoint", curve, bytes());
+          info = cryptoNative("cryptoImportPoint", curve, bytes(), name, usages);
         } else {
-          info = cryptoNative("cryptoImportPoint", curve, jwkPoint(keyData, curve, extractable, usages));
+          info = cryptoNative("cryptoImportPoint", curve, jwkPoint(keyData, curve, extractable, usages), name, usages);
         }
         return mintKey("public", extractable, { name, namedCurve: curve }, usages, info.handle);
       }
@@ -773,7 +774,7 @@
         const hash = hashName(algorithm.hash);
         const usages = usageList(keyUsages, ["verify"]);
         if (format !== "spki") throw notSupported(`${name} keys import only as spki`);
-        const info = cryptoNative("cryptoImportSpki", bytes());
+        const info = cryptoNative("cryptoImportSpki", bytes(), name, hash, usages);
         fits(info, info.kind === "RSA", "The key is not an RSA key");
         const rsa = { name, modulusLength: info.bits, publicExponent: info.exponent, hash: { name: hash } };
         return mintKey("public", extractable, rsa, usages, info.handle, hash);
@@ -781,7 +782,7 @@
       case "Ed25519": {
         const usages = usageList(keyUsages, ["verify"]);
         if (format === "jwk") throw notSupported("Ed25519 keys import only as spki or raw");
-        const info = format === "spki" ? cryptoNative("cryptoImportSpki", bytes()) : cryptoNative("cryptoImportEd25519", bytes());
+        const info = format === "spki" ? cryptoNative("cryptoImportSpki", bytes(), name, "", usages) : cryptoNative("cryptoImportEd25519", bytes(), usages);
         fits(info, info.kind === "Ed25519", "The key is not an Ed25519 key");
         return mintKey("public", extractable, { name }, usages, info.handle);
       }
@@ -792,8 +793,9 @@
         if (usages.length === 0) throw new DOMException("keyUsages must not be empty", "SyntaxError");
         const raw = bytes();
         if (raw.length === 0) throw dataError("An HMAC key must not be empty");
+        // WebCrypto also takes a length within 7 bits below the data's; this subset takes only the exact length.
         if (algorithm.length !== undefined && algorithm.length !== raw.length * 8) throw dataError("HMAC length does not match the key data");
-        const handle = cryptoNative("cryptoImportSecret", raw);
+        const handle = cryptoNative("cryptoImportSecret", raw, name, hash, usages);
         return mintKey("secret", extractable, { name, hash: { name: hash }, length: raw.length * 8 }, usages, handle, hash);
       }
       case "AES-GCM": {
@@ -803,7 +805,7 @@
         const raw = bytes();
         if (raw.length === 24) throw notSupported("192-bit AES keys are not supported");
         if (raw.length !== 16 && raw.length !== 32) throw dataError("An AES-GCM key is 128 or 256 bits");
-        const handle = cryptoNative("cryptoImportSecret", raw);
+        const handle = cryptoNative("cryptoImportSecret", raw, name, "", usages);
         return mintKey("secret", extractable, { name, length: raw.length * 8 }, usages, handle);
       }
     }

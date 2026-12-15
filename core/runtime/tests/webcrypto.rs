@@ -466,3 +466,91 @@ async fn crypto_key_brand() {
         v["plain"]
     );
 }
+
+#[tokio::test]
+async fn natives_refuse_a_key_used_against_its_binding() {
+    // `__native` is reachable from JS, so the Rust table itself must hold the line.
+    let v = run(r#"const N = globalThis.__native;
+                   const th = (f) => { try { f(); return "no error"; } catch (e) { return String(e.message).split(":")[0]; } };
+                   const z = new Uint8Array(4), iv = new Uint8Array(12), none = new Uint8Array(0);
+                   const enc = N.cryptoImportSecret(new Uint8Array(16), "AES-GCM", "", ["encrypt"]);
+                   const verifyOnly = N.cryptoImportSecret(new Uint8Array(32), "HMAC", "SHA-256", ["verify"]);
+                   const signer = N.cryptoImportSecret(new Uint8Array(32), "HMAC", "SHA-256", ["sign"]);
+                   const out = [
+                     th(() => N.cryptoAesGcm(enc, false, iv, none, new Uint8Array(32))),
+                     th(() => N.cryptoHmacSign(verifyOnly, "SHA-256", z)),
+                     th(() => N.cryptoHmacSign(enc, "SHA-256", z)),
+                     th(() => N.cryptoAesGcm(signer, true, iv, none, z)),
+                     th(() => N.cryptoHmacSign(signer, "SHA-512", z)),
+                     th(() => N.cryptoVerify(signer, "HMAC", "SHA-256", -1, z, z)),
+                     th(() => N.cryptoVerify(verifyOnly, "HMAC", "SHA-512", -1, z, z)),
+                     th(() => N.cryptoVerify(verifyOnly, "ECDSA", "SHA-256", -1, z, z)),
+                     th(() => N.cryptoExportSpki(enc)),
+                   ];
+                   // Freeing a handle that is not one's own leaves the key alone.
+                   for (let h = 1; h < 50; h++) N.cryptoFree(h);
+                   N.cryptoFree(NaN);
+                   out.push(th(() => N.cryptoAesGcm(enc, true, iv, none, z)));
+                   N.cryptoFree(enc);
+                   out.push(th(() => N.cryptoAesGcm(enc, true, iv, none, z)));
+                   const pub = N.cryptoImportEd25519(unhex(V.ed25519.raw), ["verify"]);
+                   const t = V.ed25519;
+                   out.push(th(() => N.cryptoVerify(pub.handle, "Ed25519", "", -1, unhex(t.valid.sig), unhex(t.valid.msg))));
+                   const ecNoVerify = N.cryptoImportSpki(unhex(V.ecdsa_p256_sha256.spki), "ECDSA", "", []);
+                   out.push(th(() => N.cryptoVerify(ecNoVerify.handle, "ECDSA", "SHA-256", -1, z, z)));
+                   return out;"#)
+    .await;
+    assert_eq!(
+        v,
+        json!([
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "InvalidAccessError",
+            "no error",
+            "InvalidAccessError",
+            "no error",
+            "InvalidAccessError"
+        ])
+    );
+}
+
+#[tokio::test]
+async fn der_lengths_must_be_minimal() {
+    let v = run(r#"const spki = unhex(V.ecdsa_p256_sha256.spki);
+                   const len = spki[1];
+                   const longForm = Uint8Array.from([0x30, 0x81, len, ...spki.slice(2)]);
+                   const padded = Uint8Array.from([0x30, 0x82, 0x00, len, ...spki.slice(2)]);
+                   const imp = (b) => err(crypto.subtle.importKey("spki", b, ecdsa("P-256"), true, ["verify"]));
+                   return [await imp(spki), await imp(longForm), await imp(padded)];"#)
+    .await;
+    assert_eq!(v, json!(["no error", "DataError", "DataError"]));
+}
+
+#[tokio::test]
+async fn jwk_alg_must_match_the_curve() {
+    let v = run(r#"const t = V.ecdsa_p256_sha256, p = V.ecdsa_p384_sha384;
+                   const imp = (jwk, curve) => err(crypto.subtle.importKey("jwk", jwk, ecdsa(curve), true, ["verify"]));
+                   return [await imp({ ...t.jwk, alg: "ES256" }, "P-256"),
+                           await imp({ ...t.jwk, alg: "ES384" }, "P-256"),
+                           await imp({ ...p.jwk, alg: "ES384" }, "P-384"),
+                           await imp({ ...p.jwk, alg: "ES256" }, "P-384")];"#)
+    .await;
+    assert_eq!(v, json!(["no error", "DataError", "no error", "DataError"]));
+}
+
+#[tokio::test]
+async fn p521_spki_is_a_data_error_for_another_curve() {
+    let v = run(r#"const spki = Uint8Array.from([
+                     0x30, 0x81, 0x9b, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
+                     0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23, 0x03, 0x81, 0x86, 0x00, 0x04, ...new Uint8Array(132)]);
+                   return [await err(crypto.subtle.importKey("spki", spki, ecdsa("P-256"), true, ["verify"])),
+                           await err(crypto.subtle.importKey("spki", spki, ecdsa("P-521"), true, ["verify"]))];"#)
+    .await;
+    assert_eq!(v, json!(["DataError", "NotSupportedError"]));
+}
