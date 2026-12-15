@@ -71,7 +71,7 @@ pub fn provider_clash(
     name: &str,
     decls: &[ExtProviderDecl],
 ) -> Result<(), String> {
-    let taken = ext_providers(derived, versions);
+    let taken = ext_providers_of(&builtin_providers(derived), versions);
     for d in decls {
         if let Some(other) = taken.iter().find(|p| p.decl.id == d.id && p.ext != name) {
             return Err(format!(
@@ -247,6 +247,13 @@ mod tests {
             ..Derived::default()
         };
         assert_eq!(builtin_providers(&declared).keys().collect::<Vec<_>>(), ["example"]);
+    }
+
+    #[test]
+    fn clash_with_a_builtin_before_the_first_boot() {
+        // The derived facts are not set yet: the embedded base's Tinfoil still owns its id.
+        let e = provider_clash(&Derived::default(), &[], "mine", &[decl("ext-tinfoil")]).unwrap_err();
+        assert_eq!(e, "pidroid.providers.ext-tinfoil: extension tinfoil already declares this provider");
     }
 
     #[test]

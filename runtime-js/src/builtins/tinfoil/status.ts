@@ -15,10 +15,13 @@ export function statusTool(enclave: Enclave) {
     replay: "safe",
     execute: async () => {
       const status = await enclave.status();
-      const text = status.verified
-        ? `Tinfoil's enclave is verified: release ${status.release}, measurement ${status.measurement}, checked ${status.checkedAt}.`
-        : `Tinfoil's enclave is not verified: ${status.reason}`;
-      return { output: [{ type: "text" as const, text }], details: status, ...(status.verified ? {} : { isError: true }) };
+      type Details = { verified: boolean } & Record<string, string | boolean>;
+      if (!status.verified) {
+        return { output: [{ type: "text" as const, text: `Tinfoil's enclave is not verified: ${status.reason}` }], details: status as Details, isError: true };
+      }
+      const { repo, ...details } = status;
+      const text = `Tinfoil's enclave is verified: ${repo} release ${status.release}, measurement ${status.measurement}, checked ${status.checkedAt}.`;
+      return { output: [{ type: "text" as const, text }], details: details as Details };
     },
   });
 }

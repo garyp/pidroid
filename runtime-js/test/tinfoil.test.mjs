@@ -58,6 +58,8 @@ async function enclave() {
     seen: [],
     /** The plaintext of each sealed chat request the enclave opened. */
     opened: [],
+    /** How the enclave answers a sealed chat: normally, `plain200`, `plain502` or `tamper`. */
+    mode: "normal",
   };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -96,6 +98,14 @@ async function enclave() {
       return;
     }
     state.opened.push(plaintext);
+    if (state.mode === "plain200") {
+      res.writeHead(200, { "content-type": "application/json" }).end('{"choices":[]}');
+      return;
+    }
+    if (state.mode === "plain502") {
+      res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway from the edge");
+      return;
+    }
     const nonce = crypto.getRandomValues(new Uint8Array(32));
     const keys = await deriveResponseKeys(await context.Export(enc.encode(EXPORT_LABEL), EXPORT_LENGTH), record.requestEnc, nonce);
     const frames = [];
@@ -104,6 +114,7 @@ async function enclave() {
       const framed = new Uint8Array(4 + sealed.length);
       new DataView(framed.buffer).setUint32(0, sealed.length);
       framed.set(sealed, 4);
+      if (state.mode === "tamper" && seq === 1) framed[framed.length - 1] ^= 1;
       frames.push(framed);
     }
     res.writeHead(200, { "content-type": "text/event-stream", [PROTOCOL.RESPONSE_NONCE_HEADER]: bytesToHex(nonce) }).end(Buffer.concat(frames));
@@ -186,7 +197,7 @@ test("tampered_attestation_refuses", async () => {
     const { provider } = tinfoilFor(mock);
     const reply = await ask(modelsWith(provider));
     assert.equal(reply.stopReason, "error");
-    assert.match(reply.errorMessage, /Tinfoil enclave verification failed: quote: .*signature/);
+    assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: quote: .*signature/);
     // Nothing but the attestation fetch left the process: no chat request, sealed or not.
     assert.equal(mock.chats().length, 0);
     assert.equal(mock.seen.every(r => r.path === "/.well-known/tinfoil-attestation"), true);
@@ -247,7 +258,7 @@ test("status_tool_reports", async () => {
     assert.equal(result.details.release, meta.release);
     assert.equal(result.details.checkedAt, meta.verifyAt);
     assert.match(result.details.measurement, /^sev-snp:[0-9a-f]{96}$/);
-    assert.match(result.output[0].text, /verified: release v0\.0\.187/);
+    assert.match(result.output[0].text, /verified: tinfoilsh\/confidential-model-router release v0\.0\.187/);
 
     // The same document with its challenge changed does not verify: the status says why.
     const doc = JSON.parse(document.toString("utf8"));
@@ -334,4 +345,82 @@ test("builtin_exports_its_declared_provider", () => {
   m.installBuiltin(registry, "tinfoil", pkg, m.Tinfoil, { tinfoil: m.tinfoil, Tinfoil: m.Tinfoil });
   set.apply([{ id: "ext-tinfoil", kind: "extension", ext: "tinfoil", name: "Tinfoil" }]);
   assert.deepEqual(set.models.getModels().map(x => x.provider), Array(7).fill("ext-tinfoil"));
+});
+
+test("plaintext_success_fails", async () => {
+  const mock = await enclave();
+  try {
+    mock.mode = "plain200";
+    const reply = await ask(modelsWith(tinfoilFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: the response did not authenticate/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("tampered_response_frame_fails", async () => {
+  const mock = await enclave();
+  try {
+    mock.mode = "tamper";
+    const reply = await ask(modelsWith(tinfoilFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.notEqual(textOf(reply), "Hello from the enclave");
+    assert.match(reply.errorMessage, /AEAD_DECRYPT_FAILED|Tinfoil enclave verification failed/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("plaintext_error_body_is_labelled", async () => {
+  const mock = await enclave();
+  try {
+    mock.mode = "plain502";
+    const reply = await ask(modelsWith(tinfoilFor(mock).provider));
+    assert.equal(reply.stopReason, "error");
+    assert.match(reply.errorMessage, /Tinfoil returned an unverified error \(status 502\): bad gateway from the edge/);
+  } finally {
+    mock.close();
+  }
+});
+
+test("verify_attestation_returns_the_pq_key", async () => {
+  const got = await m.verifyAttestation(new Uint8Array(document), hexToBytes(meta.nonce), new Date(meta.verifyAt));
+  assert.equal(got.key.length, 2432);
+  assert.equal(got.key.startsWith("eb76cd8cc38e6567"), true);
+  assert.equal(got.repo, "tinfoilsh/confidential-model-router");
+  assert.equal(got.release, meta.release);
+});
+
+test("wrong_repo_pin_is_refused", async () => {
+  const pin = { repo: "someone/else", project: "someone/else" };
+  await assert.rejects(m.verifyAttestation(new Uint8Array(document), hexToBytes(meta.nonce), new Date(meta.verifyAt), pin), /Tinfoil enclave verification failed: /);
+});
+
+test("empty_body_is_refused", async () => {
+  const mock = await enclave();
+  try {
+    const { enclave: client } = tinfoilFor(mock);
+    for (const body of ["", new Uint8Array(0), new ArrayBuffer(0)]) {
+      await assert.rejects(client.fetch(`${mock.origin}/v1/chat/completions`, { method: "POST", body }), /Tinfoil enclave verification failed: refusing/);
+    }
+    assert.equal(mock.seen.length, 0);
+  } finally {
+    mock.close();
+  }
+});
+
+test("failed_attestation_is_not_refetched_for_a_while", async () => {
+  const mock = await enclave();
+  try {
+    mock.doc = Buffer.from("{}");
+    const models = modelsWith(tinfoilFor(mock).provider);
+    for (let i = 0; i < 3; i++) {
+      const reply = await ask(models);
+      assert.match(reply.errorMessage, /^Tinfoil enclave verification failed: /);
+    }
+    assert.equal(mock.attestations().length, 1);
+  } finally {
+    mock.close();
+  }
 });

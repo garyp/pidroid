@@ -25,6 +25,8 @@ export type Attested = {
   key: string;
   /** The enclave's code release, e.g. `v0.0.187`. */
   release: string;
+  /** The repository the attested code is built from. */
+  repo: string;
   /** The enclave's launch measurement, as `<platform>:<registers>`. */
   measurement: string;
   /** When the verification's freshness runs out (ms since the epoch); absent when the document names none. */
@@ -33,7 +35,7 @@ export type Attested = {
 
 /** The result of a verification as the `tinfoil_status` tool reports it. */
 export type Status =
-  | { verified: true; measurement: string; release: string; checkedAt: string }
+  | { verified: true; measurement: string; release: string; checkedAt: string; repo: string }
   | { verified: false; reason: string };
 
 /** What the client needs from its surroundings; tests replace the clock, the nonce and the verifier. */
@@ -68,7 +70,8 @@ export class EnclaveError extends Error {
 }
 
 /** The workload the enclave must run: Tinfoil's model router, in either namespace its collateral may name. */
-const PIN = { repo: "tinfoilsh/confidential-model-router", project: "tinfoilsh/confidential-model-router" } as const;
+type Pin = { repo: string; project: string };
+const PIN: Pin = { repo: "tinfoilsh/confidential-model-router", project: "tinfoilsh/confidential-model-router" };
 /** The hybrid post-quantum KEM (MLKEM768-X25519) and plain X25519, as `ehbp` names them (`Identity.kemId`). */
 const KEM_MLKEM768_X25519 = 0x647a;
 const KEM_X25519 = 0x0020;
@@ -88,11 +91,11 @@ function messageOf(e: unknown): string {
  * Appraises `document` with `@tinfoilsh/verifier` against {@link PIN}, as of `at`, and returns what the client needs.
  * Throws {@link EnclaveError} naming the failing layer when the document does not pass.
  */
-export async function verifyAttestation(document: Uint8Array, nonce: Uint8Array, at: Date): Promise<Attested> {
+export async function verifyAttestation(document: Uint8Array, nonce: Uint8Array, at: Date, pin: Pin = PIN): Promise<Attested> {
   const lib = await loadVerifier();
   verifier ??= lib.Verifier.create();
   try {
-    const report = await (await verifier).verifyV3At(document, nonce, PIN, at);
+    const report = await (await verifier).verifyV3At(document, nonce, pin, at);
     const facts = report.verifiedFacts;
     if (facts === undefined) throw new EnclaveError("the verification established no facts");
     const classic = facts.hpkePublicKey;
@@ -107,6 +110,7 @@ export async function verifyAttestation(document: Uint8Array, nonce: Uint8Array,
     return {
       key: pq ?? classic,
       release: facts.codeTag,
+      repo: facts.configRepo,
       measurement: `${platform}:${Object.values(registers).join(",")}`,
       ...(facts.freshnessExpiresAt === undefined ? {} : { expiresAt: facts.freshnessExpiresAt.getTime() }),
     };
@@ -123,11 +127,16 @@ async function randomNonce(): Promise<Uint8Array> {
 }
 
 /** A verification that passed and the transport sealing to its key. */
-type Session = { attested: Attested; checkedAt: Date; transport: Transport };
+type Session = { attested: Attested; checkedAt: Date; transport: Transport; expiresAt: number };
+
+/** How long a verification without a freshness deadline of its own is kept. */
+const MAX_SESSION_MS = 24 * 60 * 60 * 1000;
+/** How long a failed verification is remembered, so a run of requests does not fetch the document each time. */
+const FAILURE_MS = 15_000;
 
 /**
  * `ehbp` failures that mean a response did not come from the key that was attested (a nonce that is missing, invalid
- * or repeated, or a frame that does not open): the response is not trusted.
+ * or repeated, a frame that does not open, a body cut short, or a redirect): the response is not trusted.
  */
 const UNAUTHENTICATED = [
   "MISSING_RESPONSE_NONCE",
@@ -136,6 +145,8 @@ const UNAUTHENTICATED = [
   "AEAD_DECRYPT_FAILED",
   "CHUNK_TOO_LARGE",
   "SEQUENCE_OVERFLOW",
+  "FRAMING_TRUNCATED",
+  "UNEXPECTED_REDIRECT",
 ] as const;
 
 /** Whether a request's body can be sent again (a key rejection happens before the enclave reads the body). */
@@ -145,11 +156,33 @@ function replayable(input: Parameters<typeof fetch>[0], init: RequestInit | unde
   return typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer;
 }
 
+/** Whether `body` is a string or bytes of length zero: `ehbp` sends such a request unsealed. */
+function emptyBody(body: RequestInit["body"]): boolean {
+  if (typeof body === "string") return body.length === 0;
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer) return body.byteLength === 0;
+  return false;
+}
+
+/**
+ * `response`, with a plaintext error body labelled. EHBP lets an error status through without a response nonce, and
+ * then nothing authenticates the body: it is shown as what Tinfoil's edge said, not as the enclave's answer.
+ */
+async function unverifiedErrors(response: Response): Promise<Response> {
+  if (response.ok || response.headers.has("ehbp-response-nonce")) return response;
+  const body = (await response.text()).slice(0, 2000);
+  const message = `Tinfoil returned an unverified error (status ${response.status}): ${body}`;
+  return new Response(JSON.stringify({ error: { message } }), {
+    status: response.status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 export class Enclave {
   readonly #env: EnclaveEnv;
   #session: Session | undefined;
   #pending: Promise<Session> | undefined;
   #last: Status | undefined;
+  #failure: { error: EnclaveError; until: number } | undefined;
 
   constructor(env: EnclaveEnv) {
     this.#env = env;
@@ -171,10 +204,10 @@ export class Enclave {
   /** The verification kept for the runtime's life, or a new one when there is none or its freshness has run out. */
   async #ensure(): Promise<Session> {
     const kept = this.#session;
-    if (kept !== undefined && (kept.attested.expiresAt === undefined || this.#env.now().getTime() < kept.attested.expiresAt)) {
-      return kept;
-    }
+    const now = this.#env.now().getTime();
+    if (kept !== undefined && now < kept.expiresAt) return kept;
     this.#session = undefined;
+    if (this.#failure !== undefined && now < this.#failure.until) throw this.#failure.error;
     // Concurrent requests share one verification.
     this.#pending ??= this.#verify().finally(() => {
       this.#pending = undefined;
@@ -206,13 +239,20 @@ export class Enclave {
       if (identity.kemId !== KEM_MLKEM768_X25519 && identity.kemId !== KEM_X25519) {
         throw new EnclaveError("the attested HPKE key uses an unsupported KEM");
       }
-      const session = { attested, checkedAt: at, transport: new Transport(identity, this.#env.origin, { fetch: this.#env.fetch }) };
+      const session = {
+        attested,
+        checkedAt: at,
+        transport: new Transport(identity, this.#env.origin, { fetch: this.#env.fetch }),
+        expiresAt: Math.min(attested.expiresAt ?? Infinity, at.getTime() + MAX_SESSION_MS),
+      };
       this.#session = session;
-      this.#last = { verified: true, measurement: attested.measurement, release: attested.release, checkedAt: at.toISOString() };
+      this.#failure = undefined;
+      this.#last = { verified: true, measurement: attested.measurement, release: attested.release, repo: attested.repo, checkedAt: at.toISOString() };
       return session;
     } catch (e) {
       const error = e instanceof EnclaveError ? e : new EnclaveError(messageOf(e));
       this.#last = { verified: false, reason: error.reason };
+      this.#failure = { error, until: this.#env.now().getTime() + FAILURE_MS };
       throw error;
     }
   }
@@ -226,7 +266,7 @@ export class Enclave {
     const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined;
     const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
     const hasBody = init?.body !== undefined ? init.body !== null : request !== undefined && request.body !== null;
-    if (method === "GET" || method === "HEAD" || !hasBody) {
+    if (method === "GET" || method === "HEAD" || !hasBody || emptyBody(init?.body)) {
       throw new EnclaveError("refusing to send a request without a body, which cannot be encrypted");
     }
     const url = new URL(request?.url ?? String(input));
@@ -235,7 +275,7 @@ export class Enclave {
     for (let attempt = 0; ; attempt++) {
       const session = await this.#ensure();
       try {
-        return await session.transport.request(input, init);
+        return unverifiedErrors(await session.transport.request(input, init));
       } catch (e) {
         if (e instanceof ehbp.KeyConfigMismatchError) {
           // The enclave no longer holds the key that was attested: attest again, and send once more when the body can be.

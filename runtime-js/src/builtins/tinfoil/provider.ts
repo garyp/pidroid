@@ -6,13 +6,13 @@
 // egress swaps in the real key for `https://inference.tinfoil.sh` only). pi-ai passes `options.fetch` to the OpenAI
 // client (`dist/api/openai-completions.js`, `createClient`), so every chat request, and the SDK's retries, go through
 // the enclave client's fetch; the provider sets it on every call and ignores any other.
-import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { Model, ProviderStreams } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, envApiKeyAuth } from "@earendil-works/pi-ai";
+import type { AssistantMessageEventStream, Model, ProviderStreams } from "@earendil-works/pi-ai";
 import { createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { providerFetch } from "pidroid:model";
-import { createEnclave } from "./enclave.ts";
+import { FAILURE_PREFIX, createEnclave } from "./enclave.ts";
 import type { Enclave, EnclaveEnv } from "./enclave.ts";
 
 /** The provider's id, as `package.json` `pidroid.providers` declares it. */
@@ -59,11 +59,33 @@ function modelOf(origin: string, m: TinfoilModel): Model<"openai-completions"> {
   };
 }
 
+/**
+ * `source`'s events, with a failed request's message cut to start at {@link FAILURE_PREFIX}: the OpenAI SDK prefixes a
+ * failed fetch with "Connection error.", which says nothing the user needs.
+ */
+function trimmed(source: AssistantMessageEventStream): AssistantMessageEventStream {
+  const out = createAssistantMessageEventStream();
+  void (async () => {
+    try {
+      for await (const event of source) {
+        if (event.type === "error") {
+          const at = event.error.errorMessage?.indexOf(FAILURE_PREFIX) ?? -1;
+          if (at > 0) event.error.errorMessage = event.error.errorMessage!.slice(at);
+        }
+        out.push(event);
+      }
+    } finally {
+      out.end();
+    }
+  })();
+  return out;
+}
+
 /** `streams` with `fetch` set on every call. */
 function through(streams: ProviderStreams, fetchImpl: typeof fetch): ProviderStreams {
   return {
-    stream: (model, context, options) => streams.stream(model, context, { ...options, fetch: fetchImpl }),
-    streamSimple: (model, context, options) => streams.streamSimple(model, context, { ...options, fetch: fetchImpl }),
+    stream: (model, context, options) => trimmed(streams.stream(model, context, { ...options, fetch: fetchImpl })),
+    streamSimple: (model, context, options) => trimmed(streams.streamSimple(model, context, { ...options, fetch: fetchImpl })),
   };
 }
 
