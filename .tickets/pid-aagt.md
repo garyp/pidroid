@@ -1,6 +1,6 @@
 ---
 id: pid-aagt
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-15T03:04:36Z

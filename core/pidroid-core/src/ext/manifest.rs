@@ -60,6 +60,19 @@ const PIDROID_KEYS: [&str; 4] = ["extensions", "test", "capabilities", "toolView
 /// Parses and checks `package.json`. The error starts with the field it is about
 /// (`version: …`, `pidroid.capabilities.fetch[0].mount: …`).
 pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
+    let m = parse_manifest_any_name(package_json)?;
+    if super::is_reserved_name(&m.name) {
+        return Err(format!(
+            "name: {:?} is the name of a built-in or reserved extension",
+            m.name
+        ));
+    }
+    Ok(m)
+}
+
+/// [`parse_manifest`] without the reserved-name check, for code that runs before a boot has set the build's
+/// built-in names (a restore): loading the extension checks the name.
+pub(crate) fn parse_manifest_any_name(package_json: &[u8]) -> Result<Manifest, String> {
     let v: Value =
         serde_json::from_slice(package_json).map_err(|e| format!("package.json: {e}"))?;
     let Value::Object(top) = v else {
@@ -69,11 +82,6 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     if !is_name(name) {
         return Err(format!(
             "name: {name:?} is not 1-64 characters of lowercase letters, digits and hyphens"
-        ));
-    }
-    if super::is_reserved_name(name) {
-        return Err(format!(
-            "name: {name:?} is the name of a built-in or reserved extension"
         ));
     }
     let version = string(&top, "version", "version")?.ok_or("version: missing")?;

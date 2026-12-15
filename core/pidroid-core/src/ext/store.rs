@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use rusqlite::{params, OptionalExtension};
 use tokio::sync::watch;
 
-use super::manifest::{is_name, is_version, parse_manifest, Manifest};
+use super::manifest::{is_name, is_version, parse_manifest_any_name, Manifest};
 use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
@@ -670,6 +670,15 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
     let (name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp) = row;
     let manifest = check_row(&name, &version, &digest, &manifest_json)
+        .and_then(|m| {
+            if super::is_reserved_name(&name) {
+                Err(format!(
+                    "name: {name:?} is the name of a built-in or reserved extension"
+                ))
+            } else {
+                Ok(m)
+            }
+        })
         .map_err(|e| PolicyError::Corrupt(format!("extension {name:?} {version:?}: {e}")))?;
     Ok(ExtensionVersion {
         name,
@@ -685,14 +694,15 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
 
 /// Checks an `extensions` row, which may come from a restored archive: its manifest must parse
 /// and name exactly the row's name and version (so both are valid path components), and the
-/// digest must be 64 lowercase hex digits. Returns the manifest.
+/// digest must be 64 lowercase hex digits. Returns the manifest. It does not check the name against the build's
+/// built-ins, which a restore runs too early to know ([`to_version`] does when the row is read).
 pub(crate) fn check_row(
     name: &str,
     version: &str,
     digest: &str,
     manifest_json: &str,
 ) -> Result<Manifest, String> {
-    let m = parse_manifest(manifest_json.as_bytes())?;
+    let m = parse_manifest_any_name(manifest_json.as_bytes())?;
     if !is_name(name) || !is_version(version) || m.name != name || m.version != version {
         return Err(format!(
             "the row does not match its manifest ({:?} {:?})",
