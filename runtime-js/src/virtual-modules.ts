@@ -3,6 +3,11 @@ import * as durableTools from "@earendil-works/pi-durable/tools";
 import * as schema from "@earendil-works/pi-schema";
 import * as chordContext from "@earendil-works/chord/context";
 import * as a2uiAgent from "@a2ui/agent";
+import * as piAi from "@earendil-works/pi-ai";
+import * as piAiModels from "@earendil-works/pi-ai/models";
+import * as anthropicMessagesApi from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+import * as openAICompletionsApi from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import * as openAIResponsesApi from "@earendil-works/pi-ai/api/openai-responses.lazy";
 
 /**
  * The bundle's own module namespaces that installed extensions import by package name, as
@@ -10,6 +15,12 @@ import * as a2uiAgent from "@a2ui/agent";
  * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
  * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. `describeDerived().importMap` lists each
  * spec's export names, which Rust keeps in the build's `derived.json`.
+ *
+ * The pi-ai entries are what an extension needs to export a model provider: `createProvider`, `envApiKeyAuth` and an
+ * API's stream implementation. pi-coding-agent serves pi-ai's root and `models` the same way. Each `api/*.lazy`
+ * module only wraps a dynamic `import()` of its API, which the build keeps in a chunk that loads on the API's first
+ * request, so listing one adds no SDK to the entry. These are pi-ai's own modules: PiDroid's provider set and
+ * credential store are not among them, and a key in JS is only a placeholder that egress swaps for the real one.
  */
 export const virtualModules: Record<string, object> = Object.freeze({
   "@earendil-works/pi-durable": durable,
@@ -17,5 +28,10 @@ export const virtualModules: Record<string, object> = Object.freeze({
   "@earendil-works/pi-schema": schema,
   "@earendil-works/chord/context": chordContext,
   "@a2ui/agent": a2uiAgent,
+  "@earendil-works/pi-ai": piAi,
+  "@earendil-works/pi-ai/models": piAiModels,
+  "@earendil-works/pi-ai/api/anthropic-messages.lazy": anthropicMessagesApi,
+  "@earendil-works/pi-ai/api/openai-completions.lazy": openAICompletionsApi,
+  "@earendil-works/pi-ai/api/openai-responses.lazy": openAIResponsesApi,
 });
 

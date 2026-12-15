@@ -13,17 +13,21 @@ use test_support::ScriptedServer;
 
 const ORIGIN: &str = "https://ext.test";
 
-/// Source exporting one pi-ai `Provider`-shaped object per id (an installed extension cannot import
-/// pi-ai's `createProvider`): an id, a name, an auth and no models.
+/// Source exporting one pi-ai `Provider` per id, built as an installed extension builds one: pi-ai's
+/// `createProvider` with `envApiKeyAuth` and the OpenAI chat-completions API, no models.
 fn provider_source(ids: &[&str]) -> String {
-    ids.iter()
-        .enumerate()
-        .map(|(i, id)| {
-            format!(
-                "export const p{i} = {{ id: \"{id}\", name: \"{id}\", auth: {{}}, getModels: () => [], getAllModels: () => [] }};\n"
-            )
-        })
-        .collect()
+    let mut src = String::from(
+        "import { envApiKeyAuth } from \"@earendil-works/pi-ai\";\n\
+         import { createProvider } from \"@earendil-works/pi-ai/models\";\n\
+         import { openAICompletionsApi } from \"@earendil-works/pi-ai/api/openai-completions.lazy\";\n",
+    );
+    for (i, id) in ids.iter().enumerate() {
+        src.push_str(&format!(
+            "export const p{i} = createProvider({{ id: \"{id}\", name: \"{id}\", baseUrl: \"https://ext.test/v1\", \
+             auth: {{ apiKey: envApiKeyAuth(\"{id}\", [\"UNUSED_KEY\"]) }}, models: [], api: openAICompletionsApi() }});\n"
+        ));
+    }
+    src
 }
 
 /// Extension `demo` declaring the keyless provider `ext-free` and the keyed `ext-keyed` (key to
@@ -143,7 +147,10 @@ fn ext_routes(agent: &Agent) -> Vec<String> {
     agent
         .debug_model_routes()
         .into_iter()
-        .filter(|r| r.provider.starts_with("ext-") && r.provider != "ext-tinfoil")
+        .filter(|r| {
+            r.provider.starts_with("ext-")
+                && !["ext-tinfoil", "ext-near-ai"].contains(&r.provider.as_str())
+        })
         .map(|r| r.origin)
         .collect()
 }
