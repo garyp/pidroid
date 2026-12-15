@@ -15,13 +15,18 @@ export class Ticket {
     this.name = name;
   }
 
+  /** A ticket with the same name and other lines. */
+  withLines(lines: readonly string[]): Ticket {
+    return new Ticket(lines, this.name);
+  }
+
   /** The file text; the exact input of `parseTicket`. */
   text(): string {
     return this.lines.join("\n");
   }
 
   /** `[start, end)` indexes of the lines between the first two `---` lines; both -1 when there is no frontmatter. */
-  private frontmatter(): [number, number] {
+  frontmatter(): [number, number] {
     const start = this.lines.findIndex(isFence);
     if (start < 0) return [-1, -1];
     for (let i = start + 1; i < this.lines.length; i++) if (isFence(this.lines[i]!)) return [start + 1, i];
@@ -51,7 +56,7 @@ export class Ticket {
   get tags(): string[] { return parseList(this.field("tags")); }
 
   /** Index of the first line after the frontmatter. */
-  private bodyStart(): number {
+  bodyStart(): number {
     const [, e] = this.frontmatter();
     return e < 0 ? 0 : Math.min(e + 1, this.lines.length);
   }
@@ -62,7 +67,7 @@ export class Ticket {
     return i < 0 ? undefined : chomp(this.lines[i]!).slice(2);
   }
 
-  private titleIndex(): number {
+  titleIndex(): number {
     for (let i = this.bodyStart(); i < this.lines.length; i++) if (this.lines[i]!.startsWith("# ")) return i;
     return -1;
   }
@@ -170,11 +175,11 @@ export function isoUtc(d: Date): string {
   return d.toISOString().slice(0, 19) + "Z";
 }
 
-function isFence(line: string): boolean {
+export function isFence(line: string): boolean {
   return chomp(line) === "---";
 }
 
-function chomp(line: string): string {
+export function chomp(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
@@ -185,7 +190,7 @@ function fieldValue(line: string, key: string): string | undefined {
 }
 
 /** tk's reader: every `[`, `]` and space is dropped, then the text is split at `,`. */
-function parseList(v: string | undefined): string[] {
+export function parseList(v: string | undefined): string[] {
   if (v === undefined) return [];
   return v.replace(/[[\] ]/g, "").split(",").filter(s => s !== "");
 }

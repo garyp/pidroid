@@ -1,6 +1,6 @@
 ---
 id: pid-kg9q
-status: open
+status: closed
 deps: [pid-wtzv]
 links: []
 created: 2026-12-15T03:45:02Z

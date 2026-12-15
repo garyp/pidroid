@@ -14,6 +14,8 @@ export type TicketFs = {
   mkdir(dir: string): Promise<void>;
 };
 
+const PLAIN_NAME = /^[A-Za-z0-9_-]+$/;
+
 /** The tickets of a repo folder `dir`, stored as `<dir>/.tickets/<id>.md`. */
 export class TicketStore {
   readonly fs: TicketFs;
@@ -58,6 +60,11 @@ export class TicketStore {
   async save(t: Ticket): Promise<void> {
     const name = t.name ?? t.id;
     if (!name) throw new Error("Error: ticket has no id");
+    // A name read from the folder is already a file name; an id comes from the file's text and must not reach
+    // outside `.tickets`.
+    if (t.name !== undefined ? /[/\\]/.test(name) : !PLAIN_NAME.test(name)) {
+      throw new Error(`Error: invalid ticket id '${name}': use letters, digits, '-' and '_'`);
+    }
     await this.fs.mkdir(this.ticketsDir);
     await this.fs.write(this.path(name), t.text());
   }
