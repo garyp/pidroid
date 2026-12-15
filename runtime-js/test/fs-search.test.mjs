@@ -1,6 +1,6 @@
 // The `fs-search` built-in (plan 1d Task 7): `grep`, `find` and `ls` over the VFS environment, with pi-coding-agent
-// 1.6.1's parameter names, descriptions, defaults and output format. The descriptions are checked against upstream's
-// own files, copied verbatim from the 1.6.1 tarball into test/fixtures/pi-coding-agent-1.6.1/ (MIT).
+// 1.8.0's parameter names, descriptions, defaults and output format. The descriptions are checked against upstream's
+// own files, copied verbatim from the 1.8.0 tarball into test/fixtures/pi-coding-agent-1.8.0/ (MIT).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -20,7 +20,7 @@ await bundleNode({
 const m = await import(pathToFileURL(bundled).href);
 const tool = name => m.FsSearch.tools.find(t => t.name === name);
 
-const UPSTREAM = "test/fixtures/pi-coding-agent-1.6.1";
+const UPSTREAM = "test/fixtures/pi-coding-agent-1.8.0";
 
 /** Upstream's constants, read from its truncate.js and the tool file. */
 function constants(source) {

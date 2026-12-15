@@ -27,9 +27,9 @@ const files = walk(out);
 
 /** The adapted docs: every Markdown file from agent-docs/ except the license. */
 const ADAPTED = ["README.md", "docs/how-pi-works.md", "docs/extensions.md", "docs/skills.md", "docs/codemode.md"];
-/** The attribution line of an adapted doc: codemode.md follows pi-coding-agent 1.8.0 (plan 2c Task 10; its `docs/codemode.md` is unchanged from 1.7.0), skills.md 1.8.0 (plan 2d Task 8), the rest 1.6.1. */
-const attribution = doc =>
-  `> Adapted from the pi-coding-agent ${doc === "docs/codemode.md" || doc === "docs/skills.md" ? "1.8.0" : "1.6.1"} documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).`;
+/** The attribution line of an adapted doc: every adapted doc follows pi-coding-agent 1.8.0. */
+const attribution = () =>
+  "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).";
 const read = rel => fs.readFileSync(path.join(out, rel), "utf8");
 
 test("buildResources reports what it wrote", () => {
@@ -91,7 +91,7 @@ test("durable_examples_are_upstream", () => {
 });
 
 test("attribution_present", () => {
-  for (const doc of ADAPTED) assert.ok(read(doc).startsWith(`${attribution(doc)}\n`), doc);
+  for (const doc of ADAPTED) assert.ok(read(doc).startsWith(`${attribution()}\n`), doc);
 });
 
 test("docs links resolve inside /resources", () => {

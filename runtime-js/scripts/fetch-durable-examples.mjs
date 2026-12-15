@@ -1,4 +1,4 @@
-// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.6.1 release commit:
+// Refreshes vendor/pi-durable-examples/ from the earendil-works/pi repository at the pinned 1.8.0 release commit:
 // the whole packages/durable/test/examples/ directory and the repository LICENSE, byte for byte (they are not in the
 // npm tarball). The build copies the directory into dist/resources/examples/durable/ unchanged (scripts/resources.mjs).
 //
@@ -17,8 +17,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The commit of tag v1.6.1 (pi-durable 1.6.1, the version package.json pins). */
-export const COMMIT = "ef4a1cfcca62b77ad3558337ff3e1c7f6beeadfe";
+/** The commit of tag v1.8.0 (pi-durable 1.8.0, the version package.json pins). */
+export const COMMIT = "867444aa64f64a5dd69efe74a620530fa5fd37ea";
 export const REPO = "https://github.com/earendil-works/pi.git";
 const EXAMPLES = "packages/durable/test/examples";
 
@@ -71,8 +71,8 @@ export const FILES = [
   ["44-approval-gate.ts", "546940783de84f849fb62e2bacede6922f543908d3c88b67ab096137b13361dc"],
   ["45-review-on-yield.ts", "97d3ff7cf9f85c7df66014f674646ef8f0773f655c42e453a1409a71c9d5ab0c"],
   ["46-after-tools-terminate.ts", "9f95224a5785cbee4c4dce0fe5b766a46b8e7d97c7cb42603088bd3ac7f7926a"],
-  ["47-fit-images.ts", "1d122088e71a98022ab7515760bf51c4d85cdcc9782dfe368f2078e19c850ee6"],
-  ["LICENSE", "0457f5bcec3b3b211605dfb5d1a49042fd638f3686a410fe099c24a25af13c48"],
+  ["47-fit-images.ts", "bd1101c6e215ff7c2ebb9727c710984aed8b6ce178fd7af4727c9bc7fc0412fb"],
+  ["LICENSE", "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"],
 ];
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
