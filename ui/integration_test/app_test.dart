@@ -2634,6 +2634,7 @@ describe("$name", () => {
       find.descendant(of: row, matching: find.textContaining('Extension off')),
       timeout: const Duration(seconds: 10),
     );
+    await settledBack(tester); // Settings: Providers has no drawer
     await goTo(tester, 'Chat');
     await send(tester, 'hello again');
     await waitFor(
