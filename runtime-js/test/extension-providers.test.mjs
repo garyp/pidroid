@@ -19,7 +19,7 @@ installFakeHost();
 useHost({});
 const m = await bundleAndImport(
   'export * from "./src/extensions.ts";\n' +
-    'export { ProviderSet, isProvider, customProvider } from "./src/providers.ts";\n' +
+    'export { ProviderSet, isProvider, customProvider, BUILTIN_FACTORIES } from "./src/providers.ts";\n' +
     'export { installBuiltin } from "./src/builtins/install.ts";\n' +
     'export { Stamp } from "./src/builtins/stamp/index.ts";\n' +
     'export { createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";\n' +
@@ -274,6 +274,25 @@ test("a_provider_without_refresh_is_not_refreshed", () => {
   set.apply([listed("ext-a", "demo", { placeholder: KEY("ext-a") })]);
   m.installExtension("demo", "1.0.0", [entry("demo", "ext-a")], {}, ["ext-a"]);
   assert.deepEqual(refreshes, []);
+});
+
+test("a_builtin_provider_with_a_dynamic_list_is_refreshed_when_its_key_changes", async () => {
+  // Built-ins are refreshed like extension providers. pi-ai's shipped built-ins are static today, so registering one
+  // starts no refresh; a dynamic provider stood in under the same id is refreshed when its key changes.
+  const id = Object.keys(m.BUILTIN_FACTORIES)[0];
+  const { set } = boot();
+  const refreshes = countRefreshes(set);
+  set.apply([{ id, kind: "builtin", name: id }]);
+  assert.deepEqual(refreshes, [], "a static built-in has nothing to refresh");
+  const { p, calls } = dynamic(id, async () => [[id, "fresh"]]);
+  set.models.setProvider(p);
+  set.apply([{ id, kind: "builtin", name: id, placeholder: `pidroid-secret:provider-${id}` }]);
+  assert.deepEqual(refreshes, [[id]], "refreshed when its key is set");
+  await set.refreshSettled(id, 5000);
+  assert.equal(calls.n, 1);
+  assert.equal(set.models.getModel(id, "fresh")?.id, "fresh");
+  set.apply([{ id, kind: "builtin", name: id, placeholder: `pidroid-secret:provider-${id}` }]);
+  assert.equal(refreshes.length, 1, "an unchanged apply starts none");
 });
 
 test("refresh_settled_waits_for_the_list_within_a_bound", async () => {

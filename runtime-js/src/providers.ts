@@ -263,19 +263,24 @@ export class ProviderSet {
         kinds.set(p.id, p.credential ?? "api_key");
       }
     }
+    const refresh = new Set<string>();
     for (const id of builtins) {
-      if (this.models.getProvider(id) === undefined) this.models.setProvider(BUILTIN_FACTORIES[id]!());
+      if (this.models.getProvider(id) !== undefined) continue;
+      this.models.setProvider(BUILTIN_FACTORIES[id]!());
+      refresh.add(id);
     }
     for (const id of [...this.#customs.keys()]) {
       if (!customs.has(id)) {
         this.models.deleteProvider(id);
         this.#customs.delete(id);
+        this.#stopRefresh(id);
       }
     }
     for (const [id, { def, json }] of customs) {
       if (this.#customs.get(id) === json) continue;
       this.models.setProvider(customProvider(def));
       this.#customs.set(id, json);
+      refresh.add(id);
     }
     const before = new Map(this.#placeholders);
     this.#listed = listed;
@@ -284,10 +289,12 @@ export class ProviderSet {
     this.#kinds.clear();
     for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
     for (const [id, kind] of kinds) this.#kinds.set(id, kind);
-    // A refresh reads the stored key, so it starts after the new keys are in: for each provider just registered, and
-    // each registered one whose key was set, replaced or removed. An unchanged `apply` starts none.
-    const refresh = new Set(registered);
-    for (const id of this.#registered.keys()) if (before.get(id) !== placeholders.get(id)) refresh.add(id);
+    // A refresh reads the stored key, so it starts after the new keys are in: for each provider just registered, of any
+    // kind, and each one whose key was set, replaced or removed. An unchanged `apply` starts none.
+    for (const id of registered) refresh.add(id);
+    for (const id of new Set([...before.keys(), ...placeholders.keys()])) {
+      if (before.get(id) !== placeholders.get(id)) refresh.add(id);
+    }
     this.#refreshModels(refresh);
   }
 
@@ -325,8 +332,7 @@ export class ProviderSet {
       if (wanted.get(id) === registered.source) continue;
       this.models.deleteProvider(id);
       this.#registered.delete(id);
-      this.#refreshing.get(id)?.controller.abort();
-      this.#refreshing.delete(id);
+      this.#stopRefresh(id);
     }
     const added: string[] = [];
     for (const [id, provider] of wanted) {
@@ -340,15 +346,14 @@ export class ProviderSet {
   }
 
   /**
-   * Starts `Models.refresh` for each extension provider in `ids` (pi-ai 1.8.0 README "Custom Providers": a dynamic
-   * provider's list is filled by `refresh`, which also runs a provider only once it is configured). It is not awaited;
+   * Starts `Models.refresh` for each registered provider in `ids` that has a dynamic list (`refreshModels`; pi-ai 1.8.0
+   * README "Custom Providers": `refresh` fills it, and runs a provider only once it is configured). It is not awaited;
    * a failure is logged and the provider keeps the list it had. A refresh already running for a provider is
    * superseded by pi-ai.
    */
   #refreshModels(ids: Iterable<string>): void {
     for (const id of ids) {
-      const wrapper = this.#registered.get(id)?.wrapper;
-      if (wrapper?.refreshModels === undefined) continue;
+      if (this.models.getProvider(id)?.refreshModels === undefined) continue;
       const controller = new AbortController();
       const done = this.models
         .refresh({ providers: [id], signal: controller.signal })
@@ -362,6 +367,12 @@ export class ProviderSet {
       this.#refreshing.get(id)?.controller.abort();
       this.#refreshing.set(id, { done, controller });
     }
+  }
+
+  /** Aborts the model refresh of provider `id` that is running, for a provider that was just deleted. */
+  #stopRefresh(id: string): void {
+    this.#refreshing.get(id)?.controller.abort();
+    this.#refreshing.delete(id);
   }
 
   /**
