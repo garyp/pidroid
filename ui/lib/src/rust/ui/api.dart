@@ -56,9 +56,30 @@ Stream<List<UiConversationMeta>> watchConversations() =>
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
 /// reason, Rust text): no default stored, the provider removed or without a key, or a model
-/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here).
-Future<String> newConversation({UiAgentChoice? agent}) =>
-    RustLib.instance.api.crateUiApiNewConversation(agent: agent);
+/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
+/// its working directory (`None`: `/workspace`); `invalid` for one that is not a folder in
+/// `/workspace`, `/files` or a shared folder.
+Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
+    RustLib.instance.api.crateUiApiNewConversation(
+      agent: agent,
+      folder: folder,
+    );
+
+/// Sets conversation `conversation_id`'s working directory from its next request. `invalid`:
+/// a bad id, a folder that is not a folder in `/workspace`, `/files` or a shared folder, `no
+/// such conversation`.
+Future<void> setConversationFolder({
+  required String conversationId,
+  required String folder,
+}) => RustLib.instance.api.crateUiApiSetConversationFolder(
+  conversationId: conversationId,
+  folder: folder,
+);
+
+/// The folders the Folder row offers before the shared ones: `/workspace`, then the folders
+/// directly under `/files/repos` (where the `git` tool's clones go), by name.
+Future<List<String>> folderChoices() =>
+    RustLib.instance.api.crateUiApiFolderChoices();
 
 /// pi-ai's chat models of the usable providers (built-ins in table order, then custom
 /// providers by name), with their thinking levels and provider names. Needs the running agent.

@@ -40,6 +40,7 @@ use crate::ui::conversation::{
 use crate::ui::export_bug;
 use crate::ui::export_md::{self, export_file_name, MAX_EXPORT_BYTES};
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
+use crate::vfs::path::check_folder;
 
 /// Most audit rows [`App::activity`] returns.
 pub const MAX_ACTIVITY: usize = 1_000;
@@ -395,6 +396,24 @@ fn not_found(e: AgentError) -> AppError {
     }
 }
 
+/// A runtime `invalid: … is not a folder` as `<folder> is not a folder` (the path Rust checked,
+/// not the runtime's text); anything else through `other`.
+fn not_a_folder(
+    e: AgentError,
+    folder: &str,
+    other: impl FnOnce(AgentError) -> AppError,
+) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m))
+            if js_message(&m).starts_with("invalid: ")
+                && js_message(&m).ends_with(" is not a folder") =>
+        {
+            AppError::Invalid(format!("{folder} is not a folder"))
+        }
+        e => other(e),
+    }
+}
+
 /// [`not_found`], and a runtime `UnknownModel: …` as `unknown model <model_id>` (the id Rust
 /// checked, not the runtime's text).
 fn unknown_model(e: AgentError, model_id: &str) -> AppError {
@@ -436,15 +455,32 @@ impl App {
     /// "No silent fallback"; `default` without `agent`), creating nothing: no default stored,
     /// a provider that is gone or has no key, or a model pi-ai does not list.
     pub async fn new_conversation(&self, agent: Option<AgentChoice>) -> Result<String, AppError> {
+        self.new_conversation_in(agent, None).await
+    }
+
+    /// [`App::new_conversation`] in `folder` (its working directory; `None`: `/workspace`).
+    /// [`AppError::Invalid`] for a folder [`check_folder`] refuses or one that is not a folder.
+    pub async fn new_conversation_in(
+        &self,
+        agent: Option<AgentChoice>,
+        folder: Option<String>,
+    ) -> Result<String, AppError> {
         if let Some(c) = &agent {
             check_choice(&c.provider, &c.model_id, &c.thinking_level).map_err(AppError::Invalid)?;
         }
+        let folder = folder
+            .map(|f| check_folder(&f))
+            .transpose()
+            .map_err(AppError::Invalid)?;
         let id = {
             let slot = self.slot().await;
             self.running(&slot)?
-                .create_conversation(agent.as_ref())
+                .create_conversation_in(agent.as_ref(), folder.as_deref())
                 .await
-                .map_err(|e| model_unavailable(e, agent.is_none()))?
+                .map_err(|e| match folder.as_deref() {
+                    Some(f) => not_a_folder(e, f, |e| model_unavailable(e, agent.is_none())),
+                    None => model_unavailable(e, agent.is_none()),
+                })?
         };
         self.open_conversation(&id).await?;
         Ok(id)
@@ -505,6 +541,37 @@ impl App {
             .await
             .map_err(|e| unknown_model(e, model_id))?;
         Ok(())
+    }
+
+    /// `/workspace`, then the directories directly under `/files/repos`, by name (no symlinks;
+    /// names [`check_folder`] refuses are left out).
+    pub fn folder_choices(&self) -> Vec<String> {
+        let mut repos: Vec<String> = std::fs::read_dir(self.data_dir().join("vfs/files/repos"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|name| check_folder(&format!("/files/repos/{name}")).ok())
+            .filter(|p| p.matches('/').count() == 3)
+            .collect();
+        repos.sort();
+        std::iter::once("/workspace".to_owned())
+            .chain(repos)
+            .collect()
+    }
+
+    /// Sets conversation `id`'s folder (its working directory) from its next request.
+    /// [`AppError::Invalid`]: a malformed id, a folder [`check_folder`] refuses or one that is
+    /// not a folder, `no such conversation` for an unlisted one.
+    pub async fn set_conversation_folder(&self, id: &str, folder: &str) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        let folder = check_folder(folder).map_err(AppError::Invalid)?;
+        let slot = self.slot().await;
+        self.running(&slot)?
+            .set_conversation_folder(id, &folder)
+            .await
+            .map_err(|e| not_a_folder(e, &folder, not_found))
     }
 
     /// The stored default new conversations start from (Settings; owner answer A1), and whether

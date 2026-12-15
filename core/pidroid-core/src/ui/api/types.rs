@@ -270,6 +270,9 @@ pub struct UiChatAgent {
     /// Tokens the newest answer's request used; `None` after a compaction until the next answer.
     pub context_tokens: Option<i64>,
     pub context_window: Option<i64>,
+    /// The conversation's folder (its working directory) when it is not `/workspace`;
+    /// runtime-reported, shown only when it is a folder a conversation may have.
+    pub folder: Option<String>,
 }
 
 /// One named field of an approval card, in card order.

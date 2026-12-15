@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::host_args::{self, lenient};
 use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
+use crate::vfs::path::check_folder;
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -199,6 +200,9 @@ pub struct FeedAgent {
     pub context_tokens: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
     pub context_window: Option<u64>,
+    /// `pi.agent`'s `cwd` (untrusted: shown only when [`check_folder`] passes it).
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 /// One parsed, capped `ui_conversation` call.
@@ -697,6 +701,10 @@ fn agent_from(a: FeedAgent) -> Option<UiChatAgent> {
         thinking_level: a.thinking_level,
         context_tokens: a.context_tokens.map(count),
         context_window: a.context_window.map(count),
+        folder: a
+            .folder
+            .and_then(|f| check_folder(&f).ok())
+            .filter(|f| f != "/workspace"),
     })
 }
 
@@ -1210,7 +1218,7 @@ fn tool_key(entry_id: &str, call_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     const KIB: usize = 1024;
 
@@ -1576,6 +1584,23 @@ mod tests {
             "modelId": "a b", "modelName": "n", "thinkingLevel": "off"}});
         let feed: FeedLive = serde_json::from_value(bad).unwrap();
         assert_eq!(live_from(feed).agent, None);
+    }
+
+    #[test]
+    fn agent_folder_shown_only_when_allowed() {
+        let folder = |f: Value| {
+            let live = json!({"busy": false, "slots": [], "agent": {
+                "modelId": "m", "modelName": "n", "thinkingLevel": "off", "folder": f}});
+            let feed: FeedLive = serde_json::from_value(live).unwrap();
+            live_from(feed).agent.unwrap().folder
+        };
+        assert_eq!(
+            folder(json!("/files/repos/x/")).as_deref(),
+            Some("/files/repos/x")
+        );
+        assert_eq!(folder(json!("/workspace")), None);
+        assert_eq!(folder(json!("/inbox/x")), None);
+        assert_eq!(folder(Value::Null), None);
     }
 
     #[test]
