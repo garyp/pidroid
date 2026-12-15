@@ -2,7 +2,7 @@
 id: pid-xnk7
 status: open
 deps: [pid-ba05]
-links: []
+links: [pid-vys6, pid-8msw, pid-rlr3]
 created: 2026-12-14T12:25:07Z
 type: feature
 priority: 3
