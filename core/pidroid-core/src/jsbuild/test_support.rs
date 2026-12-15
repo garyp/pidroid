@@ -57,8 +57,10 @@ pub fn bundle_module(source: &str) -> Option<String> {
             return Err("runtime-js/node_modules is absent (run `npm ci` there)".to_string());
         }
         let mut tree = Tree::from_dir(&root, None).map_err(|e| e.to_string())?;
-        tree.files.insert("probe-entry.ts".into(), source.into_bytes());
-        let js = build_agent_module(&tree, "probe-entry.ts", false, true).map_err(|e| e.to_string())?;
+        tree.files
+            .insert("probe-entry.ts".into(), source.into_bytes());
+        let js =
+            build_agent_module(&tree, "probe-entry.ts", false, true).map_err(|e| e.to_string())?;
         String::from_utf8(js).map_err(|e| e.to_string())
     })
     .join()

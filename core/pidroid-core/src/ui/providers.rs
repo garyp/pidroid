@@ -17,11 +17,11 @@ use zeroize::Zeroizing;
 
 use crate::agent::{Agent, AgentError};
 use crate::app::{App, AppError, AppStatus, McpKeys};
+use crate::ext::providers::EXT_ID_PREFIX;
 use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
 use crate::providers::fetch::{fetch_models, FetchedModels};
 use crate::providers::registry::Registry;
-use crate::ext::providers::EXT_ID_PREFIX;
 use crate::providers::{builtin, builtin_binding, builtin_owners, secret_name, BUILTINS};
 use crate::ui::api::types::{
     UiAuthKind, UiAuthMethod, UiCustomModel, UiCustomProviderInput, UiProvider,
@@ -231,11 +231,7 @@ impl App {
             let (store, key_write) = self.save_custom(&keys, input, original, key)?;
             self.apply(slot.as_ref(), &store, &keys).await?;
             key_write?;
-            slot.is_none()
-                && !self
-                    .registry(&store, &keys)?
-                    .usable()
-                    .is_empty()
+            slot.is_none() && !self.registry(&store, &keys)?.usable().is_empty()
         };
         if boot {
             self.boot_locked().await;
@@ -373,9 +369,7 @@ impl App {
         keys: &McpKeys<'_>,
     ) -> Result<(), AppError> {
         if let Some(agent) = agent {
-            agent
-                .apply_providers(&self.registry(store, keys)?)
-                .await?;
+            agent.apply_providers(&self.registry(store, keys)?).await?;
         }
         Ok(())
     }
@@ -590,7 +584,11 @@ mod tests {
         assert_eq!(off.model_count, 0);
 
         // No key: nothing to enter, and the row names where it connects.
-        let open = row_of(&registry(&decl("ext-b", false), true), &HashMap::new(), "ext-b");
+        let open = row_of(
+            &registry(&decl("ext-b", false), true),
+            &HashMap::new(),
+            "ext-b",
+        );
         assert_eq!(open.status_text, "No key needed");
         assert!(!open.takes_key && open.methods.is_empty());
         assert_eq!(open.origin_host, "key.example.test, api.example.test:8443");

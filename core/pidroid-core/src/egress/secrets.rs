@@ -971,7 +971,11 @@ mod tests {
         assert!(!hop_claim(&mut r, &b).unwrap().tag_only_bound);
         // On an origin the provider's key may not go to, no request could carry the key: the tag
         // alone names it there (an extension provider's keyless second origin).
-        let mut r = req("https://cdn.test/models", &[("x-pidroid-provider", "p")], None);
+        let mut r = req(
+            "https://cdn.test/models",
+            &[("x-pidroid-provider", "p")],
+            None,
+        );
         let c = hop_claim(&mut r, &b).unwrap();
         assert_eq!((c.tag.as_deref(), c.tag_only_bound), (Some("p"), false));
         // A provider with no binding: the tag alone names it.

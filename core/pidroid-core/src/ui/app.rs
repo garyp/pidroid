@@ -2310,8 +2310,14 @@ mod tests {
         };
         let reg = crate::providers::registry::Registry::new(vec![custom], vec![ext], Vec::new());
         assert_eq!(reg.name("ext-fake").as_deref(), Some("OpenAI"));
-        assert_eq!(provider_badge(&reg, "ext-fake").as_deref(), Some("Extension"));
-        assert_eq!(provider_badge(&reg, "custom-lan").as_deref(), Some("Custom"));
+        assert_eq!(
+            provider_badge(&reg, "ext-fake").as_deref(),
+            Some("Extension")
+        );
+        assert_eq!(
+            provider_badge(&reg, "custom-lan").as_deref(),
+            Some("Custom")
+        );
         assert_eq!(provider_badge(&reg, "openai"), None);
     }
 

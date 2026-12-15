@@ -127,7 +127,10 @@ pub fn current_ext_providers(store: &ExtensionStore) -> Vec<ExtProvider> {
         log::error!(target: "pidroid::providers", "reading the installed extensions: {e}");
         Vec::new()
     });
-    ext_providers_of(&builtin_providers(&crate::jsbuild::derived::current()), &versions)
+    ext_providers_of(
+        &builtin_providers(&crate::jsbuild::derived::current()),
+        &versions,
+    )
 }
 
 /// The built-ins' provider declarations of `derived`, or, while it is the empty pre-boot value (a
@@ -183,7 +186,8 @@ fn providers_of_archive(tgz: &[u8]) -> Result<BTreeMap<String, Vec<ExtProviderDe
     };
     let mut providers = BTreeMap::new();
     for (key, decls) in by_ext {
-        let decls = crate::ext::parse_providers(decls).map_err(|e| format!("built-in {key}: {e}"))?;
+        let decls =
+            crate::ext::parse_providers(decls).map_err(|e| format!("built-in {key}: {e}"))?;
         let name = key.rsplit_once('@').map_or(key.as_str(), |(n, _)| n);
         providers.insert(name.to_owned(), decls);
     }
@@ -246,7 +250,10 @@ mod tests {
         assert_eq!(tinfoil[0].name, "Tinfoil");
         let key = tinfoil[0].key.as_ref().unwrap();
         assert_eq!(key.origins, ["https://inference.tinfoil.sh"]);
-        assert_eq!((key.header.as_str(), key.prefix.as_str()), ("authorization", "Bearer "));
+        assert_eq!(
+            (key.header.as_str(), key.prefix.as_str()),
+            ("authorization", "Bearer ")
+        );
         assert_eq!(tinfoil[0].origins.len(), 1);
         assert_eq!(tinfoil[0].origins[0].origin, "https://inference.tinfoil.sh");
     }
@@ -269,7 +276,10 @@ mod tests {
             providers: [("example".to_owned(), vec![decl("ext-a")])].into(),
             ..Derived::default()
         };
-        assert_eq!(builtin_providers(&declared).keys().collect::<Vec<_>>(), ["example"]);
+        assert_eq!(
+            builtin_providers(&declared).keys().collect::<Vec<_>>(),
+            ["example"]
+        );
     }
 
     #[test]
@@ -285,8 +295,12 @@ mod tests {
     #[test]
     fn clash_with_a_builtin_before_the_first_boot() {
         // The derived facts are not set yet: the embedded base's Tinfoil still owns its id.
-        let e = provider_clash(&Derived::default(), &[], "mine", &[decl("ext-tinfoil")]).unwrap_err();
-        assert_eq!(e, "pidroid.providers.ext-tinfoil: extension tinfoil already declares this provider");
+        let e =
+            provider_clash(&Derived::default(), &[], "mine", &[decl("ext-tinfoil")]).unwrap_err();
+        assert_eq!(
+            e,
+            "pidroid.providers.ext-tinfoil: extension tinfoil already declares this provider"
+        );
     }
 
     #[test]
