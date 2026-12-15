@@ -91,6 +91,11 @@ mise run setup-flutter          # Flutter's Android SDK config and ui/android/lo
 # Run the tools through mise: `mise exec -- scripts/test.sh`, or `eval "$(mise activate bash)"` in your shell.
 ```
 
+The Google `android` CLI (`android sdk install ndk/30.0.16248370 platforms/android-37.2`) installs the same packages, but
+it unpacks the NDK zip without its symlinks: `toolchains/llvm/prebuilt/linux-x86_64/bin/clang` is then an 8-byte text file
+and the first C compile fails with "Exec format error". Use `sdkmanager` as above, or turn each such file back into a
+symlink to the name it holds.
+
 ### The Anytype bridge client
 
 The app depends on `io.anytype.apibridge:api-bridge-client:0.50.4`, the client library of the Anytype bridge
