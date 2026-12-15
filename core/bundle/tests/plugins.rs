@@ -240,7 +240,9 @@ fn browser_builds_use_the_packages_browser_files() {
     // Not listed: the package resolves as usual.
     let out = build_agent(&fixture(&files, json!({}))).expect("builds");
     assert!(all_output(&out).contains("node build"));
+}
 
+#[test]
 fn alias_applies_only_to_its_importer() {
     let files = [
         (
@@ -256,12 +258,18 @@ fn alias_applies_only_to_its_importer() {
             "node_modules/pkg/index.js",
             "import { heavy } from \"heavy\";\nexport const b = heavy;\n",
         ),
-        ("src/b.ts", "export { b } from \"../node_modules/pkg/index.js\";\n"),
+        (
+            "src/b.ts",
+            "export { b } from \"../node_modules/pkg/index.js\";\n",
+        ),
         (
             "node_modules/heavy/index.js",
             "export const heavy = \"the real heavy\";\n",
         ),
-        ("node_modules/heavy/package.json", "{\"name\":\"heavy\",\"main\":\"index.js\"}"),
+        (
+            "node_modules/heavy/package.json",
+            "{\"name\":\"heavy\",\"main\":\"index.js\"}",
+        ),
         ("src/stub.ts", "export const heavy = \"the stand-in\";\n"),
     ];
     let tree = fixture(
@@ -273,7 +281,10 @@ fn alias_applies_only_to_its_importer() {
     assert!(out.contains("the real heavy"), "{out}");
 
     // A relative specifier is matched as written, and a config entry missing a field is refused.
-    let bad = fixture(&files, json!({ "aliases": [{ "importer": "node_modules/pkg/" }] }));
+    let bad = fixture(
+        &files,
+        json!({ "aliases": [{ "importer": "node_modules/pkg/" }] }),
+    );
     let e = err_text(build_agent(&bad).expect_err("must fail"));
     assert!(e.contains("`specifier`"), "{e}");
 }
@@ -308,7 +319,10 @@ fn patch_gives_a_module_its_own_global() {
     assert!(out.contains("fetch$1(\"x\")"), "{out}");
     let bound = out.find("const { fetch } = (init_my_fetch(), __requireESM(my_fetch_exports));");
     let call = out.find("return fetch(\"y\")");
-    assert!(matches!((bound, call), (Some(b), Some(c)) if b < c), "{out}");
+    assert!(
+        matches!((bound, call), (Some(b), Some(c)) if b < c),
+        "{out}"
+    );
     // The entry's own `fetch` stays the global one.
     assert!(out.contains("typeof fetch"), "{out}");
 
@@ -321,9 +335,18 @@ fn patch_gives_a_module_its_own_global() {
 }
 
 const ALIAS_FILES: [(&str, &str); 4] = [
-    ("src/entry.ts", "export { a } from \"../node_modules/pkg-evil/index.js\";\n"),
-    ("node_modules/pkg-evil/index.js", "import { heavy } from \"heavy\";\nexport const a = heavy;\n"),
-    ("node_modules/heavy/index.js", "export const heavy = \"the real heavy\";\n"),
+    (
+        "src/entry.ts",
+        "export { a } from \"../node_modules/pkg-evil/index.js\";\n",
+    ),
+    (
+        "node_modules/pkg-evil/index.js",
+        "import { heavy } from \"heavy\";\nexport const a = heavy;\n",
+    ),
+    (
+        "node_modules/heavy/index.js",
+        "export const heavy = \"the real heavy\";\n",
+    ),
     ("src/stub.ts", "export const heavy = \"the stand-in\";\n"),
 ];
 
@@ -344,25 +367,40 @@ fn alias_importer_names_a_directory_or_a_file_not_a_prefix() {
             json!({ "aliases": [{ "importer": importer, "specifier": "heavy", "to": "src/stub.ts" }] }),
         );
         let out = all_output(&build_agent(&tree).expect("builds"));
-        assert!(out.contains("the stand-in") && !out.contains("the real heavy"), "{importer}: {out}");
+        assert!(
+            out.contains("the stand-in") && !out.contains("the real heavy"),
+            "{importer}: {out}"
+        );
     }
 }
 
 #[test]
 fn unused_alias_and_patch_entries_fail_the_full_build() {
     let tree = fixture(
-        &[("src/entry.ts", "export const x = 1;\n"), ("src/stub.ts", "export const fetch = 1;\n")],
+        &[
+            ("src/entry.ts", "export const x = 1;\n"),
+            ("src/stub.ts", "export const fetch = 1;\n"),
+        ],
         json!({ "aliases": [{ "importer": "node_modules/gone/", "specifier": "x", "to": "src/stub.ts" }] }),
     );
     let e = err_text(build_agent(&tree).expect_err("unused alias"));
-    assert!(e.contains("matched nothing") && e.contains("node_modules/gone/"), "{e}");
+    assert!(
+        e.contains("matched nothing") && e.contains("node_modules/gone/"),
+        "{e}"
+    );
 
     let tree = fixture(
-        &[("src/entry.ts", "export const x = 1;\n"), ("src/stub.ts", "export const fetch = 1;\n")],
+        &[
+            ("src/entry.ts", "export const x = 1;\n"),
+            ("src/stub.ts", "export const fetch = 1;\n"),
+        ],
         json!({ "patches": [{ "file": "node_modules/gone/index.js", "name": "fetch", "from": "src/stub.ts", "format": "esm" }] }),
     );
     let e = err_text(build_agent(&tree).expect_err("unused patch"));
-    assert!(e.contains("matched nothing") && e.contains("node_modules/gone/index.js"), "{e}");
+    assert!(
+        e.contains("matched nothing") && e.contains("node_modules/gone/index.js"),
+        "{e}"
+    );
 }
 
 #[test]

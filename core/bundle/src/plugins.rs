@@ -234,12 +234,9 @@ impl Plugin for Aliases {
         let Some(importer) = args.importer.and_then(rel) else {
             return Ok(None);
         };
-        let found = self
-            .config
-            .aliases
-            .iter()
-            .enumerate()
-            .find(|(_, a)| a.specifier == args.specifier && importer_matches(&a.importer, importer));
+        let found = self.config.aliases.iter().enumerate().find(|(_, a)| {
+            a.specifier == args.specifier && importer_matches(&a.importer, importer)
+        });
         Ok(found.map(|(i, a)| {
             self.used.lock().unwrap().insert(i);
             HookResolveIdOutput::from_id(format!("{ROOT}/{}", a.to))
@@ -275,12 +272,23 @@ impl Plugin for Patches {
             return Ok(None);
         };
         let mut head = String::new();
-        for (i, patch) in self.config.patches.iter().enumerate().filter(|(_, p)| p.file == file) {
+        for (i, patch) in self
+            .config
+            .patches
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.file == file)
+        {
             self.used.lock().unwrap().insert(i);
             let from = format!("{ROOT}/{}", patch.from);
             match patch.format {
-                Format::Esm => head.push_str(&format!("import {{ {} }} from {from:?};\n", patch.name)),
-                Format::Cjs => head.push_str(&format!("const {{ {} }} = require({from:?});\n", patch.name)),
+                Format::Esm => {
+                    head.push_str(&format!("import {{ {} }} from {from:?};\n", patch.name))
+                }
+                Format::Cjs => head.push_str(&format!(
+                    "const {{ {} }} = require({from:?});\n",
+                    patch.name
+                )),
             }
         }
         if head.is_empty() {
@@ -457,10 +465,22 @@ pub fn unused_redirects(
     let aliases = aliases.lock().unwrap();
     let patches = patches.lock().unwrap();
     let mut unused = Vec::new();
-    for a in config.aliases.iter().enumerate().filter(|(i, _)| !aliases.contains(i)).map(|(_, a)| a) {
+    for a in config
+        .aliases
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !aliases.contains(i))
+        .map(|(_, a)| a)
+    {
         unused.push(format!("alias of {:?} in {}", a.specifier, a.importer));
     }
-    for p in config.patches.iter().enumerate().filter(|(i, _)| !patches.contains(i)).map(|(_, p)| p) {
+    for p in config
+        .patches
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !patches.contains(i))
+        .map(|(_, p)| p)
+    {
         unused.push(format!("patch of `{}` in {}", p.name, p.file));
     }
     if unused.is_empty() {

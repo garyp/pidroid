@@ -128,7 +128,11 @@ fn bad(msg: String) -> BuildError {
 }
 
 /// The entries of the optional array `key`, each an object whose `fields` are strings.
-fn records<const N: usize>(v: &Value, key: &str, fields: [&str; N]) -> Result<Vec<[String; N]>, BuildError> {
+fn records<const N: usize>(
+    v: &Value,
+    key: &str,
+    fields: [&str; N],
+) -> Result<Vec<[String; N]>, BuildError> {
     let Some(list) = v.get(key) else {
         return Ok(Vec::new());
     };
