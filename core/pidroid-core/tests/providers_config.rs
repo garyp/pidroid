@@ -1113,7 +1113,8 @@ async fn statuses() {
             (UiProviderStatus::NoKey, "No key", false)
         );
     }
-    // Built-ins in table order, then custom providers by name.
+    // Built-ins in table order, then custom providers by name, then the built-in extensions'
+    // providers.
     let ids: Vec<String> = app
         .providers()
         .await
@@ -1122,7 +1123,16 @@ async fn statuses() {
         .map(|p| p.id)
         .collect();
     let mut want: Vec<String> = common::builtin_rows().into_iter().map(|r| r.id).collect();
-    want.extend(["custom-a", "custom-b", "custom-c", "custom-d"].map(String::from));
+    want.extend(
+        [
+            "custom-a",
+            "custom-b",
+            "custom-c",
+            "custom-d",
+            "ext-tinfoil",
+        ]
+        .map(String::from),
+    );
     assert_eq!(ids, want);
     app.shutdown().await.unwrap();
 }
