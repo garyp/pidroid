@@ -1,5 +1,5 @@
-// A loopback git smart-HTTP server for the Rust `git_tool` test: the Node fixture of the runtime tests, with a
-// repository `demo` of 300 files in 15 folders. Prints `{"url": ...}` on stdout when it is listening and exits when
+// A loopback git smart-HTTP server for the Rust `git_tool` and `tickets_tool` tests: the Node fixture of the runtime tests, with a
+// repository `demo` of 300 files in 15 folders and two tickets in `.tickets/`. Prints `{"url": ...}` on stdout when it is listening and exits when
 // stdin closes. A line `requests` on stdin is answered with one JSON line: the headers of every request so far.
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +14,13 @@ const server = await startGitServer({
       const lines = Array.from({ length: 80 }, (_, n) => `export const v${i}_${n} = ${i * n}; // file ${i}, line ${n}`);
       fs.writeFileSync(path.join(dir, `file-${i}.ts`), lines.join("\n") + "\n");
     }
+    // Tickets in tk's layout, for the `tickets_tool` test.
+    const tickets = path.join(work, ".tickets");
+    fs.mkdirSync(tickets, { recursive: true });
+    const ticket = (id, title, deps) =>
+      `---\nid: ${id}\nstatus: open\ndeps: [${deps}]\nlinks: []\ncreated: 2026-01-02T03:04:05Z\ntype: task\npriority: 2\n---\n# ${title}\n`;
+    fs.writeFileSync(path.join(tickets, "demo-aaaa.md"), ticket("demo-aaaa", "Seeded base ticket", ""));
+    fs.writeFileSync(path.join(tickets, "demo-bbbb.md"), ticket("demo-bbbb", "Seeded dependent ticket", "demo-aaaa"));
   },
 });
 console.log(JSON.stringify({ url: server.url }));

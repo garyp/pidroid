@@ -1,6 +1,6 @@
 ---
 id: pid-n8g1
-status: open
+status: closed
 deps: [pid-xwpd]
 links: []
 created: 2026-12-15T03:45:02Z
