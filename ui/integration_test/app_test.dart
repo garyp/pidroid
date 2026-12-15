@@ -1294,6 +1294,42 @@ Future<void> openProvider(WidgetTester tester, String name) async {
   await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
 }
 
+/// In Settings → Extensions: turns extension [name] off (`Turn off`) or on again at its
+/// installed version (`Use this version`), and waits for its subtitle to say which.
+Future<void> setExtensionOnOff(
+  WidgetTester tester,
+  String name, {
+  required bool on,
+}) async {
+  await openSettings(tester, 'Extensions');
+  final card = find.byKey(ValueKey('ext:$name'));
+  await waitFor(tester, card, timeout: const Duration(seconds: 10));
+  await tap(tester, find.descendant(of: card, matching: find.text(name)));
+  final button = find.descendant(
+    of: card,
+    matching: find.widgetWithText(
+      TextButton,
+      on ? 'Use this version' : 'Turn off',
+    ),
+  );
+  await waitFor(tester, button, timeout: const Duration(seconds: 5));
+  await tap(tester, button);
+  // The subtitle is `Off`, or the active version.
+  await waitFor(
+    tester,
+    find.descendant(
+      of: card,
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is ListTile &&
+            w.subtitle is Text &&
+            (w.subtitle! as Text).data == (on ? '1.0.0' : 'Off'),
+      ),
+    ),
+    timeout: const Duration(seconds: 10),
+  );
+}
+
 /// In Settings → Providers: opens the built-in row [name], **Remove key**, the dialog's
 /// **Remove**, waits for `Key removed.`; back to Providers.
 Future<void> removeBuiltinKey(WidgetTester tester, String name) async {
@@ -2411,6 +2447,204 @@ void journeys() {
     // Asked in the chat: nothing for the Inbox.
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
+  });
+
+  pidroidTest('ext_provider_lifecycle', (tester) async {
+    // An installed extension brings a model provider (`ext-mock`, at the mock's `http://llm.test`
+    // on the local network, key `test-key`): the install card says so, Settings → Providers
+    // lists the row `From extension …`, the key and a pick make the mock answer, turning the
+    // extension off reads `Extension off` and the conversation asks for a model, and turning it
+    // on again answers without asking. The extension's files are written from here (the app has
+    // no way to read test fixtures), as the agent would write a draft.
+    const name = 'ext-provider-mock';
+    const providerName = 'Ext Mock';
+    const modelId = 'ext-mock-1';
+    final files = {
+      'package.json': jsonEncode({
+        'name': name,
+        'version': '1.0.0',
+        'type': 'module',
+        'pidroid': {
+          'extensions': ['./index.ts'],
+          'test': './test.ts',
+          'providers': {
+            'ext-mock': {
+              'name': providerName,
+              'keyHint': 'Any key works: the mock wants test-key',
+              'key': {
+                'origins': ['http://llm.test'],
+                'header': 'authorization',
+                'prefix': 'Bearer ',
+              },
+              'origins': [
+                {'origin': 'http://llm.test', 'localNetwork': true},
+              ],
+            },
+          },
+        },
+      }),
+      'index.ts':
+          '''
+import { defineExtension } from "@earendil-works/pi-durable";
+import { envApiKeyAuth } from "@earendil-works/pi-ai";
+import { createProvider } from "@earendil-works/pi-ai/models";
+import type { Model } from "@earendil-works/pi-ai/models";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+
+export const ExtProviderMock = defineExtension({ name: "$name", tools: [] });
+
+const model: Model<"openai-completions"> = {
+  id: "$modelId",
+  name: "Ext Mock 1",
+  api: "openai-completions",
+  provider: "ext-mock",
+  baseUrl: "http://llm.test/v1",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128000,
+  maxTokens: 8192,
+};
+
+export const extMock = createProvider({
+  id: "ext-mock",
+  name: "$providerName",
+  baseUrl: "http://llm.test/v1",
+  auth: { apiKey: envApiKeyAuth("$providerName", ["EXT_MOCK_API_KEY"]) },
+  models: [model],
+  api: openAICompletionsApi(),
+});
+''',
+      'test.ts':
+          '''
+import { describe, expect, it } from "vitest";
+
+describe("$name", () => {
+  it("runs", () => {
+    expect(1 + 1).toBe(2);
+  });
+});
+''',
+    };
+    await startApp(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'codemode', {
+      'code':
+          'const to = "/workspace/ext-drafts/$name/"; '
+          'const files = ${jsonEncode(files)}; '
+          'for (const [f, content] of Object.entries(files)) '
+          'await tools.write({ path: to + f, content }); '
+          'return "wrote";',
+    });
+    await answerWithoutCard(tester, before, 'wrote');
+    before = await callTool(tester, 'propose_extension', {'name': name});
+    await answerWithoutCard(tester, before, 'Proposed $name 1.0.0');
+    await goTo(tester, 'Inbox');
+    final install = find.ancestor(
+      of: find.text('Install $name 1.0.0?'),
+      matching: find.byType(ExtensionCard),
+    );
+    await waitFor(tester, install, timeout: const Duration(seconds: 30));
+    await waitFor(
+      tester,
+      find.descendant(
+        of: install,
+        matching: anyText('Adds a model provider: $providerName'),
+      ),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitArmed(tester, install);
+    cardAnswered(tester, install);
+    await tap(
+      tester,
+      find.descendant(
+        of: install,
+        matching: find.widgetWithText(FilledButton, 'Install'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => install.evaluate().isEmpty,
+      'the install card answered',
+      timeout: const Duration(seconds: 30),
+    );
+
+    // The row is listed with its extension, and the key is entered on its page.
+    await openSettings(tester, 'Providers');
+    final providers = find.byType(ProvidersPage);
+    final row = find.descendant(
+      of: providers,
+      matching: find.widgetWithText(ListTile, providerName),
+    );
+    await waitFor(tester, providers, timeout: const Duration(seconds: 5));
+    await scrollTo(tester, row, providers);
+    await waitFor(
+      tester,
+      find.descendant(of: row, matching: anyText('From extension $name')),
+      timeout: const Duration(seconds: 10),
+    );
+    await openProvider(tester, providerName);
+    final field = find.widgetWithText(TextField, 'API key');
+    await waitFor(tester, field, timeout: const Duration(seconds: 5));
+    setText(tester, field, 'test-key');
+    await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
+    await waitFor(tester, find.text('Key saved.'));
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+
+    final model = (await listedModels(
+      tester,
+      'ext-mock',
+    )).firstWhere((m) => m.id == modelId);
+    await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, model, model.thinkingLevels.first);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      statsBadge(providerName),
+      timeout: const Duration(seconds: 10),
+    );
+    var answers = _answers().length;
+    await send(tester, 'hello ext');
+    await waitAnswer(tester, answers, 'auth ok');
+
+    // Off: the row reads `Extension off`, and the next send asks for a model.
+    await setExtensionOnOff(tester, name, on: false);
+    await openSettings(tester, 'Providers');
+    await scrollTo(tester, row, providers);
+    await waitFor(
+      tester,
+      find.descendant(of: row, matching: find.textContaining('Extension off')),
+      timeout: const Duration(seconds: 10),
+    );
+    await goTo(tester, 'Chat');
+    await send(tester, 'hello again');
+    await waitFor(
+      tester,
+      inSheet(
+        find.text(
+          "This conversation's model is no longer available; choose another",
+        ),
+      ),
+      timeout: const Duration(seconds: 15),
+    );
+    await closeSheet(tester);
+
+    // On again: the same conversation answers with no pick.
+    await setExtensionOnOff(tester, name, on: true);
+    await goTo(tester, 'Chat');
+    answers = _answers().length;
+    await send(tester, 'hello back');
+    await waitAnswer(tester, answers, 'auth ok');
+    if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+      throw StateError('the conversation asked for a model after turn on');
+    }
+
+    // Leave no key on the row for the journeys that list every model.
+    await openSettings(tester, 'Providers');
+    await removeBuiltinKey(tester, providerName);
   });
 
   pidroidTest('extension_fetch_card', (tester) async {
