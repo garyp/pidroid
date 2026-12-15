@@ -21,3 +21,9 @@ From the Phase 7c task and final reviews (2026-12-15), runtime-js/src/tickets/ a
 - create on a missing dir creates dir itself, beyond the declared .tickets write.
 - Test gaps: putBlock edge cases; a diamond-heavy dep tree.
 
+
+## Notes
+
+**2026-12-15T04:39:34Z**
+
+Fix-wave re-review minors: the create doc comment in runtime-js/src/tickets/commands.ts and the comment before the by-hand priority rewrite in runtime-js/test/tickets-commands.test.mjs run past 120 columns; blockText accepts '--- ' (trailing spaces), which tk's parser may also read as a frontmatter marker.
