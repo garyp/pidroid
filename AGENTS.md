@@ -52,8 +52,8 @@
 - A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
   Flutter tests). The full `scripts/test.sh` and the emulator journeys run at the end of each phase, and at
   intermediate milestones in bigger phases.
-- In a cloud session Flutter and the Android SDK are installed but not on PATH; `scripts/test.sh` then silently skips
-  its Flutter and Android steps. Before the phase-end run (and any emulator run):
+- In a cloud session Flutter and the Android SDK are installed but not on PATH; `scripts/test.sh` then fails (it skips
+  those steps only with `--skip-flutter` / `--skip-android`). Before the phase-end run (and any emulator run):
   `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
 
 ## Autonomy between phases (owner, 2026-12-04)
