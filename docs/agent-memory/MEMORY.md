@@ -14,3 +14,4 @@ memory. Read a memory's file (in `docs/agent-memory/`) when its topic comes up.
 - [Parallel subagents](parallel-subagents.md): disjoint files; don't commit their work mid-edit
 - [Signing keys](signing-keys.md): throwaway keys on emulators only; release key never in a session
 - [Anytype](anytype.md): nothing from the owner's fork is committed
+- [Journey models](journey-models.md): device journeys default to a text-only model; desktop tests use Anthropic

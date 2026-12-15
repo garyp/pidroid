@@ -3021,8 +3021,14 @@ void journeys() {
       'name': 'plan.txt',
       'text': 'Plant tomatoes in May.\n',
     });
+    // On an A model that takes images: pi-ai sends any other model a note in the image's place.
+    final vision = (await aModels(count: 1)).where((m) => m.images).firstOrNull;
+    if (vision == null) throw StateError('no model of row A takes images');
     await startApp(tester);
     await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, vision, vision.thinkingLevels.first);
+    await closeSheet(tester);
     final composer = composerOf(tester);
     Future<void> pick(String menu, String commands, int count) async {
       await tap(tester, find.byTooltip('Attach'));

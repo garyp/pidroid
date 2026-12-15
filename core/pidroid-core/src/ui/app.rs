@@ -462,6 +462,7 @@ impl App {
                         name: m.name.clone(),
                         context_window: to_i64(m.context_window),
                         thinking_levels: m.thinking_levels.clone(),
+                        images: m.images,
                     })
                     .collect::<Vec<_>>()
             })

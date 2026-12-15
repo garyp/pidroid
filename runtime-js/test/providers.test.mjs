@@ -154,6 +154,7 @@ test("chat_models_carry_provider_and_hide_non_chat", () => {
   assert.equal(m1.name, "m1");
   assert.equal(m1.contextWindow, 128000);
   assert.deepEqual(m1.thinkingLevels, ["off"]);
+  assert.equal(list[3].images, false, "talker takes text only");
 });
 
 test("resolve_choice_uses_choice_provider", () => {

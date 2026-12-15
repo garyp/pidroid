@@ -1,6 +1,6 @@
 ---
 id: pid-1nm9
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-15T03:04:36Z
@@ -16,3 +16,9 @@ Journey attachments_pick_and_send (ui/integration_test/app_test.dart) fails on t
 
 attachments_pick_and_send passes on the emulator
 
+
+## Notes
+
+**2026-12-15T12:56:18Z**
+
+Cause: the device journeys run on the first built-in row (ant-ling), whose first model, Ling-3.0-flash, takes text only, so pi-ai's transformMessages replaced the image with a note. The desktop tests use an Anthropic row. Models now report images (UiModel.images) and the journey picks an A model that takes them. Passed on the emulator 2026-12-15.

@@ -729,6 +729,8 @@ pub struct UiModel {
     pub context_window: i64,
     /// The levels the model takes, in pi-ai's order (`off` … `max`).
     pub thinking_levels: Vec<String>,
+    /// Whether the model takes images (images sent to any other model reach it as a note).
+    pub images: bool,
 }
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),

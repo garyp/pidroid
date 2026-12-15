@@ -45,6 +45,8 @@ pub struct ModelInfo {
     pub context_window: u64,
     /// The model's levels, filtered to [`THINKING_LEVELS`].
     pub thinking_levels: Vec<String>,
+    /// Whether the model takes images (images sent to any other model reach it as a note).
+    pub images: bool,
 }
 
 /// A runtime-reported model name: at most [`MAX_MODEL_NAME_CHARS`] characters, card-unsafe ones U+FFFD.
@@ -172,6 +174,7 @@ fn model_info(m: &Value, reg: &Registry) -> Option<ModelInfo> {
             .filter(|l| levels.iter().any(|x| x.as_str() == Some(l)))
             .map(|l| (*l).to_owned())
             .collect(),
+        images: m.get("images")?.as_bool()?,
     })
 }
 
@@ -277,7 +280,7 @@ mod tests {
     }
 
     fn model(provider: &str, id: &str) -> Value {
-        json!({"provider": provider, "id": id, "name": "n", "contextWindow": 1, "thinkingLevels": ["off"]})
+        json!({"provider": provider, "id": id, "name": "n", "contextWindow": 1, "thinkingLevels": ["off"], "images": false})
     }
 
     fn policy() -> (tempfile::TempDir, std::sync::Arc<PolicyStore>) {
@@ -373,9 +376,9 @@ mod tests {
         let p = BUILTINS[0].id;
         let list = vec![
             json!({"provider": p, "id": "big", "name": format!("\u{202E}{}", "x".repeat(300)),
-                   "contextWindow": 5, "thinkingLevels": ["max", "huge", "off", "low"]}),
-            json!({"provider": p, "id": "bad id", "name": "n", "contextWindow": 1, "thinkingLevels": []}),
-            json!({"provider": p, "id": "neg", "name": "n", "contextWindow": -1, "thinkingLevels": []}),
+                   "contextWindow": 5, "thinkingLevels": ["max", "huge", "off", "low"], "images": true}),
+            json!({"provider": p, "id": "bad id", "name": "n", "contextWindow": 1, "thinkingLevels": [], "images": false}),
+            json!({"provider": p, "id": "neg", "name": "n", "contextWindow": -1, "thinkingLevels": [], "images": false}),
             model(p, "m-0"),
         ];
         let out = parse_models(&Value::Array(list), &reg).unwrap();
@@ -385,7 +388,9 @@ mod tests {
         assert_eq!(out[0].name.chars().count(), MAX_MODEL_NAME_CHARS);
         assert!(out[0].name.starts_with('\u{FFFD}'));
         assert_eq!(out[0].thinking_levels, ["off", "low", "max"]);
+        assert!(out[0].images);
         assert_eq!(out[1].id, "m-0");
+        assert!(!out[1].images);
         assert!(parse_models(&json!({}), &reg).is_none());
     }
 
@@ -473,8 +478,8 @@ mod tests {
             model("nope", "a"),
             model("custom-ghost", "b"),
             model("custom-x", "c"),
-            json!({"id": "d", "name": "n", "contextWindow": 1, "thinkingLevels": ["off"]}),
-            json!({"provider": 7, "id": "e", "name": "n", "contextWindow": 1, "thinkingLevels": ["off"]}),
+            json!({"id": "d", "name": "n", "contextWindow": 1, "thinkingLevels": ["off"], "images": false}),
+            json!({"provider": 7, "id": "e", "name": "n", "contextWindow": 1, "thinkingLevels": ["off"], "images": false}),
             model(p, "f"),
         ];
         let out = parse_models(&Value::Array(list), &reg).unwrap();

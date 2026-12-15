@@ -1,6 +1,6 @@
 ---
 id: pid-aagt
-status: in_progress
+status: closed
 deps: []
 links: []
 created: 2026-12-15T03:04:36Z
@@ -16,3 +16,9 @@ Restoring a backup that holds an installed extension fails in a fresh process wi
 
 A backup with an installed extension restores on a fresh install; a test covers it
 
+
+## Notes
+
+**2026-12-15T12:56:18Z**
+
+export_restore passed on the emulator after extension_fetch_card installed fetch-page (2026-12-15); tests/restore_before_boot.rs covers it.

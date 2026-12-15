@@ -5257,6 +5257,7 @@ impl SseDecode for crate::ui::api::types::UiModel {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_contextWindow = <i64>::sse_decode(deserializer);
         let mut var_thinkingLevels = <Vec<String>>::sse_decode(deserializer);
+        let mut var_images = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiModel {
             provider: var_provider,
             provider_name: var_providerName,
@@ -5265,6 +5266,7 @@ impl SseDecode for crate::ui::api::types::UiModel {
             name: var_name,
             context_window: var_contextWindow,
             thinking_levels: var_thinkingLevels,
+            images: var_images,
         };
     }
 }
@@ -7100,6 +7102,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiModel {
             self.name.into_into_dart().into_dart(),
             self.context_window.into_into_dart().into_dart(),
             self.thinking_levels.into_into_dart().into_dart(),
+            self.images.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9144,6 +9147,7 @@ impl SseEncode for crate::ui::api::types::UiModel {
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.context_window, serializer);
         <Vec<String>>::sse_encode(self.thinking_levels, serializer);
+        <bool>::sse_encode(self.images, serializer);
     }
 }
 

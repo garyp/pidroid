@@ -358,6 +358,7 @@ const haikuModel = UiModel(
   name: 'Claude Haiku 5.5',
   contextWindow: 1000000,
   thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'],
+  images: true,
 );
 const sonnetModel = UiModel(
   provider: 'anthropic',
@@ -366,6 +367,7 @@ const sonnetModel = UiModel(
   name: 'Claude Sonnet 5.5',
   contextWindow: 1000000,
   thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+  images: true,
 );
 
 /// The shown conversation's agent as the feed pushes it.
