@@ -119,9 +119,7 @@ A new key under `pidroid` in `package.json` (`core/pidroid-core/src/ext/manifest
       "keyHint": "Create a key at tinfoil.sh",
       "key": { "origins": ["https://inference.tinfoil.sh"], "header": "authorization", "prefix": "Bearer " },
       "origins": [
-        { "origin": "https://inference.tinfoil.sh" },
-        { "origin": "https://tuf-repo-cdn.sigstore.dev", "methods": ["GET"] },
-        { "origin": "https://kdsintf.amd.com", "methods": ["GET"] }
+        { "origin": "https://inference.tinfoil.sh" }
       ]
     }
   }
@@ -159,7 +157,7 @@ The proposal card (`ext/proposal.rs`) gets a **Providers** section, built in Rus
 
 > **Adds a model provider: Tinfoil**
 > Your key for it is sent only to `inference.tinfoil.sh`.
-> It can reach without asking: `inference.tinfoil.sh`, `tuf-repo-cdn.sigstore.dev` (GET), `kdsintf.amd.com` (GET).
+> It can reach without asking: `inference.tinfoil.sh`.
 
 An update whose provider declarations differ from the active version's shows them as changed ("Key now also sent
 to …", "Can now reach …"), like the capability lines. Approving the card is the user's consent; there is no separate
@@ -224,16 +222,37 @@ The provider name and key hint come from an extension (agent- or author-written)
 UI shows them as the extension's text: the Providers row reads "*name*" with a second line "From extension *ext*", and
 both lines use the styling Settings uses for extension-supplied names today. Statuses and refusals stay Rust text.
 
-### WebCrypto subset (runtime shim)
+### WebCrypto subset and shim gaps (runtime)
 
-The Tinfoil verifier needs `crypto.subtle.importKey` and `verify`. The runtime shim gains a **verify-only** subset backed
-by Rust natives over `ring` (already in `Cargo.lock` via rustls; owner, 2026-12-14). No ready-made WebCrypto fits:
-AWS LLRT's `llrt_crypto` targets rquickjs 0.11 and is a beta, `@peculiar/webcrypto` needs Node, and `webcrypto-liner`
-only fills gaps in a native WebCrypto. `ring` gives native speed, which matters for AMD's RSA-4096 chain: `importKey` for `spki`/`jwk`/`raw` public keys, and
-`verify` for ECDSA P-256/SHA-256 and P-384/SHA-384, RSASSA-PKCS1-v1_5 and RSA-PSS with SHA-256/384/512, and Ed25519.
-No private-key operations, `encrypt`, `deriveKey` or `generateKey`. Spike 1 confirms the exact list the verifier
-calls, and the subset grows only to that. It is generic runtime capability, not provider code, and also serves any
-extension that checks a signature.
+The spikes (`docs/superpowers/plans/2026-12-14-pidroid-v2-extension-providers-spike-results.md`) list what Tinfoil's
+verifier, `ehbp` and NEAR's SDK call. The runtime shim gains a WebCrypto subset backed by Rust natives over `ring`
+(already in `Cargo.lock` via rustls; owner, 2026-12-14). No ready-made WebCrypto fits: AWS LLRT's `llrt_crypto` targets
+rquickjs 0.11 and is a beta, `@peculiar/webcrypto` needs Node, and `webcrypto-liner` only fills gaps in a native
+WebCrypto. `ring` gives native speed, which matters for AMD's RSA-4096 chain.
+
+- `digest`: SHA-256, SHA-384, SHA-512.
+- `importKey`: public keys as `spki` (ECDSA P-256 and P-384, Ed25519, RSASSA-PKCS1-v1_5 and RSA-PSS), `raw` (ECDSA
+  P-256) and `jwk` (ECDSA P-256 and P-384); secret keys as `raw` for HMAC (SHA-2) and AES-GCM. Keys are `CryptoKey`
+  objects (`jose` checks the brand).
+- `exportKey("spki")` of an extractable public key.
+- `verify` for those public-key algorithms (ECDSA with SHA-256/384, RSASSA-PKCS1-v1_5 and RSA-PSS with SHA-256/384/512,
+  Ed25519) and HMAC; `sign` for HMAC only; `encrypt`/`decrypt` for AES-GCM (12-byte IV, 128-bit tag, additional data).
+- No private-key import, `generateKey`, `deriveKey`/`deriveBits` or `wrapKey`. Anything else rejects with
+  `NotSupportedError`. P-521, which a static path of the verifier names, is not supported by `ring` and rejects.
+
+Tinfoil's `ehbp` derives and seals with HMAC and AES-GCM through WebCrypto, so the subset is not verify-only. It stays
+generic runtime capability, not provider code, and also serves any extension that checks a signature.
+
+The shim also closes gaps both libraries hit: `TextDecoder` with `fatal: true`, a `Blob` that `Request` accepts as a
+body (rather than defining `process.versions.node`, which would make libraries take their Node paths), `redirect:
+"error"` (a 3xx rejects), `TransformStream`, `WritableStream` and `ReadableStream.prototype.pipeThrough`, and `self` as
+an alias of `globalThis`, as in workers. No new JS dependency.
+
+NEAR's quote verifier, `@phala/dcap-qvl`, is synchronous and never uses WebCrypto; on this runtime it falls back to
+pure-JS `elliptic`, which takes about 15 s per report on a desktop. So the `node:crypto` shim gains a synchronous
+one-shot `verify("sha256", data, key, signature)` for ECDSA P-256 with DER signatures (Node's API, a subset), backed by
+`ring`, with `createPublicKey` for the key forms it needs. The NEAR built-in redirects `dcap-qvl`'s ECDSA check to it
+(see below).
 
 ### The Tinfoil extension
 
@@ -245,6 +264,8 @@ extension that checks a signature.
 - The verification result (enclave measurement, release, time) is cached for the runtime's life and is shown in
   `details` of a `tinfoil_status` tool, so the user can ask "is this verified?". There's no trusted badge.
 - Bundles `tinfoil`'s verifier and `ehbp` (owner approval 2026-12-14) at pinned versions.
+- Its only origin is `inference.tinfoil.sh`: the attestation document carries the AMD and Sigstore collateral inline, so
+  the verifier fetches nothing else (spike results, "Tinfoil").
 
 ### The NEAR AI extension
 
@@ -275,6 +296,14 @@ owner's yes (a lesser-known package, `CLAUDE.md`).
 - **Response signatures** stay as a second check: after each reply, fetch its signature and verify it against the
   exact request and response bytes and the attested signer. A mismatch fails the generation with a provider error.
 - A `near_status` tool shows the last verification, as for Tinfoil.
+- **Origins:** `cloud-api.near.ai` (keyed), and keyless GETs or POSTs to `nras.attestation.nvidia.com`,
+  `api.trustedservices.intel.com` and `certificates.trustedservices.intel.com`. It passes both the TDX and the GPU
+  verifier explicitly, because the SDK otherwise falls back to `cloud.near.ai`.
+- **Bundling:** the SDK has no narrower entry points, so the build aliases out `ethers` (used only for ECDSA signing,
+  which the extension does not call), `openai` and `@anthropic-ai/sdk`.
+- **Quote verification speed:** a patched copy of `dcap-qvl`'s `crypto-compat.js`, aliased in by the build, sends its 34
+  P-256 checks per quote to the `node:crypto` `verify` above (spike: 0.8–2.0 s of JS per report on a desktop). The
+  result is cached per model key for the runtime's life, so a report is verified once, not per request.
 
 ### Built-in providers
 
@@ -297,7 +326,7 @@ changes with the install card's lines.
 1. Manifest parsing and validation of `pidroid.providers`, and the install-card section.
 2. Registry, secrets, routes and statuses for extension providers; the Settings row.
 3. Runtime: Provider export, `ProviderSet` registration, `providerFetch`.
-4. WebCrypto verify subset.
+4. WebCrypto subset and runtime shim gaps (plan Tasks 8 and 8b).
 5. Tinfoil extension. 6. NEAR AI extension.
 7. Emulator journey: install a test extension provider against a loopback mock, enter a key, chat, disable, re-enable.
 
@@ -349,6 +378,14 @@ changes with the install card's lines.
    the bundle is the extension's.
 2. **Spikes gate only their extension.** Build steps 1–3 and 7 are generic and go ahead regardless. Step 4 (WebCrypto)
    is built only if spike 1 passes. A failed spike parks that extension in a ticket with the findings for the owner.
+3. **Spike gates (2026-12-15).** Both pass with additions. The gate "at most the verify subset" is relaxed to the
+   subset and shim gaps above: they are generic, small and over `ring`, with no new dependency. NEAR's S2 passes only
+   with `dcap-qvl`'s ECDSA redirected to a native (0.8–2.0 s of JS per report against the 2 s gate); with the result
+   cached per model key, the cost is paid once per runtime, not per request.
+4. **`dcap-qvl` redirect through `node:crypto`.** A synchronous native is needed because `dcap-qvl`'s API is
+   synchronous. It is exposed as a subset of Node's `crypto.verify`, a standard API any library can use, rather than a
+   PiDroid-specific global; the NEAR built-in patches its bundled `dcap-qvl` to call it (allowed by call 1's reasoning:
+   the bundle is the extension's).
 
 ## Left to the builder
 

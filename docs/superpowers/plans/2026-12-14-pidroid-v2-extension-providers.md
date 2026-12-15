@@ -280,25 +280,54 @@ A failed S1 or S2 stops that extension: file an `owner` ticket with the findings
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement and regenerate the bridge (`flutter_rust_bridge` as the repo's
   scripts do; never format generated code). **Step 4:** Run → PASS. **Step 5:** Commit.
 
-### Task 8: WebCrypto verify subset (only if spike S1 passed for Tinfoil)
+### Task 8: WebCrypto subset over `ring`
+
+Scope from the spike results (`2026-12-14-pidroid-v2-extension-providers-spike-results.md`, "Union Task 8 must
+implement") and the spec's "WebCrypto subset and shim gaps".
 
 **Files:**
 - Modify: `core/runtime/src/shims/globals.js` (`crypto.subtle`), `core/runtime/src/shims/natives.rs`, `core/runtime/Cargo.toml` (`ring`, workspace version)
 - Test: `core/runtime/tests/webcrypto.rs` with vectors in `core/runtime/tests/fixtures/webcrypto/`
 
 **Interfaces:**
-- Produces:
-  - `crypto.subtle.importKey(format, keyData, algorithm, extractable, usages)` for public keys only (`spki`, `jwk`,
-    `raw`; usages `["verify"]`), returning an opaque `CryptoKey`.
-  - `crypto.subtle.verify(algorithm, key, signature, data)` resolving a boolean.
-  - Algorithms: exactly the list the spike recorded, from ECDSA P-256/SHA-256, ECDSA P-384/SHA-384,
-    RSASSA-PKCS1-v1_5 and RSA-PSS with SHA-256/384/512, and Ed25519.
-  - Anything else rejects with `NotSupportedError`.
+- `crypto.subtle.digest` SHA-256/384/512.
+- `importKey`: public `spki` (ECDSA P-256/P-384, Ed25519, RSASSA-PKCS1-v1_5, RSA-PSS), `raw` (ECDSA P-256), `jwk`
+  (ECDSA P-256/P-384); secret `raw` (HMAC with SHA-2, AES-GCM 128/256). Returns a `CryptoKey` (global class, brand
+  `Symbol.toStringTag` "CryptoKey") with `type`, `extractable`, `algorithm`, `usages`; key bytes stay in Rust or in a
+  closure JS code cannot reach.
+- `exportKey("spki")` for an extractable public key.
+- `verify`: ECDSA (P-256/SHA-256, P-384/SHA-384, either hash on either curve as WebCrypto allows), RSASSA-PKCS1-v1_5 and
+  RSA-PSS (SHA-256/384/512, salt length as given), Ed25519, HMAC. `sign`: HMAC only. `encrypt`/`decrypt`: AES-GCM
+  (12-byte IV, 128-bit tag, `additionalData`).
+- Anything else (private-key import, `generateKey`, `deriveKey`, `deriveBits`, `wrapKey`, P-521) rejects with a
+  `DOMException` named `NotSupportedError`.
 
-- [ ] **Step 1:** Write failing tests: one valid and one tampered vector per algorithm (Wycheproof-sourced), and
-  `private_key_import_refused`, `unsupported_algorithm_rejects`.
-- [ ] **Step 2:** Run `cargo nextest run -p runtime webcrypto` → FAIL. **Step 3:** Implement over `ring::signature`.
-  **Step 4:** Run → PASS. **Step 5:** Commit.
+- [ ] **Step 1:** Write failing tests: one valid and one tampered vector per algorithm (Wycheproof or RFC vectors),
+  AES-GCM round trip and tag-tamper, HMAC known-answer, `private_key_import_refused`, `unsupported_algorithm_rejects`,
+  `crypto_key_brand`.
+- [ ] **Step 2:** Run `cargo test -p pidroid-runtime webcrypto` (the crate's real name) → FAIL. **Step 3:** Implement
+  over `ring::{digest, signature, hmac, aead}`. **Step 4:** Run → PASS. **Step 5:** Commit.
+
+### Task 8b: Runtime shim gaps and a synchronous ECDSA verify
+
+**Files:**
+- Modify: `core/runtime/src/shims/globals.js`, `core/runtime/src/shims/natives.rs`, `runtime-js/src/node-shims/crypto.ts`
+- Test: `core/runtime/tests/` (shim tests, following the existing ones), `runtime-js/test/`
+
+**Interfaces:**
+- `TextDecoder` honours `{fatal: true}` (throws `TypeError` on invalid UTF-8).
+- `Blob` (constructor from strings, buffers and Blobs; `size`, `type`, `arrayBuffer`, `text`, `slice`, `stream`), accepted
+  as a `Request`/`fetch` body.
+- `Request`/`fetch` `redirect: "error"`: a 3xx response rejects with `TypeError`.
+- `TransformStream`, `WritableStream`, `ReadableStream.prototype.pipeThrough` (and `pipeTo`), enough for a
+  `TransformStream` with `transform`/`flush` over a fetch body.
+- `self === globalThis`.
+- `node:crypto`: synchronous `verify("sha256", data, key, signature)` and `createVerify("SHA256")` for ECDSA P-256 with DER
+  signatures, and `createPublicKey` for SPKI DER/PEM and JWK P-256 keys; backed by a synchronous `ring` native. Other
+  algorithms throw.
+
+- [ ] **Step 1:** Write failing tests for each item. **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run →
+  PASS. **Step 5:** Commit.
 
 ### Task 9: (dropped)
 
@@ -316,8 +345,15 @@ number is kept so the tickets' order stays readable.
 
 **Interfaces:**
 - Consumes: `pidroid:model` `providerFetch` (Task 6), Provider exports (Task 5), the manifest (Task 2).
-- Manifest: provider `ext-tinfoil`, name `Tinfoil`, key to Tinfoil's inference origin (`authorization`/`Bearer `), and
-  the origins the spike recorded.
+- Manifest: provider `ext-tinfoil`, name `Tinfoil`, key to `https://inference.tinfoil.sh` (`authorization`/`Bearer `);
+  that is its only origin (spike results, "Tinfoil": the collateral is inline).
+- Wire the built-in's module namespace into `installBuiltin` in `harness-adapter.ts` (`import * as ns`), and add an
+  end-to-end check that the name Rust derives for the built-in equals the name passed to `installBuiltin`.
+- Before the first boot of a process, `derived::current()` is empty, so built-in providers are missing from the
+  registry and setting their key is refused. When it is empty, `current_ext_providers` and `McpKeys::ext_providers` fall
+  back to `parse_providers` over `pidroid_bundle::derive_static(tree).providers`; test that a Tinfoil key can be set
+  before a boot.
+- Add `UiProviderStatus::ExtensionOff` at this task's bridge regeneration, instead of mapping "Extension off" to `NoKey`.
 - Provider: `createProvider` with `openAICompletionsApi`. Its fetch:
   1. verifies the enclave on first use and when the attested key changes;
   2. EHBP-encrypts the body and decrypts the stream;
@@ -342,7 +378,12 @@ number is kept so the tickets' order stays readable.
 
 **Interfaces:**
 - Manifest: provider `ext-near-ai`, name `NEAR AI`, key to `https://cloud-api.near.ai` (`authorization`/`Bearer `),
-  plus the attestation hosts the spike recorded.
+  plus keyless origins `https://nras.attestation.nvidia.com`, `https://api.trustedservices.intel.com` and
+  `https://certificates.trustedservices.intel.com` (spike results, "Hosts the NEAR extension fetches").
+- Build: alias out `ethers`, `openai` and `@anthropic-ai/sdk`; alias `@phala/dcap-qvl`'s `crypto-compat.js` to a patched
+  copy whose ECDSA check calls the `node:crypto` `verify` from Task 8b. First check for a newer `dcap-qvl` that offers
+  a native or async verify path. Pass both the TDX and GPU verifiers explicitly. Cache a verified report per model
+  key for the runtime's life.
 - Provider:
   - verify model reports with a fresh nonce;
   - offer only models whose reports carry an Ed25519 model key;
