@@ -1772,7 +1772,10 @@ async fn near_ai_report_verifies_in_quickjs() {
     assert_eq!(v["key"], meta["signingPublicKey"], "{v}");
     assert_eq!(v["tcb"], "UpToDate", "{v}");
     assert_eq!(v["ecdsa"], 34, "{v}");
-    assert_eq!(v["untagged"], 0, "every collateral request carries the provider tag: {v}");
+    assert_eq!(
+        v["untagged"], 0,
+        "every collateral request carries the provider tag: {v}"
+    );
     assert_eq!(
         v["hosts"],
         json!([
