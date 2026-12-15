@@ -1458,7 +1458,8 @@ mod lifecycle {
         assert!(s.pins.is_none());
         // The large tier's server is reached with the key.
         observed(&app).await;
-        assert!(large.requests().iter().all(|r| r.path == "/mcp/large"));
+        let paths: Vec<_> = large.requests().iter().map(|r| r.path.clone()).collect();
+        assert!(paths.iter().all(|p| p == "/mcp/large"), "{paths:?}");
         within("shutdown", app.shutdown()).await.unwrap();
     }
 

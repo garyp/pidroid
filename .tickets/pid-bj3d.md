@@ -1,6 +1,6 @@
 ---
 id: pid-bj3d
-status: open
+status: in_progress
 deps: []
 links: []
 created: 2026-12-11T20:34:20Z
@@ -22,3 +22,7 @@ lifecycle::collision_http_server_off (60 s timeout), port_change and tier_change
 **2026-12-15T03:12:33Z**
 
 2026-12-15: not reproduced (the three tests): 25 stress iterations at -j96, and 12 with 48 busy-loop processes running. The earlier note about gate.rs was a suggestion; whether it applies is not established.
+
+**2026-12-15T17:41:29Z**
+
+2026-12-15 stress (anytype binary, 48 busy-loop processes, -j96): 40+70 iterations of the whole binary and 150 of tier_change_while_ready_moves_endpoint alone. collision_http_server_off and port_change_keeps_grants_and_pins never failed. tier_change failed once (1/40, whole binary) at 'large.requests() all /mcp/large' (the paths were not printed; the assertion now prints them), 0/150 alone. At that 8x oversubscription other anytype tests failed once each on product wall-clock limits (approval_done_always_asks_bridge: tools not observed in 60 s; unauthorized_is_not_a_sign_in_need: 'Anytype is not connected: Reconnecting'; concurrent_initialize_one_port_check: 120 s), likely the 5 s PORT_CHECK_TIMEOUT_MS / backoff under starvation, not realistic suite load. The full workspace run at PR 125 passed these tests. Left open: if tier_change fails again the panic now lists the paths the large server saw.
