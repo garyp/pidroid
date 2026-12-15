@@ -552,3 +552,59 @@ test("a_command_that_targets_a_malformed_file_errors_naming_it", async () => {
   await assert.rejects(cmd.depTree(store, "bad1"), /dem-bad1\.md: malformed frontmatter/);
   assert.equal(fsx.data.get("/work/demo/.tickets/dem-bad1.md"), BAD_FILE);
 });
+
+// Block lists, nested values, body whitespace, show of malformed files
+
+const BLOCK = "---\nid: dem-aaaa\nstatus: open\ndeps:\n  - dem-bbbb\nlinks:\n- dem-bbbb\ncreated: 2026-12-15T03:41:23Z\ntype: task\npriority: 2\ntags:\n  - x\n  - y\n---\n# A\n\nbody\n\n";
+
+test("writes_to_a_key_with_a_block_list_replace_the_whole_value", async () => {
+  const { fsx, store } = await setup([{ id: "dem-bbbb", title: "B" }, { id: "dem-cccc", title: "C" }]);
+  fsx.data.set("/work/demo/.tickets/dem-aaaa.md", BLOCK);
+  await cmd.dep(store, "aaaa", "cccc");
+  await cmd.link(store, ["aaaa", "cccc"]);
+  await cmd.setFields(store, "aaaa", { tags: ["z", "w"] });
+  let t = fmt.parseTicket(file(fsx, "dem-aaaa"), "dem-aaaa");
+  assert.deepEqual(t.deps, ["dem-bbbb", "dem-cccc"]);
+  assert.deepEqual(t.links, ["dem-bbbb", "dem-cccc"]);
+  assert.deepEqual(t.tags, ["z", "w"]);
+  assert.match(file(fsx, "dem-aaaa"), /\ndeps: \[dem-bbbb, dem-cccc\]\nlinks: \[dem-bbbb, dem-cccc\]\ncreated: .*\ntype: task\npriority: 2\ntags: \[z, w\]\n---\n# A\n\nbody\n\n$/);
+  fsx.data.set("/work/demo/.tickets/dem-aaaa.md", BLOCK);
+  await cmd.setFields(store, "aaaa", { tags: null });
+  await cmd.undep(store, "aaaa", "bbbb");
+  t = fmt.parseTicket(file(fsx, "dem-aaaa"), "dem-aaaa");
+  assert.deepEqual(t.deps, []);
+  assert.deepEqual(t.tags, []);
+  assert.doesNotMatch(file(fsx, "dem-aaaa"), /\n\s+- /);
+  assert.match(file(fsx, "dem-aaaa"), /\ndeps: \[\]\nlinks:\n- dem-bbbb\ncreated/);
+});
+
+test("nested_frontmatter_values_make_a_ticket_malformed", async () => {
+  const { fsx, store } = await setup([{ id: "dem-bbbb", title: "B" }]);
+  fsx.data.set("/work/demo/.tickets/dem-n1.md", "---\nid: dem-n1\nparent: {a: b}\n---\n# N\n");
+  fsx.data.set("/work/demo/.tickets/dem-n2.md", "---\nid: dem-n2\ntags: [a, [b]]\n---\n# N\n");
+  const l = await cmd.list(store);
+  assert.deepEqual(l.rows.map(r => r.id), ["dem-bbbb"]);
+  assert.deepEqual(l.skipped.map(s => s.name), ["dem-n1", "dem-n2"]);
+  await assert.rejects(cmd.show(store, "n2"), /dem-n2\.md: malformed frontmatter/);
+});
+
+test("set_body_keeps_line_end_spaces_and_the_files_line_endings", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T" }]);
+  await cmd.setFields(store, "aaaa", { body: "\n\ncode  \nmore  \n\n  \n" });
+  assert.ok(file(fsx, "dem-aaaa").endsWith("# T\n\ncode  \nmore  \n\n"));
+  fsx.data.set("/work/demo/.tickets/dem-crlf.md", "---\r\nid: dem-crlf\r\n---\r\n# T\r\n\r\nold\r\n");
+  await cmd.setFields(store, "crlf", { body: "a\nb\n" });
+  assert.equal(file(fsx, "dem-crlf"), "---\r\nid: dem-crlf\r\n---\r\n# T\r\n\r\na\r\nb\r\n\r\n");
+  await cmd.setFields(store, "crlf", { body: "" });
+  assert.equal(file(fsx, "dem-crlf"), "---\r\nid: dem-crlf\r\n---\r\n# T\r\n\r\n");
+});
+
+test("show_names_a_malformed_dependency_by_file", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "A" }]);
+  fsx.data.set("/work/demo/.tickets/dem-bad1.md", "---\nid: dem-bad1\nowner: me: there\n---\n# Broken\n");
+  await cmd.dep(store, "aaaa", "dem-aaaa").catch(() => {});
+  const t = fmt.parseTicket(file(fsx, "dem-aaaa"), "dem-aaaa");
+  fsx.data.set("/work/demo/.tickets/dem-aaaa.md", fmt.setField(t, "deps", "[dem-bad1, dem-gone]").text());
+  const shown = await cmd.show(store, "aaaa");
+  assert.match(shown.text, /- dem-bad1 \(malformed: \.tickets\/dem-bad1\.md\)\n- dem-gone \[\] \n?/);
+});

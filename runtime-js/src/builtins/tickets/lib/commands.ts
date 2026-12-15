@@ -266,16 +266,19 @@ export async function closed(store: TicketStore, o: Omit<Filters, "status"> & { 
   return { rows: limited, text: closedText(limited), skipped };
 }
 
+/** A ticket named by a `show` section; `malformed` when its file is left out because its frontmatter is not valid. */
+export type ShownRow = { id: string; status: string; title: string; malformed?: boolean };
+
 export type Shown = {
   ticket: View;
   /** The deps that are not closed, in the order of the `deps:` line; a dep with no ticket has an empty status and title. */
-  blockers: { id: string; status: string; title: string }[];
+  blockers: ShownRow[];
   /** Tickets that depend on this one and are not closed, in byte order of id. */
-  blocking: { id: string; status: string; title: string }[];
+  blocking: ShownRow[];
   /** Tickets whose parent is this one, in byte order of id. */
-  children: { id: string; status: string; title: string }[];
+  children: ShownRow[];
   /** The `links:` in file order. */
-  linked: { id: string; status: string; title: string }[];
+  linked: ShownRow[];
   /** The file with the parent's title after `parent:` and the four sections, as tk prints it. */
   text: string;
 };
@@ -283,9 +286,13 @@ export type Shown = {
 /** `show`: the file and the sections computed from the other tickets (§3). */
 export async function show(store: TicketStore, query: string): Promise<Shown> {
   const t = await store.get(query);
-  const idx = indexViews(await store.all());
+  const { tickets, skipped } = await store.scan();
+  const idx = indexViews(tickets);
+  const bad = new Set(skipped.map(s => s.name));
   const me = viewOf(t) ?? ({ id: t.name!, name: t.name, status: "", title: t.title ?? "", priority: "2", type: "", assignee: "", tags: [], deps: [], links: [], parent: "", created: "" } as View);
-  const row = (id: string) => ({ id, status: idx.get(id)?.status ?? "", title: idx.get(id)?.title ?? "" });
+  const row = (id: string): ShownRow => ({
+    id, status: idx.get(id)?.status ?? "", title: idx.get(id)?.title ?? "", ...(!idx.has(id) && bad.has(id) ? { malformed: true } : {}),
+  });
   const blockers = unclosedDeps(me, idx).map(row);
   const blocking = blockingOf(idx, t.name!).map(v => row(v.id));
   const children = childrenOf(idx, t.name!).map(v => row(v.id));
@@ -302,7 +309,7 @@ export async function show(store: TicketStore, query: string): Promise<Shown> {
     }
     return line;
   });
-  const section = (heading: string, rows: { id: string; status: string; title: string }[]): string[] =>
+  const section = (heading: string, rows: ShownRow[]): string[] =>
     rows.length === 0 ? [] : ["", `## ${heading}`, "", ...rows.map(r => showRow(r.id, r))];
   // `## Linked` prints only the entries of the `links:` line that are not empty.
   const text = [
@@ -313,6 +320,11 @@ export async function show(store: TicketStore, query: string): Promise<Shown> {
     ...section("Linked", linked),
   ].map(l => `${l}\n`).join("");
   return { ticket: me, blockers, blocking, children, linked, text };
+}
+
+/** The Markdown after the title line, which is what `setFields` with `body` replaces. */
+export async function showBody(store: TicketStore, query: string): Promise<string> {
+  return (await store.get(query)).body;
 }
 
 /** `dep tree [--full] <id>`: the tree of deps below a ticket (§4). */

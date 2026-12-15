@@ -266,3 +266,14 @@ test("list_skips_a_malformed_ticket_file_and_names_it", async () => {
   assert.ok(shown.isError);
   assert.match(shown.text, /bad-0001\.md: malformed frontmatter/);
 });
+
+test("show_body_true_returns_exactly_what_set_body_replaces", async () => {
+  const dir = "/files/showbody";
+  const id = await create(dir, "Round", { description: "text", design: "plan" });
+  const file = real(`files/showbody/.tickets/${id}.md`);
+  const before = fs.readFileSync(file, "utf8");
+  const b = await show(dir, id, { body: true });
+  assert.equal(b.text, "text\n\n## Design\n\nplan");
+  assert.ok(!(await write(dir, "set", { id, body: b.text })).isError);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});

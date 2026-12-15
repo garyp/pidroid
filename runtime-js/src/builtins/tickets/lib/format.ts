@@ -66,7 +66,12 @@ export class Ticket {
       if (root !== null && !(root instanceof Map)) throw new TicketError(`Error: ${where}: malformed frontmatter: not a map`);
       for (const [k, v] of (root as Map<unknown, unknown> | null) ?? []) {
         const key = String(k);
-        if (!out.has(key)) out.set(key, toValue(v));
+        if (out.has(key)) continue;
+        try {
+          out.set(key, toValue(v));
+        } catch (e) {
+          throw new TicketError(`Error: ${where}: malformed frontmatter: ${key}: ${(e as Error).message}`);
+        }
       }
     }
     this.#data = out;
@@ -142,9 +147,20 @@ export function setField(t: Ticket, key: string, value: string): Ticket {
     if (!lines[i]!.startsWith(`${key}:`)) continue;
     lines[i] = `${key}: ${value}${lines[i]!.endsWith("\r") ? "\r" : ""}`;
     found = true;
+    // The value's continuation lines (a block list) belong to the replaced value.
+    const n = continuation(lines, i + 1, end);
+    lines.splice(i + 1, n);
+    end -= n;
   }
   if (!found) lines.splice(fence + 1, 0, `${key}: ${value}${lines[fence]!.endsWith("\r") ? "\r" : ""}`);
   return new Ticket(lines, t.name);
+}
+
+/** How many lines from `from` (before `end`) continue the value of the key line above: indented or `- ` lines. */
+export function continuation(lines: readonly string[], from: number, end: number): number {
+  let n = 0;
+  while (from + n < end && /^([ \t]+\S|- |-\r?$)/.test(lines[from + n]!)) n++;
+  return n;
 }
 
 export type NewTicketOptions = {
@@ -209,8 +225,14 @@ export function chomp(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
+/** A frontmatter value as text or a list of text; a nested list or map is not part of the format. */
 function toValue(v: unknown): Value {
-  if (Array.isArray(v)) return v.map(x => (typeof x === "string" ? x : ""));
+  const nested = (x: unknown): boolean => Array.isArray(x) || (typeof x === "object" && x !== null);
+  if (Array.isArray(v)) {
+    if (v.some(nested)) throw new Error("nested list or map");
+    return v.map(x => (typeof x === "string" ? x : ""));
+  }
+  if (nested(v)) throw new Error("nested list or map");
   return typeof v === "string" ? v : "";
 }
 

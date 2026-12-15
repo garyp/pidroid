@@ -134,7 +134,8 @@ const listTool = defineTool({
     "ticket in `<dir>/.tickets/`). `dir` is the repository's folder. `view`: `list` (default, every ticket), `ready` " +
     "(open or in-progress tickets whose dependencies are all closed, by priority: what to work on next), `blocked` (tickets " +
     "waiting on an unclosed dependency), `closed` (recently closed) or `cycles` (dependency cycles). A ticket file whose " +
-    "frontmatter is not valid YAML is left out and named in a `Skipped` line. Filters: `status` " +
+    "frontmatter is not valid YAML is left out and named in a `Skipped` line (the listings report the malformed files " +
+    "they read; `closed` reads only the most recently changed files). Filters: `status` " +
     "(list only), `tag`, `type`, `parent` (a ticket id), `assignee`; `limit` caps the rows. The result is tk's text rows " +
     "(`<id> [status] - title`), or, with `json: true`, JSON `{\"tickets\": [rows], \"skipped\": [{\"file\", \"reason\"}]}`. Read the repository's `.agents/skills/tickets/SKILL.md` " +
     "first, if it has one, for its conventions.",
@@ -192,16 +193,19 @@ const showTool = defineTool({
     "Show one ticket of a repository that keeps them in `.tickets/` (the wedow/ticket format, `tk`): its file, then what " +
     "blocks it, what it blocks, its children and its linked tickets. `id` is the ticket's id or a unique part of it. " +
     "With `tree`, show the tree of dependencies below the ticket instead: `deps` (each ticket once) or `full` (every " +
-    "path).",
+    "path). With `body: true`, return only the Markdown under the `# Title` line, exactly what `ticket_write` `set` " +
+    "with `body` replaces: read it, edit it and write it back.",
   parameters: obj({
     dir: str({ description: "The repository's folder (the one that holds `.tickets/`)." }),
     id: str({ description: "A ticket id or a unique part of one." }),
     tree: opt(str({ description: "deps or full: the dependency tree instead of the ticket." })),
+    body: opt(unknown({ description: "true: only the stored Markdown under the title, to edit and pass to ticket_write set body." })),
   }),
   deferred: true,
   replay: "safe",
   execute: (input, api, context: Context) =>
     withStore(input, api.env, context, {}, async store => {
+      if (input.body === true) return cmd.showBody(store, input.id);
       if (input.tree === undefined) return (await cmd.show(store, input.id)).text;
       if (input.tree !== "deps" && input.tree !== "full") throw new TicketError('Error: tree must be "deps" or "full"');
       const tree = await depTree(store, input.id, { full: input.tree === "full" });
@@ -220,7 +224,7 @@ const writeTool = defineTool({
     "makes `.tickets/` if missing; returns the new id); `start`, `close`, `reopen` (need `id`); `status` (`id` and " +
     "`status`: open, in_progress or closed); `set` (`id` and the fields to change: title, type, priority, tags, parent, " +
     "assignee, externalRef, body; null or \"\" removes an optional field; `body` is the Markdown under the title line and " +
-    "replaces all of it, notes included, so read the ticket with ticket_show first, edit its Markdown and write it " +
+    "replaces all of it, notes included, so read it with ticket_show body: true, edit that Markdown and write it " +
     "back); `note` (`id` and `text`, appended with a timestamp); `dep` and `undep` (`id` depends on `target`; a dependency cycle is refused); " +
     "`link` (`ids`, at least two tickets, linked to each other) and `unlink` (`id` and `target`). `id` and `target` are " +
     "ids or unique parts of ids. Returns tk's message.",
@@ -239,7 +243,7 @@ const writeTool = defineTool({
     body: opt(str({
       description:
         "set: the whole Markdown after the title line (headings, notes and all); it replaces everything there. " +
-        "Get the current text from ticket_show, change it and send it all. A line that is exactly --- is refused.",
+        "Get the current text from ticket_show with body: true, change it and send it all. A line that is exactly --- is refused.",
     })),
     type: opt(str({ description: "task (default), bug, feature, epic or chore." })),
     priority: opt(unknown({ description: "0 to 4, 0 highest (default 2)." })),

@@ -45,7 +45,8 @@ export function cyclesText(cycles: readonly Cycle[], idx: ReadonlyMap<string, Vi
 }
 
 /** One `show` row: `- <id> [<status>] <title>`; a ticket that does not exist has an empty status and title. */
-export function showRow(id: string, v: Pick<View, "status" | "title"> | undefined): string {
+export function showRow(id: string, v: (Pick<View, "status" | "title"> & { malformed?: boolean }) | undefined): string {
+  if (v?.malformed) return `- ${id} (malformed: .tickets/${id}.md)`;
   return `- ${id} [${v?.status ?? ""}] ${v?.title ?? ""}`;
 }
 
