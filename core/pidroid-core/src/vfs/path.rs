@@ -99,6 +99,23 @@ pub(crate) fn normalize(vfs_path: &str) -> Result<(Mount, String), FsError> {
         .ok_or_else(|| FsError::invalid(format!("not inside a mount: {vfs_path:?}")))
 }
 
+/// `folder` normalized, when it may be a conversation's folder (its agent `cwd`): at or under
+/// `/workspace` or `/files`, or at or under a `/shared/<tree>`, with no control characters. Else
+/// the reason, for the user.
+/// Whether it exists is the runtime's check.
+pub fn check_folder(folder: &str) -> Result<String, String> {
+    let refused = || format!("{folder:?} is not a folder in /workspace, /files or a shared folder");
+    if folder.chars().any(crate::broker::capability::card_unsafe) {
+        return Err(refused());
+    }
+    let (mount, path) = normalize(folder).map_err(|_| refused())?;
+    match mount {
+        Mount::Workspace | Mount::Files => Ok(path),
+        Mount::Shared if path.len() > "/shared/".len() => Ok(path),
+        _ => Err(refused()),
+    }
+}
+
 /// The on-disk path of `rel` (a path relative to the mount, `/`-separated) under `mount_root`.
 /// Refuses NUL and `..` (`invalid`), and any symlink on disk along the way, the mount root and
 /// the final component included (`permission_denied`). Components past the first missing one
@@ -139,6 +156,35 @@ fn no_symlink(p: &Path, rel: &str) -> Result<bool, FsError> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn conversation_folders() {
+        for (given, want) in [
+            ("/workspace", "/workspace"),
+            ("/workspace/a", "/workspace/a"),
+            ("/files", "/files"),
+            ("/files/repos/x/", "/files/repos/x"),
+            ("/files/a/../b", "/files/b"),
+            ("/shared/t", "/shared/t"),
+            ("/shared/t/a", "/shared/t/a"),
+        ] {
+            assert_eq!(check_folder(given).as_deref(), Ok(want), "{given}");
+        }
+        for bad in [
+            "/",
+            "/shared",
+            "/shared/",
+            "/inbox/a",
+            "/extensions",
+            "/resources/x",
+            "relative",
+            "/files/../..",
+            "/files/a\u{7}b",
+            "/files/../inbox",
+        ] {
+            assert!(check_folder(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn normalize_rules() {

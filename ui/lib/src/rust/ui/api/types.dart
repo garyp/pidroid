@@ -496,6 +496,10 @@ class UiChatAgent {
   final PlatformInt64? contextTokens;
   final PlatformInt64? contextWindow;
 
+  /// The conversation's folder (its working directory) when it is not `/workspace`;
+  /// runtime-reported, shown only when it is a folder a conversation may have.
+  final String? folder;
+
   const UiChatAgent({
     required this.provider,
     required this.providerName,
@@ -504,6 +508,7 @@ class UiChatAgent {
     required this.thinkingLevel,
     this.contextTokens,
     this.contextWindow,
+    this.folder,
   });
 
   @override
@@ -514,7 +519,8 @@ class UiChatAgent {
       modelName.hashCode ^
       thinkingLevel.hashCode ^
       contextTokens.hashCode ^
-      contextWindow.hashCode;
+      contextWindow.hashCode ^
+      folder.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -527,7 +533,8 @@ class UiChatAgent {
           modelName == other.modelName &&
           thinkingLevel == other.thinkingLevel &&
           contextTokens == other.contextTokens &&
-          contextWindow == other.contextWindow;
+          contextWindow == other.contextWindow &&
+          folder == other.folder;
 }
 
 /// One item on a picker card: Rust's own list of the source's items (one line, cut and

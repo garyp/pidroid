@@ -108,6 +108,108 @@ void main() {
     );
   });
 
+  testWidgets('stats_line_shows_the_folder_when_not_the_workspace', (
+    tester,
+  ) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([]),
+      state: live(agent: chatAgent(folder: '/files/repos/pidroid')),
+    );
+    expect(
+      statsText('pidroid · Claude Haiku 5.5 · thinking off · 12.3k / 1M'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('folder_row_shows_the_workspace_by_default', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Folder'),
+        matching: find.text('/workspace'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('folder_pick_sets_the_conversation_folder', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel]
+      ..nextFolderChoices = ['/workspace', '/files/repos/pidroid'];
+    final host = FakeHost()..nextFolders = ['Docs'];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+      host: host,
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Folder'));
+    await tester.pumpAndSettle();
+    // The shared trees are offered after the core's choices.
+    expect(find.text('/shared/Docs'), findsOneWidget);
+    await tester.tap(find.text('/files/repos/pidroid'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(
+      gateway.calls,
+      contains('setConversationFolder(1, /files/repos/pidroid)'),
+    );
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Folder'),
+        matching: find.text('/files/repos/pidroid'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('folder_typed_and_refused_keeps_the_dialog', (tester) async {
+    const refused = UiError(
+      code: 'invalid',
+      message:
+          '/inbox is not a folder in /workspace, /files or a shared folder',
+    );
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel]
+      ..failOnce['setConversationFolder'] = refused;
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Folder'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Other folder…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '/inbox');
+    await tester.tap(find.text('Use folder'));
+    await tester.pumpAndSettle();
+    expect(find.text(refused.message), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    // A path Rust accepts closes it.
+    await tester.enterText(find.byType(TextField).last, '/files/notes');
+    await tester.tap(find.text('Use folder'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(gateway.calls, contains('setConversationFolder(1, /files/notes)'));
+  });
+
   testWidgets('stats_line_unknown_usage', (tester) async {
     await pumpChat(
       tester,
@@ -446,6 +548,10 @@ void main() {
         sonnetModel,
         model('custom-ollama', 'ollama', 'qwen:7b', badge: 'Custom'),
       ];
+    // Tall enough that the lazy list builds every row under the Folder row.
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await pumpChat(
       tester,
       gateway,

@@ -379,6 +379,7 @@ UiChatAgent chatAgent({
   String thinkingLevel = 'off',
   int? contextTokens = 12345,
   int? contextWindow = 1000000,
+  String? folder,
 }) => UiChatAgent(
   provider: 'anthropic',
   providerName: 'Anthropic',
@@ -387,6 +388,7 @@ UiChatAgent chatAgent({
   thinkingLevel: thinkingLevel,
   contextTokens: contextTokens,
   contextWindow: contextWindow,
+  folder: folder,
 );
 
 /// A source-change card with three files, a diff and passed smoke steps.

@@ -6,17 +6,15 @@
 // resolves it, so a grant for the folder covers exactly what the call touches. The tools are deferred; their
 // descriptions are what `tool_search` matches, so they name the format and the listings.
 //
-// The `tickets` prompt section is one line, shown only once the `git` tool has worked on a folder that has `.tickets/`
-// (`gitFolders`): the model is pointed at the tools and at the repository's own `tickets` skill, where its conventions
+// The `tickets` prompt section is one line, shown when the conversation's folder (its agent `cwd`, which the user picks)
+// has `.tickets/`: the model is pointed at the tools and at the repository's own `tickets` skill, where its conventions
 // live.
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import { type Context } from "@earendil-works/chord/context";
 import { arr, nullable, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { declareCapabilities, declareToolTraits, fsRequest } from "../../approvals.ts";
-import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
 import { normalizeToolPath, resolveToolPath } from "../../tool-paths.ts";
-import { gitFolders } from "../git/index.ts";
 import * as cmd from "./lib/commands.ts";
 import { depTree, type Listing } from "./lib/commands.ts";
 import { TicketError, resolve } from "./lib/ids.ts";
@@ -315,18 +313,13 @@ const writeTool = defineTool({
     }),
 });
 
-/** One line, once the `git` tool has worked on a folder that has `.tickets/`; otherwise no section. */
-async function render(_input: unknown, context: Context): Promise<string | undefined> {
-  const folders = gitFolders();
-  if (folders.length === 0) return undefined;
-  const env = new VfsExecutionEnv(DEFAULT_CWD);
-  for (const dir of folders) {
-    const there = await env.exists(`${dir.replace(/\/+$/, "")}/.tickets`, context).catch(() => undefined);
-    if (there?.ok && there.value) {
-      return "A repository you are working on keeps tickets in .tickets/: use ticket_list, ticket_show and ticket_write, and read its .agents/skills/tickets/SKILL.md first if it has one.";
-    }
-  }
-  return undefined;
+/** One line when the conversation's folder has a `.tickets/` folder; otherwise no section. */
+async function render(input: { env?: ExecutionEnv | undefined }, context: Context): Promise<string | undefined> {
+  const env = input.env;
+  if (env === undefined) return undefined;
+  const info = await env.fileInfo(".tickets", context).catch(() => undefined);
+  if (!info?.ok || info.value.kind !== "directory") return undefined;
+  return "A repository you are working on keeps tickets in .tickets/: use ticket_list, ticket_show and ticket_write, and read its .agents/skills/tickets/SKILL.md first if it has one.";
 }
 
 export const Tickets = defineExtension({

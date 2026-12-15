@@ -23,11 +23,12 @@ Future<void> pumpChat(
   required UiConversation conv,
   UiLive? state,
   List<UiApproval> approvals = const [],
+  FakeHost? host,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: ConversationPage(gateway: gateway, host: FakeHost()),
+        body: ConversationPage(gateway: gateway, host: host ?? FakeHost()),
       ),
     ),
   );

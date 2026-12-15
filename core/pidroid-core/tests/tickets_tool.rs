@@ -1,8 +1,9 @@
 //! The `tickets` built-in in the real runtime, over a clone of a repository that keeps tickets in `.tickets/`
 //! (`tests/fixtures/git_server.mjs`, served as `http://git.test`): the tools create, start, add a dependency, note and
 //! list tickets, `git` commits and pushes them, and the server's repository has the new ticket in tk's layout. Once the
-//! clone exists, the requests to the model carry the tickets section (a request after the first one only has what
-//! changed since the one before, so the section appears in the first request that follows the clone).
+//! user makes the clone the conversation's folder, the requests to the model carry the tickets section (a request
+//! after the first one only has what changed since the one before, so the section appears in the first request that
+//! follows the change), with no grant on the folder.
 
 mod common;
 
@@ -21,6 +22,8 @@ use test_support::ScriptedServer;
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const REMOTE: &str = "http://git.test";
 const SECTION: &str = "keeps tickets in .tickets/: use ticket_list, ticket_show and ticket_write";
+const FOLDER_LINE: &str =
+    "Working folder: /files/repos/demo. Relative paths in tools resolve here.";
 
 /// Runs one model call as a turn of its own and returns the tool's result text.
 async fn step(agent: &Agent, n: usize) -> String {
@@ -106,11 +109,15 @@ text(JSON.stringify(out));
         .push((REMOTE.into(), server.url.clone()));
     let agent = within("start", Agent::start(cfg)).await.unwrap();
     common::set_origin(&agent.grants(), REMOTE, Mode::Allow, GrantScope::Always).unwrap();
+    // Reads under /files are allowed by default; the section's check needs no grant.
     grant(&agent, Verb::Write, "/files");
-    grant(&agent, Verb::Read, "/files");
 
     let cloned = step(&agent, 0).await;
     assert!(!cloned.contains("rror"), "clone: {cloned}");
+    let conversation = agent.selected_conversation().unwrap();
+    within("folder", agent.set_conversation_folder(&conversation, repo))
+        .await
+        .unwrap();
 
     let ran = step(&agent, 1).await;
     // The result is the script's output behind a framing note; the output is one JSON line.
@@ -142,16 +149,18 @@ text(JSON.stringify(out));
     let pushed = step(&agent, 4).await;
     assert!(pushed.contains(r#"\"ok\":true"#), "push: {pushed}");
 
-    // The tickets section shows once the clone is a folder with `.tickets/`: the request that made the clone's result
-    // known to the model does not have it yet, a later one does.
+    // The tickets section shows once the conversation's folder is the clone, which has `.tickets/`: the clone's two
+    // requests (in /workspace) do not have it, the next one does, with the working folder's line.
     let bodies = request_bodies(&model);
     assert!(
-        !bodies[0].contains(SECTION),
-        "the first request has the section"
+        !bodies[..2]
+            .iter()
+            .any(|b| b.contains(SECTION) || b.contains(FOLDER_LINE)),
+        "a request before the folder changed has its sections"
     );
     assert!(
-        bodies[1..].iter().any(|b| b.contains(SECTION)),
-        "no request after the clone has the tickets section"
+        bodies[2].contains(SECTION) && bodies[2].contains(FOLDER_LINE),
+        "the first request in the clone's folder lacks the sections"
     );
 
     // A real git client sees the ticket on the server, in tk's layout.

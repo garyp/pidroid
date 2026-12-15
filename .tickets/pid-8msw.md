@@ -1,8 +1,8 @@
 ---
 id: pid-8msw
-status: open
+status: closed
 deps: [pid-c59s]
-links: []
+links: [pid-vys6, pid-xnk7, pid-rlr3, pid-zb5j]
 created: 2026-12-15T04:33:23Z
 type: bug
 priority: 2

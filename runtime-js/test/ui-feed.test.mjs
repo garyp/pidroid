@@ -521,6 +521,12 @@ test("agent_stats_from_docs_and_usage", () => {
   });
 });
 
+test("agent_reports_the_stored_folder", () => {
+  const withCwd = { "pi.agent": { ...docs["pi.agent"], cwd: "/files/repos/x" } };
+  assert.equal(shapeAgent({ docs: withCwd, entries: [] }, describe).folder, "/files/repos/x");
+  assert.equal("folder" in shapeAgent({ docs, entries: [] }, describe), false);
+});
+
 const U = (total) => ({ input: total, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total, cost: {} });
 const BIG = "x".repeat(35000);
 const tok = (m) => estimateMessageTokens(m);

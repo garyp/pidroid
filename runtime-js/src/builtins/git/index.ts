@@ -44,16 +44,6 @@ const GITHUB_REMOTE = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
 
 class Refused extends Error {}
 
-const worked = new Set<string>();
-
-/**
- * The absolute folders a `git` call has succeeded on in this runtime (a clone, a commit, a status), in the order they
- * were first used. Other built-ins use it to notice the repositories the agent is working in.
- */
-export function gitFolders(): string[] {
-  return [...worked];
-}
-
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
 }
@@ -244,7 +234,6 @@ const tool = defineTool({
           }
           throw e;
         }
-        worked.add(dir);
         const out = render(null);
         return { output: [{ type: "text", text: out.text }] };
       }
@@ -252,7 +241,6 @@ const tool = defineTool({
       const plan = pullRequest === undefined ? undefined : await planPullRequest(http, dir, fs, options);
       if (op === "push") pushesToGitHub = isGitHub(await remoteUrl(fs, dir, options));
       const result = await (git as any)[op]({ ...base, ...options });
-      worked.add(dir);
       let shown = result;
       if (plan !== undefined) {
         try {

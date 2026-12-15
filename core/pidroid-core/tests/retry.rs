@@ -329,6 +329,14 @@ async fn busy_and_nothing_to_retry() {
         }
         r => panic!("{r:?}"),
     }
+    // A folder change would reach the turn under way: refused the same way.
+    let res = within("folder busy", app.set_conversation_folder(FIRST, "/files")).await;
+    match res {
+        Err(AppError::Invalid(m)) => {
+            assert_eq!(m, "The conversation is busy. Try again when it is idle.")
+        }
+        r => panic!("{r:?}"),
+    }
     // From the Inbox: busy keeps the notice.
     host_call(
         &app,

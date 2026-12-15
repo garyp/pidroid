@@ -3025,6 +3025,18 @@ impl Agent {
         &self,
         agent: Option<&AgentChoice>,
     ) -> Result<String, AgentError> {
+        self.create_conversation_in(agent, None).await
+    }
+
+    /// [`Agent::create_conversation`] with `folder` as the conversation's working directory
+    /// (its agent `cwd`; `None`: the configured one). `folder` must have passed
+    /// [`check_folder`](crate::vfs::path::check_folder); a path that is not a folder is a
+    /// runtime `invalid: …` error.
+    pub async fn create_conversation_in(
+        &self,
+        agent: Option<&AgentChoice>,
+        folder: Option<&str>,
+    ) -> Result<String, AgentError> {
         let default = agent.is_none();
         let choice = match agent {
             Some(c) => checked(&c.provider, &c.model_id, &c.thinking_level)?,
@@ -3042,7 +3054,9 @@ impl Agent {
             }
         })?;
         self.sync_providers().await?;
-        let v = self.call("createConversation", json!([choice])).await?;
+        let v = self
+            .call("createConversation", json!([choice, folder]))
+            .await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
             _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
@@ -3127,6 +3141,17 @@ impl Agent {
             .call("configureConversation", json!([id, choice]))
             .await?;
         applied("configureConversation", v)
+    }
+
+    /// Sets listed conversation `id`'s working directory (its agent `cwd`, Pi Durable's
+    /// `configure`; from its next request). `folder` must have passed
+    /// [`check_folder`](crate::vfs::path::check_folder). Not a folder: a runtime `invalid: …`
+    /// error; an unlisted conversation: `NotFound: …`.
+    pub async fn set_conversation_folder(&self, id: &str, folder: &str) -> Result<(), AgentError> {
+        check_conversation_id(Some(id))?;
+        self.call("setConversationFolder", json!([id, folder]))
+            .await?;
+        Ok(())
     }
 
     /// The stored default new conversations start from; `None` when none is stored or the row

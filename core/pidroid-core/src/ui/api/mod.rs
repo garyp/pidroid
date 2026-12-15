@@ -416,14 +416,36 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
 /// default; its `available` is ignored), else on the stored default, and opens it; returns its
 /// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
 /// reason, Rust text): no default stored, the provider removed or without a key, or a model
-/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here).
-pub async fn new_conversation(agent: Option<UiAgentChoice>) -> Result<String, UiError> {
+/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here). `folder` is
+/// its working directory (`None`: `/workspace`); `invalid` for one that is not a folder in
+/// `/workspace`, `/files` or a shared folder.
+pub async fn new_conversation(
+    agent: Option<UiAgentChoice>,
+    folder: Option<String>,
+) -> Result<String, UiError> {
     let agent = agent.map(|a| AgentChoice {
         provider: a.provider,
         model_id: a.model_id,
         thinking_level: a.thinking_level,
     });
-    run(|app| async move { app.new_conversation(agent).await }).await
+    run(|app| async move { app.new_conversation_in(agent, folder).await }).await
+}
+
+/// Sets conversation `conversation_id`'s working directory from its next request; returns it
+/// normalized. `invalid`: a bad id, a busy conversation, a folder that is not a folder in
+/// `/workspace`, `/files` or a shared folder, `no such conversation`.
+pub async fn set_conversation_folder(
+    conversation_id: String,
+    folder: String,
+) -> Result<String, UiError> {
+    run(move |app| async move { app.set_conversation_folder(&conversation_id, &folder).await })
+        .await
+}
+
+/// The folders the Folder row offers before the shared ones: `/workspace`, then the folders
+/// directly under `/files/repos` (where the `git` tool's clones go), by name.
+pub async fn folder_choices() -> Result<Vec<String>, UiError> {
+    run(|app| async move { Ok(app.folder_choices()) }).await
 }
 
 /// pi-ai's chat models of the usable providers (built-ins in table order, then custom

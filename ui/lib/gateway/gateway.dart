@@ -28,10 +28,21 @@ abstract interface class Gateway {
   Stream<List<UiConversationMeta>> conversations();
 
   /// Creates a conversation on [agent] (a pick; not stored as the default), else on the
-  /// stored default, and opens it; returns its id. Throws [UiError] (`model_unavailable`: no
-  /// default yet, its provider removed or without a key, or pi-ai no longer lists the model;
-  /// the message is Rust's reason, and the user picks another).
-  Future<String> newConversation({UiAgentChoice? agent});
+  /// stored default, in [folder] (else `/workspace`), and opens it; returns its id. Throws
+  /// [UiError] (`model_unavailable`: no default yet, its provider removed or without a key, or
+  /// pi-ai no longer lists the model; the message is Rust's reason, and the user picks
+  /// another. `invalid`: [folder] is not a folder a conversation may have, or not a folder).
+  Future<String> newConversation({UiAgentChoice? agent, String? folder});
+
+  /// Sets conversation [id]'s folder (its working directory) from its next request; returns
+  /// it normalized. Throws [UiError] (`invalid`: the conversation is busy, or not a folder
+  /// under `/workspace`, `/files` or a `/shared` tree, or not a folder; the message is Rust's,
+  /// for the user).
+  Future<String> setConversationFolder(String id, String folder);
+
+  /// The folders offered for a conversation: `/workspace`, then the clones under
+  /// `/files/repos`. The `/shared` trees come from [Host.folders].
+  Future<List<String>> folderChoices();
 
   /// pi-ai's models of the usable providers, with their provider and thinking levels. Throws
   /// [UiError] (`not_running`).

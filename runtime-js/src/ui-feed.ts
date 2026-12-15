@@ -103,6 +103,8 @@ export type FeedAgent = {
   thinkingLevel: string;
   contextTokens?: number;
   contextWindow?: number;
+  /** The conversation's folder (`pi.agent`'s `cwd`), when one is stored. */
+  folder?: string;
 };
 export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number } | undefined;
 /** `thinking`: the streaming partial's reasoning so far ({@link joinThinking}). */
@@ -519,7 +521,9 @@ export function shapeAgent(
   view: { docs: Readonly<Record<string, unknown>>; entries: readonly EntryRecord[] },
   describe: ModelDescriber | undefined,
 ): FeedAgent | undefined {
-  const agent = view.docs["pi.agent"] as { model?: { provider?: unknown; modelId?: unknown }; thinkingLevel?: unknown } | undefined;
+  const agent = view.docs["pi.agent"] as
+    | { model?: { provider?: unknown; modelId?: unknown }; thinkingLevel?: unknown; cwd?: unknown }
+    | undefined;
   const provider = agent?.model?.provider;
   const modelId = agent?.model?.modelId;
   if (typeof provider !== "string" || typeof modelId !== "string") return undefined;
@@ -532,6 +536,7 @@ export function shapeAgent(
   };
   out.contextTokens = contextTokens(view.entries);
   if (info && Number.isFinite(info.contextWindow)) out.contextWindow = info.contextWindow;
+  if (typeof agent?.cwd === "string") out.folder = agent.cwd;
   return out;
 }
 
