@@ -1,6 +1,6 @@
 ---
 id: pid-xgy3
-status: open
+status: closed
 deps: [pid-ba05]
 links: []
 created: 2026-12-15T03:45:02Z

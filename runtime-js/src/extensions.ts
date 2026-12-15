@@ -18,7 +18,7 @@ let stamp: Extension | undefined;
 const MCP_TOOL_PREFIX = "mcp__";
 /** The installed extensions' names (not the built-ins'). */
 const installed = new Set<string>();
-/** The extensions the runtime installs while it runs (`installRuntimeExtension`): MCP servers' and `tool-search`. */
+/** The extensions the runtime installs while it runs (`installRuntimeExtension`): MCP servers'. */
 const runtimeInstalled = new Set<string>();
 
 /** Called by `boot`: the registry extensions go into, and the `stamp` extension kept last in it. */

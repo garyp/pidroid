@@ -1,8 +1,7 @@
 // The `mcp-http` built-in (plan 2e Task 6, decisions 4 and 5): one runtime extension per configured HTTP MCP server,
 // named `mcp__<server>` (pi-mcp `mcpNamespace`) with the server as its code-mode namespace and its tools `deferred`, so
-// the model loads them with Durable's `tool_search` (`@earendil-works/pi-durable/tool-search`, installed while any
-// server is listed) and scripts reach them as `tools.<name>`; and the `mcp_servers` system prompt section that lists
-// the servers (section.ts). Ported from pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools`
+// the model loads them with Durable's `tool_search` (`@earendil-works/pi-durable/tool-search`, installed at boot)
+// and scripts reach them as `tools.<name>`; and the `mcp_servers` system prompt section that lists the servers (section.ts). Ported from pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools`
 // (L281–330: the namespace, names and definitions), the `tool_call` wait (L1042–1069, `waitForServers` L503–524;
 // `DEFAULT_STARTUP_WAIT_MS` L40) and the section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.8.0's
 // `ToolNamespace` has none (`dist/harness/types.d.ts` L431–435).
@@ -18,7 +17,6 @@
 // `mcpChanged` when the configuration changes and `mcpReconnect` from Settings; `stopMcp` (in `close`) closes them. A
 // server that is down never blocks a conversation: its extension is installed with no tools until it connects.
 import { ToolTask, defineExtension, hook, section, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
 import { declareCapabilities, mcpRequest, undeclareCapabilities } from "../../approvals.ts";
 import { installRuntimeExtension, uninstallRuntimeExtension } from "../../extensions.ts";
@@ -39,8 +37,6 @@ export { MCP_RETRY_GAP_MS, MCP_WAIT_MS } from "./wait.ts";
 const MAX_INSTRUCTIONS_BYTES = 8 * 1024;
 /** The tools that reach MCP tools: they wait for servers that are not connected (upstream `reachesTools`). */
 const REACHING_TOOLS = new Set(["tool_search", "codemode"]);
-/** Durable's `createToolSearchExtension()` name. */
-const TOOL_SEARCH_EXT = "tool-search";
 
 type Server = {
   entry: McpServerEntry;
@@ -68,7 +64,6 @@ type Server = {
 const servers = new Map<string, Server>();
 /** Every MCP tool name given, to its owner (`<server>\0<tool>`), across servers (`assignToolNames`). */
 const taken = new Map<string, string>();
-let toolSearchInstalled = false;
 /** Bumped by `startMcp` and `stopMcp`: work of an older run does nothing. */
 let generation = 0;
 let running = false;
@@ -224,17 +219,6 @@ function remove(s: Server): void {
   void s.connection.close().catch(() => {});
 }
 
-/** `tool_search` is installed while any server is listed. */
-function syncToolSearch(): void {
-  if (servers.size > 0 && !toolSearchInstalled) {
-    installRuntimeExtension(createToolSearchExtension());
-    toolSearchInstalled = true;
-  } else if (servers.size === 0 && toolSearchInstalled) {
-    uninstallRuntimeExtension(TOOL_SEARCH_EXT);
-    toolSearchInstalled = false;
-  }
-}
-
 /** Applies the configuration `entries`: removed or changed servers go, new ones are added. */
 function apply(entries: readonly McpServerEntry[], gen: number): void {
   const wanted = new Map(entries.map(e => [e.name, e]));
@@ -243,7 +227,6 @@ function apply(entries: readonly McpServerEntry[], gen: number): void {
     if (e === undefined || JSON.stringify(e) !== s.key) remove(s);
   }
   for (const e of entries) if (!servers.has(e.name)) add(e, gen);
-  syncToolSearch();
 }
 
 /** Reads Rust's configuration and applies it, after any read in progress. */
@@ -281,7 +264,6 @@ export async function mcpReconnect(name: string): Promise<void> {
   if (s.connection.state === "connected") {
     remove(s);
     add(s.entry, generation);
-    syncToolSearch();
   } else {
     void attempt(s);
   }
@@ -300,11 +282,6 @@ export async function stopMcp(): Promise<void> {
       servers.delete(s.entry.name);
       forgetTools(s);
     }
-  }
-  try {
-    syncToolSearch();
-  } catch {
-    toolSearchInstalled = false;
   }
   taken.clear();
   await Promise.race([

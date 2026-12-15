@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{script, test_config, tool_calls_sse, tool_results, within};
+use common::{script, test_config, tool_call_sse, tool_calls_sse, tool_results, within};
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -245,5 +245,31 @@ async fn git_to_github_com_signs_in_with_the_saved_token_and_reads_without_one()
     for a in &after[signed.len()..] {
         assert_eq!(a, &None, "no token saved, so no authorization is sent");
     }
+    within("close", agent.close()).await.unwrap();
+}
+
+/// With no MCP server configured, `tool_search` is still among the tools (the built-in `git` is deferred), and a
+/// search for `isomorphic-git` loads `git`.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_search_loads_git_with_no_mcp_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![
+            script(&tool_call_sse(
+                "tool_search",
+                &json!({"query": "isomorphic-git"}),
+            )),
+            script(HELLO),
+        ],
+    )])
+    .await;
+    let agent = within("start", Agent::start(test_config(dir.path(), &model.origin())))
+        .await
+        .unwrap();
+    let extensions = within("extensions", agent.debug_extensions()).await.unwrap();
+    assert!(extensions.contains_key("tool-search"), "{extensions:?}");
+    let found = step(&agent, 0).await;
+    assert!(found.contains("- git:"), "{found}");
     within("close", agent.close()).await.unwrap();
 }
