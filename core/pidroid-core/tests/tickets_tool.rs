@@ -1,7 +1,8 @@
 //! The `tickets` built-in in the real runtime, over a clone of a repository that keeps tickets in `.tickets/`
-//! (`tests/fixtures/git_server.mjs`, served as `http://git.test`): the tools create, start, link, note and list
-//! tickets, `git` commits and pushes them, and the server's repository has the new ticket in tk's layout. Once
-//! the clone exists, the model's system prompt carries the tickets section.
+//! (`tests/fixtures/git_server.mjs`, served as `http://git.test`): the tools create, start, add a dependency, note and
+//! list tickets, `git` commits and pushes them, and the server's repository has the new ticket in tk's layout. Once the
+//! clone exists, the requests to the model carry the tickets section (a request after the first one only has what
+//! changed since the one before, so the section appears in the first request that follows the clone).
 
 mod common;
 

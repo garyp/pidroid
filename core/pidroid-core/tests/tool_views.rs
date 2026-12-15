@@ -225,8 +225,8 @@ async fn blocked_row_carries_stamp() {
 
 /// Every extension the runtime installs (debug tools included) is in the booted registry (`Derived::builtins`, from
 /// the build's own `describeDerived`), with the same tools, so an installed extension can take neither its name nor
-/// its tools. `tool-search` is installed at boot (the built-in `git` is deferred); the servers' own `mcp__<server>` extensions are reserved by their prefix
-/// instead (`ext/manifest.rs` `mcp_reserved`).
+/// its tools. `tool-search` is installed at boot (the built-in `git` is deferred); the servers' own `mcp__<server>`
+/// extensions are reserved by their prefix instead (`ext/manifest.rs` `mcp_reserved`).
 #[tokio::test]
 async fn registry_names_are_reserved_against_the_booted_registry() {
     let dir = tempfile::tempdir().unwrap();

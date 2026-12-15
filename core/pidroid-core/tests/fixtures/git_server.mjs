@@ -1,6 +1,7 @@
-// A loopback git smart-HTTP server for the Rust `git_tool` and `tickets_tool` tests: the Node fixture of the runtime tests, with a
-// repository `demo` of 300 files in 15 folders and two tickets in `.tickets/`. Prints `{"url": ...}` on stdout when it is listening and exits when
-// stdin closes. A line `requests` on stdin is answered with one JSON line: the headers of every request so far.
+// A loopback git smart-HTTP server for the Rust `git_tool` and `tickets_tool` tests: the Node fixture of the runtime
+// tests, with a repository `demo` of 300 files in 15 folders and two tickets in `.tickets/`. Prints `{"url": ...}` on
+// stdout when it is listening and exits when stdin closes. A line `requests` on stdin is answered with one JSON line:
+// the headers of every request so far.
 import fs from "node:fs";
 import path from "node:path";
 import { startGitServer } from "../../../../runtime-js/test/fixtures/git-server.mjs";

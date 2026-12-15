@@ -194,14 +194,19 @@ test("list_shows_every_status_in_id_order_with_deps_and_filters", async () => {
 });
 
 test("ready_and_blocked_split_active_tickets_by_priority_then_id", async () => {
-  const { store } = await setup([
+  const { fsx, store } = await setup([
     { id: "dem-3wh0", title: "Root", priority: 1 },
     { id: "dem-olh8", title: "Child B", priority: 2 },
     { id: "dem-48w2", title: "Leaf C", priority: 3 },
-    { id: "dem-0010", title: "Ten", priority: 10 },
-    { id: "dem-0009", title: "Nine", priority: 9 },
+    { id: "dem-0010", title: "Ten", priority: 1 },
+    { id: "dem-0009", title: "Nine", priority: 1 },
     { id: "dem-done", title: "Done one" },
   ]);
+  // tk does not limit the priority, and its listings compare the values as numbers; create refuses these, so write them by hand.
+  for (const [id, p] of [["dem-0010", 10], ["dem-0009", 9]]) {
+    const path = `/work/demo/.tickets/${id}.md`;
+    fsx.data.set(path, fsx.data.get(path).replace("priority: 1\n", `priority: ${p}\n`));
+  }
   await cmd.dep(store, "3wh0", "olh8");
   await cmd.dep(store, "3wh0", "48w2");
   await cmd.setStatus(store, "olh8", "closed");
@@ -416,4 +421,80 @@ test("set_fields_keeps_every_line_it_does_not_change", async () => {
   const store = new TicketStore(fsx, "/work/demo");
   await cmd.setFields(store, "aaaa", { assignee: "new", priority: 3 });
   assert.equal(file(fsx, "dem-aaaa"), "---\r\nid: dem-aaaa\r\nstatus: open\r\npriority: 3\r\nzzz: extra\r\nassignee: new\r\n---\r\n# T\r\n\r\ntext\r\n");
+});
+
+// Validation shared by create and setFields
+const BODY_FIELDS = ["description", "design", "acceptance"];
+const BAD_BODIES = ["ok\n## Steps\nmore", "ok\n---\nmore", "ok\r\n---\r\nmore", "## Top"];
+
+test("create_refuses_body_lines_that_tk_reads_as_structure_and_writes_nothing", async () => {
+  const { fsx, store } = await setup();
+  for (const field of BODY_FIELDS) {
+    for (const body of BAD_BODIES) {
+      await assert.rejects(cmd.create(store, { title: "x", [field]: body }), new RegExp(`${field} must not have.*### `), `${field} ${JSON.stringify(body)}`);
+    }
+    await cmd.create(store, { title: "x", [field]: "### Fine\nand ---- and #### too\n--- not alone: x ---" });
+  }
+  assert.equal(fsx.data.size, 3);
+});
+
+test("set_refuses_body_lines_that_tk_reads_as_structure_and_changes_nothing", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T", description: "D", design: "G", acceptance: "A" }]);
+  const before = file(fsx, "dem-aaaa");
+  for (const field of BODY_FIELDS) {
+    for (const body of BAD_BODIES) {
+      await assert.rejects(cmd.setFields(store, "aaaa", { [field]: body }), new RegExp(`${field} must not have`), field);
+    }
+  }
+  assert.equal(file(fsx, "dem-aaaa"), before);
+  await cmd.setFields(store, "aaaa", { description: "### Steps\ntext" });
+  assert.match(file(fsx, "dem-aaaa"), /### Steps/);
+});
+
+test("create_and_set_refuse_newlines_in_single_line_fields", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T" }]);
+  const before = [...fsx.data.entries()];
+  for (const field of ["title", "type", "assignee", "externalRef", "parent"]) {
+    await assert.rejects(cmd.create(store, { [field]: "a\nid: x" }), /single line|not found/, field);
+    await assert.rejects(cmd.create(store, { [field]: "a\r\nid: x" }), /single line|not found/, field);
+  }
+  await assert.rejects(cmd.create(store, { type: "a\nid: x" }), /type must be a single line/);
+  await assert.rejects(cmd.create(store, { assignee: "a\nid: x" }), /assignee must be a single line/);
+  await assert.rejects(cmd.setFields(store, "aaaa", { type: "a\nid: x" }), /type must be a single line/);
+  assert.deepEqual([...fsx.data.entries()], before);
+});
+
+test("priority_is_an_integer_from_0_to_4_in_create_and_set", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T" }]);
+  const before = file(fsx, "dem-aaaa");
+  for (const bad of [{}, [1], 5, -1, 1.5, "7", "x", "1\nid: x", NaN, null]) {
+    await assert.rejects(cmd.create(store, { priority: bad }), /priority must be an integer from 0 to 4/, String(bad));
+    await assert.rejects(cmd.setFields(store, "aaaa", { priority: bad }), /priority must be|cannot be empty/, String(bad));
+  }
+  assert.equal(file(fsx, "dem-aaaa"), before);
+  const id = await cmd.create(store, { priority: "4" });
+  assert.match(file(fsx, id), /\npriority: 4\n/);
+  await cmd.create(store, { priority: 0 });
+});
+
+test("tags_are_a_list_of_strings_or_comma_text_without_brackets_commas_or_newlines", async () => {
+  const { fsx, store } = await setup([{ id: "dem-aaaa", title: "T" }]);
+  const before = file(fsx, "dem-aaaa");
+  for (const bad of [{}, 3, [1], ["a,b"], ["a]"], ["a\nb"], "a[b", "a\nb", ["a", ["b"]]]) {
+    await assert.rejects(cmd.create(store, { tags: bad }), /tags? /, JSON.stringify(bad));
+    await assert.rejects(cmd.setFields(store, "aaaa", { tags: bad }), /tags? /, JSON.stringify(bad));
+  }
+  assert.equal(file(fsx, "dem-aaaa"), before);
+  const id = await cmd.create(store, { tags: "a,b" });
+  assert.match(file(fsx, id), /\ntags: \[a, b\]\n/);
+});
+
+test("a_prefix_with_odd_characters_is_refused_and_no_ticket_file_changes", async () => {
+  const { fsx, store } = await setup([{ id: "x", title: "Existing" }, { id: "dem-aaaa", title: "T" }]);
+  const before = [...fsx.data.entries()];
+  for (const prefix of ["x\ny", "a/b", "a.b", "..", "", "a b", "-a"]) {
+    await assert.rejects(cmd.create(store, { prefix, title: "n" }), /prefix must use only/, JSON.stringify(prefix));
+  }
+  assert.deepEqual([...fsx.data.entries()], before);
+  assert.match(await cmd.create(store, { prefix: "my-app_1" }), /^my-app_1-[0-9a-z]{4}$/);
 });

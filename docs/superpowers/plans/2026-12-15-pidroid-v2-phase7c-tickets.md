@@ -25,7 +25,7 @@ below refer to it.
 - Parity with tk v0.3.2 on files and listing output, except the deliberate differences in the decisions doc
   (`docs/superpowers/decisions/2026-12-15-phase7c-decisions.md`): sorted order wherever tk uses awk hash or shell
   glob order (byte order of ids), correct `dep cycle` (no false cycles), titles containing `|` kept whole, a
-  `dep`/`link` that would make a dependency cycle refused, id collisions retried.
+  `dep` that would make a dependency cycle refused (links are not dependency edges), id collisions retried.
 - Tickets live in `<dir>/.tickets/`, `dir` being the repo folder (as `TICKETS_DIR` defaults to `<repo>/.tickets`).
 - Id prefix: the prefix shared by every existing ticket id in the folder; with none, or mixed, tk's rule (reference
   §2) on the basename of `dir`. `ticket_write` `create` takes an optional `prefix`.
@@ -44,7 +44,7 @@ below refer to it.
    no trailing newline. Reading never throws; writing keeps every line it doesn't change. Test in Task 2.
 2. A partial id that matches two tickets, or none: the same errors as tk (reference §2). Test in Task 2.
 3. A dangling dep (a dep id with no ticket): blocks, as in tk; `ticket_show` lists it under Blockers. Test in Task 3.
-4. A `dep` or `link` that would close a cycle: refused with the cycle named, nothing written. Test in Task 3.
+4. A `dep` that would close a cycle (links are not dependency edges): refused with the cycle named, nothing written. Test in Task 3.
 5. `dir` with no `.tickets/`: list/show say so plainly; `create` makes the folder. Test in Task 4.
 
 ---
@@ -100,7 +100,7 @@ is absent with no server (`rg -n 'tool_search' core/pidroid-core/tests runtime-j
   layout).
 - Listings returning both rows (objects) and tk's text: `list(filters)`, `ready(filters)`, `blocked(filters)`,
   `closed({limit, ...filters})`, `show(id)` (with §3's computed sections), `depTree(id, {full})`, `depCycles()`.
-- `dep` and `link` refuse a change that would make a dependency cycle (`Error: ... would make a dependency cycle:
+- `dep` refuses a change that would make a dependency cycle (`Error: ... would make a dependency cycle:
   a -> b -> a`) and write nothing.
 
 - [ ] **Step 1:** Unit tests per command and listing from the reference's examples, plus Review Focus 3 and 4.

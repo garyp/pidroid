@@ -1,10 +1,11 @@
-// The `mcp-http` built-in (plan 2e Task 6, decisions 4 and 5): one runtime extension per configured HTTP MCP server,
-// named `mcp__<server>` (pi-mcp `mcpNamespace`) with the server as its code-mode namespace and its tools `deferred`, so
-// the model loads them with Durable's `tool_search` (`@earendil-works/pi-durable/tool-search`, installed at boot)
-// and scripts reach them as `tools.<name>`; and the `mcp_servers` system prompt section that lists the servers (section.ts). Ported from pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools`
-// (L281–330: the namespace, names and definitions), the `tool_call` wait (L1042–1069, `waitForServers` L503–524;
-// `DEFAULT_STARTUP_WAIT_MS` L40) and the section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.8.0's
-// `ToolNamespace` has none (`dist/harness/types.d.ts` L431–435).
+// The `mcp-http` built-in: one runtime extension per configured HTTP MCP server, named `mcp__<server>` (pi-mcp
+// `mcpNamespace`) with the server as its code-mode namespace and its tools `deferred`, so the model loads them with
+// Durable's `tool_search` (`@earendil-works/pi-durable/tool-search`, installed at boot) and scripts reach them as
+// `tools.<name>`; and the `mcp_servers` system prompt section that lists the servers (section.ts). Ported from
+// pi-coding-agent 1.8.0 `dist/extensions/mcp/index.js`: `registerTools` (L281–330: the namespace, names and
+// definitions), the `tool_call` wait (L1042–1069, `waitForServers` L503–524; `DEFAULT_STARTUP_WAIT_MS` L40) and the
+// section (L1031–1040). Upstream's namespace `aliases` is left out: Durable 1.8.0's `ToolNamespace` has none
+// (`dist/harness/types.d.ts` L431–435).
 //
 // Rust owns the configuration and every check (plan 2e Tasks 3 and 4): `mcp_config` lists the servers that are on and
 // not waiting for a token or a sign-in, with the token's placeholder in their headers (and `auth: "oauth"` for a server

@@ -211,3 +211,18 @@ async function gitOp(op, dir) {
   const res = await git.execute({ op, dir, args: op === "init" ? { defaultBranch: "main" } : {} }, { env, details: async () => {} }, m.BACKGROUND_CONTEXT);
   return { text: res.output.map(o => o.text).join(""), isError: res.isError === true };
 }
+
+test("write_refuses_a_priority_or_tags_of_the_wrong_type_before_writing", async () => {
+  const dir = "/files/typed";
+  const a = await create(dir, "Alpha");
+  for (const extra of [{ priority: { n: 1 } }, { priority: [2] }, { priority: true }, { priority: 9 }, { tags: { a: 1 } }, { tags: [1] }, { tags: 5 }]) {
+    const r = await write(dir, "create", { title: "Bad", ...extra });
+    assert.ok(r.isError, JSON.stringify(extra));
+    assert.match(r.text, /priority must be|tags must be/);
+    assert.ok((await write(dir, "set", { id: a, ...extra })).isError, JSON.stringify(extra));
+  }
+  assert.equal(fs.readdirSync(real("files/typed/.tickets")).length, 1);
+  const r = await write(dir, "create", { title: "Bad", description: "x\n## Steps" });
+  assert.ok(r.isError);
+  assert.match(r.text, /description must not have/);
+});

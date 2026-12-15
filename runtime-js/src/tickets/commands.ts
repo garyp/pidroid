@@ -11,7 +11,9 @@ import {
 import { resolve, TicketError } from "./ids.ts";
 import { blockedText, closedText, cyclesText, listText, readyText, showRow, treeText } from "./render.ts";
 import type { TicketStore } from "./store.ts";
+import { blockText, checkPrefix, priorityText, single, tagsText } from "./validate.ts";
 
+const PLAIN_ID = /^[A-Za-z0-9_-]+$/;
 const STATUSES = ["open", "in_progress", "closed"];
 
 export type CreateOptions = {
@@ -19,9 +21,9 @@ export type CreateOptions = {
   description?: string;
   design?: string;
   acceptance?: string;
-  /** Default `2`. Not validated. */
+  /** An integer 0 to 4; default `2`. */
   priority?: number | string;
-  /** Default `task`. Not validated. */
+  /** Default `task`. */
   type?: string;
   assignee?: string;
   externalRef?: string;
@@ -37,14 +39,30 @@ export type CreateOptions = {
   now?: Date;
 };
 
-/** `create`: writes the ticket and returns its id. */
+/** `create`: writes the ticket and returns its id. Every value is checked first (`validate.ts`); nothing is written on an error. */
 export async function create(store: TicketStore, o: CreateOptions = {}): Promise<string> {
-  const parent = o.parent ? (await store.get(o.parent)).name : undefined;
+  const text = (field: string, v: string | undefined): string | undefined => (v === undefined ? undefined : single(field, v));
+  const title = text("title", o.title);
+  const type = text("type", o.type);
+  const assignee = text("assignee", o.assignee);
+  const externalRef = text("externalRef", o.externalRef);
+  const priority = o.priority === undefined ? undefined : priorityText(o.priority);
+  if (o.tags !== undefined) tagsText(o.tags);
+  const description = o.description === undefined ? undefined : blockText("description", o.description);
+  const design = o.design === undefined ? undefined : blockText("design", o.design);
+  const acceptance = o.acceptance === undefined ? undefined : blockText("acceptance", o.acceptance);
+  const prefix = o.prefix === undefined ? undefined : checkPrefix(o.prefix);
+  const parent = o.parent ? (await store.get(single("parent", o.parent))).name : undefined;
   let id = o.id;
-  if (id === undefined) id = await store.newId(o.prefix);
+  if (id === undefined) id = await store.newId(prefix);
+  else if (!PLAIN_ID.test(id)) throw new TicketError(`Error: invalid ticket id '${id}': use letters, digits, '-' and '_'`);
   else if ((await store.names()).includes(id)) throw new TicketError(`Error: ticket '${id}' already exists`);
-  const text = newTicket({ ...o, id, parent, now: o.now ?? new Date() });
-  await store.save(parseTicket(text, undefined));
+  const t = newTicket({
+    id, title, type, priority, assignee, externalRef, parent, tags: o.tags, description, design, acceptance,
+    now: o.now ?? new Date(),
+  });
+  // Saved under `id`, the name this function checked, whatever the text says.
+  await store.save(parseTicket(t, id));
   return id;
 }
 
@@ -147,14 +165,10 @@ export type FieldChanges = {
 /** Changes the fields in tk's `create` layout and returns `Updated <id>`. The notes and any other content stay. */
 export async function setFields(store: TicketStore, query: string, c: FieldChanges): Promise<string> {
   let t = await store.get(query);
-  const single = (field: string, v: string): string => {
-    if (v.includes("\n")) throw new TicketError(`Error: ${field} must be a single line`);
-    return v;
-  };
   const required = (field: string, v: string | number | undefined): string | undefined => {
     if (v === undefined) return undefined;
     if (String(v) === "") throw new TicketError(`Error: ${field} cannot be empty`);
-    return single(field, String(v));
+    return field === "priority" ? priorityText(v) : single(field, v);
   };
   const title = c.title === undefined ? undefined : single("title", c.title || "Untitled");
   const type = required("type", c.type);
@@ -163,40 +177,31 @@ export async function setFields(store: TicketStore, query: string, c: FieldChang
   const keyed: [string, string | null | undefined][] = [
     ["type", type],
     ["priority", priority],
-    ["assignee", optional("assignee", c.assignee, single)],
-    ["external-ref", optional("externalRef", c.externalRef, single)],
-    ["parent", c.parent ? (await store.get(c.parent)).name! : c.parent === undefined ? undefined : null],
-    ["tags", optional("tags", tagsText(c.tags), single)],
+    ["assignee", optional("assignee", c.assignee)],
+    ["external-ref", optional("externalRef", c.externalRef)],
+    ["parent", c.parent ? (await store.get(single("parent", c.parent))).name! : c.parent === undefined ? undefined : null],
+    ["tags", c.tags === undefined ? undefined : c.tags === null || c.tags === "" || (Array.isArray(c.tags) && c.tags.length === 0) ? null : tagsText(c.tags)],
   ];
   if (title !== undefined) t = putTitle(t, title);
   for (const [key, v] of keyed) {
     if (v === undefined) continue;
     t = v === null ? removeField(t, key) : putField(t, key, key === "tags" ? `[${v}]` : v);
   }
-  if (c.description !== undefined) t = putBlock(t, null, blockText(c.description));
-  if (c.design !== undefined) t = putBlock(t, "Design", blockText(c.design));
-  if (c.acceptance !== undefined) t = putBlock(t, "Acceptance Criteria", blockText(c.acceptance));
+  if (c.description !== undefined) t = putBlock(t, null, block("description", c.description));
+  if (c.design !== undefined) t = putBlock(t, "Design", block("design", c.design));
+  if (c.acceptance !== undefined) t = putBlock(t, "Acceptance Criteria", block("acceptance", c.acceptance));
   await store.save(t);
   return `Updated ${t.name}`;
 }
 
 /** undefined stays, `null` and the empty string become null (remove), anything else is the value. */
-function optional(
-  field: string,
-  v: string | null | undefined,
-  single: (field: string, v: string) => string,
-): string | null | undefined {
+function optional(field: string, v: string | null | undefined): string | null | undefined {
   if (v === undefined) return undefined;
   return v === null || v === "" ? null : single(field, v);
 }
 
-/** The text between the brackets of `tags:`: a list is joined, tk's raw text gets a space after each comma. */
-function tagsText(tags: string | readonly string[] | null | undefined): string | null | undefined {
-  if (typeof tags === "string") return tags.replaceAll(",", ", ");
-  return tags ? tags.join(", ") : tags;
-}
-
-const blockText = (v: string | null): string | null => (v === null || v === "" ? null : v);
+/** Checked block text; `null` and the empty string become null (remove). */
+const block = (field: string, v: string | null): string | null => (v === null || v === "" ? null : blockText(field, v));
 
 export type Filters = { status?: string; assignee?: string; tag?: string };
 

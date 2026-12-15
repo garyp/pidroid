@@ -239,11 +239,22 @@ const writeTool = defineTool({
         return v;
       };
       const id = () => need(input.id, "id");
+      const priority = input.priority;
+      if (priority !== undefined && typeof priority !== "number" && typeof priority !== "string") {
+        throw new TicketError("Error: priority must be an integer from 0 to 4");
+      }
+      const tags = input.tags;
+      if (
+        tags !== undefined && tags !== null && typeof tags !== "string" &&
+        !(Array.isArray(tags) && tags.every(t => typeof t === "string"))
+      ) {
+        throw new TicketError("Error: tags must be a list of strings or comma-separated text");
+      }
       const fields = {
         title: input.title,
         type: input.type,
-        priority: input.priority as number | string | undefined,
-        tags: input.tags as string | readonly string[] | null | undefined,
+        priority,
+        tags: tags as string | readonly string[] | null | undefined,
         parent: input.parent,
         assignee: input.assignee,
         externalRef: input.externalRef,
