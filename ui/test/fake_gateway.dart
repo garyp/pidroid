@@ -157,8 +157,8 @@ class FakeGateway implements Gateway {
   }
 
   @override
-  Future<void> setConversationFolder(String id, String folder) =>
-      _call('setConversationFolder($id, $folder)', null);
+  Future<String> setConversationFolder(String id, String folder) =>
+      _call('setConversationFolder($id, $folder)', folder);
 
   List<String> nextFolderChoices = ['/workspace'];
 

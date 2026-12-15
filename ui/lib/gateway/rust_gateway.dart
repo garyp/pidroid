@@ -29,7 +29,7 @@ class RustGateway implements Gateway {
       api.newConversation(agent: agent, folder: folder);
 
   @override
-  Future<void> setConversationFolder(String id, String folder) =>
+  Future<String> setConversationFolder(String id, String folder) =>
       api.setConversationFolder(conversationId: id, folder: folder);
 
   @override

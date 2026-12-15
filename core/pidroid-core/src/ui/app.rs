@@ -544,14 +544,16 @@ impl App {
     }
 
     /// `/workspace`, then the directories directly under `/files/repos`, by name (no symlinks;
-    /// names [`check_folder`] refuses are left out).
+    /// hidden names and names [`check_folder`] refuses are left out). Only `/workspace` when
+    /// `/files/repos` can't be read.
     pub fn folder_choices(&self) -> Vec<String> {
-        let mut repos: Vec<String> = std::fs::read_dir(self.data_dir().join("vfs/files/repos"))
+        let mut repos: Vec<String> = std::fs::read_dir(self.vfs_root().join("files/repos"))
             .into_iter()
             .flatten()
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.'))
             .filter_map(|name| check_folder(&format!("/files/repos/{name}")).ok())
             .filter(|p| p.matches('/').count() == 3)
             .collect();
@@ -561,17 +563,23 @@ impl App {
             .collect()
     }
 
-    /// Sets conversation `id`'s folder (its working directory) from its next request.
-    /// [`AppError::Invalid`]: a malformed id, a folder [`check_folder`] refuses or one that is
+    /// Sets conversation `id`'s folder (its working directory) from its next request, and
+    /// returns it normalized. [`AppError::Invalid`]: a malformed id, a busy conversation (a
+    /// change would reach the turn under way), a folder [`check_folder`] refuses or one that is
     /// not a folder, `no such conversation` for an unlisted one.
-    pub async fn set_conversation_folder(&self, id: &str, folder: &str) -> Result<(), AppError> {
+    pub async fn set_conversation_folder(&self, id: &str, folder: &str) -> Result<String, AppError> {
         check_conversation_id(id)?;
         let folder = check_folder(folder).map_err(AppError::Invalid)?;
         let slot = self.slot().await;
-        self.running(&slot)?
-            .set_conversation_folder(id, &folder)
-            .await
-            .map_err(|e| not_a_folder(e, &folder, not_found))
+        match self.running(&slot)?.set_conversation_folder(id, &folder).await {
+            Ok(()) => Ok(folder),
+            Err(AgentError::Runtime(RuntimeError::Js(m)))
+                if js_message(&m).starts_with("Busy:") =>
+            {
+                Err(AppError::Invalid(BUSY.into()))
+            }
+            Err(e) => Err(not_a_folder(e, &folder, not_found)),
+        }
     }
 
     /// The stored default new conversations start from (Settings; owner answer A1), and whether
@@ -999,7 +1007,7 @@ impl App {
             Err(AgentError::Runtime(RuntimeError::Js(m)))
                 if js_message(&m).starts_with("Busy:") =>
             {
-                Err(AppError::Invalid(RETRY_BUSY.into()))
+                Err(AppError::Invalid(BUSY.into()))
             }
             Err(AgentError::Runtime(RuntimeError::Js(m)))
                 if js_message(&m).starts_with(NOTHING_TO_RETRY) =>
@@ -1029,7 +1037,7 @@ impl App {
                 })?
         };
         let res = match self.retry_conversation(&conversation).await {
-            Err(AppError::Invalid(m)) if m == RETRY_BUSY => return Err(AppError::Invalid(m)),
+            Err(AppError::Invalid(m)) if m == BUSY => return Err(AppError::Invalid(m)),
             res @ Err(AppError::NotRunning(_) | AppError::ModelUnavailable { .. }) => return res,
             Err(AppError::Invalid(m)) if m == NOTHING_TO_RETRY => Ok(()),
             res => res,
@@ -1144,8 +1152,8 @@ async fn open_on_device(agent: &crate::agent::Agent, req: &Request) -> Result<()
     })
 }
 
-/// [`App::retry_conversation`] on a busy conversation.
-const RETRY_BUSY: &str = "The conversation is busy. Try again when it is idle.";
+/// [`App::retry_conversation`] and [`App::set_conversation_folder`] on a busy conversation.
+const BUSY: &str = "The conversation is busy. Try again when it is idle.";
 /// [`App::retry_conversation`] on a conversation without a failed run.
 const NOTHING_TO_RETRY: &str = "Nothing to retry";
 

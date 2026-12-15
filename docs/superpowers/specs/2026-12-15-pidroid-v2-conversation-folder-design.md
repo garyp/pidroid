@@ -1,6 +1,6 @@
 # PiDroid v2: a conversation's folder
 
-Status: design, 2026-12-15, builder-checked. Owner requests and answers are dated in place. Tickets: `pid-8msw`,
+Status: built, 2026-12-15, builder-checked. Owner requests and answers are dated in place. Tickets: `pid-8msw`,
 `pid-rlr3`.
 
 ## Why
@@ -70,21 +70,26 @@ Owner direction:
   section's line, which is the right outcome; no Rust change is needed.
 - A folder that goes away later (deleted, or its `/shared` tree forgotten) is left as it is: the conversation's tools
   report the missing path as they would any other, sections that read it show nothing, and the Folder row shows it
-  struck through with "missing". The user picks another. No silent fallback to `/workspace`. Decision D6.
+  struck through with "missing" (not built yet: `pid-zb5j`). The user picks another. No silent fallback to
+  `/workspace`. Decision D6.
 
 ### Setting it
 
-- **New conversation:** the model picker sheet that starts a conversation (`ui/lib/conversation/model_picker.dart`)
-  gets a **Folder** row, showing `/workspace` by default. Tapping it lists the choices: `/workspace`, the folders
+- **New conversation:** it starts in `/workspace`, and the user picks its folder from the **Folder** row of the
+  chat's model sheet (`ui/lib/conversation/model_picker.dart`) before the first send. A new conversation normally
+  opens on the stored default with no sheet, so the row is not in the required picker shown when no model is usable.
+  The row shows `/workspace` by default. Tapping it lists the choices: `/workspace`, the folders
   directly under `/files/repos/` (where the git tool's clones go), the `/shared` trees, and "Other folder…" (a path
   typed under `/workspace` or `/files`, checked by Rust when the user confirms; an invalid one keeps the sheet open
   with Rust's message). The `/shared` trees come from the host's existing `folders()` (`ui/lib/host.dart`, the list
   Settings → Folders shows). Decision D1.
 - **An existing conversation:** the same row in the chat's model sheet (opened from the stats line) changes it with
-  `configure({cwd})`. It applies from the next request; a turn under way keeps its folder (Pi Durable).
+  `configure({cwd})`, from the next request. Pi Durable reads the `cwd` again for each request and each tool call, so
+  a change while a run works would reach the turn under way: it is refused while the conversation is busy (`The
+  conversation is busy. Try again when it is idle.`).
 - Rust API: `new_conversation(agent, folder: Option<String>)` and `set_conversation_folder(conversation_id, folder)`,
   next to `configure_conversation`. The runtime's `createConversation` takes the folder; a new op calls
-  `configure({cwd})`. The conversation's folder is reported with its agent (`UiAgentChoice` gains `folder`), so the
+  `configure({cwd})`. The conversation's folder is reported with its agent (`UiChatAgent` gains `folder`), so the
   chat can show it. It is the stored value: the UI shows a change at once, though a turn already under way finishes
   in the old folder.
 - **Shown in the chat:** the stats line shows the folder's last segment when it is not `/workspace`
@@ -92,7 +97,8 @@ Owner direction:
 
 ### Sections
 
-- **`cwd`** (new, PiDroid's own built-in prompt): one line, `Working folder: <cwd>. Relative paths resolve here.`,
+- **`working_folder`** (new built-in `working-folder`): one line,
+  `Working folder: <cwd>. Relative paths in tools resolve here.`,
   shown only when the folder is not `/workspace` (the existing prompt already describes `/workspace`). Decision D3.
 - **`tickets`:** shows its line when `<input.env.cwd>/.tickets` is a directory, read through `input.env`. No other
   state. `gitFolders()` and its set are removed from the git built-in.

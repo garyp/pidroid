@@ -65,10 +65,10 @@ Future<String> newConversation({UiAgentChoice? agent, String? folder}) =>
       folder: folder,
     );
 
-/// Sets conversation `conversation_id`'s working directory from its next request. `invalid`:
-/// a bad id, a folder that is not a folder in `/workspace`, `/files` or a shared folder, `no
-/// such conversation`.
-Future<void> setConversationFolder({
+/// Sets conversation `conversation_id`'s working directory from its next request; returns it
+/// normalized. `invalid`: a bad id, a busy conversation, a folder that is not a folder in
+/// `/workspace`, `/files` or a shared folder, `no such conversation`.
+Future<String> setConversationFolder({
   required String conversationId,
   required String folder,
 }) => RustLib.instance.api.crateUiApiSetConversationFolder(

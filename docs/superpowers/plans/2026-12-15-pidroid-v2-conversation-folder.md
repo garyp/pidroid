@@ -123,7 +123,7 @@ The UI picks the folder in the model sheet and shows it in the stats line.
 
 - [ ] `pid-8msw`, `pid-rlr3` closed in the last commit; the design's status line notes it is built.
 - [ ] Phase-end checks scaled to the change: full `npm test`; Rust targets touched; Flutter tests; one emulator run
-  of the journeys that create conversations or use the model sheet (`UI_ONLY=set_key_boots,new_conversation_isolated,model_picker_reaches_model,attachments_pick_and_send`)
+  of the journeys that create conversations or use the model sheet (`UI_ONLY=set_key_boots,approval_inline_allow_once,render_ui_inline_and_pin,home_action_starts_turn,new_conversation_isolated,model_picker_reaches_model,attachments_pick_and_send`)
   since `newConversation`'s signature changed. No new journey: the Rust test covers the section end to end, and
   widget tests cover the row (ruling: lean on-device tests, owner 2026-12-04 cadence).
 - [ ] Final review of the branch on the most capable model; fix wave; PR when the owner asks.

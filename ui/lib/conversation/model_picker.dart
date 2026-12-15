@@ -409,8 +409,9 @@ class _ModelSheet extends StatefulWidget {
   /// The conversation's folder; with [setFolder], the sheet shows the Folder row.
   final String? folder;
 
-  /// Sets the conversation's folder; throws [UiError] when Rust refuses it.
-  final Future<void> Function(String folder)? setFolder;
+  /// Sets the conversation's folder and returns it normalized; throws [UiError] when Rust
+  /// refuses it.
+  final Future<String> Function(String folder)? setFolder;
 
   @override
   State<_ModelSheet> createState() => _ModelSheetState();
@@ -842,8 +843,10 @@ class _ModelSheetState extends State<_ModelSheet> {
 /// The folder picker: [current] checked among `/workspace` and the clones under
 /// `/files/repos` ([Gateway.folderChoices]) and the `/shared` trees ([Host.folders]), then
 /// `Other folder…`, a path typed under `/workspace`, `/files` or a `/shared` tree. A pick is
-/// applied at once ([apply]); the dialog closes with the folder, or stays open with Rust's
-/// message when it is refused.
+/// applied at once ([apply]); the dialog closes with the folder Rust stored, or stays open with
+/// Rust's message when it is refused (a busy conversation too). While a pick is applied, the
+/// dialog can't be closed. Clone names under `/files/repos` are often the agent's choice, so
+/// the choices sit in an [AgentContentFrame].
 class _FolderDialog extends StatefulWidget {
   const _FolderDialog({
     required this.gateway,
@@ -855,7 +858,7 @@ class _FolderDialog extends StatefulWidget {
   final Gateway gateway;
   final Host host;
   final String current;
-  final Future<void> Function(String folder) apply;
+  final Future<String> Function(String folder) apply;
 
   @override
   State<_FolderDialog> createState() => _FolderDialogState();
@@ -883,16 +886,23 @@ class _FolderDialogState extends State<_FolderDialog> {
   }
 
   Future<void> _load() async {
+    var own = const [defaultFolder];
+    var shared = const <String>[];
+    // Either list may fail; the other choices and `Other folder…` stay offered.
     try {
-      final own = await widget.gateway.folderChoices();
-      final shared = await widget.host.folders();
-      if (mounted) {
-        setState(
-          () => _choices = [...own, for (final name in shared) '/shared/$name'],
-        );
-      }
+      own = await widget.gateway.folderChoices();
     } catch (e) {
-      if (mounted) setState(() => _error = e is UiError ? e.message : '$e');
+      _error = e is UiError ? e.message : '$e';
+    }
+    try {
+      shared = await widget.host.folders();
+    } catch (e) {
+      _error ??= e is UiError ? e.message : '$e';
+    }
+    if (mounted) {
+      setState(
+        () => _choices = [...own, for (final name in shared) '/shared/$name'],
+      );
     }
   }
 
@@ -906,8 +916,8 @@ class _FolderDialogState extends State<_FolderDialog> {
       _error = null;
     });
     try {
-      await widget.apply(folder);
-      if (mounted) Navigator.pop<String>(context, folder);
+      final stored = await widget.apply(folder);
+      if (mounted) Navigator.pop<String>(context, stored);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -921,7 +931,10 @@ class _FolderDialogState extends State<_FolderDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final choices = _choices;
+    return PopScope(canPop: !_busy, child: _dialog(theme, _choices));
+  }
+
+  Widget _dialog(ThemeData theme, List<String>? choices) {
     return AlertDialog(
       title: const Text('Folder'),
       contentPadding: const EdgeInsets.fromLTRB(0, 16, 0, 0),
@@ -930,12 +943,12 @@ class _FolderDialogState extends State<_FolderDialog> {
         child: ListView(
           shrinkWrap: true,
           children: [
-            if (choices == null && _error == null)
+            if (choices == null)
               const Center(child: CircularProgressIndicator()),
             for (final f in choices ?? const <String>[])
               ListTile(
                 enabled: !_busy,
-                title: Text(f, maxLines: 1, overflow: TextOverflow.ellipsis),
+                title: _AgentLine(f),
                 trailing: f == widget.current ? const Icon(Icons.check) : null,
                 onTap: () => _use(f),
               ),
@@ -969,7 +982,7 @@ class _FolderDialogState extends State<_FolderDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop<String>(context),
+          onPressed: _busy ? null : () => Navigator.pop<String>(context),
           child: const Text('Cancel'),
         ),
         if (_typing)

@@ -431,13 +431,13 @@ pub async fn new_conversation(
     run(|app| async move { app.new_conversation_in(agent, folder).await }).await
 }
 
-/// Sets conversation `conversation_id`'s working directory from its next request. `invalid`:
-/// a bad id, a folder that is not a folder in `/workspace`, `/files` or a shared folder, `no
-/// such conversation`.
+/// Sets conversation `conversation_id`'s working directory from its next request; returns it
+/// normalized. `invalid`: a bad id, a busy conversation, a folder that is not a folder in
+/// `/workspace`, `/files` or a shared folder, `no such conversation`.
 pub async fn set_conversation_folder(
     conversation_id: String,
     folder: String,
-) -> Result<(), UiError> {
+) -> Result<String, UiError> {
     run(move |app| async move { app.set_conversation_folder(&conversation_id, &folder).await })
         .await
 }

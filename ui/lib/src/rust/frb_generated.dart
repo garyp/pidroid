@@ -274,7 +274,7 @@ abstract class RustLibApi extends BaseApi {
     PlatformInt64? bytes,
   });
 
-  Future<void> crateUiApiSetConversationFolder({
+  Future<String> crateUiApiSetConversationFolder({
     required String conversationId,
     required String folder,
   });
@@ -2269,7 +2269,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<void> crateUiApiSetConversationFolder({
+  Future<String> crateUiApiSetConversationFolder({
     required String conversationId,
     required String folder,
   }) {
@@ -2287,7 +2287,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_String,
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSetConversationFolderConstMeta,

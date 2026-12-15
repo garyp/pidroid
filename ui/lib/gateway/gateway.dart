@@ -34,10 +34,11 @@ abstract interface class Gateway {
   /// another. `invalid`: [folder] is not a folder a conversation may have, or not a folder).
   Future<String> newConversation({UiAgentChoice? agent, String? folder});
 
-  /// Sets conversation [id]'s folder (its working directory) from its next request. Throws
-  /// [UiError] (`invalid`: not a folder under `/workspace`, `/files` or a `/shared` tree, or
-  /// not a folder; the message is Rust's, for the user).
-  Future<void> setConversationFolder(String id, String folder);
+  /// Sets conversation [id]'s folder (its working directory) from its next request; returns
+  /// it normalized. Throws [UiError] (`invalid`: the conversation is busy, or not a folder
+  /// under `/workspace`, `/files` or a `/shared` tree, or not a folder; the message is Rust's,
+  /// for the user).
+  Future<String> setConversationFolder(String id, String folder);
 
   /// The folders offered for a conversation: `/workspace`, then the clones under
   /// `/files/repos`. The `/shared` trees come from [Host.folders].

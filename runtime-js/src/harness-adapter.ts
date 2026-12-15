@@ -637,11 +637,15 @@ async function checkFolder(folder: string): Promise<void> {
 
 /**
  * Sets listed conversation `id`'s folder (its agent `cwd`, Pi Durable's `configure`): tools and sections use it from
- * the conversation's next request. Rust checked the path's form and mount. Not a folder: `invalid: …`; unknown
- * conversation: `NotFound: …`.
+ * the conversation's next request. Rust checked the path's form and mount. Refused while a run works (`Busy: …`): Pi
+ * Durable reads the folder again for each request and each tool call, so a change would reach a turn under way. Not a
+ * folder: `invalid: …`; unknown conversation: `NotFound: …`.
  */
 export async function setConversationFolder(id: string, folder: string): Promise<void> {
+  const { harness } = booted();
   const conversation = await conversationFor(id);
+  const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
+  if (live?.run !== undefined) throw new Error(BUSY);
   await checkFolder(folder);
   await conversation.configure({ cwd: String(folder) }, BACKGROUND_CONTEXT);
 }
