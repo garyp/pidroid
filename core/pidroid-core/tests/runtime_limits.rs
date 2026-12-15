@@ -11,6 +11,10 @@ use pidroid_core::runtime::{json_host_fn, HostFn, RuntimeError, RuntimeHandle, R
 #[cfg(feature = "test-hooks")]
 use pidroid_core::runtime::{AgentRuntime, Trust};
 
+mod common;
+
+use common::gate::{eventually, Gate};
+
 const MIB: usize = 1024 * 1024;
 
 /// Fails the test instead of hanging when a limit does not fire.
@@ -128,11 +132,8 @@ async fn oom_without_room_for_the_error_is_heap_exhausted() {
 /// heap's: neither one thrown afterwards nor one thrown while the refusal happens elsewhere.
 #[tokio::test]
 async fn caught_refusal_then_unrelated_throw_stays_js() {
-    let sleep: HostFn = json_host_fn(|s: String| async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        Ok(s)
-    });
-    let host = HashMap::from([("sleep".to_string(), sleep)]);
+    let gate = Gate::closed();
+    let host = HashMap::from([("sleep".to_string(), gate.host_fn())]);
     let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), host).unwrap();
     rt.load_module(
         "m",
@@ -149,8 +150,10 @@ async fn caught_refusal_then_unrelated_throw_stays_js() {
     // Concurrent: `later` is waiting on its host call while `grow` hits the cap.
     let later = rt.call("m", "later", "[]".into());
     let grow = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        rt.call("m", "grow", "[]".into()).await
+        gate.entered().await;
+        let grown = rt.call("m", "grow", "[]".into()).await;
+        gate.release();
+        grown
     };
     let (later, grow) = within(async { tokio::join!(later, grow) }).await;
     assert_eq!(grow.unwrap().json, r#""caught""#);
@@ -171,17 +174,18 @@ async fn caught_refusal_then_unrelated_throw_stays_js() {
 #[cfg(feature = "test-hooks")]
 #[tokio::test]
 async fn shutdown_during_sync_js_is_poisoned() {
-    let rt = RuntimeHandle::spawn(limits(32 * MIB, 3000), HashMap::new()).unwrap();
+    let started = Gate::open();
+    let host = HashMap::from([("started".to_string(), started.host_fn())]);
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 3000), host).unwrap();
     rt.load_module(
         "m",
-        "export function busy(){ const t = Date.now(); while (Date.now() - t < 800) {} return 1; }"
-            .into(),
+        r#"export function busy(){ __host.started("null"); while (true) {} }"#.into(),
     )
     .await
     .unwrap();
     let call = rt.call("m", "busy", "[]".into());
     let stop = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        started.entered().await;
         rt.shutdown().await;
     };
     let (res, ()) = within(async { tokio::join!(call, stop) }).await;
@@ -253,14 +257,8 @@ async fn poisoned_after_limit() {
 #[tokio::test]
 async fn in_flight_call_poisoned_by_limit() {
     // A call parked on a host promise must not resume JS after another call hit the limit.
-    let sleep: HostFn = json_host_fn(|s: String| {
-        async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            Ok(s)
-        }
-        .boxed()
-    });
-    let host = HashMap::from([("sleep".to_string(), sleep)]);
+    let gate = Gate::closed();
+    let host = HashMap::from([("sleep".to_string(), gate.host_fn())]);
     let rt = RuntimeHandle::spawn(limits(256 * MIB, 200), host).unwrap();
     rt.load_module(
         "m",
@@ -272,8 +270,11 @@ async fn in_flight_call_poisoned_by_limit() {
     .unwrap();
     let wait = rt.call("m", "wait", "[]".into());
     let spin = async {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        within(rt.call("m", "spin", "[]".into())).await
+        gate.entered().await;
+        let spun = within(rt.call("m", "spin", "[]".into())).await;
+        // The host promise settles only now, after the limit.
+        gate.release();
+        spun
     };
     let (wait, spin) = within(async { tokio::join!(wait, spin) }).await;
     assert_eq!(spin.unwrap_err(), RuntimeError::CpuBudgetExceeded);
@@ -334,9 +335,11 @@ async fn detached_busy_job_poisons() {
     .await
     .unwrap();
     assert_eq!(rt.call("m", "start", "[]".into()).await.unwrap().json, "1");
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    // The trip happened in no command; the first command to observe it reports it.
-    let err = within(rt.call("m", "ok", "[]".into())).await.unwrap_err();
+    // The trip happens in no command; the first command to observe it reports it.
+    let err = eventually("the busy job's trip", || async {
+        rt.call("m", "ok", "[]".into()).await.err()
+    })
+    .await;
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
     let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
@@ -515,10 +518,12 @@ async fn no_host_call_after_trip() {
     .await
     .unwrap();
     assert_eq!(rt.call("m", "handled", "[]".into()).await, Ok("1".into()));
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
-    let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
+    let err = eventually("the timer's trip", || async {
+        rt.call("m", "ok", "[]".into()).await.err()
+    })
+    .await;
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
     let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
 }
